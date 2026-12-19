@@ -125,3 +125,38 @@ The current manifest code validates metadata/path shape and dependency order onl
 - Do not inflate progress percentages.
 - Do not spend DeepSeek budget without explicit approval.
 - Commit validated increments and keep this handoff accurate.
+
+
+## 2026-12-20 renderer/source investigation update
+
+New source-backed analysis: `docs/RENDERER_BOUNDARY_AND_HOR_PLUS.md`.
+
+Important correction to the renderer plan:
+- Upstream Recoil source confirms its engine transforms, projects and clips 3D geometry on the CPU into a fixed 640x480 view, then submits pre-transformed TLVERTEX geometry. Replacing DirectDraw/D3D provider alone cannot produce true Hor+; camera/frustum/clipping changes are a separate guest-engine task.
+- pcrecomp's `runtime/gpu3d/d3d6.c` is an API compatibility/translation layer around real DirectDraw surfaces and a shared GPU3D rasterizer. It intercepts surface creation, QueryInterface, Lock/Unlock, Blt/BltFast, palette changes, Flip/backbuffer, selected Direct3D device/viewport calls, and presentation.
+- This creates three seams to test separately: legacy API/COM compatibility, 3D translation/rasterization, and 2D/HUD composition/presentation.
+- Reco research independently supports the separate RGB565 CPU HUD surface + 3D target + key-colour composite model. Preserve that contract while swapping providers.
+- D7VK's DirectDraw2 QueryInterface path mapping IID_IDirect3D2 to its D3D5 interface is promising but not yet compatibility proof.
+
+Audit risks in current pcrecomp d3d6 source (not yet confirmed runtime defects): fixed 65,536-entry surface/texture tables with slot-zero fallback on exhaustion; fixed 16-vtable hook bookkeeping; intentional non-release of objects; stale GPU texture can be returned after a changed source surface fails to lock/upload; several legacy Direct3D methods are explicitly unsupported. First build a call/behaviour matrix and regression harness before hardening.
+
+The actual Recoil repo does not track pcrecomp as a Git submodule; its setup/build expects a sibling pcrecomp checkout. Copying host.c alone is not a complete source import. Target repo still does not contain the upstream Recoil source tree or its history.
+
+A local container/shell attempt failed with an environment ClientError, so no clone/import/build/test was possible in this turn. Do not claim source import or validation. The next safe import requires a local git workflow that preserves upstream history and merges into a new integration branch, not target main.
+
+Rust manifest bug fix committed:
+- `396bb5c78096a274643a06628c91d2023c995f3a`
+- `dependency_order` now rejects duplicate package IDs with a dedicated `DuplicatePackage` error.
+- `minimum_version` is now enforced against the resolved dependency's three-part numeric version; regression tests added.
+- Still uncompiled/unrun; run cargo fmt and cargo test when local shell is available.
+
+Next tasks:
+1. Import full upstream Recoil source/history on a new integration branch, preserving target main and existing experiment branch.
+2. Add the required pcrecomp sibling checkout at a pinned revision; record the exact upstream-required revision.
+3. Inspect upstream build/setup scripts and reproduce baseline before modifying source.
+4. Trace Recoil's actual DirectDraw/Direct3D calls; build the API/behaviour coverage matrix.
+5. Add a synthetic DDraw2/D3D2 harness covering surface lifetime, lock/unlock, palettes, blit, flip, depth, primitives and present.
+6. Investigate pcrecomp table capacity, COM lifetime and stale texture failure with tests; patch only proven defects.
+7. Prototype D7VK at the API boundary while retaining legacy GPU3D as rollback.
+8. Keep the Hor+ camera/frustum experiment separate from backend work.
+9. Continue using reco-1999 research for geometry/material/HUD semantics, with provenance/confidence labels.
