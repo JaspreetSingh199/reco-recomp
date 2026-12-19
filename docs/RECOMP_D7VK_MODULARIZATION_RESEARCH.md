@@ -105,3 +105,22 @@ The original asset keys and loader boundaries discovered by Reco research should
 - Do not bundle retail Recoil files, generated lifted C, or game assets.
 - Do not modify Wine prefixes/registry or retail executable as part of renderer tests.
 - Report build/test outcomes only when actually run; GitHub source inspection is not a build.
+
+
+## Renderer boundary / Hor+ follow-up (2026-12-20)
+
+See `docs/RENDERER_BOUNDARY_AND_HOR_PLUS.md` for the detailed source audit and coverage matrix.
+
+The key distinction is now explicit: Recoil's guest engine CPU-transforms/projects/clips the scene into a fixed 640x480 view before submitting pre-transformed TLVERTEX geometry. A new DirectDraw/Direct3D provider can replace or improve API handling, rasterization and presentation, but cannot alone widen the camera frustum. True Hor+ requires a separate camera/projection/clipping investigation in guest code.
+
+pcrecomp's d3d6 implementation is a title-specific compatibility/translation layer over real DirectDraw surfaces plus shared GPU3D. It already separates:
+- DirectDraw surface and texture semantics;
+- pre-transformed primitive translation to GPU3D;
+- 2D/HUD overlay capture and key-colour composition;
+- final presentation and resize handling.
+
+Reco research confirms the need to preserve the separate RGB565 HUD surface and 3D target composition model. This is a strong reason to keep the surface/presentation contract stable while experimenting with D7VK.
+
+The audit identified test candidates (not yet confirmed defects): bounded fixed-size surface/vtable tracking tables, intentional COM object non-release, stale cached texture return after upload failure, and explicitly unsupported legacy Direct3D methods. Reproduce each with a harness before changing pcrecomp.
+
+The Recoil repository expects pcrecomp as a sibling checkout, not as a tracked submodule. The target repo still does not contain the full upstream source/history. A local history-preserving Git import remains required; the shell was unavailable during this session, so no import or build is claimed.
