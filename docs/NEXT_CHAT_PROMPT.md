@@ -73,7 +73,7 @@ cargo test --workspace
 cargo run -p recoil-graphics-cli -- status
 cargo run -p recoil-graphics-cli -- d7vk
 ```
-Also run `bash -n tools/build-d7vk-x86.sh` before attempting the D7VK build. Inspect the script carefully and fix any shell issues before running.
+Also run `bash -n tools/build-d7vk-x86.sh` before attempting the D7VK build. The Meson option names and Win32 cross-file were checked against the pinned D7VK source. The candidate DLL search arithmetic was corrected, but still run the syntax check locally.
 
 ## Reco research to consult
 
