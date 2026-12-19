@@ -16,7 +16,7 @@ The target repository was previously empty. The GitHub Contents API now successf
 
 ## User's objective
 
-Rebuild the original recomp project step by step, using the user's `reco-1999` research as evidence. Explore a modular game architecture for future mod support. Replace the graphics layer with D7VK as the first candidate provider, while keeping DXVK as a possible separate provider. New modular control-plane code should be Rust. Replacing the original executable/direct launch is low priority.
+**Current top priority: deliver a launchable Recoil recomp baseline.** Get the unmodified upstream project building and running first. D7VK/DXVK, Rust modularization, Hor+ and mod support are later work, not blockers for the first launch.
 
 ## Repositories
 
@@ -160,3 +160,57 @@ Next tasks:
 7. Prototype D7VK at the API boundary while retaining legacy GPU3D as rollback.
 8. Keep the Hor+ camera/frustum experiment separate from backend work.
 9. Continue using reco-1999 research for geometry/material/HUD semantics, with provenance/confidence labels.
+
+
+## 2026-12-20 — priority reset: launchable Recoil baseline
+
+The user's current instruction supersedes the earlier research-first/D7VK-first objective:
+
+> When the user returns, they should be able to launch Recoil from our project.
+
+The first deliverable is now the **unmodified upstream recomp baseline**, not Rust provider scaffolding, D7VK, DXVK, Hor+ or mod support. Do not spend time extending those until the baseline can launch.
+
+### Verified upstream build contract
+
+Inspected upstream at `sp00nznet/recoil-recomp@92ed7cec257e0a14520396063dc88e06be6415ce`:
+
+- `Setup.cmd` delegates to `tools/setup.ps1`.
+- Setup prerequisites: Windows 10/11, Python 3.10+ with `pefile` and `capstone`, Git, Visual Studio 2022 C++ x86 tools, CMake and Ninja (provided by the VS workload), and a sibling `pcrecomp` checkout.
+- Setup clones `sp00nznet/pcrecomp` `main` when the required toolkit is absent. The upstream README reports a tested pcrecomp revision around `a23ba8b` / PR #267; record the exact toolkit commit used in our reproducible baseline rather than silently tracking a moving branch.
+- Pipeline: user-supplied disc/install -> `game/`; `tools/catalog.py` -> `work/functions.json`; `run_lift.py` -> `src/recomp/gen/`; `build.cmd` -> `build/recoil.exe`; then `build/recoil.exe --run`.
+- The host is 32-bit MSVC x86 and uses pcrecomp `runtime/native32`, `runtime/recomp32`, `gpu3d/d3d6`, and `present`.
+- First launch opens the game's launcher. Select 640x480 and Card 1 (Direct3D), then Game > Start.
+- `setup.sh` explicitly says there is no Linux/macOS build yet. No supported Wine build path is documented in this upstream revision.
+- `tools/gamefiles.py` accepts a drive, BIN/CUE, ISO, disc folder containing `data1.cab`, or installed folder containing `Recoil.exe`. It checks for Recoil.exe, MFC42/MSVCP50, ZBD data and video. It does not run the original installer or write registry settings.
+- Original game files, generated lifted C, catalog and work products are gitignored and must remain local. Never commit or upload them.
+
+### User-provided input files observed in this session
+
+The uploaded files are mounted in the execution runtime, including `/mnt/data/Recoil.exe` (1,254,912 bytes) and `/mnt/data/data1.cab` (187,858,944 bytes), plus the setup files and ZBD/AVI archives. These are inputs only; no game extraction or build was completed.
+
+### Execution limits encountered
+
+- The container shell tool returned an internal ClientError.
+- Python runtime is Linux and has git/cmake/ninja, but no Cargo/Rust, Wine, or MinGW cross compiler.
+- A direct `git ls-remote` attempt failed because this runtime cannot resolve github.com.
+- GitHub connector reads work, but its Contents API cannot faithfully import the entire upstream Git history/tree by itself.
+- Therefore no upstream source import, extraction, compilation, launch or runtime validation has occurred. Do not claim otherwise.
+
+### Exact next actions
+
+1. Obtain a Windows 10/11 build environment with VS 2022 C++ x86 tools. The upstream project cannot be built here on Linux using its documented setup.
+2. Clone the full upstream repo with history at the pinned baseline, and clone the compatible pcrecomp sibling. Preserve upstream as a remote.
+3. Import/merge the existing target experiment branch into a new integration branch based on upstream. Keep target `main` and `experiment/rust-d7vk-modular` intact; no force push.
+4. Run upstream setup against the user's own disc/install files. If using the supplied loose Recoil files, stage a local install folder only after checking all required DLL/ZBD/video inputs are present. Prefer the original disc extraction path when complete.
+5. Run catalog, lift, build and host dry-run. Inspect `setup.log`; record exact compiler/toolkit revisions and outputs.
+6. Launch `build/recoil.exe --run`, configure 640x480 / Card 1 Direct3D, reach main menu, then test intro/briefing/first mission. A successful compile alone is not the launch milestone.
+7. Only after baseline runtime succeeds, reintroduce the Rust modularization experiment as a separate layer/branch. Keep legacy graphics path untouched until compatibility is proven.
+8. Update this handoff with exact branch/commit, toolkit pin, build logs, and what was actually launched.
+
+### Launch milestone definition
+
+- Full upstream source and history are present in our project.
+- Reproducible local setup/build completes without modifying the retail source or registry.
+- `build/recoil.exe --run` opens the Recoil launcher.
+- The game reaches the main menu; ideally also the first mission with input/rendering.
+- Exact tested commands and environment are documented.
