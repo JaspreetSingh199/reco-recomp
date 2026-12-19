@@ -1,0 +1,21 @@
+# Rust build products
+/rust/target/
+
+# Local D7VK source/build/cache output
+/.cache/recoil-d7vk/
+/output/
+/build-win32/
+
+# Local build and diagnostic output
+/build/
+/dist/
+/logs/
+*.log
+
+# Retail game data and local binaries (never commit these)
+/Recoil.exe
+*.zbd
+*.cab
+*.iso
+*.bin
+*.dat
