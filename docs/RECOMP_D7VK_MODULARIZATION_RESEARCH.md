@@ -32,7 +32,7 @@ These are historical/experimental lines, not presumed improvements. Compare each
 
 ## D7VK / DXVK implication
 
-D7VK is a candidate implementation for older DirectDraw/Direct3D interfaces over Vulkan, but its exact interface versions, surface/COM lifetime behavior, palette and blit semantics, mixed 2D/3D behavior and Wine/Windows compatibility need an audit against Recoil's actual call surface. Do not swap `gpu3d.c` for D7VK: GPU3D is the renderer abstraction, while D7VK potentially replaces part/all of the API implementation/translation layer.
+D7VK is a candidate implementation for older DirectDraw/Direct3D interfaces over Vulkan. Inspection of the pinned D7VK revision confirms it builds a `ddraw.dll` and includes `ddraw2` and `d3d3` implementations. In `DDraw2Interface::QueryInterface`, the `IDirect3D2` IID is explicitly mapped to D7VK's `D3D5Interface`; its D3D3 interface also has a compatibility path for `IDirect3D2`. This is a promising interface-level match for Recoil's DirectDraw2 / Direct3D2-shaped calls, not proof of behavioral compatibility. Surface/COM lifetime behavior, palette and blit semantics, mixed 2D/3D behavior and Wine/Windows compatibility still need an audit against Recoil's actual call surface. Do not swap `gpu3d.c` for D7VK: GPU3D is the renderer abstraction, while D7VK potentially replaces part/all of the API implementation/translation layer.
 
 DXVK's normal D3D9 implementation does not directly satisfy DirectDraw 2 / Direct3D 2. It requires a DirectDraw/D3D2-to-D3D9 translation layer (or a distinct API bridge). Therefore D7VK and DXVK can share a provider lifecycle/configuration interface, but not the same assumptions or a fake common API that erases their differences.
 
