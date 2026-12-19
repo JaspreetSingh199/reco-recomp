@@ -56,7 +56,7 @@ meson setup "$BUILD_DIR" "$SOURCE_DIR" \
 meson compile -C "$BUILD_DIR"
 
 mapfile -t candidates < <(find "$BUILD_DIR" -type f \( -iname 'ddraw.dll' -o -iname 'ddraw-*.dll' \) -print)
-(("${#candidates[@]} > 0")) || die "Build completed but no ddraw DLL was found under $BUILD_DIR"
+(( ${#candidates[@]} > 0 )) || die "Build completed but no ddraw DLL was found under $BUILD_DIR"
 
 selected=""
 for candidate in "${candidates[@]}"; do
