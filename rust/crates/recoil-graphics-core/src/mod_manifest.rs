@@ -69,6 +69,10 @@ pub enum ManifestError {
     InvalidDigest(String),
     #[error("duplicate dependency '{0}'")]
     DuplicateDependency(String),
+    #[error("duplicate package identifier '{0}' in enabled package set")]
+    DuplicatePackage(String),
+    #[error("package '{package_id}' requires version {required} or newer, but {actual} is installed")]
+    DependencyVersionTooLow { package_id: String, required: String, actual: String },
     #[error("package '{0}' depends on itself")]
     SelfDependency(String),
     #[error("missing dependency '{0}'")]
@@ -141,14 +145,23 @@ pub fn dependency_order<'a>(
     for manifest in manifests {
         validate_manifest(manifest)?;
         if by_id.insert(manifest.package_id.as_str(), manifest).is_some() {
-            return Err(ManifestError::DuplicateDependency(manifest.package_id.clone()));
+            return Err(ManifestError::DuplicatePackage(manifest.package_id.clone()));
         }
     }
 
     for manifest in manifests {
         for dep in &manifest.dependencies {
-            if !by_id.contains_key(dep.package_id.as_str()) {
+            let Some(installed) = by_id.get(dep.package_id.as_str()) else {
                 return Err(ManifestError::MissingDependency(dep.package_id.clone()));
+            };
+            if let Some(required) = dep.minimum_version.as_deref() {
+                if version_tuple(&installed.package_version) < version_tuple(required) {
+                    return Err(ManifestError::DependencyVersionTooLow {
+                        package_id: dep.package_id.clone(),
+                        required: required.to_owned(),
+                        actual: installed.package_version.clone(),
+                    });
+                }
             }
         }
     }
@@ -200,10 +213,26 @@ fn valid_token(value: &str) -> bool {
 }
 
 fn valid_version(value: &str) -> bool {
+    version_tuple(value).is_some()
+}
+
+/// Versions are intentionally limited to three numeric components. This is
+/// sufficient for the current package schema and avoids pretending to support
+/// full SemVer prerelease/build semantics.
+fn version_tuple(value: &str) -> Option<[u64; 3]> {
     let mut parts = value.split('.');
-    let valid = parts.clone().count() == 3
-        && parts.all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
-    valid
+    let mut parsed = [0_u64; 3];
+    for slot in &mut parsed {
+        let part = parts.next()?;
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *slot = part.parse().ok()?;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(parsed)
 }
 
 fn valid_asset_id(value: &str) -> bool {
@@ -279,6 +308,34 @@ mod tests {
     fn sorts_dependencies_before_dependents_deterministically() {
         let packages = vec![package("addon", &["base"]), package("base", &[])];
         assert_eq!(dependency_order(&packages).unwrap(), vec!["base", "addon"]);
+    }
+
+    #[test]
+    fn rejects_duplicate_package_ids_with_specific_error() {
+        let packages = vec![package("same", &[]), package("same", &[])];
+        assert!(matches!(
+            dependency_order(&packages),
+            Err(ManifestError::DuplicatePackage(id)) if id == "same"
+        ));
+    }
+
+    #[test]
+    fn enforces_minimum_dependency_version() {
+        let mut addon = package("addon", &["base"]);
+        addon.dependencies[0].minimum_version = Some("1.2.0".into());
+        let base = package("base", &[]);
+        assert!(matches!(
+            dependency_order(&[addon.clone(), base]),
+            Err(ManifestError::DependencyVersionTooLow { package_id, required, actual })
+                if package_id == "base" && required == "1.2.0" && actual == "1.0.0"
+        ));
+
+        let mut compatible_base = package("base", &[]);
+        compatible_base.package_version = "1.2.0".into();
+        assert_eq!(
+            dependency_order(&[addon, compatible_base]).unwrap(),
+            vec!["base", "addon"]
+        );
     }
 
     #[test]
