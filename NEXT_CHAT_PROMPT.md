@@ -130,7 +130,7 @@ Important limits (not implemented yet):
 Next vertical slice: implement explicit import/IAT slot metadata and a fail-closed binding plan. Validate every IAT slot RVA against the mapped image, retain exact DLL/name-or-ordinal identity, and do not write any IAT entry unless every required symbol has an explicitly registered provider. Initially the registry is empty, so the expected result is a clear blocked report, not fabricated bindings. Then define the guest execution boundary. Keep scope focused on reaching a real entrypoint; defer exhaustive adversarial testing and full API coverage.
 
 
-## Read-only IAT binding planner — coded, local verification pending
+## Read-only IAT binding planner — locally verified 2026-12-20
 
 Commits on `runtime/v0-bootstrap`:
 - `84174507ec77a16ca4862541769f6ace6ed0a23e` — adds `plan-iat` CLI and records each import descriptor's FirstThunk RVA.
@@ -148,4 +148,4 @@ cargo build --release
 cargo run --release -- plan-iat /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
 ```
 
-The planner maps the PE, parses imports, calculates each 32-bit IAT slot RVA from FirstThunk, checks slot bounds against the mapped image, and resolves exact name/ordinal identities through the explicit provider registry. The registry is intentionally empty. Expected result: 436 inspected slots, zero provider bindings, unresolved imports reported, and status BLOCKED. It does not write to the IAT or execute guest code. Local verification is pending.
+The user pulled the branch and locally verified `cargo fmt --check`, `cargo test` (8 passed), `cargo build --release`, and `cargo run --release -- plan-iat ...`. The retail executable produced 18 imported modules, 436 IAT slots inspected, 0 provider bindings, 436 unresolved imports, and 0 invalid slot bounds. The command correctly reported `BLOCKED` and did not modify the IAT. The initial pull/stash-pop caused a conflict in `runtime/src/main.rs`; the user resolved it by keeping the updated branch version (`git checkout --ours runtime/src/main.rs`, then `git add`). A local modification to `runtime/src/image.rs` remains and must be preserved/inspected; the stash entry also remains. The 436/0/436/0 result verifies the current read-only planner's output, not runtime compatibility or IAT write readiness.
