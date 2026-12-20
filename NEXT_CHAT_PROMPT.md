@@ -47,18 +47,18 @@ The four unresolved ordinals are:
 - DSOUND.dll: #1
 - DPLAYX.dll: #4
 
-They remain unresolved because export tables for those DLLs were not supplied; the current manifest does not yet distinguish a missing export table from an ordinal absent/invalid in a supplied table.
+Those DLL export tables were not supplied in the audit, so their expected status is `export_table_not_supplied`. The new status/error fields have been committed but still need local build/test and manifest verification.
 
-## Export audit implementation caveat / next increment
+## Export audit diagnostics — implemented, validation pending
 
-Current code uses `table.and_then(|t| t.export_ordinal(*o).ok())`, which discards the reason an ordinal lookup failed. Improve the manifest so every ordinal has an explicit export-audit status, distinguishing at least:
+Commit `8ab7e40fbc9a1011c43a34daf102f497ab88bd60` changes the audit to preserve per-ordinal export lookup outcomes in each manifest symbol as `export_audit_status`, plus `export_audit_error` for failures. Statuses include:
 
 - `export_table_not_supplied`
 - `export_directory_missing`
 - `ordinal_below_export_base`
 - `ordinal_out_of_range`
 - `empty_export_slot`
-- `malformed_export_table`
+- `malformed_export_table` (catch-all for parser/validation errors not yet assigned a more specific category)
 - `resolved_named`
 - `resolved_ordinal_only`
 - `resolved_forwarder`
