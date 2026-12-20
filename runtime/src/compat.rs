@@ -35,8 +35,13 @@ pub struct ExportBinding {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveError {
-    ModuleNotRegistered { module: String },
-    SymbolNotRegistered { module: String, symbol: ImportSymbol },
+    ModuleNotRegistered {
+        module: String,
+    },
+    SymbolNotRegistered {
+        module: String,
+        symbol: ImportSymbol,
+    },
 }
 
 /// Exact, deterministic import registry. Module names are case-insensitive;
@@ -58,10 +63,8 @@ impl ImportRegistry {
         imported_symbol: ImportSymbol,
         binding: ExportBinding,
     ) -> Option<ExportBinding> {
-        self.entries.insert(
-            (normalize_module(module), imported_symbol),
-            binding,
-        )
+        self.entries
+            .insert((normalize_module(module), imported_symbol), binding)
     }
 
     pub fn resolve(
