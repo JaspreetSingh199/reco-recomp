@@ -5,6 +5,10 @@
 use super::{image::MappedImage, Pe};
 use std::{fs, path::Path};
 
+const STACK_SIZE: usize = 0x1_0000;
+const TEB_BASE: u32 = 0x7ffd_e000;
+const TEB_SIZE: usize = 0x1000;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
     StepLimit,
@@ -23,20 +27,86 @@ pub struct CpuState {
     pub esp: u32,
     pub eip: u32,
     pub eflags: u32,
+    pub fs_base: u32,
 }
 
 impl CpuState {
     pub fn at_entrypoint(mapped: &MappedImage, stack_top: u32) -> Self {
         Self {
-            eax: 0, ebx: 0, ecx: 0, edx: 0, esi: 0, edi: 0, ebp: 0,
-            esp: stack_top, eip: mapped.entrypoint_va, eflags: 0x2,
+            eax: 0,
+            ebx: 0,
+            ecx: 0,
+            edx: 0,
+            esi: 0,
+            edi: 0,
+            ebp: 0,
+            esp: stack_top,
+            eip: mapped.entrypoint_va,
+            eflags: 0x2,
+            fs_base: TEB_BASE,
         }
+    }
+}
+
+/// Minimal guest RAM regions needed by the initial Windows x86 entrypoint.
+/// The stack is writable; the TEB exposes the initial SEH chain head at FS:[0].
+#[derive(Debug)]
+struct GuestMemory {
+    stack_base: u32,
+    stack: Vec<u8>,
+    teb_base: u32,
+    teb: Vec<u8>,
+}
+
+impl GuestMemory {
+    fn new(stack_top: u32) -> Result<Self, String> {
+        let stack_size = u32::try_from(STACK_SIZE).map_err(|_| "stack size overflow")?;
+        let stack_base = stack_top
+            .checked_sub(stack_size)
+            .ok_or("guest stack base underflow")?;
+        let mut teb = vec![0; TEB_SIZE];
+        teb[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        Ok(Self {
+            stack_base,
+            stack: vec![0; STACK_SIZE],
+            teb_base: TEB_BASE,
+            teb,
+        })
+    }
+
+    fn region_offset(address: u32, base: u32, length: usize, access_size: usize) -> Option<usize> {
+        let offset = usize::try_from(address.checked_sub(base)?).ok()?;
+        let end = offset.checked_add(access_size)?;
+        (end <= length).then_some(offset)
+    }
+
+    fn read_u32(&self, address: u32) -> Result<u32, String> {
+        let bytes = if let Some(offset) =
+            Self::region_offset(address, self.stack_base, self.stack.len(), 4)
+        {
+            &self.stack[offset..offset + 4]
+        } else if let Some(offset) =
+            Self::region_offset(address, self.teb_base, self.teb.len(), 4)
+        {
+            &self.teb[offset..offset + 4]
+        } else {
+            return Err(format!("unmapped guest read at {address:#010x}"));
+        };
+        Ok(u32::from_le_bytes(bytes.try_into().expect("four-byte guest read")))
+    }
+
+    fn write_u32(&mut self, address: u32, value: u32) -> Result<(), String> {
+        let offset = Self::region_offset(address, self.stack_base, self.stack.len(), 4)
+            .ok_or_else(|| format!("guest write is not permitted at {address:#010x}"))?;
+        self.stack[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        Ok(())
     }
 }
 
 #[derive(Debug)]
 pub struct Cpu {
     pub state: CpuState,
+    memory: GuestMemory,
     stack_words: Vec<u32>,
     pub instructions_executed: usize,
 }
@@ -46,6 +116,7 @@ impl Cpu {
         mapped.read_executable_va(mapped.entrypoint_va, 1)?;
         Ok(Self {
             state: CpuState::at_entrypoint(mapped, stack_top),
+            memory: GuestMemory::new(stack_top)?,
             stack_words: Vec::new(),
             instructions_executed: 0,
         })
@@ -57,11 +128,19 @@ impl Cpu {
 
     fn fetch_u32(&self, mapped: &MappedImage, address: u32) -> Result<u32, String> {
         let bytes = mapped.read_executable_va(address, 4)?;
-        Ok(u32::from_le_bytes(bytes.try_into().expect("four-byte instruction read")))
+        Ok(u32::from_le_bytes(
+            bytes.try_into().expect("four-byte instruction read"),
+        ))
     }
 
     fn push(&mut self, value: u32) -> Result<(), String> {
-        self.state.esp = self.state.esp.checked_sub(4).ok_or("guest stack underflow")?;
+        let address = self
+            .state
+            .esp
+            .checked_sub(4)
+            .ok_or("guest stack underflow")?;
+        self.memory.write_u32(address, value)?;
+        self.state.esp = address;
         self.stack_words.push(value);
         Ok(())
     }
@@ -72,11 +151,12 @@ impl Cpu {
         let opcode = self.fetch_u8(mapped, start)?;
         let next = start.checked_add(1).ok_or("EIP overflow")?;
         match opcode {
-            0x55 => { // PUSH EBP
-                self.push(self.state.ebp)?;
+            0x55 => {
+                let value = self.state.ebp;
+                self.push(value)?;
                 self.state.eip = next;
             }
-            0x8b => { // MOV EBP, ESP (ModRM EC)
+            0x8b => {
                 let modrm = self.fetch_u8(mapped, next)?;
                 if modrm != 0xec {
                     return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode }));
@@ -84,18 +164,37 @@ impl Cpu {
                 self.state.ebp = self.state.esp;
                 self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
             }
-            0x6a => { // PUSH sign-extended imm8
+            0x6a => {
                 let immediate = self.fetch_u8(mapped, next)? as i8 as i32 as u32;
                 self.push(immediate)?;
                 self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
             }
-            0x68 => { // PUSH imm32
+            0x68 => {
                 let immediate = self.fetch_u32(mapped, next)?;
                 self.push(immediate)?;
                 self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
             }
-            0x90 => { // NOP
+            0x90 => {
                 self.state.eip = next;
+            }
+            0x64 => {
+                // FS override. The first retail use is MOV EAX, FS:[disp32].
+                let following = self.fetch_u8(mapped, next)?;
+                if following != 0xa1 {
+                    return Ok(Some(StopReason::UnsupportedOpcode {
+                        address: start,
+                        opcode,
+                    }));
+                }
+                let displacement_address = next.checked_add(1).ok_or("EIP overflow")?;
+                let displacement = self.fetch_u32(mapped, displacement_address)?;
+                let effective = self
+                    .state
+                    .fs_base
+                    .checked_add(displacement)
+                    .ok_or("FS address overflow")?;
+                self.state.eax = self.memory.read_u32(effective)?;
+                self.state.eip = displacement_address.checked_add(4).ok_or("EIP overflow")?;
             }
             _ => return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode })),
         }
@@ -111,6 +210,11 @@ impl Cpu {
         }
         Ok(StopReason::StepLimit)
     }
+
+    #[cfg(test)]
+    fn read_guest_u32(&self, address: u32) -> Result<u32, String> {
+        self.memory.read_u32(address)
+    }
 }
 
 pub fn probe_file(path: &str, max_steps: usize) -> Result<(), String> {
@@ -124,8 +228,10 @@ pub fn probe_file(path: &str, max_steps: usize) -> Result<(), String> {
     println!("Entry point: {:#010x}", mapped.entrypoint_va);
     println!("Instructions executed: {}", cpu.instructions_executed);
     println!("EIP: {:#010x}", cpu.state.eip);
+    println!("EAX: {:#010x}", cpu.state.eax);
     println!("ESP: {:#010x}", cpu.state.esp);
     println!("EBP: {:#010x}", cpu.state.ebp);
+    println!("FS base: {:#010x}", cpu.state.fs_base);
     println!("Bootstrap stack values: {}", cpu.stack_words.len());
     match stop {
         StopReason::StepLimit => println!("Stop: instruction budget exhausted ({max_steps})."),
@@ -133,7 +239,7 @@ pub fn probe_file(path: &str, max_steps: usize) -> Result<(), String> {
             "Stop: unsupported opcode {opcode:#04x} at {address:#010x}; guest state preserved."
         ),
     }
-    println!("Boundary: executable-section fetch + limited 32-bit instruction semantics; no imports, guest RAM stack, FS/SEH, or API calls.");
+    println!("Boundary: executable-section fetch, guest stack RAM, initial TEB/FS:[0], and limited 32-bit instruction semantics; imports, full SEH, and API calls are not implemented.");
     Ok(())
 }
 
@@ -152,30 +258,50 @@ mod tests {
             headers_size: 0x400,
             bytes,
             sections: vec![MappedSection {
-                name: ".text".into(), rva: 0x1000, mapped_size: 0x1000,
-                readable: true, writable: false, executable: true,
+                name: ".text".into(),
+                rva: 0x1000,
+                mapped_size: 0x1000,
+                readable: true,
+                writable: false,
+                executable: true,
             }],
         }
     }
 
     #[test]
-    fn executes_recoil_entrypoint_prologue_subset() {
+    fn executes_recoil_entrypoint_prologue_with_real_guest_stack() {
         let mapped = image(&[0x55, 0x8b, 0xec, 0x6a, 0xff, 0x68, 0x48, 0x43, 0x4d, 0x00]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         assert_eq!(cpu.run(&mapped, 4).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.instructions_executed, 4);
         assert_eq!(cpu.state.ebp, 0x7fff_effc);
         assert_eq!(cpu.state.esp, 0x7fff_eff4);
-        assert_eq!(cpu.stack_words, vec![0, u32::MAX, 0x004d_4348]);
+        assert_eq!(cpu.read_guest_u32(0x7fff_effc).unwrap(), 0);
+        assert_eq!(cpu.read_guest_u32(0x7fff_eff8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(0x7fff_eff4).unwrap(), 0x004d_4348);
+    }
+
+    #[test]
+    fn executes_fs_mov_eax_from_initial_teb_exception_chain() {
+        let mapped = image(&[0x64, 0xa1, 0x00, 0x00, 0x00, 0x00]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        assert_eq!(cpu.run(&mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, u32::MAX);
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.instructions_executed, 1);
     }
 
     #[test]
     fn stops_at_first_unsupported_instruction_without_advancing_eip() {
-        let mapped = image(&[0x55, 0x64, 0xa1, 0, 0, 0, 0]);
+        let mapped = image(&[0x55, 0x64, 0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        assert_eq!(cpu.run(&mapped, 8).unwrap(), StopReason::UnsupportedOpcode {
-            address: 0x0040_1001, opcode: 0x64,
-        });
+        assert_eq!(
+            cpu.run(&mapped, 8).unwrap(),
+            StopReason::UnsupportedOpcode {
+                address: 0x0040_1001,
+                opcode: 0x64,
+            }
+        );
         assert_eq!(cpu.instructions_executed, 1);
         assert_eq!(cpu.state.eip, 0x0040_1001);
     }
