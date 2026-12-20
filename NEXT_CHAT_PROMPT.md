@@ -2148,3 +2148,17 @@ Source commits:
 - `9729b7c613988133071e42b5658c6e762a0c9d23` — rename ambiguous flag label to `screen_route_flag`.
 
 Check CI for these commits before treating source instrumentation as validated. Continue static analysis of the fallback screen `0x004f3e70` and the campaign event producer/consumer conditions. Do not synthesize menu commands or screen state.
+
+
+### CI validation for the single-player/campaign trace series
+
+All relevant source commits in this series have now passed the GitHub Actions Rust job (formatting, tests, release build):
+
+- Run #97 `50676981804` — commit `95410d369bd8e35dc07019d719945973e92f2c0c`.
+- Run #99 `50677090750` — commit `4ffecd0f172298c84a694d11762b4af197d38623`.
+- Run #101 `50677271093` — commit `6c023719ecd66cf5b88415b8eff96a031486cf69`.
+- Run #102 `50677291362` — commit `c6ca593bdc2908c7b4990859e19c9a869295bad9`.
+- Run #103 `50677348733` — commit `c523d37ebf623da1ab26e0bfb37840bd93a19e56`.
+- Run #104 `50677367790` — commit `9729b7c613988133071e42b5658c6e762a0c9d23`.
+
+All six runs completed successfully. This validates source formatting, tests and release compilation only; none executes the retail game or proves that any of the traced callbacks runs in the real application.
