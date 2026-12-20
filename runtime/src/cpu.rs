@@ -3132,12 +3132,12 @@ impl Cpu {
                         rd(0x004f_3d70)
                     );
                 }
-                // The global manager's parent constructor initializes the
-                // embedded initial-screen event object at manager +0x220.
+                // The global manager's parent constructor initializes an
+                // embedded event object at manager +0x220.
                 if eip == 0x0042_e039 {
                     let manager = self.state.esi;
                     eprintln!(
-                        "INITIAL_SCREEN_OBJECT_VTABLE manager={manager:#010x} object={:#010x} previous_vtable={:#010x} constructor_vtable={:#010x}",
+                        "MANAGER_EMBEDDED_EVENT_OBJECT_VTABLE manager={manager:#010x} object={:#010x} previous_vtable={:#010x} constructor_vtable={:#010x}",
                         manager.wrapping_add(0x220),
                         rd(manager.wrapping_add(0x220)),
                         0x004d_0aa0
@@ -3146,7 +3146,7 @@ impl Cpu {
                 if eip == 0x0042_e043 {
                     let manager = self.state.esi;
                     eprintln!(
-                        "INITIAL_SCREEN_OBJECT_VTABLE_STORED manager={manager:#010x} object={:#010x} vtable={:#010x}",
+                        "MANAGER_EMBEDDED_EVENT_OBJECT_VTABLE_STORED manager={manager:#010x} object={:#010x} vtable={:#010x}",
                         manager.wrapping_add(0x220),
                         rd(manager.wrapping_add(0x220))
                     );
