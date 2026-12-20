@@ -87,3 +87,41 @@ fn main()->Result<(),String>{
  println!("Loader note: all static imports must resolve before entrypoint; minimum *implemented* call surface still needs runtime tracing.");
  Ok(())
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_ordinal_imports_as_ordinals() {
+        let value = json_symbol(&Symbol::Ordinal(5300), None);
+        assert!(value.contains("\"kind\":\"ordinal\""));
+        assert!(value.contains("\"ordinal\":5300"));
+        assert!(value.contains("\"display\":\"#5300\""));
+        assert!(!value.contains("resolved_name"));
+    }
+
+    #[test]
+    fn emits_resolved_export_name_without_discarding_ordinal() {
+        let value = json_symbol(
+            &Symbol::Ordinal(42),
+            Some(&ExportResolution::Named("ExampleExport".into())),
+        );
+        assert!(value.contains("\"ordinal\":42"));
+        assert!(value.contains("\"resolved_name\":\"ExampleExport\""));
+    }
+
+    #[test]
+    fn classifies_graphics_and_runtime_modules() {
+        assert_eq!(subsystem("DDRAW.dll").0, "graphics");
+        assert_eq!(subsystem("MFC42.DLL").0, "framework");
+        assert_eq!(subsystem("MSVCRT.dll").0, "runtime");
+        assert_eq!(subsystem("KERNEL32.dll").0, "win32-core");
+    }
+
+    #[test]
+    fn json_escaping_handles_quotes_and_control_characters() {
+        assert_eq!(esc("a\"b\\c\n"), "a\\\"b\\\\c\\n");
+    }
+}
