@@ -1440,3 +1440,30 @@ Latest code validation:
 - Release build: success.
 
 Next test when the PC is available: run RECOIL_API_TRACE=1 and RECOIL_EIP_TRACE=1 and check whether 0x409180 runs, whether 0x443160 increments the app event count at +0x144, and whether current screen index +0xc8 changes from -1. Do not invoke the callback artificially.
+
+
+## Latest continuation — event producer cross-references — 2026-12-20
+
+Follow-up commits:
+- 330f8a14 — research: trace retail event queue producers.
+- 667351d6 — research: trace retail screen event object construction.
+- 1858d013 — docs: clarify screen callback constructor evidence.
+- de434e7a — docs: refresh runtime README for current boot milestone.
+
+The retail disassembly contains multiple call sites that enqueue type-3 events through 0x443160 into the manager at 0x004f3ca8. Candidate event objects include 0x004f3e48, 0x004f3e78, 0x004f3e80, 0x004f3eb0, and 0x004f3ec8. Their producer call sites and adjacent state changes are documented in runtime/docs/RETAIL_STARTUP_LOOP_ANALYSIS.md. CPU tracing now records these producer call sites and the first DWORD at each event object.
+
+Important correction: 0x409080 installs vtable 0x004cd1a0, while 0x409180 appears in a separate function-pointer/vtable table at 0x004cd250. Do not assume the 0x409080 constructor initializes the object used by 0x409180. The trace records ECX at 0x409080 so the runtime can establish the actual object address.
+
+Latest code-changing commit 667351d6 passed GitHub Actions:
+- rustfmt: passed.
+- cargo test: 78 passed, 0 failed.
+- release build: passed.
+
+Current branch head at this handoff update: 1858d013c9b2215bc9c4afb49570e4a872f0705b. The newest commit is documentation-only; no runtime code changed after the successful 667351d6 validation.
+
+When the PC is available, the next run should answer:
+1. Which event producer executes before the idle loop?
+2. Does its event object have a valid vtable at runtime?
+3. Does 0x443160 increment +0x144?
+4. Does the event's virtual +0x0c method return nonzero?
+5. Does the manager change +0xc8 from -1 and store a screen pointer in its +0xd8 stack?
