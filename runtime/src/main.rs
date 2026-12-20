@@ -904,7 +904,7 @@ mod pe_hardening_tests {
     fn rejects_directory_count_larger_than_optional_header_storage() {
         let mut b = fixture();
         put32(&mut b, 0x98 + 92, 17);
-        assert!(Pe::parse(&b).unwrap_err().contains("NumberOfRvaAndSizes"));
+        assert!(Pe::parse(&b).err().unwrap().contains("NumberOfRvaAndSizes"));
     }
 
     #[test]
@@ -920,7 +920,7 @@ mod pe_hardening_tests {
         put32(&mut b, second + 16, 0x200);
         put32(&mut b, second + 20, 0x400);
         put32(&mut b, second + 36, 0xc000_0040);
-        assert!(Pe::parse(&b).unwrap_err().contains("overlapping virtual sections"));
+        assert!(Pe::parse(&b).err().unwrap().contains("overlapping virtual sections"));
         let _ = first;
     }
 
