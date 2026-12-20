@@ -447,16 +447,41 @@ fn main() -> Result<(), String> {
                 json.push(',')
             }
             total += 1;
-            let resolution = if let Symbol::Ordinal(o) = s {
+            let (resolution, export_status, export_error) = if let Symbol::Ordinal(o) = s {
                 ordinals += 1;
-                let table = export_tables.get(&d.name.to_ascii_lowercase());
-                let result = table.and_then(|t| t.export_ordinal(*o).ok());
-                if result.is_none() {
-                    unresolved += 1
+                match export_tables.get(&d.name.to_ascii_lowercase()) {
+                    None => {
+                        unresolved += 1;
+                        (None, Some("export_table_not_supplied"), None)
+                    }
+                    Some(table) => match table.export_ordinal(*o) {
+                        Ok(result) => {
+                            let status = match &result {
+                                ExportResolution::Named(_) => "resolved_named",
+                                ExportResolution::Forwarder(_) => "resolved_forwarder",
+                                ExportResolution::OrdinalOnly { .. } => "resolved_ordinal_only",
+                            };
+                            (Some(result), Some(status), None)
+                        }
+                        Err(error) => {
+                            unresolved += 1;
+                            let status = if error.contains("no export directory") {
+                                "export_directory_missing"
+                            } else if error.contains("below export base") {
+                                "ordinal_below_export_base"
+                            } else if error.contains("outside export range") {
+                                "ordinal_out_of_range"
+                            } else if error.contains("empty export slot") {
+                                "empty_export_slot"
+                            } else {
+                                "malformed_export_table"
+                            };
+                            (None, Some(status), Some(error))
+                        }
+                    },
                 }
-                result
             } else {
-                None
+                (None, None, None)
             };
             let provider_resolution = registry.resolve(&d.name, &import_key(s));
             match &provider_resolution {
@@ -464,7 +489,16 @@ fn main() -> Result<(), String> {
                 Err(ResolveError::ModuleNotRegistered { .. }) => module_unregistered += 1,
                 Err(ResolveError::SymbolNotRegistered { .. }) => symbol_unregistered += 1,
             }
-            json.push_str(&audited_symbol_json(s, resolution.as_ref(), provider_resolution));
+            let mut symbol_json = audited_symbol_json(s, resolution.as_ref(), provider_resolution);
+            if let Some(status) = export_status {
+                symbol_json.pop();
+                symbol_json.push_str(&format!(",\\"export_audit_status\\":\\"{}\\"", status));
+                if let Some(error) = export_error {
+                    symbol_json.push_str(&format!(",\\"export_audit_error\\":\\"{}\\"", esc(&error)));
+                }
+                symbol_json.push('}');
+            }
+            json.push_str(&symbol_json);
         }
         json.push_str("]}");
     }
