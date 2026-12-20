@@ -162,7 +162,7 @@ mod tests {
     fn executes_recoil_entrypoint_prologue_subset() {
         let mapped = image(&[0x55, 0x8b, 0xec, 0x6a, 0xff, 0x68, 0x48, 0x43, 0x4d, 0x00]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        assert_eq!(cpu.run(&mapped, 8).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.run(&mapped, 4).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.instructions_executed, 4);
         assert_eq!(cpu.state.ebp, 0x7fff_effc);
         assert_eq!(cpu.state.esp, 0x7fff_eff4);
