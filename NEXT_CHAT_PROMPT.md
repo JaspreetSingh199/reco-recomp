@@ -1982,19 +1982,19 @@ These commits add diagnostics only; no event, callback, screen index, or guest r
 CI and local runtime validation are still separate. The latest confirmed CI baseline is 78 passing tests for the earlier trace commit `8ed4f20`; that result does not cover these new callback diagnostics.
 
 
-## Follow-up: initial-screen object constructor and vtable resolved — 2026-12-21
+## Follow-up: manager embedded event object constructor and vtable resolved — 2026-12-21
 
 Static disassembly of the supplied retail PE resolves the object passed to the type-3 screen event:
 
 - Manager: `0x004f3ca8`.
-- Embedded initial-screen event object: manager `+0x220` = `0x004f3ec8`.
+- Embedded embedded event object: manager `+0x220` = `0x004f3ec8`.
 - Parent constructor `0x0042dfa0` writes vtable `0x004d0aa0` to this object at `0x0042e039`.
 - Vtable `+0x8` = `0x00419740` (called by event insertion at `0x00443160`).
 - Vtable `+0x0c` = `0x004198d0` (called by type-3 dispatcher at `0x00442e1f`).
 
-Static disassembly of `0x004198d0` shows its normal path ends with EAX=1 and RET. Thus, if the parent constructor executes and the type-3 event reaches the dispatcher, the initial screen object's acceptance callback is expected to succeed on its normal path. This is not runtime proof; a fault or early path in one of the called subsystem routines is still possible.
+Static disassembly of `0x004198d0` shows its normal path ends with EAX=1 and RET. Thus, if this particular embedded object is selected by a type-3 event and reaches the dispatcher, its acceptance callback is expected to succeed on its normal path. This is not runtime proof; a fault or early path in one of the called subsystem routines is still possible. It is not yet identified as the default main-menu screen.
 
-Source commit `6cc676264c6bb741f701ba175cb7080058b7ac67` adds trace watches for `0x0042dfa0`, `0x0042e039`, `0x00419740`, and `0x004198d0`, plus an `INITIAL_SCREEN_OBJECT_VTABLE` diagnostic at the constructor's vtable write.
+Source commit `6cc676264c6bb741f701ba175cb7080058b7ac67` adds trace watches for `0x0042dfa0`, `0x0042e039`, `0x00419740`, and `0x004198d0`, plus an `MANAGER_EMBEDDED_EVENT_OBJECT_VTABLE` diagnostic at the constructor's vtable write.
 
 The latest source change has not yet been validated by CI. Check the run triggered by commit `6420be8b361186f6f790e33e25fbffb06440a603` and then check/trigger CI for `6cc676264c6bb741f701ba175cb7080058b7ac67`.
 
@@ -2031,3 +2031,20 @@ The user does not currently have a PC running. Continue source/static work and c
 Run #89 (`50674376863`) for commit `c61dbcf893f3ed36c75a29e76b435db1714a9550` completed successfully: rustfmt application, format check, tests, and release build all passed.
 
 Follow-up commit `2c8079bd27eb80305ad6bdef5b59d793f8dd9ba8` corrects the type-3 success-branch log: at `0x00442e85`, EAX is the callback result, not the screen index. The diagnostic is now `SCREEN_SELECTION_ACCEPTED`, and it reads the candidate index separately from manager `+0xc8`. The actual post-store log remains `SCREEN_SELECTION_STORED` at `0x00442e95`. This tiny correction is not yet covered by a completed CI run at the time of this handoff.
+
+
+### Critical correction: 0x00430e77 is inside an MFC WM_COMMAND handler
+
+The retail table at `0x004d0d00` contains six-DWORD records matching MFC `AFX_MSGMAP_ENTRY` layout. The entry at `0x004d0d30` maps `WM_COMMAND` (`0x0111`), code `0`, command ID `0x9c53`, signature `0x0c`, to handler `0x00430d80`. Neighboring entries map IDs `0x6a`, `0x6b`, `0x9c55`, `0x9c56`, and `0x9c57` to other handlers.
+
+Therefore `0x00430d80` is a command handler reached through MFC command dispatch, not a proven unconditional startup function. Its body performs COM/DirectPlay-related setup and conditionally assigns object `0x004f3ec8` to manager `+0xc4`. `0x00430e77` is part of that handler. The exact user-visible meaning of command ID `0x9c53` is not established, but it must not be used as a proxy for default main-menu initialization.
+
+The vtable resolution for `0x004f3ec8` remains valid, but this object should be called the manager's embedded event object, not the initial screen, until its UI role is established. The source trace labels were renamed accordingly in commit `e8921acf8f567ba8edf11c9c16700361414f9890`.
+
+### Revised investigation priority
+
+1. Identify the actual startup path that initializes/selects the default screen; do not assume command ID `0x9c53` is involved.
+2. Map all manager embedded objects and their constructors/vtables: `+0x1a0`, `+0x1c8`, `+0x1d0`, `+0x1d8`, `+0x208`, and `+0x220`.
+3. Identify which object corresponds to the default main menu from constructor call flow, resource references, and the startup event producer.
+4. Keep the new type-3 callback diagnostics because they apply to all candidate screen objects and can reveal acceptance/selection once the correct producer is identified.
+5. Do not force a screen transition or infer the main menu from the network command handler.
