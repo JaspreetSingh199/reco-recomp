@@ -298,6 +298,13 @@ fn import_key(symbol: &Symbol) -> ImportSymbol {
     }
 }
 
+fn import_symbol_json(symbol: &ImportSymbol) -> String {
+    match symbol {
+        ImportSymbol::Name(name) => format!("{{\"kind\":\"name\",\"name\":\"{}\"", esc(name)),
+        ImportSymbol::Ordinal(ordinal) => format!("{{\"kind\":\"ordinal\",\"ordinal\":{ordinal}}}"),
+    }
+}
+
 fn provider_class(provider: &ProviderKind) -> &'static str {
     match provider {
         ProviderKind::InternalShim { .. } => "internal-shim",
@@ -316,9 +323,21 @@ fn audited_symbol_json(
     match resolution {
         Ok(binding) => {
             output.push_str(&format!(
-                ",\"resolution\":\"resolved\",\"provider_class\":\"{}\"", 
-                provider_class(&binding.provider)
+                ",\"resolution\":\"resolved\",\"provider_class\":\"{}\",\"provider_symbol\":{}",
+                provider_class(&binding.provider),
+                import_symbol_json(&binding.provider_symbol)
             ));
+            match &binding.provider {
+                ProviderKind::InternalShim { component } => output.push_str(&format!(
+                    ",\"provider_component\":\"{}\"", esc(component)
+                )),
+                ProviderKind::NativePe32 { path, sha256 } => output.push_str(&format!(
+                    ",\"provider_path\":\"{}\",\"provider_sha256\":\"{}\"", esc(path), esc(sha256)
+                )),
+                ProviderKind::HostModule { module } => output.push_str(&format!(
+                    ",\"provider_module\":\"{}\"", esc(module)
+                )),
+            }
             if let Some(name) = &binding.resolved_name {
                 output.push_str(&format!(",\"provider_resolved_name\":\"{}\"", esc(name)));
             }
@@ -486,6 +505,46 @@ fn main() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_registry_audit_distinguishes_missing_module_and_symbol() {
+        let mut registry = ImportRegistry::new();
+        registry.register(
+            "KERNEL32.DLL",
+            ImportSymbol::Name("CreateFileA".into()),
+            ExportBinding {
+                provider: ProviderKind::InternalShim {
+                    component: "win32/files".into(),
+                },
+                provider_symbol: ImportSymbol::Name("CreateFileA".into()),
+                resolved_name: None,
+            },
+        );
+
+        let resolved = audited_symbol_json(
+            &Symbol::Name("CreateFileA".into()),
+            None,
+            registry.resolve("KERNEL32.DLL", &ImportSymbol::Name("CreateFileA".into())),
+        );
+        assert!(resolved.contains("\"resolution\":\"resolved\""));
+        assert!(resolved.contains("\"provider_class\":\"internal-shim\""));
+        assert!(resolved.contains("\"provider_component\":\"win32/files\""));
+
+        let missing_symbol = audited_symbol_json(
+            &Symbol::Name("CreateFileW".into()),
+            None,
+            registry.resolve("KERNEL32.DLL", &ImportSymbol::Name("CreateFileW".into())),
+        );
+        assert!(missing_symbol.contains("\"reason\":\"symbol_not_registered\""));
+
+        let missing_module = audited_symbol_json(
+            &Symbol::Ordinal(5300),
+            None,
+            registry.resolve("MFC42.DLL", &ImportSymbol::Ordinal(5300)),
+        );
+        assert!(missing_module.contains("\"reason\":\"module_not_registered\""));
+        assert!(missing_module.contains("\"ordinal\":5300"));
+    }
 
     #[test]
     fn preserves_ordinal_imports_as_ordinals() {
