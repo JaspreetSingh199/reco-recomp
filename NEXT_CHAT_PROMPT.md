@@ -297,8 +297,7 @@ Retail disassembly supplied by the user for `0x004c6140..0x004c6180` confirms th
 - `0x004c614f: 64 A1 00 00 00 00` — `MOV EAX, FS:[0]`
 - `0x004c6155: 50` — `PUSH EAX`
 - `0x004c6156: 64 89 25 00 00 00 00` — `MOV DWORD PTR FS:[0], ESP`
-- `0x004c615d: 83 C4 98` — `ADD ESP, -0x68`
-- `0x004c6160..0x004c6162` — `PUSH EBX/ESI/EDI`
+- `0x004c615d: 83 C4 98` — `ADD ESP, -0x68`- `0x004c6160..0x004c6162` — `PUSH EBX/ESI/EDI`
 - `0x004c6163: 89 65 E8` — next memory store, not yet implemented.
 
 The CPU's FS store writes to the guest TEB region; `GuestMemory::write_u32` now permits validated writes to either the guest stack or TEB. `ADD ESP, imm8` sign-extends the immediate and rejects a resulting ESP outside the allocated guest stack. The redundant dedicated `0x55` PUSH EBP arm was removed because the generic `0x50..=0x57` implementation already handles it.
@@ -597,7 +596,6 @@ cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.
 Expected test count is 38 if the three new mapping tests compile and all previous 35 tests remain. This is an expectation only; report the actual result.
 
 ## PE32 parser hardening — original plan (superseded by implementation below)
-
 Commit `0da8c75` adds `runtime/docs/PE32_VALIDATION_CONTRACT.md`. This is the normative contract for the parser → mapper → guest-memory boundary. Read it before changing loader code.
 
 The current branch head before the contract commit was `bf4b616`; the contract commit is now on `runtime/v0-bootstrap`.
@@ -897,8 +895,7 @@ Additional inspection of the supplied installer redistributable found:
 - `_adjust_fdiv`: export ordinal 155, RVA `0x40604`, located in the DLL `.data` virtual zero-fill tail. It is an exported data variable, not a callable function; initial mapped value is zero.
 
 The runtime uses separate guest-owned data slots:
-- `_fmode`: `0x7ffdc000`
-- `_commode`: `0x7ffdc004`
+- `_fmode`: `0x7ffdc000`- `_commode`: `0x7ffdc004`
 - `_adjust_fdiv`: `0x7ffdc008`
 
 Implemented:
@@ -1197,7 +1194,6 @@ Validation:
 - `cargo test --all-targets`: 68 passed, 0 failed
 - `cargo build --release`: succeeded
 - Retail probe now executes **24,082 instructions**, still prints DirectDraw enumeration output, passes DirectDrawCreate/QueryInterface/GetCaps/GetAvailableVidMem/SetCooperativeLevel, and stops at:
-
 ```text
 EIP: 0x5f409db1 (MFC42.DLL)
 error: provider invocation ... USER32.dll!CreateWindowExA: UnimplementedProvider
@@ -1498,7 +1494,6 @@ Current branch head: 517f386a5cefc19911a95820f3ce367e6b4c8f86.
 
 Latest code-changing commit d570d3af passed rustfmt, all tests, and release build. The commits after it are documentation-only.
 
-
 ## Reco continuation snapshot — 2026-12-21 00:08 IST
 
 This section is the latest authoritative handoff. Earlier append-only sections below it may contain older branch-head values; use this snapshot for the current state.
@@ -1693,3 +1688,101 @@ The uploaded main PE's missing-media branch at `0x0042e75c` has now been traced 
 
 Updated evidence: `runtime/docs/RETAIL_CD_MEDIA_LOOKUP.md`.
 No executable was run; no runtime source, installer, retail binary, Wine prefix, or user installation was modified.
+
+## Recoil 24-hour challenge — Round 2 kickoff — 2026-12-21
+
+The user has started a new 24-hour sprint with the explicit goal of reaching a **genuinely playable first single-player mission**, not full-game parity. The previous 24-hour attempt did not reach a playable game; do not rewrite that history. This round is an aggressive vertical-slice attempt.
+
+### Sprint priorities
+
+1. Re-establish the natural retail startup path and reach the genuine main menu.
+2. Get real keyboard/mouse interaction through the game’s actual input path.
+3. Start one single-player mission and reach interactive gameplay.
+4. Stabilize only the path required for that mission.
+
+### Scope cuts allowed
+
+- Single-player only; multiplayer/networking is out of scope unless startup demonstrably requires a minimal DirectPlay interface.
+- One known display mode/resolution and the simplest working rendering path.
+- Audio may be disabled or left unsupported if the game can reach playable state without it.
+- Implement only APIs and instruction forms observed on the chosen startup/mission path.
+- Avoid broad Win32 completeness, generalized compatibility work, and renderer modernization during this sprint.
+- Prefer narrow, evidence-backed shims over implementing unused API surface.
+
+### Non-negotiable correctness boundaries
+
+- Never fabricate successful API results, screen transitions, events, input, or gameplay.
+- No synthetic event injection counted as natural retail progress.
+- Keep exact import identity, guest-address semantics, fail-closed unsupported calls, and no host pointers in guest memory.
+- Never modify `main`, the retail executable, original media/assets, saves, or Wine prefix without explicit approval.
+- Preserve local changes, stashes, and diagnostic logs. Do not reset/clean the working tree.
+- Report actual test/probe output; do not infer local runtime validation from CI or static analysis.
+- A main-menu milestone requires a real framebuffer/screenshot showing the retail menu. A playable-mission milestone requires a real mission with functional input and simulation, not a placeholder.
+
+### Current verified baseline carried into this sprint
+
+- Repository: `JaspreetSingh199/reco-recomp`.
+- Active branch: `runtime/v0-bootstrap`; `main` remains untouched.
+- Last documented retail runtime milestone: 2,000,000 guest instructions, genuine splash artwork rendered through the retail GDI path, 1024x768x16 DirectDraw primary surface, 324,984 non-black pixels.
+- This is **not** the main menu. The recorded idle state has manager index `+0xc8 == -1`, event count `+0x144 == 0`, and no active screen.
+- The documented GitHub Actions validation baseline is 78 tests passing and a successful release build. This is not a fresh local run for the current sprint.
+- The previous handoff said the user's PC was unavailable. Current local working-tree state, local-only commits, and stashes therefore remain unknown. Before any pull or cleanup on the user's machine, inspect branch/status/reflog/stashes and preserve everything.
+- The user has supplied the retail `Recoil.exe` and installer/media archives in this conversation. These are available for static analysis here; that does not provide access to the user's local runtime checkout or prove a runtime probe can be run in this environment.
+
+### New static disassembly lead from the supplied retail Recoil.exe
+
+Static inspection of the uploaded main-game PE32 executable (image base `0x00400000`) refines the screen-manager initialization path:
+
+- At `0x00430e6d`, the caller compares a stack-local value against `0xff`. If it is greater, the branch at `0x00430e77` executes.
+- At `0x00430e83`, that branch writes `0x004f3ec8` to `0x004f3d6c`, which is the screen-manager object at `0x004f3ca8` plus offset `0xc4`.
+- The same branch calls `0x0048c0a0` with size `0x14`, callback `0x004344b0`, and argument `2`. Static disassembly of `0x0048c0a0` shows it allocates and links a callback record into a global list; exact scheduling semantics still need runtime confirmation.
+- The caller later reaches `0x00430ee3` and calls `0x0042e4d0` with manager ECX `0x004f3ca8`.
+- `0x0042e4d0` calls `0x0042e490`; `0x0042e490` calls `0x00442c10` and then `0x00417640`.
+- `0x00442c10` calls the manager vtable method at offset `+0xac`. If that method returns nonzero, it sets manager fields `+0xd0 = 1` and `+0xd4 = 0`, then calls `0x00443160` with the event object currently stored at manager `+0xc4` and a zero second argument. If the virtual method returns zero, it takes the alternate `+0xb0` / `+0x70` cleanup path.
+- `0x00443160` constructs a type-3 event record, appends it to the manager queue, increments manager `+0x144`, and invokes the event object's vtable method at `+0x8`. This makes the event object's validity and the virtual `+0xac` return value decisive observations.
+- The manager constructor at `0x00442c70` initializes `+0xc4 = 0`, `+0xc8 = -1`, clears the event queue fields, and installs vtable `0x004d2020`. The caller's `0x00430e83` assignment is therefore a concrete candidate for populating `+0xc4` before `0x0042e4d0`.
+- The callback at `0x004344b0` is a separate candidate event producer: it eventually queues event object `0x004f3e48` through `0x00443160`. Do not conflate that later callback event with the initial `+0xc4` event.
+
+These are static control-flow findings from the supplied executable, not proof that the branch executes in the current runtime. They sharpen the next trace rather than justify forcing the event.
+
+### Immediate next action when the runtime checkout is available
+
+Run the existing diagnostic probe from the active local checkout after inspecting its state and syncing safely:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git status -sb
+git branch --show-current
+git log -8 --oneline
+git stash list
+
+# Only after preserving/reviewing any local changes:
+git pull --ff-only origin runtime/v0-bootstrap
+
+cd runtime
+cargo fmt --check
+cargo test --all-targets
+cargo build --release
+
+set -lx RECOIL_API_TRACE 1
+set -lx RECOIL_EIP_TRACE 1
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe \\
+  --max-steps 2000000 \\
+  --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll" \\
+  2>&1 | tee /tmp/recoil-round2-startup.log
+```
+
+Inspect these points in order:
+
+1. Does the branch at `0x00430e77` execute, and is manager `+0xc4` set to `0x004f3ec8` at `0x00430ee3`?
+2. Does `0x00442c10` execute? What exact vtable target is at manager vtable `+0xac`, and what EAX value returns at `0x00442c3f`?
+3. Does `0x00443160` execute? Is the event object pointer valid, does its vtable `+0x8` call succeed, and does `+0x144` increment?
+4. Does the event dispatcher consume the type-3 event? Which event object's virtual `+0x0c` method runs, and does manager `+0xc8` change from `-1`?
+5. Is callback `0x00409180` reached naturally, and does it enqueue its separate `0x004f3e78` event?
+6. Only if the trace actually reaches `0x00430d80` / `0x00430da2`, investigate OLE32/DirectPlay. Do not blame DirectPlay based on the idle poller alone.
+
+The current `RECOIL_EIP_TRACE` implementation already reads mapped guest state through `self.read_mem(mapped, ...)` and watches `0x00430ee3`, `0x0042e4d0`, `0x0042e490`, `0x00442c10`, `0x00442c3f`, `0x00443160`, and `0x004432e8`. It does not currently watch `0x00430e83`; add that single watchpoint if the `+0xc4` write is not sufficiently clear from the later state dump. The trace already logs the manager's `+0xc4`, `+0xc8`, `+0xd0`, `+0xd4`, `+0x144`, and candidate event-object first DWORDs.
+
+### Sprint execution rule
+
+At every blocker, ask: "What is the smallest evidence-backed implementation that gets this exact retail path to the next real milestone?" Do not broaden the implementation unless the trace proves it is required. Keep this handoff current with actual commands, outputs, commits, and screenshots.
