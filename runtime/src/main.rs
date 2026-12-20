@@ -300,7 +300,7 @@ fn import_key(symbol: &Symbol) -> ImportSymbol {
 
 fn import_symbol_json(symbol: &ImportSymbol) -> String {
     match symbol {
-        ImportSymbol::Name(name) => format!("{{\"kind\":\"name\",\"name\":\"{}\"", esc(name)),
+        ImportSymbol::Name(name) => format!("{{\"kind\":\"name\",\"name\":\"{}\"}}", esc(name)),
         ImportSymbol::Ordinal(ordinal) => format!("{{\"kind\":\"ordinal\",\"ordinal\":{ordinal}}}"),
     }
 }
