@@ -1647,3 +1647,10 @@ Follow-up disassembly of the other callers refined the interpretation:
 Updated evidence is in `runtime/docs/RETAIL_CD_MEDIA_LOOKUP.md`.
 
 Latest branch HEAD after this refinement: `0ce62cdd358686511686fffcc3e881189f6df320` (documentation-only). No runtime source changes; `main` untouched.
+
+
+### Installer cabinet inventory refinement
+
+A static string inventory of the uploaded 235 MiB `data1.cab` confirms it contains names for `intro_01.avi`, the other mission/logo AVI files, a `video` directory marker, ZBD world/animation/texture assets, and sound packs. This confirms the installer cabinet includes references to the media/assets; it does not establish which components a Typical install selects or prove successful extraction. Full note: `runtime/docs/RETAIL_CD_MEDIA_LOOKUP.md`.
+
+Latest branch HEAD: `0588cab4b1d63232a6ba3e1a08da3fcf5a4c5283` (documentation-only). No runtime source changed.
