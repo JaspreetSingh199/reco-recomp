@@ -231,3 +231,30 @@ Local validation also exposed:
 - Rust dead-code warnings are non-fatal.
 
 Next: pull the test-budget fix, run `cargo fmt` to format the active checkout, then rerun formatting check, tests, release build, and `boot-probe`. Preserve the old `reco-recomp_` checkout unchanged.
+
+## Guest stack RAM + initial FS/TEB support — coded, local verification pending
+
+Commit `4ea36934ef610d87ce47512fbf023ef664c16818` on `runtime/v0-bootstrap` extends `runtime/src/cpu.rs`:
+
+- Replaces shadow-only PUSH behavior with a 64 KiB guest-addressable stack region. PUSH now writes little-endian values into guest RAM before updating ESP.
+- Adds a minimal TEB region at guest VA `0x7ffde000`; initializes `TEB.NtTib.ExceptionList` at offset 0 to `0xffffffff`, the empty x86 SEH-chain sentinel.
+- Adds `FS` base to CPU state and supports the specific first-startup instruction form `64 A1 disp32` (`MOV EAX, FS:[disp32]`). Address calculation is checked and guest reads must resolve to the mapped TEB region.
+- Probe output now reports EAX and FS base.
+- Adds tests for real guest stack writes and the initial `FS:[0]` read. Existing unsupported-instruction and executable-fetch tests remain.
+
+This is deliberately not full TEB, TLS, SEH, or general segment support. Only the TEB field needed by the observed entrypoint instruction is initialized. Stack and TEB are isolated guest RAM regions; arbitrary guest memory accesses and writes outside the stack are rejected.
+
+Local verification has NOT yet been run. Next commands from the active checkout:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+cd runtime
+cargo fmt
+cargo fmt --check
+cargo test
+cargo build --release
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
+```
+
+Inspect the next stop address/opcode and actual register state. Do not claim the FS/TEB change works on retail until the user runs the probe. Preserve `reco-recomp_` unchanged.
