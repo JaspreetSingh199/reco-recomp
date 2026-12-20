@@ -663,7 +663,8 @@ mod pe_hardening_tests {
         put32(&mut b, 0x200, 0x1040);
         put32(&mut b, 0x20c, 0x1030);
         put32(&mut b, 0x210, 0x1050);
-        b[0x230..0x240].fill(b'X');
+        // Fill the rest of the file-backed section so no implicit zero byte terminates the name.
+        b[0x230..0x400].fill(b'X');
         let pe = Pe::parse(&b).unwrap();
         assert!(pe.imports().unwrap_err().contains("unterminated import DLL name"));
     }
