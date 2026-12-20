@@ -140,6 +140,7 @@ pub enum InternalProvider {
     CrtStrtok,
     CrtStrncmp,
     CrtAtoi,
+    CrtVsprintf,
     DdrawEnumerateA,
     DdrawCreate,
     DdrawMethod(u8),
@@ -154,6 +155,7 @@ pub enum InternalProvider {
     UserSetMenu,
     UserRemoveMenu,
     UserGetSubMenu,
+    UserSetWindowTextA,
     UserSetWindowsHookExA,
     UserUnhookWindowsHookEx,
     UserFindWindowA,
@@ -699,11 +701,7 @@ fn open_guest_file(
     }
 }
 
-fn read_vararg_u32(
-    io: &dyn GuestIo,
-    frame: &GuestCallFrame,
-    index: usize,
-) -> Result<u32, DispatchError> {
+fn read_vararg_u32(io: &dyn GuestIo, vararg_base: u32, index: usize) -> Result<u32, DispatchError> {
     if index > 256 {
         return Err(DispatchError::GuestIo(
             "format argument index exceeds safety limit".into(),
@@ -713,8 +711,7 @@ fn read_vararg_u32(
         .ok()
         .and_then(|value| value.checked_mul(4))
         .ok_or_else(|| DispatchError::GuestIo("format argument offset overflow".into()))?;
-    let address = frame
-        .argument_base
+    let address = vararg_base
         .checked_add(offset)
         .ok_or_else(|| DispatchError::GuestIo("format argument address overflow".into()))?;
     io_u32(io, address)
@@ -722,7 +719,7 @@ fn read_vararg_u32(
 
 fn format_guest_string(
     io: &dyn GuestIo,
-    frame: &GuestCallFrame,
+    vararg_base: u32,
     first_vararg_index: usize,
     format: &str,
 ) -> Result<String, DispatchError> {
@@ -812,7 +809,7 @@ fn format_guest_string(
         };
         let piece = match conversion {
             's' => {
-                let pointer = read_vararg_u32(io, frame, vararg)?;
+                let pointer = read_vararg_u32(io, vararg_base, vararg)?;
                 vararg += 1;
                 let mut value = if pointer == 0 {
                     "(null)".to_owned()
@@ -827,13 +824,13 @@ fn format_guest_string(
                 pad(value, width, left, false, false)
             }
             'c' => {
-                let value = read_vararg_u32(io, frame, vararg)?;
+                let value = read_vararg_u32(io, vararg_base, vararg)?;
                 vararg += 1;
                 let ch = (value as u8) as char;
                 pad(ch.to_string(), width, left, false, false)
             }
             'd' | 'i' => {
-                let value = read_vararg_u32(io, frame, vararg)? as i32;
+                let value = read_vararg_u32(io, vararg_base, vararg)? as i32;
                 vararg += 1;
                 let mut text = value.to_string();
                 if value >= 0 {
@@ -846,7 +843,7 @@ fn format_guest_string(
                 pad(text, width, left, zero_pad, true)
             }
             'u' | 'x' | 'X' | 'p' => {
-                let value = read_vararg_u32(io, frame, vararg)?;
+                let value = read_vararg_u32(io, vararg_base, vararg)?;
                 vararg += 1;
                 let text = match conversion {
                     'x' => format!("{value:x}"),
@@ -857,8 +854,8 @@ fn format_guest_string(
                 pad(text, width, left, zero_pad, true)
             }
             'f' | 'g' => {
-                let low = read_vararg_u32(io, frame, vararg)? as u64;
-                let high = read_vararg_u32(io, frame, vararg + 1)? as u64;
+                let low = read_vararg_u32(io, vararg_base, vararg)? as u64;
+                let high = read_vararg_u32(io, vararg_base, vararg + 1)? as u64;
                 vararg += 2;
                 let value = f64::from_bits(low | (high << 32));
                 let digits = precision.unwrap_or(6);
@@ -2386,7 +2383,7 @@ impl GuestCallRegistry {
                 let stream = frame.arguments[0];
                 let format_pointer = frame.arguments[1];
                 let format = read_guest_string_raw(io, format_pointer)?;
-                let format = format_guest_string(io, &frame, 2, &format)?;
+                let format = format_guest_string(io, frame.argument_base, 2, &format)?;
                 match crt.file_handles.get_mut(&stream) {
                     Some(handle) if handle.writable => {
                         handle.file.write_all(format.as_bytes()).map_err(|error| {
@@ -2405,7 +2402,7 @@ impl GuestCallRegistry {
             InternalProvider::CrtPrintf => {
                 let format_pointer = frame.arguments[0];
                 let format = read_guest_string_raw(io, format_pointer)?;
-                let format = format_guest_string(io, &frame, 1, &format)?;
+                let format = format_guest_string(io, frame.argument_base, 1, &format)?;
                 print!("{format}");
                 let _ = std::io::stdout().flush();
                 Ok(ProviderReturn::U32(format.len() as u32))
@@ -2636,7 +2633,7 @@ impl GuestCallRegistry {
                 let buffer = frame.arguments[0];
                 let format_pointer = frame.arguments[1];
                 let format = read_guest_string_raw(io, format_pointer)?;
-                let formatted = format_guest_string(io, &frame, 2, &format)?;
+                let formatted = format_guest_string(io, frame.argument_base, 2, &format)?;
                 if buffer != 0 {
                     io.write_bytes(buffer, formatted.as_bytes())
                         .map_err(DispatchError::GuestIo)?;
@@ -2908,6 +2905,23 @@ impl GuestCallRegistry {
                 let result = (value * sign) as i32;
                 Ok(ProviderReturn::U32(result as u32))
             }
+            InternalProvider::CrtVsprintf => {
+                let buffer = frame.arguments[0];
+                let format_pointer = frame.arguments[1];
+                let vararg_base = frame.arguments[2];
+                let format = read_guest_string_raw(io, format_pointer)?;
+                let formatted = format_guest_string(io, vararg_base, 0, &format)?;
+                if buffer != 0 {
+                    io.write_bytes(buffer, formatted.as_bytes())
+                        .map_err(DispatchError::GuestIo)?;
+                    let end = buffer
+                        .checked_add(formatted.len() as u32)
+                        .ok_or_else(|| DispatchError::GuestIo("vsprintf overflow".into()))?;
+                    io.write_bytes(end, &[0]).map_err(DispatchError::GuestIo)?;
+                }
+                Ok(ProviderReturn::U32(formatted.len() as u32))
+            }
+            InternalProvider::UserSetWindowTextA => Ok(ProviderReturn::U32(1)),
             InternalProvider::UnimplementedTrap => {
                 Err(DispatchError::UnimplementedProvider(identity.clone()))
             }
@@ -3184,6 +3198,42 @@ pub fn register_bootstrap_crt(registry: &mut GuestCallRegistry) -> Result<(), St
         ),
         ("atoi", 0x7ffe_0288u32, 1usize, InternalProvider::CrtAtoi),
         ("atol", 0x7ffe_028cu32, 1usize, InternalProvider::CrtAtoi),
+        (
+            "_ismbcdigit",
+            0x7ffe_0290u32,
+            1usize,
+            InternalProvider::CrtCtype(CtypeKind::Digit),
+        ),
+        (
+            "_ismbcspace",
+            0x7ffe_0294u32,
+            1usize,
+            InternalProvider::CrtCtype(CtypeKind::Space),
+        ),
+        (
+            "_ismbcalpha",
+            0x7ffe_0298u32,
+            1usize,
+            InternalProvider::CrtCtype(CtypeKind::Alpha),
+        ),
+        (
+            "_ismbcupper",
+            0x7ffe_029cu32,
+            1usize,
+            InternalProvider::CrtCtype(CtypeKind::Upper),
+        ),
+        (
+            "_ismbclower",
+            0x7ffe_02a0u32,
+            1usize,
+            InternalProvider::CrtCtype(CtypeKind::Lower),
+        ),
+        (
+            "vsprintf",
+            0x7ffe_02a4u32,
+            3usize,
+            InternalProvider::CrtVsprintf,
+        ),
     ] {
         registry.register_internal(
             ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name(name.into())),
@@ -3360,6 +3410,12 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
             0x7ffe_0284u32,
             2usize,
             InternalProvider::UserGetSubMenu,
+        ),
+        (
+            "SetWindowTextA",
+            0x7ffe_02a8u32,
+            2usize,
+            InternalProvider::UserSetWindowTextA,
         ),
         (
             "RegisterClassA",

@@ -1223,3 +1223,13 @@ Validation:
 - Retail probe: **26,449 instructions**, final EIP `0x5f401ddd`, stops fail-closed at `MSVCRT.dll!_ismbcdigit` (UnimplementedProvider). DirectDraw enumeration, DirectDrawCreate/SetCooperativeLevel, MFC `WinMain`, `CreateWindowExA`, CBT hook, window subclassing, and menu APIs have executed.
 
 Next blocker/task: implement `_ismbcdigit` (and nearby `_ismbcspace`-style ctype helpers) using the existing ctype provider; continue the retail probe and handle the next observed boundary. Also revisit real `WM_NCCREATE`/`WM_CREATE` delivery and provider-target callbacks when the trace demonstrates message handling is required.
+
+## CRT ctype/vsprintf and window text/menu follow-up — 2026-12-20
+
+- Added observed MBCS ctype providers (`_ismbcdigit`, `_ismbcspace`, `_ismbcalpha`, `_ismbcupper`, `_ismbclower`) using the existing CtypeKind implementation.
+- Reworked printf formatting vararg access so `MSVCRT.dll!vsprintf` reads from a guest `va_list` pointer; printf/fprintf/sprintf behavior preserved.
+- Added `USER32.dll!SetWindowTextA` (returns TRUE).
+- Verified `CBT_CREATEWND` layout remains `{ lpcs, hwndInsertAfter }` (8 bytes) and `CREATESTRUCTA` remains 48 bytes; the previously noted layout concern was already correct in code.
+- Retail probe now executes **26680 instructions**, EIP **0x00430551**, stopping fail-closed at `USER32.dll!CheckMenuItem` (UnimplementedProvider).
+- Tests: 69 passed; release build succeeded; formatting checked.
+- Next exact task: implement observed menu/message-loop API(s) starting with `CheckMenuItem` (and any `EnableMenuItem`/`GetMenu`/`ShowWindow` calls reached), then continue toward DirectDraw surface creation/display mode and first frame.
