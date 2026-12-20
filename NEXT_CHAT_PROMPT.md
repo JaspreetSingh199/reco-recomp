@@ -338,3 +338,32 @@ The retail disassembly supplied by the user shows:
 - `0x004c616f: ff 15 7c c5 4c 00` — indirect call through IAT; not yet implemented and requires a valid provider/call boundary.
 
 Local validation of commits `cac6f31`, `a3bc1c0`, `43dfba4`, and `507a26d` is pending. Pull latest and run `cargo fmt`, `cargo fmt --check`, `cargo test`, `cargo build --release`, and retail `boot-probe`. Expected test count is 24 if all preceding tests remain intact. Do not claim the SEH write or new stack-local store works on the retail path until locally validated. The next implementation candidate after verification is the exact `C7 45 FC imm32` stack-local immediate store; then stop before the IAT-indirect call until the call ABI and provider strategy are explicit.
+
+
+## Retail stack-local immediate store — coded, local verification pending
+
+Commit `966d0a7` on `runtime/v0-bootstrap` adds the exact next observed retail instruction form:
+
+- `C7 45 disp8 imm32`: `MOV DWORD PTR [EBP+sign_extended_disp8], imm32`.
+- ModRM is restricted to `0x45`; the displacement is sign-extended and effective-address arithmetic is checked.
+- The immediate is fetched from the instruction stream and written only through the bounded guest stack/TEB memory model.
+- Unsupported ModRM forms stop without advancing EIP. Invalid guest destinations fail closed without advancing EIP or incrementing the instruction count.
+- Added tests for a valid EBP-relative immediate store and rejection of an unmapped destination.
+
+The user has locally verified the previous slice through the retail prologue: 24 tests passed, release build succeeded, and the retail probe executed 13 instructions before stopping at `0x004c6166` on opcode `0xc7`. The observed instruction bytes are `C7 45 FC 00 00 00 00`, so this implementation targets that exact instruction form.
+
+Local verification of commit `966d0a7` is pending. Run:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+git log -5 --oneline
+cd runtime
+cargo fmt
+cargo fmt --check
+cargo test
+cargo build --release
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
+```
+
+Expected test count: 26. The retail probe should advance past `0x004c6166` and then encounter the already-supported `PUSH 2` at `0x004c616d`. The next instruction is the indirect IAT call at `0x004c616f`; do not execute it until guest call/return semantics, calling convention, IAT provider dispatch, and API boundary are deliberately designed. Do not infer a successful API call or game boot from instruction-level progress.
