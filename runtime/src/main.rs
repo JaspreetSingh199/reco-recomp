@@ -1,3 +1,5 @@
+mod compat;
+
 use std::{collections::BTreeMap, env, fs, path::Path, process};
 
 #[derive(Debug, Clone)]
