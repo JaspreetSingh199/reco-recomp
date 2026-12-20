@@ -2547,9 +2547,11 @@ impl Cpu {
             0x98 | 0x99 => {
                 if opcode == 0x98 {
                     if operand_override {
-                        let value = self.state.eax as u16 as i16 as i32 as u32;
-                        self.state.eax = (self.state.eax & 0xffff_0000) | (value & 0xffff);
+                        // 66 98 = CBW: sign-extend AL into AX, preserving upper 16 bits.
+                        let ax = (self.state.eax as u8 as i8 as i16) as u16;
+                        self.state.eax = (self.state.eax & 0xffff_0000) | u32::from(ax);
                     } else {
+                        // 98 = CWDE: sign-extend AX into EAX.
                         self.state.eax = self.state.eax as i16 as i32 as u32;
                     }
                 } else if operand_override {
@@ -4092,5 +4094,138 @@ mod tests {
         assert_eq!(cpu.state.eip, return_address);
         assert_eq!(cpu.state.eax, 0);
         assert!(!crt.window_proc.contains_key(&hwnd));
+    }
+
+    #[test]
+    fn cbw_sign_extends_al_into_ax_only() {
+        let mut mapped = image(&[0x66, 0x98, 0x66, 0x98, 0x98]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5680;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0x1234_ff80);
+        cpu.state.eax = 0xdead_007f;
+        cpu.state.eip = 0x0040_1002;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xdead_007f);
+        cpu.state.eax = 0x0000_8001;
+        cpu.state.eip = 0x0040_1004;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xffff_8001);
+    }
+
+    #[test]
+    fn get_username_reports_required_size_and_writes_guest_buffer() {
+        let mut mapped = dispatch_image(0x7ffe_03c0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_advapi32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "ADVAPI32.dll",
+            super::super::compat::ImportSymbol::Name("GetUserNameA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let buffer = 0x7fff_ee00u32;
+        let size_ptr = 0x7fff_eef0u32;
+        cpu.memory.write_u32(size_ptr, 32).unwrap();
+        cpu.push(size_ptr).unwrap();
+        cpu.push(buffer).unwrap();
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.memory.read_u32(size_ptr).unwrap(), 7);
+        assert_eq!(&cpu.memory.read_slice(buffer, 7).unwrap(), b"Recoil\0");
+
+        let mut small_mapped = dispatch_image(0x7ffe_03c0);
+        let mut small_cpu = Cpu::new(&small_mapped, 0x7fff_f000).unwrap();
+        let small_buffer = 0x7fff_ed00u32;
+        let small_size = 0x7fff_edf0u32;
+        small_cpu.memory.write_u32(small_size, 3).unwrap();
+        small_cpu.push(small_size).unwrap();
+        small_cpu.push(small_buffer).unwrap();
+        let mut small_crt = CrtState::default();
+        small_cpu
+            .run_with_dispatch(&mut small_mapped, 1, &registry, &slots, &mut small_crt)
+            .unwrap();
+        assert_eq!(small_cpu.state.eax, 0);
+        assert_eq!(small_cpu.memory.read_u32(small_size).unwrap(), 7);
+        assert_eq!(small_crt.last_error, 122);
+    }
+
+    #[test]
+    fn system_parameters_info_writes_work_area_rect() {
+        let mut mapped = dispatch_image(0x7ffe_02e0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_user32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "USER32.dll",
+            super::super::compat::ImportSymbol::Name("SystemParametersInfoA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let rect = 0x7fff_ee00u32;
+        cpu.push(0).unwrap();
+        cpu.push(rect).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(0x30).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        assert_eq!(cpu.memory.read_u32(rect).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 4).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 8).unwrap(), 1024);
+        assert_eq!(cpu.memory.read_u32(rect + 12).unwrap(), 768);
+    }
+
+    #[test]
+    fn directdraw_create_surface_creates_guest_surface_object() {
+        let target = super::super::dispatch::ddraw_method_provider_address(6);
+        let mut mapped = dispatch_image(target);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("__com_IDirectDraw_CreateSurface".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let description = 0x7fff_ee00u32;
+        let output = 0x7fff_eef0u32;
+        // DDSURFACEDESC: 640x480 16-bit offscreen plain surface.
+        cpu.memory.write_u32(description, 120).unwrap();
+        cpu.memory
+            .write_u32(description + 4, 0x0001 | 0x0002 | 0x0004 | 0x1000)
+            .unwrap();
+        cpu.memory.write_u32(description + 8, 480).unwrap();
+        cpu.memory.write_u32(description + 12, 640).unwrap();
+        cpu.memory.write_u32(description + 76, 0x40).unwrap();
+        cpu.memory.write_u32(description + 84, 16).unwrap();
+        cpu.memory.write_u32(description + 104, 0x40).unwrap();
+        cpu.memory.write_u32(output, 0).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(output).unwrap();
+        cpu.push(description).unwrap();
+        cpu.push(0x7000_0000).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        let surface = cpu.read_guest_u32(output).unwrap();
+        assert_ne!(surface, 0);
+        let vtable = cpu.read_guest_u32(surface).unwrap();
+        assert_eq!(cpu.read_guest_u32(surface + 4).unwrap(), 1);
+        assert_eq!(
+            cpu.read_guest_u32(vtable).unwrap(),
+            super::super::dispatch::ddraw_surface_method_provider_address(0)
+        );
+        let created = crt.ddraw.surfaces.get(&surface).unwrap();
+        assert_eq!((created.width, created.height, created.bpp), (640, 480, 16));
+        assert_eq!(created.pitch, 1280);
+        assert_ne!(created.pixels, 0);
     }
 }
