@@ -124,3 +124,18 @@ The same executable contains a named RT_BITMAP resource:
 - Pixel data: 307,200 bytes
 
 The extracted DIB visibly contains Recoil title artwork, vehicles, and Electronic Arts / Zipper Interactive branding. The retail API trace also records USER32 LoadBitmapA being called with the resource name GAMEBMP from the main executable during the painting path. This confirms the runtime reaches the resource-loading call; it does not by itself prove the bitmap was fully blitted to the framebuffer in that particular trace.
+
+
+## Observed retail menu API sequence
+
+The OpenCode API trace records the executable's menu setup sequence:
+
+- LoadMenuA returns at 0x004303d1 for the named MYMENU resource.
+- SetMenu returns at 0x004303f5 with window handle 0x70000018 and menu handle 0x72000010.
+- RemoveMenu returns at 0x0043045b with arguments (0x72000010, 1, 0x400), i.e. root menu position 1 with MF_BYPOSITION.
+- GetSubMenu returns at 0x00430466 with arguments (0x72000010, 2).
+- A second RemoveMenu returns at 0x00430478 with arguments (0x7200000c, 0x9c4e, 0).
+
+There is an unresolved consistency question: the decoded MYMENU root order is Game, Campaigns, Options, Help. Removing root position 1 should remove Campaigns; the subsequent zero-based GetSubMenu position 2 would then select Help, while command 0x9c4e (Fullscreen) belongs to Options. The trace records API call arguments/return addresses, not provider return values, so it does not prove that the first removal succeeded or that GetSubMenu returned the expected submenu.
+
+Do not silently reorder the resource or change GetSubMenu semantics to compensate. When the PC is available, add temporary result logging for RemoveMenu/GetSubMenu and inspect the resulting root/submenu contents. This may be an original game quirk, a conditional menu path, or a remaining menu-model issue.
