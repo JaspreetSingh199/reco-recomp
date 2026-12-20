@@ -1929,3 +1929,17 @@ Interpretation order:
 5. Pending count increment/decrement plus screen-index transition determine whether the event is enqueued, consumed and selects a screen. If the queue drains but `+0xc8` stays `-1`, inspect the actual callback/type-3 handler. If the producer never runs, follow its caller/guard. Do not force the event, screen index, or DirectPlay success.
 
 The trace additions are diagnostic-only. They do not synthesize events or alter guest state. Keep `main` untouched and retain the Round 2 goal: one genuinely playable single-player mission.
+
+
+### Instrumentation CI result
+
+GitHub Actions run `50671475924` for source commit `8ed4f205a5af096eab074043e4fbd8d1c6341222` has now completed successfully:
+- `cargo fmt`: passed.
+- `cargo fmt --check`: passed.
+- `cargo test --all-targets`: **78 passed, 0 failed**.
+- `cargo build --release`: passed.
+- Release build still reports existing unused/dead-code warnings; no new compile/test failure was reported.
+
+Run: https://github.com/JaspreetSingh199/reco-recomp/actions/runs/50671475924
+
+This is CI validation only. It does not run the uploaded retail executable or answer any of the five runtime questions. The latest trace code is present on `runtime/v0-bootstrap`; local checkout sync and the actual retail trace remain required.
