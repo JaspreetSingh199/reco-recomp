@@ -2,7 +2,8 @@
 //! execution boundary. Unsupported instructions stop cleanly; this is not a
 //! general-purpose 80386 emulator yet.
 
-use super::{image::MappedImage, Pe};
+use super::{dispatch::{CrtState, DispatchError, GuestCallFrame, GuestCallRegistry, ImportIdentity}, image::MappedImage, Pe};
+use std::collections::BTreeMap;
 use std::{fs, path::Path};
 
 const STACK_SIZE: usize = 0x1_0000;
@@ -181,6 +182,14 @@ impl Cpu {
 
     /// Executes one instruction from the explicitly supported bootstrap subset.
     pub fn step(&mut self, mapped: &MappedImage) -> Result<Option<StopReason>, String> {
+        self.step_inner(mapped, None)
+    }
+
+    fn step_inner(
+        &mut self,
+        mapped: &MappedImage,
+        dispatch: Option<(&GuestCallRegistry, &BTreeMap<u32, ImportIdentity>, &mut CrtState)>,
+    ) -> Result<Option<StopReason>, String> {
         let start = self.state.eip;
         let opcode = self.fetch_u8(mapped, start)?;
         let next = start.checked_add(1).ok_or("EIP overflow")?;
@@ -267,6 +276,47 @@ impl Cpu {
             0x90 => {
                 self.state.eip = next;
             }
+            0xff => {
+                // CALL r/m32, restricted to the observed absolute indirect form
+                // FF 15 disp32. Dispatch is never inferred from the pointer alone:
+                // the IAT slot must map to exact PE import metadata and a provider.
+                let modrm = self.fetch_u8(mapped, next)?;
+                if modrm != 0x15 {
+                    return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode }));
+                }
+                let slot_address = self.fetch_u32(mapped, next.checked_add(1).ok_or("EIP overflow")?)?;
+                let return_address = next.checked_add(5).ok_or("EIP overflow")?;
+                let Some((registry, slots, crt)) = dispatch else {
+                    return Err("indirect CALL blocked: no import dispatch context".into());
+                };
+                let identity = slots.get(&slot_address)
+                    .ok_or_else(|| format!("indirect CALL blocked: {slot_address:#010x} is not a known IAT slot"))?;
+                let target = mapped.read_u32_va(slot_address)?;
+                // Validate return fetch before mutating the guest stack.
+                mapped.read_executable_va(return_address, 1)?;
+                self.push(return_address)?;
+                let arg_address = self.state.esp.checked_add(4).ok_or("call argument address overflow")?;
+                let registration = registry.resolve_iat_target(identity, target)
+                    .map_err(|e| format!("import dispatch rejected {identity:?}: {e:?}"))?;
+                let argument_count = match registration.convention {
+                    super::dispatch::CallingConvention::Cdecl { argument_count } => argument_count,
+                };
+                let mut arguments = Vec::with_capacity(argument_count);
+                for index in 0..argument_count {
+                    let offset = u32::try_from(index).ok().and_then(|i| i.checked_mul(4))
+                        .ok_or("call argument offset overflow")?;
+                    let address = arg_address.checked_add(offset).ok_or("call argument address overflow")?;
+                    arguments.push(self.memory.read_u32(address)?);
+                }
+                let frame = GuestCallFrame { return_address, arguments };
+                registry.invoke(identity, target, &frame, crt)
+                    .map_err(|e: DispatchError| format!("provider invocation failed: {e:?}"))?;
+                // Internal providers return through the modeled guest boundary.
+                // RET consumes only the return address; cdecl arguments remain
+                // for the caller's subsequent ADD ESP, imm instruction.
+                self.adjust_esp(4)?;
+                self.state.eip = return_address;
+            }
             0x64 => {
                 // FS:[disp32] forms observed at the retail entrypoint.
                 let following = self.fetch_u8(mapped, next)?;
@@ -306,6 +356,22 @@ impl Cpu {
     pub fn run(&mut self, mapped: &MappedImage, max_steps: usize) -> Result<StopReason, String> {
         for _ in 0..max_steps {
             if let Some(reason) = self.step(mapped)? {
+                return Ok(reason);
+            }
+        }
+        Ok(StopReason::StepLimit)
+    }
+
+    pub fn run_with_dispatch(
+        &mut self,
+        mapped: &MappedImage,
+        max_steps: usize,
+        registry: &GuestCallRegistry,
+        slots: &BTreeMap<u32, ImportIdentity>,
+        crt: &mut CrtState,
+    ) -> Result<StopReason, String> {
+        for _ in 0..max_steps {
+            if let Some(reason) = self.step_inner(mapped, Some((registry, slots, crt)))? {
                 return Ok(reason);
             }
         }
