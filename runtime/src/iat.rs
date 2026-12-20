@@ -1,8 +1,58 @@
 //! IAT inspection and all-or-nothing binding transaction.
 
 use super::{
-    compat::ProviderAddress, import_key, ImportRegistry, MappedImage, Pe, Symbol,
+    compat::ProviderAddress, dispatch::{GuestCallRegistry, ImportIdentity},
+    import_key, ImportRegistry, MappedImage, Pe, Symbol,
 };
+
+
+#[derive(Debug, Clone)]
+pub struct ResolvedIatSlot {
+    pub slot_va: u32,
+    pub identity: ImportIdentity,
+    pub target: u32,
+}
+
+/// Binds only imports with an exact, explicitly registered guest provider.
+/// Unimplemented imports remain untouched and unresolved; they are not
+/// assigned guessed host addresses. Every selected slot is preflighted before
+/// the first write.
+pub fn bind_registered(
+    pe: &Pe<'_>,
+    mapped: &mut MappedImage,
+    registry: &GuestCallRegistry,
+) -> Result<Vec<ResolvedIatSlot>, String> {
+    let imports = pe.imports()?;
+    let mut staged = Vec::new();
+    for dll in &imports {
+        if dll.first_thunk_rva == 0 {
+            return Err(format!("{} has a zero FirstThunk RVA", dll.name));
+        }
+        for (index, symbol) in dll.symbols.iter().enumerate() {
+            let offset = u32::try_from(index).ok().and_then(|i| i.checked_mul(4))
+                .ok_or("IAT slot index overflow")?;
+            let slot_rva = dll.first_thunk_rva.checked_add(offset)
+                .ok_or("IAT slot RVA overflow")?;
+            let slot_va = mapped.preferred_base.checked_add(slot_rva)
+                .ok_or("IAT slot VA overflow")?;
+            let identity = ImportIdentity::new(&dll.name, import_key(symbol));
+            if let Some(provider) = registry.registration(&identity) {
+                mapped.validate_loader_fixup_va(slot_va, 4)
+                    .map_err(|e| format!("invalid IAT slot for {identity:?}: {e}"))?;
+                staged.push(ResolvedIatSlot {
+                    slot_va, identity, target: provider.address.0,
+                });
+            }
+        }
+    }
+    for slot in &staged {
+        mapped.validate_loader_fixup_va(slot.slot_va, 4)?;
+    }
+    for slot in &staged {
+        mapped.write_loader_fixup_u32_va(slot.slot_va, slot.target)?;
+    }
+    Ok(staged)
+}
 
 #[derive(Debug)]
 pub struct IatPlanEntry {
