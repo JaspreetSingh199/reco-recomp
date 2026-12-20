@@ -367,3 +367,39 @@ cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.
 ```
 
 Expected test count: 26. The retail probe should advance past `0x004c6166` and then encounter the already-supported `PUSH 2` at `0x004c616d`. The next instruction is the indirect IAT call at `0x004c616f`; do not execute it until guest call/return semantics, calling convention, IAT provider dispatch, and API boundary are deliberately designed. Do not infer a successful API call or game boot from instruction-level progress.
+
+
+## First retail IAT call identified — locally verified 2026-12-20
+
+The user pulled commit `081e4e9`, ran `cargo fmt`, `cargo fmt --check`, `cargo test` (26 passed), `cargo build --release`, and the retail `boot-probe`.
+
+Observed retail probe:
+- 15 instructions executed.
+- EIP stops at `0x004c616f`, opcode `0xff`.
+- ESP `0x7fffef74`, EBP `0x7fffeffc`, EAX `0xffffffff`.
+- The instruction is `FF 15 7C C5 4C 00`: `CALL DWORD PTR [0x004cc57c]`.
+- The preceding instruction at `0x004c616d` is `PUSH 2`.
+
+The uploaded retail `Recoil.exe` was inspected directly. Its PE32 import descriptor/thunks establish the exact import:
+- DLL: `MSVCRT.dll`
+- Symbol: `__set_app_type`
+- IAT slot VA: `0x004cc57c`; RVA: `0x000cc57c`
+- Import descriptor: OriginalFirstThunk RVA `0x000d8244`; FirstThunk RVA `0x000cc488`
+- The matching lookup thunk is at RVA `0x000d8338`; it points to IMAGE_IMPORT_BY_NAME RVA `0x000d88a6`.
+- The on-disk FirstThunk/IAT slot value is also `0x000d88a6`, an import-by-name RVA, **not a callable function VA**. The loader must resolve and replace this slot before a guest indirect call can execute. Never jump to this on-disk value.
+
+Microsoft's CRT documentation specifies `void __set_app_type(int at)`; enum values are unknown=0, console=1, GUI=2. The preceding `PUSH 2` therefore sets the CRT application type to GUI. Microsoft documents this as an internal/obsolete CRT startup function. References: Microsoft Learn `__set_app_type` (https://learn.microsoft.com/en-us/cpp/c-runtime-library/internal-set-app-type?view=msvc-170) and the legacy function documentation (https://learn.microsoft.com/en-us/previous-versions/ff770596(v=vs.140)).
+
+The call is a cdecl-style CRT call; the caller's next instruction at `0x004c6175` is `ADD ESP, 4`, consistent with caller cleanup of the single 4-byte argument. This is corroborating call-site evidence, not a complete general calling-convention implementation.
+
+### Next architecture milestone — import dispatch, not blind CALL execution
+
+Before implementing the retail `FF 15` call:
+1. Preserve exact import identity (DLL + name/ordinal) and IAT slot metadata from the PE import parser.
+2. Design explicit provider registration and guest-callable target addresses. The current registry is empty; no provider is callable yet.
+3. Establish the guest call frame: read the resolved IAT pointer, validate that it names an approved guest trampoline/provider, push the correct return VA, and transfer control through an explicit dispatch boundary.
+4. Implement a narrow internal CRT provider for `MSVCRT.dll!__set_app_type` only after the provider ABI and runtime CRT state are defined. It should accept the one 32-bit cdecl argument, record/validate app type 2, and return through the modeled guest boundary. Do not map arbitrary host DLL exports directly into guest addresses.
+5. Model the return path and let the caller execute `ADD ESP, 4`. Add focused tests for unresolved IAT rejection, exact provider identity, cdecl argument access/cleanup, return-address handling, and invalid provider targets.
+6. Keep unsupported imports fail-closed. Do not execute a raw on-disk IAT thunk value such as `0x000d88a6`.
+
+Do not claim the executable boots from this progress. The current retail probe stops before the first imported function; import binding, API dispatch, full CRT startup, and game initialization remain unimplemented.
