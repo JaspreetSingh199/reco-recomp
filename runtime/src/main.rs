@@ -270,7 +270,6 @@ impl<'a> Pe<'a> {
     }
 
     fn rva_cstr(&self, rva: u32, max_len: u32, what: &str) -> Result<String, String> {
-        let _requested_end = checked_u32_end(rva, max_len, what)?;
         let mut limit = max_len;
         if rva < self.size_headers {
             limit = limit.min(self.size_headers - rva);
