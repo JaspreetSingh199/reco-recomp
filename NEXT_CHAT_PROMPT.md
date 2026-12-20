@@ -2010,3 +2010,17 @@ If the manager stays at screen index `-1`, investigate in this order:
 6. Does the dispatcher write `0x004f3ec8` to the screen stack at `0x00442e8e` and subsequently expose a nonnegative screen index?
 
 Do not force any of these states. The immediate implementation task remains to finish the diagnostic and runtime code path so the local test can identify the real first failing condition.
+
+
+### CI result for callback and constructor diagnostics
+
+GitHub Actions run `50674299643` (run #87) for source commit `6cc676264c6bb741f701ba175cb7080058b7ac67` completed successfully:
+
+- Rust formatting application: passed.
+- `cargo fmt --check`: passed.
+- `cargo test`: passed.
+- Release build: passed.
+
+This validates the constructor/vtable trace addition as it existed in commit `6cc6762`. A subsequent tiny follow-up commit `c61dbcf893f3ed36c75a29e76b435db1714a9550` adds a post-write diagnostic at `0x0042e043` to prove the embedded object's vtable was actually stored; its CI run #89 is queued at the time of this handoff. Do not attribute run #87 to commit `c61dbcf`.
+
+The user does not currently have a PC running. Continue source/static work and check run #89. Do not ask for local runtime traces until the user says their PC is available.
