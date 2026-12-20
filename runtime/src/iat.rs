@@ -60,7 +60,7 @@ pub fn inspect(
                 .ok_or_else(|| format!("{} IAT slot VA overflow", dll.name))?;
             report.slot_count += 1;
 
-            let slot_error = mapped.validate_write_va(slot_va, 4).err();
+            let slot_error = mapped.validate_loader_fixup_va(slot_va, 4).err();
             let (provider_address, unresolved_reason) = if let Some(error) = slot_error {
                 report.invalid_slot_count += 1;
                 (None, Some(error))
@@ -132,7 +132,7 @@ pub fn bind_all(
             if binding.address.0 == 0 {
                 return Err(format!("provider address is null for {}!{}", dll.name, symbol_label(symbol)));
             }
-            mapped.validate_write_va(slot_va, 4)
+            mapped.validate_loader_fixup_va(slot_va, 4)
                 .map_err(|error| format!("invalid IAT destination for {}!{}: {error}", dll.name, symbol_label(symbol)))?;
             staged.push((slot_va, binding.address));
         }
@@ -145,10 +145,10 @@ pub fn bind_all(
 fn commit_staged(mapped: &mut MappedImage, staged: &[(u32, ProviderAddress)]) -> Result<(), String> {
     // Validate the entire write set before mutating the first byte.
     for (slot_va, _) in staged {
-        mapped.validate_write_va(*slot_va, 4)?;
+        mapped.validate_loader_fixup_va(*slot_va, 4)?;
     }
     for (slot_va, provider_address) in staged {
-        mapped.write_u32_va(*slot_va, provider_address.0)?;
+        mapped.write_loader_fixup_u32_va(*slot_va, provider_address.0)?;
     }
     Ok(())
 }
@@ -204,5 +204,15 @@ mod tests {
                       (0x0040_2000, ProviderAddress(0x7000_0004))];
         assert!(commit_staged(&mut mapped, &staged).is_err());
         assert_eq!(mapped.bytes, before);
+    }
+
+    #[test]
+    fn loader_transaction_can_fix_up_read_only_iat_section() {
+        let mut mapped = memory();
+        let staged = [(0x0040_2000, ProviderAddress(0x7000_1234))];
+        commit_staged(&mut mapped, &staged).unwrap();
+        assert_eq!(mapped.read_u32_va(0x0040_2000).unwrap(), 0x7000_1234);
+        assert!(!mapped.sections[1].writable);
+        assert!(mapped.write_u32_va(0x0040_2000, 0x1111_1111).is_err());
     }
 }
