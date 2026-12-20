@@ -465,3 +465,22 @@ Expected evidence sequence (not yet runtime-verified):
 5. Campaign/game-screen resource initialization only if the actual event path reaches those callbacks.
 
 If the first command doesn't route through the expected top-level window, inspect `CREATEWINDOW` logs and use the exact guest HWND with `RECOIL_INJECT_COMMAND_HWND`. Do not treat `MessageQueueEmpty` as a game failure; it means the guest returned to an idle message-pump boundary.
+
+
+## Screen transition gates are timer/animation updates, not arbitrary availability checks
+
+The helper called from screen vtable methods at `0x0042eac0`, `0x0042ec80), and `0x0042ee70` is `0x004630e0). Its IAT call at `0x004630e6` resolves to `WINMM!timeGetTime`; it converts milliseconds to seconds using the float constant `0.001` at `0x004d2580), then calls `0x00463000`.
+
+`0x00463000` is a timeline/animation controller:
+- If its current animation-node pointer at controller `+0x1c` is null, it returns EAX=0 immediately.
+- Otherwise it updates the current node using elapsed time and virtual callbacks.
+- When a node completes, it advances to the next node; its active/update path returns EAX=1.
+
+Consequences for screen routing:
+- The `0x0042eac0` method queues fallback screen `0x004f3e70` only when the route flag is zero **and** the animation controller at child `+8` reports no active animation (EAX=0). If an animation is active, the transition is deferred.
+- The `0x0042ee70` campaign-screen method queues game screen `0x004f3eb0` only when object state `+0x28` is zero and its animation controller at `+8` reports no active animation.
+- The `0x0042ec80` method similarly uses an animation controller at `+0x10` before queueing `0x004f3e70`.
+
+This means a missing immediate follow-on event can be intentional while an animation sequence is still active. The manager may be correctly waiting rather than failing to select a screen.
+
+Commits `4f16b82` and `d170268` add diagnostics for the EAX result of these animation gates. The latter corrects the object attribution so post-call volatile ECX is not treated as a stable this pointer; object state is captured at the pre-call boundary where available.
