@@ -2077,3 +2077,41 @@ The following GitHub Actions runs all completed successfully (formatting, tests,
 - Run #94, `50674751465`, commit `5aa4660132a1766bc004b67664a78d53563576df`.
 
 This validates the current CPU diagnostic changes through the ECX-based callback attribution fix. It does not validate retail execution, actual screen selection, or game playability.
+
+
+## New retail menu route discovery — 2026-12-21
+
+Parsed the retail `.rsrc` named menu `MYMENU` and correlated its command IDs to MFC `AFX_MSGMAP_ENTRY` records in `.rdata`:
+
+| Menu item | Command ID | Handler |
+|---|---:|---:|
+| Game → Start | `0x0068` | `0x00430740` |
+| Game → Multi Player Start | `0x9c53` | `0x00430d80` |
+| Campaign C1 | `0x9c55` | `0x00431270` |
+| Campaign C2 | `0x9c56` | `0x00431290` |
+| Campaign C3 | `0x9c57` | `0x004312b0` |
+| Campaign C4 | `0x9c58` | `0x004312d0` |
+| Campaign C5 | `0x9c59` | `0x004312f0` |
+| Campaign C6 | `0x9c5a` | `0x00431310` |
+
+This conclusively identifies `0x00430d80` as Multi Player Start, not normal Start. The normal single-player Start handler `0x00430740` clears globals `0x004f3df4` and `0x004f3ea8`, loads manager `0x004f3ca8`, then tail-jumps to `0x0042e490`. That calls manager update `0x00442c10), which invokes vtable `+0xac` and queues the manager's current event pointer via `0x00443160` when initialization succeeds.
+
+Manager vtable `0x004d09e0` slot `+0x58` is `0x0042e520`. That method performs resource/subsystem initialization, calls `0x004429d0`, and sets manager `+0xc4` to embedded child `manager + 0x1a0 = 0x004f3e48` at `0x0042e5fc`. The child has vtable `0x004d0b18), with acceptance callback `0x0042ea20` at slot `+0x0c`. This is the leading candidate for the screen requested by Game → Start, but exact UI role and runtime execution are unverified.
+
+Campaign handlers `0x00431270` through `0x00431310` pass selector values 1–6 and embedded child `manager + 0x1d8 = 0x004f3e80` to `0x0042e4d0`. That helper first updates the manager through `0x0042e490), stores the campaign selector at manager `+0x14c), then calls `0x00417770` with global campaign object `0x004f0cc0`. Further downstream campaign-to-mission flow remains to be mapped.
+
+Source commit `95410d369bd8e35dc07019d719945973e92f2c0c` adds trace points for:
+- Normal single-player Start handler entry and dispatch.
+- Default screen candidate initialization and manager event-slot assignment.
+- All six campaign menu handler entries and call arguments.
+- `0x0042e4d0` event request arguments and return from manager refresh.
+
+### Current next steps
+
+1. Check CI for `95410d369bd8e35dc07019d719945973e92f2c0c`.
+2. Trace static downstream behavior of `0x00417770`, `0x004177d0`, and global `0x004f0cc0` to identify campaign-to-mission loading.
+3. Identify how/when vtable slot `0x0042e520` is invoked by the normal window lifecycle; do not assume it executes merely because it is present in the vtable.
+4. Determine whether the current boot probe implements the Windows message pump and MFC command routing required to dispatch menu command `0x68`. If it does not, add a separate explicit host-side command-injection test mode only after validating call/return ABI and startup readiness. Label it a test harness, not natural UI input.
+5. Keep main untouched, don't modify retail assets or Wine prefix, and don't synthesize guest manager state.
+
+User's PC is unavailable. Continue static analysis/source implementation remotely; do not ask for a runtime trace until user says the PC is available.
