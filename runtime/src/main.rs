@@ -362,13 +362,18 @@ impl<'a> Pe<'a> {
         let function_bytes = function_count.checked_mul(4).ok_or("export function table size overflow")?;
         let name_bytes = name_count.checked_mul(4).ok_or("export name table size overflow")?;
         let ordinal_bytes = name_count.checked_mul(2).ok_or("export ordinal table size overflow")?;
-        let function_offset = if function_bytes == 0 { return Err("export function table is empty".into()); } else { self.rva_range(functions_rva, function_bytes)? };
+        if functions_rva == 0 || function_bytes == 0 { return Err("export function table is empty or has a null RVA".into()); }
+        if name_count > 0 && (names_rva == 0 || ordinals_rva == 0) {
+            return Err("export name or ordinal table has a null RVA".into());
+        }
+        let function_offset = self.rva_range(functions_rva, function_bytes)?;
         let name_offset = if name_bytes == 0 { None } else { Some(self.rva_range(names_rva, name_bytes)?) };
         let ordinal_offset = if ordinal_bytes == 0 { None } else { Some(self.rva_range(ordinals_rva, ordinal_bytes)?) };
         let index = (ordinal as u32).checked_sub(base).ok_or_else(|| format!("ordinal {ordinal} below export base {base}"))?;
         if index >= function_count { return Err(format!("ordinal {ordinal} outside export range")); }
         let function_rva = u32le(self.bytes, function_offset + index as usize * 4)?;
         if function_rva == 0 { return Err(format!("ordinal {ordinal} is an empty export slot")); }
+        if function_rva >= self.size_image { return Err(format!("ordinal {ordinal} export RVA {function_rva:#x} is outside SizeOfImage")); }
         if function_rva >= directory_rva && function_rva < directory_end {
             let remaining = directory_end - function_rva;
             return Ok(ExportResolution::Forwarder(self.rva_cstr(function_rva, remaining, "export forwarder")?));
