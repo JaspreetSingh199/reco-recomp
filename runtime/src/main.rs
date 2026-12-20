@@ -362,7 +362,7 @@ fn main() -> Result<(), String> {
     let mut a = env::args().skip(1);
     let first = a
         .next()
-        .ok_or("usage: recoil-runtime analyze <exe> [--manifest path] [--exports DLL=path]")?;
+        .ok_or("usage: recoil-runtime <analyze|map-pe|plan-iat|bind-iat> <exe>")?;
     let path = if first == "plan-iat" {
         let pe_path = a.next().ok_or("usage: recoil-runtime plan-iat <exe>")?;
         if a.next().is_some() {
@@ -389,6 +389,25 @@ fn main() -> Result<(), String> {
             println!("Status: BLOCKED; no IAT entries were modified.");
         } else {
             println!("Status: READY TO BIND; this command is inspection-only and did not modify the IAT.");
+        }
+        return Ok(());
+    } else if first == "bind-iat" {
+        let pe_path = a.next().ok_or("usage: recoil-runtime bind-iat <exe>")?;
+        if a.next().is_some() {
+            return Err("usage: recoil-runtime bind-iat <exe>".into());
+        }
+        let file = fs::read(&pe_path).map_err(|e| format!("cannot read {pe_path}: {e}"))?;
+        let pe = Pe::parse(&file)?;
+        let mut mapped = MappedImage::from_pe(&pe)?;
+        let registry = ImportRegistry::new();
+        match iat::bind_all(&pe, &mut mapped, &registry) {
+            Ok(result) => {
+                println!("IAT transaction committed: {} slots written.", result.slots_written);
+            }
+            Err(error) => {
+                println!("IAT transaction BLOCKED: {error}");
+                println!("No guest IAT writes were committed.");
+            }
         }
         return Ok(());
     } else if first == "map-pe" {
