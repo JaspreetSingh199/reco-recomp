@@ -487,3 +487,18 @@ Give the user Fish-compatible, read-only package/repo checks first, e.g. `pacman
 The machine is hybrid graphics. The Vulkan loader enumerates AMD as GPU0 and NVIDIA as GPU1. For validation, use a deliberate NVIDIA selection (e.g. verify `__NV_PRIME_RENDER_OFFLOAD=1 __VK_LAYER_NV_optimus=NVIDIA_only vulkaninfo --summary` works on this setup) before running D7VK under Wine. Do not globally change PRIME configuration or system GPU defaults for this experiment.
 
 No D7VK build, DLL output, synthetic harness, or Recoil launch has been performed yet. This diagnostic collection is environment discovery only.
+
+
+## 2026-12-20 — Bessy package and NVIDIA offload checks completed
+
+Further Fish-terminal diagnostics supplied by the user:
+
+- CachyOS repositories resolve `meson` to `extra/meson 1.12.1-2`.
+- `mingw-w64-gcc` resolves to CachyOS `cachyos-extra-v3` version `16.2.0-2.1` (also an `extra` x86_64 build `16.2.0-2`). The CachyOS v3 package reports 279.81 MiB download and about 1.19 GiB installed size; warn the user before installing because this is a substantial toolchain footprint. Dependencies include mingw-w64-binutils, CRT, headers and winpthreads.
+- Already installed packages include `glslang 1:1.4.363.0-1.1`, `ninja 1.13.2-3.1`, Vulkan loader/tools, `vulkan-radeon`, `wine 11.23-1.1`, `wine-cachyos-opt`, and winetricks.
+- NVIDIA PRIME Vulkan selection was verified with `env __NV_PRIME_RENDER_OFFLOAD=1 __VK_LAYER_NV_optimus=NVIDIA_only vulkaninfo --summary`. It enumerates NVIDIA RTX 3050 Laptop GPU first as GPU0 (API 1.4.357) and AMD RADV integrated GPU second. This confirms NVIDIA offload works without global configuration changes.
+- The only confirmed missing packages are Meson and MinGW-w64 GCC toolchain. `glslangValidator`, Wine, Ninja and Git are present.
+
+### Next action
+
+Explain that installing `meson` is small, while `mingw-w64-gcc` is a large package (~280 MiB download, ~1.2 GiB installed). Ask the user to install both only if they accept that disk footprint, or offer to inspect disk space first. Do not re-request diagnostics already provided. After installation, verify all exact i686-prefixed commands required by `tools/build-d7vk-x86.sh`, then invoke the helper from Fish as `bash tools/build-d7vk-x86.sh`. No packages have been installed yet; no D7VK build has been run.
