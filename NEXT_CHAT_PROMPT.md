@@ -1624,3 +1624,13 @@ No executable was run and no Wine prefix, retail binary, or game asset was modif
 5. Implement only the necessary guest drive/filesystem semantics with tests. Do not patch the retail executable or fake a CD-ROM result.
 
 The user's PC remains unavailable. Continue safe static analysis and remote documentation work only; when PC access returns, preserve local changes and inspect status/reflog/stashes before pulling.
+
+
+### Remote documentation update verification — 2026-12-21
+
+- Latest runtime branch HEAD: `bf193efcf71a1be7520fc498fb9409cf6f25883b` — `docs: link retail CD media investigation`.
+- Added `runtime/docs/RETAIL_CD_MEDIA_LOOKUP.md` with the package inventory and static CD-ROM lookup evidence.
+- Added the new document to `runtime/README.md`.
+- This documentation-only series is four commits ahead of the prior handoff HEAD `0dbccbdc7e6d9315d8352fd30f9b67fc9084bab7`; no runtime source files changed.
+- No push-triggered workflow runs were returned for the latest documentation commit. The last recorded runtime-code validation remains the successful workflow on `d570d3af` (78 tests passed, release build passed).
+- Verified the new research document and README link on `runtime/v0-bootstrap`. `main` remains untouched.
