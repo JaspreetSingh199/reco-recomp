@@ -366,6 +366,25 @@ mod tests {
     }
 
     #[test]
+    fn writes_esp_to_fs_zero_for_retail_seh_registration() {
+        let mapped = image(&[0x64, 0x89, 0x25, 0x00, 0x00, 0x00, 0x00]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.esp = 0x7fff_efec;
+        assert_eq!(cpu.run(&mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), 0x7fff_efec);
+        assert_eq!(cpu.state.eip, 0x0040_1007);
+    }
+
+    #[test]
+    fn adds_sign_extended_imm8_to_esp_within_guest_stack() {
+        let mapped = image(&[0x83, 0xc4, 0x98]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        assert_eq!(cpu.run(&mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.esp, 0x7fff_ef98);
+        assert_eq!(cpu.state.eip, 0x0040_1003);
+    }
+
+    #[test]
     fn executes_fs_mov_eax_from_initial_teb_exception_chain() {
         let mapped = image(&[0x64, 0xa1, 0x00, 0x00, 0x00, 0x00]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
