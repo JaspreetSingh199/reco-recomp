@@ -120,3 +120,6 @@ Static cross-references show several retail routines enqueue events into the sam
 These are candidate event producers, not proof that each path executes during initial boot. The CPU trace now watches the call sites and logs the first DWORD at event objects 0x4f3e48, 0x4f3e78, 0x4f3e80, 0x4f3eb0 and 0x4f3ec8.
 
 When the PC is available, the trace should establish which event object is actually queued before the idle loop, and whether the manager drains it without selecting a screen. This will distinguish a missing producer from an event-dispatch/validation problem.
+
+
+The routine at 0x409080 is the constructor paired with the 0x409160/0x409180 lifecycle callbacks. It installs vtable 0x004cd1a0 at the object passed in ECX and initializes several large embedded members. Its actual ECX/object address is not yet proven from the captured runtime trace. The trace now watches 0x409080 and its constructor return path at 0x40913b so we can confirm whether it initializes the global event object at 0x004f3e78 before the activation callback runs.
