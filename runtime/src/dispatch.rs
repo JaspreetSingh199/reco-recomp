@@ -6958,9 +6958,12 @@ impl GuestCallRegistry {
                 });
                 let Some(index) = index else {
                     if !is_peek {
-                        return Err(DispatchError::GuestIo(
-                            "GetMessageA blocked on an empty message queue".into(),
-                        ));
+                        let reason = if crt.message_queue.is_empty() {
+                            "GetMessageA blocked on an empty message queue"
+                        } else {
+                            "GetMessageA found no message matching the requested filter"
+                        };
+                        return Err(DispatchError::GuestIo(reason.into()));
                     }
                     return Ok(ProviderReturn::U32(0));
                 };
