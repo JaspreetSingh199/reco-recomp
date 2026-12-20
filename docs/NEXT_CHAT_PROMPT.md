@@ -368,3 +368,16 @@ Additional compatibility risks observed:
 - D7VK's README explicitly says D3D retained-mode applications are unsupported and warns about games mixing DDraw/D3D with GDI. Recoil's actual mix of DirectDraw, MFC/GDI and D3D must be tested, not assumed compatible.
 
 No build or runtime test has been run; this is pinned-source inspection only.
+
+
+### Local execution check in this session (2026-12-20)
+
+- Confirmed uploaded `/mnt/data/Recoil.exe` is a PE32 Intel i386 Windows GUI executable. SHA-256: `22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0`. This is a local identification hash only; the retail executable is not added to Git.
+- Retrieved the complete Recoil upstream tree metadata at the pinned commit: 23 tracked blobs, no recursive tree truncation. The repository snapshot is small, but the Git history is still not imported into this target repo.
+- Retrieved and inspected the pinned D7VK `README.md`, `meson.build`, `meson_options.txt`, `build-win32.txt`, `src/meson.build`, `src/ddraw/meson.build`, `src/ddraw/ddraw.def`, `src/ddraw/ddraw_main.cpp`, `src/ddraw/ddraw2/ddraw2_interface.cpp`, `src/ddraw/d3d5/d3d5_interface.cpp`, `src/ddraw/d3d5/d3d5_device.cpp`, and `src/d3d9/meson.build`.
+- Confirmed D7VK builds its modified DXVK D3D9 backend as `d3d9_static` and links it into the DDraw DLL. The helper's single-DLL output is correct.
+- Copied the current repository's `tools/build-d7vk-x86.sh` contents into a temporary local file and ran `bash -n`: **PASS**. This validates shell syntax only, not Meson configuration or compilation.
+- Local environment has `git` and `ninja`, but no `wine`, `meson`, or i686 MinGW compiler/binutils. GitHub network access from the shell also fails DNS resolution. Therefore the D7VK build and game launch cannot be run in this environment.
+- The Recoil host integration audit now records the exact seam: native32 loads `ddraw.dll`, Recoil then calls `d3d6_attach`; D7VK must receive the DirectDraw COM object without the d3d6 hook. The optional presenter currently obtains its HWND through `d3d6_window()`, so that window helper must be replaced or the presenter bypassed for the first test. native32's `native32_on_present` callback already provides a renderer-independent DirectDraw frame-capture path.
+
+No runtime progress is implied by these checks.
