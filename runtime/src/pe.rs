@@ -231,7 +231,7 @@ impl<'a> Pe<'a> {
         self.directories.get(index).copied().unwrap_or((0, 0))
     }
 
-    fn rva_to_file(&self, address: Rva, length: u32) -> Result<FileOffset, String> {
+    pub(crate) fn rva_to_file(&self, address: Rva, length: u32) -> Result<FileOffset, String> {
         let rva = address.0;
         let end = checked_u32_end(rva, length, "RVA")?;
         if length == 0 { return Err("zero-length RVA translation is not a byte range".into()); }
@@ -256,11 +256,11 @@ impl<'a> Pe<'a> {
         found.ok_or_else(|| format!("RVA range {rva:#x}..{end:#x} is unmapped, zero-fill, or crosses a section boundary"))
     }
 
-    fn rva_range(&self, rva: u32, length: u32) -> Result<usize, String> {
+    pub(crate) fn rva_range(&self, rva: u32, length: u32) -> Result<usize, String> {
         Ok(self.rva_to_file(Rva(rva), length)?.0)
     }
 
-    fn rva_to_va(&self, rva: Rva) -> Result<Va, String> {
+    pub(crate) fn rva_to_va(&self, rva: Rva) -> Result<Va, String> {
         self.image_base.checked_add(rva.0).map(Va)
             .ok_or_else(|| format!("RVA {:#x} overflows the PE32 guest address space", rva.0))
     }
