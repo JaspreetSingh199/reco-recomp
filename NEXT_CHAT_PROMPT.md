@@ -510,3 +510,48 @@ Expected retail path if the integration compiles and behaves as designed:
 - Likely stops at the next unsupported absolute memory instruction at `0x004c6178` (`C7 05 ...`); confirm the actual probe output before asserting the stop address/count.
 
 Do not describe this as game boot or full CRT startup. Only the first observed internal CRT call is covered; all other imports, full CRT, dynamic loading, general CALL/RET, complete SEH and game initialization remain out of scope.
+
+## First retail internal CRT call — locally verified 2026-12-20
+
+After preserving the local stack/SEH commits and fast-forwarding to the dispatch integration, the user ran the full validation chain:
+
+- `cargo fmt` and `cargo fmt --check` succeeded.
+- `cargo test`: **33 passed, 0 failed**.
+- `cargo build --release` succeeded.
+- Retail probe executed 17 instructions and stopped at `0x004c6178` on opcode `0xc7`.
+- Exactly one approved guest import was bound: `MSVCRT.dll!__set_app_type`.
+- The provider recorded `CRT app type: Some(Gui)`.
+- CPU returned from the indirect IAT call to `0x004c6175` and executed the caller's `ADD ESP,4`.
+- Final ESP: `0x7fffef78`; EBP: `0x7fffeffc`.
+- Probe boundary explicitly remains limited to executable-section fetch, guest stack RAM, initial TEB/FS:[0], exact IAT identity, one internal CRT provider, and synchronous guest CALL/RET dispatch.
+
+This is verified execution of one actual retail CRT import call through our own dispatch boundary. It is **not** game boot, full CRT startup, full SEH, or broad Win32 compatibility.
+
+## Next retail instruction — absolute image-data store coded, local verification pending
+
+Retail execution next stops at `0x004c6178` on `C7 05 ...`, the absolute-memory form of `MOV r/m32, imm32`. The observed instruction target is VA `0x00779ab8`, with immediate `0xffffffff` (verify the complete instruction bytes from the user's retail disassembly/probe before making stronger claims).
+
+Commits added after the user's 33-test validation:
+- `f43576a` — adds the narrow `C7 05 disp32 imm32` decoder path alongside the existing `C7 45 disp8 imm32` stack-local form. Absolute writes go through `MappedImage::write_u32_va`, so the target must be inside a mapped writable PE section. CPU execution APIs now take `&mut MappedImage` because guest instructions can modify mapped image data.
+- `b5281f4` — updates CPU tests/call sites to pass the mapped image mutably.
+- `1f69009` — adds positive writable-image-data and negative read-only-section tests for absolute stores.
+
+The absolute store is deliberately fail-closed: no write to unmapped or read-only image regions; on failure EIP and instruction count remain unchanged. Do not relax PE section permissions or use loader-fixup write APIs for ordinary guest execution.
+
+**Local validation of these three commits has NOT yet been run.** From the active checkout:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+git log -8 --oneline
+cd runtime
+cargo fmt
+cargo fmt --check
+cargo test
+cargo build --release
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
+```
+
+Expected test count is 35 if the two new absolute-store tests and all previous 33 tests remain intact. This is an expectation, not a result. Confirm that the retail write target is in a writable mapped section and that the probe advances beyond `0x004c6178`; inspect the next actual stop before implementing another instruction.
+
+Keep the active checkout at `runtime/v0-bootstrap`. Never modify `main`. Preserve `~/Desktop/HW/reco-recomp_` untouched. Research remains in the separate `reco-1999` repository.
