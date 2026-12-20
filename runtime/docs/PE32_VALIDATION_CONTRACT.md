@@ -130,3 +130,34 @@ Fuzz the parser with arbitrary byte slices. The required invariant is no panic, 
 ## Advancement gate
 
 Do not add relocations, TLS startup, more CPU instructions, broader provider dispatch, or additional execution functionality until parser, mapper, and guest-memory contracts have independent passing test suites. Retail executable acceptance is a compatibility fixture, not a substitute for malformed-input testing.
+
+
+## Implementation status — parser slice committed, validation pending
+
+The parser hardening implementation is now isolated in `runtime/src/pe.rs`; the CLI and audit logic consume it through the crate root. The mapper remains in `runtime/src/image.rs`.
+
+Implemented in the parser:
+- Checked slice/range helpers and checked PE32 end/alignment arithmetic.
+- Complete DOS, NT, COFF, declared optional-header and section-table bounds checks.
+- i386 + PE32-only acceptance, section-count cap, and rejection of contradictory `NumberOfRvaAndSizes` values instead of clamping.
+- PE32 image-base, section/file alignment, image-size, header-size, raw-range and virtual-range checks.
+- Header overlap, virtual-section overlap and raw-file overlap rejection.
+- PE32 image-base + SizeOfImage overflow rejection.
+- Explicit `Rva`, `FileOffset`, and `Va` types at the checked RVA translation boundary.
+- File-backed RVA translation based on `min(VirtualSize, SizeOfRawData)`; no translation into zero-fill or raw padding, and no cross-section reads.
+- Validation of every declared data directory; security directory index 4 is checked as a file-offset range and requires 8-byte alignment.
+- Import descriptor traversal bounded by the import-directory size, required in-range terminator, bounded DLL/symbol strings, bounded thunk walks, exact name/ordinal preservation, reserved ordinal-bit validation, and complete FirstThunk slot bounds.
+- Export directory/table range preflight, count caps, non-null table pointers, ordinal-index bounds, empty-slot rejection, target image bounds, and forwarder strings bounded by the export-directory range.
+
+Parser fixtures added in `runtime/src/main.rs` cover:
+- A minimal valid PE32 fixture and typed address conversions.
+- Every truncated prefix of that fixture.
+- A contradictory data-directory count.
+- Overlapping virtual sections.
+- Import descriptor termination within the declared directory.
+- Valid import identity extraction and unterminated DLL-name rejection.
+- Security directory file-offset semantics.
+- Deterministic arbitrary-input no-panic smoke coverage.
+- Export name lookup and export forwarder bounds.
+
+The parser, mapper, and guest-memory code are not yet locally validated together. Do not report the new parser as passing until `cargo fmt --check`, `cargo test`, and `cargo build --release` have actually completed. The deterministic malformed-input smoke test is not a substitute for a sustained fuzz campaign. Retail Recoil.exe and the candidate MFC42 DLL must both be re-audited after local tests pass; strict checks may expose legitimate edge cases that need evidence-based handling, not silent relaxation.
