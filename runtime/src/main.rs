@@ -382,7 +382,7 @@ fn main() -> Result<(), String> {
         println!("Invalid IAT slots: {}", report.invalid_slot_count);
         for entry in &report.entries {
             if let Some(reason) = &entry.unresolved_reason {
-                println!("BLOCKED {}!{} at RVA {:#010x}: {}", entry.module, entry.symbol, entry.slot_rva, reason);
+                println!("BLOCKED {}!{} at VA {:#010x} (RVA {:#010x}): {}", entry.module, entry.symbol, entry.slot_va, entry.slot_rva, reason);
             }
         }
         if report.invalid_slot_count > 0 || report.unresolved_count > 0 {
