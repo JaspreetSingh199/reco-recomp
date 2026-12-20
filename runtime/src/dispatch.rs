@@ -37,7 +37,14 @@ pub enum CallingConvention {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InternalProvider {
     CrtSetAppType,
+    CrtGetFmode,
+    CrtGetCommode,
 }
+
+/// Guest-owned CRT data slots returned by the pointer accessors.
+/// These are guest virtual addresses, never host pointers.
+pub const CRT_FMODE_GUEST_ADDRESS: u32 = 0x7ffd_c000;
+pub const CRT_COMMODE_GUEST_ADDRESS: u32 = 0x7ffd_c004;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderRegistration {
@@ -85,6 +92,7 @@ pub struct GuestCallFrame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderReturn {
     Void,
+    GuestPointer(u32),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,6 +211,8 @@ impl GuestCallRegistry {
                 crt.app_type = Some(CrtAppType::try_from(value)?);
                 Ok(ProviderReturn::Void)
             }
+            InternalProvider::CrtGetFmode => Ok(ProviderReturn::GuestPointer(CRT_FMODE_GUEST_ADDRESS)),
+            InternalProvider::CrtGetCommode => Ok(ProviderReturn::GuestPointer(CRT_COMMODE_GUEST_ADDRESS)),
         }
     }
 }
@@ -211,14 +221,27 @@ impl GuestCallRegistry {
 /// the runtime's synthetic trampoline range; it is not a host function pointer.
 pub fn register_bootstrap_crt(registry: &mut GuestCallRegistry) -> Result<(), String> {
     registry.register_internal(
-        ImportIdentity::new(
-            "MSVCRT.dll",
-            ImportSymbol::Name("__set_app_type".into()),
-        ),
+        ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("__set_app_type".into())),
         ProviderRegistration {
             address: GuestFunctionAddress(0x7ffe_0000),
             convention: CallingConvention::Cdecl { argument_count: 1 },
             implementation: InternalProvider::CrtSetAppType,
+        },
+    )?;
+    registry.register_internal(
+        ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("__p__fmode".into())),
+        ProviderRegistration {
+            address: GuestFunctionAddress(0x7ffe_0004),
+            convention: CallingConvention::Cdecl { argument_count: 0 },
+            implementation: InternalProvider::CrtGetFmode,
+        },
+    )?;
+    registry.register_internal(
+        ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("__p__commode".into())),
+        ProviderRegistration {
+            address: GuestFunctionAddress(0x7ffe_0008),
+            convention: CallingConvention::Cdecl { argument_count: 0 },
+            implementation: InternalProvider::CrtGetCommode,
         },
     )
 }
