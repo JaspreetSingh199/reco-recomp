@@ -1156,11 +1156,22 @@ fn open_create_file_in_root(
         .as_ref()
         .is_some_and(|candidate| candidate.is_file());
     let exists = temp_exists || asset_exists;
+    const FILE_APPEND_DATA: u32 = 0x0000_0004;
+    const WRITE_ACCESS_MASK: u32 = 0x4000_0000
+        | 0x1000_0000 // GENERIC_ALL
+        | 0x0200_0000 // MAXIMUM_ALLOWED
+        | 0x0000_0002 // FILE_WRITE_DATA
+        | FILE_APPEND_DATA
+        | 0x0000_0010 // FILE_WRITE_EA
+        | 0x0000_0100 // FILE_WRITE_ATTRIBUTES
+        | 0x0001_0000 // DELETE
+        | 0x0004_0000 // WRITE_DAC
+        | 0x0008_0000 // WRITE_OWNER
+        | 0x0000_0040; // FILE_DELETE_CHILD
     let want_read = desired_access & 0x8000_0000 != 0 || desired_access & 0x1 != 0;
-    let append_only =
-        desired_access & 0x4 != 0 && desired_access & (0x4000_0000 | 0x2) == 0;
-    let want_write =
-        desired_access & 0x4000_0000 != 0 || desired_access & (0x2 | 0x4) != 0;
+    let append_only = desired_access & FILE_APPEND_DATA != 0
+        && desired_access & (WRITE_ACCESS_MASK & !FILE_APPEND_DATA) == 0;
+    let want_write = desired_access & WRITE_ACCESS_MASK != 0;
     let create_parent = |target: &Path| -> Result<(), DispatchError> {
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
@@ -9202,6 +9213,27 @@ mod tests {
         drop(opened);
         assert_eq!(std::fs::read(&open_always_asset).unwrap(), b"open-always-original");
         assert_eq!(std::fs::read(&open_always_runtime).unwrap(), b"open-always-original");
+
+        // GENERIC_ALL is write-capable and must never open the retail source.
+        let generic_all_guest_path = format!("C:\\{unique}\\generic-all.bin");
+        let generic_all_relative = guest_relative_path(&generic_all_guest_path).unwrap();
+        let generic_all_asset = asset_root.join(&generic_all_relative);
+        let generic_all_runtime = temp_root.join(&generic_all_relative);
+        std::fs::write(&generic_all_asset, b"generic-all-original").unwrap();
+        let mut generic_all = open_create_file_in_root(
+            &generic_all_guest_path,
+            0x1000_0000,
+            3,
+            Some(&asset_root),
+            &temp_root,
+        )
+        .unwrap()
+        .expect("GENERIC_ALL OPEN_EXISTING should succeed");
+        assert_eq!(generic_all.path, generic_all_runtime);
+        generic_all.file.write_all(b"runtime").unwrap();
+        drop(generic_all);
+        assert_eq!(std::fs::read(&generic_all_asset).unwrap(), b"generic-all-original");
+        assert_eq!(std::fs::read(&generic_all_runtime).unwrap(), b"runtime");
 
         // TRUNCATE_EXISTING must truncate the runtime copy, not the asset.
         let third_guest_path = format!("C:\\{unique}\\third.bin");
