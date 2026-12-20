@@ -89,3 +89,41 @@ The tested Recoil.exe is PE32/i386, image base `0x00400000`, entry RVA `0x000C61
 ## Boundaries
 
 Do not import upstream recomp code as the foundation. Do not modify the retail executable, original ISO, existing Wine prefixes, or the separate `reco-1999` research checkout. Preserve all user changes.
+
+## PE32 image-mapping MVP — coded, local verification pending
+
+Branch: `runtime/v0-bootstrap`.
+
+Commits after the pushed baseline:
+- `55bb298324609053ee8faa014091af3471b553a7` — adds `runtime/src/image.rs` with a preferred-base flat PE32 image mapper.
+- `5ec0b0a10d984d100f3e42cae49e0ccd61aacdfd` — adds the `map-pe` CLI command.
+
+Run from `~/Desktop/HW/reco-recomp/runtime`:
+
+```fish
+cargo fmt
+cargo fmt --check
+cargo test
+cargo build --release
+
+cargo run --release -- map-pe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
+cargo run --release -- map-pe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe --dump /tmp/recoil-mapped-image.bin
+```
+
+The mapper currently:
+- Allocates a zero-initialized flat image buffer sized by PE `SizeOfImage` (with a 512 MiB safety cap).
+- Copies `SizeOfHeaders` bytes to RVA 0.
+- Copies each section's raw bytes to its `VirtualAddress`; virtual tails remain zero-filled.
+- Records section R/W/X characteristics as metadata.
+- Reports preferred image base, entrypoint RVA and computed entrypoint VA.
+- Optionally writes the mapped image bytes as a flat dump.
+
+Important limits (not implemented yet):
+- This is a mapping prototype, not a Windows loader or executable process.
+- No relocation application; mapping is only described at the preferred base.
+- No import/IAT resolution or DLL loading.
+- No page protection enforcement, TLS, PEB/TEB, process startup, x86 execution, or entrypoint invocation.
+- The mapper reuses the existing PE parser; it does not resolve the parser-hardening findings from the prior audit.
+- The code has been written to the remote branch, but **has not yet been built or run locally** in the user's checkout. Do not report it as compiling or working until the user runs the commands above.
+
+Next vertical slice after local verification: implement explicit import/IAT binding metadata and a fail-closed unresolved-import report for the mapped image. Then define the guest execution boundary. Keep scope focused on reaching a real entrypoint; defer exhaustive adversarial testing and full API coverage.
