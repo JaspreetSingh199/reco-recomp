@@ -138,17 +138,71 @@ pub fn bind_all(
         }
     }
 
-    // No fallible resolution or permission checks remain beyond this point.
-    for (slot_va, provider_address) in &staged {
-        mapped.write_u32_va(*slot_va, provider_address.0)
-            .expect("IAT transaction destinations were prevalidated");
-    }
+    commit_staged(mapped, &staged)?;
     Ok(IatBindResult { slots_written: staged.len() })
+}
+
+fn commit_staged(mapped: &mut MappedImage, staged: &[(u32, ProviderAddress)]) -> Result<(), String> {
+    // Validate the entire write set before mutating the first byte.
+    for (slot_va, _) in staged {
+        mapped.validate_write_va(*slot_va, 4)?;
+    }
+    for (slot_va, provider_address) in staged {
+        mapped.write_u32_va(*slot_va, provider_address.0)?;
+    }
+    Ok(())
 }
 
 fn symbol_label(symbol: &Symbol) -> String {
     match symbol {
         Symbol::Name(name) => name.clone(),
         Symbol::Ordinal(ordinal) => format!("#{ordinal}"),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::MappedSection;
+
+    fn memory() -> MappedImage {
+        MappedImage {
+            preferred_base: 0x0040_0000,
+            entry_rva: 0x1000,
+            entrypoint_va: 0x0040_1000,
+            headers_size: 0x400,
+            bytes: vec![0; 0x3000],
+            sections: vec![
+                MappedSection {
+                    name: ".data".into(), rva: 0x1000, mapped_size: 0x1000,
+                    readable: true, writable: true, executable: false,
+                },
+                MappedSection {
+                    name: ".text".into(), rva: 0x2000, mapped_size: 0x1000,
+                    readable: true, writable: false, executable: true,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn transaction_writes_all_staged_iat_slots() {
+        let mut mapped = memory();
+        let staged = [(0x0040_1000, ProviderAddress(0x7000_0000)),
+                      (0x0040_1004, ProviderAddress(0x7000_0004))];
+        commit_staged(&mut mapped, &staged).unwrap();
+        assert_eq!(mapped.read_u32_va(0x0040_1000).unwrap(), 0x7000_0000);
+        assert_eq!(mapped.read_u32_va(0x0040_1004).unwrap(), 0x7000_0004);
+    }
+
+    #[test]
+    fn transaction_preflights_every_slot_before_any_write() {
+        let mut mapped = memory();
+        let before = mapped.bytes.clone();
+        let staged = [(0x0040_1000, ProviderAddress(0x7000_0000)),
+                      (0x0040_2000, ProviderAddress(0x7000_0004))];
+        assert!(commit_staged(&mut mapped, &staged).is_err());
+        assert_eq!(mapped.bytes, before);
     }
 }
