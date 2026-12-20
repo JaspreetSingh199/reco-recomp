@@ -3116,6 +3116,47 @@ impl Cpu {
                     eprintln!("EVENT_CALLBACK_ENTER eip={eip:#010x} object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} manager_event={:#010x} pending={:#010x} screen={:#010x}",
                         rd(0x004f_3d6c), rd(0x004f_3dec), rd(0x004f_3d70));
                 }
+                // 0x443160 first notifies the current screen through vtable
+                // slot +0x14, then invokes the queued event object's +0x8
+                // callback. Capture both indirect targets and their returns.
+                if eip == 0x0044_32f7 {
+                    let screen_object = self.state.ecx;
+                    let vtable = self.state.eax;
+                    eprintln!(
+                        "SCREEN_VTABLE_CALL screen={screen_object:#010x} vtable={vtable:#010x} target={:#010x} pending={:#010x} screen_index={:#010x}",
+                        rd(vtable.wrapping_add(0x14)),
+                        rd(0x004f_3dec),
+                        rd(0x004f_3d70)
+                    );
+                }
+                if eip == 0x0044_32fa {
+                    eprintln!(
+                        "SCREEN_VTABLE_RETURN eax={:#010x} pending={:#010x} screen_index={:#010x}",
+                        self.state.eax,
+                        rd(0x004f_3dec),
+                        rd(0x004f_3d70)
+                    );
+                }
+                if eip == 0x0044_3300 {
+                    let event_object = self.state.ecx;
+                    let vtable = self.state.edx;
+                    eprintln!(
+                        "EVENT_CALLBACK_CALL object={event_object:#010x} vtable={vtable:#010x} target={:#010x} pending={:#010x} screen_index={:#010x}",
+                        rd(vtable.wrapping_add(8)),
+                        rd(0x004f_3dec),
+                        rd(0x004f_3d70)
+                    );
+                }
+                if eip == 0x0044_3303 {
+                    eprintln!(
+                        "EVENT_CALLBACK_RETURN object={:#010x} vtable={:#010x} eax={:#010x} pending={:#010x} screen_index={:#010x}",
+                        self.state.ecx,
+                        self.state.edx,
+                        self.state.eax,
+                        rd(0x004f_3dec),
+                        rd(0x004f_3d70)
+                    );
+                }
                 if matches!(
                     eip,
                     0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42e220 | 0x42e4ad | 0x42e4d0
@@ -3131,7 +3172,7 @@ impl Cpu {
                         | 0x415740 | 0x419010 | 0x419035 | 0x419800 | 0x419830 | 0x42ee70
                         | 0x42ee8f | 0x4332fa | 0x4334d5 | 0x434504 | 0x43451a | 0x435c32
                         | 0x435c59 | 0x442fbc | 0x442fea | 0x443140 | 0x443160 | 0x4432e8
-                        | 0x4434b0 | 0x4437d0 | 0x4437dc | 0x443900 | 0x443ae0 | 0x443b50
+                        | 0x4432f7 | 0x4432fa | 0x443300 | 0x443303 | 0x4434b0 | 0x4437d0 | 0x4437dc | 0x443900 | 0x443ae0 | 0x443b50
                         | 0x489d00 | 0x489d32 | 0x489d3f | 0x489e10 | 0x48ae70 | 0x48b730
                 ) {
                     let count = trace_counts.entry(eip).or_insert(0);
