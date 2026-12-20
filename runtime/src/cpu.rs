@@ -3212,6 +3212,53 @@ impl Cpu {
                         rd(esp.wrapping_add(20))
                     );
                 }
+                if eip == 0x0042_ee70 {
+                    eprintln!(
+                        "CAMPAIGN_SCREEN_TRANSITION_CHECK object={:#010x} object_state={:#010x} campaign_selector={:#010x} campaign_object={:#010x} manager_screen={:#010x} pending={:#010x}",
+                        self.state.ecx,
+                        rd(self.state.ecx.wrapping_add(0x28)),
+                        rd(0x004f_0d9c),
+                        rd(0x004f_0da0),
+                        rd(0x004f_3d70),
+                        rd(0x004f_3dec)
+                    );
+                }
+                if eip == 0x0042_ee8f {
+                    let esp = self.state.esp;
+                    eprintln!(
+                        "GAME_SCREEN_EVENT_ENQUEUE manager={:#010x} event_object={:#010x} event_vtable={:#010x} selector={:#010x} pending_before={:#010x}",
+                        self.state.ecx,
+                        rd(esp.wrapping_add(8)),
+                        rd(rd(esp.wrapping_add(8))),
+                        rd(0x004f_0d9c),
+                        rd(0x004f_3dec)
+                    );
+                }
+                if eip == 0x0042_eed0 {
+                    eprintln!(
+                        "GAME_SCREEN_ACCEPT_CALLBACK_ENTER object={:#010x} selector={:#010x} campaign_object={:#010x}",
+                        self.state.ecx,
+                        rd(0x004f_0d9c),
+                        rd(0x004f_0da0)
+                    );
+                }
+                if eip == 0x0041_7810 {
+                    eprintln!(
+                        "CAMPAIGN_RESOURCE_INIT_ENTER state={:#010x} selector={:#010x} event_object={:#010x} game_mode={:#010x}",
+                        self.state.ecx,
+                        rd(0x004f_0d9c),
+                        rd(0x004f_0da0),
+                        rd(self.state.ecx.wrapping_add(0xe0))
+                    );
+                }
+                if eip == 0x0041_79fc {
+                    eprintln!(
+                        "CAMPAIGN_RESOURCE_INIT_RETURN eax={:#010x} selector={:#010x} event_object={:#010x}",
+                        self.state.eax,
+                        rd(0x004f_0d9c),
+                        rd(0x004f_0da0)
+                    );
+                }
                 if eip == 0x0042_e512 {
                     eprintln!(
                         "CAMPAIGN_STATE_UPDATED selector={:#010x} event_object={:#010x} event_vtable={:#010x} manager_screen={:#010x} pending={:#010x}",
@@ -3381,7 +3428,7 @@ impl Cpu {
                 }
                 if matches!(
                     eip,
-                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e520 | 0x42e530 | 0x42e535 | 0x42e5da | 0x42e602 | 0x42e4ad | 0x42e4d0
+                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e520 | 0x42e530 | 0x42e535 | 0x42e5da | 0x42e602 | 0x42e4ad | 0x42e4d0 | 0x42ee70 | 0x42ee8f | 0x42eed0 | 0x42f006 | 0x42f019 | 0x417810 | 0x4179fc | 0x417a00
                         | 0x42e490 | 0x42e4d8 | 0x42e4e2 | 0x42e4e8 | 0x42e4fe | 0x42e512 | 0x42e520 | 0x42e5da | 0x430250 | 0x430277 | 0x4302a0
                         | 0x430740 | 0x430751 | 0x431270 | 0x431282 | 0x431290 | 0x4312a2 | 0x4312b0 | 0x4312c2 | 0x4312d0 | 0x4312e2 | 0x4312f0 | 0x431302 | 0x431310 | 0x431322 | 0x430e77 | 0x430e83
                         | 0x4303d1 | 0x4303ef | 0x43045b | 0x430466 | 0x430478 | 0x43052b
