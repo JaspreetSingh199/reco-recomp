@@ -123,3 +123,37 @@ When the PC is available, the trace should establish which event object is actua
 
 
 The routine at 0x409080 is a separate constructor found in the same code neighborhood. It installs vtable 0x004cd1a0 at the object passed in ECX and initializes several large embedded members. The 0x409180 callback is referenced from a separate function-pointer/vtable table at 0x004cd250; the current static evidence does not prove that 0x409080 constructs the object used by 0x409180. The trace watches 0x409080 and its return path at 0x40913b so we can record its ECX value and avoid assuming the objects are related.
+
+
+## Screen-manager vtable target resolved — static disassembly, 2026-12-21
+
+A follow-up inspection of the supplied retail PE32 resolves the manager's virtual call at offset +0xac:
+
+- The screen-manager constructor at `0x00442c70` installs vtable `0x004d2020`.
+- The DWORD at vtable address `0x004d20cc` (slot `+0xac`, index 43) is `0x00442a50`.
+- Therefore `0x00442c10`'s indirect call `call [manager_vtable + 0xac]` targets `0x00442a50` for the retail vtable shown in the uploaded executable.
+- The normal return path of `0x00442a50` sets EAX to 1 before returning. It performs a substantial subsystem-initialization sequence, including calls to `0x0048c7d0`, `0x0048cc70`, `0x00475c40`, and further initialization routines. The EAX result from `0x00475c40` selects a configuration string path; it is not the final return value of `0x00442a50`.
+- This narrows the expected `0x00442c10` path: if the manager has the expected vtable and reaches this method without an earlier failure, its normal return is nonzero, so the caller proceeds to queue the type-3 event using manager field `+0xc4`.
+
+The event insertion routine at `0x00443160` was rechecked:
+
+- It obtains the current screen through `0x00443140`.
+- It allocates a 16-byte event record, writes event type 3 at offset `+4`, and copies the two supplied payload values to offsets `+8` and `+0xc`.
+- It increments the manager's pending-event count at `+0x144`.
+- It invokes the supplied event object's vtable method at offset `+0x8`. Thus the event-object pointer and its first DWORD/vtable must be valid; a non-null queue record alone is not proof of successful dispatch.
+
+Additional static cross-references to event object `0x004f3ec8`:
+
+- `0x004330ee`-path call site `0x004332fa` queues `0x004f3ec8` when bit 1 of the relevant flags value is set.
+- `0x004334d5` is another conditional producer for the same event object; it checks global `0x004f3f38` and bit 1 of its flags before setting the global and queuing the event.
+- These are additional candidate producers, not evidence that either executes during the current startup probe. The object resides in the PE .data virtual zero-fill range, so its runtime initialization/valid vtable must be established by tracing actual constructors or writes.
+
+### Updated trace priorities
+
+1. Confirm whether the conditional branch at `0x00430e77` executes and whether it writes `0x004f3ec8` to manager `+0xc4` at `0x00430e83`.
+2. Confirm the manager vtable pointer at `0x00442c10` and the actual target read from slot `+0xac`; expected retail target is `0x00442a50`.
+3. Capture entry/exit of `0x00442a50`, including its final EAX, rather than assuming the method ran from static analysis.
+4. If `0x00443160` executes, inspect the event object's vtable and the target at `+0x8`, then verify the queue count increment and subsequent event consumption.
+5. Watch the two additional `0x004f3ec8` producer sites only if the trace reaches their callers naturally.
+
+This is static disassembly of the uploaded retail binary. It does not prove any of these paths execute in the current runtime, and it does not justify forcing the event or changing the screen-manager state.
