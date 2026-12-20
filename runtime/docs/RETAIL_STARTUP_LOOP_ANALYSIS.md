@@ -427,3 +427,41 @@ Commit `a8196ad` adds:
 - `SCREEN_SELECTION_ACCEPTED` now includes event type as well as callback result and current index.
 
 Commit `0acd045` moves the event-consumed log to the post-store instruction boundary so its pending count is the actual decremented value. All are diagnostics only; no manager state is changed.
+
+
+## Boot-probe message-pump boundary and explicit WM_COMMAND harness
+
+The bootstrap probe already has a USER32 message queue and dispatches guest window procedures. Its synthetic startup seed posts only `WM_SHOWWINDOW`, `WM_ACTIVATE`, `WM_SETFOCUS`, `WM_SIZE`, and `WM_PAINT`. It does **not** post a menu command. Therefore, observing manager screen index `-1` and pending count zero after those startup messages does not by itself prove a broken screen manager: the normal Game → Start command (`WM_COMMAND`, ID `0x68`) has not necessarily been requested.
+
+Commits `0396cbf`, `a64b844`, `663bcb4`, and `9b96096` add an explicit, opt-in host test harness:
+
+- Set `RECOIL_INJECT_COMMAND=0x68` (or decimal `104`) to enqueue a guest `WM_COMMAND` for Game → Start.
+- Set `RECOIL_INJECT_COMMAND=0x9c55` through `0x9c5a` to test campaign menu handlers C1–C6.
+- Optionally set `RECOIL_INJECT_COMMAND_HWND=0x...` to target a specific registered guest window. Without it, the harness resolves the focused window to its top-level parent, then falls back to a registered top-level window.
+- The message is inserted into the existing guest message queue and reaches the real guest window procedure through `GetMessageA` / `DispatchMessageA`. It does not directly call the handler or alter manager state.
+- The harness is one-shot per probe run and emits `INJECT_WM_COMMAND` with the selected HWND and command ID.
+- Invalid command IDs, missing windows, and invalid explicit HWNDs fail closed with a clear error.
+
+The deterministic probe now treats an actually empty `GetMessageA` queue as a cooperative idle boundary (`StopReason::MessageQueueEmpty`) instead of an execution error. A non-empty queue with no message matching the requested filter remains an error. This lets the host regain control after processing an injected command without lying about Win32's blocking behavior.
+
+### Next local probe when a PC is available
+
+Fish shell:
+
+```fish
+set -lx RECOIL_EIP_TRACE 1
+set -lx RECOIL_INJECT_COMMAND 0x68
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe \
+  --max-steps 2000000 \
+  --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll" \
+  2>&1 | tee /tmp/recoil-singleplayer-start-trace.log
+```
+
+Expected evidence sequence (not yet runtime-verified):
+1. `INJECT_WM_COMMAND` for command `0x0068`.
+2. `SINGLE_PLAYER_START_COMMAND_ENTER` at `0x00430740`.
+3. Manager refresh and event queue diagnostics.
+4. Type-specific screen callback and stack mutation logs.
+5. Campaign/game-screen resource initialization only if the actual event path reaches those callbacks.
+
+If the first command doesn't route through the expected top-level window, inspect `CREATEWINDOW` logs and use the exact guest HWND with `RECOIL_INJECT_COMMAND_HWND`. Do not treat `MessageQueueEmpty` as a game failure; it means the guest returned to an idle message-pump boundary.
