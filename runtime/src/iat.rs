@@ -36,11 +36,11 @@ pub fn bind_registered(
             let slot_va = mapped.preferred_base.checked_add(slot_rva)
                 .ok_or("IAT slot VA overflow")?;
             let identity = ImportIdentity::new(&dll.name, import_key(symbol));
-            if let Some(provider) = registry.registration(&identity) {
+            if let Some(target) = registry.target_address(&identity) {
                 mapped.validate_loader_fixup_va(slot_va, 4)
                     .map_err(|e| format!("invalid IAT slot for {identity:?}: {e}"))?;
                 staged.push(ResolvedIatSlot {
-                    slot_va, identity, target: provider.address.0,
+                    slot_va, identity, target,
                 });
             }
         }
