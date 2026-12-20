@@ -1067,3 +1067,36 @@ Expected probe boundary after 43 executed instructions:
 - ESP should be restored to its value at the wrapper's call site after the wrapper's cdecl cleanup and RET.
 
 If the probe stops at a different EIP or errors, capture the complete output; do not increase the step budget until the failure is understood. Passing unit tests/release build is not evidence of retail execution. After the 43-step retail probe passes, inspect the next instructions from `0x004c61d6` and the next helper/thunk before extending the interpreter. Keep all changes on `runtime/v0-bootstrap`; do not touch `main`.
+
+## FF 25 provider-return stack correction — committed, local validation pending
+
+The first retail probe after the _controlfp/FF 25 implementation failed with:
+
+    guest address 0x00030000 is below image base
+
+Inspection of the retail wrapper and interpreter showed the exact cause:
+
+- The wrapper's CALL 0x004c6376 pushes its return VA (0x004c635f).
+- The import thunk executes FF 25 [0x004cc574], tail-jumping to the registered _controlfp provider.
+- The provider must return as if executing RET: consume the caller's return VA, then resume at 0x004c635f.
+- The previous interpreter resumed at the return VA but incorrectly left the return VA on the stack.
+- The wrapper's ADD ESP,8 then skipped the return VA and first argument, leaving 0x00030000 for the wrapper's RET. The image mapper correctly rejected that non-image value as an instruction address.
+
+Fix committed:
+
+- 885413b0a129e3fa9a74241366a6a70e1bafba8b — FF 25 provider dispatch now advances ESP by four bytes after successful provider invocation, consuming the caller-owned return address. The cdecl arguments remain for the caller's ADD ESP,8. FF 15 behavior is unchanged.
+- Renamed and updated the _controlfp thunk regression test to assert that ESP advances by four bytes after successful FF 25 dispatch while EAX and the control word remain 0x0009001f.
+- Rejected/unregistered target paths still fail before changing ESP or CRT state.
+
+The local retail probe, formatting, tests and release build have NOT yet been rerun against this commit. Next action from the user's active checkout:
+
+    cd ~/Desktop/HW/reco-recomp
+    git pull --ff-only origin runtime/v0-bootstrap
+    cd runtime
+    cargo fmt
+    and cargo fmt --check
+    and cargo test --all-targets
+    and cargo build --release
+    and cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe --max-steps 43
+
+Expected retail result remains EIP 0x004c61d6 after 43 executed instructions, with the wrapper's stack cleanup and RET completed. This is an expectation to verify, not a claimed result. If the probe reaches that boundary, inspect the next retail instructions before implementing anything else. Keep all work on runtime/v0-bootstrap; never modify main.
