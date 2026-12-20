@@ -1157,17 +1157,11 @@ fn open_create_file_in_root(
         .is_some_and(|candidate| candidate.is_file());
     let exists = temp_exists || asset_exists;
     const FILE_APPEND_DATA: u32 = 0x0000_0004;
-    const WRITE_ACCESS_MASK: u32 = 0x4000_0000
+    const WRITE_ACCESS_MASK: u32 = 0x4000_0000 // GENERIC_WRITE
         | 0x1000_0000 // GENERIC_ALL
-        | 0x0200_0000 // MAXIMUM_ALLOWED
+        | 0x0200_0000 // MAXIMUM_ALLOWED (conservatively writable)
         | 0x0000_0002 // FILE_WRITE_DATA
-        | FILE_APPEND_DATA
-        | 0x0000_0010 // FILE_WRITE_EA
-        | 0x0000_0100 // FILE_WRITE_ATTRIBUTES
-        | 0x0001_0000 // DELETE
-        | 0x0004_0000 // WRITE_DAC
-        | 0x0008_0000 // WRITE_OWNER
-        | 0x0000_0040; // FILE_DELETE_CHILD
+        | FILE_APPEND_DATA;
     let want_read = desired_access & 0x8000_0000 != 0 || desired_access & 0x1 != 0;
     let append_only = desired_access & FILE_APPEND_DATA != 0
         && desired_access & (WRITE_ACCESS_MASK & !FILE_APPEND_DATA) == 0;
