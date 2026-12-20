@@ -90,6 +90,7 @@ The GitHub Actions workflow **Recoil runtime** passed on the current implementat
 - `../NEXT_CHAT_PROMPT.md` — chronological handoff and current next steps.
 - `docs/RETAIL_STARTUP_LOOP_ANALYSIS.md` — screen/event loop and DirectPlay path evidence.
 - `docs/RETAIL_MENU_RESOURCE.md` — MYMENU and GAMEBMP resource decoding.
+- `docs/RETAIL_CD_MEDIA_LOOKUP.md` — static evidence for the retail CD-ROM media search and installer package.
 - `recoil-dependencies-mfc.json` — import dependency manifest.
 
 ## Safety and project boundaries
