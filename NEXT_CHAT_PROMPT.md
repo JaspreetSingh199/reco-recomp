@@ -1158,3 +1158,21 @@ Implement minimal MSVCRT file I/O providers with real guest file-handle modeling
 - `GetVersion` currently returns Windows NT 4.0 profile; adjust only with evidence if a Win9x-specific path is required.
 - Guest heap is bump-only (no reuse of freed blocks) and capped at 256 MiB; enough for bring-up, revisit if game allocations require reuse.
 - Providers not yet implemented remain bound as identity-specific synthetic traps, so failures remain explicit and fail-closed.
+
+## File I/O, printf formatting, DirectDraw enumeration — 2026-12-20 follow-up
+
+- Implemented guest file I/O providers (`freopen`, `fopen`, `fclose`, `fwrite`, `fread`, `fgets`, `fputs`, `fflush`, `fprintf`, `printf`, `GetTempPathA`) with guest FILE* handles mapped to host files under `RECOIL_RUNTIME_FS` or `/tmp/recoil-runtime-fs` (never host pointers in guest memory; retail assets are not modified). Added `_iob` data binding at guest address `0x7ffdc400`.
+- Implemented variadic printf/fprintf formatting via `GuestCallFrame.argument_base` for `%s/%c/%d/%i/%u/%x/%X/%p/%f/%g` with width/precision/flags; unsupported conversions fail explicitly.
+- Added `strncpy`, `strncat`, `_strnicmp`.
+- Generalized provider-triggered guest callback scheduling to support argument frames and final EAX (used by `DirectDrawEnumerateA` callback with `lpGUID=NULL`, driver description `"Primary Display Driver"`, name `"display"`).
+- Implemented `DDRAW.dll!DirectDrawEnumerateA`; the retail program prints:
+  `ENUMERATE GRAPHICS DEVICES...` and `0: Device [display] - Primary Display Driver`.
+
+Validation:
+- `cargo fmt --check` passed.
+- `cargo test`: 67 passed; 0 failed.
+- `cargo build --release`: succeeded.
+- Retail probe with MFC42 module now executes **23,538 instructions** and stops at:
+  `EIP 0x004c63de: DDRAW.dll!DirectDrawCreate` (ProviderNotRegistered), after `recoil.err` creation and DirectDraw device enumeration.
+
+Next exact task: implement the DirectDraw compatibility boundary (`DirectDrawCreate`, COM object/vtable in guest memory, `IDirectDraw` core methods and surface creation/display mode/cooperative level enough for startup) and continue the retail probe. Preserve all fail-closed identity and no-host-pointer rules.

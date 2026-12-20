@@ -326,8 +326,9 @@ impl FpuState {
 struct PendingGuestCallbacks {
     return_address: u32,
     cleanup_bytes: u32,
-    callbacks: Vec<u32>,
+    callbacks: Vec<(u32, Vec<u32>)>,
     next_index: usize,
+    final_eax: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -437,11 +438,11 @@ impl Cpu {
     }
 
     fn continue_pending_callbacks(&mut self, mapped: &MappedImage) -> Result<(), String> {
-        let next_target = match self.pending_callbacks.last_mut() {
+        let next_call = match self.pending_callbacks.last_mut() {
             Some(frame) if frame.next_index < frame.callbacks.len() => {
-                let target = frame.callbacks[frame.next_index];
+                let call = frame.callbacks[frame.next_index].clone();
                 frame.next_index += 1;
-                Some(target)
+                Some(call)
             }
             Some(_) => None,
             None => {
@@ -451,8 +452,11 @@ impl Cpu {
                 )
             }
         };
-        if let Some(target) = next_target {
+        if let Some((target, arguments)) = next_call {
             mapped.read_executable_va(target, 1)?;
+            for argument in arguments.iter().rev() {
+                self.push(*argument)?;
+            }
             self.push(GUEST_CALL_RETURN_SENTINEL)?;
             self.state.eip = target;
             return Ok(());
@@ -461,6 +465,9 @@ impl Cpu {
             .pending_callbacks
             .pop()
             .ok_or("pending callback frame disappeared")?;
+        if let Some(value) = frame.final_eax {
+            self.state.eax = value;
+        }
         if frame.cleanup_bytes != 0 {
             let cleanup = i32::try_from(frame.cleanup_bytes)
                 .map_err(|_| "provider callback stack cleanup overflow")?;
@@ -1278,6 +1285,7 @@ impl Cpu {
         let frame = GuestCallFrame {
             return_address,
             ecx: self.state.ecx,
+            argument_base,
             arguments,
         };
         let result = {
@@ -1305,29 +1313,54 @@ impl Cpu {
                 .checked_add(argument_bytes)
                 .ok_or("provider return cleanup overflow")?;
         }
-        let scheduled_callbacks = if let Some((start_range, end_range)) = initterm_range {
-            Self::collect_initterm_callbacks(mapped, start_range, end_range)?
-        } else {
-            Vec::new()
+        let (scheduled_callbacks, final_eax, result) = match result {
+            ProviderReturn::GuestCallSequence { calls, final_eax } => (
+                calls
+                    .into_iter()
+                    .map(|call| (call.target, call.arguments))
+                    .collect(),
+                final_eax,
+                ProviderReturn::Void,
+            ),
+            other => {
+                if let Some((start_range, end_range)) = initterm_range {
+                    let callbacks =
+                        Self::collect_initterm_callbacks(mapped, start_range, end_range)?
+                            .into_iter()
+                            .map(|target| (target, Vec::new()))
+                            .collect();
+                    (callbacks, None, other)
+                } else {
+                    (Vec::new(), None, other)
+                }
+            }
         };
         if !scheduled_callbacks.is_empty() {
-            let first = scheduled_callbacks[0];
-            mapped.read_executable_va(first, 1)?;
+            let (first_target, first_arguments) = scheduled_callbacks[0].clone();
+            mapped.read_executable_va(first_target, 1)?;
+            let stack_needed = 4u32
+                .checked_add(
+                    u32::try_from(first_arguments.len())
+                        .ok()
+                        .and_then(|count| count.checked_mul(4))
+                        .ok_or("guest callback stack size overflow")?,
+                )
+                .ok_or("guest callback stack size overflow")?;
             let sentinel_esp = self
                 .state
                 .esp
-                .checked_sub(4)
+                .checked_sub(stack_needed)
                 .ok_or("guest stack underflow")?;
             if GuestMemory::region_offset(
                 sentinel_esp,
                 self.memory.stack_base,
                 self.memory.stack.len(),
-                4,
+                stack_needed as usize,
             )
             .is_none()
             {
                 return Err(format!(
-                    "guest stack cannot hold runtime call sentinel at {sentinel_esp:#010x}"
+                    "guest stack cannot hold runtime call frame at {sentinel_esp:#010x}"
                 ));
             }
             self.pending_callbacks.push(PendingGuestCallbacks {
@@ -1335,9 +1368,13 @@ impl Cpu {
                 cleanup_bytes,
                 callbacks: scheduled_callbacks,
                 next_index: 1,
+                final_eax,
             });
+            for argument in first_arguments.iter().rev() {
+                self.push(*argument)?;
+            }
             self.push(GUEST_CALL_RETURN_SENTINEL)?;
-            self.state.eip = first;
+            self.state.eip = first_target;
             return Ok(());
         }
         match result {
@@ -1347,6 +1384,7 @@ impl Cpu {
                 self.state.eax = address;
             }
             ProviderReturn::U32(value) => self.state.eax = value,
+            ProviderReturn::GuestCallSequence { .. } => unreachable!(),
         }
         if cleanup_bytes != 0 {
             let cleanup =
@@ -2790,6 +2828,7 @@ pub fn probe_file(
     super::dispatch::register_bootstrap_gdi32(&mut providers)?;
     super::dispatch::register_bootstrap_user32(&mut providers)?;
     super::dispatch::register_bootstrap_msvcp50(&mut providers)?;
+    super::dispatch::register_bootstrap_ddraw(&mut providers)?;
     let all_slots = super::iat::all_import_slots(&pe, &mapped)?;
     let mut slot_map: BTreeMap<u32, ImportIdentity> = all_slots
         .iter()

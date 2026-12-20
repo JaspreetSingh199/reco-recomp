@@ -5,6 +5,9 @@
 //! value, provider registration, calling convention, and argument frame agree.
 
 use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::PathBuf;
 
 use crate::compat::ImportSymbol;
 
@@ -117,6 +120,21 @@ pub enum InternalProvider {
     KernelLockResource,
     KernelSizeofResource,
     KernelLoadLibraryA,
+    KernelGetTempPathA,
+    CrtFreopen,
+    CrtFopen,
+    CrtFclose,
+    CrtFwrite,
+    CrtFread,
+    CrtFgets,
+    CrtFputs,
+    CrtFflush,
+    CrtFprintf,
+    CrtPrintf,
+    CrtStrncpy,
+    CrtStrncat,
+    CrtStrnicmp,
+    DdrawEnumerateA,
     UserLoadStringA,
     UserSetWindowsHookExA,
     UserUnhookWindowsHookEx,
@@ -171,6 +189,7 @@ pub enum InternalProvider {
 pub const CRT_FMODE_GUEST_ADDRESS: u32 = 0x7ffd_c000;
 pub const CRT_COMMODE_GUEST_ADDRESS: u32 = 0x7ffd_c004;
 pub const CRT_ADJUST_FDIV_GUEST_ADDRESS: u32 = 0x7ffd_c008;
+pub const CRT_IOB_GUEST_ADDRESS: u32 = 0x7ffd_c400;
 pub const CRT_ACMDLN_GUEST_ADDRESS: u32 = 0x7ffd_c020;
 pub const CRT_CMDLINE_GUEST_ADDRESS: u32 = 0x7ffd_c100;
 pub const CRT_ARGV_GUEST_ADDRESS: u32 = 0x7ffd_c300;
@@ -207,7 +226,7 @@ impl TryFrom<u32> for CrtAppType {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct CrtState {
     pub app_type: Option<CrtAppType>,
     pub user_math_error_handler: Option<u32>,
@@ -232,6 +251,17 @@ pub struct CrtState {
     pub hooks: BTreeMap<u32, (u32, u32, u32, u32)>,
     pub window_classes: BTreeMap<String, WindowClass>,
     pub next_class_atom: u32,
+    pub file_handles: BTreeMap<u32, OpenGuestFile>,
+}
+
+#[derive(Debug)]
+pub struct OpenGuestFile {
+    pub file: File,
+    pub path: PathBuf,
+    pub readable: bool,
+    pub writable: bool,
+    pub eof: bool,
+    pub error: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,6 +302,7 @@ impl Default for CrtState {
             hooks: BTreeMap::new(),
             window_classes: BTreeMap::new(),
             next_class_atom: 0xc001,
+            file_handles: BTreeMap::new(),
         }
     }
 }
@@ -283,15 +314,27 @@ pub struct GuestCallFrame {
     pub return_address: u32,
     /// ECX at entry (used by thiscall member functions).
     pub ecx: u32,
+    /// Guest address of argument 0 in the synthetic calling frame.
+    pub argument_base: u32,
     /// Arguments in x86 stack order: argument 0 is [ESP+4] at callee entry.
     pub arguments: Vec<u32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestCall {
+    pub target: u32,
+    pub arguments: Vec<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderReturn {
     Void,
     GuestPointer(u32),
     U32(u32),
+    GuestCallSequence {
+        calls: Vec<GuestCall>,
+        final_eax: Option<u32>,
+    },
 }
 
 fn io_u16(io: &dyn GuestIo, address: u32) -> Result<u16, DispatchError> {
@@ -535,6 +578,285 @@ pub trait GuestIo {
     fn allocate(&mut self, size: u32) -> Result<u32, String>;
     fn free(&mut self, address: u32) -> Result<(), String>;
     fn allocation_size(&self, address: u32) -> Result<u32, String>;
+}
+
+fn read_guest_string_raw(io: &dyn GuestIo, address: u32) -> Result<String, DispatchError> {
+    let mut bytes = Vec::new();
+    let mut cursor = address;
+    loop {
+        let byte = io.read_bytes(cursor, 1).map_err(DispatchError::GuestIo)?[0];
+        if byte == 0 {
+            break;
+        }
+        bytes.push(byte);
+        cursor = cursor
+            .checked_add(1)
+            .ok_or_else(|| DispatchError::GuestIo("guest string overflow".into()))?;
+        if bytes.len() > 4096 {
+            return Err(DispatchError::GuestIo("guest string too long".into()));
+        }
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn map_guest_path(path: &str) -> Option<PathBuf> {
+    let normalized = path.replace('\\', "/");
+    let stripped = if let Some(index) = normalized.find(':') {
+        &normalized[index + 1..]
+    } else {
+        normalized.as_str()
+    };
+    let mut root = std::env::var("RECOIL_RUNTIME_FS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/tmp/recoil-runtime-fs"));
+    for component in stripped.split('/') {
+        if component.is_empty() || component == "." {
+            continue;
+        }
+        if component == ".." {
+            return None;
+        }
+        let safe: String = component
+            .chars()
+            .map(|ch| {
+                if matches!(ch, ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                    '_'
+                } else {
+                    ch
+                }
+            })
+            .collect();
+        root.push(safe);
+    }
+    Some(root)
+}
+
+fn open_guest_file(
+    io: &dyn GuestIo,
+    filename: u32,
+    mode: u32,
+) -> Result<Option<OpenGuestFile>, DispatchError> {
+    let path = read_guest_string_raw(io, filename)?;
+    let mode_string = read_guest_string_raw(io, mode)?;
+    let Some(host_path) = map_guest_path(&path) else {
+        return Ok(None);
+    };
+    if let Some(parent) = host_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            DispatchError::GuestIo(format!("cannot create file parent directory: {error}"))
+        })?;
+    }
+    let mut options = OpenOptions::new();
+    let readable = mode_string.contains('r') || mode_string.contains('+');
+    let writable =
+        mode_string.contains('w') || mode_string.contains('a') || mode_string.contains('+');
+    if mode_string.contains('r') {
+        options.read(true);
+    }
+    if mode_string.contains('w') {
+        options.write(true).create(true).truncate(true);
+    }
+    if mode_string.contains('a') {
+        options.write(true).create(true).append(true);
+    }
+    if mode_string.contains('+') {
+        options.read(true).write(true);
+    }
+    match options.open(&host_path) {
+        Ok(file) => Ok(Some(OpenGuestFile {
+            file,
+            path: host_path,
+            readable,
+            writable,
+            eof: false,
+            error: false,
+        })),
+        Err(_) => Ok(None),
+    }
+}
+
+fn read_vararg_u32(
+    io: &dyn GuestIo,
+    frame: &GuestCallFrame,
+    index: usize,
+) -> Result<u32, DispatchError> {
+    if index > 256 {
+        return Err(DispatchError::GuestIo(
+            "format argument index exceeds safety limit".into(),
+        ));
+    }
+    let offset = u32::try_from(index)
+        .ok()
+        .and_then(|value| value.checked_mul(4))
+        .ok_or_else(|| DispatchError::GuestIo("format argument offset overflow".into()))?;
+    let address = frame
+        .argument_base
+        .checked_add(offset)
+        .ok_or_else(|| DispatchError::GuestIo("format argument address overflow".into()))?;
+    io_u32(io, address)
+}
+
+fn format_guest_string(
+    io: &dyn GuestIo,
+    frame: &GuestCallFrame,
+    first_vararg_index: usize,
+    format: &str,
+) -> Result<String, DispatchError> {
+    let bytes = format.as_bytes();
+    let mut output = String::new();
+    let mut index = 0usize;
+    let mut vararg = first_vararg_index;
+    while index < bytes.len() {
+        if bytes[index] != b'%' {
+            output.push(bytes[index] as char);
+            index += 1;
+            continue;
+        }
+        index += 1;
+        if index >= bytes.len() {
+            return Err(DispatchError::GuestIo("truncated format specifier".into()));
+        }
+        if bytes[index] == b'%' {
+            output.push('%');
+            index += 1;
+            continue;
+        }
+        let mut left = false;
+        let mut zero_pad = false;
+        let mut plus = false;
+        let mut space = false;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'-' => left = true,
+                b'0' => zero_pad = true,
+                b'+' => plus = true,
+                b' ' => space = true,
+                _ => break,
+            }
+            index += 1;
+        }
+        let mut width = 0usize;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            width = width
+                .saturating_mul(10)
+                .saturating_add((bytes[index] - b'0') as usize);
+            index += 1;
+            if width > 4096 {
+                return Err(DispatchError::GuestIo("format width too large".into()));
+            }
+        }
+        let mut precision: Option<usize> = None;
+        if index < bytes.len() && bytes[index] == b'.' {
+            index += 1;
+            let mut value = 0usize;
+            while index < bytes.len() && bytes[index].is_ascii_digit() {
+                value = value
+                    .saturating_mul(10)
+                    .saturating_add((bytes[index] - b'0') as usize);
+                index += 1;
+                if value > 4096 {
+                    return Err(DispatchError::GuestIo("format precision too large".into()));
+                }
+            }
+            precision = Some(value);
+        }
+        while index < bytes.len() && matches!(bytes[index], b'h' | b'l' | b'L') {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            return Err(DispatchError::GuestIo("truncated format conversion".into()));
+        }
+        let conversion = bytes[index] as char;
+        index += 1;
+        let pad = |text: String, width: usize, left: bool, zero: bool, numeric: bool| -> String {
+            if text.len() >= width {
+                return text;
+            }
+            let fill = if zero && numeric && !left { '0' } else { ' ' };
+            if left {
+                format!("{text:<width$}", width = width)
+            } else if fill == '0' && numeric {
+                let (sign, rest) = if text.starts_with('-') || text.starts_with('+') {
+                    text.split_at(1)
+                } else {
+                    ("", text.as_str())
+                };
+                format!("{sign}{rest:0>width$}", width = width - sign.len())
+            } else {
+                format!("{text:>width$}", width = width)
+            }
+        };
+        let piece = match conversion {
+            's' => {
+                let pointer = read_vararg_u32(io, frame, vararg)?;
+                vararg += 1;
+                let mut value = if pointer == 0 {
+                    "(null)".to_owned()
+                } else {
+                    read_guest_string_raw(io, pointer)?
+                };
+                if let Some(limit) = precision {
+                    if value.chars().count() > limit {
+                        value = value.chars().take(limit).collect();
+                    }
+                }
+                pad(value, width, left, false, false)
+            }
+            'c' => {
+                let value = read_vararg_u32(io, frame, vararg)?;
+                vararg += 1;
+                let ch = (value as u8) as char;
+                pad(ch.to_string(), width, left, false, false)
+            }
+            'd' | 'i' => {
+                let value = read_vararg_u32(io, frame, vararg)? as i32;
+                vararg += 1;
+                let mut text = value.to_string();
+                if value >= 0 {
+                    if plus {
+                        text.insert(0, '+');
+                    } else if space {
+                        text.insert(0, ' ');
+                    }
+                }
+                pad(text, width, left, zero_pad, true)
+            }
+            'u' | 'x' | 'X' | 'p' => {
+                let value = read_vararg_u32(io, frame, vararg)?;
+                vararg += 1;
+                let text = match conversion {
+                    'x' => format!("{value:x}"),
+                    'X' => format!("{value:X}"),
+                    'p' => format!("0x{value:08x}"),
+                    _ => value.to_string(),
+                };
+                pad(text, width, left, zero_pad, true)
+            }
+            'f' | 'g' => {
+                let low = read_vararg_u32(io, frame, vararg)? as u64;
+                let high = read_vararg_u32(io, frame, vararg + 1)? as u64;
+                vararg += 2;
+                let value = f64::from_bits(low | (high << 32));
+                let digits = precision.unwrap_or(6);
+                let text = if conversion == 'f' {
+                    format!("{value:.digits$}")
+                } else {
+                    format!("{value:.digits$}")
+                };
+                pad(text, width, left, zero_pad, true)
+            }
+            other => {
+                return Err(DispatchError::GuestIo(format!(
+                    "unsupported printf conversion %{other}"
+                )));
+            }
+        };
+        output.push_str(&piece);
+        if output.len() > 1024 * 1024 {
+            return Err(DispatchError::GuestIo("formatted output too long".into()));
+        }
+    }
+    Ok(output)
 }
 
 pub struct NoGuestIo;
@@ -1812,6 +2134,343 @@ impl GuestCallRegistry {
                     .map_err(DispatchError::GuestIo)?;
                 Ok(ProviderReturn::U32(u32::from(left == right)))
             }
+            InternalProvider::KernelGetTempPathA => {
+                let buffer_size = frame.arguments[0] as usize;
+                let buffer = frame.arguments[1];
+                let path = b"C:\\Temp\\";
+                if buffer != 0 && buffer_size > path.len() {
+                    io.write_bytes(buffer, path)
+                        .map_err(DispatchError::GuestIo)?;
+                    io.write_bytes(buffer.checked_add(path.len() as u32).unwrap(), &[0])
+                        .map_err(DispatchError::GuestIo)?;
+                }
+                Ok(ProviderReturn::U32(path.len() as u32))
+            }
+            InternalProvider::CrtFreopen => {
+                let filename = frame.arguments[0];
+                let mode = frame.arguments[1];
+                let stream = frame.arguments[2];
+                if stream == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                if filename == 0 {
+                    crt.file_handles.remove(&stream);
+                    return Ok(ProviderReturn::U32(0));
+                }
+                match open_guest_file(io, filename, mode)? {
+                    Some(file) => {
+                        crt.file_handles.insert(stream, file);
+                        Ok(ProviderReturn::U32(stream))
+                    }
+                    None => Ok(ProviderReturn::U32(0)),
+                }
+            }
+            InternalProvider::CrtFopen => {
+                let filename = frame.arguments[0];
+                let mode = frame.arguments[1];
+                match open_guest_file(io, filename, mode)? {
+                    Some(file) => {
+                        let stream = io.allocate(0x40).map_err(DispatchError::GuestIo)?;
+                        io.write_bytes(stream, &[0u8; 0x40])
+                            .map_err(DispatchError::GuestIo)?;
+                        crt.file_handles.insert(stream, file);
+                        Ok(ProviderReturn::U32(stream))
+                    }
+                    None => Ok(ProviderReturn::U32(0)),
+                }
+            }
+            InternalProvider::CrtFclose => {
+                let stream = frame.arguments[0];
+                match crt.file_handles.remove(&stream) {
+                    Some(mut file) => {
+                        let _ = file.file.flush();
+                        Ok(ProviderReturn::U32(0))
+                    }
+                    None => Ok(ProviderReturn::U32(u32::MAX)),
+                }
+            }
+            InternalProvider::CrtFwrite => {
+                let pointer = frame.arguments[0];
+                let item_size = frame.arguments[1] as usize;
+                let count = frame.arguments[2] as usize;
+                let stream = frame.arguments[3];
+                let total = item_size
+                    .checked_mul(count)
+                    .ok_or_else(|| DispatchError::GuestIo("fwrite size overflow".into()))?;
+                let bytes = io
+                    .read_bytes(pointer, total)
+                    .map_err(DispatchError::GuestIo)?;
+                match crt.file_handles.get_mut(&stream) {
+                    Some(handle) if handle.writable => {
+                        if let Err(error) = handle.file.write_all(&bytes) {
+                            handle.error = true;
+                            return Err(DispatchError::GuestIo(format!("fwrite failed: {error}")));
+                        }
+                        Ok(ProviderReturn::U32(count as u32))
+                    }
+                    Some(handle) => {
+                        handle.error = true;
+                        Ok(ProviderReturn::U32(0))
+                    }
+                    None => Ok(ProviderReturn::U32(0)),
+                }
+            }
+            InternalProvider::CrtFread => {
+                let pointer = frame.arguments[0];
+                let item_size = frame.arguments[1] as usize;
+                let count = frame.arguments[2] as usize;
+                let stream = frame.arguments[3];
+                let total = item_size
+                    .checked_mul(count)
+                    .ok_or_else(|| DispatchError::GuestIo("fread size overflow".into()))?;
+                let mut buffer = vec![0u8; total];
+                let read = match crt.file_handles.get_mut(&stream) {
+                    Some(handle) if handle.readable => match handle.file.read(&mut buffer) {
+                        Ok(read) => read,
+                        Err(error) => {
+                            handle.error = true;
+                            return Err(DispatchError::GuestIo(format!("fread failed: {error}")));
+                        }
+                    },
+                    Some(handle) => {
+                        handle.error = true;
+                        0
+                    }
+                    None => 0,
+                };
+                if read == 0 {
+                    if let Some(handle) = crt.file_handles.get_mut(&stream) {
+                        handle.eof = true;
+                    }
+                }
+                io.write_bytes(pointer, &buffer[..read])
+                    .map_err(DispatchError::GuestIo)?;
+                let items = if item_size == 0 { 0 } else { read / item_size };
+                Ok(ProviderReturn::U32(items as u32))
+            }
+            InternalProvider::CrtFgets => {
+                let buffer = frame.arguments[0];
+                let count = frame.arguments[1] as usize;
+                let stream = frame.arguments[2];
+                if count == 0 || buffer == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let mut output = Vec::new();
+                let mut hit_eof = false;
+                if let Some(handle) = crt.file_handles.get_mut(&stream) {
+                    if !handle.readable {
+                        handle.error = true;
+                        return Ok(ProviderReturn::U32(0));
+                    }
+                    while output.len() + 1 < count {
+                        let mut byte = [0u8; 1];
+                        match handle.file.read(&mut byte) {
+                            Ok(0) => {
+                                hit_eof = true;
+                                handle.eof = true;
+                                break;
+                            }
+                            Ok(_) => {
+                                output.push(byte[0]);
+                                if byte[0] == b'\n' {
+                                    break;
+                                }
+                            }
+                            Err(error) => {
+                                handle.error = true;
+                                return Err(DispatchError::GuestIo(format!(
+                                    "fgets failed: {error}"
+                                )));
+                            }
+                        }
+                    }
+                } else {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                if output.is_empty() && hit_eof {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                output.push(0);
+                io.write_bytes(buffer, &output)
+                    .map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(buffer))
+            }
+            InternalProvider::CrtFputs => {
+                let string_pointer = frame.arguments[0];
+                let stream = frame.arguments[1];
+                let text = read_guest_string_raw(io, string_pointer)?;
+                match crt.file_handles.get_mut(&stream) {
+                    Some(handle) if handle.writable => {
+                        handle.file.write_all(text.as_bytes()).map_err(|error| {
+                            handle.error = true;
+                            DispatchError::GuestIo(format!("fputs failed: {error}"))
+                        })?;
+                        Ok(ProviderReturn::U32(0))
+                    }
+                    Some(handle) => {
+                        handle.error = true;
+                        Ok(ProviderReturn::U32(u32::MAX))
+                    }
+                    None => Ok(ProviderReturn::U32(u32::MAX)),
+                }
+            }
+            InternalProvider::CrtFflush => {
+                let stream = frame.arguments[0];
+                if stream == 0 {
+                    for handle in crt.file_handles.values_mut() {
+                        let _ = handle.file.flush();
+                    }
+                } else if let Some(handle) = crt.file_handles.get_mut(&stream) {
+                    let _ = handle.file.flush();
+                }
+                Ok(ProviderReturn::U32(0))
+            }
+            InternalProvider::CrtFprintf => {
+                let stream = frame.arguments[0];
+                let format_pointer = frame.arguments[1];
+                let format = read_guest_string_raw(io, format_pointer)?;
+                let format = format_guest_string(io, &frame, 2, &format)?;
+                match crt.file_handles.get_mut(&stream) {
+                    Some(handle) if handle.writable => {
+                        handle.file.write_all(format.as_bytes()).map_err(|error| {
+                            handle.error = true;
+                            DispatchError::GuestIo(format!("fprintf failed: {error}"))
+                        })?;
+                        Ok(ProviderReturn::U32(format.len() as u32))
+                    }
+                    Some(handle) => {
+                        handle.error = true;
+                        Ok(ProviderReturn::U32(u32::MAX))
+                    }
+                    None => Ok(ProviderReturn::U32(u32::MAX)),
+                }
+            }
+            InternalProvider::CrtPrintf => {
+                let format_pointer = frame.arguments[0];
+                let format = read_guest_string_raw(io, format_pointer)?;
+                let format = format_guest_string(io, &frame, 1, &format)?;
+                print!("{format}");
+                let _ = std::io::stdout().flush();
+                Ok(ProviderReturn::U32(format.len() as u32))
+            }
+            InternalProvider::DdrawEnumerateA => {
+                let callback = frame.arguments[0];
+                let context = frame.arguments[1];
+                if callback == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let description = b"Primary Display Driver\0";
+                let name = b"display\0";
+                let description_pointer = io
+                    .allocate(description.len() as u32)
+                    .map_err(DispatchError::GuestIo)?;
+                io.write_bytes(description_pointer, description)
+                    .map_err(DispatchError::GuestIo)?;
+                let name_pointer = io
+                    .allocate(name.len() as u32)
+                    .map_err(DispatchError::GuestIo)?;
+                io.write_bytes(name_pointer, name)
+                    .map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::GuestCallSequence {
+                    calls: vec![GuestCall {
+                        target: callback,
+                        arguments: vec![0, description_pointer, name_pointer, context],
+                    }],
+                    final_eax: Some(0),
+                })
+            }
+            InternalProvider::CrtStrncpy => {
+                let destination = frame.arguments[0];
+                let source = frame.arguments[1];
+                let count = frame.arguments[2] as usize;
+                if count > 16 * 1024 * 1024 {
+                    return Err(DispatchError::GuestIo("strncpy length too large".into()));
+                }
+                let mut saw_nul = false;
+                for index in 0..count {
+                    let byte = if saw_nul {
+                        0
+                    } else {
+                        let value = io
+                            .read_bytes(
+                                source.checked_add(index as u32).ok_or_else(|| {
+                                    DispatchError::GuestIo("strncpy source overflow".into())
+                                })?,
+                                1,
+                            )
+                            .map_err(DispatchError::GuestIo)?[0];
+                        if value == 0 {
+                            saw_nul = true;
+                        }
+                        value
+                    };
+                    io.write_bytes(
+                        destination.checked_add(index as u32).ok_or_else(|| {
+                            DispatchError::GuestIo("strncpy destination overflow".into())
+                        })?,
+                        &[byte],
+                    )
+                    .map_err(DispatchError::GuestIo)?;
+                }
+                Ok(ProviderReturn::U32(destination))
+            }
+            InternalProvider::CrtStrncat => {
+                let destination = frame.arguments[0];
+                let source = frame.arguments[1];
+                let max_append = frame.arguments[2] as usize;
+                let mut cursor = destination;
+                while io.read_bytes(cursor, 1).map_err(DispatchError::GuestIo)?[0] != 0 {
+                    cursor = cursor
+                        .checked_add(1)
+                        .ok_or_else(|| DispatchError::GuestIo("strncat overflow".into()))?;
+                }
+                let mut source_cursor = source;
+                let mut appended = 0usize;
+                while appended < max_append {
+                    let byte = io
+                        .read_bytes(source_cursor, 1)
+                        .map_err(DispatchError::GuestIo)?[0];
+                    if byte == 0 {
+                        break;
+                    }
+                    io.write_bytes(cursor, &[byte])
+                        .map_err(DispatchError::GuestIo)?;
+                    cursor = cursor
+                        .checked_add(1)
+                        .ok_or_else(|| DispatchError::GuestIo("strncat overflow".into()))?;
+                    source_cursor = source_cursor
+                        .checked_add(1)
+                        .ok_or_else(|| DispatchError::GuestIo("strncat overflow".into()))?;
+                    appended += 1;
+                }
+                io.write_bytes(cursor, &[0])
+                    .map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(destination))
+            }
+            InternalProvider::CrtStrnicmp => {
+                let mut left = frame.arguments[0];
+                let mut right = frame.arguments[1];
+                let mut remaining = frame.arguments[2] as usize;
+                let mut result = 0i32;
+                while remaining > 0 {
+                    let a = io.read_bytes(left, 1).map_err(DispatchError::GuestIo)?[0]
+                        .to_ascii_lowercase();
+                    let b = io.read_bytes(right, 1).map_err(DispatchError::GuestIo)?[0]
+                        .to_ascii_lowercase();
+                    if a != b || a == 0 {
+                        result = i32::from(a) - i32::from(b);
+                        break;
+                    }
+                    left = left
+                        .checked_add(1)
+                        .ok_or_else(|| DispatchError::GuestIo("_strnicmp overflow".into()))?;
+                    right = right
+                        .checked_add(1)
+                        .ok_or_else(|| DispatchError::GuestIo("_strnicmp overflow".into()))?;
+                    remaining -= 1;
+                }
+                Ok(ProviderReturn::U32(result as u32))
+            }
             InternalProvider::UnimplementedTrap => {
                 Err(DispatchError::UnimplementedProvider(identity.clone()))
             }
@@ -1880,6 +2539,10 @@ pub fn register_bootstrap_crt(registry: &mut GuestCallRegistry) -> Result<(), St
     registry.register_data(
         ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("_acmdln".into())),
         CRT_ACMDLN_GUEST_ADDRESS,
+    )?;
+    registry.register_data(
+        ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("_iob".into())),
+        CRT_IOB_GUEST_ADDRESS,
     )?;
     registry.register_internal(
         ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("__getmainargs".into())),
@@ -2005,6 +2668,64 @@ pub fn register_bootstrap_crt(registry: &mut GuestCallRegistry) -> Result<(), St
             0x7ffe_016cu32,
             1usize,
             InternalProvider::CrtMbsInc,
+        ),
+        (
+            "freopen",
+            0x7ffe_020cu32,
+            3usize,
+            InternalProvider::CrtFreopen,
+        ),
+        ("fopen", 0x7ffe_0210u32, 2usize, InternalProvider::CrtFopen),
+        (
+            "fclose",
+            0x7ffe_0214u32,
+            1usize,
+            InternalProvider::CrtFclose,
+        ),
+        (
+            "fwrite",
+            0x7ffe_0218u32,
+            4usize,
+            InternalProvider::CrtFwrite,
+        ),
+        ("fread", 0x7ffe_021cu32, 4usize, InternalProvider::CrtFread),
+        ("fgets", 0x7ffe_0220u32, 3usize, InternalProvider::CrtFgets),
+        ("fputs", 0x7ffe_0224u32, 2usize, InternalProvider::CrtFputs),
+        (
+            "fflush",
+            0x7ffe_0228u32,
+            1usize,
+            InternalProvider::CrtFflush,
+        ),
+        (
+            "fprintf",
+            0x7ffe_0230u32,
+            2usize,
+            InternalProvider::CrtFprintf,
+        ),
+        (
+            "printf",
+            0x7ffe_0234u32,
+            1usize,
+            InternalProvider::CrtPrintf,
+        ),
+        (
+            "strncpy",
+            0x7ffe_023cu32,
+            3usize,
+            InternalProvider::CrtStrncpy,
+        ),
+        (
+            "strncat",
+            0x7ffe_0240u32,
+            3usize,
+            InternalProvider::CrtStrncat,
+        ),
+        (
+            "_strnicmp",
+            0x7ffe_0244u32,
+            3usize,
+            InternalProvider::CrtStrnicmp,
         ),
     ] {
         registry.register_internal(
@@ -2184,6 +2905,20 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
         )?;
     }
     Ok(())
+}
+
+pub fn register_bootstrap_ddraw(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    registry.register_internal(
+        ImportIdentity::new(
+            "DDRAW.dll",
+            ImportSymbol::Name("DirectDrawEnumerateA".into()),
+        ),
+        ProviderRegistration {
+            address: GuestFunctionAddress(0x7ffe_0238),
+            convention: CallingConvention::Stdcall { argument_count: 2 },
+            implementation: InternalProvider::DdrawEnumerateA,
+        },
+    )
 }
 
 pub fn register_bootstrap_msvcp50(registry: &mut GuestCallRegistry) -> Result<(), String> {
@@ -2569,6 +3304,12 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
             1usize,
             InternalProvider::KernelLoadLibraryA,
         ),
+        (
+            "GetTempPathA",
+            0x7ffe_022cu32,
+            2usize,
+            InternalProvider::KernelGetTempPathA,
+        ),
     ];
     for (name, address, arguments, implementation) in providers {
         registry.register_internal(
@@ -2639,6 +3380,7 @@ mod tests {
         let frame = GuestCallFrame {
             return_address: 0x004c_6175,
             ecx: 0,
+            argument_base: 0,
             arguments: vec![2],
         };
         assert_eq!(
@@ -2655,6 +3397,7 @@ mod tests {
         let no_args = GuestCallFrame {
             return_address: 0x1000,
             ecx: 0,
+            argument_base: 0,
             arguments: vec![],
         };
         assert!(matches!(
@@ -2664,6 +3407,7 @@ mod tests {
         let invalid = GuestCallFrame {
             return_address: 0x1000,
             ecx: 0,
+            argument_base: 0,
             arguments: vec![3],
         };
         assert!(matches!(
@@ -2682,6 +3426,7 @@ mod tests {
         let empty = |return_address| GuestCallFrame {
             return_address,
             ecx: 0,
+            argument_base: 0,
             arguments: vec![],
         };
 
@@ -2698,6 +3443,7 @@ mod tests {
         let with_argument = GuestCallFrame {
             return_address: 0x1008,
             ecx: 0,
+            argument_base: 0,
             arguments: vec![1],
         };
         assert!(matches!(
@@ -2732,6 +3478,7 @@ mod tests {
         let frame = GuestCallFrame {
             return_address: 0x1000,
             ecx: 0,
+            argument_base: 0,
             arguments: vec![0x0047_2d30],
         };
         assert_eq!(
@@ -2753,6 +3500,7 @@ mod tests {
         let frame = GuestCallFrame {
             return_address: 0x004c_635f,
             ecx: 0,
+            argument_base: 0,
             arguments: vec![0x0001_0000, 0x0003_0000],
         };
         assert_eq!(
@@ -2766,6 +3514,7 @@ mod tests {
         let denormal = GuestCallFrame {
             return_address: 0x1004,
             ecx: 0,
+            argument_base: 0,
             arguments: vec![0, 0x0008_0000],
         };
         assert_eq!(
@@ -2782,6 +3531,7 @@ mod tests {
         let frame = GuestCallFrame {
             return_address: 0x1000,
             ecx: 0,
+            argument_base: 0,
             arguments: vec![0x10000],
         };
         assert!(matches!(
