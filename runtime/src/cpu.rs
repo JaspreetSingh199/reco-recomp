@@ -552,6 +552,7 @@ pub fn probe_file(path: &str, max_steps: usize) -> Result<(), String> {
     );
     println!("CRT app type: {:?}", crt.app_type);
     println!("CRT user math-error handler: {:?}", crt.user_math_error_handler);
+    println!("CRT x87 control word: {:#010x}", crt.fp_control_word);
     for (name, address) in [
         ("_fmode", CRT_FMODE_GUEST_ADDRESS),
         ("_commode", CRT_COMMODE_GUEST_ADDRESS),
@@ -577,7 +578,7 @@ pub fn probe_file(path: &str, max_steps: usize) -> Result<(), String> {
             "Stop: unsupported opcode {opcode:#04x} at {address:#010x}; guest state preserved."
         ),
     }
-    println!("Boundary: executable-section fetch, guest stack RAM, initial TEB/FS:[0], exact IAT identity, three CRT call providers, one typed CRT data import, synchronous guest CALL/RET dispatch; remaining imports and full SEH/API coverage are not implemented.");
+    println!("Boundary: executable-section fetch, guest stack RAM, initial TEB/FS:[0], exact IAT identity, five CRT call providers, one typed CRT data import, FF 15 CALL and FF 25 thunk-JMP dispatch; remaining imports and full SEH/API coverage are not implemented.");
     Ok(())
 }
 
