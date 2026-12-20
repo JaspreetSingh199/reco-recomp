@@ -1,19 +1,26 @@
 # Recoil Recomp
 
-A modular development workspace for the Recoil recompilation project.
+A modern recompilation project for Recoil, targeting a faithful playable build with a native Linux delivery path.
 
-## Upstream
+## Project objective
 
-This repository is based on the public upstream project [`sp00nznet/recoil-recomp`](https://github.com/sp00nznet/recoil-recomp). The upstream source and history are to be imported and preserved as the baseline before runtime changes are made.
+Use the existing Recoil x86-to-C recompilation pipeline. This is **not** a decompiler or a source reconstruction project. Preserve the original game's behavior while replacing the graphics implementation underneath it.
 
-## Development direction
+The immediate graphics objective is to replace the current pcrecomp GPU3D/D3D11-backed path with a D7VK-based DirectDraw/Direct3D implementation, preserving Recoil's DirectDraw 2 / Direct3D 2-facing behavior. Keep the legacy renderer available until parity is demonstrated.
 
-- Reproduce the upstream build before changing runtime behavior.
-- Keep the existing legacy graphics path available while evaluating alternatives.
-- Introduce a provider boundary for graphics backends; D7VK and DXVK integrations remain experimental until compatibility is demonstrated.
-- Use Rust for new orchestration, configuration, package metadata, diagnostics, and mod-system components. Keep ABI-sensitive x86 COM boundaries explicit and narrowly scoped.
-- Keep game assets, retail binaries, and generated lifted game code out of this repository unless their redistribution is explicitly licensed.
+Wine is allowed as a development tool for launching Windows binaries, build tools and test harnesses. It is not the goal of the port. The desired delivery is native Linux where practical, with any remaining Wine dependency reported honestly.
 
-## Status
+## Working rules
 
-Repository bootstrap only. No backend replacement is considered integrated at this stage.
+- Reproduce the upstream recompilation baseline before modifying the renderer.
+- Do not write a new decompiler, x86 lifter or game engine.
+- Separate the Recoil-facing COM/API adapter, graphics provider and 2D composition/presentation.
+- Treat D7VK as a candidate requiring a measured compatibility bridge, not a drop-in replacement.
+- Keep DXVK as a distinct alternative; do not conflate it with D7VK.
+- Keep Hor+ camera/frustum work separate from renderer replacement.
+- Use Rust only where it adds value to orchestration/configuration/diagnostics; do not rewrite lifted C or ABI-sensitive COM glue wholesale.
+- Keep retail game files and generated lifted code out of Git.
+
+## Current status
+
+The repository is still a bootstrap/scaffolding workspace. The full upstream Recoil source tree has not yet been imported, and no local build or game launch has been validated. See [the active direction and execution plan](docs/ACTIVE_RECOMP_D7VK_DIRECTION.md) and [the next-chat handoff](docs/NEXT_CHAT_PROMPT.md).
