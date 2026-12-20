@@ -815,3 +815,20 @@ After stashing the local formatting changes, fast-forward to the current branch 
 Only after this retail confirmation should work begin on `MSVCRT.dll!__p__fmode`. The candidate ABI is a no-argument CRT accessor returning a guest pointer to the `_fmode` integer; do not return a host pointer. The next implementation must explicitly model a guest-owned storage address, the provider's 32-bit return value in EAX, and subsequent guest reads/writes. Verify the exact import identity and calling convention before registering it.
 
 Keep the branch at `runtime/v0-bootstrap`. Do not modify `main`; preserve the separate `reco-1999` research checkout and all other protected local projects.
+
+
+## Retail probe now reports the two observed C7 store destinations
+
+Commit `041c154` adds post-execution reporting to `boot-probe` for the two retail globals observed in the disassembly:
+- VA `0x00779ab8`
+- VA `0x00779abc`
+
+The probe prints each actual mapped DWORD value after execution, or an explicit unavailable/error message if the address cannot be read. This is diagnostic-only and does not change CPU execution semantics.
+
+CI for `041c15455cd9e81b5e0e5ff3c5eb390488c0d9f8` completed successfully:
+- rustfmt and `cargo fmt --check`: passed.
+- `cargo test --all-targets`: 49 passed, 0 failed.
+- release build: passed.
+- Run: https://github.com/JaspreetSingh199/reco-recomp/actions/runs/50639711593
+
+For the first retail check, use `boot-probe ... --max-steps 19`. The first 17 instructions reach the first C7 at `0x004c6178`; the two 10-byte C7 stores should then execute, leaving EIP at `0x004c618c` after exactly 19 executed instructions. The 19-step budget intentionally prevents attempting the following unimplemented `__p__fmode` IAT call. The probe should print both globals as `0xffffffff`. This retail execution remains unverified until the user runs the updated build against the local retail executable.
