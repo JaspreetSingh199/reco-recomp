@@ -3116,6 +3116,22 @@ impl Cpu {
                     eprintln!("EVENT_CALLBACK_ENTER eip={eip:#010x} object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} manager_event={:#010x} pending={:#010x} screen={:#010x}",
                         rd(0x004f_3d6c), rd(0x004f_3dec), rd(0x004f_3d70));
                 }
+                let mut screen_accept_match = None;
+                for object in [0x004f_3e48, 0x004f_3e78, 0x004f_3e80, 0x004f_3eb0, 0x004f_3ec8] {
+                    let vtable = rd(object);
+                    let callback = rd(vtable.wrapping_add(0x0c));
+                    if callback != 0 && callback == eip {
+                        screen_accept_match = Some((object, vtable, callback));
+                        break;
+                    }
+                }
+                if let Some((object, vtable, callback)) = screen_accept_match {
+                    eprintln!(
+                        "SCREEN_ACCEPT_CALLBACK_ENTER eip={eip:#010x} object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} pending={:#010x} screen_index={:#010x}",
+                        rd(0x004f_3dec),
+                        rd(0x004f_3d70)
+                    );
+                }
                 // 0x443160 first notifies the current screen through vtable
                 // slot +0x14, then invokes the queued event object's +0x8
                 // callback. Capture both indirect targets and their returns.
@@ -3157,6 +3173,47 @@ impl Cpu {
                         rd(0x004f_3d70)
                     );
                 }
+                // Type-3 events select a screen only if the payload object's
+                // vtable +0x0c method accepts it (returns nonzero).
+                if eip == 0x0044_2e1a {
+                    let event_record = self.state.ebx;
+                    let screen_object = rd(event_record.wrapping_add(8));
+                    let vtable = rd(screen_object);
+                    eprintln!(
+                        "SCREEN_ACCEPT_CALLBACK_CALL event_record={event_record:#010x} object={screen_object:#010x} vtable={vtable:#010x} target={:#010x} screen_index={:#010x} pending={:#010x}",
+                        rd(vtable.wrapping_add(0x0c)),
+                        rd(0x004f_3d70),
+                        rd(0x004f_3dec)
+                    );
+                }
+                if eip == 0x0044_2e22 {
+                    let event_record = self.state.ebx;
+                    let screen_object = rd(event_record.wrapping_add(8));
+                    let vtable = rd(screen_object);
+                    eprintln!(
+                        "SCREEN_ACCEPT_CALLBACK_RETURN object={screen_object:#010x} vtable={vtable:#010x} target={:#010x} eax={:#010x} screen_index={:#010x} pending={:#010x}",
+                        rd(vtable.wrapping_add(0x0c)),
+                        self.state.eax,
+                        rd(0x004f_3d70),
+                        rd(0x004f_3dec)
+                    );
+                }
+                if eip == 0x0044_2e85 {
+                    eprintln!(
+                        "SCREEN_SELECTION_COMMIT index={:#010x} object={:#010x} pending={:#010x}",
+                        self.state.eax,
+                        self.state.ecx,
+                        rd(0x004f_3dec)
+                    );
+                }
+                if eip == 0x0044_2e95 {
+                    eprintln!(
+                        "SCREEN_SELECTION_STORED index={:#010x} object={:#010x} pending={:#010x}",
+                        self.state.eax,
+                        self.state.ecx,
+                        rd(0x004f_3dec)
+                    );
+                }
                 if matches!(
                     eip,
                     0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42e220 | 0x42e4ad | 0x42e4d0
@@ -3168,7 +3225,7 @@ impl Cpu {
                         | 0x442a10 | 0x442a30 | 0x442a50 | 0x442c00 | 0x442c10 | 0x442c3f | 0x442c4a
                         | 0x442ce8 | 0x442d00 | 0x442d3d | 0x442d72 | 0x442d7c | 0x442d83
                         | 0x442d91 | 0x442d9b | 0x442da6 | 0x442ddd | 0x442de8 | 0x442df3
-                        | 0x442e1a | 0x442e22 | 0x442e85 | 0x442e97 | 0x442eb1 | 0x442edc
+                        | 0x442e1a | 0x442e1f | 0x442e22 | 0x442e85 | 0x442e8e | 0x442e95 | 0x442e97 | 0x442eb1 | 0x442edc
                         | 0x415740 | 0x419010 | 0x419035 | 0x419800 | 0x419830 | 0x42ee70
                         | 0x42ee8f | 0x4332fa | 0x4334d5 | 0x434504 | 0x43451a | 0x435c32
                         | 0x435c59 | 0x442fbc | 0x442fea | 0x443140 | 0x443160 | 0x4432e8
