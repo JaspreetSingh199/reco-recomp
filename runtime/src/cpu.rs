@@ -477,7 +477,14 @@ pub fn probe_file(path: &str, max_steps: usize) -> Result<(), String> {
     println!("EBP: {:#010x}", cpu.state.ebp);
     println!("FS base: {:#010x}", cpu.state.fs_base);
     println!("Bootstrap stack values: {}", cpu.stack_words.len());
-    println!("Approved guest imports bound: {}", bound_slots.len());
+    let callable_bound = bound_slots.iter()
+        .filter(|slot| providers.registration(&slot.identity).is_some())
+        .count();
+    let data_bound = bound_slots.len() - callable_bound;
+    println!(
+        "Approved guest imports bound: {} ({} callable, {} data)",
+        bound_slots.len(), callable_bound, data_bound
+    );
     println!("CRT app type: {:?}", crt.app_type);
     for (name, address) in [
         ("_fmode", CRT_FMODE_GUEST_ADDRESS),
@@ -504,7 +511,7 @@ pub fn probe_file(path: &str, max_steps: usize) -> Result<(), String> {
             "Stop: unsupported opcode {opcode:#04x} at {address:#010x}; guest state preserved."
         ),
     }
-    println!("Boundary: executable-section fetch, guest stack RAM, initial TEB/FS:[0], exact IAT identity, one internal CRT provider, synchronous guest CALL/RET dispatch; remaining imports and full SEH/API coverage are not implemented.");
+    println!("Boundary: executable-section fetch, guest stack RAM, initial TEB/FS:[0], exact IAT identity, three CRT call providers, one typed CRT data import, synchronous guest CALL/RET dispatch; remaining imports and full SEH/API coverage are not implemented.");
     Ok(())
 }
 
