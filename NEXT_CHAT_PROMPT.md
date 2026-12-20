@@ -198,3 +198,18 @@ Test-fixture correction committed after inspecting the failure:
 - This is a test correction, not a relaxation of the all-destinations-preflight contract.
 
 Next action: pull commit `51c305b` and rerun `cargo fmt --check`, `cargo test`, and `cargo build --release`. Expected test count is 15, all passing. Then proceed to the guest execution boundary; do not register guessed providers or treat the Wine MFC42 export-table match as ABI proof.
+
+
+## First x86 guest execution boundary — coded on runtime/v0-bootstrap
+
+A deliberately narrow bootstrap interpreter is now part of the implementation:
+
+- `runtime/src/cpu.rs` defines the 32-bit general-register state and EFLAGS, initialized at the mapped PE entrypoint with a provisional stack pointer.
+- Instruction fetch is restricted to mapped executable sections through `MappedImage::read_executable_va`.
+- The initial instruction subset is PUSH EBP, MOV EBP,ESP, PUSH imm8, PUSH imm32, and NOP.
+- Unsupported instructions stop without advancing EIP; the CPU state and instruction count are reported.
+- New CLI: `cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe` (optional `--max-steps N`).
+- The retail Recoil entrypoint begins with the prologue bytes `55 8b ec 6a ff 68 48 43 4d 00 68 26 63 4c 00 64 a1 ...`. The probe should execute the first five supported instructions and stop at the FS-prefixed `MOV EAX, FS:[0]` at VA `0x004c614f`.
+- The current stack is intentionally a shadow-value stack, not guest-addressable RAM. FS/TEB/SEH, memory operands, calls, imports, and full x86 semantics are not implemented. This is a controlled execution-boundary MVP, not a claim that the game can boot.
+
+The added CPU unit tests cover the supported prologue semantics, fail-closed unsupported-opcode stopping, and executable-section fetch enforcement. Verify locally with `cargo fmt --check`, `cargo test`, `cargo build --release`, and the `boot-probe` command before expanding the instruction set.
