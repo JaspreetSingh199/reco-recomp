@@ -16,7 +16,7 @@ pub struct ImportIdentity {
 
 impl ImportIdentity {
     pub fn new(module: &str, symbol: ImportSymbol) -> Self {
-        let basename = module.rsplit(['/', '\\\\']).next().unwrap_or(module);
+        let basename = module.rsplit('/').next().unwrap_or(module);
         let module = if basename.rsplit_once('.').is_some() {
             basename.to_ascii_lowercase()
         } else {
