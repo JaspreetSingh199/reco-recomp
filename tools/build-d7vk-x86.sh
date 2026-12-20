@@ -73,9 +73,17 @@ done
 
 install -m 0644 "$selected" "${OUTPUT_DIR}/ddraw.dll"
 
+machine_info="$(i686-w64-mingw32-objdump -f "${OUTPUT_DIR}/ddraw.dll")"
+grep -qi 'file format pei-i386' <<<"$machine_info" || die "D7VK output is not a 32-bit i386 PE DLL"
+exports="$(i686-w64-mingw32-objdump -p "${OUTPUT_DIR}/ddraw.dll")"
+for symbol in DirectDrawCreate DirectDrawCreateEx DirectDrawCreateClipper; do
+  grep -q "$symbol" <<<"$exports" || die "D7VK output is missing export: $symbol"
+done
+
 printf '\nD7VK build complete\n'
 printf '  Commit:  %s\n' "$actual_commit"
 printf '  DLL:     %s\n' "${OUTPUT_DIR}/ddraw.dll"
-printf '  Machine: '
-i686-w64-mingw32-objdump -f "${OUTPUT_DIR}/ddraw.dll" | awk '/file format/ { print; exit }'
-printf '\nNo Wine prefix, registry, game files, or Recoil workspace files were changed.\n'
+printf '  Machine: %s\n' "$(grep -i 'file format' <<<"$machine_info" | head -1)"
+printf '  SHA256:  %s\n' "$(sha256sum "${OUTPUT_DIR}/ddraw.dll" | awk '{print $1}')"
+printf '\nThe modified DXVK D3D9 backend is statically linked into ddraw.dll.\n'
+printf 'No Wine prefix, registry, game files, or Recoil workspace files were changed.\n'
