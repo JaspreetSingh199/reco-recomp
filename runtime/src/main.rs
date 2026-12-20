@@ -30,8 +30,6 @@ struct Pe<'a> {
     size_headers: u32,
     sections: Vec<Section>,
     directories: Vec<(u32, u32)>,
-    section_alignment: u32,
-    file_alignment: u32,
 }
 const MAX_PE_IMAGE_SIZE: u32 = 512 * 1024 * 1024;
 const MAX_IMPORT_THUNKS: u32 = 65_536;
@@ -83,6 +81,7 @@ impl<'a> Pe<'a> {
         let section_count = usize::from(u16le(coff_bytes, 2)?);
         let optional_size = usize::from(u16le(coff_bytes, 16)?);
         if section_count == 0 { return Err("PE contains no sections".into()); }
+        if section_count > 96 { return Err(format!("section count {section_count} exceeds PE limit 96")); }
         let optional = checked_end(coff, 20, "optional header")?;
         let opt = slice_at(bytes, optional, optional_size, "declared optional header")?;
         if optional_size < 96 || u16le(opt, 0)? != 0x010b {
@@ -169,6 +168,9 @@ impl<'a> Pe<'a> {
                 if section.raw_ptr == 0 || section.raw_ptr % file_alignment != 0 {
                     return Err(format!("{} PointerToRawData is not FileAlignment-aligned", section.name));
                 }
+                if section_alignment < 0x1000 && section.raw_ptr != section.virtual_address {
+                    return Err(format!("{} violates low-alignment raw/virtual address equality", section.name));
+                }
                 let rend = checked_u32_end(section.raw_ptr, section.raw_size, "section raw")?;
                 if rend as u64 > bytes.len() as u64 || section.raw_ptr < size_headers {
                     return Err(format!("{} raw range overlaps headers or exceeds file", section.name));
@@ -199,7 +201,7 @@ impl<'a> Pe<'a> {
         }
 
         let pe = Self { bytes, image_base, entry_rva, size_image, size_headers, sections, directories,
-            section_alignment, file_alignment };
+            };
         pe.validate_directories()?;
         Ok(pe)
     }
@@ -252,21 +254,20 @@ impl<'a> Pe<'a> {
     fn rva(&self, rva: u32) -> Result<usize, String> { self.rva_range(rva, 1) }
 
     fn rva_cstr(&self, rva: u32, max_len: u32, what: &str) -> Result<String, String> {
-        let end = checked_u32_end(rva, max_len, what)?;
+        let _requested_end = checked_u32_end(rva, max_len, what)?;
         let mut limit = max_len;
         if rva < self.size_headers {
             limit = limit.min(self.size_headers - rva);
         } else {
             let section = self.sections.iter().find(|s| {
                 let backed = s.virtual_size.min(s.raw_size);
-                s.virtual_address <= rva && rva < s.virtual_address.saturating_add(backed)
+                s.virtual_address <= rva && s.virtual_address.checked_add(backed).is_some_and(|end| rva < end)
             }).ok_or_else(|| format!("{what} RVA {rva:#x} is not file-backed"))?;
             let backed_end = checked_u32_end(section.virtual_address, section.virtual_size.min(section.raw_size), what)?;
             limit = limit.min(backed_end - rva);
         }
         if limit == 0 { return Err(format!("empty {what} range")); }
         let offset = self.rva_range(rva, 1)?;
-        let _ = end;
         cstr_bounded(self.bytes, offset, limit as usize, what)
     }
 
@@ -276,6 +277,7 @@ impl<'a> Pe<'a> {
         if directory_size < 20 { return Err("import directory is smaller than one descriptor".into()); }
         let directory_offset = self.rva_range(directory_rva, directory_size)?;
         let descriptor_count = directory_size / 20;
+        if directory_size % 20 != 0 { return Err("import directory size is not a whole number of descriptors".into()); }
         let mut imports = Vec::new();
         let mut terminated = false;
         for index in 0..descriptor_count {
