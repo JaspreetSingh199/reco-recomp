@@ -1,0 +1,116 @@
+//! Minimal PE32 image mapper for the Recoil bootstrap MVP.
+//!
+//! Maps a validated file image into a flat guest virtual-address image at its
+//! preferred base. This is not an OS loader: relocations, imports, TLS,
+//! protections and execution are deliberately not applied yet.
+
+use super::Pe;
+
+const MAX_IMAGE_SIZE: usize = 512 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct MappedSection {
+    pub name: String,
+    pub rva: u32,
+    pub mapped_size: u32,
+    pub readable: bool,
+    pub writable: bool,
+    pub executable: bool,
+}
+
+#[derive(Debug)]
+pub struct MappedImage {
+    pub preferred_base: u32,
+    pub entry_rva: u32,
+    pub entrypoint_va: u32,
+    pub bytes: Vec<u8>,
+    pub sections: Vec<MappedSection>,
+}
+
+impl MappedImage {
+    pub fn from_pe(pe: &Pe<'_>) -> Result<Self, String> {
+        let image_size = usize::try_from(pe.size_image)
+            .map_err(|_| "SizeOfImage does not fit host address space")?;
+        let headers_size = usize::try_from(pe.size_headers)
+            .map_err(|_| "SizeOfHeaders does not fit host address space")?;
+
+        if image_size == 0 || image_size > MAX_IMAGE_SIZE {
+            return Err(format!("unsupported SizeOfImage: {image_size:#x}"));
+        }
+        if headers_size == 0 || headers_size > image_size || headers_size > pe.bytes.len() {
+            return Err(format!(
+                "invalid SizeOfHeaders {headers_size:#x} for image/file size {image_size:#x}/{:#x}",
+                pe.bytes.len()
+            ));
+        }
+
+        let entry_end = pe.entry_rva.checked_add(1).ok_or("entrypoint RVA overflow")?;
+        if pe.entry_rva == 0 || entry_end > pe.size_image {
+            return Err(format!("entrypoint RVA {:#x} is outside image", pe.entry_rva));
+        }
+
+        let mut bytes = vec![0u8; image_size];
+        bytes[..headers_size].copy_from_slice(&pe.bytes[..headers_size]);
+
+        let mut sections = Vec::with_capacity(pe.sections.len());
+        for section in &pe.sections {
+            let mapped_size = section.virtual_size.max(section.raw_size);
+            let virtual_end = section
+                .virtual_address
+                .checked_add(mapped_size)
+                .ok_or_else(|| format!("{} virtual range overflow", section.name))?;
+            if virtual_end > pe.size_image {
+                return Err(format!(
+                    "{} virtual range ends at {virtual_end:#x}, beyond SizeOfImage {:#x}",
+                    section.name, pe.size_image
+                ));
+            }
+
+            let raw_start = usize::try_from(section.raw_ptr)
+                .map_err(|_| format!("{} raw offset does not fit host", section.name))?;
+            let raw_size = usize::try_from(section.raw_size)
+                .map_err(|_| format!("{} raw size does not fit host", section.name))?;
+            let raw_end = raw_start
+                .checked_add(raw_size)
+                .ok_or_else(|| format!("{} raw range overflow", section.name))?;
+            if raw_end > pe.bytes.len() {
+                return Err(format!("{} raw data exceeds file", section.name));
+            }
+
+            let virtual_start = section.virtual_address as usize;
+            let virtual_raw_end = virtual_start
+                .checked_add(raw_size)
+                .ok_or_else(|| format!("{} mapped raw range overflow", section.name))?;
+            if virtual_raw_end > bytes.len() {
+                return Err(format!("{} mapped raw data exceeds image", section.name));
+            }
+            if raw_size > 0 {
+                bytes[virtual_start..virtual_raw_end]
+                    .copy_from_slice(&pe.bytes[raw_start..raw_end]);
+            }
+
+            let flags = section.characteristics;
+            sections.push(MappedSection {
+                name: section.name.clone(),
+                rva: section.virtual_address,
+                mapped_size,
+                readable: flags & 0x4000_0000 != 0,
+                writable: flags & 0x8000_0000 != 0,
+                executable: flags & 0x2000_0000 != 0,
+            });
+        }
+
+        let entrypoint_va = pe
+            .image_base
+            .checked_add(pe.entry_rva)
+            .ok_or("entrypoint virtual address overflow")?;
+
+        Ok(Self {
+            preferred_base: pe.image_base,
+            entry_rva: pe.entry_rva,
+            entrypoint_va,
+            bytes,
+            sections,
+        })
+    }
+}
