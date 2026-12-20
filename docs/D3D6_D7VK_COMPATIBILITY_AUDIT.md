@@ -153,7 +153,7 @@ The pinned D7VK source was subsequently fetched directly at `73b8daf0afc884113c1
 - `src/ddraw/d3d5/d3d5_device.cpp`
 - Corresponding DDraw2 and D3D5 interface headers.
 
-This confirms the QueryInterface mapping precisely: `DDraw2Interface::QueryInterface(__uuidof(IDirect3D2))` constructs and returns a `D3D5Interface`, whose COM type is `IDirect3D2`. The earlier shorthand “D3D2 maps to D3D5” is a compatibility implementation detail, not a wrong IID returned to the guest.
+This confirms the QueryInterface mapping precisely: `DDraw2Interface::QueryInterface(__uuidof(IDirect3D2))` constructs and returns a `D3D5Interface`, whose COM type is `IDirect3D2`. The guest receives the requested IID; D3D5 is the internal compatibility implementation.
 
 ### Critical backend dependency
 
@@ -171,7 +171,7 @@ Recoil DirectDraw2 / Direct3D2 guest calls
                 -> Vulkan
 ```
 
-This is a much more concrete candidate architecture than “replace the renderer with D7VK”. We need to validate the full D7VK + DXVK pair, including matching revisions and private bridge ABI. A stock unrelated `d3d9.dll` is not sufficient.
+This is a much more concrete candidate architecture than “replace the renderer with D7VK”. Validate the pinned D7VK build, its internal D3D5↔D3D9 bridge, and the Wine/native DirectDraw proxy behavior.
 
 ### D3D5 device behavior observed
 
