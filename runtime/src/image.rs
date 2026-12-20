@@ -178,3 +178,51 @@ impl MappedImage {
         self.write_va(address, &value.to_le_bytes())
     }
 }
+
+
+#[cfg(test)]
+mod guest_memory_tests {
+    use super::*;
+
+    fn memory() -> MappedImage {
+        MappedImage {
+            preferred_base: 0x0040_0000,
+            entry_rva: 0x1000,
+            entrypoint_va: 0x0040_1000,
+            headers_size: 0x400,
+            bytes: vec![0; 0x3000],
+            sections: vec![
+                MappedSection {
+                    name: ".data".into(), rva: 0x1000, mapped_size: 0x1000,
+                    readable: true, writable: true, executable: false,
+                },
+                MappedSection {
+                    name: ".text".into(), rva: 0x2000, mapped_size: 0x1000,
+                    readable: true, writable: false, executable: true,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn guest_virtual_address_reads_and_writes_are_checked() {
+        let mut mapped = memory();
+        mapped.write_u32_va(0x0040_1000, 0x1234_5678).unwrap();
+        assert_eq!(mapped.read_u32_va(0x0040_1000).unwrap(), 0x1234_5678);
+        assert!(mapped.read_u32_va(0x003f_ffff).is_err());
+        assert!(mapped.read_u32_va(0x0040_3000).is_err());
+    }
+
+    #[test]
+    fn guest_writes_obey_section_permissions() {
+        let mut mapped = memory();
+        assert!(mapped.write_u32_va(0x0040_2000, 0xdead_beef).is_err());
+        assert_eq!(mapped.read_u32_va(0x0040_2000).unwrap(), 0);
+    }
+
+    #[test]
+    fn guest_access_cannot_cross_section_boundaries() {
+        let mapped = memory();
+        assert!(mapped.read_va(0x0040_1ffe, 4).is_err());
+    }
+}
