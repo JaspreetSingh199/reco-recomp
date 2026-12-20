@@ -1,8 +1,8 @@
 mod compat;
-mod dispatch;
-mod image;
-mod iat;
 mod cpu;
+mod dispatch;
+mod iat;
+mod image;
 mod pe;
 
 use compat::{ExportBinding, ImportRegistry, ImportSymbol, ProviderKind, ResolveError};
@@ -133,19 +133,36 @@ fn main() -> Result<(), String> {
         .next()
         .ok_or("usage: recoil-runtime <analyze|map-pe|plan-iat|bind-iat|boot-probe> <exe>")?;
     let path = if first == "boot-probe" {
-        let pe_path = a.next().ok_or("usage: recoil-runtime boot-probe <exe> [--max-steps N]")?;
+        let pe_path = a
+            .next()
+            .ok_or("usage: recoil-runtime boot-probe <exe> [--max-steps N]")?;
         let mut max_steps = 64usize;
+        let mut native_modules = Vec::new();
         while let Some(arg) = a.next() {
             match arg.as_str() {
                 "--max-steps" => {
-                    max_steps = a.next().ok_or("--max-steps requires a number")?.parse()
+                    max_steps = a
+                        .next()
+                        .ok_or("--max-steps requires a number")?
+                        .parse()
                         .map_err(|_| "--max-steps must be a positive integer")?;
-                    if max_steps == 0 { return Err("--max-steps must be greater than zero".into()); }
+                    if max_steps == 0 {
+                        return Err("--max-steps must be greater than zero".into());
+                    }
+                }
+                "--module" => {
+                    let value = a.next().ok_or("--module requires DLL=path")?;
+                    let (name, path) =
+                        value.split_once('=').ok_or("--module syntax is DLL=path")?;
+                    if name.is_empty() || path.is_empty() {
+                        return Err("--module requires non-empty DLL and path".into());
+                    }
+                    native_modules.push((name.to_owned(), path.to_owned()));
                 }
                 _ => return Err(format!("unknown boot-probe argument: {arg}")),
             }
         }
-        cpu::probe_file(&pe_path, max_steps)?;
+        cpu::probe_file(&pe_path, max_steps, &native_modules)?;
         return Ok(());
     } else if first == "plan-iat" {
         let pe_path = a.next().ok_or("usage: recoil-runtime plan-iat <exe>")?;
@@ -166,7 +183,10 @@ fn main() -> Result<(), String> {
         println!("Invalid IAT slots: {}", report.invalid_slot_count);
         for entry in &report.entries {
             if let Some(reason) = &entry.unresolved_reason {
-                println!("BLOCKED {}!{} at VA {:#010x} (RVA {:#010x}): {}", entry.module, entry.symbol, entry.slot_va, entry.slot_rva, reason);
+                println!(
+                    "BLOCKED {}!{} at VA {:#010x} (RVA {:#010x}): {}",
+                    entry.module, entry.symbol, entry.slot_va, entry.slot_rva, reason
+                );
             }
         }
         if report.invalid_slot_count > 0 || report.unresolved_count > 0 {
@@ -186,7 +206,10 @@ fn main() -> Result<(), String> {
         let registry = ImportRegistry::new();
         match iat::bind_all(&pe, &mut mapped, &registry) {
             Ok(result) => {
-                println!("IAT transaction committed: {} slots written.", result.slots_written);
+                println!(
+                    "IAT transaction committed: {} slots written.",
+                    result.slots_written
+                );
             }
             Err(error) => {
                 println!("IAT transaction BLOCKED: {error}");
@@ -195,7 +218,9 @@ fn main() -> Result<(), String> {
         }
         return Ok(());
     } else if first == "map-pe" {
-        let pe_path = a.next().ok_or("usage: recoil-runtime map-pe <exe> [--dump path]")?;
+        let pe_path = a
+            .next()
+            .ok_or("usage: recoil-runtime map-pe <exe> [--dump path]")?;
         let mut dump_path: Option<String> = None;
         while let Some(arg) = a.next() {
             match arg.as_str() {
@@ -210,13 +235,20 @@ fn main() -> Result<(), String> {
         println!("Source: {}", Path::new(&pe_path).display());
         println!("Preferred base: {:#010x}", mapped.preferred_base);
         println!("Mapped image size: {:#x} bytes", mapped.bytes.len());
-        println!("Entrypoint: RVA {:#010x} -> VA {:#010x}", mapped.entry_rva, mapped.entrypoint_va);
+        println!(
+            "Entrypoint: RVA {:#010x} -> VA {:#010x}",
+            mapped.entry_rva, mapped.entrypoint_va
+        );
         println!("Sections:");
         for section in &mapped.sections {
             println!(
                 "  {:8} RVA {:#010x} size {:#010x} R={} W={} X={}",
-                section.name, section.rva, section.mapped_size,
-                section.readable as u8, section.writable as u8, section.executable as u8
+                section.name,
+                section.rva,
+                section.mapped_size,
+                section.readable as u8,
+                section.writable as u8,
+                section.executable as u8
             );
         }
         if let Some(output) = dump_path {
@@ -485,7 +517,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod pe_hardening_tests {
     use super::*;
@@ -529,7 +560,10 @@ mod pe_hardening_tests {
         let pe = Pe::parse(&b).unwrap();
         assert_eq!(pe.image_base, 0x0040_0000);
         assert_eq!(pe.rva_to_va(Rva(0x1000)).unwrap(), Va(0x0040_1000));
-        assert_eq!(pe.rva_to_file(Rva(0x1000), 0x200).unwrap(), FileOffset(0x200));
+        assert_eq!(
+            pe.rva_to_file(Rva(0x1000), 0x200).unwrap(),
+            FileOffset(0x200)
+        );
         assert_eq!(pe.rva_range(0x1000, 0x200).unwrap(), 0x200);
         assert!(pe.rva_range(0x11ff, 2).is_err());
     }
@@ -565,7 +599,10 @@ mod pe_hardening_tests {
         put32(&mut b, second + 16, 0x200);
         put32(&mut b, second + 20, 0x400);
         put32(&mut b, second + 36, 0xc000_0040);
-        assert!(Pe::parse(&b).err().unwrap().contains("overlapping virtual sections"));
+        assert!(Pe::parse(&b)
+            .err()
+            .unwrap()
+            .contains("overlapping virtual sections"));
     }
 
     #[test]
@@ -578,7 +615,11 @@ mod pe_hardening_tests {
         put32(&mut b, 0x20c, 0x1030);
         put32(&mut b, 0x210, 0x1050);
         b[0x230..0x236].copy_from_slice(b"x.dll\0");
-        assert!(Pe::parse(&b).unwrap().imports().unwrap_err().contains("no terminator"));
+        assert!(Pe::parse(&b)
+            .unwrap()
+            .imports()
+            .unwrap_err()
+            .contains("no terminator"));
     }
 
     #[test]
@@ -636,7 +677,9 @@ mod pe_hardening_tests {
         put16(&mut b, 0x248, 0);
         b[0x250..0x255].copy_from_slice(b"Func\0");
         let pe = Pe::parse(&b).unwrap();
-        assert!(matches!(pe.export_ordinal(1).unwrap(), ExportResolution::Named(name) if name == "Func"));
+        assert!(
+            matches!(pe.export_ordinal(1).unwrap(), ExportResolution::Named(name) if name == "Func")
+        );
     }
 
     #[test]
@@ -651,7 +694,9 @@ mod pe_hardening_tests {
         put32(&mut b, 0x240, 0x1020);
         b[0x220..0x228].copy_from_slice(b"X.Func\0\0");
         let pe = Pe::parse(&b).unwrap();
-        assert!(matches!(pe.export_ordinal(1).unwrap(), ExportResolution::Forwarder(value) if value == "X.Func"));
+        assert!(
+            matches!(pe.export_ordinal(1).unwrap(), ExportResolution::Forwarder(value) if value == "X.Func")
+        );
     }
 
     #[test]
@@ -666,7 +711,9 @@ mod pe_hardening_tests {
         // Fill the rest of the file-backed section so no implicit zero byte terminates the name.
         b[0x230..0x400].fill(b'X');
         let pe = Pe::parse(&b).unwrap();
-        assert!(pe.imports().unwrap_err().contains("unterminated import DLL name"));
+        assert!(pe
+            .imports()
+            .unwrap_err()
+            .contains("unterminated import DLL name"));
     }
-
 }

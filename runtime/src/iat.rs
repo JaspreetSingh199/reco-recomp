@@ -1,16 +1,51 @@
 //! IAT inspection and all-or-nothing binding transaction.
 
 use super::{
-    compat::ProviderAddress, dispatch::{GuestCallRegistry, ImportIdentity},
+    compat::ProviderAddress,
+    dispatch::{GuestCallRegistry, ImportIdentity},
     import_key, ImportRegistry, MappedImage, Pe, Symbol,
 };
-
 
 #[derive(Debug, Clone)]
 pub struct ResolvedIatSlot {
     pub slot_va: u32,
     pub identity: ImportIdentity,
     pub target: u32,
+}
+
+/// Returns every static IAT slot in the mapped image keyed by exact import
+/// identity. Dispatch uses this complete map so unregistered slots fail with
+/// the import identity rather than an opaque slot address.
+pub fn all_import_slots(pe: &Pe<'_>, mapped: &MappedImage) -> Result<Vec<ResolvedIatSlot>, String> {
+    let imports = pe.imports()?;
+    let mut slots = Vec::new();
+    for dll in &imports {
+        if dll.first_thunk_rva == 0 {
+            return Err(format!("{} has a zero FirstThunk RVA", dll.name));
+        }
+        for (index, symbol) in dll.symbols.iter().enumerate() {
+            let offset = u32::try_from(index)
+                .ok()
+                .and_then(|i| i.checked_mul(4))
+                .ok_or("IAT slot index overflow")?;
+            let slot_rva = dll
+                .first_thunk_rva
+                .checked_add(offset)
+                .ok_or("IAT slot RVA overflow")?;
+            let slot_va = mapped
+                .preferred_base
+                .checked_add(slot_rva)
+                .ok_or("IAT slot VA overflow")?;
+            let identity = ImportIdentity::new(&dll.name, import_key(symbol));
+            let target = mapped.read_u32_va(slot_va)?;
+            slots.push(ResolvedIatSlot {
+                slot_va,
+                identity,
+                target,
+            });
+        }
+    }
+    Ok(slots)
 }
 
 /// Binds only imports with an exact, explicitly registered guest target,
@@ -29,18 +64,27 @@ pub fn bind_registered(
             return Err(format!("{} has a zero FirstThunk RVA", dll.name));
         }
         for (index, symbol) in dll.symbols.iter().enumerate() {
-            let offset = u32::try_from(index).ok().and_then(|i| i.checked_mul(4))
+            let offset = u32::try_from(index)
+                .ok()
+                .and_then(|i| i.checked_mul(4))
                 .ok_or("IAT slot index overflow")?;
-            let slot_rva = dll.first_thunk_rva.checked_add(offset)
+            let slot_rva = dll
+                .first_thunk_rva
+                .checked_add(offset)
                 .ok_or("IAT slot RVA overflow")?;
-            let slot_va = mapped.preferred_base.checked_add(slot_rva)
+            let slot_va = mapped
+                .preferred_base
+                .checked_add(slot_rva)
                 .ok_or("IAT slot VA overflow")?;
             let identity = ImportIdentity::new(&dll.name, import_key(symbol));
             if let Some(target) = registry.target_address(&identity) {
-                mapped.validate_loader_fixup_va(slot_va, 4)
+                mapped
+                    .validate_loader_fixup_va(slot_va, 4)
                     .map_err(|e| format!("invalid IAT slot for {identity:?}: {e}"))?;
                 staged.push(ResolvedIatSlot {
-                    slot_va, identity, target,
+                    slot_va,
+                    identity,
+                    target,
                 });
             }
         }
@@ -103,10 +147,13 @@ pub fn inspect(
                 .ok()
                 .and_then(|i| i.checked_mul(4))
                 .ok_or("IAT slot index overflow")?;
-            let slot_rva = dll.first_thunk_rva
+            let slot_rva = dll
+                .first_thunk_rva
                 .checked_add(offset)
                 .ok_or_else(|| format!("{} IAT slot RVA overflow", dll.name))?;
-            let slot_va = mapped.preferred_base.checked_add(slot_rva)
+            let slot_va = mapped
+                .preferred_base
+                .checked_add(slot_rva)
                 .ok_or_else(|| format!("{} IAT slot VA overflow", dll.name))?;
             report.slot_count += 1;
 
@@ -126,12 +173,17 @@ pub fn inspect(
                     }
                     Err(error) => {
                         report.unresolved_count += 1;
-                        (None, Some(match error {
-                            super::ResolveError::ModuleNotRegistered { .. } =>
-                                "module has no explicitly registered provider".to_owned(),
-                            super::ResolveError::SymbolNotRegistered { .. } =>
-                                "symbol has no explicitly registered provider".to_owned(),
-                        }))
+                        (
+                            None,
+                            Some(match error {
+                                super::ResolveError::ModuleNotRegistered { .. } => {
+                                    "module has no explicitly registered provider".to_owned()
+                                }
+                                super::ResolveError::SymbolNotRegistered { .. } => {
+                                    "symbol has no explicitly registered provider".to_owned()
+                                }
+                            }),
+                        )
                     }
                 }
             };
@@ -172,27 +224,54 @@ pub fn bind_all(
                 .ok()
                 .and_then(|i| i.checked_mul(4))
                 .ok_or("IAT slot index overflow")?;
-            let slot_rva = dll.first_thunk_rva.checked_add(offset)
+            let slot_rva = dll
+                .first_thunk_rva
+                .checked_add(offset)
                 .ok_or_else(|| format!("{} IAT slot RVA overflow", dll.name))?;
-            let slot_va = mapped.preferred_base.checked_add(slot_rva)
+            let slot_va = mapped
+                .preferred_base
+                .checked_add(slot_rva)
                 .ok_or_else(|| format!("{} IAT slot VA overflow", dll.name))?;
 
-            let binding = registry.resolve(&dll.name, &import_key(symbol))
-                .map_err(|error| format!("unresolved import {}!{}: {error:?}", dll.name, symbol_label(symbol)))?;
+            let binding = registry
+                .resolve(&dll.name, &import_key(symbol))
+                .map_err(|error| {
+                    format!(
+                        "unresolved import {}!{}: {error:?}",
+                        dll.name,
+                        symbol_label(symbol)
+                    )
+                })?;
             if binding.address.0 == 0 {
-                return Err(format!("provider address is null for {}!{}", dll.name, symbol_label(symbol)));
+                return Err(format!(
+                    "provider address is null for {}!{}",
+                    dll.name,
+                    symbol_label(symbol)
+                ));
             }
-            mapped.validate_loader_fixup_va(slot_va, 4)
-                .map_err(|error| format!("invalid IAT destination for {}!{}: {error}", dll.name, symbol_label(symbol)))?;
+            mapped
+                .validate_loader_fixup_va(slot_va, 4)
+                .map_err(|error| {
+                    format!(
+                        "invalid IAT destination for {}!{}: {error}",
+                        dll.name,
+                        symbol_label(symbol)
+                    )
+                })?;
             staged.push((slot_va, binding.address));
         }
     }
 
     commit_staged(mapped, &staged)?;
-    Ok(IatBindResult { slots_written: staged.len() })
+    Ok(IatBindResult {
+        slots_written: staged.len(),
+    })
 }
 
-fn commit_staged(mapped: &mut MappedImage, staged: &[(u32, ProviderAddress)]) -> Result<(), String> {
+fn commit_staged(
+    mapped: &mut MappedImage,
+    staged: &[(u32, ProviderAddress)],
+) -> Result<(), String> {
     // Validate the entire write set before mutating the first byte.
     for (slot_va, _) in staged {
         mapped.validate_loader_fixup_va(*slot_va, 4)?;
@@ -210,7 +289,6 @@ fn symbol_label(symbol: &Symbol) -> String {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,15 +300,24 @@ mod tests {
             entry_rva: 0x1000,
             entrypoint_va: 0x0040_1000,
             headers_size: 0x400,
+            modules: Vec::new(),
             bytes: vec![0; 0x3000],
             sections: vec![
                 MappedSection {
-                    name: ".data".into(), rva: 0x1000, mapped_size: 0x1000,
-                    readable: true, writable: true, executable: false,
+                    name: ".data".into(),
+                    rva: 0x1000,
+                    mapped_size: 0x1000,
+                    readable: true,
+                    writable: true,
+                    executable: false,
                 },
                 MappedSection {
-                    name: ".text".into(), rva: 0x2000, mapped_size: 0x1000,
-                    readable: true, writable: false, executable: true,
+                    name: ".text".into(),
+                    rva: 0x2000,
+                    mapped_size: 0x1000,
+                    readable: true,
+                    writable: false,
+                    executable: true,
                 },
             ],
         }
@@ -239,8 +326,10 @@ mod tests {
     #[test]
     fn transaction_writes_all_staged_iat_slots() {
         let mut mapped = memory();
-        let staged = [(0x0040_1000, ProviderAddress(0x7000_0000)),
-                      (0x0040_1004, ProviderAddress(0x7000_0004))];
+        let staged = [
+            (0x0040_1000, ProviderAddress(0x7000_0000)),
+            (0x0040_1004, ProviderAddress(0x7000_0004)),
+        ];
         commit_staged(&mut mapped, &staged).unwrap();
         assert_eq!(mapped.read_u32_va(0x0040_1000).unwrap(), 0x7000_0000);
         assert_eq!(mapped.read_u32_va(0x0040_1004).unwrap(), 0x7000_0004);
@@ -253,8 +342,10 @@ mod tests {
         // The second destination is outside the mapped image. A read-only
         // executable section is a valid loader-fixup target, so permissions
         // are not the right failure condition for this transaction test.
-        let staged = [(0x0040_1000, ProviderAddress(0x7000_0000)),
-                      (0x0040_3000, ProviderAddress(0x7000_0004))];
+        let staged = [
+            (0x0040_1000, ProviderAddress(0x7000_0000)),
+            (0x0040_3000, ProviderAddress(0x7000_0004)),
+        ];
         assert!(commit_staged(&mut mapped, &staged).is_err());
         assert_eq!(mapped.bytes, before);
     }

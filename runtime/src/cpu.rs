@@ -2,7 +2,16 @@
 //! execution boundary. Unsupported instructions stop cleanly; this is not a
 //! general-purpose 80386 emulator yet.
 
-use super::{dispatch::{CrtState, DispatchError, GuestCallFrame, GuestCallRegistry, ImportIdentity, InternalProvider, ProviderReturn, CRT_FMODE_GUEST_ADDRESS, CRT_COMMODE_GUEST_ADDRESS, CRT_ADJUST_FDIV_GUEST_ADDRESS}, image::MappedImage, Pe};
+use super::{
+    dispatch::{
+        CrtState, DispatchError, GuestCallFrame, GuestCallRegistry, GuestIo, ImportIdentity,
+        InternalProvider, ProviderReturn, CRT_ACMDLN_GUEST_ADDRESS, CRT_ADJUST_FDIV_GUEST_ADDRESS,
+        CRT_ARGV_GUEST_ADDRESS, CRT_CMDLINE_GUEST_ADDRESS, CRT_COMMODE_GUEST_ADDRESS,
+        CRT_ENV_GUEST_ADDRESS, CRT_FMODE_GUEST_ADDRESS,
+    },
+    image::MappedImage,
+    Pe,
+};
 use std::collections::BTreeMap;
 use std::{fs, path::Path};
 
@@ -11,6 +20,10 @@ const TEB_BASE: u32 = 0x7ffd_e000;
 const TEB_SIZE: usize = 0x1000;
 const CRT_DATA_SIZE: usize = 0x1000;
 const CRT_DATA_BASE: u32 = CRT_FMODE_GUEST_ADDRESS;
+const GUEST_CALL_RETURN_SENTINEL: u32 = 0x7ffe_fffc;
+const HEAP_BASE: u32 = 0x6000_0000;
+const HEAP_INITIAL_CAPACITY: usize = 0x10_0000;
+const HEAP_MAX_CAPACITY: usize = 0x1000_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
@@ -61,6 +74,10 @@ struct GuestMemory {
     teb: Vec<u8>,
     crt_base: u32,
     crt: Vec<u8>,
+    heap_base: u32,
+    heap: Vec<u8>,
+    heap_cursor: u32,
+    allocations: BTreeMap<u32, u32>,
 }
 
 impl GuestMemory {
@@ -71,13 +88,32 @@ impl GuestMemory {
             .ok_or("guest stack base underflow")?;
         let mut teb = vec![0; TEB_SIZE];
         teb[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut crt = vec![0; CRT_DATA_SIZE];
+        let cmdline = b"C:\\Recoil\\Recoil.exe";
+        let cmdline_offset = usize::try_from(CRT_CMDLINE_GUEST_ADDRESS - CRT_DATA_BASE)
+            .map_err(|_| "CRT command line offset overflow")?;
+        crt[cmdline_offset..cmdline_offset + cmdline.len()].copy_from_slice(cmdline);
+        let acmdln_offset = usize::try_from(CRT_ACMDLN_GUEST_ADDRESS - CRT_DATA_BASE)
+            .map_err(|_| "CRT _acmdln offset overflow")?;
+        crt[acmdln_offset..acmdln_offset + 4]
+            .copy_from_slice(&CRT_CMDLINE_GUEST_ADDRESS.to_le_bytes());
+        let argv_offset = usize::try_from(CRT_ARGV_GUEST_ADDRESS - CRT_DATA_BASE)
+            .map_err(|_| "CRT argv offset overflow")?;
+        crt[argv_offset..argv_offset + 4].copy_from_slice(&CRT_CMDLINE_GUEST_ADDRESS.to_le_bytes());
+        let env_offset = usize::try_from(CRT_ENV_GUEST_ADDRESS - CRT_DATA_BASE)
+            .map_err(|_| "CRT env offset overflow")?;
+        crt[env_offset..env_offset + 4].copy_from_slice(&0u32.to_le_bytes());
         Ok(Self {
             stack_base,
             stack: vec![0; STACK_SIZE],
             teb_base: TEB_BASE,
             teb,
             crt_base: CRT_DATA_BASE,
-            crt: vec![0; CRT_DATA_SIZE],
+            crt,
+            heap_base: HEAP_BASE,
+            heap: vec![0; HEAP_INITIAL_CAPACITY],
+            heap_cursor: 0,
+            allocations: BTreeMap::new(),
         })
     }
 
@@ -87,40 +123,211 @@ impl GuestMemory {
         (end <= length).then_some(offset)
     }
 
-    fn read_u32(&self, address: u32) -> Result<u32, String> {
-        let bytes = if let Some(offset) =
-            Self::region_offset(address, self.stack_base, self.stack.len(), 4)
-        {
-            &self.stack[offset..offset + 4]
-        } else if let Some(offset) =
-            Self::region_offset(address, self.teb_base, self.teb.len(), 4)
-        {
-            &self.teb[offset..offset + 4]
-        } else if let Some(offset) =
-            Self::region_offset(address, self.crt_base, self.crt.len(), 4)
-        {
-            &self.crt[offset..offset + 4]
-        } else {
-            return Err(format!("unmapped guest read at {address:#010x}"));
-        };
-        Ok(u32::from_le_bytes(bytes.try_into().expect("four-byte guest read")))
+    fn contains(&self, address: u32, length: usize) -> bool {
+        Self::region_offset(address, self.stack_base, self.stack.len(), length).is_some()
+            || Self::region_offset(address, self.teb_base, self.teb.len(), length).is_some()
+            || Self::region_offset(address, self.crt_base, self.crt.len(), length).is_some()
+            || Self::region_offset(address, self.heap_base, self.heap.len(), length).is_some()
     }
 
-    fn write_u32(&mut self, address: u32, value: u32) -> Result<(), String> {
-        if let Some(offset) = Self::region_offset(address, self.stack_base, self.stack.len(), 4) {
-            self.stack[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    fn read_slice(&self, address: u32, length: usize) -> Result<&[u8], String> {
+        let end = || format!("unmapped guest read at {address:#010x}+{length:#x}");
+        if let Some(offset) =
+            Self::region_offset(address, self.stack_base, self.stack.len(), length)
+        {
+            return Ok(&self.stack[offset..offset + length]);
+        }
+        if let Some(offset) = Self::region_offset(address, self.teb_base, self.teb.len(), length) {
+            return Ok(&self.teb[offset..offset + length]);
+        }
+        if let Some(offset) = Self::region_offset(address, self.crt_base, self.crt.len(), length) {
+            return Ok(&self.crt[offset..offset + length]);
+        }
+        if let Some(offset) = Self::region_offset(address, self.heap_base, self.heap.len(), length)
+        {
+            return Ok(&self.heap[offset..offset + length]);
+        }
+        Err(end())
+    }
+
+    fn write_slice(&mut self, address: u32, data: &[u8]) -> Result<(), String> {
+        let length = data.len();
+        if let Some(offset) =
+            Self::region_offset(address, self.stack_base, self.stack.len(), length)
+        {
+            self.stack[offset..offset + length].copy_from_slice(data);
             return Ok(());
         }
-        if let Some(offset) = Self::region_offset(address, self.teb_base, self.teb.len(), 4) {
-            self.teb[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        if let Some(offset) = Self::region_offset(address, self.teb_base, self.teb.len(), length) {
+            self.teb[offset..offset + length].copy_from_slice(data);
             return Ok(());
         }
-        if let Some(offset) = Self::region_offset(address, self.crt_base, self.crt.len(), 4) {
-            self.crt[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        if let Some(offset) = Self::region_offset(address, self.crt_base, self.crt.len(), length) {
+            self.crt[offset..offset + length].copy_from_slice(data);
+            return Ok(());
+        }
+        if let Some(offset) = Self::region_offset(address, self.heap_base, self.heap.len(), length)
+        {
+            self.heap[offset..offset + length].copy_from_slice(data);
             return Ok(());
         }
         Err(format!("guest write is not permitted at {address:#010x}"))
     }
+
+    fn allocate(&mut self, size: u32) -> Result<u32, String> {
+        let size = size.max(1);
+        let aligned = self
+            .heap_cursor
+            .checked_add(7)
+            .map(|value| value & !7)
+            .ok_or("heap alignment overflow")?;
+        let end = aligned
+            .checked_add(size)
+            .ok_or_else(|| format!("heap allocation size overflow: {size:#x}"))?;
+        let end_usize = usize::try_from(end).map_err(|_| "heap size does not fit host")?;
+        if end_usize > HEAP_MAX_CAPACITY {
+            return Err(format!(
+                "guest heap exhausted requesting {size:#x} bytes at cursor {aligned:#x}"
+            ));
+        }
+        if end_usize > self.heap.len() {
+            let new_size = (self.heap.len() * 2).max(end_usize).min(HEAP_MAX_CAPACITY);
+            self.heap.resize(new_size, 0);
+        }
+        self.heap_cursor = end;
+        let pointer = self
+            .heap_base
+            .checked_add(aligned)
+            .ok_or("heap guest address overflow")?;
+        self.allocations.insert(pointer, size);
+        Ok(pointer)
+    }
+
+    fn free(&mut self, address: u32) -> Result<(), String> {
+        self.allocations
+            .remove(&address)
+            .map(|_| ())
+            .ok_or_else(|| format!("unknown guest heap allocation at {address:#010x}"))
+    }
+
+    fn allocation_size(&self, address: u32) -> Result<u32, String> {
+        self.allocations
+            .get(&address)
+            .copied()
+            .ok_or_else(|| format!("unknown guest heap allocation at {address:#010x}"))
+    }
+
+    fn read_u32(&self, address: u32) -> Result<u32, String> {
+        let bytes = self.read_slice(address, 4)?;
+        Ok(u32::from_le_bytes(
+            bytes.try_into().expect("four-byte guest read"),
+        ))
+    }
+
+    fn write_u32(&mut self, address: u32, value: u32) -> Result<(), String> {
+        self.write_slice(address, &value.to_le_bytes())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FpuState {
+    regs: [f64; 8],
+    top: u8,
+    depth: u8,
+    control_word: u16,
+    status_word: u16,
+}
+
+impl Default for FpuState {
+    fn default() -> Self {
+        Self {
+            regs: [0.0; 8],
+            top: 0,
+            depth: 0,
+            control_word: 0x037f,
+            status_word: 0,
+        }
+    }
+}
+
+impl FpuState {
+    fn st_index(&self, index: u8) -> Result<usize, String> {
+        if index >= self.depth {
+            return Err(format!(
+                "x87 stack underflow reading ST({index}), depth {}",
+                self.depth
+            ));
+        }
+        Ok((usize::from(self.top) + usize::from(index)) & 7)
+    }
+
+    fn get(&self, index: u8) -> Result<f64, String> {
+        let physical = self.st_index(index)?;
+        Ok(self.regs[physical])
+    }
+
+    fn set(&mut self, index: u8, value: f64) -> Result<(), String> {
+        let physical = self.st_index(index)?;
+        self.regs[physical] = value;
+        Ok(())
+    }
+
+    fn push(&mut self, value: f64) -> Result<(), String> {
+        if self.depth >= 8 {
+            return Err("x87 stack overflow".into());
+        }
+        self.top = (self.top + 7) & 7;
+        self.regs[usize::from(self.top)] = value;
+        self.depth += 1;
+        self.update_top();
+        Ok(())
+    }
+
+    fn pop(&mut self) -> Result<f64, String> {
+        if self.depth == 0 {
+            return Err("x87 stack underflow".into());
+        }
+        let value = self.regs[usize::from(self.top)];
+        self.depth -= 1;
+        self.top = (self.top + 1) & 7;
+        self.update_top();
+        Ok(value)
+    }
+
+    fn update_top(&mut self) {
+        self.status_word = (self.status_word & !(7 << 11)) | (u16::from(self.top & 7) << 11);
+    }
+
+    fn set_compare(&mut self, ordering: Option<std::cmp::Ordering>) {
+        let mut status = self.status_word & !((1 << 8) | (1 << 9) | (1 << 10) | (1 << 14));
+        match ordering {
+            None => {
+                status |= (1 << 8) | (1 << 10) | (1 << 14);
+            }
+            Some(std::cmp::Ordering::Greater) => {}
+            Some(std::cmp::Ordering::Less) => status |= 1 << 8,
+            Some(std::cmp::Ordering::Equal) => status |= 1 << 14,
+        }
+        self.status_word = status;
+    }
+
+    fn round_for_store(&self, value: f64) -> i64 {
+        let rounded = match (self.control_word >> 10) & 3 {
+            0 => value.round_ties_even(),
+            1 => value.floor(),
+            2 => value.ceil(),
+            _ => value.trunc(),
+        };
+        rounded as i64
+    }
+}
+
+#[derive(Debug)]
+struct PendingGuestCallbacks {
+    return_address: u32,
+    cleanup_bytes: u32,
+    callbacks: Vec<u32>,
+    next_index: usize,
 }
 
 #[derive(Debug)]
@@ -128,6 +335,8 @@ pub struct Cpu {
     pub state: CpuState,
     memory: GuestMemory,
     stack_words: Vec<u32>,
+    pending_callbacks: Vec<PendingGuestCallbacks>,
+    fpu: FpuState,
     pub instructions_executed: usize,
 }
 
@@ -138,6 +347,8 @@ impl Cpu {
             state: CpuState::at_entrypoint(mapped, stack_top),
             memory: GuestMemory::new(stack_top)?,
             stack_words: Vec::new(),
+            pending_callbacks: Vec::new(),
+            fpu: FpuState::default(),
             instructions_executed: 0,
         })
     }
@@ -150,6 +361,13 @@ impl Cpu {
         let bytes = mapped.read_executable_va(address, 4)?;
         Ok(u32::from_le_bytes(
             bytes.try_into().expect("four-byte instruction read"),
+        ))
+    }
+
+    fn fetch_u16(&self, mapped: &MappedImage, address: u32) -> Result<u16, String> {
+        let bytes = mapped.read_executable_va(address, 2)?;
+        Ok(u16::from_le_bytes(
+            bytes.try_into().expect("two-byte instruction read"),
         ))
     }
 
@@ -174,24 +392,1454 @@ impl Cpu {
         .ok_or("guest ESP adjustment overflow")?;
         let stack_end = self.memory.stack_base + self.memory.stack.len() as u32;
         if next < self.memory.stack_base || next > stack_end {
-            return Err(format!("guest ESP adjustment leaves stack region: {next:#010x}"));
+            return Err(format!(
+                "guest ESP adjustment leaves stack region: {next:#010x}"
+            ));
         }
         self.state.esp = next;
         Ok(())
     }
 
-    fn register_value(&self, index: u8) -> Result<u32, String> {
-        match index {
-            0 => Ok(self.state.eax),
-            1 => Ok(self.state.ecx),
-            2 => Ok(self.state.edx),
-            3 => Ok(self.state.ebx),
-            4 => Ok(self.state.esp),
-            5 => Ok(self.state.ebp),
-            6 => Ok(self.state.esi),
-            7 => Ok(self.state.edi),
-            _ => Err(format!("invalid x86 register index {index}")),
+    fn collect_initterm_callbacks(
+        mapped: &MappedImage,
+        start: u32,
+        end: u32,
+    ) -> Result<Vec<u32>, String> {
+        if end < start {
+            return Err(format!(
+                "_initterm range is inverted: start {start:#010x} > end {end:#010x}"
+            ));
         }
+        if (end - start) % 4 != 0 {
+            return Err(format!(
+                "_initterm range is not dword-aligned: start {start:#010x}, end {end:#010x}"
+            ));
+        }
+        let count = (end - start) / 4;
+        if count > 1_000_000 {
+            return Err(format!("_initterm range is too large: {count} entries"));
+        }
+        let mut callbacks = Vec::new();
+        for index in 0..count {
+            let slot = start
+                .checked_add(index * 4)
+                .ok_or("_initterm table address overflow")?;
+            let target = mapped.read_u32_va(slot)?;
+            if target == 0 {
+                continue;
+            }
+            mapped.read_executable_va(target, 1).map_err(|error| {
+                format!("_initterm callback {target:#010x} is not executable: {error}")
+            })?;
+            callbacks.push(target);
+        }
+        Ok(callbacks)
+    }
+
+    fn continue_pending_callbacks(&mut self, mapped: &MappedImage) -> Result<(), String> {
+        let next_target = match self.pending_callbacks.last_mut() {
+            Some(frame) if frame.next_index < frame.callbacks.len() => {
+                let target = frame.callbacks[frame.next_index];
+                frame.next_index += 1;
+                Some(target)
+            }
+            Some(_) => None,
+            None => {
+                return Err(
+                    "returned to runtime guest-call sentinel with no pending provider callback"
+                        .into(),
+                )
+            }
+        };
+        if let Some(target) = next_target {
+            mapped.read_executable_va(target, 1)?;
+            self.push(GUEST_CALL_RETURN_SENTINEL)?;
+            self.state.eip = target;
+            return Ok(());
+        }
+        let frame = self
+            .pending_callbacks
+            .pop()
+            .ok_or("pending callback frame disappeared")?;
+        if frame.cleanup_bytes != 0 {
+            let cleanup = i32::try_from(frame.cleanup_bytes)
+                .map_err(|_| "provider callback stack cleanup overflow")?;
+            self.adjust_esp(cleanup)?;
+        }
+        mapped.read_executable_va(frame.return_address, 1)?;
+        self.state.eip = frame.return_address;
+        Ok(())
+    }
+
+    fn read_reg32(&self, index: u8) -> u32 {
+        match index & 7 {
+            0 => self.state.eax,
+            1 => self.state.ecx,
+            2 => self.state.edx,
+            3 => self.state.ebx,
+            4 => self.state.esp,
+            5 => self.state.ebp,
+            6 => self.state.esi,
+            7 => self.state.edi,
+            _ => unreachable!(),
+        }
+    }
+
+    fn write_reg32(&mut self, index: u8, value: u32) {
+        match index & 7 {
+            0 => self.state.eax = value,
+            1 => self.state.ecx = value,
+            2 => self.state.edx = value,
+            3 => self.state.ebx = value,
+            4 => self.state.esp = value,
+            5 => self.state.ebp = value,
+            6 => self.state.esi = value,
+            7 => self.state.edi = value,
+            _ => unreachable!(),
+        }
+    }
+
+    fn read_reg8(&self, index: u8) -> u8 {
+        match index & 7 {
+            0..=3 => (self.read_reg32(index) & 0xff) as u8,
+            high => ((self.read_reg32(high - 4) >> 8) & 0xff) as u8,
+        }
+    }
+
+    fn write_reg8(&mut self, index: u8, value: u8) {
+        match index & 7 {
+            0..=3 => {
+                let old = self.read_reg32(index);
+                self.write_reg32(index, (old & !0xff) | u32::from(value));
+            }
+            high => {
+                let old = self.read_reg32(high - 4);
+                self.write_reg32(high - 4, (old & !0xff00) | (u32::from(value) << 8));
+            }
+        }
+    }
+
+    fn read_reg16(&self, index: u8) -> u16 {
+        (self.read_reg32(index) & 0xffff) as u16
+    }
+
+    fn write_reg16(&mut self, index: u8, value: u16) {
+        let old = self.read_reg32(index);
+        self.write_reg32(index, (old & 0xffff_0000) | u32::from(value));
+    }
+
+    fn read_rm16(
+        &self,
+        mapped: &MappedImage,
+        rm: &DecodedRm,
+        fs_override: bool,
+    ) -> Result<u16, String> {
+        if rm.is_reg {
+            Ok(self.read_reg16(rm.rm_reg))
+        } else {
+            Ok(self.read_mem(mapped, self.effective_address(rm, fs_override), 2)? as u16)
+        }
+    }
+
+    fn write_rm16(
+        &mut self,
+        mapped: &mut MappedImage,
+        rm: &DecodedRm,
+        fs_override: bool,
+        value: u16,
+    ) -> Result<(), String> {
+        if rm.is_reg {
+            self.write_reg16(rm.rm_reg, value);
+            Ok(())
+        } else {
+            self.write_mem(
+                mapped,
+                self.effective_address(rm, fs_override),
+                2,
+                u32::from(value),
+            )
+        }
+    }
+
+    fn read_mem(&self, mapped: &MappedImage, address: u32, width: usize) -> Result<u32, String> {
+        let mut buf = [0u8; 4];
+        if self.memory.contains(address, width) {
+            let slice = self.memory.read_slice(address, width)?;
+            buf[..width].copy_from_slice(slice);
+        } else {
+            let slice = mapped.read_va(address, width)?;
+            buf[..width].copy_from_slice(slice);
+        }
+        Ok(u32::from_le_bytes(buf))
+    }
+
+    fn write_mem(
+        &mut self,
+        mapped: &mut MappedImage,
+        address: u32,
+        width: usize,
+        value: u32,
+    ) -> Result<(), String> {
+        let bytes = value.to_le_bytes();
+        if self.memory.contains(address, width) {
+            self.memory.write_slice(address, &bytes[..width])
+        } else {
+            mapped.write_va(address, &bytes[..width])
+        }
+    }
+
+    fn decode_modrm(&self, mapped: &MappedImage, start: u32) -> Result<DecodedRm, String> {
+        let mut cursor = start;
+        let modrm = self.fetch_u8(mapped, cursor)?;
+        cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+        let mode = modrm >> 6;
+        let reg_field = (modrm >> 3) & 7;
+        let rm = modrm & 7;
+        if mode == 3 {
+            return Ok(DecodedRm {
+                reg_field,
+                is_reg: true,
+                rm_reg: rm,
+                offset: 0,
+                consumed: cursor - start,
+            });
+        }
+        let mut offset: u32 = 0;
+        if rm == 4 {
+            let sib = self.fetch_u8(mapped, cursor)?;
+            cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+            let scale = sib >> 6;
+            let index = (sib >> 3) & 7;
+            let base = sib & 7;
+            if !(mode == 0 && base == 5) {
+                offset = offset.wrapping_add(self.read_reg32(base));
+            }
+            if index != 4 {
+                let index_value = self.read_reg32(index).wrapping_shl(scale as u32);
+                offset = offset.wrapping_add(index_value);
+            }
+            match mode {
+                0 if base == 5 => {
+                    let disp = self.fetch_u32(mapped, cursor)?;
+                    cursor = cursor.checked_add(4).ok_or("EIP overflow")?;
+                    offset = offset.wrapping_add(disp);
+                }
+                1 => {
+                    let disp = self.fetch_u8(mapped, cursor)? as i8 as i32 as u32;
+                    cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+                    offset = offset.wrapping_add(disp);
+                }
+                2 => {
+                    let disp = self.fetch_u32(mapped, cursor)?;
+                    cursor = cursor.checked_add(4).ok_or("EIP overflow")?;
+                    offset = offset.wrapping_add(disp);
+                }
+                _ => {}
+            }
+        } else if mode == 0 && rm == 5 {
+            offset = self.fetch_u32(mapped, cursor)?;
+            cursor = cursor.checked_add(4).ok_or("EIP overflow")?;
+        } else {
+            offset = self.read_reg32(rm);
+            match mode {
+                0 => {}
+                1 => {
+                    let disp = self.fetch_u8(mapped, cursor)? as i8 as i32 as u32;
+                    cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+                    offset = offset.wrapping_add(disp);
+                }
+                2 => {
+                    let disp = self.fetch_u32(mapped, cursor)?;
+                    cursor = cursor.checked_add(4).ok_or("EIP overflow")?;
+                    offset = offset.wrapping_add(disp);
+                }
+                _ => unreachable!(),
+            }
+        }
+        Ok(DecodedRm {
+            reg_field,
+            is_reg: false,
+            rm_reg: rm,
+            offset,
+            consumed: cursor - start,
+        })
+    }
+
+    fn effective_address(&self, rm: &DecodedRm, fs_override: bool) -> u32 {
+        if fs_override {
+            rm.offset.wrapping_add(self.state.fs_base)
+        } else {
+            rm.offset
+        }
+    }
+
+    fn read_rm32(
+        &self,
+        mapped: &MappedImage,
+        rm: &DecodedRm,
+        fs_override: bool,
+    ) -> Result<u32, String> {
+        if rm.is_reg {
+            Ok(self.read_reg32(rm.rm_reg))
+        } else {
+            self.read_mem(mapped, self.effective_address(rm, fs_override), 4)
+        }
+    }
+
+    fn write_rm32(
+        &mut self,
+        mapped: &mut MappedImage,
+        rm: &DecodedRm,
+        fs_override: bool,
+        value: u32,
+    ) -> Result<(), String> {
+        if rm.is_reg {
+            self.write_reg32(rm.rm_reg, value);
+            Ok(())
+        } else {
+            self.write_mem(mapped, self.effective_address(rm, fs_override), 4, value)
+        }
+    }
+
+    fn read_rm8(
+        &self,
+        mapped: &MappedImage,
+        rm: &DecodedRm,
+        fs_override: bool,
+    ) -> Result<u8, String> {
+        if rm.is_reg {
+            Ok(self.read_reg8(rm.rm_reg))
+        } else {
+            Ok(self.read_mem(mapped, self.effective_address(rm, fs_override), 1)? as u8)
+        }
+    }
+
+    fn write_rm8(
+        &mut self,
+        mapped: &mut MappedImage,
+        rm: &DecodedRm,
+        fs_override: bool,
+        value: u8,
+    ) -> Result<(), String> {
+        if rm.is_reg {
+            self.write_reg8(rm.rm_reg, value);
+            Ok(())
+        } else {
+            self.write_mem(
+                mapped,
+                self.effective_address(rm, fs_override),
+                1,
+                u32::from(value),
+            )
+        }
+    }
+}
+
+struct DecodedRm {
+    reg_field: u8,
+    is_reg: bool,
+    rm_reg: u8,
+    offset: u32,
+    consumed: u32,
+}
+
+struct CpuGuestIo<'a> {
+    cpu: &'a mut Cpu,
+    mapped: &'a mut MappedImage,
+}
+
+impl GuestIo for CpuGuestIo<'_> {
+    fn read_u32(&self, address: u32) -> Result<u32, String> {
+        self.cpu.read_mem(self.mapped, address, 4)
+    }
+    fn write_u32(&mut self, address: u32, value: u32) -> Result<(), String> {
+        self.cpu.write_mem(self.mapped, address, 4, value)
+    }
+    fn write_bytes(&mut self, address: u32, bytes: &[u8]) -> Result<(), String> {
+        for (index, byte) in bytes.iter().enumerate() {
+            let target = address
+                .checked_add(u32::try_from(index).map_err(|_| "guest write overflow")?)
+                .ok_or("guest write overflow")?;
+            self.cpu
+                .write_mem(self.mapped, target, 1, u32::from(*byte))?;
+        }
+        Ok(())
+    }
+    fn read_bytes(&self, address: u32, length: usize) -> Result<Vec<u8>, String> {
+        let mut out = Vec::with_capacity(length);
+        for index in 0..length {
+            let target = address
+                .checked_add(u32::try_from(index).map_err(|_| "guest read overflow")?)
+                .ok_or("guest read overflow")?;
+            out.push(self.cpu.read_mem(self.mapped, target, 1)? as u8);
+        }
+        Ok(out)
+    }
+    fn allocate(&mut self, size: u32) -> Result<u32, String> {
+        self.cpu.memory.allocate(size)
+    }
+    fn free(&mut self, address: u32) -> Result<(), String> {
+        self.cpu.memory.free(address)
+    }
+    fn allocation_size(&self, address: u32) -> Result<u32, String> {
+        self.cpu.memory.allocation_size(address)
+    }
+}
+
+const FLAG_CF: u32 = 1 << 0;
+const FLAG_PF: u32 = 1 << 2;
+const FLAG_AF: u32 = 1 << 4;
+const FLAG_ZF: u32 = 1 << 6;
+const FLAG_SF: u32 = 1 << 7;
+const FLAG_OF: u32 = 1 << 11;
+const ALU_FLAGS_MASK: u32 = FLAG_CF | FLAG_PF | FLAG_AF | FLAG_ZF | FLAG_SF | FLAG_OF;
+
+impl Cpu {
+    fn sign_extend(value: u32, bits: u32) -> i128 {
+        let shift = 128 - bits;
+        ((value as i128) << shift) >> shift
+    }
+
+    fn parity(value: u32) -> bool {
+        (value as u8).count_ones() % 2 == 0
+    }
+
+    fn result_flags(result: u32, bits: u32) -> u32 {
+        let mut flags = 0;
+        if result == 0 {
+            flags |= FLAG_ZF;
+        }
+        if (result & (1u32 << (bits - 1))) != 0 {
+            flags |= FLAG_SF;
+        }
+        if Self::parity(result) {
+            flags |= FLAG_PF;
+        }
+        flags
+    }
+
+    /// Computes an ALU operation and the modified flag bits without mutating
+    /// CPU state. `op` matches x86 group-1 extensions: ADD, OR, ADC, SBB,
+    /// AND, SUB, XOR, CMP. Width is 8 or 32.
+    fn compute_alu(op: u8, a: u32, b: u32, bits: u32, carry_in: bool) -> (u32, u32) {
+        let mask: u64 = if bits == 32 {
+            u64::from(u32::MAX)
+        } else {
+            (1u64 << bits) - 1
+        };
+        let a64 = u64::from(a) & mask;
+        let b64 = u64::from(b) & mask;
+        match op {
+            0 | 2 => {
+                let cin = if op == 2 && carry_in { 1 } else { 0 };
+                let sum = a64 + b64 + cin;
+                let result = (sum & mask) as u32;
+                let cf = sum > mask;
+                let signed =
+                    Self::sign_extend(a, bits) + Self::sign_extend(b, bits) + i128::from(cin);
+                let limit = 1i128 << (bits - 1);
+                let of = signed < -limit || signed >= limit;
+                let af = ((a64 ^ b64 ^ u64::from(result)) & 0x10) != 0;
+                let mut flags = Self::result_flags(result, bits);
+                if cf {
+                    flags |= FLAG_CF;
+                }
+                if of {
+                    flags |= FLAG_OF;
+                }
+                if af {
+                    flags |= FLAG_AF;
+                }
+                (result, flags)
+            }
+            3 | 5 | 7 => {
+                let borrow = if op == 3 && carry_in { 1 } else { 0 };
+                let cf = a64 < b64 + borrow;
+                let result = (a64.wrapping_sub(b64).wrapping_sub(borrow) & mask) as u32;
+                let signed =
+                    Self::sign_extend(a, bits) - Self::sign_extend(b, bits) - i128::from(borrow);
+                let limit = 1i128 << (bits - 1);
+                let of = signed < -limit || signed >= limit;
+                let af = ((a64 ^ b64 ^ u64::from(result)) & 0x10) != 0;
+                let mut flags = Self::result_flags(result, bits);
+                if cf {
+                    flags |= FLAG_CF;
+                }
+                if of {
+                    flags |= FLAG_OF;
+                }
+                if af {
+                    flags |= FLAG_AF;
+                }
+                (result, flags)
+            }
+            1 | 4 | 6 => {
+                let result = match op {
+                    1 => a64 | b64,
+                    4 => a64 & b64,
+                    6 => a64 ^ b64,
+                    _ => unreachable!(),
+                } as u32
+                    & mask as u32;
+                let flags = Self::result_flags(result, bits);
+                (result, flags)
+            }
+            _ => unreachable!("invalid ALU operation {op}"),
+        }
+    }
+
+    fn apply_flags(&mut self, flags: u32) {
+        self.state.eflags = (self.state.eflags & !ALU_FLAGS_MASK) | (flags & ALU_FLAGS_MASK);
+    }
+
+    fn condition(&self, code: u8) -> bool {
+        let cf = self.state.eflags & FLAG_CF != 0;
+        let pf = self.state.eflags & FLAG_PF != 0;
+        let zf = self.state.eflags & FLAG_ZF != 0;
+        let sf = self.state.eflags & FLAG_SF != 0;
+        let of = self.state.eflags & FLAG_OF != 0;
+        match code & 0x0f {
+            0x0 => of,
+            0x1 => !of,
+            0x2 => cf,
+            0x3 => !cf,
+            0x4 => zf,
+            0x5 => !zf,
+            0x6 => cf || zf,
+            0x7 => !cf && !zf,
+            0x8 => sf,
+            0x9 => !sf,
+            0xa => pf,
+            0xb => !pf,
+            0xc => sf != of,
+            0xd => sf == of,
+            0xe => zf || (sf != of),
+            0xf => !zf && (sf == of),
+            _ => unreachable!(),
+        }
+    }
+
+    fn alu_rm32(
+        &mut self,
+        mapped: &mut MappedImage,
+        rm: &DecodedRm,
+        fs_override: bool,
+        op: u8,
+        rhs: u32,
+    ) -> Result<(), String> {
+        let lhs = self.read_rm32(mapped, rm, fs_override)?;
+        let carry = self.state.eflags & FLAG_CF != 0;
+        let (result, flags) = Self::compute_alu(op, lhs, rhs, 32, carry);
+        if op != 7 {
+            self.write_rm32(mapped, rm, fs_override, result)?;
+        }
+        self.apply_flags(flags);
+        Ok(())
+    }
+
+    fn alu_rm8(
+        &mut self,
+        mapped: &mut MappedImage,
+        rm: &DecodedRm,
+        fs_override: bool,
+        op: u8,
+        rhs: u8,
+    ) -> Result<(), String> {
+        let lhs = u32::from(self.read_rm8(mapped, rm, fs_override)?);
+        let carry = self.state.eflags & FLAG_CF != 0;
+        let (result, flags) = Self::compute_alu(op, lhs, u32::from(rhs), 8, carry);
+        if op != 7 {
+            self.write_rm8(mapped, rm, fs_override, result as u8)?;
+        }
+        self.apply_flags(flags);
+        Ok(())
+    }
+
+    fn compute_shift(op: u8, value: u32, count: u32, bits: u32, carry_in: bool) -> (u32, u32) {
+        let mask: u64 = if bits == 32 {
+            u64::from(u32::MAX)
+        } else {
+            (1u64 << bits) - 1
+        };
+        let count = count & 0x1f;
+        if count == 0 {
+            return (value & mask as u32, 0);
+        }
+        let val = u64::from(value) & mask;
+        let sign_mask = 1u64 << (bits - 1);
+        let mut flags = 0u32;
+        let result: u64;
+        match op {
+            0 => {
+                // ROL
+                let amount = count % bits;
+                result = ((val << amount) | (val >> (bits - amount) % bits)) & mask;
+                let cf = (result & 1) != 0;
+                if cf {
+                    flags |= FLAG_CF;
+                }
+                if count == 1 && (((result & sign_mask) != 0) != cf) {
+                    flags |= FLAG_OF;
+                }
+                let r = result as u32;
+                return (r, flags | Self::result_flags(r, bits));
+            }
+            1 => {
+                // ROR
+                let amount = count % bits;
+                result = ((val >> amount) | (val << (bits - amount) % bits)) & mask;
+                let cf = (result & sign_mask) != 0;
+                if cf {
+                    flags |= FLAG_CF;
+                }
+                let msb = (result & sign_mask) != 0;
+                let next = (result & (sign_mask >> 1)) != 0;
+                if count == 1 && (msb ^ next) {
+                    flags |= FLAG_OF;
+                }
+                let r = result as u32;
+                return (r, flags | Self::result_flags(r, bits));
+            }
+            2 | 3 => {
+                // RCL / RCR through carry.
+                let total = bits + 1;
+                let amount = count % total;
+                let mut combined = val | (u64::from(carry_in) << bits);
+                if op == 2 {
+                    for _ in 0..amount {
+                        let top = (combined & (1u64 << bits)) != 0;
+                        combined = ((combined << 1) & ((1u64 << total) - 1)) | u64::from(top);
+                    }
+                } else {
+                    for _ in 0..amount {
+                        let low = (combined & 1) != 0;
+                        combined = (combined >> 1) | (u64::from(low) << bits);
+                    }
+                }
+                let cf = (combined & (1u64 << bits)) != 0;
+                if cf {
+                    flags |= FLAG_CF;
+                }
+                result = combined & mask;
+                let r = result as u32;
+                return (r, flags | Self::result_flags(r, bits));
+            }
+            4 | 6 => {
+                // SHL/SAL
+                let cf = if count <= bits {
+                    ((val >> (bits - count.min(bits))) & 1) != 0 && count <= bits
+                } else {
+                    false
+                };
+                result = if count >= bits {
+                    0
+                } else {
+                    (val << count) & mask
+                };
+                if cf {
+                    flags |= FLAG_CF;
+                }
+                let r = result as u32;
+                if count == 1 && (((r as u64 & sign_mask) != 0) != cf) {
+                    flags |= FLAG_OF;
+                }
+                flags |= Self::result_flags(r, bits);
+                return (r, flags);
+            }
+            5 => {
+                // SHR
+                let cf = if count <= bits {
+                    ((val >> (count - 1)) & 1) != 0
+                } else {
+                    false
+                };
+                result = if count >= bits { 0 } else { val >> count };
+                if cf {
+                    flags |= FLAG_CF;
+                }
+                if count == 1 && (val & sign_mask) != 0 {
+                    flags |= FLAG_OF;
+                }
+                let r = result as u32;
+                flags |= Self::result_flags(r, bits);
+                return (r, flags);
+            }
+            7 => {
+                // SAR
+                let negative = (val & sign_mask) != 0;
+                let signed = Self::sign_extend(value, bits);
+                let shifted = if count >= bits {
+                    if negative {
+                        -1
+                    } else {
+                        0
+                    }
+                } else {
+                    signed >> count
+                };
+                result = (shifted as u64) & mask;
+                let cf = if count <= bits {
+                    ((val >> (count - 1).min(bits - 1)) & 1) != 0
+                } else {
+                    negative
+                };
+                if cf {
+                    flags |= FLAG_CF;
+                }
+                let r = result as u32;
+                flags |= Self::result_flags(r, bits);
+                return (r, flags);
+            }
+            _ => unreachable!("invalid shift operation {op}"),
+        }
+    }
+
+    fn exec_shift(
+        &mut self,
+        mapped: &mut MappedImage,
+        rm: &DecodedRm,
+        fs_override: bool,
+        op: u8,
+        count: u8,
+        bits: u32,
+    ) -> Result<(), String> {
+        let width = (bits / 8) as usize;
+        let value = if bits == 8 {
+            u32::from(self.read_rm8(mapped, rm, fs_override)?)
+        } else {
+            self.read_rm32(mapped, rm, fs_override)?
+        };
+        let carry = self.state.eflags & FLAG_CF != 0;
+        let (result, flags) = Self::compute_shift(op, value, u32::from(count), bits, carry);
+        if count & 0x1f != 0 {
+            if bits == 8 {
+                self.write_rm8(mapped, rm, fs_override, result as u8)?;
+            } else {
+                self.write_rm32(mapped, rm, fs_override, result)?;
+            }
+            let keep_af = self.state.eflags & FLAG_AF;
+            self.apply_flags(flags);
+            self.state.eflags = (self.state.eflags & !FLAG_AF) | keep_af;
+        }
+        let _ = width;
+        Ok(())
+    }
+
+    fn inc_dec32(&mut self, index: u8, decrement: bool) -> Result<(), String> {
+        let old_cf = self.state.eflags & FLAG_CF;
+        let value = self.read_reg32(index);
+        let carry = self.state.eflags & FLAG_CF != 0;
+        let (result, mut flags) =
+            Self::compute_alu(if decrement { 5 } else { 0 }, value, 1, 32, carry);
+        flags = (flags & !FLAG_CF) | old_cf;
+        self.write_reg32(index, result);
+        self.apply_flags(flags);
+        Ok(())
+    }
+
+    fn exec_eh_prolog(
+        &mut self,
+        mapped: &mut MappedImage,
+        is_tail_jump: bool,
+        fallthrough_return: u32,
+        start: u32,
+    ) -> Result<(), String> {
+        let return_address = if is_tail_jump {
+            self.memory.read_u32(self.state.esp)?
+        } else {
+            fallthrough_return
+        };
+        mapped.read_executable_va(return_address, 1)?;
+        let s0 = if is_tail_jump {
+            self.state.esp
+        } else {
+            self.state
+                .esp
+                .checked_sub(4)
+                .ok_or("EH prolog stack underflow")?
+        };
+        let new_frame = s0
+            .checked_sub(12)
+            .ok_or("EH prolog frame address underflow")?;
+        if GuestMemory::region_offset(
+            new_frame,
+            self.memory.stack_base,
+            self.memory.stack.len(),
+            16,
+        )
+        .is_none()
+        {
+            return Err(format!(
+                "EH prolog frame at {new_frame:#010x} leaves guest stack"
+            ));
+        }
+        let old_fs0 = self.memory.read_u32(self.state.fs_base)?;
+        if !is_tail_jump {
+            self.memory.write_u32(s0, return_address)?;
+        }
+        self.memory.write_u32(s0.wrapping_sub(4), u32::MAX)?;
+        self.memory.write_u32(s0.wrapping_sub(8), self.state.eax)?;
+        self.memory.write_u32(s0.wrapping_sub(12), old_fs0)?;
+        self.memory.write_u32(s0, self.state.ebp)?;
+        self.memory.write_u32(self.state.fs_base, new_frame)?;
+        self.state.ebp = s0;
+        self.state.esp = new_frame;
+        self.state.eip = return_address;
+        let _ = start;
+        Ok(())
+    }
+
+    fn invoke_provider_boundary(
+        &mut self,
+        mapped: &mut MappedImage,
+        registry: &GuestCallRegistry,
+        crt: &mut CrtState,
+        identity: Option<&ImportIdentity>,
+        target: u32,
+        is_tail_jump: bool,
+        fallthrough_return: u32,
+        start: u32,
+    ) -> Result<(), String> {
+        let (registration, identity_owned) = match identity {
+            Some(identity) => {
+                let registration = registry.resolve_iat_target(identity, target).map_err(|e| {
+                    format!("import dispatch at {start:#010x} rejected {identity:?}: {e:?}")
+                })?;
+                (registration, identity.clone())
+            }
+            None => {
+                let (registration, identity) = registry
+                    .resolve_by_target(super::dispatch::GuestFunctionAddress(target))
+                    .map_err(|e| {
+                        format!(
+                            "provider dispatch at {start:#010x} rejected target {target:#010x}: {e:?}"
+                        )
+                    })?;
+                (registration, identity)
+            }
+        };
+        if registration.implementation == InternalProvider::NativeGuest {
+            mapped.read_executable_va(target, 1).map_err(|error| {
+                format!(
+                    "native guest target {target:#010x} for {identity_owned:?} is not executable: {error}"
+                )
+            })?;
+            if !is_tail_jump {
+                self.push(fallthrough_return)?;
+            }
+            self.state.eip = target;
+            return Ok(());
+        }
+        if registration.implementation == InternalProvider::CrtEhProlog {
+            return self.exec_eh_prolog(mapped, is_tail_jump, fallthrough_return, start);
+        }
+        let argument_count = registration.convention.argument_count();
+        let callee_pops_arguments = registration.convention.callee_pops_arguments();
+        let return_address = if is_tail_jump {
+            self.memory.read_u32(self.state.esp)?
+        } else {
+            fallthrough_return
+        };
+        mapped.read_executable_va(return_address, 1)?;
+        let argument_base = if is_tail_jump {
+            self.state
+                .esp
+                .checked_add(4)
+                .ok_or("call argument base overflow")?
+        } else {
+            self.state.esp
+        };
+        let mut arguments = Vec::with_capacity(argument_count);
+        for index in 0..argument_count {
+            let offset = u32::try_from(index)
+                .ok()
+                .and_then(|i| i.checked_mul(4))
+                .ok_or("call argument offset overflow")?;
+            let address = argument_base
+                .checked_add(offset)
+                .ok_or("call argument address overflow")?;
+            arguments.push(self.memory.read_u32(address)?);
+        }
+        if registration.implementation == InternalProvider::CrtSetUserMathErr {
+            let handler = *arguments
+                .first()
+                .ok_or("missing __setusermatherr callback argument")?;
+            if handler != 0 {
+                mapped.read_executable_va(handler, 1).map_err(|error| {
+                    format!("__setusermatherr callback is not executable: {error}")
+                })?;
+            }
+        }
+        let initterm_range = if registration.implementation == InternalProvider::CrtInitTerm {
+            Some((arguments[0], arguments[1]))
+        } else {
+            None
+        };
+        let frame = GuestCallFrame {
+            return_address,
+            ecx: self.state.ecx,
+            arguments,
+        };
+        let result = {
+            let mut io = CpuGuestIo { cpu: self, mapped };
+            registry
+                .invoke_with_io(&identity_owned, target, &frame, crt, &mut io)
+                .map_err(|e: DispatchError| {
+                    format!(
+                        "provider invocation at {start:#010x} failed for {identity_owned:?}: {e:?}"
+                    )
+                })?
+        };
+        let mut cleanup_bytes = 0u32;
+        if is_tail_jump {
+            cleanup_bytes = cleanup_bytes
+                .checked_add(4)
+                .ok_or("provider return cleanup overflow")?;
+        }
+        if callee_pops_arguments {
+            let argument_bytes = u32::try_from(argument_count)
+                .ok()
+                .and_then(|count| count.checked_mul(4))
+                .ok_or("callee stack cleanup overflow")?;
+            cleanup_bytes = cleanup_bytes
+                .checked_add(argument_bytes)
+                .ok_or("provider return cleanup overflow")?;
+        }
+        let scheduled_callbacks = if let Some((start_range, end_range)) = initterm_range {
+            Self::collect_initterm_callbacks(mapped, start_range, end_range)?
+        } else {
+            Vec::new()
+        };
+        if !scheduled_callbacks.is_empty() {
+            let first = scheduled_callbacks[0];
+            mapped.read_executable_va(first, 1)?;
+            let sentinel_esp = self
+                .state
+                .esp
+                .checked_sub(4)
+                .ok_or("guest stack underflow")?;
+            if GuestMemory::region_offset(
+                sentinel_esp,
+                self.memory.stack_base,
+                self.memory.stack.len(),
+                4,
+            )
+            .is_none()
+            {
+                return Err(format!(
+                    "guest stack cannot hold runtime call sentinel at {sentinel_esp:#010x}"
+                ));
+            }
+            self.pending_callbacks.push(PendingGuestCallbacks {
+                return_address,
+                cleanup_bytes,
+                callbacks: scheduled_callbacks,
+                next_index: 1,
+            });
+            self.push(GUEST_CALL_RETURN_SENTINEL)?;
+            self.state.eip = first;
+            return Ok(());
+        }
+        match result {
+            ProviderReturn::Void => {}
+            ProviderReturn::GuestPointer(address) => {
+                self.read_mem(mapped, address, 4)?;
+                self.state.eax = address;
+            }
+            ProviderReturn::U32(value) => self.state.eax = value,
+        }
+        if cleanup_bytes != 0 {
+            let cleanup =
+                i32::try_from(cleanup_bytes).map_err(|_| "provider stack cleanup overflow")?;
+            self.adjust_esp(cleanup)?;
+        }
+        self.state.eip = return_address;
+        Ok(())
+    }
+
+    fn exec_fpu(
+        &mut self,
+        mapped: &mut MappedImage,
+        opcode: u8,
+        next: u32,
+        fs_override: bool,
+        start: u32,
+    ) -> Result<u32, String> {
+        let rm = self.decode_modrm(mapped, next)?;
+        let end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+        let extension = rm.reg_field;
+        let is_mem = !rm.is_reg;
+        let ea = self.effective_address(&rm, fs_override);
+        let read_f32 = |cpu: &Self, mapped: &MappedImage| -> Result<f64, String> {
+            let bits = cpu.read_mem(mapped, ea, 4)?;
+            Ok(f64::from(f32::from_bits(bits)))
+        };
+        let read_f64 = |cpu: &Self, mapped: &MappedImage| -> Result<f64, String> {
+            let lo = cpu.read_mem(mapped, ea, 4)? as u64;
+            let hi = cpu.read_mem(mapped, ea.wrapping_add(4), 4)? as u64;
+            Ok(f64::from_bits(lo | (hi << 32)))
+        };
+        let write_f32 =
+            |cpu: &mut Self, mapped: &mut MappedImage, value: f64| -> Result<(), String> {
+                cpu.write_mem(mapped, ea, 4, (value as f32).to_bits())
+            };
+        let write_f64 =
+            |cpu: &mut Self, mapped: &mut MappedImage, value: f64| -> Result<(), String> {
+                let bits = value.to_bits();
+                cpu.write_mem(mapped, ea, 4, bits as u32)?;
+                cpu.write_mem(mapped, ea.wrapping_add(4), 4, (bits >> 32) as u32)
+            };
+        match opcode {
+            0xd8 | 0xdc => {
+                let operand = if is_mem {
+                    if opcode == 0xd8 {
+                        read_f32(self, mapped)?
+                    } else {
+                        read_f64(self, mapped)?
+                    }
+                } else {
+                    self.fpu.get(rm.rm_reg)?
+                };
+                let st0 = self.fpu.get(0)?;
+                match extension {
+                    0 => self.fpu.set(0, st0 + operand)?,
+                    1 => self.fpu.set(0, st0 * operand)?,
+                    2 | 3 => {
+                        let ordering = if st0.is_nan() || operand.is_nan() {
+                            None
+                        } else {
+                            Some(st0.partial_cmp(&operand).unwrap())
+                        };
+                        self.fpu.set_compare(ordering);
+                        if extension == 3 {
+                            self.fpu.pop()?;
+                        }
+                    }
+                    4 => self.fpu.set(0, st0 - operand)?,
+                    5 => self.fpu.set(0, operand - st0)?,
+                    6 => self.fpu.set(0, st0 / operand)?,
+                    7 => self.fpu.set(0, operand / st0)?,
+                    _ => unreachable!(),
+                }
+                let _ = start;
+                Ok(end)
+            }
+            0xd9 => {
+                if is_mem {
+                    match extension {
+                        0 => {
+                            let value = read_f32(self, mapped)?;
+                            self.fpu.push(value)?;
+                        }
+                        2 => {
+                            let value = self.fpu.get(0)?;
+                            write_f32(self, mapped, value)?;
+                        }
+                        3 => {
+                            let value = self.fpu.pop()?;
+                            write_f32(self, mapped, value)?;
+                        }
+                        5 => {
+                            let word = self.read_mem(mapped, ea, 2)? as u16;
+                            self.fpu.control_word = word;
+                        }
+                        7 => {
+                            let word = self.fpu.control_word;
+                            self.write_mem(mapped, ea, 2, u32::from(word))?;
+                        }
+                        _ => {
+                            return Err(format!("unsupported x87 D9 /{extension} at {start:#010x}"))
+                        }
+                    }
+                } else {
+                    let modrm_byte = self.fetch_u8(mapped, next)?;
+                    match modrm_byte {
+                        0xc0..=0xc7 => {
+                            // FLD ST(i)
+                            let index = modrm_byte & 7;
+                            let value = self.fpu.get(index)?;
+                            self.fpu.push(value)?;
+                        }
+                        0xc8..=0xcf => {
+                            // FXCH ST(i)
+                            let index = modrm_byte & 7;
+                            let physical0 = self.fpu.st_index(0)?;
+                            let physicali = self.fpu.st_index(index)?;
+                            self.fpu.regs.swap(physical0, physicali);
+                        }
+                        0xd0 => { /* FNOP */ }
+                        0xe0 => self.fpu.set(0, -self.fpu.get(0)?)?,
+                        0xe1 => self.fpu.set(0, self.fpu.get(0)?.abs())?,
+                        0xe4 => {
+                            let value = self.fpu.get(0)?;
+                            let ordering = if value.is_nan() {
+                                None
+                            } else if value == 0.0 {
+                                Some(std::cmp::Ordering::Equal)
+                            } else if value > 0.0 {
+                                Some(std::cmp::Ordering::Greater)
+                            } else {
+                                Some(std::cmp::Ordering::Less)
+                            };
+                            self.fpu.set_compare(ordering);
+                        }
+                        0xe8 => self.fpu.push(1.0)?,
+                        0xe9 => self.fpu.push(std::f64::consts::LOG2_10)?,
+                        0xea => self.fpu.push(std::f64::consts::LOG2_E)?,
+                        0xeb => self.fpu.push(std::f64::consts::PI)?,
+                        0xec => self.fpu.push(std::f64::consts::LOG10_2)?,
+                        0xed => self.fpu.push(std::f64::consts::LN_2)?,
+                        0xee => self.fpu.push(0.0)?,
+                        0xf0 => {
+                            let x = self.fpu.get(0)?;
+                            self.fpu.set(0, (2.0_f64).powf(x) - 1.0)?;
+                        }
+                        0xf1 => {
+                            let y = self.fpu.get(0)?;
+                            let x = self.fpu.get(1)?;
+                            self.fpu.set(1, y * x.log2())?;
+                            self.fpu.pop()?;
+                        }
+                        0xf2 | 0xf3 => {
+                            let x = self.fpu.get(0)?;
+                            let (sin, cos) = x.sin_cos();
+                            if modrm_byte == 0xf2 {
+                                self.fpu.set(0, sin / cos)?;
+                                self.fpu.push(1.0)?;
+                            } else {
+                                self.fpu.set(0, sin.atan2(cos))?;
+                            }
+                        }
+                        0xf4 => {
+                            let x = self.fpu.get(0)?;
+                            let exponent = if x == 0.0 {
+                                f64::NEG_INFINITY
+                            } else {
+                                x.abs().log2().floor()
+                            };
+                            let mantissa = if x == 0.0 {
+                                0.0
+                            } else {
+                                x / 2.0_f64.powf(x.abs().log2().floor())
+                            };
+                            self.fpu.set(0, exponent)?;
+                            self.fpu.push(mantissa)?;
+                        }
+                        0xf5 | 0xf8 => {
+                            let st0 = self.fpu.get(0)?;
+                            let st1 = self.fpu.get(1)?;
+                            let q = (st0 / st1).trunc();
+                            self.fpu.set(0, st0 - q * st1)?;
+                        }
+                        0xf6 => {
+                            self.fpu.top = (self.fpu.top + 7) & 7;
+                            self.fpu.update_top();
+                        }
+                        0xf7 => {
+                            self.fpu.top = (self.fpu.top + 1) & 7;
+                            self.fpu.update_top();
+                        }
+                        0xf9 => {
+                            let x = self.fpu.get(0)?;
+                            let y = self.fpu.get(1)?;
+                            self.fpu.set(1, y * (1.0 + x).ln())?;
+                            self.fpu.pop()?;
+                        }
+                        0xfa => self.fpu.set(0, self.fpu.get(0)?.sqrt())?,
+                        0xfc => self.fpu.set(0, self.fpu.get(0)?.round_ties_even())?,
+                        0xfe => self.fpu.set(0, self.fpu.get(0)?.sin())?,
+                        0xff => self.fpu.set(0, self.fpu.get(0)?.cos())?,
+                        _ => {
+                            return Err(format!(
+                                "unsupported x87 D9 modrm {modrm_byte:#04x} at {start:#010x}"
+                            ))
+                        }
+                    }
+                }
+                Ok(end)
+            }
+            0xda | 0xde => {
+                let width = if opcode == 0xda { 4 } else { 2 };
+                let bits = if opcode == 0xde {
+                    self.read_mem(mapped, ea, 2)? as i16 as i32 as f64
+                } else {
+                    self.read_mem(mapped, ea, 4)? as i32 as f64
+                };
+                if is_mem {
+                    let st0 = self.fpu.get(0)?;
+                    match extension {
+                        0 => self.fpu.set(0, st0 + bits)?,
+                        1 => self.fpu.set(0, st0 * bits)?,
+                        2 | 3 => {
+                            let ordering = if st0.is_nan() || bits.is_nan() {
+                                None
+                            } else {
+                                Some(st0.partial_cmp(&bits).unwrap())
+                            };
+                            self.fpu.set_compare(ordering);
+                            if extension == 3 {
+                                self.fpu.pop()?;
+                            }
+                        }
+                        4 => self.fpu.set(0, st0 - bits)?,
+                        5 => self.fpu.set(0, bits - st0)?,
+                        6 => self.fpu.set(0, st0 / bits)?,
+                        7 => self.fpu.set(0, bits / st0)?,
+                        _ => unreachable!(),
+                    }
+                    let _ = width;
+                    Ok(end)
+                } else if opcode == 0xde {
+                    match rm.reg_field {
+                        0 | 1 | 4 | 5 | 6 | 7 => {
+                            let source = self.fpu.get(0)?;
+                            let target_physical = self.fpu.st_index(rm.rm_reg)?;
+                            let target = self.fpu.regs[target_physical];
+                            let result = match rm.reg_field {
+                                0 => target + source,
+                                1 => target * source,
+                                4 => target - source,
+                                5 => source - target,
+                                6 => target / source,
+                                7 => source / target,
+                                _ => unreachable!(),
+                            };
+                            self.fpu.regs[target_physical] = result;
+                            self.fpu.pop()?;
+                        }
+                        2 => {
+                            if rm.rm_reg != 0 {
+                                return Err(format!("unsupported x87 DE form at {start:#010x}"));
+                            }
+                            let st0 = self.fpu.get(0)?;
+                            let st1 = self.fpu.get(1)?;
+                            let ordering = if st0.is_nan() || st1.is_nan() {
+                                None
+                            } else {
+                                Some(st0.partial_cmp(&st1).unwrap())
+                            };
+                            self.fpu.set_compare(ordering);
+                        }
+                        3 => {
+                            // FCOMPP
+                            let st0 = self.fpu.get(0)?;
+                            let st1 = self.fpu.get(1)?;
+                            let ordering = if st0.is_nan() || st1.is_nan() {
+                                None
+                            } else {
+                                Some(st0.partial_cmp(&st1).unwrap())
+                            };
+                            self.fpu.set_compare(ordering);
+                            self.fpu.pop()?;
+                            self.fpu.pop()?;
+                        }
+                        _ => return Err(format!("unsupported x87 DE modrm at {start:#010x}")),
+                    }
+                    Ok(end)
+                } else {
+                    return Err(format!("unsupported x87 DA register form at {start:#010x}"));
+                }
+            }
+            0xdb | 0xdf => {
+                if is_mem {
+                    match extension {
+                        0 => {
+                            let value = if opcode == 0xdb {
+                                self.read_mem(mapped, ea, 4)? as i32 as f64
+                            } else {
+                                self.read_mem(mapped, ea, 2)? as i16 as f64
+                            };
+                            self.fpu.push(value)?;
+                        }
+                        2 => {
+                            let value = self.fpu.get(0)? as i32;
+                            let width = if opcode == 0xdb { 4 } else { 2 };
+                            self.write_mem(mapped, ea, width, value as u32)?;
+                        }
+                        3 => {
+                            let value = self.fpu.pop()? as i32;
+                            let width = if opcode == 0xdb { 4 } else { 2 };
+                            self.write_mem(mapped, ea, width, value as u32)?;
+                        }
+                        5 if opcode == 0xdf => {
+                            let lo = self.read_mem(mapped, ea, 4)? as u64;
+                            let hi = self.read_mem(mapped, ea.wrapping_add(4), 4)? as u64;
+                            self.fpu.push(f64::from_bits(lo | (hi << 32)))?;
+                        }
+                        7 if opcode == 0xdf => {
+                            let value = self.fpu.pop()?;
+                            let bits = (value as i64) as u64;
+                            self.write_mem(mapped, ea, 4, bits as u32)?;
+                            self.write_mem(mapped, ea.wrapping_add(4), 4, (bits >> 32) as u32)?;
+                        }
+                        _ => {
+                            return Err(format!(
+                                "unsupported x87 {opcode:#04x} /{extension} at {start:#010x}"
+                            ))
+                        }
+                    }
+                } else {
+                    if opcode == 0xdf && rm.reg_field == 4 && rm.rm_reg == 0 {
+                        // FNSTSW AX
+                        self.state.eax =
+                            (self.state.eax & 0xffff_0000) | u32::from(self.fpu.status_word);
+                    } else {
+                        return Err(format!(
+                            "unsupported x87 {opcode:#04x} register form at {start:#010x}"
+                        ));
+                    }
+                }
+                Ok(end)
+            }
+            0xdd => {
+                if is_mem {
+                    match extension {
+                        0 => {
+                            let value = read_f64(self, mapped)?;
+                            self.fpu.push(value)?;
+                        }
+                        2 => {
+                            let value = self.fpu.get(0)?;
+                            write_f64(self, mapped, value)?;
+                        }
+                        3 => {
+                            let value = self.fpu.pop()?;
+                            write_f64(self, mapped, value)?;
+                        }
+                        7 => {
+                            let word = self.fpu.status_word;
+                            self.write_mem(mapped, ea, 2, u32::from(word))?;
+                        }
+                        _ => {
+                            return Err(format!("unsupported x87 DD /{extension} at {start:#010x}"))
+                        }
+                    }
+                } else if rm.reg_field == 3 {
+                    // FSTP ST(i)
+                    let value = self.fpu.get(0)?;
+                    self.fpu.set(rm.rm_reg, value)?;
+                    self.fpu.pop()?;
+                } else {
+                    return Err(format!("unsupported x87 DD register form at {start:#010x}"));
+                }
+                Ok(end)
+            }
+            _ => Err(format!(
+                "unsupported x87 opcode {opcode:#04x} at {start:#010x}"
+            )),
+        }
+    }
+
+    fn exec_string_op(
+        &mut self,
+        mapped: &mut MappedImage,
+        opcode: u8,
+        operand_override: bool,
+        rep_prefix: Option<u8>,
+        start: u32,
+    ) -> Result<(), String> {
+        let width = match opcode {
+            0xa4 | 0xaa | 0xac | 0xae | 0xa6 => 1usize,
+            0xa5 | 0xab | 0xad | 0xaf | 0xa7 => {
+                if operand_override {
+                    2
+                } else {
+                    4
+                }
+            }
+            _ => unreachable!(),
+        };
+        let bits = (width * 8) as u32;
+        let delta = i32::try_from(width).map_err(|_| "string width overflow")?;
+        let decrement = self.state.eflags & (1 << 10) != 0;
+        let step_pointer = |pointer: u32, decrement: bool| -> u32 {
+            if decrement {
+                pointer.wrapping_sub(delta as u32)
+            } else {
+                pointer.wrapping_add(delta as u32)
+            }
+        };
+        let repeat = rep_prefix.is_some();
+        let is_compare = opcode == 0xa6 || opcode == 0xa7 || opcode == 0xae || opcode == 0xaf;
+        if repeat && self.state.ecx == 0 {
+            return Ok(());
+        }
+        loop {
+            match opcode {
+                0xaa | 0xab => {
+                    let value = if width == 1 {
+                        self.state.eax & 0xff
+                    } else if width == 2 {
+                        self.state.eax & 0xffff
+                    } else {
+                        self.state.eax
+                    };
+                    let destination = self.state.edi;
+                    self.write_mem(mapped, destination, width, value)?;
+                    self.state.edi = step_pointer(destination, decrement);
+                }
+                0xa4 | 0xa5 => {
+                    let source = self.state.esi;
+                    let value = self.read_mem(mapped, source, width)?;
+                    let destination = self.state.edi;
+                    self.write_mem(mapped, destination, width, value)?;
+                    self.state.esi = step_pointer(source, decrement);
+                    self.state.edi = step_pointer(destination, decrement);
+                }
+                0xac | 0xad => {
+                    let source = self.state.esi;
+                    let value = self.read_mem(mapped, source, width)?;
+                    match width {
+                        1 => self.state.eax = (self.state.eax & !0xff) | (value & 0xff),
+                        2 => self.state.eax = (self.state.eax & !0xffff) | (value & 0xffff),
+                        _ => self.state.eax = value,
+                    }
+                    self.state.esi = step_pointer(source, decrement);
+                }
+                0xae | 0xaf => {
+                    let lhs = match width {
+                        1 => self.state.eax & 0xff,
+                        2 => self.state.eax & 0xffff,
+                        _ => self.state.eax,
+                    };
+                    let destination = self.state.edi;
+                    let rhs = self.read_mem(mapped, destination, width)?;
+                    let carry = self.state.eflags & FLAG_CF != 0;
+                    let (_, flags) = Self::compute_alu(5, lhs, rhs, bits, carry);
+                    self.apply_flags(flags);
+                    self.state.edi = step_pointer(destination, decrement);
+                }
+                0xa6 | 0xa7 => {
+                    let source = self.state.esi;
+                    let destination = self.state.edi;
+                    let lhs = self.read_mem(mapped, source, width)?;
+                    let rhs = self.read_mem(mapped, destination, width)?;
+                    let carry = self.state.eflags & FLAG_CF != 0;
+                    let (_, flags) = Self::compute_alu(5, lhs, rhs, bits, carry);
+                    self.apply_flags(flags);
+                    self.state.esi = step_pointer(source, decrement);
+                    self.state.edi = step_pointer(destination, decrement);
+                }
+                _ => unreachable!(),
+            }
+            if !repeat {
+                break;
+            }
+            self.state.ecx = self.state.ecx.wrapping_sub(1);
+            if self.state.ecx == 0 {
+                break;
+            }
+            if is_compare {
+                let zf = self.state.eflags & FLAG_ZF != 0;
+                match rep_prefix {
+                    Some(0xf3) if !zf => break,
+                    Some(0xf2) if zf => break,
+                    _ => {}
+                }
+            }
+        }
+        let _ = start;
+        Ok(())
     }
 
     /// Executes one instruction from the explicitly supported bootstrap subset.
@@ -202,40 +1850,125 @@ impl Cpu {
     fn step_inner(
         &mut self,
         mapped: &mut MappedImage,
-        dispatch: Option<(&GuestCallRegistry, &BTreeMap<u32, ImportIdentity>, &mut CrtState)>,
+        dispatch: Option<(
+            &GuestCallRegistry,
+            &BTreeMap<u32, ImportIdentity>,
+            &mut CrtState,
+        )>,
     ) -> Result<Option<StopReason>, String> {
         let start = self.state.eip;
-        let opcode = self.fetch_u8(mapped, start)?;
-        let next = start.checked_add(1).ok_or("EIP overflow")?;
+        let mut cursor = start;
+        let mut fs_override = false;
+        let mut operand_override = false;
+        let mut rep_prefix: Option<u8> = None;
+        let mut last_prefix: Option<u8> = None;
+        for _ in 0..8 {
+            let byte = self.fetch_u8(mapped, cursor)?;
+            match byte {
+                0x64 => {
+                    fs_override = true;
+                    last_prefix = Some(byte);
+                    cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+                }
+                0x66 => {
+                    operand_override = true;
+                    last_prefix = Some(byte);
+                    cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+                }
+                0xf2 | 0xf3 => {
+                    rep_prefix = Some(byte);
+                    last_prefix = Some(byte);
+                    cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+                }
+                _ => break,
+            }
+        }
+        let opcode = self.fetch_u8(mapped, cursor)?;
+        if rep_prefix.is_some()
+            && !matches!(
+                opcode,
+                0xa4 | 0xa5 | 0xa6 | 0xa7 | 0xaa | 0xab | 0xac | 0xad | 0xae | 0xaf
+            )
+        {
+            return Ok(Some(StopReason::UnsupportedOpcode {
+                address: start,
+                opcode: last_prefix.unwrap_or(opcode),
+            }));
+        }
+        let next = cursor.checked_add(1).ok_or("EIP overflow")?;
+        let unsupported =
+            |address: u32, opcode: u8| Ok(Some(StopReason::UnsupportedOpcode { address, opcode }));
         match opcode {
             0x50..=0x57 => {
-                // PUSH r32. Capture the source before changing ESP (notably PUSH ESP).
-                let value = self.register_value(opcode - 0x50)?;
+                let value = self.read_reg32(opcode - 0x50);
                 self.push(value)?;
                 self.state.eip = next;
             }
-            0x8b => {
-                let modrm = self.fetch_u8(mapped, next)?;
-                match modrm {
-                    0xec => {
-                        // MOV EBP, ESP.
-                        self.state.ebp = self.state.esp;
-                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
-                    }
-                    0x0d | 0x15 => {
-                        // MOV ECX/EDX, DWORD PTR [absolute].
-                        let address = self.fetch_u32(mapped, next.checked_add(1).ok_or("EIP overflow")?)?;
-                        let value = mapped.read_u32_va(address)?;
-                        if modrm == 0x0d { self.state.ecx = value; } else { self.state.edx = value; }
-                        self.state.eip = next.checked_add(5).ok_or("EIP overflow")?;
-                    }
-                    0x08 => {
-                        // MOV ECX, DWORD PTR [EAX]. EAX is a guest pointer.
-                        self.state.ecx = self.memory.read_u32(self.state.eax)?;
-                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
-                    }
-                    _ => return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode })),
+            0x58..=0x5f => {
+                let value = self.memory.read_u32(self.state.esp)?;
+                self.adjust_esp(4)?;
+                self.write_reg32(opcode - 0x58, value);
+                self.state.eip = next;
+            }
+            0x40..=0x47 => {
+                self.inc_dec32(opcode - 0x40, false)?;
+                self.state.eip = next;
+            }
+            0x48..=0x4f => {
+                self.inc_dec32(opcode - 0x48, true)?;
+                self.state.eip = next;
+            }
+            0x88 => {
+                let rm = self.decode_modrm(mapped, next)?;
+                let value = self.read_reg8(rm.reg_field);
+                self.write_rm8(mapped, &rm, fs_override, value)?;
+                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+            }
+            0x89 => {
+                let rm = self.decode_modrm(mapped, next)?;
+                if operand_override {
+                    let value = self.read_reg16(rm.reg_field);
+                    self.write_rm16(mapped, &rm, fs_override, value)?;
+                } else {
+                    let value = self.read_reg32(rm.reg_field);
+                    self.write_rm32(mapped, &rm, fs_override, value)?;
                 }
+                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+            }
+            0x8a => {
+                let rm = self.decode_modrm(mapped, next)?;
+                let value = self.read_rm8(mapped, &rm, fs_override)?;
+                self.write_reg8(rm.reg_field, value);
+                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+            }
+            0x8b => {
+                let rm = self.decode_modrm(mapped, next)?;
+                if operand_override {
+                    let value = self.read_rm16(mapped, &rm, fs_override)?;
+                    self.write_reg16(rm.reg_field, value);
+                } else {
+                    let value = self.read_rm32(mapped, &rm, fs_override)?;
+                    self.write_reg32(rm.reg_field, value);
+                }
+                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+            }
+            0x8d => {
+                let rm = self.decode_modrm(mapped, next)?;
+                if rm.is_reg {
+                    return unsupported(start, opcode);
+                }
+                self.write_reg32(rm.reg_field, rm.offset);
+                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+            }
+            0xa4 | 0xa5 | 0xa6 | 0xa7 | 0xaa | 0xab | 0xac | 0xad | 0xae | 0xaf => {
+                self.exec_string_op(mapped, opcode, operand_override, rep_prefix, start)?;
+                self.state.eip = next;
+            }
+            0x90 => {
+                if fs_override {
+                    return unsupported(start, 0x64);
+                }
+                self.state.eip = next;
             }
             0x6a => {
                 let immediate = self.fetch_u8(mapped, next)? as i8 as i32 as u32;
@@ -247,256 +1980,677 @@ impl Cpu {
                 self.push(immediate)?;
                 self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
             }
+            0xa0 => {
+                let address = self.fetch_u32(mapped, next)?;
+                let effective = if fs_override {
+                    address.wrapping_add(self.state.fs_base)
+                } else {
+                    address
+                };
+                self.state.eax = (self.state.eax & !0xff)
+                    | u32::from(self.read_mem(mapped, effective, 1)? as u8);
+                self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
+            }
+            0xa1 => {
+                let address = self.fetch_u32(mapped, next)?;
+                let effective = if fs_override {
+                    address.wrapping_add(self.state.fs_base)
+                } else {
+                    address
+                };
+                self.state.eax = self.read_mem(mapped, effective, 4)?;
+                self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
+            }
+            0xa2 => {
+                let address = self.fetch_u32(mapped, next)?;
+                let effective = if fs_override {
+                    address.wrapping_add(self.state.fs_base)
+                } else {
+                    address
+                };
+                let value = self.state.eax & 0xff;
+                self.write_mem(mapped, effective, 1, value)?;
+                self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
+            }
+            0xa3 => {
+                let address = self.fetch_u32(mapped, next)?;
+                let effective = if fs_override {
+                    address.wrapping_add(self.state.fs_base)
+                } else {
+                    address
+                };
+                let value = self.state.eax;
+                self.write_mem(mapped, effective, 4, value)?;
+                self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
+            }
+            0xb8..=0xbf => {
+                let immediate = self.fetch_u32(mapped, next)?;
+                self.write_reg32(opcode - 0xb8, immediate);
+                self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
+            }
+            0xb0..=0xb7 => {
+                let immediate = self.fetch_u8(mapped, next)?;
+                self.write_reg8(opcode - 0xb0, immediate);
+                self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+            }
+            0xc6 => {
+                let rm = self.decode_modrm(mapped, next)?;
+                if rm.reg_field != 0 {
+                    return unsupported(start, opcode);
+                }
+                let immediate_address = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                let immediate = self.fetch_u8(mapped, immediate_address)?;
+                self.write_rm8(mapped, &rm, fs_override, immediate)?;
+                self.state.eip = immediate_address.checked_add(1).ok_or("EIP overflow")?;
+            }
             0xc7 => {
-                // MOV r/m32, imm32. Support the observed stack-local form and
-                // the exact absolute-memory form used by the next retail startup instruction.
-                let modrm = self.fetch_u8(mapped, next)?;
-                match modrm {
-                    0x45 => {
-                        // C7 45 disp8 imm32: MOV DWORD PTR [EBP+disp8], imm32.
-                        let displacement_byte = self.fetch_u8(
-                            mapped,
-                            next.checked_add(1).ok_or("EIP overflow")?,
-                        )?;
-                        let displacement = displacement_byte as i8 as i32;
-                        let effective = if displacement >= 0 {
-                            self.state.ebp.checked_add(displacement as u32)
+                let rm = self.decode_modrm(mapped, next)?;
+                if rm.reg_field != 0 {
+                    return unsupported(start, opcode);
+                }
+                let immediate_address = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                let immediate = self.fetch_u32(mapped, immediate_address)?;
+                self.write_rm32(mapped, &rm, fs_override, immediate)?;
+                self.state.eip = immediate_address.checked_add(4).ok_or("EIP overflow")?;
+            }
+            0xc0 | 0xc1 | 0xd0 | 0xd1 | 0xd2 | 0xd3 => {
+                let rm = self.decode_modrm(mapped, next)?;
+                let bits = if opcode == 0xc0 || opcode == 0xd0 || opcode == 0xd2 {
+                    8
+                } else {
+                    32
+                };
+                let (count, end) = match opcode {
+                    0xc0 | 0xc1 => {
+                        let at = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        (
+                            self.fetch_u8(mapped, at)?,
+                            at.checked_add(1).ok_or("EIP overflow")?,
+                        )
+                    }
+                    0xd0 | 0xd1 => (1, next.checked_add(rm.consumed).ok_or("EIP overflow")?),
+                    0xd2 | 0xd3 => (
+                        (self.state.ecx & 0xff) as u8,
+                        next.checked_add(rm.consumed).ok_or("EIP overflow")?,
+                    ),
+                    _ => unreachable!(),
+                };
+                let op = rm.reg_field;
+                self.exec_shift(mapped, &rm, fs_override, op, count, bits)?;
+                self.state.eip = end;
+            }
+            0x69 | 0x6b => {
+                let rm = self.decode_modrm(mapped, next)?;
+                let immediate_at = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                let (immediate, end) = if opcode == 0x69 {
+                    (
+                        self.fetch_u32(mapped, immediate_at)? as i32,
+                        immediate_at.checked_add(4).ok_or("EIP overflow")?,
+                    )
+                } else {
+                    (
+                        self.fetch_u8(mapped, immediate_at)? as i8 as i32,
+                        immediate_at.checked_add(1).ok_or("EIP overflow")?,
+                    )
+                };
+                let source = self.read_rm32(mapped, &rm, fs_override)?;
+                let product = i64::from(source as i32) * i64::from(immediate);
+                let result = product as u32;
+                self.write_reg32(rm.reg_field, result);
+                let overflow = i64::from(result as i32) != product;
+                let mut flags = self.state.eflags & !(FLAG_CF | FLAG_OF | FLAG_AF);
+                if overflow {
+                    flags |= FLAG_CF | FLAG_OF;
+                }
+                self.state.eflags = flags;
+                self.state.eip = end;
+            }
+            0xf6 | 0xf7 => {
+                let bits = if opcode == 0xf6 { 8 } else { 32 };
+                let rm = self.decode_modrm(mapped, next)?;
+                let extension = rm.reg_field;
+                let end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                match extension {
+                    0 => {
+                        // TEST r/m, imm
+                        if bits == 8 {
+                            let immediate = self.fetch_u8(mapped, end)?;
+                            let lhs = u32::from(self.read_rm8(mapped, &rm, fs_override)?);
+                            let (_, flags) =
+                                Self::compute_alu(4, lhs, u32::from(immediate), 8, false);
+                            self.apply_flags(flags);
+                            self.state.eip = end.checked_add(1).ok_or("EIP overflow")?;
                         } else {
-                            self.state.ebp.checked_sub(displacement.unsigned_abs())
+                            let immediate = self.fetch_u32(mapped, end)?;
+                            let lhs = self.read_rm32(mapped, &rm, fs_override)?;
+                            let (_, flags) = Self::compute_alu(4, lhs, immediate, 32, false);
+                            self.apply_flags(flags);
+                            self.state.eip = end.checked_add(4).ok_or("EIP overflow")?;
                         }
-                        .ok_or("EBP-relative address overflow")?;
-                        let immediate = self.fetch_u32(
-                            mapped,
-                            next.checked_add(2).ok_or("EIP overflow")?,
-                        )?;
-                        self.memory.write_u32(effective, immediate)?;
-                        self.state.eip = next.checked_add(6).ok_or("EIP overflow")?;
                     }
-                    0x05 => {
-                        // C7 05 disp32 imm32: MOV DWORD PTR [absolute], imm32.
-                        // Guest writes go through mapped PE section permissions.
-                        let address = self.fetch_u32(
-                            mapped,
-                            next.checked_add(1).ok_or("EIP overflow")?,
-                        )?;
-                        let immediate = self.fetch_u32(
-                            mapped,
-                            next.checked_add(5).ok_or("EIP overflow")?,
-                        )?;
-                        mapped.write_u32_va(address, immediate)?;
-                        self.state.eip = next.checked_add(9).ok_or("EIP overflow")?;
-                    }
-                    _ => return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode })),
-                }
-            }
-            0x89 => {
-                // MOV r/m32, r32. Support observed EBP-local and CRT pointer stores.
-                let modrm = self.fetch_u8(mapped, next)?;
-                match modrm {
-                    0x65 => {
-                        let displacement_byte = self.fetch_u8(mapped, next.checked_add(1).ok_or("EIP overflow")?)?;
-                        let displacement = displacement_byte as i8 as i32;
-                        let effective = if displacement >= 0 {
-                            self.state.ebp.checked_add(displacement as u32)
+                    2 => {
+                        // NOT: no flags affected.
+                        if bits == 8 {
+                            let value = self.read_rm8(mapped, &rm, fs_override)?;
+                            self.write_rm8(mapped, &rm, fs_override, !value)?;
                         } else {
-                            self.state.ebp.checked_sub(displacement.unsigned_abs())
-                        }.ok_or("EBP-relative address overflow")?;
-                        self.memory.write_u32(effective, self.state.esp)?;
-                        self.state.eip = next.checked_add(2).ok_or("EIP overflow")?;
+                            let value = self.read_rm32(mapped, &rm, fs_override)?;
+                            self.write_rm32(mapped, &rm, fs_override, !value)?;
+                        }
+                        self.state.eip = end;
                     }
-                    0x08 => {
-                        // MOV DWORD PTR [EAX], ECX. EAX must be a mapped guest pointer.
-                        self.memory.write_u32(self.state.eax, self.state.ecx)?;
-                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                    3 => {
+                        // NEG: flags as 0 - operand.
+                        if bits == 8 {
+                            let value = u32::from(self.read_rm8(mapped, &rm, fs_override)?);
+                            let (result, flags) = Self::compute_alu(5, 0, value, 8, false);
+                            self.write_rm8(mapped, &rm, fs_override, result as u8)?;
+                            self.apply_flags(flags);
+                        } else {
+                            let value = self.read_rm32(mapped, &rm, fs_override)?;
+                            let (result, flags) = Self::compute_alu(5, 0, value, 32, false);
+                            self.write_rm32(mapped, &rm, fs_override, result)?;
+                            self.apply_flags(flags);
+                        }
+                        self.state.eip = end;
                     }
-                    0x10 => {
-                        // MOV DWORD PTR [EAX], EDX. EAX must be a mapped guest pointer.
-                        self.memory.write_u32(self.state.eax, self.state.edx)?;
-                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                    4 | 5 => {
+                        // MUL / IMUL r/m, accumulating into EDX:EAX or AX.
+                        if bits == 8 {
+                            let operand = u32::from(self.read_rm8(mapped, &rm, fs_override)?);
+                            let al = self.state.eax & 0xff;
+                            let product = if extension == 4 {
+                                al * operand
+                            } else {
+                                ((al as i8 as i32) * (operand as i8 as i32)) as u32
+                            };
+                            self.state.eax = (self.state.eax & 0xffff_0000) | (product & 0xffff);
+                            let overflow = if extension == 4 {
+                                product > 0xff
+                            } else {
+                                (product as i16 as i32) != (product as i32)
+                            };
+                            let flags = self.state.eflags & !(FLAG_CF | FLAG_OF | FLAG_AF);
+                            self.state.eflags =
+                                flags | if overflow { FLAG_CF | FLAG_OF } else { 0 };
+                        } else {
+                            let operand = self.read_rm32(mapped, &rm, fs_override)?;
+                            if extension == 4 {
+                                let product = u64::from(self.state.eax) * u64::from(operand);
+                                self.state.eax = product as u32;
+                                self.state.edx = (product >> 32) as u32;
+                                let overflow = self.state.edx != 0;
+                                let flags = self.state.eflags & !(FLAG_CF | FLAG_OF | FLAG_AF);
+                                self.state.eflags =
+                                    flags | if overflow { FLAG_CF | FLAG_OF } else { 0 };
+                            } else {
+                                let product =
+                                    i64::from(self.state.eax as i32) * i64::from(operand as i32);
+                                self.state.eax = product as u32;
+                                self.state.edx = (product >> 32) as u32;
+                                let overflow = i64::from(self.state.eax as i32) != product;
+                                let flags = self.state.eflags & !(FLAG_CF | FLAG_OF | FLAG_AF);
+                                self.state.eflags =
+                                    flags | if overflow { FLAG_CF | FLAG_OF } else { 0 };
+                            }
+                        }
+                        self.state.eip = end;
                     }
-                    0x0d => {
-                        // MOV DWORD PTR [absolute], ECX. Enforce image section write permissions.
-                        let address = self.fetch_u32(mapped, next.checked_add(1).ok_or("EIP overflow")?)?;
-                        mapped.write_u32_va(address, self.state.ecx)?;
-                        self.state.eip = next.checked_add(5).ok_or("EIP overflow")?;
+                    6 | 7 => {
+                        // DIV / IDIV r/m.
+                        if bits == 8 {
+                            let divisor = u32::from(self.read_rm8(mapped, &rm, fs_override)?);
+                            if divisor == 0 {
+                                return Err(format!("divide error at {start:#010x}"));
+                            }
+                            let dividend = self.state.eax & 0xffff;
+                            if extension == 6 {
+                                let quotient = dividend / divisor;
+                                let remainder = dividend % divisor;
+                                if quotient > 0xff {
+                                    return Err(format!("divide overflow at {start:#010x}"));
+                                }
+                                self.state.eax = (self.state.eax & 0xffff_0000)
+                                    | ((remainder & 0xff) << 8)
+                                    | (quotient & 0xff);
+                            } else {
+                                let dividend = dividend as i16 as i32;
+                                let divisor = divisor as i8 as i32;
+                                let quotient = dividend / divisor;
+                                let remainder = dividend % divisor;
+                                if !(-128..=127).contains(&quotient) {
+                                    return Err(format!("signed divide overflow at {start:#010x}"));
+                                }
+                                self.state.eax = (self.state.eax & 0xffff_0000)
+                                    | (((remainder as u32) & 0xff) << 8)
+                                    | ((quotient as u32) & 0xff);
+                            }
+                        } else {
+                            let divisor = self.read_rm32(mapped, &rm, fs_override)?;
+                            if divisor == 0 {
+                                return Err(format!("divide error at {start:#010x}"));
+                            }
+                            let dividend =
+                                (u64::from(self.state.edx) << 32) | u64::from(self.state.eax);
+                            if extension == 6 {
+                                let quotient = dividend / u64::from(divisor);
+                                let remainder = dividend % u64::from(divisor);
+                                if quotient > u64::from(u32::MAX) {
+                                    return Err(format!("divide overflow at {start:#010x}"));
+                                }
+                                self.state.eax = quotient as u32;
+                                self.state.edx = remainder as u32;
+                            } else {
+                                let dividend = dividend as i64;
+                                let divisor = divisor as i32 as i64;
+                                if dividend == i64::MIN && divisor == -1 {
+                                    return Err(format!("signed divide overflow at {start:#010x}"));
+                                }
+                                let quotient = dividend / divisor;
+                                let remainder = dividend % divisor;
+                                if quotient < i64::from(i32::MIN) || quotient > i64::from(i32::MAX)
+                                {
+                                    return Err(format!("signed divide overflow at {start:#010x}"));
+                                }
+                                self.state.eax = quotient as u32;
+                                self.state.edx = remainder as u32;
+                            }
+                        }
+                        self.state.eip = end;
                     }
-                    _ => return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode })),
+                    _ => return unsupported(start, opcode),
                 }
             }
-            0x83 => {
-                // ADD r/m32, imm8. The observed retail form is ADD ESP, sign-extended imm8.
-                let modrm = self.fetch_u8(mapped, next)?;
-                if modrm != 0xc4 {
-                    return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode }));
-                }
-                let immediate = self.fetch_u8(mapped, next.checked_add(1).ok_or("EIP overflow")?)?
-                    as i8 as i32;
-                self.adjust_esp(immediate)?;
-                self.state.eip = next.checked_add(2).ok_or("EIP overflow")?;
-            }
-            0x90 => {
+            0x9b => {
                 self.state.eip = next;
             }
+            0xd8..=0xdf => {
+                let end = self.exec_fpu(mapped, opcode, next, fs_override, start)?;
+                self.state.eip = end;
+            }
+            0x80 => {
+                let rm = self.decode_modrm(mapped, next)?;
+                let immediate_address = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                let immediate = self.fetch_u8(mapped, immediate_address)?;
+                self.alu_rm8(mapped, &rm, fs_override, rm.reg_field, immediate)?;
+                self.state.eip = immediate_address.checked_add(1).ok_or("EIP overflow")?;
+            }
+            0x81 => {
+                let rm = self.decode_modrm(mapped, next)?;
+                let immediate_address = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                let immediate = self.fetch_u32(mapped, immediate_address)?;
+                let op = rm.reg_field;
+                self.alu_rm32(mapped, &rm, fs_override, op, immediate)?;
+                self.state.eip = immediate_address.checked_add(4).ok_or("EIP overflow")?;
+            }
+            0x83 => {
+                let rm = self.decode_modrm(mapped, next)?;
+                let immediate_address = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                let immediate = self.fetch_u8(mapped, immediate_address)? as i8 as i32 as u32;
+                let op = rm.reg_field;
+                self.alu_rm32(mapped, &rm, fs_override, op, immediate)?;
+                self.state.eip = immediate_address.checked_add(1).ok_or("EIP overflow")?;
+            }
+            0x84 => {
+                let rm = self.decode_modrm(mapped, next)?;
+                let lhs = u32::from(self.read_rm8(mapped, &rm, fs_override)?);
+                let rhs = u32::from(self.read_reg8(rm.reg_field));
+                let (_, flags) = Self::compute_alu(4, lhs, rhs, 8, false);
+                self.apply_flags(flags);
+                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+            }
+            0x85 => {
+                let rm = self.decode_modrm(mapped, next)?;
+                let lhs = self.read_rm32(mapped, &rm, fs_override)?;
+                let rhs = self.read_reg32(rm.reg_field);
+                let (_, flags) = Self::compute_alu(4, lhs, rhs, 32, false);
+                self.apply_flags(flags);
+                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+            }
+            0x04 | 0x0c | 0x14 | 0x1c | 0x24 | 0x2c | 0x34 | 0x3c => {
+                let immediate = self.fetch_u8(mapped, next)?;
+                let op = match opcode {
+                    0x04 | 0x14 => {
+                        if opcode == 0x04 {
+                            0
+                        } else {
+                            2
+                        }
+                    }
+                    0x0c => 1,
+                    0x1c => 3,
+                    0x24 => 4,
+                    0x2c => 5,
+                    0x34 => 6,
+                    0x3c => 7,
+                    _ => unreachable!(),
+                };
+                let lhs = self.state.eax & 0xff;
+                let carry = self.state.eflags & FLAG_CF != 0;
+                let (result, flags) = Self::compute_alu(op, lhs, u32::from(immediate), 8, carry);
+                if op != 7 {
+                    self.state.eax = (self.state.eax & !0xff) | (result & 0xff);
+                }
+                self.apply_flags(flags);
+                self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+            }
+            0x05 | 0x0d | 0x15 | 0x1d | 0x25 | 0x2d | 0x35 | 0x3d => {
+                let bits = if operand_override { 16 } else { 32 };
+                let (immediate, end) = if operand_override {
+                    (
+                        u32::from(self.fetch_u16(mapped, next)?),
+                        next.checked_add(2).ok_or("EIP overflow")?,
+                    )
+                } else {
+                    (
+                        self.fetch_u32(mapped, next)?,
+                        next.checked_add(4).ok_or("EIP overflow")?,
+                    )
+                };
+                let op = match opcode {
+                    0x05 | 0x15 => {
+                        if opcode == 0x05 {
+                            0
+                        } else {
+                            2
+                        }
+                    }
+                    0x0d => 1,
+                    0x1d => 3,
+                    0x25 => 4,
+                    0x2d => 5,
+                    0x35 => 6,
+                    0x3d => 7,
+                    _ => unreachable!(),
+                };
+                let lhs = if operand_override {
+                    self.state.eax & 0xffff
+                } else {
+                    self.state.eax
+                };
+                let carry = self.state.eflags & FLAG_CF != 0;
+                let (result, flags) = Self::compute_alu(op, lhs, immediate, bits, carry);
+                if op != 7 {
+                    if operand_override {
+                        self.state.eax = (self.state.eax & 0xffff_0000) | (result & 0xffff);
+                    } else {
+                        self.state.eax = result;
+                    }
+                }
+                self.apply_flags(flags);
+                self.state.eip = end;
+            }
+            0x01 | 0x03 | 0x09 | 0x0b | 0x11 | 0x13 | 0x19 | 0x1b | 0x21 | 0x23 | 0x29 | 0x2b
+            | 0x31 | 0x33 | 0x39 | 0x3b => {
+                let rm = self.decode_modrm(mapped, next)?;
+                let op = match opcode {
+                    0x01 | 0x03 => 0,
+                    0x09 | 0x0b => 1,
+                    0x11 | 0x13 => 2,
+                    0x19 | 0x1b => 3,
+                    0x21 | 0x23 => 4,
+                    0x29 | 0x2b => 5,
+                    0x31 | 0x33 => 6,
+                    0x39 | 0x3b => 7,
+                    _ => unreachable!(),
+                };
+                if opcode & 2 == 0 {
+                    let rhs = self.read_reg32(rm.reg_field);
+                    self.alu_rm32(mapped, &rm, fs_override, op, rhs)?;
+                } else {
+                    let lhs = self.read_reg32(rm.reg_field);
+                    let rhs = self.read_rm32(mapped, &rm, fs_override)?;
+                    let carry = self.state.eflags & FLAG_CF != 0;
+                    let (result, flags) = Self::compute_alu(op, lhs, rhs, 32, carry);
+                    if op != 7 {
+                        self.write_reg32(rm.reg_field, result);
+                    }
+                    self.apply_flags(flags);
+                }
+                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+            }
             0xe8 => {
-                // CALL rel32. Validate both control-flow destinations before
-                // pushing the return address onto the guest stack.
                 let displacement = self.fetch_u32(mapped, next)? as i32;
                 let return_address = next.checked_add(4).ok_or("EIP overflow")?;
-                let target_i64 = i64::from(return_address) + i64::from(displacement);
-                let target = u32::try_from(target_i64).map_err(|_| "relative CALL target outside PE32 address space")?;
+                let target = u32::try_from(i64::from(return_address) + i64::from(displacement))
+                    .map_err(|_| "relative CALL target outside PE32 address space")?;
                 mapped.read_executable_va(return_address, 1)?;
                 mapped.read_executable_va(target, 1)?;
                 self.push(return_address)?;
                 self.state.eip = target;
             }
-            0xc3 => {
-                // RET. Validate the popped target before changing ESP.
-                let return_address = self.memory.read_u32(self.state.esp)?;
-                mapped.read_executable_va(return_address, 1)?;
-                self.adjust_esp(4)?;
-                self.state.eip = return_address;
+            0xe9 => {
+                let displacement = self.fetch_u32(mapped, next)? as i32;
+                let target = u32::try_from(i64::from(next) + 4_i64 + i64::from(displacement))
+                    .map_err(|_| "relative JMP target outside PE32 address space")?;
+                mapped.read_executable_va(target, 1)?;
+                self.state.eip = target;
             }
-            0x85 => {
-                // TEST EAX,EAX. The bootstrap branch immediately following it
-                // depends on ZF; clear CF/OF and set ZF from the zero result.
-                let modrm = self.fetch_u8(mapped, next)?;
-                if modrm != 0xc0 {
-                    return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode }));
-                }
-                self.state.eflags &= !((1 << 0) | (1 << 6) | (1 << 11));
-                if self.state.eax == 0 {
-                    self.state.eflags |= 1 << 6;
-                }
-                self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
-            }
-            0x75 => {
-                // JNZ rel8. Only the observed short form is supported.
+            0xeb => {
                 let displacement = self.fetch_u8(mapped, next)? as i8 as i32;
                 let fallthrough = next.checked_add(1).ok_or("EIP overflow")?;
-                let target = if self.state.eflags & (1 << 6) == 0 {
-                    let value = i64::from(fallthrough) + i64::from(displacement);
-                    u32::try_from(value).map_err(|_| "JNZ target outside PE32 address space")?
+                let target = u32::try_from(i64::from(fallthrough) + i64::from(displacement))
+                    .map_err(|_| "short JMP target outside PE32 address space")?;
+                mapped.read_executable_va(target, 1)?;
+                self.state.eip = target;
+            }
+            0xc9 => {
+                let old_ebp = self.state.ebp;
+                let saved_ebp = self.memory.read_u32(old_ebp)?;
+                let new_esp = old_ebp.checked_add(4).ok_or("ESP overflow")?;
+                let stack_end = self.memory.stack_base + self.memory.stack.len() as u32;
+                if new_esp < self.memory.stack_base || new_esp > stack_end {
+                    return Err(format!(
+                        "LEAVE leaves guest stack region at {new_esp:#010x}"
+                    ));
+                }
+                self.state.ebp = saved_ebp;
+                self.state.esp = new_esp;
+                self.state.eip = next;
+            }
+            0xc3 => {
+                let return_address = self.memory.read_u32(self.state.esp)?;
+                if return_address == GUEST_CALL_RETURN_SENTINEL {
+                    self.adjust_esp(4)?;
+                    self.continue_pending_callbacks(mapped)?;
+                } else {
+                    mapped.read_executable_va(return_address, 1)?;
+                    self.adjust_esp(4)?;
+                    self.state.eip = return_address;
+                }
+            }
+            0xc2 => {
+                let pop_bytes = self.fetch_u16(mapped, next)?;
+                let return_address = self.memory.read_u32(self.state.esp)?;
+                if return_address == GUEST_CALL_RETURN_SENTINEL {
+                    self.adjust_esp(4)?;
+                    self.adjust_esp(i32::from(pop_bytes))?;
+                    self.continue_pending_callbacks(mapped)?;
+                } else {
+                    mapped.read_executable_va(return_address, 1)?;
+                    self.adjust_esp(4)?;
+                    self.adjust_esp(i32::from(pop_bytes))?;
+                    self.state.eip = return_address;
+                }
+            }
+            0x70..=0x7f => {
+                let displacement = self.fetch_u8(mapped, next)? as i8 as i32;
+                let fallthrough = next.checked_add(1).ok_or("EIP overflow")?;
+                let target = if self.condition(opcode & 0x0f) {
+                    u32::try_from(i64::from(fallthrough) + i64::from(displacement))
+                        .map_err(|_| "conditional branch target outside PE32 address space")?
                 } else {
                     fallthrough
                 };
                 mapped.read_executable_va(target, 1)?;
                 self.state.eip = target;
             }
-            0xa1 => {
-                // MOV EAX, DWORD PTR [absolute] (moffs32).
-                let address = self.fetch_u32(mapped, next)?;
-                self.state.eax = mapped.read_u32_va(address)?;
-                self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
+            0x0f => {
+                let second = self.fetch_u8(mapped, next)?;
+                match second {
+                    0xb6 | 0xb7 | 0xbe | 0xbf => {
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start)?;
+                        let value = if second == 0xb6 || second == 0xbe {
+                            u32::from(self.read_rm8(mapped, &rm, fs_override)?)
+                        } else {
+                            u32::from(self.read_rm16(mapped, &rm, fs_override)?)
+                        };
+                        let result = if second == 0xbe {
+                            value as u8 as i8 as i32 as u32
+                        } else if second == 0xbf {
+                            value as u16 as i16 as i32 as u32
+                        } else {
+                            value
+                        };
+                        if operand_override {
+                            self.write_reg16(rm.reg_field, result as u16);
+                        } else {
+                            self.write_reg32(rm.reg_field, result);
+                        }
+                        self.state.eip = operand_start
+                            .checked_add(rm.consumed)
+                            .ok_or("EIP overflow")?;
+                    }
+                    0x80..=0x8f => {
+                        let displacement_address = next.checked_add(1).ok_or("EIP overflow")?;
+                        let displacement = self.fetch_u32(mapped, displacement_address)? as i32;
+                        let fallthrough =
+                            displacement_address.checked_add(4).ok_or("EIP overflow")?;
+                        let target = if self.condition(second & 0x0f) {
+                            u32::try_from(i64::from(fallthrough) + i64::from(displacement))
+                                .map_err(|_| {
+                                    "near conditional branch target outside PE32 address space"
+                                })?
+                        } else {
+                            fallthrough
+                        };
+                        mapped.read_executable_va(target, 1)?;
+                        self.state.eip = target;
+                    }
+                    _ => return unsupported(start, opcode),
+                }
             }
             0xff => {
-                // The retail bootstrap uses both CALL [IAT] (FF 15) and a
-                // CALL-to-thunk followed by JMP [IAT] (FF 25). Dispatch is
-                // authorized only by exact IAT-slot/import identity metadata.
-                let modrm = self.fetch_u8(mapped, next)?;
-                if modrm != 0x15 && modrm != 0x25 {
-                    return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode }));
-                }
-                let is_indirect_jump = modrm == 0x25;
-                let slot_address = self.fetch_u32(mapped, next.checked_add(1).ok_or("EIP overflow")?)?;
-                let Some((registry, slots, crt)) = dispatch else {
-                    return Err("indirect IAT dispatch blocked: no import dispatch context".into());
-                };
-                let identity = slots.get(&slot_address)
-                    .ok_or_else(|| format!("indirect IAT dispatch blocked: {slot_address:#010x} is not a known IAT slot"))?;
-                let target = mapped.read_u32_va(slot_address)?;
-
-                // FF 15 returns to the instruction after itself; the caller's
-                // stack is unchanged. FF 25 enters a function through an import
-                // thunk, so emulate the provider's RET by consuming the caller's
-                // return address before resuming at that address.
-                let return_address = if is_indirect_jump {
-                    self.memory.read_u32(self.state.esp)?
-                } else {
-                    next.checked_add(5).ok_or("EIP overflow")?
-                };
-                mapped.read_executable_va(return_address, 1)?;
-
-                let registration = registry.resolve_iat_target(identity, target)
-                    .map_err(|e| format!("import dispatch rejected {identity:?}: {e:?}"))?;
-                let argument_count = match registration.convention {
-                    super::dispatch::CallingConvention::Cdecl { argument_count } => argument_count,
-                };
-                let argument_base = if is_indirect_jump {
-                    self.state.esp.checked_add(4).ok_or("call argument base overflow")?
-                } else {
-                    self.state.esp
-                };
-                let mut arguments = Vec::with_capacity(argument_count);
-                for index in 0..argument_count {
-                    let offset = u32::try_from(index).ok().and_then(|i| i.checked_mul(4))
-                        .ok_or("call argument offset overflow")?;
-                    let address = argument_base.checked_add(offset).ok_or("call argument address overflow")?;
-                    arguments.push(self.memory.read_u32(address)?);
-                }
-                if registration.implementation == InternalProvider::CrtSetUserMathErr {
-                    let handler = *arguments.first().ok_or("missing __setusermatherr callback argument")?;
-                    if handler != 0 {
-                        mapped.read_executable_va(handler, 1)
-                            .map_err(|error| format!("__setusermatherr callback is not executable: {error}"))?;
+                let rm = self.decode_modrm(mapped, next)?;
+                let instruction_end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                match rm.reg_field {
+                    0 | 1 => {
+                        let value = self.read_rm32(mapped, &rm, fs_override)?;
+                        let old_cf = self.state.eflags & FLAG_CF;
+                        let carry = self.state.eflags & FLAG_CF != 0;
+                        let (result, mut flags) = Self::compute_alu(
+                            if rm.reg_field == 0 { 0 } else { 5 },
+                            value,
+                            1,
+                            32,
+                            carry,
+                        );
+                        flags = (flags & !FLAG_CF) | old_cf;
+                        self.write_rm32(mapped, &rm, fs_override, result)?;
+                        self.apply_flags(flags);
+                        self.state.eip = instruction_end;
                     }
-                }
-                let frame = GuestCallFrame { return_address, arguments };
-                let result = registry.invoke(identity, target, &frame, crt)
-                    .map_err(|e: DispatchError| format!("provider invocation failed: {e:?}"))?;
-                match result {
-                    ProviderReturn::Void => {}
-                    ProviderReturn::GuestPointer(address) => {
-                        self.memory.read_u32(address)?;
-                        self.state.eax = address;
-                    }
-                    ProviderReturn::U32(value) => self.state.eax = value,
-                }
-                // A thunk JMP has no return address of its own: the provider
-                // returns directly to the address pushed by the caller's CALL.
-                // Consume that return address, but leave cdecl arguments for
-                // the caller's subsequent stack cleanup (ADD ESP, imm).
-                if is_indirect_jump {
-                    self.adjust_esp(4)?;
-                }
-                self.state.eip = return_address;
-            }
-            0x64 => {
-                // FS:[disp32] forms observed at the retail entrypoint.
-                let following = self.fetch_u8(mapped, next)?;
-                let displacement_address = match following {
-                    0xa1 => next.checked_add(1).ok_or("EIP overflow")?,
-                    0x89 => {
-                        let modrm_address = next.checked_add(1).ok_or("EIP overflow")?;
-                        if self.fetch_u8(mapped, modrm_address)? != 0x25 {
-                            return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode }));
+                    2 | 4 => {
+                        let is_tail_jump = rm.reg_field == 4;
+                        let modrm_byte = self.fetch_u8(mapped, next)?;
+                        let raw_operand = (modrm_byte == 0x15 || modrm_byte == 0x25) && !rm.is_reg;
+                        if raw_operand {
+                            let slot_address = rm.offset;
+                            let target = self.read_mem(mapped, slot_address, 4)?;
+                            let slot_identity = match &dispatch {
+                                Some((_, slots, _)) => slots.get(&slot_address).cloned(),
+                                None => None,
+                            };
+                            let is_provider = slot_identity.is_some()
+                                || match &dispatch {
+                                    Some((registry, _, _)) => registry
+                                        .resolve_by_target(super::dispatch::GuestFunctionAddress(
+                                            target,
+                                        ))
+                                        .is_ok(),
+                                    None => false,
+                                };
+                            if is_provider {
+                                let Some((registry, _, crt)) = dispatch else {
+                                    return Err(format!(
+                                        "indirect IAT dispatch at {start:#010x} blocked: no import dispatch context"
+                                    ));
+                                };
+                                self.invoke_provider_boundary(
+                                    mapped,
+                                    registry,
+                                    crt,
+                                    slot_identity.as_ref(),
+                                    target,
+                                    is_tail_jump,
+                                    instruction_end,
+                                    start,
+                                )?;
+                            } else {
+                                mapped.read_executable_va(target, 1)?;
+                                if !is_tail_jump {
+                                    self.push(instruction_end)?;
+                                }
+                                self.state.eip = target;
+                            }
+                        } else {
+                            let target = self.read_rm32(mapped, &rm, fs_override)?;
+                            let is_provider = match &dispatch {
+                                Some((registry, _, _)) => registry
+                                    .resolve_by_target(super::dispatch::GuestFunctionAddress(
+                                        target,
+                                    ))
+                                    .is_ok(),
+                                None => false,
+                            };
+                            if is_provider {
+                                let Some((registry, _, crt)) = dispatch else {
+                                    unreachable!("is_provider required dispatch");
+                                };
+                                self.invoke_provider_boundary(
+                                    mapped,
+                                    registry,
+                                    crt,
+                                    None,
+                                    target,
+                                    is_tail_jump,
+                                    instruction_end,
+                                    start,
+                                )?;
+                            } else {
+                                mapped.read_executable_va(target, 1)?;
+                                if !is_tail_jump {
+                                    self.push(instruction_end)?;
+                                }
+                                self.state.eip = target;
+                            }
                         }
-                        modrm_address.checked_add(1).ok_or("EIP overflow")?
                     }
-                    _ => return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode })),
-                };
-                let displacement = self.fetch_u32(mapped, displacement_address)?;
-                let effective = self.state.fs_base.checked_add(displacement)
-                    .ok_or("FS address overflow")?;
-                match following {
-                    0xa1 => {
-                        // MOV EAX, FS:[disp32]
-                        self.state.eax = self.memory.read_u32(effective)?;
+                    6 => {
+                        let value = self.read_rm32(mapped, &rm, fs_override)?;
+                        self.push(value)?;
+                        self.state.eip = instruction_end;
                     }
-                    0x89 => {
-                        // MOV FS:[disp32], ESP (the observed SEH-chain registration write).
-                        self.memory.write_u32(effective, self.state.esp)?;
-                    }
-                    _ => unreachable!("FS opcode was validated above"),
+                    _ => return unsupported(start, opcode),
                 }
-                self.state.eip = displacement_address.checked_add(4).ok_or("EIP overflow")?;
             }
-            _ => return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode })),
+            _ => {
+                return unsupported(
+                    if fs_override { start } else { cursor },
+                    if fs_override { 0x64 } else { opcode },
+                )
+            }
         }
         self.instructions_executed += 1;
         Ok(None)
     }
 
-    pub fn run(&mut self, mapped: &mut MappedImage, max_steps: usize) -> Result<StopReason, String> {
+    pub fn run(
+        &mut self,
+        mapped: &mut MappedImage,
+        max_steps: usize,
+    ) -> Result<StopReason, String> {
         for _ in 0..max_steps {
             if let Some(reason) = self.step(mapped)? {
                 return Ok(reason);
@@ -526,21 +2680,164 @@ impl Cpu {
     }
 }
 
-pub fn probe_file(path: &str, max_steps: usize) -> Result<(), String> {
+fn import_identity(module: &str, symbol: &super::Symbol) -> ImportIdentity {
+    let symbol = match symbol {
+        super::Symbol::Name(name) => super::compat::ImportSymbol::Name(name.clone()),
+        super::Symbol::Ordinal(ordinal) => super::compat::ImportSymbol::Ordinal(*ordinal),
+    };
+    ImportIdentity::new(module, symbol)
+}
+
+fn load_native_module(
+    configured_name: &str,
+    path: &str,
+    primary_pe: &Pe<'_>,
+    mapped: &mut MappedImage,
+    providers: &mut GuestCallRegistry,
+    slot_map: &mut BTreeMap<u32, ImportIdentity>,
+) -> Result<(String, u32, usize), String> {
+    let bytes =
+        fs::read(path).map_err(|error| format!("cannot read native module {path}: {error}"))?;
+    let module_pe = Pe::parse(&bytes)?;
+    let mut module_mapped = MappedImage::from_pe(&module_pe)?;
+    let module_name = configured_name.to_ascii_lowercase();
+    let module_imports = module_pe.imports()?;
+    let mut module_symbol_count = 0usize;
+    for dll in &module_imports {
+        for symbol in &dll.symbols {
+            module_symbol_count += 1;
+            providers.ensure_unimplemented_trap(import_identity(&dll.name, symbol))?;
+        }
+    }
+    let bound = super::iat::bind_registered(&module_pe, &mut module_mapped, providers)?;
+    for slot in &bound {
+        if slot_map
+            .insert(slot.slot_va, slot.identity.clone())
+            .is_some()
+        {
+            return Err(format!(
+                "duplicate IAT slot mapping at {:#010x}",
+                slot.slot_va
+            ));
+        }
+    }
+    // Resolve imports of the primary executable that are exported ordinals of
+    // this native PE32 module. The export address is the module's actual guest
+    // VA, never a host pointer.
+    for dll in primary_pe.imports()? {
+        let normalized = dll.name.to_ascii_lowercase();
+        if normalized != module_name {
+            continue;
+        }
+        for symbol in &dll.symbols {
+            let super::Symbol::Ordinal(ordinal) = symbol else {
+                return Err(format!(
+                    "native module {module_name} currently supports ordinal imports only; saw {dll:?}"
+                ));
+            };
+            let entry = module_pe.export_entry(*ordinal).map_err(|error| {
+                format!("cannot resolve {module_name}!#{ordinal} for native module: {error}")
+            })?;
+            if let super::ExportResolution::Forwarder(forwarder) = &entry.resolution {
+                return Err(format!(
+                    "native module forwarder {module_name}!#{ordinal} -> {forwarder} is not supported yet"
+                ));
+            }
+            let address = module_mapped
+                .preferred_base
+                .checked_add(entry.rva)
+                .ok_or("native export VA overflow")?;
+            let is_executable = module_mapped.read_executable_va(address, 1).is_ok();
+            if !is_executable {
+                module_mapped.read_va(address, 1).map_err(|error| {
+                    format!(
+                        "native export {module_name}!#{ordinal} at {address:#010x} is neither executable nor readable: {error}"
+                    )
+                })?;
+            }
+            let identity = import_identity(&dll.name, symbol);
+            match providers.target_address(&identity) {
+                Some(existing) if existing == address => {}
+                Some(existing) => {
+                    return Err(format!(
+                        "native export {identity:?} already bound to {existing:#010x}, not {address:#010x}"
+                    ))
+                }
+                None if is_executable => providers.register_native_guest(
+                    identity,
+                    super::dispatch::GuestFunctionAddress(address),
+                )?,
+                None => providers.register_data(identity, address)?,
+            }
+        }
+    }
+    let base = module_mapped.preferred_base;
+    mapped.add_module(module_mapped)?;
+    Ok((module_name, base, module_symbol_count))
+}
+
+pub fn probe_file(
+    path: &str,
+    max_steps: usize,
+    native_modules: &[(String, String)],
+) -> Result<(), String> {
     let bytes = fs::read(path).map_err(|error| format!("cannot read {path}: {error}"))?;
     let pe = Pe::parse(&bytes)?;
     let mut mapped = MappedImage::from_pe(&pe)?;
     let mut providers = GuestCallRegistry::new();
     super::dispatch::register_bootstrap_crt(&mut providers)?;
+    super::dispatch::register_bootstrap_kernel32(&mut providers)?;
+    super::dispatch::register_bootstrap_gdi32(&mut providers)?;
+    super::dispatch::register_bootstrap_user32(&mut providers)?;
+    super::dispatch::register_bootstrap_msvcp50(&mut providers)?;
+    let all_slots = super::iat::all_import_slots(&pe, &mapped)?;
+    let mut slot_map: BTreeMap<u32, ImportIdentity> = all_slots
+        .iter()
+        .map(|slot| (slot.slot_va, slot.identity.clone()))
+        .collect();
+    let mut loaded_native = Vec::new();
+    for (name, module_path) in native_modules {
+        loaded_native.push(load_native_module(
+            name,
+            module_path,
+            &pe,
+            &mut mapped,
+            &mut providers,
+            &mut slot_map,
+        )?);
+    }
     let bound_slots = super::iat::bind_registered(&pe, &mut mapped, &providers)?;
-    let slot_map: BTreeMap<u32, ImportIdentity> = bound_slots.iter()
-        .map(|slot| (slot.slot_va, slot.identity.clone())).collect();
     let mut crt = CrtState::default();
+    if let Some(name) = Path::new(path).file_name().and_then(|value| value.to_str()) {
+        crt.modules
+            .insert(name.to_ascii_lowercase(), mapped.preferred_base);
+    }
+    crt.modules
+        .insert("recoil.exe".into(), mapped.preferred_base);
+    crt.main_module_base = mapped.preferred_base;
+    crt.module_file_names
+        .insert(mapped.preferred_base, "C:\\Recoil\\Recoil.exe".into());
+    for (name, base, _) in &loaded_native {
+        crt.modules.insert(name.to_ascii_lowercase(), *base);
+        crt.module_file_names.insert(
+            *base,
+            format!("C:\\Windows\\System32\\{}", name.to_ascii_uppercase()),
+        );
+        if let Some(stem) = name.strip_suffix(".dll") {
+            crt.modules.insert(stem.to_owned(), *base);
+        } else {
+            crt.modules.insert(format!("{name}.dll"), *base);
+        }
+    }
     let mut cpu = Cpu::new(&mapped, 0x7fff_f000)?;
-    let stop = cpu.run_with_dispatch(&mut mapped, max_steps, &providers, &slot_map, &mut crt)?;
+    let stop_result =
+        cpu.run_with_dispatch(&mut mapped, max_steps, &providers, &slot_map, &mut crt);
     println!("RECOIL GUEST EXECUTION PROBE");
     println!("Source: {}", Path::new(path).display());
     println!("Entry point: {:#010x}", mapped.entrypoint_va);
+    for (name, base, count) in &loaded_native {
+        println!("Native module: {name} base={base:#010x} imports={count}");
+    }
     println!("Instructions executed: {}", cpu.instructions_executed);
     println!("EIP: {:#010x}", cpu.state.eip);
     println!("EAX: {:#010x}", cpu.state.eax);
@@ -548,16 +2845,22 @@ pub fn probe_file(path: &str, max_steps: usize) -> Result<(), String> {
     println!("EBP: {:#010x}", cpu.state.ebp);
     println!("FS base: {:#010x}", cpu.state.fs_base);
     println!("Bootstrap stack values: {}", cpu.stack_words.len());
-    let callable_bound = bound_slots.iter()
+    let callable_bound = bound_slots
+        .iter()
         .filter(|slot| providers.registration(&slot.identity).is_some())
         .count();
     let data_bound = bound_slots.len() - callable_bound;
     println!(
         "Approved guest imports bound: {} ({} callable, {} data)",
-        bound_slots.len(), callable_bound, data_bound
+        bound_slots.len(),
+        callable_bound,
+        data_bound
     );
     println!("CRT app type: {:?}", crt.app_type);
-    println!("CRT user math-error handler: {:?}", crt.user_math_error_handler);
+    println!(
+        "CRT user math-error handler: {:?}",
+        crt.user_math_error_handler
+    );
     println!("CRT x87 control word: {:#010x}", crt.fp_control_word);
     for (name, address) in [
         ("_fmode", CRT_FMODE_GUEST_ADDRESS),
@@ -578,13 +2881,22 @@ pub fn probe_file(path: &str, max_steps: usize) -> Result<(), String> {
             Err(error) => println!("Retail data [{address:#010x}] unavailable: {error}"),
         }
     }
-    match stop {
-        StopReason::StepLimit => println!("Stop: instruction budget exhausted ({max_steps})."),
-        StopReason::UnsupportedOpcode { address, opcode } => println!(
+    match stop_result {
+        Ok(StopReason::StepLimit) => {
+            println!("Stop: instruction budget exhausted ({max_steps}).")
+        }
+        Ok(StopReason::UnsupportedOpcode { address, opcode }) => println!(
             "Stop: unsupported opcode {opcode:#04x} at {address:#010x}; guest state preserved."
         ),
+        Err(error) => {
+            println!("Stop: error: {error}");
+            println!(
+                "Boundary: state captured at failure before mutation of the failing instruction."
+            );
+            return Err(error);
+        }
     }
-    println!("Boundary: executable-section fetch, guest stack RAM, initial TEB/FS:[0], exact IAT identity, five CRT call providers, one typed CRT data import, FF 15 CALL and FF 25 thunk-JMP dispatch; remaining imports and full SEH/API coverage are not implemented.");
+    println!("Boundary: executable-section fetch, guest stack RAM, initial TEB/FS:[0], exact IAT identity, registered CRT call/data providers, generic 32-bit ModRM addressing, _initterm callbacks, FF 15 CALL and FF 25 thunk-JMP dispatch; remaining imports and full SEH/API coverage are not implemented.");
     Ok(())
 }
 
@@ -601,6 +2913,7 @@ mod tests {
             entry_rva: 0x1000,
             entrypoint_va: 0x0040_1000,
             headers_size: 0x400,
+            modules: Vec::new(),
             bytes,
             sections: vec![MappedSection {
                 name: ".text".into(),
@@ -623,15 +2936,24 @@ mod tests {
             entry_rva: 0x1000,
             entrypoint_va: 0x0040_1000,
             headers_size: 0x400,
+            modules: Vec::new(),
             bytes,
             sections: vec![
                 MappedSection {
-                    name: ".text".into(), rva: 0x1000, mapped_size: 0x1000,
-                    readable: true, writable: false, executable: true,
+                    name: ".text".into(),
+                    rva: 0x1000,
+                    mapped_size: 0x1000,
+                    readable: true,
+                    writable: false,
+                    executable: true,
                 },
                 MappedSection {
-                    name: ".idata".into(), rva: 0x2000, mapped_size: 0x1000,
-                    readable: true, writable: false, executable: false,
+                    name: ".idata".into(),
+                    rva: 0x2000,
+                    mapped_size: 0x1000,
+                    readable: true,
+                    writable: false,
+                    executable: false,
                 },
             ],
         }
@@ -653,7 +2975,8 @@ mod tests {
         let original_esp = cpu.state.esp;
 
         assert_eq!(
-            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt).unwrap(),
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
             StopReason::StepLimit
         );
         assert_eq!(cpu.state.eip, 0x0040_1006);
@@ -689,7 +3012,8 @@ mod tests {
         let original_esp = cpu.state.esp;
 
         assert_eq!(
-            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt).unwrap(),
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
             StopReason::StepLimit
         );
         assert_eq!(cpu.state.eip, 0x0040_1006);
@@ -717,7 +3041,9 @@ mod tests {
         cpu.push(0x0040_1006).unwrap();
         let original_esp = cpu.state.esp;
 
-        assert!(cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt).is_err());
+        assert!(cpu
+            .run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .is_err());
         assert_eq!(cpu.state.eip, 0x0040_1000);
         assert_eq!(cpu.state.esp, original_esp);
         assert_eq!(crt.fp_control_word, 0x0009_001f);
@@ -739,7 +3065,9 @@ mod tests {
         cpu.push(2).unwrap();
         let before_esp = cpu.state.esp;
 
-        assert!(cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt).is_err());
+        assert!(cpu
+            .run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .is_err());
         assert_eq!(cpu.state.eip, 0x0040_1000);
         assert_eq!(cpu.state.esp, before_esp);
         assert_eq!(cpu.instructions_executed, 0);
@@ -751,10 +3079,9 @@ mod tests {
         // MOV ECX,[0x00402000]; MOV [EAX],ECX;
         // MOV EDX,[0x00402004]; MOV [EAX],EDX.
         let code = [
-            0x8b, 0x0d, 0x00, 0x20, 0x40, 0x00, 0x89, 0x08,
-            0x8b, 0x15, 0x04, 0x20, 0x40, 0x00, 0x89, 0x10,
-            0xa1, 0x08, 0x20, 0x40, 0x00, 0x8b, 0x08,
-            0x89, 0x0d, 0x0c, 0x20, 0x40, 0x00,
+            0x8b, 0x0d, 0x00, 0x20, 0x40, 0x00, 0x89, 0x08, 0x8b, 0x15, 0x04, 0x20, 0x40, 0x00,
+            0x89, 0x10, 0xa1, 0x08, 0x20, 0x40, 0x00, 0x8b, 0x08, 0x89, 0x0d, 0x0c, 0x20, 0x40,
+            0x00,
         ];
         let mut mapped = image(&code);
         mapped.bytes.resize(0x3000, 0);
@@ -777,9 +3104,14 @@ mod tests {
 
         cpu.state.eax = CRT_COMMODE_GUEST_ADDRESS;
         assert_eq!(cpu.run(&mut mapped, 2).unwrap(), StopReason::StepLimit);
-        assert_eq!(cpu.read_guest_u32(CRT_COMMODE_GUEST_ADDRESS).unwrap(), 0x1234);
+        assert_eq!(
+            cpu.read_guest_u32(CRT_COMMODE_GUEST_ADDRESS).unwrap(),
+            0x1234
+        );
 
-        cpu.memory.write_u32(CRT_ADJUST_FDIV_GUEST_ADDRESS, 1).unwrap();
+        cpu.memory
+            .write_u32(CRT_ADJUST_FDIV_GUEST_ADDRESS, 1)
+            .unwrap();
         assert_eq!(cpu.run(&mut mapped, 3).unwrap(), StopReason::StepLimit);
         assert_eq!(mapped.read_u32_va(0x0040_200c).unwrap(), 1);
         assert_eq!(cpu.state.eip, 0x0040_101d);
@@ -790,14 +3122,20 @@ mod tests {
         let mut zero_image = image(&[0x85, 0xc0, 0x75, 0x02, 0x90, 0x90, 0x90]);
         let mut zero_cpu = Cpu::new(&zero_image, 0x7fff_f000).unwrap();
         zero_cpu.state.eax = 0;
-        assert_eq!(zero_cpu.run(&mut zero_image, 3).unwrap(), StopReason::StepLimit);
+        assert_eq!(
+            zero_cpu.run(&mut zero_image, 3).unwrap(),
+            StopReason::StepLimit
+        );
         assert_eq!(zero_cpu.state.eip, 0x0040_1005);
         assert_ne!(zero_cpu.state.eflags & (1 << 6), 0);
 
         let mut nonzero_image = image(&[0x85, 0xc0, 0x75, 0x02, 0x90, 0x90, 0x90]);
         let mut nonzero_cpu = Cpu::new(&nonzero_image, 0x7fff_f000).unwrap();
         nonzero_cpu.state.eax = 1;
-        assert_eq!(nonzero_cpu.run(&mut nonzero_image, 2).unwrap(), StopReason::StepLimit);
+        assert_eq!(
+            nonzero_cpu.run(&mut nonzero_image, 2).unwrap(),
+            StopReason::StepLimit
+        );
         assert_eq!(nonzero_cpu.state.eip, 0x0040_1006);
         assert_eq!(nonzero_cpu.state.eflags & (1 << 6), 0);
     }
@@ -877,9 +3215,7 @@ mod tests {
     #[test]
     fn stores_imm32_to_absolute_writable_image_data() {
         // C7 05 00402000 12345678: MOV DWORD PTR [0x00402000], 0x12345678.
-        let code = [
-            0xc7, 0x05, 0x00, 0x20, 0x40, 0x00, 0x78, 0x56, 0x34, 0x12,
-        ];
+        let code = [0xc7, 0x05, 0x00, 0x20, 0x40, 0x00, 0x78, 0x56, 0x34, 0x12];
         let mut bytes = vec![0; 0x3000];
         bytes[0x1000..0x1000 + code.len()].copy_from_slice(&code);
         let mut mapped = MappedImage {
@@ -887,6 +3223,7 @@ mod tests {
             entry_rva: 0x1000,
             entrypoint_va: 0x0040_1000,
             headers_size: 0x400,
+            modules: Vec::new(),
             bytes,
             sections: vec![
                 MappedSection {
@@ -918,14 +3255,15 @@ mod tests {
     #[test]
     fn rejects_absolute_store_to_read_only_image_section_without_mutation() {
         // Same instruction, but its absolute destination is the read-only .text section.
-        let code = [
-            0xc7, 0x05, 0x00, 0x10, 0x40, 0x00, 0x78, 0x56, 0x34, 0x12,
-        ];
+        let code = [0xc7, 0x05, 0x00, 0x10, 0x40, 0x00, 0x78, 0x56, 0x34, 0x12];
         let mut mapped = image(&code);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
 
         assert!(cpu.step(&mut mapped).is_err());
-        assert_eq!(mapped.read_executable_va(0x0040_1000, 4).unwrap(), &code[..4]);
+        assert_eq!(
+            mapped.read_executable_va(0x0040_1000, 4).unwrap(),
+            &code[..4]
+        );
         assert_eq!(cpu.state.eip, 0x0040_1000);
         assert_eq!(cpu.instructions_executed, 0);
     }
@@ -994,6 +3332,199 @@ mod tests {
         );
         assert_eq!(cpu.instructions_executed, 1);
         assert_eq!(cpu.state.eip, 0x0040_1001);
+    }
+
+    fn initterm_dispatch(
+        iat_target: u32,
+    ) -> (
+        MappedImage,
+        GuestCallRegistry,
+        BTreeMap<u32, ImportIdentity>,
+        CrtState,
+    ) {
+        let mut bytes = vec![0; 0x4000];
+        // CALL [0x00402100]; NOP.
+        let code = [0xff, 0x15, 0x00, 0x21, 0x40, 0x00, 0x90];
+        bytes[0x1000..0x1000 + code.len()].copy_from_slice(&code);
+        bytes[0x2100..0x2104].copy_from_slice(&iat_target.to_le_bytes());
+        // Callback table at RVA 0x2000: callback 1, null, callback 2.
+        let table = [0x0040_1020u32, 0, 0x0040_1030];
+        for (i, value) in table.iter().enumerate() {
+            bytes[0x2000 + i * 4..0x2004 + i * 4].copy_from_slice(&value.to_le_bytes());
+        }
+        // Callback 1 at RVA 0x1020: MOV DWORD PTR [0x00402010], 1; RET.
+        let cb1 = [
+            0xc7, 0x05, 0x10, 0x20, 0x40, 0x00, 0x01, 0x00, 0x00, 0x00, 0xc3,
+        ];
+        bytes[0x1020..0x1020 + cb1.len()].copy_from_slice(&cb1);
+        // Callback 2 at RVA 0x1030: MOV DWORD PTR [0x00402010], 2; RET.
+        let cb2 = [
+            0xc7, 0x05, 0x10, 0x20, 0x40, 0x00, 0x02, 0x00, 0x00, 0x00, 0xc3,
+        ];
+        bytes[0x1030..0x1030 + cb2.len()].copy_from_slice(&cb2);
+        let mapped = MappedImage {
+            preferred_base: 0x0040_0000,
+            entry_rva: 0x1000,
+            entrypoint_va: 0x0040_1000,
+            headers_size: 0x400,
+            modules: Vec::new(),
+            bytes,
+            sections: vec![
+                MappedSection {
+                    name: ".text".into(),
+                    rva: 0x1000,
+                    mapped_size: 0x1000,
+                    readable: true,
+                    writable: false,
+                    executable: true,
+                },
+                MappedSection {
+                    name: ".data".into(),
+                    rva: 0x2000,
+                    mapped_size: 0x2000,
+                    readable: true,
+                    writable: true,
+                    executable: false,
+                },
+            ],
+        };
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            super::super::compat::ImportSymbol::Name("_initterm".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2100, identity)]);
+        (mapped, registry, slots, CrtState::default())
+    }
+
+    #[test]
+    fn initterm_invokes_non_null_callbacks_in_order_before_returning() {
+        let (mut mapped, registry, slots, mut crt) = initterm_dispatch(0x7ffe_0014);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.push(0x0040_200c).unwrap(); // end
+        cpu.push(0x0040_2000).unwrap(); // start
+        let args_esp = cpu.state.esp;
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 5, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.esp, args_esp);
+        assert_eq!(mapped.read_u32_va(0x0040_2010).unwrap(), 2);
+        assert!(cpu.pending_callbacks.is_empty());
+    }
+
+    #[test]
+    fn initterm_empty_table_returns_without_scheduling_callbacks() {
+        let (mut mapped, registry, slots, mut crt) = initterm_dispatch(0x7ffe_0014);
+        for i in 0..3 {
+            mapped.write_u32_va(0x0040_2000 + i * 4, 0).unwrap();
+        }
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.push(0x0040_200c).unwrap();
+        cpu.push(0x0040_2000).unwrap();
+        let args_esp = cpu.state.esp;
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.esp, args_esp);
+        assert!(cpu.pending_callbacks.is_empty());
+    }
+
+    #[test]
+    fn initterm_rejects_non_executable_callback_without_mutation() {
+        let (mut mapped, registry, slots, mut crt) = initterm_dispatch(0x7ffe_0014);
+        mapped.write_u32_va(0x0040_2004, 0x0040_2010).unwrap();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.push(0x0040_200c).unwrap();
+        cpu.push(0x0040_2000).unwrap();
+        let args_esp = cpu.state.esp;
+
+        assert!(cpu
+            .run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .is_err());
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.state.esp, args_esp);
+        assert!(cpu.pending_callbacks.is_empty());
+    }
+
+    #[test]
+    fn executes_word_store_preserving_adjacent_bytes() {
+        // 66 89 50 18: MOV word ptr [eax+0x18], DX.
+        let mut mapped = image(&[0x66, 0x89, 0x50, 0x18]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let address = 0x7fff_ee00u32;
+        cpu.state.eax = address - 0x18;
+        cpu.state.edx = 0x1234_5678;
+        cpu.memory.write_u32(address, 0xaaaa_aaaa).unwrap();
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.memory.read_u32(address).unwrap(), 0xaaaa_5678);
+        assert_eq!(cpu.state.eip, 0x0040_1004);
+    }
+
+    #[test]
+    fn repeats_stosd_until_ecx_is_exhausted() {
+        // F3 AB: REP STOSD.
+        let mut mapped = image(&[0xf3, 0xab]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let address = 0x7fff_ee00u32;
+        cpu.state.eax = 0x1234_5678;
+        cpu.state.ecx = 4;
+        cpu.state.edi = address;
+        cpu.memory.write_slice(address, &[0xff; 16]).unwrap();
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        for offset in (0..16).step_by(4) {
+            assert_eq!(cpu.memory.read_u32(address + offset).unwrap(), 0x1234_5678);
+        }
+        assert_eq!(cpu.state.ecx, 0);
+        assert_eq!(cpu.state.edi, address + 16);
+        assert_eq!(cpu.state.eip, 0x0040_1002);
+    }
+
+    #[test]
+    fn x87_single_precision_multiply_round_trips_through_guest_memory() {
+        // FLD m32 [EAX]; FMUL m32 [EAX]; FSTP m32 [EAX].
+        let mut mapped = image(&[0xd9, 0x00, 0xd8, 0x08, 0xd9, 0x18]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let address = 0x7fff_ee00u32;
+        cpu.state.eax = address;
+        cpu.memory.write_u32(address, 2.0f32.to_bits()).unwrap();
+        assert_eq!(cpu.run(&mut mapped, 3).unwrap(), StopReason::StepLimit);
+        assert_eq!(f32::from_bits(cpu.memory.read_u32(address).unwrap()), 4.0);
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+    }
+
+    #[test]
+    fn stdcall_provider_cleans_its_stack_arguments() {
+        let mut mapped = dispatch_image(0x7ffe_0128);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "KERNEL32.dll",
+            super::super::compat::ImportSymbol::Name("lstrlenA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let string_address = 0x7fff_ee00u32;
+        cpu.memory.write_slice(string_address, b"abc\0").unwrap();
+        cpu.push(string_address).unwrap();
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eax, 3);
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.esp, original_esp + 4);
     }
 
     #[test]

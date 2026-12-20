@@ -1100,3 +1100,61 @@ The local retail probe, formatting, tests and release build have NOT yet been re
     and cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe --max-steps 43
 
 Expected retail result remains EIP 0x004c61d6 after 43 executed instructions, with the wrapper's stack cleanup and RET completed. This is an expectation to verify, not a claimed result. If the probe reaches that boundary, inspect the next retail instructions before implementing anything else. Keep all work on runtime/v0-bootstrap; never modify main.
+
+## Native MFC42 guest execution + broadened x86/runtime bootstrap — 2026-12-20 session
+
+Branch: `runtime/v0-bootstrap`. Baseline before this session: `f356446` (FF25 provider-return stack correction merged after resolving formatting-only local changes safely).
+
+### What changed
+
+- Loaded the genuine PE32 `MFC42.DLL` candidate as a native guest module via `--module MFC42.DLL=<path>`:
+  - candidate path used locally: `~/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll`
+  - SHA-256: `f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1`
+  - maps at preferred base `0x5f400000`; Recoil's 193 MFC ordinal imports bind to executable/data exports only after verifying the target section; no host pointers are exposed.
+  - MFC's 510 imports without explicit providers get unique synthetic fail-closed trap addresses; invoking one fails with the exact import identity.
+- Extended `MappedImage` to support multiple non-overlapping mapped modules sharing checked guest fetch/read/write/permission logic.
+- Fixed import-directory parsing compatibility for real linkers whose `SizeOfDirectory[IMPORT]` includes trailing bytes (MFC42 has size `0x94`); still requires a null terminator within complete descriptors.
+- Generalized CPU execution substantially:
+  - real stack semantics for provider/native guest dispatch, stdcall argument cleanup, provider dispatch by direct synthetic target as well as IAT slot identity, `_EH_prolog` emulation, `_initterm` guest callback scheduling with a runtime return sentinel.
+  - 32-bit ModRM/SIB effective addressing (including absolute, EBP/ESP-relative, indexed memory), 8/16/32-bit MOV variants, 16-bit operand override on MOV/ALU immediates, LEA, PUSH/POP, INC/DEC, ADC/SBB, IMUL/MUL, DIV/IDIV, NEG/NOT/TEST, shifts/rotates, near/short conditional branches, LEAVE, MOVZX/MOVSX, string ops with REP/REPE/REPNE (STOS/MOVS/LODS/SCAS/CMPS), and a minimal x87 FPU stack/control implementation (FLD/FST/FSTP/FMUL/FADD/FSUB/FDIV/FXCH/FCOMP/FNSTSW/FNSTCW/FLDCW/common constants/math helpers).
+- Added runtime providers and guest-state modeling for:
+  - MSVCRT: `_initterm`, `__getmainargs`, `_acmdln`, `_setmbcp`, `_onexit`, `_EH_prolog`, ctype family, malloc/calloc/realloc/free/_msize/_strdup, memset/memcpy/memmove/memcmp/strlen/strcpy/strcmp/strchr/strrchr/_mbsinc/_mbschr/_mbsrchr.
+  - KERNEL32: TLS alloc/get/set/free, critical sections, Global/Local allocator family with a growable synthetic guest heap at `0x60000000`, GetVersion (modeled as NT 4.0 `0x05650004`), GetCurrentProcess/Thread(Id), lstr* string APIs, GetStartupInfoA, GetModuleHandleA/GetModuleFileNameA/GetCommandLineA, SetErrorMode, LoadLibraryA (returns existing module base or 0 for optional DLLs), PE resource lookup (FindResourceA/LoadResource/LockResource/SizeofResource) and resource-backed LoadStringA.
+  - GDI32/USER32 startup providers: GetStockObject, LoadBitmapA, LoadIconA/LoadCursorA, brush/pen/font/DC creation and selection/deletion, GetSystemMetrics, GetCursorPos, SetWindowsHookExA/UnhookWindowsHookEx, FindWindowA, GetClassInfoA, RegisterClassA/Ex, RECT helpers.
+  - MSVCP50: `_Lockit` constructor/destructor no-ops with thiscall/ECX preservation.
+- Added regression tests for module memory mapping/overlap rejection, 16-bit word stores, REP STOSD, x87 round-trip, and stdcall provider stack cleanup.
+
+### Validation actually run
+
+```fish
+cd ~/Desktop/HW/reco-recomp/runtime
+cargo test
+# 67 passed; 0 failed
+
+cargo build --release
+# succeeded (warnings only)
+
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe \
+  --max-steps 1000000 \
+  --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll"
+```
+
+Actual retail result: reached `EIP 0x004c6140` entry startup, ran MFC42 global constructors and CRT startup through `WinMain`, executed **23,193 instructions**, bound 335 guest imports (329 callable, 6 data), and stopped fail-closed at:
+
+```text
+EIP: 0x004a5805
+error: import dispatch ... rejected MSVCRT.dll!freopen: ProviderNotRegistered
+```
+
+The failing instruction is `FF D3` (`call ebx`, where `EBX` was loaded from IAT slot `0x4cc51c` = `MSVCRT.dll!freopen`). Recoil is attempting to redirect `stdout` (`_iob + 0x40`) to a log file with mode string `"w"` at `0x4da248`.
+
+### Current blocker / next exact task
+
+Implement minimal MSVCRT file I/O providers with real guest file-handle modeling (never host FILE* pointers in guest memory): `freopen`, `fopen`, `fclose`, `fwrite`, `fread`, `fgets`, `fputs`, `fflush`, `feof`, `ferror`, `fseek`, `ftell`, `remove`, plus `GetTempPathA` (called on the fallback path immediately after at `0x4a5817`). For startup logging, `freopen(filename, "w", stdout)` only needs to return a valid guest FILE* handle stored in the existing `_iob`/stdout stream slot so the game's logging writes succeed; map file paths into a controlled host directory under the runtime workspace (or `/tmp` for probe) without modifying retail assets. Then rerun the same 1,000,000-step retail probe and continue to the next observed boundary.
+
+### Unresolved assumptions / notes
+
+- `MFC42.DLL` candidate provenance/ABI compatibility is still validated only by successful execution progress and 193/193 ordinal mapping; do not assume it is the exact retail-distribution build.
+- `GetVersion` currently returns Windows NT 4.0 profile; adjust only with evidence if a Win9x-specific path is required.
+- Guest heap is bump-only (no reuse of freed blocks) and capped at 256 MiB; enough for bring-up, revisit if game allocations require reuse.
+- Providers not yet implemented remain bound as identity-specific synthetic traps, so failures remain explicit and fail-closed.

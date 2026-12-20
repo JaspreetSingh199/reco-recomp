@@ -26,6 +26,9 @@ pub struct MappedImage {
     pub headers_size: u32,
     pub bytes: Vec<u8>,
     pub sections: Vec<MappedSection>,
+    /// Additional independently mapped PE images (for example native PE32
+    /// provider modules) share the same guest address space.
+    pub modules: Vec<MappedImage>,
 }
 
 impl MappedImage {
@@ -45,9 +48,15 @@ impl MappedImage {
             ));
         }
 
-        let entry_end = pe.entry_rva.checked_add(1).ok_or("entrypoint RVA overflow")?;
+        let entry_end = pe
+            .entry_rva
+            .checked_add(1)
+            .ok_or("entrypoint RVA overflow")?;
         if pe.entry_rva == 0 || entry_end > pe.size_image {
-            return Err(format!("entrypoint RVA {:#x} is outside image", pe.entry_rva));
+            return Err(format!(
+                "entrypoint RVA {:#x} is outside image",
+                pe.entry_rva
+            ));
         }
 
         let mut bytes = vec![0u8; image_size];
@@ -120,19 +129,68 @@ impl MappedImage {
             headers_size: pe.size_headers,
             bytes,
             sections,
+            modules: Vec::new(),
         })
     }
 }
 
-
 impl MappedImage {
+    fn own_end(&self) -> u64 {
+        u64::from(self.preferred_base) + self.bytes.len() as u64
+    }
+
+    fn contains_address(&self, address: u32) -> bool {
+        let address = u64::from(address);
+        address >= u64::from(self.preferred_base) && address < self.own_end()
+    }
+
+    fn module_index_containing(&self, address: u32) -> Option<usize> {
+        self.modules
+            .iter()
+            .position(|module| module.contains_address(address))
+    }
+
+    pub fn add_module(&mut self, module: MappedImage) -> Result<(), String> {
+        if !module.modules.is_empty() {
+            return Err("nested mapped modules are not supported".into());
+        }
+        let module_start = u64::from(module.preferred_base);
+        let module_end = module_start + module.bytes.len() as u64;
+        if module_start < module_end
+            && module_start < self.own_end()
+            && u64::from(self.preferred_base) < module_end
+        {
+            return Err(format!(
+                "module base {:#010x} overlaps primary image",
+                module.preferred_base
+            ));
+        }
+        for existing in &self.modules {
+            let existing_start = u64::from(existing.preferred_base);
+            let existing_end = existing_start + existing.bytes.len() as u64;
+            if module_start < existing_end && existing_start < module_end {
+                return Err(format!(
+                    "module base {:#010x} overlaps module at {:#010x}",
+                    module.preferred_base, existing.preferred_base
+                ));
+            }
+        }
+        self.modules.push(module);
+        Ok(())
+    }
+
     fn checked_range(&self, address: u32, length: usize) -> Result<std::ops::Range<usize>, String> {
-        let rva = address.checked_sub(self.preferred_base)
+        let rva = address
+            .checked_sub(self.preferred_base)
             .ok_or_else(|| format!("guest address {address:#010x} is below image base"))?;
         let start = usize::try_from(rva).map_err(|_| "guest RVA does not fit host")?;
-        let end = start.checked_add(length).ok_or("guest memory range overflow")?;
+        let end = start
+            .checked_add(length)
+            .ok_or("guest memory range overflow")?;
         if end > self.bytes.len() {
-            return Err(format!("guest range {address:#010x}+{length:#x} exceeds mapped image"));
+            return Err(format!(
+                "guest range {address:#010x}+{length:#x} exceeds mapped image"
+            ));
         }
         Ok(start..end)
     }
@@ -147,35 +205,62 @@ impl MappedImage {
 
     /// Fetches instruction bytes only from a mapped executable section.
     pub fn read_executable_va(&self, address: u32, length: usize) -> Result<&[u8], String> {
+        if !self.contains_address(address) {
+            if let Some(index) = self.module_index_containing(address) {
+                return self.modules[index].read_executable_va(address, length);
+            }
+        }
         let range = self.checked_range(address, length)?;
-        let section = self.section_for_range(&range)
-            .ok_or_else(|| format!("instruction fetch at {address:#010x} is not contained in one mapped section"))?;
+        let section = self.section_for_range(&range).ok_or_else(|| {
+            format!("instruction fetch at {address:#010x} is not contained in one mapped section")
+        })?;
         if !section.executable {
-            return Err(format!("instruction fetch denied by {} section permissions", section.name));
+            return Err(format!(
+                "instruction fetch denied by {} section permissions",
+                section.name
+            ));
         }
         Ok(&self.bytes[range])
     }
 
     pub fn read_va(&self, address: u32, length: usize) -> Result<&[u8], String> {
+        if !self.contains_address(address) {
+            if let Some(index) = self.module_index_containing(address) {
+                return self.modules[index].read_va(address, length);
+            }
+        }
         let range = self.checked_range(address, length)?;
         let header_end = (self.headers_size as usize).min(self.bytes.len());
         if range.end <= header_end {
             return Ok(&self.bytes[range]);
         }
-        let section = self.section_for_range(&range)
-            .ok_or_else(|| format!("guest range at {address:#010x} is not contained in one mapped section"))?;
+        let section = self.section_for_range(&range).ok_or_else(|| {
+            format!("guest range at {address:#010x} is not contained in one mapped section")
+        })?;
         if !section.readable {
-            return Err(format!("guest read denied by {} section permissions", section.name));
+            return Err(format!(
+                "guest read denied by {} section permissions",
+                section.name
+            ));
         }
         Ok(&self.bytes[range])
     }
 
     pub fn validate_write_va(&self, address: u32, length: usize) -> Result<(), String> {
+        if !self.contains_address(address) {
+            if let Some(index) = self.module_index_containing(address) {
+                return self.modules[index].validate_write_va(address, length);
+            }
+        }
         let range = self.checked_range(address, length)?;
-        let section = self.section_for_range(&range)
-            .ok_or_else(|| format!("guest write at {address:#010x} is not contained in one mapped section"))?;
+        let section = self.section_for_range(&range).ok_or_else(|| {
+            format!("guest write at {address:#010x} is not contained in one mapped section")
+        })?;
         if !section.writable {
-            return Err(format!("guest write denied by {} section permissions", section.name));
+            return Err(format!(
+                "guest write denied by {} section permissions",
+                section.name
+            ));
         }
         Ok(())
     }
@@ -185,9 +270,15 @@ impl MappedImage {
     /// protections are enforced; the destination must still be inside one
     /// mapped section and wholly inside the image.
     pub fn validate_loader_fixup_va(&self, address: u32, length: usize) -> Result<(), String> {
+        if !self.contains_address(address) {
+            if let Some(index) = self.module_index_containing(address) {
+                return self.modules[index].validate_loader_fixup_va(address, length);
+            }
+        }
         let range = self.checked_range(address, length)?;
-        self.section_for_range(&range)
-            .ok_or_else(|| format!("loader fixup at {address:#010x} is not contained in one mapped section"))?;
+        self.section_for_range(&range).ok_or_else(|| {
+            format!("loader fixup at {address:#010x} is not contained in one mapped section")
+        })?;
         Ok(())
     }
 
@@ -195,6 +286,11 @@ impl MappedImage {
     /// deliberately separate from write_va, which enforces final guest
     /// section permissions.
     pub fn write_loader_fixup_va(&mut self, address: u32, data: &[u8]) -> Result<(), String> {
+        if !self.contains_address(address) {
+            if let Some(index) = self.module_index_containing(address) {
+                return self.modules[index].write_loader_fixup_va(address, data);
+            }
+        }
         self.validate_loader_fixup_va(address, data.len())?;
         let range = self.checked_range(address, data.len())?;
         self.bytes[range].copy_from_slice(data);
@@ -202,6 +298,11 @@ impl MappedImage {
     }
 
     pub fn write_va(&mut self, address: u32, data: &[u8]) -> Result<(), String> {
+        if !self.contains_address(address) {
+            if let Some(index) = self.module_index_containing(address) {
+                return self.modules[index].write_va(address, data);
+            }
+        }
         self.validate_write_va(address, data.len())?;
         let range = self.checked_range(address, data.len())?;
         self.bytes[range].copy_from_slice(data);
@@ -210,7 +311,9 @@ impl MappedImage {
 
     pub fn read_u32_va(&self, address: u32) -> Result<u32, String> {
         let bytes = self.read_va(address, 4)?;
-        Ok(u32::from_le_bytes(bytes.try_into().expect("four-byte read")))
+        Ok(u32::from_le_bytes(
+            bytes.try_into().expect("four-byte read"),
+        ))
     }
 
     pub fn write_u32_va(&mut self, address: u32, value: u32) -> Result<(), String> {
@@ -221,7 +324,6 @@ impl MappedImage {
         self.write_loader_fixup_va(address, &value.to_le_bytes())
     }
 }
-
 
 #[cfg(test)]
 mod guest_memory_tests {
@@ -234,15 +336,24 @@ mod guest_memory_tests {
             entry_rva: 0x1000,
             entrypoint_va: 0x0040_1000,
             headers_size: 0x400,
+            modules: Vec::new(),
             bytes: vec![0; 0x3000],
             sections: vec![
                 MappedSection {
-                    name: ".data".into(), rva: 0x1000, mapped_size: 0x1000,
-                    readable: true, writable: true, executable: false,
+                    name: ".data".into(),
+                    rva: 0x1000,
+                    mapped_size: 0x1000,
+                    readable: true,
+                    writable: true,
+                    executable: false,
                 },
                 MappedSection {
-                    name: ".text".into(), rva: 0x2000, mapped_size: 0x1000,
-                    readable: true, writable: false, executable: true,
+                    name: ".text".into(),
+                    rva: 0x2000,
+                    mapped_size: 0x1000,
+                    readable: true,
+                    writable: false,
+                    executable: true,
                 },
             ],
         }
@@ -250,7 +361,10 @@ mod guest_memory_tests {
 
     fn pe_with_section(virtual_size: u32, raw_size: u32) -> Pe<'static> {
         let mut file = vec![0u8; 0x400];
-        for (index, byte) in file[0x200..0x200 + raw_size as usize].iter_mut().enumerate() {
+        for (index, byte) in file[0x200..0x200 + raw_size as usize]
+            .iter_mut()
+            .enumerate()
+        {
             *byte = (index as u8).wrapping_add(1);
         }
         Pe {
@@ -276,7 +390,10 @@ mod guest_memory_tests {
         let pe = pe_with_section(0x100, 0x40);
         let mapped = MappedImage::from_pe(&pe).unwrap();
         assert_eq!(mapped.sections[0].mapped_size, 0x100);
-        assert_eq!(&mapped.bytes[0x1000..0x1040], &(1u8..=0x40).collect::<Vec<_>>());
+        assert_eq!(
+            &mapped.bytes[0x1000..0x1040],
+            &(1u8..=0x40).collect::<Vec<_>>()
+        );
         assert!(mapped.bytes[0x1040..0x1100].iter().all(|byte| *byte == 0));
     }
 
@@ -285,7 +402,10 @@ mod guest_memory_tests {
         let pe = pe_with_section(0x40, 0x40);
         let mapped = MappedImage::from_pe(&pe).unwrap();
         assert_eq!(mapped.sections[0].mapped_size, 0x40);
-        assert_eq!(&mapped.bytes[0x1000..0x1040], &(1u8..=0x40).collect::<Vec<_>>());
+        assert_eq!(
+            &mapped.bytes[0x1000..0x1040],
+            &(1u8..=0x40).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -293,8 +413,47 @@ mod guest_memory_tests {
         let pe = pe_with_section(0x40, 0x100);
         let mapped = MappedImage::from_pe(&pe).unwrap();
         assert_eq!(mapped.sections[0].mapped_size, 0x40);
-        assert_eq!(&mapped.bytes[0x1000..0x1040], &(1u8..=0x40).collect::<Vec<_>>());
+        assert_eq!(
+            &mapped.bytes[0x1000..0x1040],
+            &(1u8..=0x40).collect::<Vec<_>>()
+        );
         assert!(mapped.read_va(0x0040_1040, 1).is_err());
+    }
+
+    #[test]
+    fn added_native_module_participates_in_checked_guest_memory() {
+        let mut primary = memory();
+        let mut module_bytes = vec![0; 0x2000];
+        module_bytes[0x1000..0x1002].copy_from_slice(&[0xc3, 0x90]);
+        let module = MappedImage {
+            preferred_base: 0x5f40_0000,
+            entry_rva: 0x1000,
+            entrypoint_va: 0x5f40_1000,
+            headers_size: 0x400,
+            modules: Vec::new(),
+            bytes: module_bytes,
+            sections: vec![MappedSection {
+                name: ".text".into(),
+                rva: 0x1000,
+                mapped_size: 0x1000,
+                readable: true,
+                writable: false,
+                executable: true,
+            }],
+        };
+        primary.add_module(module).unwrap();
+        assert_eq!(primary.read_executable_va(0x5f40_1000, 1).unwrap(), &[0xc3]);
+        assert!(primary.write_va(0x5f40_1000, &[0x90]).is_err());
+        let overlap = MappedImage {
+            preferred_base: 0x5f40_0000,
+            entry_rva: 0x1000,
+            entrypoint_va: 0x5f40_1000,
+            headers_size: 0x400,
+            modules: Vec::new(),
+            bytes: vec![0; 0x1000],
+            sections: Vec::new(),
+        };
+        assert!(primary.add_module(overlap).is_err());
     }
 
     #[test]
@@ -317,7 +476,9 @@ mod guest_memory_tests {
     fn loader_fixups_can_write_read_only_sections_without_changing_final_permissions() {
         let mut mapped = memory();
         assert!(mapped.write_u32_va(0x0040_2000, 0xdead_beef).is_err());
-        mapped.write_loader_fixup_u32_va(0x0040_2000, 0x1234_5678).unwrap();
+        mapped
+            .write_loader_fixup_u32_va(0x0040_2000, 0x1234_5678)
+            .unwrap();
         assert_eq!(mapped.read_u32_va(0x0040_2000).unwrap(), 0x1234_5678);
         assert!(!mapped.sections[1].writable);
         assert!(mapped.write_u32_va(0x0040_2000, 0xdead_beef).is_err());
