@@ -40,6 +40,7 @@ pub enum InternalProvider {
     CrtGetFmode,
     CrtGetCommode,
     CrtSetUserMathErr,
+    CrtControlFp,
 }
 
 /// Guest-owned CRT data slots returned by the pointer accessors.
@@ -79,10 +80,22 @@ impl TryFrom<u32> for CrtAppType {
     }
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrtState {
     pub app_type: Option<CrtAppType>,
     pub user_math_error_handler: Option<u32>,
+    /// x87 control word used by the observed MSVCRT _controlfp path.
+    pub fp_control_word: u32,
+}
+
+impl Default for CrtState {
+    fn default() -> Self {
+        Self {
+            app_type: None,
+            user_math_error_handler: None,
+            fp_control_word: 0x0009_001f,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +109,7 @@ pub struct GuestCallFrame {
 pub enum ProviderReturn {
     Void,
     GuestPointer(u32),
+    U32(u32),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,7 +265,14 @@ impl GuestCallRegistry {
                 })?;
                 crt.user_math_error_handler = Some(handler);
                 Ok(ProviderReturn::Void)
-            },
+            }
+            InternalProvider::CrtControlFp => {
+                let new_value = frame.arguments[0];
+                let mask = frame.arguments[1] & !0x0008_0000;
+                crt.fp_control_word =
+                    (crt.fp_control_word & !mask) | (new_value & mask);
+                Ok(ProviderReturn::U32(crt.fp_control_word))
+            }
         }
     }
 }
@@ -293,6 +314,14 @@ pub fn register_bootstrap_crt(registry: &mut GuestCallRegistry) -> Result<(), St
             address: GuestFunctionAddress(0x7ffe_000c),
             convention: CallingConvention::Cdecl { argument_count: 1 },
             implementation: InternalProvider::CrtSetUserMathErr,
+        },
+    )?;
+    registry.register_internal(
+        ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("_controlfp".into())),
+        ProviderRegistration {
+            address: GuestFunctionAddress(0x7ffe_0010),
+            convention: CallingConvention::Cdecl { argument_count: 2 },
+            implementation: InternalProvider::CrtControlFp,
         },
     )
 }
