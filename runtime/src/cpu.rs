@@ -3098,7 +3098,18 @@ impl Cpu {
         for _ in 0..max_steps {
             if trace {
                 let eip = self.state.eip;
-                if matches!(eip, 0x42e4d0 | 0x42e520 | 0x42e5da | 0x4429d0 | 0x4429dc | 0x4429e2 | 0x4429e7 | 0x442c10 | 0x442d00 | 0x442d3d | 0x442d72 | 0x442d7c | 0x442d83 | 0x442d91 | 0x442d9b | 0x442da6 | 0x442ddd | 0x442de8 | 0x442df3 | 0x442e1a | 0x442e22 | 0x442e85 | 0x442e97 | 0x442eb1 | 0x442edc | 0x442fbc | 0x442fea | 0x443140 | 0x443160 | 0x443310 | 0x4434b0 | 0x443900 | 0x443ae0 | 0x443b50 | 0x4308c0 | 0x431730 | 0x442c00) {
+                if matches!(
+                    eip,
+                    0x42e220 | 0x42e4ad | 0x42e4d0 | 0x42e490 | 0x42e520 | 0x42e5da
+                        | 0x4308c0 | 0x430d80 | 0x430da2 | 0x430dde | 0x430ee3 | 0x431730
+                        | 0x4429d0 | 0x4429dc | 0x4429e2 | 0x4429e7 | 0x442c00 | 0x442c10
+                        | 0x442c3f | 0x442d00 | 0x442d3d | 0x442d72 | 0x442d7c | 0x442d83
+                        | 0x442d91 | 0x442d9b | 0x442da6 | 0x442ddd | 0x442de8 | 0x442df3
+                        | 0x442e1a | 0x442e22 | 0x442e85 | 0x442e97 | 0x442eb1 | 0x442edc
+                        | 0x442fbc | 0x442fea | 0x443140 | 0x443160 | 0x4432e8 | 0x443310
+                        | 0x4434b0 | 0x443900 | 0x443ae0 | 0x443b50 | 0x489d00 | 0x489d32
+                        | 0x489d3f | 0x489e10 | 0x48ae70 | 0x48b730
+                ) {
                     let count = trace_counts.entry(eip).or_insert(0);
                     *count += 1;
                     if *count <= 12 {
@@ -3106,6 +3117,8 @@ impl Cpu {
                         let esi = self.state.esi;
                         let eax = self.state.eax;
                         let edx = self.state.edx;
+                        let edi = self.state.edi;
+                        let ebp = self.state.ebp;
                         let esp = self.state.esp;
                         let rd = |a: u32| self.read_mem(mapped, a, 4).unwrap_or(0);
                         let a1 = rd(esp.wrapping_add(4));
@@ -3115,9 +3128,21 @@ impl Cpu {
                         let si_vt = rd(esi);
                         let c8 = rd(esi.wrapping_add(0xc8));
                         let d0 = rd(esi.wrapping_add(0xd0));
+                        let d4 = rd(esi.wrapping_add(0xd4));
                         let d8 = rd(esi.wrapping_add(0xd8));
+                        let e118 = rd(esi.wrapping_add(0x118));
+                        let e120 = rd(esi.wrapping_add(0x120));
+                        let e124 = rd(esi.wrapping_add(0x124));
+                        let e128 = rd(esi.wrapping_add(0x128));
+                        let e12c = rd(esi.wrapping_add(0x12c));
+                        let e140 = rd(esi.wrapping_add(0x140));
                         let e144 = rd(esi.wrapping_add(0x144));
-                        eprintln!("TRACE {eip:#010x} #{count} ecx={ecx:#010x} eax={eax:#010x} edx={edx:#010x} esi={esi:#010x} esp={esp:#010x} a1={a1:#010x} a2={a2:#010x} a3={a3:#010x} vt_esi={si_vt:#010x} [ecx+c4]={c4:#010x} c8={c8:#010x} d0={d0:#010x} d8_0={d8:#010x} e144={e144:#010x}");
+                        let e14c = rd(esi.wrapping_add(0x14c));
+                        let dplay_flag = rd(0x0056_aa28);
+                        let dplay_object = rd(0x0056_aaf0);
+                        eprintln!(
+                            "TRACE {eip:#010x} #{count} ecx={ecx:#010x} eax={eax:#010x} edx={edx:#010x} esi={esi:#010x} edi={edi:#010x} ebp={ebp:#010x} esp={esp:#010x} a1={a1:#010x} a2={a2:#010x} a3={a3:#010x} vt_esi={si_vt:#010x} [ecx+c4]={c4:#010x} c8={c8:#010x} d0={d0:#010x} d4={d4:#010x} d8_0={d8:#010x} e118={e118:#010x} e120={e120:#010x} e124={e124:#010x} e128={e128:#010x} e12c={e12c:#010x} e140={e140:#010x} e144={e144:#010x} e14c={e14c:#010x} dplay_flag={dplay_flag:#010x} dplay_object={dplay_object:#010x}"
+                        );
                     }
                 }
             }
