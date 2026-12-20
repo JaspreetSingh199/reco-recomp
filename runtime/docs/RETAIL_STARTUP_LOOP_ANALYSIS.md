@@ -236,3 +236,25 @@ Commits `3984b16`, `d300b86`, and `6420be8` on `runtime/v0-bootstrap` extend `ru
 - The trace watch list now includes the relevant call/return instruction boundaries around `0x00442e1f`, `0x00442e22`, `0x00442e85`, `0x00442e95`, `0x004432f7`, `0x004432fa`, `0x00443300`, and `0x00443303`.
 
 The callback's return value is now directly observable rather than inferred from the later screen index. No guest state is changed by these diagnostics. CI/local compilation and retail execution still need validation; do not claim runtime findings until the probe is run.
+
+
+## Initial-screen event object vtable resolved — static disassembly, 2026-12-21
+
+The object assigned to manager `+0xc4` is not an uninitialized mystery object. The supplied retail PE's parent manager constructor at `0x0042dfa0` initializes its embedded subobject:
+
+- Manager global: `0x004f3ca8`.
+- Embedded object address: manager `+0x220` = `0x004f3ec8`.
+- Constructor instruction at `0x0042e039`: writes vtable `0x004d0aa0` to manager `+0x220`.
+- Vtable slot `+0x8` at `0x004d0aa8` points to `0x00419740`.
+- Vtable slot `+0x0c` at `0x004d0aac` points to `0x004198d0`.
+
+Static disassembly of those callbacks:
+
+- `0x00419740` is the callback invoked by `0x00443160` when the type-3 event is inserted. It initializes/obtains the global object at `0x004f329c`, constructing a large object if the global is null, and then continues through the surrounding initialization path.
+- `0x004198d0` is the type-3 screen-acceptance callback. Its normal path performs a sequence of subsystem setup calls and ends with `mov eax, 1; ret` at `0x0041992a`–`0x00419930`. The static body contains no conditional early return before that normal success return.
+
+This materially narrows the investigation: if the retail constructor at `0x0042e039` runs and the type-3 event reaches the dispatcher, the candidate object's `+0x0c` callback is expected to accept it on its normal path. Therefore, if the initial screen is still absent, prioritize proving whether the parent constructor ran, whether the producer branch at `0x00430e77` ran, whether `0x00442c10` queued the type-3 event, and whether the dispatcher reached `0x004198d0`. Do not infer runtime success from this static return path.
+
+The trace now watches `0x0042dfa0`, `0x0042e039`, `0x00419740`, and `0x004198d0`. At `0x0042e039`, it emits `INITIAL_SCREEN_OBJECT_VTABLE` with the manager, embedded object, previous vtable and constructor vtable values. The existing dynamic callback logs can independently prove entry to `0x00419740` and `0x004198d0`.
+
+This is a static constructor/vtable resolution from the uploaded retail binary. It does not prove the constructor or callbacks execute in the current runtime.
