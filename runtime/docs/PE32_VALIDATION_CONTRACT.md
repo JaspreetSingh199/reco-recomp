@@ -161,3 +161,12 @@ Parser fixtures added in `runtime/src/main.rs` cover:
 - Export name lookup and export forwarder bounds.
 
 The parser, mapper, and guest-memory code are not yet locally validated together. Do not report the new parser as passing until `cargo fmt --check`, `cargo test`, and `cargo build --release` have actually completed. The deterministic malformed-input smoke test is not a substitute for a sustained fuzz campaign. Retail Recoil.exe and the candidate MFC42 DLL must both be re-audited after local tests pass; strict checks may expose legitimate edge cases that need evidence-based handling, not silent relaxation.
+
+
+Resource bounds added to the implementation:
+- At most 4,096 import descriptors.
+- At most 65,536 thunk entries per imported module.
+- At most 1,000,000 total imported symbols.
+- At most 1,000,000 export function/name entries per export table.
+- At most 4,096 bytes per imported DLL or symbol/export string scan.
+- At most 96 PE sections, 16 standard PE32 data directories, and 512 MiB SizeOfImage.
