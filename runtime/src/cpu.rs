@@ -405,9 +405,10 @@ impl Cpu {
                     .ok_or_else(|| format!("indirect IAT dispatch blocked: {slot_address:#010x} is not a known IAT slot"))?;
                 let target = mapped.read_u32_va(slot_address)?;
 
-                // FF 15 returns to the instruction after itself. FF 25 is a
-                // tail jump from an import thunk: its return address is already
-                // at [ESP] from the caller's CALL and must remain on the stack.
+                // FF 15 returns to the instruction after itself; the caller's
+                // stack is unchanged. FF 25 enters a function through an import
+                // thunk, so emulate the provider's RET by consuming the caller's
+                // return address before resuming at that address.
                 let return_address = if is_indirect_jump {
                     self.memory.read_u32(self.state.esp)?
                 } else {
@@ -450,8 +451,13 @@ impl Cpu {
                     }
                     ProviderReturn::U32(value) => self.state.eax = value,
                 }
-                // Neither form changes ESP. In particular, FF 25 preserves
-                // the caller's existing return address and cdecl arguments.
+                // A thunk JMP has no return address of its own: the provider
+                // returns directly to the address pushed by the caller's CALL.
+                // Consume that return address, but leave cdecl arguments for
+                // the caller's subsequent stack cleanup (ADD ESP, imm).
+                if is_indirect_jump {
+                    self.adjust_esp(4)?;
+                }
                 self.state.eip = return_address;
             }
             0x64 => {
@@ -661,7 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn indirect_iat_jump_dispatches_controlfp_without_changing_stack() {
+    fn indirect_iat_jump_dispatches_controlfp_and_consumes_return_address() {
         let mut mapped = dispatch_image(0x7ffe_0010);
         // FF 25 disp32: the import thunk tail-jumps through the IAT.
         mapped.bytes[0x1001] = 0x25;
@@ -687,7 +693,7 @@ mod tests {
             StopReason::StepLimit
         );
         assert_eq!(cpu.state.eip, 0x0040_1006);
-        assert_eq!(cpu.state.esp, original_esp);
+        assert_eq!(cpu.state.esp, original_esp + 4);
         assert_eq!(cpu.state.eax, 0x0009_001f);
         assert_eq!(crt.fp_control_word, 0x0009_001f);
         assert_eq!(cpu.instructions_executed, 1);
