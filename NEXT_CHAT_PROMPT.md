@@ -2066,3 +2066,14 @@ Static constructor/vtable mapping:
 The shared slot `+0x8` target `0x00404e80` is a bare RET stub for the first five objects. The distinct slot `+0x0c` targets contain their acceptance/activation work. These addresses do not yet establish the user-visible role of each object or which one is the default main menu.
 
 Source commit `5aa4660132a1766bc004b67664a78d53563576df` corrects dynamic callback attribution: the trace now checks ECX as the thiscall object pointer instead of scanning candidate objects and taking the first matching callback address. This matters because five embedded objects share the same `0x00404e80` callback. The missing candidate `0x004f3e70` was added. The trace now logs the object whose callback is actually executing rather than potentially mislabeling it.
+
+
+### Latest CI validation for the diagnostic series
+
+The following GitHub Actions runs all completed successfully (formatting, tests, and release build):
+
+- Run #90, `50674437535`, commit `2c8079bd27eb80305ad6bdef5b59d793f8dd9ba8`.
+- Run #92, `50674618891`, commit `e8921acf8f567ba8edf11c9c16700361414f9890`.
+- Run #94, `50674751465`, commit `5aa4660132a1766bc004b67664a78d53563576df`.
+
+This validates the current CPU diagnostic changes through the ECX-based callback attribution fix. It does not validate retail execution, actual screen selection, or game playability.
