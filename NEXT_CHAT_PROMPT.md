@@ -1786,3 +1786,100 @@ The current `RECOIL_EIP_TRACE` implementation already reads mapped guest state t
 ### Sprint execution rule
 
 At every blocker, ask: "What is the smallest evidence-backed implementation that gets this exact retail path to the next real milestone?" Do not broaden the implementation unless the trace proves it is required. Keep this handoff current with actual commands, outputs, commits, and screenshots.
+
+
+## Continuation audit — DeepSeek PE32 report, branch separation, and screen-manager trace — 2026-12-21
+
+This section records a review of the current `runtime/v0-bootstrap` handoff, the DeepSeek PE32 architecture report and its implemented follow-up, the separate research/experiment branches, and the newly supplied retail files. It does not replace the Round 2 playability goal.
+
+### DeepSeek PE32 report: audit result and implementation status
+
+The DeepSeek PE32 architecture report was compared against the parser/mapper source and the defects recorded earlier in this handoff. The strict parser implementation addresses the identified correctness issues:
+
+- Checked file-range arithmetic and slices; complete DOS/NT/COFF/optional-header/section-table validation.
+- PE32/i386, alignment, image-size, raw/virtual section-range and overlap validation.
+- Typed `FileOffset`, `Rva`, and `Va` domains.
+- RVA-to-file translation limited to the file-backed prefix; virtual zero-fill, raw padding, gaps and cross-section reads do not become file offsets.
+- Directory-specific bounds, including the security directory's file-offset semantics.
+- Import descriptor/thunk/name/ordinal/FirstThunk bounds and required in-range terminator.
+- Export table/count/index/target/forwarder bounds.
+- Bounded parser resource use and malformed-input regression fixtures.
+
+The parser work was integrated into `runtime/src/pe.rs` and consumed by the mapper, IAT and runtime. CI recorded in this handoff passed the strict-parser suite at 49 tests, and later runtime CI recorded 78 tests plus a successful release build. These are CI results for their respective commits, not proof of the latest local retail probe. The current source still needs local validation whenever the user checkout is next available. The deterministic arbitrary-input test is a smoke test, not a sustained fuzz campaign.
+
+Keep the distinction clear: DeepSeek supplied an architecture audit; the code changes were separately implemented and tested in this repository. Do not credit report findings as runtime features until the corresponding implementation/test exists.
+
+### Branch audit — compare against `runtime/v0-bootstrap`
+
+GitHub compare results report the following branch divergence from the active runtime branch (base commit reported as `67462c9cb3da0f807764fe0ba88eb0c41ad44c9b`):
+
+| Branch | Ahead | Behind | Current role |
+|---|---:|---:|---|
+| `runtime/v0-bootstrap` | — | — | Active runtime/playability integration path |
+| `research/mod-support` | 2 | 44 | Research docs for mod feasibility and rendering modernization |
+| `research/mod-support-standalone` | 1 | 44 | Standalone mod-feasibility document |
+| `research/rendering-modernization` | 1 | 44 | Standalone rendering-modernization document |
+| `experiment/recomp-d7vk-linux` | 43 | 203 | Divergent D7VK/recomp scaffolding and research |
+| `experiment/rust-d7vk-modular` | 22 | 203 | Rust backend/manifest scaffolding |
+| `experiment/linux-native-win32hle` | 24 | 203 | Linux-native Win32 HLE port experiment |
+| `main` | 0 | 203 | Untouched; do not modify |
+
+The research branches are not integrated into the active runtime branch. The D7VK/Linux-native branches are substantially divergent and must not be bulk-merged or cherry-picked into the Round 2 runtime without a deliberate, file-by-file review.
+
+Research conclusions worth preserving for later phases:
+
+- Mod support should begin with safe data/content replacement, not arbitrary DLL injection or a speculative plugin API. The first practical path is whole-file package replacement via an offline staging tool; a runtime file overlay comes later, after the guest file-open path is stable. Archive-member overrides require a distinct interception point or a rebuilt complete archive.
+- zStudio is the credible authoring/rebuild tool for new content. Keep authoring/editing (including texture resolution variants and higher-resolution source assets) distinct from the runtime's package-loading mechanism. Verify retail-target compatibility: the research notes that current zStudio v0.13.6 targets reRECOIL v1, while original retail users are directed to zStudio v0.13.3. Do not assume current exports are retail-compatible without testing.
+- Rendering modernization remains deferred during the playability sprint. OptiScaler's neural-rendering pass borrowing is not applicable to the current legacy DirectDraw guest framebuffer. ReShade is a possible later presentation-layer experiment only after a stable real-time host presentation path exists.
+- The D7VK work remains scaffolding/research, not an integrated backend replacement. The legacy GPU3D path remains the rollback/reference path; no D7VK/DXVK default switch is justified by the branch documents.
+- The Linux-native HLE branch is a separate experiment. Its documented HLE capabilities and upstream game claims were not locally reproduced here; do not treat them as Recoil Linux-playability proof.
+
+Do not let these research branches displace the active Round 2 goal: reach the genuine retail main menu, obtain real input, and start one playable single-player mission.
+
+### Newly supplied retail package recheck
+
+The uploaded `ReadMe.txt` and `SETUP.INI` were reopened in this session:
+
+- `SETUP.INI` contains only `AppName=Recoil`, `FreeDiskSpace=481`, and `EnableLangDlg=Y`. It does not identify which optional installer components were selected.
+- The README's FAQ explicitly says AVI files may be copied to the hard drive during installation and recommends doing so for slow CD-ROM drives to avoid choppy/slow video playback.
+- This supports the existing hypothesis that a missing local `video\\intro_01.avi` or incorrect working-directory/path lookup can trigger the game's CD-ROM fallback. It does not prove which components were installed or establish that the current retail install contains the AVI locally.
+- The existing cabinet string inventory and `Video.tar.gz` entry prove that the package contains references/the archived video, not that a particular installation extracted it.
+
+No installer or executable was run, and no retail binary, original media, Wine prefix, registry, save or installation was modified.
+
+### New static screen-manager finding
+
+The detailed evidence is now recorded in `runtime/docs/RETAIL_STARTUP_LOOP_ANALYSIS.md`.
+
+- Manager constructor `0x00442c70` installs vtable `0x004d2020`.
+- Vtable slot `+0xac` at `0x004d20cc` contains `0x00442a50`.
+- `0x00442a50` performs subsystem initialization and its normal return path sets EAX to 1. This is the concrete target called by `0x00442c10`; the expected success branch is no longer an unknown virtual target.
+- `0x00442c10` then queues a type-3 event through `0x00443160`, using manager field `+0xc4`.
+- `0x00443160` increments `+0x144` and calls the event object's vtable method at `+0x8`. The object's runtime initialization and callback target still need proof.
+- `0x004f3ec8` has two additional conditional queue sites at `0x004332fa` and `0x004334d5`. They are candidates only; trace them if naturally reached.
+- The conditional assignment at `0x00430e83` remains important: if the branch at `0x00430e77` does not execute, manager `+0xc4` may remain null when `0x00442c10` reaches the event insertion path.
+
+All of the above is static evidence from the uploaded retail PE. It is not proof that the active runtime executes these addresses. Do not synthesize the event, force a manager field, or claim menu progress.
+
+### Current milestone and immediate next action
+
+The last recorded runtime proof remains:
+- 2,000,000 guest instructions.
+- Genuine retail splash artwork through the GDI paint path.
+- 1024x768x16 DirectDraw primary surface.
+- 324,984 non-black framebuffer pixels.
+- No genuine main menu yet; manager index `+0xc8 == -1` and pending-event count `+0x144 == 0` at the recorded idle state.
+
+When the user's local runtime checkout is available, inspect and preserve it before syncing:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git status -sb
+git branch --show-current
+git log -8 --oneline
+git stash list
+```
+
+Only after reviewing/preserving local work, sync `runtime/v0-bootstrap`, then run `cargo fmt --check`, `cargo test --all-targets`, and `cargo build --release`. The existing trace command and ordered observations in the Round 2 kickoff section remain the next runtime task. Add/enable the watch at `0x00430e83` if needed, and capture the actual vtable target/EAX at `0x00442c10`/`0x00442a50`, event-object vtable at `0x00443160`, queue count, and event consumption.
+
+Do not claim a new runtime validation from this static session. Keep `main` untouched, preserve the separate branches/checkouts, and keep the sprint scoped to the first playable single-player mission.
