@@ -114,3 +114,65 @@ impl MappedImage {
         })
     }
 }
+
+
+impl MappedImage {
+    fn checked_range(&self, address: u32, length: usize) -> Result<std::ops::Range<usize>, String> {
+        let rva = address.checked_sub(self.preferred_base)
+            .ok_or_else(|| format!("guest address {address:#010x} is below image base"))?;
+        let start = usize::try_from(rva).map_err(|_| "guest RVA does not fit host")?;
+        let end = start.checked_add(length).ok_or("guest memory range overflow")?;
+        if end > self.bytes.len() {
+            return Err(format!("guest range {address:#010x}+{length:#x} exceeds mapped image"));
+        }
+        Ok(start..end)
+    }
+
+    fn section_for_range(&self, range: &std::ops::Range<usize>) -> Option<&MappedSection> {
+        self.sections.iter().find(|section| {
+            let start = section.rva as usize;
+            let end = start.checked_add(section.mapped_size as usize);
+            range.start >= start && end.is_some_and(|end| range.end <= end)
+        })
+    }
+
+    pub fn read_va(&self, address: u32, length: usize) -> Result<&[u8], String> {
+        let range = self.checked_range(address, length)?;
+        let header_end = self.bytes.len().min(0x400);
+        if range.end <= header_end {
+            return Ok(&self.bytes[range]);
+        }
+        let section = self.section_for_range(&range)
+            .ok_or_else(|| format!("guest range at {address:#010x} is not contained in one mapped section"))?;
+        if !section.readable {
+            return Err(format!("guest read denied by {} section permissions", section.name));
+        }
+        Ok(&self.bytes[range])
+    }
+
+    pub fn validate_write_va(&self, address: u32, length: usize) -> Result<(), String> {
+        let range = self.checked_range(address, length)?;
+        let section = self.section_for_range(&range)
+            .ok_or_else(|| format!("guest write at {address:#010x} is not contained in one mapped section"))?;
+        if !section.writable {
+            return Err(format!("guest write denied by {} section permissions", section.name));
+        }
+        Ok(())
+    }
+
+    pub fn write_va(&mut self, address: u32, data: &[u8]) -> Result<(), String> {
+        self.validate_write_va(address, data.len())?;
+        let range = self.checked_range(address, data.len())?;
+        self.bytes[range].copy_from_slice(data);
+        Ok(())
+    }
+
+    pub fn read_u32_va(&self, address: u32) -> Result<u32, String> {
+        let bytes = self.read_va(address, 4)?;
+        Ok(u32::from_le_bytes(bytes.try_into().expect("four-byte read")))
+    }
+
+    pub fn write_u32_va(&mut self, address: u32, value: u32) -> Result<(), String> {
+        self.write_va(address, &value.to_le_bytes())
+    }
+}
