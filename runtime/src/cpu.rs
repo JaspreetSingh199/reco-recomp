@@ -3102,10 +3102,11 @@ impl Cpu {
                     eip,
                     0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42e220 | 0x42e4ad | 0x42e4d0
                         | 0x42e490 | 0x42e520 | 0x42e5da | 0x430250 | 0x430277 | 0x4302a0
+                        | 0x430e77 | 0x430e83
                         | 0x4303d1 | 0x4303ef | 0x43045b | 0x430466 | 0x430478 | 0x43052b
                         | 0x430551 | 0x43055d | 0x4308c0 | 0x430d80 | 0x430da2 | 0x430dde
                         | 0x430ee3 | 0x431730 | 0x4429d0 | 0x4429dc | 0x4429e2 | 0x4429e7
-                        | 0x442a10 | 0x442a30 | 0x442c00 | 0x442c10 | 0x442c3f | 0x442c4a
+                        | 0x442a10 | 0x442a30 | 0x442a50 | 0x442c00 | 0x442c10 | 0x442c3f | 0x442c4a
                         | 0x442ce8 | 0x442d00 | 0x442d3d | 0x442d72 | 0x442d7c | 0x442d83
                         | 0x442d91 | 0x442d9b | 0x442da6 | 0x442ddd | 0x442de8 | 0x442df3
                         | 0x442e1a | 0x442e22 | 0x442e85 | 0x442e97 | 0x442eb1 | 0x442edc
@@ -3152,8 +3153,23 @@ impl Cpu {
                         let event_obj_80 = rd(0x004f_3e80);
                         let event_obj_b0 = rd(0x004f_3eb0);
                         let event_obj_c8 = rd(0x004f_3ec8);
+                        let manager_c4 = rd(0x004f_3d6c);
+                        let manager_c8 = rd(0x004f_3d70);
+                        let manager_d0 = rd(0x004f_3d78);
+                        let manager_d4 = rd(0x004f_3d7c);
+                        let manager_e144 = rd(0x004f_3dec);
+                        let c4_vtable = rd(c4);
+                        let c4_callback = rd(c4_vtable.wrapping_add(8));
+                        let c8_vtable = rd(event_obj_c8);
+                        let c8_callback = rd(c8_vtable.wrapping_add(8));
+                        let edx_vtable = rd(edx);
+                        let edx_callback = rd(edx_vtable.wrapping_add(8));
+                        let a1_vtable = rd(a1);
+                        let a1_callback = rd(a1_vtable.wrapping_add(8));
+                        let a2_vtable = rd(a2);
+                        let a2_callback = rd(a2_vtable.wrapping_add(8));
                         eprintln!(
-                            "TRACE {eip:#010x} #{count} ecx={ecx:#010x} eax={eax:#010x} edx={edx:#010x} esi={esi:#010x} edi={edi:#010x} ebp={ebp:#010x} esp={esp:#010x} a1={a1:#010x} a2={a2:#010x} a3={a3:#010x} vt_esi={si_vt:#010x} [ecx+c4]={c4:#010x} c8={c8:#010x} d0={d0:#010x} d4={d4:#010x} d8_0={d8:#010x} e118={e118:#010x} e120={e120:#010x} e124={e124:#010x} e128={e128:#010x} e12c={e12c:#010x} e140={e140:#010x} e144={e144:#010x} e14c={e14c:#010x} dplay_flag={dplay_flag:#010x} dplay_object={dplay_object:#010x} screen_event_gate={screen_event_gate:#010x} screen_event_object={screen_event_object:#010x} event48={event_obj_48:#010x} event78={event_obj_78:#010x} event80={event_obj_80:#010x} eventb0={event_obj_b0:#010x} eventc8={event_obj_c8:#010x}"
+                            "TRACE {eip:#010x} #{count} ecx={ecx:#010x} eax={eax:#010x} edx={edx:#010x} esi={esi:#010x} edi={edi:#010x} ebp={ebp:#010x} esp={esp:#010x} a1={a1:#010x} a2={a2:#010x} a3={a3:#010x} vt_esi={si_vt:#010x} [ecx+c4]={c4:#010x} c8={c8:#010x} d0={d0:#010x} d4={d4:#010x} d8_0={d8:#010x} e118={e118:#010x} e120={e120:#010x} e124={e124:#010x} e128={e128:#010x} e12c={e12c:#010x} e140={e140:#010x} e144={e144:#010x} e14c={e14c:#010x} manager_c4={manager_c4:#010x} manager_c8={manager_c8:#010x} manager_d0={manager_d0:#010x} manager_d4={manager_d4:#010x} manager_e144={manager_e144:#010x} c4_vtable={c4_vtable:#010x} c4_callback={c4_callback:#010x} eventc8={event_obj_c8:#010x} c8_vtable={c8_vtable:#010x} c8_callback={c8_callback:#010x} edx_vtable={edx_vtable:#010x} edx_callback={edx_callback:#010x} a1_vtable={a1_vtable:#010x} a1_callback={a1_callback:#010x} a2_vtable={a2_vtable:#010x} a2_callback={a2_callback:#010x} dplay_flag={dplay_flag:#010x} dplay_object={dplay_object:#010x} screen_event_gate={screen_event_gate:#010x} screen_event_object={screen_event_object:#010x} event48={event_obj_48:#010x} event78={event_obj_78:#010x} event80={event_obj_80:#010x} eventb0={event_obj_b0:#010x} eventc8={event_obj_c8:#010x}"
                         );
                     }
                 }
