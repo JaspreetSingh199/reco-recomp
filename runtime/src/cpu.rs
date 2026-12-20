@@ -3109,7 +3109,9 @@ impl Cpu {
                         | 0x442ce8 | 0x442d00 | 0x442d3d | 0x442d72 | 0x442d7c | 0x442d83
                         | 0x442d91 | 0x442d9b | 0x442da6 | 0x442ddd | 0x442de8 | 0x442df3
                         | 0x442e1a | 0x442e22 | 0x442e85 | 0x442e97 | 0x442eb1 | 0x442edc
-                        | 0x442fbc | 0x442fea | 0x443140 | 0x443160 | 0x4432e8 | 0x443310
+                        | 0x415740 | 0x419010 | 0x419035 | 0x419800 | 0x419830 | 0x42ee70
+                        | 0x42ee8f | 0x4332fa | 0x4334d5 | 0x434504 | 0x43451a | 0x435c32
+                        | 0x435c59 | 0x442fbc | 0x442fea | 0x443140 | 0x443160 | 0x4432e8
                         | 0x4434b0 | 0x4437d0 | 0x4437dc | 0x443900 | 0x443ae0 | 0x443b50
                         | 0x489d00 | 0x489d32 | 0x489d3f | 0x489e10 | 0x48ae70 | 0x48b730
                 ) {
@@ -3145,8 +3147,13 @@ impl Cpu {
                         let dplay_object = rd(0x0056_aaf0);
                         let screen_event_gate = rd(0x004f_3d7c);
                         let screen_event_object = rd(0x004f_3e78);
+                        let event_obj_48 = rd(0x004f_3e48);
+                        let event_obj_78 = rd(0x004f_3e78);
+                        let event_obj_80 = rd(0x004f_3e80);
+                        let event_obj_b0 = rd(0x004f_3eb0);
+                        let event_obj_c8 = rd(0x004f_3ec8);
                         eprintln!(
-                            "TRACE {eip:#010x} #{count} ecx={ecx:#010x} eax={eax:#010x} edx={edx:#010x} esi={esi:#010x} edi={edi:#010x} ebp={ebp:#010x} esp={esp:#010x} a1={a1:#010x} a2={a2:#010x} a3={a3:#010x} vt_esi={si_vt:#010x} [ecx+c4]={c4:#010x} c8={c8:#010x} d0={d0:#010x} d4={d4:#010x} d8_0={d8:#010x} e118={e118:#010x} e120={e120:#010x} e124={e124:#010x} e128={e128:#010x} e12c={e12c:#010x} e140={e140:#010x} e144={e144:#010x} e14c={e14c:#010x} dplay_flag={dplay_flag:#010x} dplay_object={dplay_object:#010x} screen_event_gate={screen_event_gate:#010x} screen_event_object={screen_event_object:#010x}"
+                            "TRACE {eip:#010x} #{count} ecx={ecx:#010x} eax={eax:#010x} edx={edx:#010x} esi={esi:#010x} edi={edi:#010x} ebp={ebp:#010x} esp={esp:#010x} a1={a1:#010x} a2={a2:#010x} a3={a3:#010x} vt_esi={si_vt:#010x} [ecx+c4]={c4:#010x} c8={c8:#010x} d0={d0:#010x} d4={d4:#010x} d8_0={d8:#010x} e118={e118:#010x} e120={e120:#010x} e124={e124:#010x} e128={e128:#010x} e12c={e12c:#010x} e140={e140:#010x} e144={e144:#010x} e14c={e14c:#010x} dplay_flag={dplay_flag:#010x} dplay_object={dplay_object:#010x} screen_event_gate={screen_event_gate:#010x} screen_event_object={screen_event_object:#010x} event48={event_obj_48:#010x} event78={event_obj_78:#010x} event80={event_obj_80:#010x} eventb0={event_obj_b0:#010x} eventc8={event_obj_c8:#010x}"
                         );
                     }
                 }

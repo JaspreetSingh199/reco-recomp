@@ -100,3 +100,23 @@ A screen object constructor is also visible at 0x430250. It allocates an object,
 The EIP trace now includes 0x409160, 0x409180, 0x4091a5, 0x430250, 0x430277, 0x4302a0, the menu setup calls, 0x442a10/0x442a30, 0x442c4a/0x442ce8, and 0x4437d0/0x4437dc. It also logs globals 0x004f3d7c and 0x004f3e78.
 
 The next runtime trace should answer whether the screen activation callback runs and whether it is the event that increments the manager's +0x144 count. Do not call this callback artificially; it must be reached naturally through the retail program's own control flow.
+
+
+## Candidate producers of the initial screen/event queue
+
+Static cross-references show several retail routines enqueue events into the same manager at 0x004f3ca8 via 0x443160. Their event object pointers differ:
+
+| Retail call site | Event object | Additional observed work |
+|---|---|---|
+| 0x4091a5 (inside 0x409180) | 0x004f3e78 | Sets 0x004f3d7c = 1; activation callback candidate |
+| 0x419035 | 0x004f3e80 | Calls 0x42ee40 and clears 0x004f3ea8 |
+| 0x41980f | 0x004f3e48 | Calls 0x41ad80(1) |
+| 0x419841 | 0x004f3e78 | Requeues same event object |
+| 0x42ee8f | 0x004f3eb0 | Conditional event insertion |
+| 0x4332fa / 0x4334d5 | 0x004f3ec8 | Updates state around globals 0x4f3f38/0x4f3f3c |
+| 0x43451a | 0x004f3e48 | Clears 0x004f3e84 before insertion |
+| 0x435c59 | 0x004f3e80 | Sets 0x004f3ea8 and calls 0x4434b0(1) |
+
+These are candidate event producers, not proof that each path executes during initial boot. The CPU trace now watches the call sites and logs the first DWORD at event objects 0x4f3e48, 0x4f3e78, 0x4f3e80, 0x4f3eb0 and 0x4f3ec8.
+
+When the PC is available, the trace should establish which event object is actually queued before the idle loop, and whether the manager drains it without selecting a screen. This will distinguish a missing producer from an event-dispatch/validation problem.
