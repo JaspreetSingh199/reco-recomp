@@ -3212,6 +3212,16 @@ impl Cpu {
                         rd(esp.wrapping_add(20))
                     );
                 }
+                if eip == 0x0042_e512 {
+                    eprintln!(
+                        "CAMPAIGN_STATE_UPDATED selector={:#010x} event_object={:#010x} event_vtable={:#010x} manager_screen={:#010x} pending={:#010x}",
+                        rd(0x004f_0d9c),
+                        rd(0x004f_0da0),
+                        rd(rd(0x004f_0da0)),
+                        rd(0x004f_3d70),
+                        rd(0x004f_3dec)
+                    );
+                }
                 if eip == 0x0043_0740 {
                     eprintln!(
                         "SINGLE_PLAYER_START_COMMAND_ENTER command_id={:#06x} manager={:#010x} manager_event={:#010x} screen_index={:#010x} pending={:#010x}",
