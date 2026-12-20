@@ -394,6 +394,23 @@ mod tests {
     }
 
     #[test]
+    fn crt_adjust_fdiv_is_bound_as_data_not_a_callable_provider() {
+        let registry = registry();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            ImportSymbol::Name("_adjust_fdiv".into()),
+        );
+        assert_eq!(
+            registry.target_address(&identity),
+            Some(CRT_ADJUST_FDIV_GUEST_ADDRESS)
+        );
+        assert!(matches!(
+            registry.resolve_iat_target(&identity, CRT_ADJUST_FDIV_GUEST_ADDRESS),
+            Err(DispatchError::ProviderNotRegistered(_))
+        ));
+    }
+
+    #[test]
     fn rejects_duplicate_guest_targets_and_zero_provider_addresses() {
         let mut registry = registry();
         let duplicate = ProviderRegistration {
