@@ -477,6 +477,56 @@ mod tests {
     }
 
     #[test]
+    fn controlfp_applies_precision_mask_and_preserves_denormal_mask() {
+        let registry = registry();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            ImportSymbol::Name("_controlfp".into()),
+        );
+        let mut crt = CrtState::default();
+        assert_eq!(crt.fp_control_word, 0x0009_001f);
+
+        // Retail wrapper pushes 0x30000 then 0x10000, so cdecl receives
+        // new=0x10000 and mask=0x30000.
+        let frame = GuestCallFrame {
+            return_address: 0x004c_635f,
+            arguments: vec![0x0001_0000, 0x0003_0000],
+        };
+        assert_eq!(
+            registry.invoke(&identity, 0x7ffe_0010, &frame, &mut crt),
+            Ok(ProviderReturn::U32(0x0009_001f))
+        );
+        assert_eq!(crt.fp_control_word, 0x0009_001f);
+
+        // The denormal exception mask is excluded even if the caller asks
+        // to modify it; unrelated control-word bits must remain unchanged.
+        let denormal = GuestCallFrame {
+            return_address: 0x1004,
+            arguments: vec![0, 0x0008_0000],
+        };
+        assert_eq!(
+            registry.invoke(&identity, 0x7ffe_0010, &denormal, &mut crt),
+            Ok(ProviderReturn::U32(0x0009_001f))
+        );
+    }
+
+    #[test]
+    fn controlfp_rejects_wrong_argument_count_without_changing_state() {
+        let registry = registry();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            ImportSymbol::Name("_controlfp".into()),
+        );
+        let mut crt = CrtState::default();
+        let frame = GuestCallFrame { return_address: 0x1000, arguments: vec![0x10000] };
+        assert!(matches!(
+            registry.invoke(&identity, 0x7ffe_0010, &frame, &mut crt),
+            Err(DispatchError::ArgumentCount { expected: 2, actual: 1 })
+        ));
+        assert_eq!(crt.fp_control_word, 0x0009_001f);
+    }
+
+    #[test]
     fn rejects_duplicate_guest_targets_and_zero_provider_addresses() {
         let mut registry = registry();
         let duplicate = ProviderRegistration {
