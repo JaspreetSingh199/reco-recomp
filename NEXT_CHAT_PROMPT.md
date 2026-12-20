@@ -75,7 +75,7 @@ Priority:
 
 ## Verification state / limitations
 - Verified by user: initial `cargo build --release` and old `inspect-pe` run succeeded.
-- Not verified: new audit command, JSON parse, ordinal export resolution.
+- Not verified: new audit command, JSON parse, ordinal export resolution, and newly added unit tests (user must run `cargo test`).
 - Assistant environment has no Cargo compiler, so no local Rust build can be truthfully claimed.
 - Original media files were inspected; the REDIST tar listing did not expose MFC42.DLL. The InstallShield CAB has not been extracted in this environment.
 - The branch source was written through GitHub; local working tree is not available to the assistant.
