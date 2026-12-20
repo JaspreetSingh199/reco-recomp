@@ -885,3 +885,55 @@ Expected evidence for 25 steps:
 - The next instruction at `0x004c61a8` is `A1 88 C5 4C 00`, loading the IAT value for `MSVCRT.dll!_adjust_fdiv`. This is a data-import boundary, not another ordinary function call. Do not register it as a callable provider or allow CALL dispatch to treat a data pointer as a function.
 
 The next investigation is the exact PE export classification and runtime storage semantics for `_adjust_fdiv`, then a separate typed guest-data binding path if confirmed. Preserve fail-closed function dispatch. Do not conflate function providers with imported data symbols.
+
+
+## CRT data import: _adjust_fdiv — typed guest data binding implemented
+
+Additional inspection of the supplied installer redistributable found:
+- Archive member: `REDIST/DIRECTX6/DIRECTX/MSVCRT.DLL` in `REDIST.tar.gz` (271,632 bytes).
+- PE32 image base: `0x78000000`.
+- `__p__fmode`: export ordinal 111, RVA `0x3787`, bytes `B8 F8 01 04 78 C3` (returns guest DLL VA `0x780401f8`).
+- `__p__commode`: export ordinal 106, RVA `0x378d`, bytes `B8 70 03 04 78 C3` (returns guest DLL VA `0x78040370`).
+- `_adjust_fdiv`: export ordinal 155, RVA `0x40604`, located in the DLL `.data` virtual zero-fill tail. It is an exported data variable, not a callable function; initial mapped value is zero.
+
+The runtime uses separate guest-owned data slots:
+- `_fmode`: `0x7ffdc000`
+- `_commode`: `0x7ffdc004`
+- `_adjust_fdiv`: `0x7ffdc008`
+
+Implemented:
+- `cc2757e` — add explicit data registrations to `GuestCallRegistry`, separate from callable provider registrations.
+- `8a08c5d` — reject duplicate identities and guest-address collisions across callable/data registrations.
+- `be90db9` — allow `bind_registered` to bind exact registered guest data targets as well as callable providers. Data entries remain in the exact IAT identity map but are not callable.
+- `462185f` — implement retail `A1 moffs32`, `MOV ECX,[EAX]`, and `MOV [absolute],ECX` forms needed to copy the data variable into the retail global.
+- `f465d87` — correct the CPU test's final EIP expectation.
+- `6e30175` — test that `_adjust_fdiv` is a data target and is rejected by function-call resolution.
+- `9440382` — report callable and data IAT binding counts separately.
+- `c3b99fd` — clarify the IAT binding contract.
+
+CI for `6e30175adb168c6a1ff469f2f41239d990162ab5` passed:
+- formatting passed.
+- `cargo test --all-targets`: **52 passed, 0 failed**.
+- release build passed.
+Run: https://github.com/JaspreetSingh199/reco-recomp/actions/runs/50640614148
+
+### Next retail probe boundary
+
+Latest code is expected to bind four imports: three callable CRT providers (`__set_app_type`, `__p__fmode`, `__p__commode`) and one data import (`_adjust_fdiv`). The 28-instruction retail probe should reach EIP `0x004c61b5`, immediately before the relative CALL at that address:
+- EIP `0x004c61b5`
+- bound count: 4 (3 callable, 1 data)
+- `_fmode` and `_commode` storage should match retail globals at `0x0056cbc4` and `0x0056cbc0`; both are in the retail image's zero-filled .data tail and should currently read zero.
+- `_adjust_fdiv` guest storage should be zero, and the retail global at `0x00779ab0` should receive zero.
+
+Run after pulling latest:
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+cd runtime
+cargo fmt --check
+cargo test --all-targets
+cargo build --release
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe --max-steps 28
+```
+
+The next relative CALL at `0x004c61b5` is not yet implemented. Do not assume its target is a provider; decode the relative target and inspect the callee's first basic block before extending the CPU. Continue using retail evidence and keep data-import and callable-import handling distinct.
