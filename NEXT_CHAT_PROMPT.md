@@ -1467,3 +1467,22 @@ When the PC is available, the next run should answer:
 3. Does 0x443160 increment +0x144?
 4. Does the event's virtual +0x0c method return nonzero?
 5. Does the manager change +0xc8 from -1 and store a screen pointer in its +0xd8 stack?
+
+
+## Final filesystem-access hardening — 2026-12-20
+
+Latest runtime code commit: d570d3afa36b9d8a602d87466544742cca1e86d0.
+
+Additional filesystem access semantics:
+
+- FILE_APPEND_DATA (0x4) is isolated into the runtime filesystem and uses append semantics when it is the only data-write right.
+- GENERIC_ALL (0x10000000) and MAXIMUM_ALLOWED (0x02000000) are conservatively treated as read/write-capable, so existing retail assets are copied before a writable open. Generic-all also grants read access in the guest handle model.
+- The data-write mask includes GENERIC_WRITE, GENERIC_ALL, MAXIMUM_ALLOWED, FILE_WRITE_DATA, and FILE_APPEND_DATA.
+- Regression coverage checks r+, append, OPEN_EXISTING, OPEN_ALWAYS, TRUNCATE_EXISTING, FILE_APPEND_DATA-only and GENERIC_ALL paths. The generic-all OPEN_EXISTING test confirms that writing changes only the runtime copy and preserves the original asset.
+
+Two intermediate commits had a failing assertion in the new GENERIC_ALL test because OPEN_EXISTING correctly preserves the file suffix. The test expectation was corrected in a2e52087; the follow-up generic read-right correction is d570d3af. The latest d570d3af GitHub Actions run completed successfully:
+- rustfmt applied and verification passed.
+- cargo test passed.
+- cargo build --release passed.
+
+Current branch head at this handoff update: d570d3afa36b9d8a602d87466544742cca1e86d0. No runtime code remains unvalidated by the latest successful workflow.
