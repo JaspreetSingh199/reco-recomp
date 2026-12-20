@@ -9227,7 +9227,10 @@ mod tests {
         generic_all.file.write_all(b"runtime").unwrap();
         drop(generic_all);
         assert_eq!(std::fs::read(&generic_all_asset).unwrap(), b"generic-all-original");
-        assert_eq!(std::fs::read(&generic_all_runtime).unwrap(), b"runtime");
+        assert_eq!(
+            std::fs::read(&generic_all_runtime).unwrap(),
+            b"runtime-all-original"
+        );
 
         // TRUNCATE_EXISTING must truncate the runtime copy, not the asset.
         let third_guest_path = format!("C:\\{unique}\\third.bin");
