@@ -138,6 +138,17 @@ impl MappedImage {
         })
     }
 
+    /// Fetches instruction bytes only from a mapped executable section.
+    pub fn read_executable_va(&self, address: u32, length: usize) -> Result<&[u8], String> {
+        let range = self.checked_range(address, length)?;
+        let section = self.section_for_range(&range)
+            .ok_or_else(|| format!("instruction fetch at {address:#010x} is not contained in one mapped section"))?;
+        if !section.executable {
+            return Err(format!("instruction fetch denied by {} section permissions", section.name));
+        }
+        Ok(&self.bytes[range])
+    }
+
     pub fn read_va(&self, address: u32, length: usize) -> Result<&[u8], String> {
         let range = self.checked_range(address, length)?;
         let header_end = (self.headers_size as usize).min(self.bytes.len());
