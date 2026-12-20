@@ -358,10 +358,42 @@ fn main() -> Result<(), String> {
     let first = a
         .next()
         .ok_or("usage: recoil-runtime analyze <exe> [--manifest path] [--exports DLL=path]")?;
-    let path = if first == "analyze" {
+    let path = if first == "map-pe" {
+        let pe_path = a.next().ok_or("usage: recoil-runtime map-pe <exe> [--dump path]")?;
+        let mut dump_path: Option<String> = None;
+        while let Some(arg) = a.next() {
+            match arg.as_str() {
+                "--dump" => dump_path = Some(a.next().ok_or("--dump requires a path")?),
+                _ => return Err(format!("unknown map-pe argument: {arg}")),
+            }
+        }
+        let file = fs::read(&pe_path).map_err(|e| format!("cannot read {pe_path}: {e}"))?;
+        let pe = Pe::parse(&file)?;
+        let mapped = MappedImage::from_pe(&pe)?;
+        println!("RECOIL PE32 IMAGE MAP");
+        println!("Source: {}", Path::new(&pe_path).display());
+        println!("Preferred base: {:#010x}", mapped.preferred_base);
+        println!("Mapped image size: {:#x} bytes", mapped.bytes.len());
+        println!("Entrypoint: RVA {:#010x} -> VA {:#010x}", mapped.entry_rva, mapped.entrypoint_va);
+        println!("Sections:");
+        for section in &mapped.sections {
+            println!(
+                "  {:8} RVA {:#010x} size {:#010x} R={} W={} X={}",
+                section.name, section.rva, section.mapped_size,
+                section.readable as u8, section.writable as u8, section.executable as u8
+            );
+        }
+        if let Some(output) = dump_path {
+            fs::write(&output, &mapped.bytes)
+                .map_err(|e| format!("cannot write mapped image {output}: {e}"))?;
+            println!("Mapped image dump: {}", Path::new(&output).display());
+        }
+        println!("Status: mapped at preferred base; imports, relocations, protections and execution are not implemented.");
+        return Ok(());
+    } else if first == "analyze" {
         a.next().ok_or("missing executable path")?
     } else if first == "inspect-pe" {
-        return Err("use: recoil-runtime analyze <exe>".into());
+        return Err("use: recoil-runtime analyze <exe> or map-pe <exe>".into());
     } else {
         first
     };
