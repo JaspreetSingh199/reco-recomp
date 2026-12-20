@@ -425,6 +425,15 @@ pub fn probe_file(path: &str, max_steps: usize) -> Result<(), String> {
     println!("Bootstrap stack values: {}", cpu.stack_words.len());
     println!("Approved guest imports bound: {}", bound_slots.len());
     println!("CRT app type: {:?}", crt.app_type);
+    // These two retail startup globals are the destinations of the observed
+    // C7 05 stores immediately after __set_app_type. Report their actual
+    // post-execution values so the retail probe verifies writes, not only EIP.
+    for address in [0x0077_9ab8, 0x0077_9abc] {
+        match mapped.read_u32_va(address) {
+            Ok(value) => println!("Retail data [{address:#010x}] = {value:#010x}"),
+            Err(error) => println!("Retail data [{address:#010x}] unavailable: {error}"),
+        }
+    }
     match stop {
         StopReason::StepLimit => println!("Stop: instruction budget exhausted ({max_steps})."),
         StopReason::UnsupportedOpcode { address, opcode } => println!(
