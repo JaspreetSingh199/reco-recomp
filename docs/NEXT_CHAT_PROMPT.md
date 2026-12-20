@@ -394,3 +394,64 @@ Updated `tools/build-d7vk-x86.sh` on the active branch:
 - Print the DLL SHA-256 and explicitly document that the modified DXVK D3D9 backend is statically linked into `ddraw.dll`.
 
 The updated script contents pass `bash -n` in the available shell. The actual build remains blocked because this environment lacks Meson, Wine and the i686 MinGW toolchain, and cannot resolve github.com from the shell. No build is claimed.
+
+
+## 2026-12-20 — Bessy local build-machine handoff / Fish shell correction
+
+The user is continuing D7VK build preparation on **Bessy**, their Lenovo IdeaPad Gaming 3 15ACH6 with NVIDIA GeForce RTX 3050 4GB. Their interactive shell is **Fish**, not Bash.
+
+### Important command-format correction
+
+Do not give Bash loop syntax (`for ...; do ...; done`) as a command to paste directly into the user's Fish prompt. For future local diagnostics, use Fish-native syntax. Example:
+
+```fish
+printf '\n=== OS ===\n'
+cat /etc/os-release
+
+printf '\n=== ARCH ===\n'
+uname -m
+
+printf '\n=== GPU ===\n'
+lspci -nn | grep -Ei 'VGA|3D|Display'
+
+printf '\n=== NVIDIA DRIVER ===\n'
+nvidia-smi
+
+printf '\n=== VULKAN ===\n'
+if command -q vulkaninfo
+    vulkaninfo --summary
+else
+    echo 'MISSING: vulkaninfo'
+end
+
+printf '\n=== BUILD TOOLS ===\n'
+for tool in git meson ninja i686-w64-mingw32-gcc i686-w64-mingw32-g++ i686-w64-mingw32-ar i686-w64-mingw32-strip i686-w64-mingw32-windres i686-w64-mingw32-objdump glslangValidator wine
+    if command -q $tool
+        printf '%-36s %s\n' $tool (command -v $tool)
+    else
+        printf 'MISSING: %s\n' $tool
+    end
+end
+```
+
+The checked-in tools/build-d7vk-x86.sh is intentionally a Bash script (it uses Bash features such as arrays, mapfile, and [[ ... ]]). From a Fish prompt, invoke it explicitly as:
+
+```fish
+bash tools/build-d7vk-x86.sh
+```
+
+Do not rewrite the build helper into Fish; its shebang and Bash implementation are appropriate for a portable build script. Fish is the user's interactive shell, not a constraint on the script interpreter.
+
+### Current local-machine preparation status
+
+- Target machine: Bessy (Lenovo IdeaPad Gaming 3 15ACH6, NVIDIA GeForce RTX 3050 4GB).
+- Interactive shell: Fish.
+- No Bessy OS release, NVIDIA driver version, Vulkan loader/ICD version, Vulkan API level, or installed build-tool inventory has yet been collected in this session.
+- No packages have been installed and no system configuration has been changed.
+- First step is to run the Fish-native diagnostic block above and inspect the output before recommending packages.
+- Verify Vulkan support against the pinned D7VK requirement (Vulkan 1.4 in the inspected source line); do not infer support from the RTX 3050 model alone.
+- Keep system changes separate from Wine prefixes and Recoil files. Do not install D7VK into a prefix or alter registry/game files during toolchain setup.
+
+### Next action
+
+Ask the user to run the Fish-native diagnostic block on Bessy and paste the output. Then identify only missing prerequisites for the pinned x86 D7VK build, check the distro's package names, and provide Fish-compatible installation/invocation commands. No build or runtime milestone is claimed until the DLL is actually built and verified.
