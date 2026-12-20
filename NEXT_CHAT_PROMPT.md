@@ -452,3 +452,61 @@ cargo build --release
 ```
 
 Expected test count: 31 (26 existing + 5 dispatch tests). Preserve unrelated local edits; if pull is blocked by rustfmt-only changes in `runtime/src/main.rs` or `runtime/src/dispatch.rs`, inspect `git diff` before restoring only formatting-only changes.
+
+
+## Retail IAT → internal CRT dispatch → guest return bridge — coded, local verification pending
+
+Commits on `runtime/v0-bootstrap`:
+- `39d03b5` — exposes exact provider registrations to the loader.
+- `1f2529f` — adds selective, all-preflight `iat::bind_registered`.
+- `243d2b0` — adds the observed `FF 15 disp32` indirect-call dispatch path.
+- `efc6c81` — wires the retail `boot-probe` through selective binding and dispatch.
+- `18dfdbc` — adds CPU-level positive and negative IAT-call tests.
+
+End-to-end path now implemented:
+1. Parse the retail PE import table and preserve exact DLL + name/ordinal identity and FirstThunk slot RVA.
+2. Register the explicit `MSVCRT.dll!__set_app_type` internal provider at synthetic guest target `0x7ffe0000`.
+3. Selectively bind only imports present in the guest-call registry. The other 435 imports remain untouched/unresolved; no guessed addresses or host function pointers are written.
+4. `boot-probe` constructs a slot-VA → exact ImportIdentity map from the selected PE imports.
+5. CPU supports only the observed absolute indirect form `FF 15 disp32` for this first dispatch slice. It requires a known IAT slot, reads the mapped IAT target, checks the exact identity/target against the registry, and validates the return instruction address as executable.
+6. The provider receives the cdecl argument(s) from the guest stack. For this retail call, the existing `PUSH 2` supplies GUI app type. The provider records `CrtAppType::Gui`.
+7. Internal dispatch returns synchronously to the instruction after CALL. The call/return pair has no net ESP change; cdecl arguments remain for the caller's observed `ADD ESP,4`. This models the internal trampoline boundary without jumping into unmapped synthetic trampoline memory.
+8. The probe reports approved bound import count and resulting CRT app type.
+
+Fail-closed behavior:
+- Unknown IAT slot, unregistered exact import, null target, wrong target (including raw disk thunk `0x000d88a6`), invalid return fetch, invalid argument count, or invalid app type stops execution with an error before advancing EIP/instruction count.
+- Provider argument reads are bounded by the modeled guest stack/TEB memory.
+- The selective binder validates every selected destination before the first write. It does not require every static import to be implemented for this bootstrap execution experiment.
+- This is not yet a general x86 CALL implementation: only `FF 15 disp32` is recognized, and provider calls are synchronous internal dispatch rather than execution of guest machine-code trampoline stubs.
+
+Tests added:
+- Positive CPU integration test: exact IAT slot + exact provider target + cdecl argument 2 → GUI CRT state, return to next instruction, caller cleanup remains possible.
+- Negative CPU integration test: raw on-disk import thunk `0x000d88a6` is rejected with EIP, ESP, instruction count and CRT state unchanged.
+- Previous five dispatch-registry tests remain.
+
+### One-go local verification
+
+The user asked to implement the remaining bridge before running validation. **No local compiler/test run has been performed from this environment.** Pull and run the complete chain from the active checkout:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+git log -8 --oneline
+cd runtime
+cargo fmt
+cargo fmt --check
+cargo test
+cargo build --release
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
+```
+
+Expected test count is 33 if all previous 26 tests plus five dispatch tests and two CPU dispatch tests are present. Treat this as an expectation, not a verified result.
+
+Expected retail path if the integration compiles and behaves as designed:
+- Executes the previously verified 15-instruction entrypoint prologue.
+- Binds exactly one approved import, `MSVCRT.dll!__set_app_type`.
+- Dispatches the indirect call at `0x004c616f`, records `Some(Gui)`, and returns to `0x004c6175`.
+- Executes the already-supported `ADD ESP,4`.
+- Likely stops at the next unsupported absolute memory instruction at `0x004c6178` (`C7 05 ...`); confirm the actual probe output before asserting the stop address/count.
+
+Do not describe this as game boot or full CRT startup. Only the first observed internal CRT call is covered; all other imports, full CRT, dynamic loading, general CALL/RET, complete SEH and game initialization remain out of scope.
