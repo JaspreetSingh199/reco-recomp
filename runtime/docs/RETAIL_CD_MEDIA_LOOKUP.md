@@ -45,6 +45,21 @@ Other callers at `0x0046360b` and `0x004bfd96` also pass `ECX = 5` to the same h
 
 This makes the shared helper look like a general missing-file media fallback, not inherently a copy-protection check. The `0x0042e753` startup caller still explicitly asks for `video\\intro_01.avi` on a CD-ROM and displays a retry dialog if no match is found, but the README and installer component list document an AVI-to-hard-drive installation option. The leading hypothesis is now that the game cannot see the expected local video file (for example, because the AVI component was not installed, the working directory is wrong, or the local path lookup failed) and falls back to searching the disc. This is not yet proven until the local `_stat` result and actual runtime paths are captured.
 
+## Additional binary-string evidence
+
+The main game's `.data` string pool includes:
+- `Error opening HSE... ABORTING RUN`
+- `Error opening video... ABORTING RUN`
+- `zbd\\zrdr.zbd`
+- `..\\data\\common\\zrdr`
+- `video\\intro_01.avi`
+- `D:\\Proj\\Battlesport\\RecoilApp.cpp`
+- `fmv.zrd`
+
+The video error string is at file offset `0x000dad24` (VA `0x004da824`); the intro path is at file offset `0x000dad74` (VA `0x004da874`). These are exact strings/locations in the uploaded PE32. Their proximity in the string pool is supporting context, not proof that all are used by the same function. The executable also contains the separate HSE error string, so startup may have more than one required resource stage.
+
+The extracted `Video.tar.gz` listing includes `Video/intro_01.avi`. This confirms the upload contains the media archive entry, not that the installed game has copied it to the runtime working directory.
+
 ## Launcher distinction
 
 The small launcher imports `GetDriveTypeA` at IAT VA `0x0040e134`. Its call at `0x0040568c` builds a drive-root string and rejects only `DRIVE_UNKNOWN` / `DRIVE_NO_ROOT_DIR`; this is a generic drive-root validation helper, not evidence by itself of a Recoil CD check. The main game's explicit CD-ROM media scan is the more relevant path for the reported missing-disc behaviour.
