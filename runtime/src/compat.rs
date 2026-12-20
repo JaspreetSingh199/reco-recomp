@@ -24,10 +24,16 @@ pub enum ProviderKind {
     HostModule { module: String },
 }
 
-/// A binding records the exact provider and optional export identity.
+/// A guest virtual address is the callable target written into the guest IAT.
+/// It is deliberately separate from descriptive provider metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderAddress(pub u32);
+
+/// A binding records an executable target separately from provider metadata.
 /// Ordinal imports retain their ordinal even when an export name is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportBinding {
+    pub address: ProviderAddress,
     pub provider: ProviderKind,
     pub provider_symbol: ImportSymbol,
     pub resolved_name: Option<String>,
@@ -113,6 +119,7 @@ mod tests {
 
     fn shim(component: &str, provider_symbol: ImportSymbol) -> ExportBinding {
         ExportBinding {
+            address: ProviderAddress(0x1000_0000),
             provider: ProviderKind::InternalShim {
                 component: component.into(),
             },
@@ -142,6 +149,7 @@ mod tests {
             "MFC42.DLL",
             ImportSymbol::Ordinal(5300),
             ExportBinding {
+                address: ProviderAddress(0x1000_0000),
                 provider: ProviderKind::InternalShim {
                     component: "mfc42".into(),
                 },
