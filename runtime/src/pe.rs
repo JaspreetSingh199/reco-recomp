@@ -32,6 +32,8 @@ pub(crate) struct Pe<'a> {
 }
 const MAX_PE_IMAGE_SIZE: u32 = 512 * 1024 * 1024;
 const MAX_IMPORT_THUNKS: u32 = 65_536;
+const MAX_IMPORT_DESCRIPTORS: u32 = 4_096;
+const MAX_IMPORT_SYMBOLS: usize = 1_000_000;
 
 fn checked_end(start: usize, length: usize, what: &str) -> Result<usize, String> {
     start.checked_add(length).ok_or_else(|| format!("{what} range overflow"))
@@ -289,7 +291,9 @@ impl<'a> Pe<'a> {
         let directory_offset = self.rva_range(directory_rva, directory_size)?;
         let descriptor_count = directory_size / 20;
         if directory_size % 20 != 0 { return Err("import directory size is not a whole number of descriptors".into()); }
+        if descriptor_count > MAX_IMPORT_DESCRIPTORS { return Err("import descriptor count exceeds safety limit".into()); }
         let mut imports = Vec::new();
+        let mut total_symbols = 0usize;
         let mut terminated = false;
         for index in 0..descriptor_count {
             let delta = index.checked_mul(20).ok_or("import descriptor offset overflow")?;
@@ -331,6 +335,8 @@ impl<'a> Pe<'a> {
                 }
             }
             if !thunk_terminated { return Err(format!("unterminated import thunk table: {name}")); }
+            total_symbols = total_symbols.checked_add(symbols.len()).ok_or("total import symbol count overflow")?;
+            if total_symbols > MAX_IMPORT_SYMBOLS { return Err("total import symbol count exceeds safety limit".into()); }
             imports.push(ImportDll { name, first_thunk_rva: first_thunk, symbols });
         }
         if !terminated { return Err("import descriptor table has no terminator within directory size".into()); }
