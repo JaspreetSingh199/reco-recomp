@@ -7,7 +7,9 @@ mod pe;
 
 use compat::{ExportBinding, ImportRegistry, ImportSymbol, ProviderKind, ResolveError};
 use image::MappedImage;
-use pe::{ExportResolution, FileOffset, Pe, Rva, Symbol, Va};
+use pe::{ExportResolution, Pe, Symbol};
+#[cfg(test)]
+use pe::{FileOffset, Rva, Va};
 use std::{collections::BTreeMap, env, fs, path::Path};
 
 fn subsystem(d: &str) -> (&'static str, &'static str) {
@@ -556,8 +558,7 @@ mod pe_hardening_tests {
         let mut b = fixture();
         b.resize(0x600, 0);
         put16(&mut b, 0x86, 2);
-        let first = 0x98 + 224;
-        let second = first + 40;
+        let second = 0x98 + 224 + 40;
         b[second..second + 5].copy_from_slice(b".data");
         put32(&mut b, second + 8, 0x100);
         put32(&mut b, second + 12, 0x1000);
@@ -565,7 +566,6 @@ mod pe_hardening_tests {
         put32(&mut b, second + 20, 0x400);
         put32(&mut b, second + 36, 0xc000_0040);
         assert!(Pe::parse(&b).err().unwrap().contains("overlapping virtual sections"));
-        let _ = first;
     }
 
     #[test]
