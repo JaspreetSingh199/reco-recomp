@@ -3214,7 +3214,7 @@ impl Cpu {
                 }
                 if eip == 0x0042_eac0 {
                     eprintln!(
-                        "INITIAL_SCREEN_NEXT_STATE object={:#010x} multiplayer_flag={:#010x} campaign_screen={:#010x} fallback_screen={:#010x} manager_screen={:#010x} pending={:#010x}",
+                        "INITIAL_SCREEN_NEXT_STATE object={:#010x} screen_route_flag={:#010x} campaign_screen={:#010x} fallback_screen={:#010x} manager_screen={:#010x} pending={:#010x}",
                         self.state.ecx,
                         rd(0x004f_3df4),
                         0x004f_3e80,
@@ -3225,7 +3225,7 @@ impl Cpu {
                 }
                 if eip == 0x0042_eada || eip == 0x0042_eaf9 {
                     eprintln!(
-                        "INITIAL_SCREEN_NEXT_STATE_RETURN after={eip:#010x} multiplayer_flag={:#010x} manager_screen={:#010x} pending={:#010x}",
+                        "INITIAL_SCREEN_NEXT_STATE_RETURN after={eip:#010x} screen_route_flag={:#010x} manager_screen={:#010x} pending={:#010x}",
                         rd(0x004f_3df4),
                         rd(0x004f_3d70),
                         rd(0x004f_3dec)
