@@ -555,3 +555,43 @@ cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.
 Expected test count is 35 if the two new absolute-store tests and all previous 33 tests remain intact. This is an expectation, not a result. Confirm that the retail write target is in a writable mapped section and that the probe advances beyond `0x004c6178`; inspect the next actual stop before implementing another instruction.
 
 Keep the active checkout at `runtime/v0-bootstrap`. Never modify `main`. Preserve `~/Desktop/HW/reco-recomp_` untouched. Research remains in the separate `reco-1999` repository.
+
+## Foundation hardening — PE section mapping correction
+
+Architecture direction agreed with the user:
+1. Correct PE specification semantics.
+2. Make invalid inputs impossible to accidentally accept.
+3. Establish explicit contracts between parser, mapper and guest memory.
+4. Test those contracts independently.
+5. Only then expand execution and loader functionality.
+
+The DeepSeek PE32 architecture report was audited against the source. Confirmed issues include:
+- MappedImage::from_pe previously used max(VirtualSize, SizeOfRawData) for the in-memory extent and copied all raw bytes. This exposed file-alignment padding beyond the virtual section.
+- Pe::imports reads the import directory size but does not use it to bound descriptor traversal.
+- Several PE parser offset calculations are unchecked.
+- Section overlaps and comprehensive data-directory bounds are not validated.
+- RVA mapping also uses the max of virtual and raw sizes.
+
+First correction committed:
+- 622e427 — fix: map PE sections by virtual size.
+- MappedSection::mapped_size now uses VirtualSize.
+- Copies only min(VirtualSize, SizeOfRawData) bytes.
+- Remaining virtual bytes are zero-filled by the zero-initialized image buffer.
+- Raw file padding beyond VirtualSize is no longer mapped.
+- Added three tests: raw smaller than virtual, equal sizes, and raw larger than virtual.
+
+Verification pending: this commit has not yet been compiled or tested locally. Next work is strict PE parser validation and directory-bounded import/export parsing. Do not claim those are fixed until implemented and tested.
+
+Run from the active checkout:
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+cd runtime
+cargo fmt
+cargo fmt --check
+cargo test
+cargo build --release
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
+```
+
+Expected test count is 38 if the three new mapping tests compile and all previous 35 tests remain. This is an expectation only; report the actual result.
