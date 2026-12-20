@@ -1497,3 +1497,95 @@ The API trace shows LoadMenuA -> SetMenu -> RemoveMenu(root position 1, MF_BYPOS
 Current branch head: 517f386a5cefc19911a95820f3ce367e6b4c8f86.
 
 Latest code-changing commit d570d3af passed rustfmt, all tests, and release build. The commits after it are documentation-only.
+
+
+## Reco continuation snapshot — 2026-12-21 00:08 IST
+
+This section is the latest authoritative handoff. Earlier append-only sections below it may contain older branch-head values; use this snapshot for the current state.
+
+### Repository state
+
+- Repository: `JaspreetSingh199/reco-recomp`
+- Active runtime branch: `runtime/v0-bootstrap`
+- Branch HEAD before this handoff update: `fdfe007e978fa8af9e295b9086680a063c02c26e`
+- HEAD subject: `docs: record retail menu API investigation`
+- `main` remains untouched.
+- User's PC is currently unavailable. We have worked against the remote GitHub branch only; no claim is made about unobserved local working-tree changes, local-only commits, or stashes. When the PC is available, inspect status/reflog before any pull or cleanup.
+
+### Commits since the earlier splash milestone
+
+Recent runtime branch history, newest first:
+
+- `fdfe007e` — docs: record retail menu API investigation.
+- `517f386a` — docs: record retail menu API sequence.
+- `ec870297` — docs: record filesystem access validation.
+- `d570d3af` — fix: model read rights in generic file access.
+- `a2e52087` — test: preserve existing data on writable open.
+- `b01a22f1` — fix: limit write routing to data-write access masks (intermediate CI failure; superseded by later corrections).
+- `016f96ef` — fix: isolate all write-capable Win32 file access (intermediate CI failure; superseded by later corrections).
+- `da045c30` — docs: update event producer handoff.
+- `1858d013` — docs: clarify screen callback constructor evidence.
+- `667351d6` — research: trace retail screen event object construction.
+- `330f8a14` — research: trace retail event queue producers.
+- `de434e7a` — docs: refresh runtime README for current boot milestone.
+- `187b8ed6` — research: trace retail screen activation callback.
+
+The earlier commits in the branch include the menu parser correction, startup-loop instrumentation, and retail menu/GAMEBMP inventory. See git history for the complete sequence.
+
+### Filesystem isolation — current code state
+
+The latest code-changing commit is `d570d3af`. The implementation routes write-capable guest opens away from the retail asset root and into the runtime filesystem:
+
+- CRT writable modes preserve retail source files by copying existing assets before writes.
+- Win32 `OPEN_EXISTING`, `OPEN_ALWAYS`, and `TRUNCATE_EXISTING` use runtime copies when write access is requested.
+- `FILE_APPEND_DATA` is treated as write intent and append-only mode is preserved.
+- `GENERIC_ALL` and `MAXIMUM_ALLOWED` are conservatively treated as read/write-capable.
+- Regression tests cover writable CRT modes, Win32 dispositions, append-only access, and generic-all access.
+
+Two intermediate commits had failing CI due to an incorrect test expectation and incomplete access-right modelling. These were corrected. The latest code-changing commit `d570d3af` passed the Recoil runtime GitHub Actions workflow, including formatting, tests, and release build. The docs-only commits after it do not change runtime code.
+
+### Retail menu findings
+
+- The retail `MYMENU` resource is a classic MENU template.
+- For `MF_POPUP`, the second WORD is the first UTF-16 character of the popup label, not a command ID.
+- The parser reconstructs popup labels and uses `u32::MAX` as the no-command-ID sentinel.
+- A regression test covers both ampersand-prefixed and ordinary popup labels.
+- The complete menu tree and command IDs are in `runtime/docs/RETAIL_MENU_RESOURCE.md`.
+
+The API trace records this sequence: `LoadMenuA` -> `SetMenu` -> `RemoveMenu(root position 1, MF_BYPOSITION)` -> `GetSubMenu(root position 2)` -> `RemoveMenu(submenu command ID 0x9c4e)`. In the decoded resource, command `0x9c4e` is Fullscreen under Options. The call sequence appears inconsistent if the first removal succeeds and root indexing is zero-based, but provider return values were not captured. This is an unresolved observation only. Do not reorder the retail menu or change API semantics without logging actual return values and resulting menu contents.
+
+The `GAMEBMP` RT_BITMAP resource is 640x480, 8bpp, uncompressed, with a 256-entry palette. Its inventory is also documented in `runtime/docs/RETAIL_MENU_RESOURCE.md`.
+
+### Startup state — still unresolved
+
+The verified visual milestone remains a genuine retail splash frame rendered through the game's own GDI paint path. The recorded 2,000,000-instruction probe reaches the message loop; it does not reach the main menu.
+
+Observed idle state:
+- Screen manager/app object: `0x004f3ca8`.
+- Current screen index at `+0xc8`: `-1`.
+- Active flag at `+0xd0`: `1`.
+- Pending event count at `+0x144`: `0`.
+
+Static analysis identified candidate screen/event producers and callbacks, including `0x409180`, plus event objects at `0x004f3e48`, `0x004f3e78`, `0x004f3e80`, `0x004f3eb0`, and `0x004f3ec8`. These remain hypotheses until the instrumented retail run shows which code executes and what values are present. The constructor at `0x409080` must not be assumed to construct the object used by `0x409180`; their relationship is not established.
+
+DirectPlay remains a separate subsystem. The captured trace has not established that OLE32/DirectPlay initialization is reached, so it must not be blamed for the missing main menu without new evidence.
+
+Detailed evidence and watchpoints are in `runtime/docs/RETAIL_STARTUP_LOOP_ANALYSIS.md`.
+
+### Next actions when the PC is available
+
+1. Before pulling, inspect local `git status -sb`, current branch, reflog, stashes, and local commits. Preserve any local-only work. Do not reset, clean, or drop stashes.
+2. Pull `runtime/v0-bootstrap` only after confirming the local worktree and recovery state.
+3. Run with `RECOIL_API_TRACE=1` and `RECOIL_EIP_TRACE=1`; capture the complete log.
+4. Determine which candidate event producer executes before the idle loop, whether its event object's vtable is valid, whether `0x443160` increments `+0x144`, whether the event's virtual `+0x0c` method returns nonzero, and whether `+0xc8` changes from `-1`.
+5. Capture actual `RemoveMenu`/`GetSubMenu` provider return values and inspect the resulting menu tree.
+6. Continue to the genuine retail main menu only through the natural game control flow. Do not synthesize screen events, force DirectPlay success, or treat an injected transition as proof.
+7. Keep adding focused tests for message pump, DirectDraw, GDI, resource parsing, and text glyph rendering. `DrawTextA` currently measures text but does not rasterize glyphs.
+
+### Boundaries
+
+- Never modify `main`.
+- Keep rendering-modernization and mod-support research on their separate branches.
+- Do not modify the retail executable, ISO, original game assets, saves, or Wine prefix without explicit approval.
+- Keep guest writes isolated under `RECOIL_RUNTIME_FS` (default `/tmp/recoil-runtime-fs`).
+- Do not claim a main-menu milestone until there is a real framebuffer/screenshot showing it.
