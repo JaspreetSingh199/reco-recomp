@@ -3149,6 +3149,61 @@ impl Cpu {
                 }
                 // The global manager's parent constructor initializes an
                 // embedded event object at manager +0x220.
+                if eip == 0x0043_0740 {
+                    eprintln!(
+                        "SINGLE_PLAYER_START_COMMAND_ENTER command_id={:#06x} manager={:#010x} manager_event={:#010x} screen_index={:#010x} pending={:#010x}",
+                        0x0068,
+                        0x004f_3ca8,
+                        rd(0x004f_3d6c),
+                        rd(0x004f_3d70),
+                        rd(0x004f_3dec)
+                    );
+                }
+                if eip == 0x0043_0751 {
+                    eprintln!(
+                        "SINGLE_PLAYER_START_COMMAND_DISPATCH manager={:#010x} manager_event={:#010x} screen_index={:#010x} pending={:#010x}",
+                        self.state.ecx,
+                        rd(0x004f_3d6c),
+                        rd(0x004f_3d70),
+                        rd(0x004f_3dec)
+                    );
+                }
+                if eip == 0x0042_e520 {
+                    let manager = self.state.ecx;
+                    eprintln!(
+                        "DEFAULT_SCREEN_INIT_ENTER manager={manager:#010x} event_slot={:#010x} event_object={:#010x} object_vtable={:#010x} screen_index={:#010x} pending={:#010x}",
+                        manager.wrapping_add(0xc4),
+                        rd(manager.wrapping_add(0xc4)),
+                        rd(manager.wrapping_add(0x1a0)),
+                        rd(0x004f_3d70),
+                        rd(0x004f_3dec)
+                    );
+                }
+                if eip == 0x0042_e535 {
+                    eprintln!(
+                        "DEFAULT_SCREEN_CONFIG_CHECK result={:#010x} manager={:#010x}",
+                        self.state.eax,
+                        self.state.esi
+                    );
+                }
+                if eip == 0x0042_e5da {
+                    eprintln!(
+                        "DEFAULT_SCREEN_INIT_READY manager={:#010x} event_slot_before={:#010x} candidate={:#010x} candidate_vtable={:#010x}",
+                        self.state.esi,
+                        rd(self.state.esi.wrapping_add(0xc4)),
+                        self.state.esi.wrapping_add(0x1a0),
+                        rd(self.state.esi.wrapping_add(0x1a0))
+                    );
+                }
+                if eip == 0x0042_e602 {
+                    eprintln!(
+                        "DEFAULT_SCREEN_EVENT_SLOT_STORED manager={:#010x} event_slot={:#010x} candidate={:#010x} candidate_vtable={:#010x}",
+                        self.state.esi,
+                        rd(self.state.esi.wrapping_add(0xc4)),
+                        self.state.esi.wrapping_add(0x1a0),
+                        rd(self.state.esi.wrapping_add(0x1a0))
+                    );
+                }
                 if eip == 0x0042_e039 {
                     let manager = self.state.esi;
                     eprintln!(
@@ -3253,9 +3308,9 @@ impl Cpu {
                 }
                 if matches!(
                     eip,
-                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e4ad | 0x42e4d0
+                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e520 | 0x42e530 | 0x42e535 | 0x42e5da | 0x42e602 | 0x42e4ad | 0x42e4d0
                         | 0x42e490 | 0x42e520 | 0x42e5da | 0x430250 | 0x430277 | 0x4302a0
-                        | 0x430e77 | 0x430e83
+                        | 0x430740 | 0x430751 | 0x430e77 | 0x430e83
                         | 0x4303d1 | 0x4303ef | 0x43045b | 0x430466 | 0x430478 | 0x43052b
                         | 0x430551 | 0x43055d | 0x4308c0 | 0x430d80 | 0x430da2 | 0x430dde
                         | 0x430ee3 | 0x431730 | 0x4429d0 | 0x4429dc | 0x4429e2 | 0x4429e7
