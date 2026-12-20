@@ -404,3 +404,26 @@ Commits `6c02371`, `c6ca593`, `c523d37`, and `9729b7c` add:
 - `CAMPAIGN_STATE_UPDATED` after the setter at `0x0042e512).
 
 The diagnostics only observe guest registers/memory and actual callback boundaries. They do not queue events or force any state. Runtime execution is still required to establish which branch the real program takes and whether the resource loader completes.
+
+
+## Complete screen-manager event types and consumption
+
+A full disassembly of the manager's vtable dispatcher `0x00442d00` confirms all three event types and the ring-buffer consumption path:
+
+- **Type 1 — pop:** calls the current screen's vtable slot `+0x18`, clears the current stack entry, decrements the screen index (clamping at zero), then calls the newly exposed screen's vtable slot `+0x20` with the event argument.
+- **Type 2 — push:** reads the candidate screen object from event-record `+8`, calls the current screen's vtable slot `+0x1c` with the event argument, then calls the candidate's vtable slot `+0x0c`. If accepted (nonzero EAX), it increments the screen index and stores the candidate at `manager + 0xd8 + index*4`.
+- **Type 3 — select/replace:** calls the current screen's vtable slot `+0x18`, normalizes the current index into the valid stack range, then calls the candidate's vtable slot `+0x0c`. If accepted, it replaces the current stack slot with the candidate. If rejected, it calls the current screen's `+0x0c` callback instead.
+- After processing any event, the dispatcher advances queue head `manager + 0x124` by four bytes and decrements pending count `manager + 0x144`. The updated pending count is stored at `0x00442ef6) and is observable after that store at `0x00442efc).
+
+This is the manager's actual event protocol; an increment followed by decrement proves an event was consumed, but only the type-specific callback result and stack mutation prove a screen transition. The diagnostics now cover all three types rather than only type 3.
+
+### Full dispatcher trace points
+
+Commit `a8196ad` adds:
+- `SCREEN_DISPATCH_EVENT` at `0x00442dc9`: event type, record, candidate, argument, current index and pending count.
+- `SCREEN_PUSH_CALLBACK_CALL/RETURN` at `0x00442e60` / `0x00442e63`.
+- `SCREEN_POP_BEGIN`, `SCREEN_POP_INDEX_UPDATED`, and `SCREEN_POP_RESUME_CALLBACK` around the type-1 path.
+- `SCREEN_EVENT_CONSUMED` at `0x00442efc`, after the pending-count store.
+- `SCREEN_SELECTION_ACCEPTED` now includes event type as well as callback result and current index.
+
+Commit `0acd045` moves the event-consumed log to the post-store instruction boundary so its pending count is the actual decremented value. All are diagnostics only; no manager state is changed.
