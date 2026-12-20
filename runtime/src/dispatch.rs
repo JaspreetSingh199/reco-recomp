@@ -2239,16 +2239,29 @@ fn enqueue_injected_command(
         Some(value) => root_window(crt, value).ok_or_else(|| {
             format!("cannot inject WM_COMMAND: requested guest window {value:#010x} is not registered")
         })?,
-        None => root_window(crt, crt.focused_window)
-            .or_else(|| {
-                crt.window_proc
-                    .keys()
-                    .copied()
-                    .find_map(|candidate| root_window(crt, candidate))
-            })
-            .ok_or_else(|| {
-                "cannot inject WM_COMMAND: no registered top-level guest window".to_owned()
-            })?,
+        None => {
+            let focused_root = root_window(crt, crt.focused_window);
+            let focused_menu_root = focused_root
+                .filter(|candidate| crt.window_menu.contains_key(candidate));
+            let any_menu_root = crt
+                .window_menu
+                .keys()
+                .copied()
+                .find_map(|candidate| root_window(crt, candidate))
+                .filter(|candidate| crt.window_menu.contains_key(candidate));
+            focused_menu_root
+                .or(any_menu_root)
+                .or(focused_root)
+                .or_else(|| {
+                    crt.window_proc
+                        .keys()
+                        .copied()
+                        .find_map(|candidate| root_window(crt, candidate))
+                })
+                .ok_or_else(|| {
+                    "cannot inject WM_COMMAND: no registered top-level guest window".to_owned()
+                })?
+        }
     };
     push_guest_message(crt, hwnd, 0x0111, command_id, 0);
     crt.synthetic_command_sent = true;
@@ -9458,6 +9471,24 @@ mod injected_command_tests {
         assert_eq!(message.message, 0x0111); // WM_COMMAND
         assert_eq!(message.wparam, 0x68);
         assert_eq!(message.lparam, 0);
+    }
+
+    #[test]
+    fn injected_command_prefers_a_top_level_window_with_a_menu() {
+        let mut crt = CrtState::default();
+        let main = 0x7000_0000;
+        let splash = 0x7000_0004;
+        let child = 0x7000_0008;
+        crt.window_proc.insert(main, 0x0040_1000);
+        crt.window_proc.insert(splash, 0x0040_2000);
+        crt.window_proc.insert(child, 0x0040_3000);
+        crt.window_parent.insert(child, splash);
+        crt.window_menu.insert(main, 0x7200_0000);
+        crt.focused_window = child;
+
+        let hwnd = enqueue_injected_command(&mut crt, 0x68, None).unwrap();
+        assert_eq!(hwnd, main);
+        assert_eq!(crt.message_queue.front().unwrap().hwnd, main);
     }
 
     #[test]
