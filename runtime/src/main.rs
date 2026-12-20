@@ -23,7 +23,6 @@ enum Symbol {
 #[derive(Debug, Clone)]
 struct ImportDll {
     name: String,
-    lookup_rva: u32,
     first_thunk_rva: u32,
     symbols: Vec<Symbol>,
 }
@@ -192,7 +191,7 @@ impl<'a> Pe<'a> {
             if !ended {
                 return Err(format!("unterminated import thunk table: {name}"));
             }
-            out.push(ImportDll { name, lookup_rva: tr, first_thunk_rva: ft, symbols });
+            out.push(ImportDll { name, first_thunk_rva: ft, symbols });
             d += 20;
         }
         Err("import descriptor table did not terminate".into())
