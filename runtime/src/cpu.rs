@@ -28,6 +28,7 @@ const HEAP_MAX_CAPACITY: usize = 0x1000_0000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
     StepLimit,
+    MessageQueueEmpty,
     UnsupportedOpcode { address: u32, opcode: u8 },
 }
 
@@ -3603,7 +3604,20 @@ impl Cpu {
                     }
                 }
             }
-            let result = self.step_inner(mapped, Some((registry, slots, crt)))?;
+            let result = match self.step_inner(mapped, Some((registry, slots, crt))) {
+                Ok(result) => result,
+                Err(error) if error.contains("GetMessageA blocked on an empty message queue") => {
+                    if trace {
+                        eprintln!(
+                            "MESSAGE_QUEUE_IDLE eip={before_eip:#010x} instructions={} pending_messages={}",
+                            self.instructions_executed,
+                            crt.message_queue.len()
+                        );
+                    }
+                    return Ok(StopReason::MessageQueueEmpty);
+                }
+                Err(error) => return Err(error),
+            };
             if trace {
                 let screen = self.read_mem(mapped, 0x004f_3d70, 4).unwrap_or(0);
                 let pending = self.read_mem(mapped, 0x004f_3dec, 4).unwrap_or(0);
@@ -3869,6 +3883,9 @@ pub fn probe_file(
     match stop_result {
         Ok(StopReason::StepLimit) => {
             println!("Stop: instruction budget exhausted ({max_steps}).")
+        }
+        Ok(StopReason::MessageQueueEmpty) => {
+            println!("Stop: guest message queue empty; returned at an idle message-pump boundary.")
         }
         Ok(StopReason::UnsupportedOpcode { address, opcode }) => println!(
             "Stop: unsupported opcode {opcode:#04x} at {address:#010x}; guest state preserved."
