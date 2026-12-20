@@ -832,3 +832,56 @@ CI for `041c15455cd9e81b5e0e5ff3c5eb390488c0d9f8` completed successfully:
 - Run: https://github.com/JaspreetSingh199/reco-recomp/actions/runs/50639711593
 
 For the first retail check, use `boot-probe ... --max-steps 19`. The first 17 instructions reach the first C7 at `0x004c6178`; the two 10-byte C7 stores should then execute, leaving EIP at `0x004c618c` after exactly 19 executed instructions. The 19-step budget intentionally prevents attempting the following unimplemented `__p__fmode` IAT call. The probe should print both globals as `0xffffffff`. This retail execution remains unverified until the user runs the updated build against the local retail executable.
+
+
+## Retail CRT mode accessor slice — implemented and CI green
+
+The user verified the previous 19-instruction retail boundary locally against the uploaded retail `Recoil.exe`:
+- 19 instructions executed.
+- EIP reached `0x004c618c`.
+- Retail globals `0x00779ab8` and `0x00779abc` both read back as `0xffffffff`.
+- `MSVCRT.dll!__set_app_type` set `CrtState.app_type = Gui`.
+
+The retail import table was independently parsed from the uploaded executable:
+- IAT VA `0x004cc580` is exactly `MSVCRT.dll!__p__fmode`.
+- IAT VA `0x004cc584` is exactly `MSVCRT.dll!__p__commode`.
+- IAT VA `0x004cc588` is exactly `MSVCRT.dll!_adjust_fdiv`.
+- The disassembly after the first accessor uses EAX as a guest writable pointer:
+  - `mov ecx, dword ptr [0x0056cbc4]`
+  - `mov dword ptr [eax], ecx`
+  - then calls `__p__commode`, loads `EDX` from `0x0056cbc0`, and stores it through EAX.
+
+Implemented on `runtime/v0-bootstrap`:
+- `9f2d55f` — register exact `__p__fmode` and `__p__commode` providers alongside `__set_app_type`.
+- `09187f2` — add a dedicated guest-owned CRT data region at `0x7ffd_c000`; pointer accessors return guest VAs, never host pointers. Add the retail `MOV ECX/EDX,[absolute]` and `MOV [EAX],ECX/EDX` forms.
+- `d9f5a6d` — test both accessors' exact guest pointers and zero-argument ABI.
+- `7d43bd6` — test retail global-to-CRT guest-pointer stores.
+- `14a9a15` — print `_fmode` and `_commode` guest storage values in `boot-probe`.
+
+Validation:
+- CI for `7d43bd668ffc948cd88a6e48e6c74f1d75624195`: formatting, all-target tests, release build passed.
+- The test suite at that commit includes 51 tests.
+- CI for latest commit `14a9a151867413f19fa4f265f59dee8f1761e3c3`: success.
+- Latest run: https://github.com/JaspreetSingh199/reco-recomp/actions/runs/50640395099
+
+### Next local retail validation
+
+Pull the latest `runtime/v0-bootstrap` branch and run:
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+cd runtime
+cargo fmt --check
+cargo test --all-targets
+cargo build --release
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe --max-steps 25
+```
+
+Expected evidence for 25 steps:
+- `Approved guest imports bound: 3` (`__set_app_type`, `__p__fmode`, `__p__commode`).
+- `EIP: 0x004c61a8`.
+- `CRT guest _fmode [0x7ffdc000]` equals the DWORD read from retail VA `0x0056cbc4` (the PE virtual tail currently maps this as zero).
+- `CRT guest _commode [0x7ffdc004]` equals the DWORD read from retail VA `0x0056cbc0` (also expected zero from the mapped virtual tail).
+- The next instruction at `0x004c61a8` is `A1 88 C5 4C 00`, loading the IAT value for `MSVCRT.dll!_adjust_fdiv`. This is a data-import boundary, not another ordinary function call. Do not register it as a callable provider or allow CALL dispatch to treat a data pointer as a function.
+
+The next investigation is the exact PE export classification and runtime storage semantics for `_adjust_fdiv`, then a separate typed guest-data binding path if confirmed. Preserve fail-closed function dispatch. Do not conflate function providers with imported data symbols.
