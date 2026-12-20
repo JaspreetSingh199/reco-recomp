@@ -98,8 +98,15 @@ impl GuestMemory {
     fn write_u32(&mut self, address: u32, value: u32) -> Result<(), String> {
         let offset = Self::region_offset(address, self.stack_base, self.stack.len(), 4)
             .ok_or_else(|| format!("guest write is not permitted at {address:#010x}"))?;
-        self.stack[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-        Ok(())
+        if let Some(offset) = Self::region_offset(address, self.stack_base, self.stack.len(), 4) {
+            self.stack[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            return Ok(());
+        }
+        if let Some(offset) = Self::region_offset(address, self.teb_base, self.teb.len(), 4) {
+            self.teb[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            return Ok(());
+        }
+        Err(format!("guest write is not permitted at {address:#010x}"))
     }
 }
 
@@ -145,6 +152,21 @@ impl Cpu {
         Ok(())
     }
 
+    fn adjust_esp(&mut self, displacement: i32) -> Result<(), String> {
+        let next = if displacement >= 0 {
+            self.state.esp.checked_add(displacement as u32)
+        } else {
+            self.state.esp.checked_sub(displacement.unsigned_abs())
+        }
+        .ok_or("guest ESP adjustment overflow")?;
+        let stack_end = self.memory.stack_base + self.memory.stack.len() as u32;
+        if next < self.memory.stack_base || next > stack_end {
+            return Err(format!("guest ESP adjustment leaves stack region: {next:#010x}"));
+        }
+        self.state.esp = next;
+        Ok(())
+    }
+
     fn register_value(&self, index: u8) -> Result<u32, String> {
         match index {
             0 => Ok(self.state.eax),
@@ -171,11 +193,6 @@ impl Cpu {
                 self.push(value)?;
                 self.state.eip = next;
             }
-            0x55 => {
-                let value = self.state.ebp;
-                self.push(value)?;
-                self.state.eip = next;
-            }
             0x8b => {
                 let modrm = self.fetch_u8(mapped, next)?;
                 if modrm != 0xec {
@@ -194,26 +211,39 @@ impl Cpu {
                 self.push(immediate)?;
                 self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
             }
+            0x83 => {
+                // ADD r/m32, imm8. The observed retail form is ADD ESP, sign-extended imm8.
+                let modrm = self.fetch_u8(mapped, next)?;
+                if modrm != 0xc4 {
+                    return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode }));
+                }
+                let immediate = self.fetch_u8(mapped, next.checked_add(1).ok_or("EIP overflow")?)?
+                    as i8 as i32;
+                self.adjust_esp(immediate)?;
+                self.state.eip = next.checked_add(2).ok_or("EIP overflow")?;
+            }
             0x90 => {
                 self.state.eip = next;
             }
             0x64 => {
-                // FS override. The first retail use is MOV EAX, FS:[disp32].
+                // FS:[disp32] forms observed at the retail entrypoint.
                 let following = self.fetch_u8(mapped, next)?;
-                if following != 0xa1 {
-                    return Ok(Some(StopReason::UnsupportedOpcode {
-                        address: start,
-                        opcode,
-                    }));
-                }
-                let displacement_address = next.checked_add(1).ok_or("EIP overflow")?;
+                let modrm = self.fetch_u8(mapped, next.checked_add(1).ok_or("EIP overflow")?)?;
+                let displacement_address = next.checked_add(2).ok_or("EIP overflow")?;
                 let displacement = self.fetch_u32(mapped, displacement_address)?;
-                let effective = self
-                    .state
-                    .fs_base
-                    .checked_add(displacement)
+                let effective = self.state.fs_base.checked_add(displacement)
                     .ok_or("FS address overflow")?;
-                self.state.eax = self.memory.read_u32(effective)?;
+                match (following, modrm) {
+                    (0xa1, _) => {
+                        // MOV EAX, FS:[disp32]
+                        self.state.eax = self.memory.read_u32(effective)?;
+                    }
+                    (0x89, 0x25) => {
+                        // MOV FS:[disp32], ESP (the observed SEH-chain registration write).
+                        self.memory.write_u32(effective, self.state.esp)?;
+                    }
+                    _ => return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode })),
+                }
                 self.state.eip = displacement_address.checked_add(4).ok_or("EIP overflow")?;
             }
             _ => return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode })),
