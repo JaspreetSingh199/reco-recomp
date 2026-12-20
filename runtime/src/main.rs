@@ -1,6 +1,8 @@
 mod compat;
+mod image;
 
 use compat::{ExportBinding, ImportRegistry, ImportSymbol, ProviderKind, ResolveError};
+use image::MappedImage;
 use std::{collections::BTreeMap, env, fs, path::Path};
 
 #[derive(Debug, Clone)]
