@@ -3103,28 +3103,43 @@ impl Cpu {
             if trace {
                 let eip = before_eip;
                 let rd = |a: u32| self.read_mem(mapped, a, 4).unwrap_or(0);
-                let mut callback_match = None;
-                for object in [0x004f_3e48, 0x004f_3e78, 0x004f_3e80, 0x004f_3eb0, 0x004f_3ec8] {
-                    let vtable = rd(object);
+                let event_object = self.state.ecx;
+                let callback_match = if [
+                    0x004f_3e48,
+                    0x004f_3e70,
+                    0x004f_3e78,
+                    0x004f_3e80,
+                    0x004f_3eb0,
+                    0x004f_3ec8,
+                ]
+                .contains(&event_object)
+                {
+                    let vtable = rd(event_object);
                     let callback = rd(vtable.wrapping_add(8));
-                    if callback != 0 && callback == eip {
-                        callback_match = Some((object, vtable, callback));
-                        break;
-                    }
-                }
+                    (callback != 0 && callback == eip).then_some((event_object, vtable, callback))
+                } else {
+                    None
+                };
                 if let Some((object, vtable, callback)) = callback_match {
                     eprintln!("EVENT_CALLBACK_ENTER eip={eip:#010x} object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} manager_event={:#010x} pending={:#010x} screen={:#010x}",
                         rd(0x004f_3d6c), rd(0x004f_3dec), rd(0x004f_3d70));
                 }
-                let mut screen_accept_match = None;
-                for object in [0x004f_3e48, 0x004f_3e78, 0x004f_3e80, 0x004f_3eb0, 0x004f_3ec8] {
-                    let vtable = rd(object);
+                let screen_accept_match = if [
+                    0x004f_3e48,
+                    0x004f_3e70,
+                    0x004f_3e78,
+                    0x004f_3e80,
+                    0x004f_3eb0,
+                    0x004f_3ec8,
+                ]
+                .contains(&event_object)
+                {
+                    let vtable = rd(event_object);
                     let callback = rd(vtable.wrapping_add(0x0c));
-                    if callback != 0 && callback == eip {
-                        screen_accept_match = Some((object, vtable, callback));
-                        break;
-                    }
-                }
+                    (callback != 0 && callback == eip).then_some((event_object, vtable, callback))
+                } else {
+                    None
+                };
                 if let Some((object, vtable, callback)) = screen_accept_match {
                     eprintln!(
                         "SCREEN_ACCEPT_CALLBACK_ENTER eip={eip:#010x} object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} pending={:#010x} screen_index={:#010x}",
@@ -3287,6 +3302,7 @@ impl Cpu {
                         let screen_event_gate = rd(0x004f_3d7c);
                         let screen_event_object = rd(0x004f_3e78);
                         let event_obj_48 = rd(0x004f_3e48);
+                        let event_obj_70 = rd(0x004f_3e70);
                         let event_obj_78 = rd(0x004f_3e78);
                         let event_obj_80 = rd(0x004f_3e80);
                         let event_obj_b0 = rd(0x004f_3eb0);
@@ -3307,7 +3323,7 @@ impl Cpu {
                         let a2_vtable = rd(a2);
                         let a2_callback = rd(a2_vtable.wrapping_add(8));
                         eprintln!(
-                            "TRACE {eip:#010x} #{count} ecx={ecx:#010x} eax={eax:#010x} edx={edx:#010x} esi={esi:#010x} edi={edi:#010x} ebp={ebp:#010x} esp={esp:#010x} a1={a1:#010x} a2={a2:#010x} a3={a3:#010x} vt_esi={si_vt:#010x} [ecx+c4]={c4:#010x} c8={c8:#010x} d0={d0:#010x} d4={d4:#010x} d8_0={d8:#010x} e118={e118:#010x} e120={e120:#010x} e124={e124:#010x} e128={e128:#010x} e12c={e12c:#010x} e140={e140:#010x} e144={e144:#010x} e14c={e14c:#010x} manager_c4={manager_c4:#010x} manager_c8={manager_c8:#010x} manager_d0={manager_d0:#010x} manager_d4={manager_d4:#010x} manager_e144={manager_e144:#010x} c4_vtable={c4_vtable:#010x} c4_callback={c4_callback:#010x} eventc8={event_obj_c8:#010x} c8_vtable={c8_vtable:#010x} c8_callback={c8_callback:#010x} edx_vtable={edx_vtable:#010x} edx_callback={edx_callback:#010x} a1_vtable={a1_vtable:#010x} a1_callback={a1_callback:#010x} a2_vtable={a2_vtable:#010x} a2_callback={a2_callback:#010x} dplay_flag={dplay_flag:#010x} dplay_object={dplay_object:#010x} screen_event_gate={screen_event_gate:#010x} screen_event_object={screen_event_object:#010x} event48={event_obj_48:#010x} event78={event_obj_78:#010x} event80={event_obj_80:#010x} eventb0={event_obj_b0:#010x} eventc8={event_obj_c8:#010x}"
+                            "TRACE {eip:#010x} #{count} ecx={ecx:#010x} eax={eax:#010x} edx={edx:#010x} esi={esi:#010x} edi={edi:#010x} ebp={ebp:#010x} esp={esp:#010x} a1={a1:#010x} a2={a2:#010x} a3={a3:#010x} vt_esi={si_vt:#010x} [ecx+c4]={c4:#010x} c8={c8:#010x} d0={d0:#010x} d4={d4:#010x} d8_0={d8:#010x} e118={e118:#010x} e120={e120:#010x} e124={e124:#010x} e128={e128:#010x} e12c={e12c:#010x} e140={e140:#010x} e144={e144:#010x} e14c={e14c:#010x} manager_c4={manager_c4:#010x} manager_c8={manager_c8:#010x} manager_d0={manager_d0:#010x} manager_d4={manager_d4:#010x} manager_e144={manager_e144:#010x} c4_vtable={c4_vtable:#010x} c4_callback={c4_callback:#010x} eventc8={event_obj_c8:#010x} c8_vtable={c8_vtable:#010x} c8_callback={c8_callback:#010x} edx_vtable={edx_vtable:#010x} edx_callback={edx_callback:#010x} a1_vtable={a1_vtable:#010x} a1_callback={a1_callback:#010x} a2_vtable={a2_vtable:#010x} a2_callback={a2_callback:#010x} dplay_flag={dplay_flag:#010x} dplay_object={dplay_object:#010x} screen_event_gate={screen_event_gate:#010x} screen_event_object={screen_event_object:#010x} event48={event_obj_48:#010x} event70={event_obj_70:#010x} event78={event_obj_78:#010x} event80={event_obj_80:#010x} eventb0={event_obj_b0:#010x} eventc8={event_obj_c8:#010x}"
                         );
                     }
                 }
