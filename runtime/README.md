@@ -59,3 +59,33 @@ The tested Recoil.exe is PE32/i386, image base `0x00400000`, entry RVA `0x000C61
 ## Boundaries
 
 Do not import upstream recomp code as the foundation. Do not modify the retail executable, original ISO, existing Wine prefixes, or the separate `reco-1999` research checkout. Preserve all user changes.
+
+
+## Compatibility runtime foundation
+
+The runtime now contains `src/compat.rs`, an exact import-provider registry. It
+models three explicit provider classes:
+
+- `InternalShim`: functionality implemented by our Rust runtime.
+- `NativePe32`: a separately validated guest PE32 DLL, identified by path and SHA-256.
+- `HostModule`: an explicitly approved host facility.
+
+Import identity is exact: DLL names are normalized case-insensitively, while
+named imports and numeric ordinals remain distinct. The registry never guesses
+ordinal names and never falls back to a different DLL. This is the first
+compatibility-policy layer, not yet a PE loader or executable shim dispatcher.
+
+The intended architecture is a from-scratch Rust recomp runtime, with internal
+compatibility implementations where practical and isolated PE32 DLLs only
+where a real guest ABI boundary is useful. DXVK remains a possible D3D11-to-
+Vulkan backend; our own DirectDraw/legacy Direct3D compatibility is still
+required above it.
+
+### Next implementation slice
+
+1. Convert parsed PE imports into registry keys and produce an explicit
+   unresolved-import report.
+2. Add guest image layout/mapping at the preferred image base.
+3. Implement the import address table and guest-call boundary.
+4. Only then add first-execution shims based on observed call paths.
+5. Introduce the mod/plugin ABI after execution and lifecycle boundaries exist.
