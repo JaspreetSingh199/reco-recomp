@@ -2177,3 +2177,37 @@ Source commits:
 - `0acd045f88a0c084060d47964b9b88a2302716e8` corrects `SCREEN_EVENT_CONSUMED` to run after the pending-count store at `0x00442efc`.
 
 This makes the event instrumentation cover push, pop and replace/select, including actual queue consumption. Check CI for these latest commits before proceeding.
+
+
+## WM_COMMAND test harness implemented — 2026-12-21
+
+Important correction to the interpretation of the earlier idle manager state: the bootstrap probe already dispatches guest USER32 messages, but its synthetic startup seed posts only `WM_SHOWWINDOW`, `WM_ACTIVATE`, `WM_SETFOCUS`, `WM_SIZE`, and `WM_PAINT`. It does not send Game → Start. Therefore manager screen index `-1` with no pending events can be a normal idle state before a user command; it is not sufficient evidence of a broken screen manager.
+
+### New opt-in command injection
+
+Set `RECOIL_INJECT_COMMAND=0x68` (or `104`) to enqueue the actual guest `WM_COMMAND` for Game → Start. Campaign IDs `0x9c55`–`0x9c5a` are also supported. Optional `RECOIL_INJECT_COMMAND_HWND` overrides the target guest window; otherwise it resolves focused window to top-level root and then falls back to a registered top-level window.
+
+The message is placed into the existing guest message queue and passes through the guest window procedure via USER32 `GetMessageA`/`DispatchMessageA`. This is not a direct call to `0x00430740`, and it does not write any game-manager state. It is explicit, one-shot per probe run, and logs `INJECT_WM_COMMAND`.
+
+Source commits:
+- `0396cbfa9ba2feca11bd719900103d5e0c97e12c` — add WM_COMMAND queue injection and `synthetic_command_sent`.
+- `a64b8441f2057bf29145331d8a017729211bd97d` — add parsing/window-routing tests and reject invalid explicit HWNDs.
+- `663bcb48f43479e2a8fe74880cfa88eea363d6a2` — add `StopReason::MessageQueueEmpty` for deterministic cooperative return from a genuinely empty GetMessage queue.
+- `9b96096053115badc9de41d8dceb29e44c8aa413` — distinguish truly empty queue from a non-empty queue with no matching filtered message.
+
+CI runs #109–#112 all passed formatting, tests, and release build. Run #112 reports **81 tests passed, 0 failed**.
+
+### Next local test command (Fish)
+
+```fish
+set -lx RECOIL_EIP_TRACE 1
+set -lx RECOIL_INJECT_COMMAND 0x68
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe \
+  --max-steps 2000000 \
+  --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll" \
+  2>&1 | tee /tmp/recoil-singleplayer-start-trace.log
+```
+
+Expected trace starts with `INJECT_WM_COMMAND`, then should reach `SINGLE_PLAYER_START_COMMAND_ENTER` at `0x00430740). If it doesn't, inspect `CREATEWINDOW` logs and use the registered top-level guest HWND with `RECOIL_INJECT_COMMAND_HWND`. Do not treat `MessageQueueEmpty` as a crash; it is the guest's deterministic idle boundary.
+
+The user has no PC running at present. Continue static work remotely; no local runtime claims.
