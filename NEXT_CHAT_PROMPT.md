@@ -2211,3 +2211,20 @@ cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.
 Expected trace starts with `INJECT_WM_COMMAND`, then should reach `SINGLE_PLAYER_START_COMMAND_ENTER` at `0x00430740). If it doesn't, inspect `CREATEWINDOW` logs and use the registered top-level guest HWND with `RECOIL_INJECT_COMMAND_HWND`. Do not treat `MessageQueueEmpty` as a crash; it is the guest's deterministic idle boundary.
 
 The user has no PC running at present. Continue static work remotely; no local runtime claims.
+
+
+### Screen transition gates resolved as animation timers
+
+Helper `0x004630e0` is not a generic availability check. Its IAT call at `0x004630e6` is `WINMM!timeGetTime`; it converts milliseconds to seconds with float constant `0.001` at `0x004d2580`, then calls `0x00463000`.
+
+`0x00463000` updates a timeline/animation controller:
+- Null current node at controller `+0x1c` -> EAX=0.
+- Active node -> update using elapsed time and virtual callbacks.
+- Completed node -> advance to next node; active/update path returns EAX=1.
+
+This gates screen transitions:
+- `0x0042eac0`: if route flag is zero, queue fallback screen `0x004f3e70` only after child `+8)'s animation controller returns zero.
+- `0x0042ee70`: if object `+0x28` is zero, queue game screen `0x004f3eb0` only after its `+8) animation controller returns zero.
+- `0x0042ec80`: another transition path waits on an animation controller at `+0x10) before queueing `0x004f3e70`.
+
+So a delayed event can be expected animation sequencing, not a stuck manager. Commits `4f16b822d00a907cb734f1a96bf73bcf588ed59d` and `d1702685522cb0365b557ccccb7eb2e544db5af2` add the animation gate traces; the latter avoids relying on volatile ECX after helper calls.
