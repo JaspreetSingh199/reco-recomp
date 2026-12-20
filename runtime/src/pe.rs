@@ -15,11 +15,11 @@ pub(crate) enum Symbol { Name(String), Ordinal(u16) }
 pub(crate) struct ImportDll { pub(crate) name: String, pub(crate) first_thunk_rva: u32, pub(crate) symbols: Vec<Symbol> }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Rva(u32);
+pub(crate) struct Rva(pub(crate) u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FileOffset(usize);
+pub(crate) struct FileOffset(pub(crate) usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Va(u32);
+pub(crate) struct Va(pub(crate) u32);
 
 pub(crate) struct Pe<'a> {
     pub(crate) bytes: &'a [u8],
