@@ -37,9 +37,12 @@ A particularly clear caller is `0x0042e753`:
 - It calls `0x004a59e0` and branches on whether a path was found.
 - On failure it enters a dialog/retry loop beginning at `0x0042e75c`; the loop calls the game's string/dialog helpers and retries the lookup when the dialog returns the retry result.
 
-Other callers at `0x0046360b` and `0x004bfd96` also pass `ECX = 5` to the same helper. Their exact media paths and user-visible purpose still need separate confirmation.
+Other callers at `0x0046360b` and `0x004bfd96` also pass `ECX = 5` to the same helper. Their call-site structure adds important context:
 
-This is strong evidence that the retail game actively searches CD-ROM roots for `video\\intro_01.avi`. It is not yet proof of a copy-protection check: the code may be locating media on the disc, and the README explicitly documents an option to copy AVI files to the hard drive. The remaining question is why this startup path still requests a CD-ROM path and how it interacts with the installed-video option and the game's configured media root.
+- The routine beginning at `0x00463570` constructs a candidate path from two input strings, calls CRT `_stat` on that local path, and only if the file is absent calls `0x004a59e0` with `ECX = 5`. If a CD-ROM match is found, it copies the returned full path into the file object's path buffer. This is a local-file-first, CD-ROM-fallback path.
+- The routine around `0x004bfd7d` likewise calls `_stat` on its current path first; only on `_stat == -1` does it call the CD-ROM search helper. A found path is copied into the object's path buffer before the next `_stat`/open attempt.
+
+This makes the shared helper look like a general missing-file media fallback, not inherently a copy-protection check. The `0x0042e753` startup caller still explicitly asks for `video\\intro_01.avi` on a CD-ROM and displays a retry dialog if no match is found, but the README and installer component list document an AVI-to-hard-drive installation option. The leading hypothesis is now that the game cannot see the expected local video file (for example, because the AVI component was not installed, the working directory is wrong, or the local path lookup failed) and falls back to searching the disc. This is not yet proven until the local `_stat` result and actual runtime paths are captured.
 
 ## Launcher distinction
 
