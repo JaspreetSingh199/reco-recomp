@@ -320,3 +320,21 @@ cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.
 Expected new test count: 22. Confirm the retail probe executes the FS registration write and stack adjustment, then stops at the first unsupported instruction. Do not assume the next EIP or instruction count until the actual run is observed. The next retail instruction after the current supported sequence is `MOV DWORD PTR [EBP-0x18], ESP` at `0x004c6163`; implement it only after the current slice is locally verified.
 
 This remains a narrow x86 bootstrap interpreter. It does not implement general FS addressing, general memory operands, full SEH, imports, API calls, or game boot.
+
+
+## EBP-relative stack-local store — coded, local verification pending
+
+Commit `507a26d6` on `runtime/v0-bootstrap` adds the exact next retail instruction form:
+- Opcode `89 65 disp8`: `MOV DWORD PTR [EBP+sign_extended_disp8], ESP`.
+- Effective-address arithmetic is checked for overflow/underflow.
+- The write is accepted only if the full dword lies in the explicitly modeled guest stack or TEB region; unmapped writes fail closed without advancing EIP or incrementing the instruction count.
+- Added tests for a valid stack-local store and an unmapped EBP-relative store.
+- Corrected `GuestMemory::write_u32`: an earlier preflight stack-only `ok_or` accidentally rejected TEB writes before the TEB-region branch. The method now checks stack and TEB independently. This is important for the preceding `MOV FS:[0], ESP` instruction and its test.
+
+The retail disassembly supplied by the user shows:
+- `0x004c6163: 89 65 e8` — `MOV DWORD PTR [EBP-0x18], ESP`.
+- `0x004c6166: c7 45 fc 00 00 00 00` — next instruction, a stack-local immediate store, not yet implemented.
+- `0x004c616d: 6a 02` — PUSH 2.
+- `0x004c616f: ff 15 7c c5 4c 00` — indirect call through IAT; not yet implemented and requires a valid provider/call boundary.
+
+Local validation of commits `cac6f31`, `a3bc1c0`, `43dfba4`, and `507a26d` is pending. Pull latest and run `cargo fmt`, `cargo fmt --check`, `cargo test`, `cargo build --release`, and retail `boot-probe`. Expected test count is 24 if all preceding tests remain intact. Do not claim the SEH write or new stack-local store works on the retail path until locally validated. The next implementation candidate after verification is the exact `C7 45 FC imm32` stack-local immediate store; then stop before the IAT-indirect call until the call ABI and provider strategy are explicit.
