@@ -2,13 +2,15 @@
 //! execution boundary. Unsupported instructions stop cleanly; this is not a
 //! general-purpose 80386 emulator yet.
 
-use super::{dispatch::{CrtState, DispatchError, GuestCallFrame, GuestCallRegistry, ImportIdentity}, image::MappedImage, Pe};
+use super::{dispatch::{CrtState, DispatchError, GuestCallFrame, GuestCallRegistry, ImportIdentity, ProviderReturn, CRT_FMODE_GUEST_ADDRESS, CRT_COMMODE_GUEST_ADDRESS}, image::MappedImage, Pe};
 use std::collections::BTreeMap;
 use std::{fs, path::Path};
 
 const STACK_SIZE: usize = 0x1_0000;
 const TEB_BASE: u32 = 0x7ffd_e000;
 const TEB_SIZE: usize = 0x1000;
+const CRT_DATA_SIZE: usize = 0x1000;
+const CRT_DATA_BASE: u32 = 0x7ffd_c000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
@@ -57,6 +59,8 @@ struct GuestMemory {
     stack: Vec<u8>,
     teb_base: u32,
     teb: Vec<u8>,
+    crt_base: u32,
+    crt: Vec<u8>,
 }
 
 impl GuestMemory {
@@ -72,6 +76,8 @@ impl GuestMemory {
             stack: vec![0; STACK_SIZE],
             teb_base: TEB_BASE,
             teb,
+            crt_base: CRT_DATA_BASE,
+            crt: vec![0; CRT_DATA_SIZE],
         })
     }
 
@@ -90,6 +96,10 @@ impl GuestMemory {
             Self::region_offset(address, self.teb_base, self.teb.len(), 4)
         {
             &self.teb[offset..offset + 4]
+        } else if let Some(offset) =
+            Self::region_offset(address, self.crt_base, self.crt.len(), 4)
+        {
+            &self.crt[offset..offset + 4]
         } else {
             return Err(format!("unmapped guest read at {address:#010x}"));
         };
@@ -103,6 +113,10 @@ impl GuestMemory {
         }
         if let Some(offset) = Self::region_offset(address, self.teb_base, self.teb.len(), 4) {
             self.teb[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            return Ok(());
+        }
+        if let Some(offset) = Self::region_offset(address, self.crt_base, self.crt.len(), 4) {
+            self.crt[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
             return Ok(());
         }
         Err(format!("guest write is not permitted at {address:#010x}"))
@@ -202,11 +216,21 @@ impl Cpu {
             }
             0x8b => {
                 let modrm = self.fetch_u8(mapped, next)?;
-                if modrm != 0xec {
-                    return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode }));
+                match modrm {
+                    0xec => {
+                        // MOV EBP, ESP.
+                        self.state.ebp = self.state.esp;
+                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                    }
+                    0x0d | 0x15 => {
+                        // MOV ECX/EDX, DWORD PTR [absolute].
+                        let address = self.fetch_u32(mapped, next.checked_add(1).ok_or("EIP overflow")?)?;
+                        let value = mapped.read_u32_va(address)?;
+                        if modrm == 0x0d { self.state.ecx = value; } else { self.state.edx = value; }
+                        self.state.eip = next.checked_add(5).ok_or("EIP overflow")?;
+                    }
+                    _ => return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode })),
                 }
-                self.state.ebp = self.state.esp;
-                self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
             }
             0x6a => {
                 let immediate = self.fetch_u8(mapped, next)? as i8 as i32 as u32;
@@ -261,24 +285,32 @@ impl Cpu {
                 }
             }
             0x89 => {
-                // MOV r/m32, r32. Observed retail form: MOV [EBP+disp8], ESP.
+                // MOV r/m32, r32. Support observed EBP-local and CRT pointer stores.
                 let modrm = self.fetch_u8(mapped, next)?;
-                if modrm != 0x65 {
-                    return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode }));
+                match modrm {
+                    0x65 => {
+                        let displacement_byte = self.fetch_u8(mapped, next.checked_add(1).ok_or("EIP overflow")?)?;
+                        let displacement = displacement_byte as i8 as i32;
+                        let effective = if displacement >= 0 {
+                            self.state.ebp.checked_add(displacement as u32)
+                        } else {
+                            self.state.ebp.checked_sub(displacement.unsigned_abs())
+                        }.ok_or("EBP-relative address overflow")?;
+                        self.memory.write_u32(effective, self.state.esp)?;
+                        self.state.eip = next.checked_add(2).ok_or("EIP overflow")?;
+                    }
+                    0x08 => {
+                        // MOV DWORD PTR [EAX], ECX. EAX must be a mapped guest pointer.
+                        self.memory.write_u32(self.state.eax, self.state.ecx)?;
+                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                    }
+                    0x10 => {
+                        // MOV DWORD PTR [EAX], EDX. EAX must be a mapped guest pointer.
+                        self.memory.write_u32(self.state.eax, self.state.edx)?;
+                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                    }
+                    _ => return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode })),
                 }
-                let displacement_byte = self.fetch_u8(
-                    mapped,
-                    next.checked_add(1).ok_or("EIP overflow")?,
-                )?;
-                let displacement = displacement_byte as i8 as i32;
-                let effective = if displacement >= 0 {
-                    self.state.ebp.checked_add(displacement as u32)
-                } else {
-                    self.state.ebp.checked_sub(displacement.unsigned_abs())
-                }
-                .ok_or("EBP-relative address overflow")?;
-                self.memory.write_u32(effective, self.state.esp)?;
-                self.state.eip = next.checked_add(2).ok_or("EIP overflow")?;
             }
             0x83 => {
                 // ADD r/m32, imm8. The observed retail form is ADD ESP, sign-extended imm8.
@@ -328,8 +360,14 @@ impl Cpu {
                     arguments.push(self.memory.read_u32(address)?);
                 }
                 let frame = GuestCallFrame { return_address, arguments };
-                registry.invoke(identity, target, &frame, crt)
+                let result = registry.invoke(identity, target, &frame, crt)
                     .map_err(|e: DispatchError| format!("provider invocation failed: {e:?}"))?;
+                if let ProviderReturn::GuestPointer(address) = result {
+                    // The provider returns a guest VA. Validate that it points
+                    // into modeled guest memory before exposing it in EAX.
+                    self.memory.read_u32(address)?;
+                    self.state.eax = address;
+                }
                 // Provider return models CALL/RET. Cdecl arguments remain for
                 // the caller's subsequent ADD ESP, imm instruction.
                 self.state.eip = return_address;
