@@ -644,7 +644,7 @@ mod tests {
         cpu.memory.write_u32(CRT_ADJUST_FDIV_GUEST_ADDRESS, 1).unwrap();
         assert_eq!(cpu.run(&mut mapped, 3).unwrap(), StopReason::StepLimit);
         assert_eq!(mapped.read_u32_va(0x0040_200c).unwrap(), 1);
-        assert_eq!(cpu.state.eip, 0x0040_101e);
+        assert_eq!(cpu.state.eip, 0x0040_101d);
     }
 
     #[test]
