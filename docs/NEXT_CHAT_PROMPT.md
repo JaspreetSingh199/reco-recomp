@@ -381,3 +381,16 @@ No build or runtime test has been run; this is pinned-source inspection only.
 - The Recoil host integration audit now records the exact seam: native32 loads `ddraw.dll`, Recoil then calls `d3d6_attach`; D7VK must receive the DirectDraw COM object without the d3d6 hook. The optional presenter currently obtains its HWND through `d3d6_window()`, so that window helper must be replaced or the presenter bypassed for the first test. native32's `native32_on_present` callback already provides a renderer-independent DirectDraw frame-capture path.
 
 No runtime progress is implied by these checks.
+
+
+### D7VK build-helper hardening
+
+Updated `tools/build-d7vk-x86.sh` on the active branch:
+- Checkout the exact D7VK commit **before** initializing submodules, so submodules resolve to the pinned commit's gitlinks rather than the default branch's revisions.
+- Verify the existing source checkout's `origin` matches the expected D7VK repository.
+- Verify submodules are initialized at their pinned revisions.
+- Reconfigure an existing Meson build directory instead of failing on every rerun.
+- Verify the produced DLL is PE32/i386 and exposes `DirectDrawCreate`, `DirectDrawCreateEx` and `DirectDrawCreateClipper`.
+- Print the DLL SHA-256 and explicitly document that the modified DXVK D3D9 backend is statically linked into `ddraw.dll`.
+
+The updated script contents pass `bash -n` in the available shell. The actual build remains blocked because this environment lacks Meson, Wine and the i686 MinGW toolchain, and cannot resolve github.com from the shell. No build is claimed.
