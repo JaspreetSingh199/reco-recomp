@@ -1024,18 +1024,49 @@ fn open_guest_path(
     mode_string: &str,
     asset_root: Option<&Path>,
 ) -> Result<Option<OpenGuestFile>, DispatchError> {
-    let Some(relative) = guest_relative_path(path) else {
-        return Ok(None);
-    };
     let temp_root = std::env::var("RECOIL_RUNTIME_FS")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/tmp/recoil-runtime-fs"));
-    let mut host_path = temp_root.join(&relative);
-    if mode_string.contains('r') && !host_path.exists() {
+    open_guest_path_in_root(path, mode_string, asset_root, &temp_root)
+}
+
+fn open_guest_path_in_root(
+    path: &str,
+    mode_string: &str,
+    asset_root: Option<&Path>,
+    temp_root: &Path,
+) -> Result<Option<OpenGuestFile>, DispatchError> {
+    let Some(relative) = guest_relative_path(path) else {
+        return Ok(None);
+    };
+    let temp_path = temp_root.join(&relative);
+    let mut host_path = temp_path.clone();
+    let write_intent = mode_string.contains('w')
+        || mode_string.contains('a')
+        || mode_string.contains('+');
+    // Read and append modes consume existing asset contents. Writable modes
+    // must first create a private runtime copy; only plain reads may open the
+    // retail asset directly.
+    if (mode_string.contains('r') || mode_string.contains('a')) && !temp_path.exists() {
         if let Some(root) = asset_root {
             let candidate = root.join(&relative);
-            if candidate.exists() {
-                host_path = candidate;
+            if candidate.is_file() {
+                if write_intent {
+                    if let Some(parent) = temp_path.parent() {
+                        std::fs::create_dir_all(parent).map_err(|error| {
+                            DispatchError::GuestIo(format!(
+                                "cannot create runtime copy parent directory: {error}"
+                            ))
+                        })?;
+                    }
+                    std::fs::copy(&candidate, &temp_path).map_err(|error| {
+                        DispatchError::GuestIo(format!(
+                            "cannot copy asset into runtime filesystem for writing: {error}"
+                        ))
+                    })?;
+                } else {
+                    host_path = candidate;
+                }
             }
         }
     }
@@ -1090,12 +1121,22 @@ fn open_create_file(
     disposition: u32,
     asset_root: Option<&Path>,
 ) -> Result<Option<OpenGuestFile>, DispatchError> {
-    let Some(relative) = guest_relative_path(path) else {
-        return Ok(None);
-    };
     let temp_root = std::env::var("RECOIL_RUNTIME_FS")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/tmp/recoil-runtime-fs"));
+    open_create_file_in_root(path, desired_access, disposition, asset_root, &temp_root)
+}
+
+fn open_create_file_in_root(
+    path: &str,
+    desired_access: u32,
+    disposition: u32,
+    asset_root: Option<&Path>,
+    temp_root: &Path,
+) -> Result<Option<OpenGuestFile>, DispatchError> {
+    let Some(relative) = guest_relative_path(path) else {
+        return Ok(None);
+    };
     let temp_path = temp_root.join(&relative);
     let asset_path = asset_root.map(|root| root.join(&relative));
     let temp_exists = temp_path.is_file();
@@ -1163,6 +1204,15 @@ fn open_create_file(
                 return Ok(None);
             }
             let target = if temp_exists {
+                temp_path
+            } else if want_write {
+                let source = asset_path.as_ref().unwrap();
+                create_parent(&temp_path)?;
+                std::fs::copy(source, &temp_path).map_err(|error| {
+                    DispatchError::GuestIo(format!(
+                        "cannot copy asset into runtime filesystem for writing: {error}"
+                    ))
+                })?;
                 temp_path
             } else {
                 asset_path.unwrap()
@@ -1236,11 +1286,22 @@ fn open_create_file(
             }
         }
         5 => {
-            // TRUNCATE_EXISTING: require existing file and truncate.
+            // TRUNCATE_EXISTING: require an existing logical file, but truncate
+            // only a runtime-owned copy when the source is a retail asset.
             if !exists {
                 return Ok(None);
             }
-            create_parent(&temp_path)?;
+            if !temp_exists && asset_exists {
+                let source = asset_path.as_ref().unwrap();
+                create_parent(&temp_path)?;
+                std::fs::copy(source, &temp_path).map_err(|error| {
+                    DispatchError::GuestIo(format!(
+                        "cannot copy asset into runtime filesystem for truncation: {error}"
+                    ))
+                })?;
+            } else {
+                create_parent(&temp_path)?;
+            }
             let mut options = OpenOptions::new();
             options.write(true).truncate(true);
             if want_read {
@@ -8906,6 +8967,107 @@ mod tests {
             registry.invoke(&get_sub, 0x7ffe_0284, &frame(vec![root, 0]), &mut crt),
             Ok(ProviderReturn::U32(0))
         );
+    }
+
+    #[test]
+    fn writable_asset_opens_are_redirected_to_runtime_filesystem() {
+        let unique = format!(
+            "recoil_asset_write_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let asset_root = std::env::temp_dir().join(format!("{unique}_assets"));
+        let temp_root = std::env::temp_dir().join(format!("{unique}_runtime"));
+        let guest_path = format!("C:\\{unique}\\asset.bin");
+        let relative = guest_relative_path(&guest_path).unwrap();
+        let asset_path = asset_root.join(&relative);
+        let runtime_path = temp_root.join(&relative);
+        std::fs::create_dir_all(asset_path.parent().unwrap()).unwrap();
+        std::fs::write(&asset_path, b"retail-original").unwrap();
+
+        // Plain reads may use the immutable retail asset directly.
+        let read = open_guest_path_in_root(&guest_path, "r", Some(&asset_root), &temp_root)
+            .unwrap()
+            .expect("read-only asset open should succeed");
+        assert_eq!(read.path, asset_path);
+        drop(read);
+        assert!(!runtime_path.exists());
+
+        // r+ must copy first and never expose the retail file as writable.
+        let mut update = open_guest_path_in_root(&guest_path, "r+", Some(&asset_root), &temp_root)
+            .unwrap()
+            .expect("read/write asset open should succeed");
+        assert_eq!(update.path, runtime_path);
+        update.file.seek(SeekFrom::Start(0)).unwrap();
+        update.file.write_all(b"runtime-change").unwrap();
+        drop(update);
+        assert_eq!(std::fs::read(&asset_path).unwrap(), b"retail-original");
+        assert_eq!(&std::fs::read(&runtime_path).unwrap()[..14], b"runtime-change");
+
+        // Append modes must preserve the retail asset contents in a private copy.
+        let append_guest_path = format!("C:\\{unique}\\append.bin");
+        let append_relative = guest_relative_path(&append_guest_path).unwrap();
+        let append_asset = asset_root.join(&append_relative);
+        let append_runtime = temp_root.join(&append_relative);
+        std::fs::write(&append_asset, b"before").unwrap();
+        let mut append = open_guest_path_in_root(
+            &append_guest_path,
+            "a",
+            Some(&asset_root),
+            &temp_root,
+        )
+        .unwrap()
+        .expect("append asset open should succeed");
+        assert_eq!(append.path, append_runtime);
+        append.file.write_all(b"-after").unwrap();
+        drop(append);
+        assert_eq!(std::fs::read(&append_asset).unwrap(), b"before");
+        assert_eq!(std::fs::read(&append_runtime).unwrap(), b"before-after");
+
+        // Win32 OPEN_EXISTING with write access must copy before opening.
+        let second_guest_path = format!("C:\\{unique}\\second.bin");
+        let second_relative = guest_relative_path(&second_guest_path).unwrap();
+        let second_asset = asset_root.join(&second_relative);
+        let second_runtime = temp_root.join(&second_relative);
+        std::fs::write(&second_asset, b"second-original").unwrap();
+        let opened = open_create_file_in_root(
+            &second_guest_path,
+            0xc000_0000,
+            3,
+            Some(&asset_root),
+            &temp_root,
+        )
+        .unwrap()
+        .expect("writable OPEN_EXISTING should succeed");
+        assert_eq!(opened.path, second_runtime);
+        drop(opened);
+        assert_eq!(std::fs::read(&second_asset).unwrap(), b"second-original");
+
+        // TRUNCATE_EXISTING must truncate the runtime copy, not the asset.
+        let third_guest_path = format!("C:\\{unique}\\third.bin");
+        let third_relative = guest_relative_path(&third_guest_path).unwrap();
+        let third_asset = asset_root.join(&third_relative);
+        let third_runtime = temp_root.join(&third_relative);
+        std::fs::write(&third_asset, b"third-original").unwrap();
+        let truncated = open_create_file_in_root(
+            &third_guest_path,
+            0x4000_0000,
+            5,
+            Some(&asset_root),
+            &temp_root,
+        )
+        .unwrap()
+        .expect("TRUNCATE_EXISTING on asset should succeed through a copy");
+        assert_eq!(truncated.path, third_runtime);
+        drop(truncated);
+        assert_eq!(std::fs::read(&third_asset).unwrap(), b"third-original");
+        assert_eq!(std::fs::metadata(&third_runtime).unwrap().len(), 0);
+
+        let _ = std::fs::remove_dir_all(asset_root);
+        let _ = std::fs::remove_dir_all(temp_root);
     }
 
     #[test]
