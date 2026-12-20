@@ -7,7 +7,7 @@ mod pe;
 
 use compat::{ExportBinding, ImportRegistry, ImportSymbol, ProviderKind, ResolveError};
 use image::MappedImage;
-use pe::{ExportResolution, Pe, Symbol};
+use pe::{ExportResolution, FileOffset, Pe, Rva, Symbol, Va};
 use std::{collections::BTreeMap, env, fs, path::Path};
 
 fn subsystem(d: &str) -> (&'static str, &'static str) {
