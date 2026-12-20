@@ -20,6 +20,7 @@ The installer metadata is InstallShield 3-era:
 - Script strings expose selectable components for HW Texture Files, SW Texture Files, several sound formats, and AVI Files.
 - `ReadMe.txt` says the AVI files can be copied to the hard drive during installation; it specifically recommends this for slow CD-ROM drives.
 - `Video.tar.gz` contains `Video/intro_01.avi` (20,188,862 bytes) plus the other mission and logo videos.
+- Static string inventory of the 235 MiB `data1.cab` InstallShield cabinet also contains `intro_01.avi`, the other mission/logo AVI names, a `video` directory marker, the ZBD world/animation/texture assets, and sound packs. This confirms the installer cabinet knows about these media/assets, but string scanning is not a substitute for extracting the cabinet or proving which components are selected by a Typical install.
 
 ## Main-game CD-ROM discovery path
 
