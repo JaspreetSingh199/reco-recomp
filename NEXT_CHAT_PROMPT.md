@@ -1687,7 +1687,7 @@ The uploaded main PE's missing-media branch at `0x0042e75c` has now been traced 
 - The wrapper reaches `0x004a5b60`, which calls imported `FormatMessageA` (IAT VA `0x004cc0f4`) with flags `0x900` including `FORMAT_MESSAGE_FROM_HMODULE`, using module handle global `0x0056b670`.
 - Module initialization at `0x004a5ad0` calls `LoadLibraryA` with a module-name pointer supplied in ECX, stores the handle at `0x0056b670`, and resolves export name `ZLocGetID` at VA `0x004e2ff8` through `GetProcAddress`. The resulting function pointer is stored at `0x0056b568`.
 - `0x004a5b20` calls that pointer; `0x004a5b40` passes the supplied ID through `ZLocGetID` and then formats the returned message ID via `FormatMessageA`.
-- Main PE contains literal `MESSAGES.DLL` at VA `0x004dadc0`. Exact module-name construction/path and DLL message-table contents are not yet recovered.
+- Caller `0x0042e602` sets ECX to VA `0x004dcbc0`, the exact string `MESSAGES.DLL`, before calling the loader. It is passed to `LoadLibraryA` as a relative module name; the actual resolved file path is not yet known. The DLL message-table contents are not yet recovered.
 - Thus `0x0901` is a game message identifier routed through the localization export, not a confirmed RT_DIALOG/RT_STRING resource ID in the main EXE. Do not claim the human-readable prompt text until MESSAGES.DLL is extracted/read.
 - Caller passes the formatted text, a separate buffer and owner/window handle `[0x004f3eec]` to an indirect dialog function. The retry branch compares its result to 1 and retries the media scan on equality; exact dialog function identity and button labels remain unconfirmed.
 
