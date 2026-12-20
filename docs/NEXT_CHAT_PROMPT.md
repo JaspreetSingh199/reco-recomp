@@ -214,3 +214,17 @@ The uploaded files are mounted in the execution runtime, including `/mnt/data/Re
 - `build/recoil.exe --run` opens the Recoil launcher.
 - The game reaches the main menu; ideally also the first mission with input/rendering.
 - Exact tested commands and environment are documented.
+
+
+## 2026-12-20 — exact baseline/toolkit pin verified
+
+A follow-up GitHub commit search resolved the toolkit ambiguity:
+
+- Upstream Recoil baseline: `sp00nznet/recoil-recomp@92ed7cec257e0a14520396063dc88e06be6415ce`.
+- Exact pcrecomp revision used by upstream's fresh-clone setup proof: `sp00nznet/pcrecomp@a23ba8b9f765946714590b475222050608df9bfa` (commit message: DirectDraw2 / Direct3D2 / Device2 / Texture2 support for Recoil, PR #267).
+- Upstream Recoil commit `5f33b8bd6e68379b3dc113727db4ce2ad8421562` explicitly records that setup was proven from a fresh clone on plain pcrecomp main at `a23ba8b`; the later README repeats that pin.
+- pcrecomp's inspected later main was `5c61db4c98cded9c79acb5ff98dea9b907527f4b` (Dec 18), but do **not** substitute it for the proven setup pin without a regression build. Use exact `a23ba8b9f765946714590b475222050608df9bfa` for the first reproducible baseline.
+
+The upstream repository's latest commit at the inspected point remains `92ed7cec257e0a14520396063dc88e06be6415ce` (Dec 13). No later Recoil commits were found in the repository commit search.
+
+No runtime/build progress is implied by this source-pin discovery. Windows build and launch remain outstanding.
