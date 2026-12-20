@@ -1634,3 +1634,16 @@ The user's PC remains unavailable. Continue safe static analysis and remote docu
 - This documentation-only series is four commits ahead of the prior handoff HEAD `0dbccbdc7e6d9315d8352fd30f9b67fc9084bab7`; no runtime source files changed.
 - No push-triggered workflow runs were returned for the latest documentation commit. The last recorded runtime-code validation remains the successful workflow on `d570d3af` (78 tests passed, release build passed).
 - Verified the new research document and README link on `runtime/v0-bootstrap`. `main` remains untouched.
+
+
+### CD lookup refinement — local-first fallback
+
+Follow-up disassembly of the other callers refined the interpretation:
+- The routine beginning at `0x00463570` first calls CRT `_stat` on its locally constructed file path. Only when that lookup fails does it call `0x004a59e0` with `ECX = 5` and copy a found CD-ROM path into the file object's path buffer.
+- The routine around `0x004bfd7d` follows the same local-`_stat`-first, CD-ROM-fallback pattern.
+- Therefore the shared helper is a general missing-file media fallback, not inherently a copy-protection check.
+- For the startup path, the leading hypothesis is now that the game cannot find local `video\\intro_01.avi` (AVI component absent, wrong working directory, or failed local path lookup), then searches CD-ROM roots. This remains a hypothesis until runtime logging captures the local `_stat` result and exact candidate paths.
+
+Updated evidence is in `runtime/docs/RETAIL_CD_MEDIA_LOOKUP.md`.
+
+Latest branch HEAD after this refinement: `0ce62cdd358686511686fffcc3e881189f6df320` (documentation-only). No runtime source changes; `main` untouched.
