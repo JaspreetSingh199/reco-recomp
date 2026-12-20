@@ -2,10 +2,10 @@
 
 Updated: 2026-12-20
 Target repository: https://github.com/JaspreetSingh199/reco-recomp
-Active branch: `experiment/linux-native-win32hle`
+Active branch: `experiment/recomp-d7vk-linux`
 Base branch: `main`
 
-## Current verified GitHub state
+## Historical bootstrap state (preserved; see latest active-direction section below)
 
 The target repository was previously empty. The GitHub Contents API now successfully created the first commit, so the repository is bootstrapped and writes work.
 
