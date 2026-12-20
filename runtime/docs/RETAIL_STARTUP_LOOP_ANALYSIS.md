@@ -351,7 +351,7 @@ The six campaign handlers at `0x00431270` through `0x00431310` each:
 - Call `0x0042e4d0` with a campaign selector value 1 through 6.
 - Pass that child object as the event object argument.
 
-`0x0042e4d0` first runs the manager update path at `0x0042e490`, then stores one argument in manager `+0x14c` and calls the campaign transition helper at `0x00417770` on the global campaign object `0x004f0cc0`. The precise downstream mission-load sequence still needs analysis.
+`0x0042e4d0` first runs the manager update path at `0x0042e490`, then stores argument 3 in manager `+0x14c` and calls the campaign-state setter at `0x00417770` on global object `0x004f0cc0`. That setter writes the campaign selector (argument 1) to global `+0xdc` (`0x004f0d9c`) and the event object (argument 4) to global `+0xe0` (`0x004f0da0`). The precise downstream mission-load sequence still needs analysis.
 
 ### New trace instrumentation
 
@@ -362,3 +362,10 @@ Commit `95410d3` adds:
 - `SCREEN_EVENT_REQUEST` and `SCREEN_EVENT_MANAGER_REFRESH_RETURN` around `0x0042e4d0) and its return from `0x0042e490`.
 
 This trace can now distinguish the normal Start command, multiplayer command, and direct campaign selection. It does not synthesize a WM_COMMAND or force a screen transition.
+
+
+The post-call state fields for the campaign singleton are:
+- `0x004f0d9c` (`0x004f0cc0 + 0xdc`): campaign selector 1–6, written by `0x00417770` from its first stack argument.
+- `0x004f0da0` (`0x004f0cc0 + 0xe0`): campaign event object pointer, written by `0x00417770` from its second stack argument.
+
+Commit `4ffecd0` adds `CAMPAIGN_STATE_UPDATED` at `0x0042e512) to log both fields after the setter returns, along with the event object's vtable and manager screen/pending state. This is a post-call guest-memory observation; no state is synthesized.
