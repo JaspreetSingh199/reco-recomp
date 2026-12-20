@@ -1414,3 +1414,29 @@ The docs-only 23bffa4b commit was queued for the same workflow at the time of th
 4. Only investigate/implement OLE32/DirectPlay if the new trace reaches 0x430d80/0x430da2.
 5. Add focused tests for message pump, DirectDraw, GDI, resource parsing, and glyph rendering. DrawTextA still measures text but does not rasterize glyphs.
 6. Keep retail asset writes isolated. Never modify the uploaded retail executable, game assets, saves, Wine prefix, or main branch without explicit approval.
+
+
+## Follow-up static lead — screen activation callback — 2026-12-20
+
+Commit 187b8ed6 adds the next set of EIP watchpoints and updates runtime/docs/RETAIL_STARTUP_LOOP_ANALYSIS.md.
+
+New disassembly finding from the uploaded retail executable:
+
+- 0x409180 is a likely screen-activation callback.
+- It calls 0x4434b0 with app manager 0x004f3ca8 and activation value 1.
+- It sets global 0x004f3d7c = 1.
+- It queues an event through 0x443160 with object pointer 0x004f3e78.
+- Adjacent 0x409160 appears to be the deactivation counterpart.
+- 0x430250 constructs a screen-like object through 0x4437d0 using the string "recoil" at 0x004dcd4c.
+
+This is a stronger static candidate for the missing initial screen event than the DirectPlay poller. It remains a hypothesis until a runtime trace shows 0x409180 executing naturally. The CPU EIP trace now watches 0x409160/0x409180/0x4091a5, 0x430250/0x430277 and the screen manager/event functions, and logs globals 0x004f3d7c and 0x004f3e78.
+
+Latest branch HEAD at this update: 187b8ed6f114980828f6586c709a71a26c68d925.
+
+Latest code validation:
+- GitHub Actions "Recoil runtime": success.
+- rustfmt verification: success.
+- Tests: 78 passed, 0 failed.
+- Release build: success.
+
+Next test when the PC is available: run RECOIL_API_TRACE=1 and RECOIL_EIP_TRACE=1 and check whether 0x409180 runs, whether 0x443160 increments the app event count at +0x144, and whether current screen index +0xc8 changes from -1. Do not invoke the callback artificially.
