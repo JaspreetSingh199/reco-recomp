@@ -2,7 +2,7 @@
 //! execution boundary. Unsupported instructions stop cleanly; this is not a
 //! general-purpose 80386 emulator yet.
 
-use super::{dispatch::{CrtState, DispatchError, GuestCallFrame, GuestCallRegistry, ImportIdentity, ProviderReturn, CRT_FMODE_GUEST_ADDRESS, CRT_COMMODE_GUEST_ADDRESS}, image::MappedImage, Pe};
+use super::{dispatch::{CrtState, DispatchError, GuestCallFrame, GuestCallRegistry, ImportIdentity, ProviderReturn, CRT_FMODE_GUEST_ADDRESS, CRT_COMMODE_GUEST_ADDRESS, CRT_ADJUST_FDIV_GUEST_ADDRESS}, image::MappedImage, Pe};
 use std::collections::BTreeMap;
 use std::{fs, path::Path};
 
@@ -229,6 +229,11 @@ impl Cpu {
                         if modrm == 0x0d { self.state.ecx = value; } else { self.state.edx = value; }
                         self.state.eip = next.checked_add(5).ok_or("EIP overflow")?;
                     }
+                    0x08 => {
+                        // MOV ECX, DWORD PTR [EAX]. EAX is a guest pointer.
+                        self.state.ecx = self.memory.read_u32(self.state.eax)?;
+                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                    }
                     _ => return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode })),
                 }
             }
@@ -309,6 +314,12 @@ impl Cpu {
                         self.memory.write_u32(self.state.eax, self.state.edx)?;
                         self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
                     }
+                    0x0d => {
+                        // MOV DWORD PTR [absolute], ECX. Enforce image section write permissions.
+                        let address = self.fetch_u32(mapped, next.checked_add(1).ok_or("EIP overflow")?)?;
+                        mapped.write_u32_va(address, self.state.ecx)?;
+                        self.state.eip = next.checked_add(5).ok_or("EIP overflow")?;
+                    }
                     _ => return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode })),
                 }
             }
@@ -325,6 +336,12 @@ impl Cpu {
             }
             0x90 => {
                 self.state.eip = next;
+            }
+            0xa1 => {
+                // MOV EAX, DWORD PTR [absolute] (moffs32).
+                let address = self.fetch_u32(mapped, next)?;
+                self.state.eax = mapped.read_u32_va(address)?;
+                self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
             }
             0xff => {
                 // CALL r/m32, restricted to the observed absolute indirect form
@@ -465,6 +482,7 @@ pub fn probe_file(path: &str, max_steps: usize) -> Result<(), String> {
     for (name, address) in [
         ("_fmode", CRT_FMODE_GUEST_ADDRESS),
         ("_commode", CRT_COMMODE_GUEST_ADDRESS),
+        ("_adjust_fdiv", CRT_ADJUST_FDIV_GUEST_ADDRESS),
     ] {
         match cpu.read_guest_u32(address) {
             Ok(value) => println!("CRT guest {name} [{address:#010x}] = {value:#010x}"),
@@ -597,11 +615,14 @@ mod tests {
         let code = [
             0x8b, 0x0d, 0x00, 0x20, 0x40, 0x00, 0x89, 0x08,
             0x8b, 0x15, 0x04, 0x20, 0x40, 0x00, 0x89, 0x10,
+            0xa1, 0x08, 0x20, 0x40, 0x00, 0x8b, 0x08,
+            0x89, 0x0d, 0x0c, 0x20, 0x40, 0x00,
         ];
         let mut mapped = image(&code);
         mapped.bytes.resize(0x3000, 0);
         mapped.bytes[0x2000..0x2004].copy_from_slice(&0x4000u32.to_le_bytes());
         mapped.bytes[0x2004..0x2008].copy_from_slice(&0x1234u32.to_le_bytes());
+        mapped.bytes[0x2008..0x200c].copy_from_slice(&CRT_ADJUST_FDIV_GUEST_ADDRESS.to_le_bytes());
         mapped.sections.push(MappedSection {
             name: ".data".into(),
             rva: 0x2000,
@@ -619,7 +640,11 @@ mod tests {
         cpu.state.eax = CRT_COMMODE_GUEST_ADDRESS;
         assert_eq!(cpu.run(&mut mapped, 2).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.read_guest_u32(CRT_COMMODE_GUEST_ADDRESS).unwrap(), 0x1234);
-        assert_eq!(cpu.state.eip, 0x0040_1010);
+
+        cpu.memory.write_u32(CRT_ADJUST_FDIV_GUEST_ADDRESS, 1).unwrap();
+        assert_eq!(cpu.run(&mut mapped, 3).unwrap(), StopReason::StepLimit);
+        assert_eq!(mapped.read_u32_va(0x0040_200c).unwrap(), 1);
+        assert_eq!(cpu.state.eip, 0x0040_101e);
     }
 
     #[test]
