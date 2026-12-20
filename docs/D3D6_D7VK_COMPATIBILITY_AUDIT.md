@@ -193,3 +193,47 @@ These are important compatibility risks for Recoil:
 Do not implement a bespoke provider abstraction first. The shortest meaningful proof is to build the pinned D7VK + its matching DXVK D3D9 dependency, then run a small DirectDraw2/IDirect3D2 harness under Wine. If the COM/API and pixel behavior pass, the integration can likely be much thinner than the previous generic provider design.
 
 If the D7VK/DXVK pair fails a required Recoil behavior, patch the smallest missing behavior in the D7VK layer or keep the legacy pcrecomp path. Do not fork the entire graphics stack preemptively.
+
+
+## Recoil host integration seam (source-confirmed)
+
+Further inspection of the pinned Recoil host and pcrecomp native32 source identifies the smallest host-side change and the remaining presenter dependency.
+
+### DirectDraw loading path
+
+- Recoil's `shim_DirectDrawCreate` calls `native32_shim("DirectDrawCreate")` and then calls `d3d6_attach` on the returned DirectDraw object.
+- pcrecomp native32's `ddraw_create` resolves `DirectDrawCreate` from `LoadLibraryA("ddraw.dll")`, calls it, then applies its own DirectDraw vtable fixes.
+- Therefore placing the built 32-bit D7VK `ddraw.dll` in the recomp host's application directory should put D7VK in the DirectDraw load path under normal Windows DLL search order. D7VK then attempts to load `ddraw_.dll` as an explicit proxy, otherwise the system `ddraw.dll` (under Wine, Wine's DirectDraw implementation).
+- The D7VK object is then additionally patched by native32's `dd_fix` for QueryInterface/CreateSurface. This hook-on-hook chain must be tested; do not assume it is harmless merely because both projects support vtable wrapping.
+
+### Minimal graphics-host replacement
+
+The first experiment should not rewrite the host:
+1. Keep the lifted guest, native32 loader, CD-check shim, game folder, input, sound and registry behavior unchanged.
+2. Remove the Recoil host's `d3d6_attach` call so pcrecomp no longer intercepts the IDirect3D2 interface ahead of D7VK.
+3. Stop linking pcrecomp GPU3D/D3D6 for this experiment. D7VK owns the Direct3D compatibility layer and bundled DXVK D3D9/Vulkan backend.
+4. Keep the legacy renderer build as a separate fallback configuration/branch.
+5. Retain native32's `native32_on_present` callback for frame capture. It observes the DirectDraw surface presented to the primary (or primary after Flip) and can lock/read it without relying on GPU3D.
+6. Revisit the optional pcrecomp presenter separately. Recoil currently calls `d3d6_window()` to obtain the game HWND and calls `d3d6_resized()` from its subclassed window procedure. Those functions disappear with d3d6.
+
+### Window/presenter options
+
+For the first D7VK bring-up, the lowest-risk option is to leave the game's own windowing/presentation alone and temporarily disable the extra pcrecomp presenter UI. This avoids blocking the graphics proof on window discovery.
+
+If retaining the F10/F11/recoil.ini presenter features, obtain the HWND independently. Candidate mechanisms, in order:
+- Capture the HWND passed to `IDirectDraw::SetCooperativeLevel` by a narrowly scoped native32/host hook, including the IDirectDraw2 interface returned by QueryInterface.
+- If that is too invasive, enumerate this process's top-level windows when the first `PeekMessageA` occurs and identify the actual Recoil render window using class/title/visibility/ownership evidence.
+- Do not keep a dummy `d3d6_window()` or assume the window is the first visible process window.
+
+The current host's `on_present` screenshot callback already locks the presented DirectDraw surface and writes a BMP. The current screenshot thread prefers `gpu3d_shot` when GPU3D is active; that branch must be removed or guarded for D7VK mode, otherwise it will reference a renderer that is no longer linked.
+
+### GDI/MFC compatibility warning
+
+D7VK's pinned README explicitly warns that games mixing DirectDraw/Direct3D with GDI may not work properly. Recoil's MFC launcher and host window procedure make this a real risk. Validate these stages independently:
+- MFC launcher/dialog before Direct3D device creation.
+- DirectDraw surface and blit behavior.
+- D3D scene rendering.
+- GDI/dialog transitions while a D3D device exists.
+- Return from dialogs to the scene and final presentation.
+
+This warning is a reason to build the Recoil-specific harness and then test the actual launcher/menu; it is not proof Recoil is incompatible.
