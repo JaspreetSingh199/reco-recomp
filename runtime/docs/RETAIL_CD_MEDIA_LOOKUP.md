@@ -77,8 +77,26 @@ When local runtime access is available:
 
 No executable was run during this static investigation, and no retail file, Wine prefix, or user installation was modified.
 
-## Dialog/resource-ID caution
+## Dialog/localization call-path result — 2026-12-21
 
-A resource-tree dump of the main PE shows resource type 5 (RT_DIALOG) contains dialog resource ID `0x91`, whose decoded template begins with the caption `Pickup Parameters`; this is not the missing-media prompt. Resource type 6 (RT_STRING) in this executable exposes a single string-block resource ID `0x0d`, not `0x91`. Therefore the earlier handoff's `0x0901` should be treated as an unverified code/helper argument, not as a confirmed RT_STRING resource ID. The executable also contains the literal `MESSAGES.DLL`, suggesting an external message resource/module may be involved, but the exact dialog text source remains unresolved.
+Static disassembly of the uploaded main PE now resolves the missing-media dialog's message lookup path.
 
-Next, inspect the call path at `0x0042e75c` and determine whether it calls a message helper, loads a string from `MESSAGES.DLL`, or constructs a standard Windows dialog. Do not infer the prompt text from unrelated dialog resources.
+At the failure branch in `0x0042e75c`:
+
+- `0x0042e762` loads `ECX = 0x0901`.
+- `0x0042e767` calls `0x004a5bf0`.
+- `0x004a5bf0` calls `0x004a5b60`, which invokes the imported `FormatMessageA` at IAT VA `0x004cc0f4`, using `FORMAT_MESSAGE_FROM_HMODULE` (flags `0x900`) and the module handle stored at `0x0056b670`.
+- The module handle is initialized by `0x004a5ad0`: it calls imported `LoadLibraryA` with the module-name pointer supplied in ECX, stores the handle at `0x0056b670`, then calls imported `GetProcAddress` for the export name at `0x004e2ff8`.
+- The exact string at `0x004e2ff8` is `ZLocGetID`; the resolved function pointer is stored at `0x0056b568`.
+- `0x004a5b20` invokes that function pointer. `0x004a5b40` first passes its input through `ZLocGetID`, then passes the returned message identifier to the FormatMessage wrapper.
+- The executable contains the literal `MESSAGES.DLL` at VA `0x004dadc0`. The exact module-name argument/path and the DLL's actual message-table contents have not yet been recovered.
+
+Interpretation:
+- `0x0901` is a game message identifier passed through the localization export `ZLocGetID`; it is not established as an RT_DIALOG or RT_STRING resource ID in the main executable.
+- The final text is formatted from the loaded module's message resources through `FormatMessageA`. This is a message-table/localization path, not a direct `LoadStringA` lookup in the main EXE.
+- At `0x0042e75c`, the caller passes the formatted message pointer, a separately prepared buffer, and owner/window handle `[0x004f3eec]` to an indirect dialog function. The exact function identity and button/result semantics still need confirmation from the IAT mapping or runtime trace.
+- The retry branch compares the dialog result with 1 and retries the CD lookup when equal. This establishes the observed branch condition, but do not label the button “Retry” until the dialog implementation and message text are recovered.
+
+The earlier RT_DIALOG/RT_STRING caution remains valid. This new disassembly narrows the external message source but does not reveal the human-readable prompt because the MESSAGES.DLL payload has not yet been extracted or inspected.
+
+No executable was run. No installer, retail binary, Wine prefix, or user installation was modified.
