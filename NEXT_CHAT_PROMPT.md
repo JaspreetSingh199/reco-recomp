@@ -90,13 +90,14 @@ The tested Recoil.exe is PE32/i386, image base `0x00400000`, entry RVA `0x000C61
 
 Do not import upstream recomp code as the foundation. Do not modify the retail executable, original ISO, existing Wine prefixes, or the separate `reco-1999` research checkout. Preserve all user changes.
 
-## PE32 image-mapping MVP — coded, local verification pending
+## PE32 image-mapping MVP — locally verified 2026-12-20
 
 Branch: `runtime/v0-bootstrap`.
 
 Commits after the pushed baseline:
 - `55bb298324609053ee8faa014091af3471b553a7` — adds `runtime/src/image.rs` with a preferred-base flat PE32 image mapper.
 - `5ec0b0a10d984d100f3e42cae49e0ccd61aacdfd` — adds the `map-pe` CLI command.
+- `d7eb6af1b73e1d56d2a885290a2a8c049a91ecf4` — declares/imports the image mapper module after the initial CLI commit omitted the wiring.
 
 Run from `~/Desktop/HW/reco-recomp/runtime`:
 
@@ -124,6 +125,6 @@ Important limits (not implemented yet):
 - No import/IAT resolution or DLL loading.
 - No page protection enforcement, TLS, PEB/TEB, process startup, x86 execution, or entrypoint invocation.
 - The mapper reuses the existing PE parser; it does not resolve the parser-hardening findings from the prior audit.
-- The code has been written to the remote branch, but **has not yet been built or run locally** in the user's checkout. Do not report it as compiling or working until the user runs the commands above.
+- The user pulled commit `d7eb6af` and locally verified the mapper on the retail executable. `cargo fmt --check`, `cargo test` (8 passed), `cargo build --release`, and `cargo run --release -- map-pe ...` all completed successfully. The output reported preferred base `0x00400000`, mapped size `0x3c9000`, entrypoint RVA `0x000c6140` / VA `0x004c6140`, and four mapped sections (`.text`, `.rdata`, `.data`, `.rsrc`). The user's `cargo fmt` left a formatting-only modification in local `runtime/src/main.rs`; preserve it. There are non-fatal dead-code warnings in `main.rs` and `compat.rs`.
 
-Next vertical slice after local verification: implement explicit import/IAT binding metadata and a fail-closed unresolved-import report for the mapped image. Then define the guest execution boundary. Keep scope focused on reaching a real entrypoint; defer exhaustive adversarial testing and full API coverage.
+Next vertical slice: implement explicit import/IAT slot metadata and a fail-closed binding plan. Validate every IAT slot RVA against the mapped image, retain exact DLL/name-or-ordinal identity, and do not write any IAT entry unless every required symbol has an explicitly registered provider. Initially the registry is empty, so the expected result is a clear blocked report, not fabricated bindings. Then define the guest execution boundary. Keep scope focused on reaching a real entrypoint; defer exhaustive adversarial testing and full API coverage.
