@@ -2115,3 +2115,12 @@ Source commit `95410d369bd8e35dc07019d719945973e92f2c0c` adds trace points for:
 5. Keep main untouched, don't modify retail assets or Wine prefix, and don't synthesize guest manager state.
 
 User's PC is unavailable. Continue static analysis/source implementation remotely; do not ask for a runtime trace until user says the PC is available.
+
+
+### Campaign-state field mapping correction
+
+The setter at `0x00417770` writes:
+- `[0x004f0cc0 + 0xe0]` = second stack argument, the event object pointer.
+- `[0x004f0cc0 + 0xdc]` = first stack argument, the campaign selector 1–6.
+
+So campaign selector is at absolute `0x004f0d9c`; campaign event object is at `0x004f0da0`. Source commit `4ffecd0f172298c84a694d11762b4af197d38623` adds `CAMPAIGN_STATE_UPDATED` after the setter returns to log those actual guest values, object vtable, and screen-manager state.
