@@ -3095,9 +3095,27 @@ impl Cpu {
     ) -> Result<StopReason, String> {
         let trace = std::env::var_os("RECOIL_EIP_TRACE").is_some();
         let mut trace_counts: std::collections::BTreeMap<u32, u64> = std::collections::BTreeMap::new();
+        let mut last_screen = self.read_mem(mapped, 0x004f_3d70, 4).unwrap_or(0);
+        let mut last_pending = self.read_mem(mapped, 0x004f_3dec, 4).unwrap_or(0);
+        let mut last_manager_event = self.read_mem(mapped, 0x004f_3d6c, 4).unwrap_or(0);
         for _ in 0..max_steps {
+            let before_eip = self.state.eip;
             if trace {
-                let eip = self.state.eip;
+                let eip = before_eip;
+                let rd = |a: u32| self.read_mem(mapped, a, 4).unwrap_or(0);
+                let mut callback_match = None;
+                for object in [0x004f_3e48, 0x004f_3e78, 0x004f_3e80, 0x004f_3eb0, 0x004f_3ec8] {
+                    let vtable = rd(object);
+                    let callback = rd(vtable.wrapping_add(8));
+                    if callback != 0 && callback == eip {
+                        callback_match = Some((object, vtable, callback));
+                        break;
+                    }
+                }
+                if let Some((object, vtable, callback)) = callback_match {
+                    eprintln!("EVENT_CALLBACK_ENTER eip={eip:#010x} object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} manager_event={:#010x} pending={:#010x} screen={:#010x}",
+                        rd(0x004f_3d6c), rd(0x004f_3dec), rd(0x004f_3d70));
+                }
                 if matches!(
                     eip,
                     0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42e220 | 0x42e4ad | 0x42e4d0
@@ -3174,7 +3192,20 @@ impl Cpu {
                     }
                 }
             }
-            if let Some(reason) = self.step_inner(mapped, Some((registry, slots, crt)))? {
+            let result = self.step_inner(mapped, Some((registry, slots, crt)))?;
+            if trace {
+                let screen = self.read_mem(mapped, 0x004f_3d70, 4).unwrap_or(0);
+                let pending = self.read_mem(mapped, 0x004f_3dec, 4).unwrap_or(0);
+                let manager_event = self.read_mem(mapped, 0x004f_3d6c, 4).unwrap_or(0);
+                if screen != last_screen || pending != last_pending || manager_event != last_manager_event {
+                    eprintln!("SCREEN_MANAGER_STATE after={before_eip:#010x} next_eip={:#010x} screen={last_screen:#010x}->{screen:#010x} pending={last_pending:#010x}->{pending:#010x} manager_event={last_manager_event:#010x}->{manager_event:#010x}",
+                        self.state.eip);
+                    last_screen = screen;
+                    last_pending = pending;
+                    last_manager_event = manager_event;
+                }
+            }
+            if let Some(reason) = result {
                 return Ok(reason);
             }
         }
