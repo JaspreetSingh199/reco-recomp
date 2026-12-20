@@ -2228,3 +2228,11 @@ This gates screen transitions:
 - `0x0042ec80`: another transition path waits on an animation controller at `+0x10) before queueing `0x004f3e70`.
 
 So a delayed event can be expected animation sequencing, not a stuck manager. Commits `4f16b822d00a907cb734f1a96bf73bcf588ed59d` and `d1702685522cb0365b557ccccb7eb2e544db5af2` add the animation gate traces; the latter avoids relying on volatile ECX after helper calls.
+
+
+### CI result for animation-gate diagnostics
+
+- Run #114 `50677931235` for `4f16b822d00a907cb734f1a96bf73bcf588ed59d`: success.
+- Run #115 `50677950525` for `d1702685522cb0365b557ccccb7eb2e544db5af2`: success.
+
+Both passed formatting, tests and release build. Latest confirmed suite count remains 81 tests, 0 failures (run #112); run #115 also passed the full job after the animation-gate trace fix.
