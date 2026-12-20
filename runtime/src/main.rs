@@ -904,6 +904,8 @@ mod pe_hardening_tests {
         let b = fixture();
         let pe = Pe::parse(&b).unwrap();
         assert_eq!(pe.image_base, 0x0040_0000);
+        assert_eq!(pe.rva_to_va(Rva(0x1000)).unwrap(), Va(0x0040_1000));
+        assert_eq!(pe.rva_to_file(Rva(0x1000), 0x200).unwrap(), FileOffset(0x200));
         assert_eq!(pe.rva_range(0x1000, 0x200).unwrap(), 0x200);
         assert!(pe.rva_range(0x11ff, 2).is_err());
     }
