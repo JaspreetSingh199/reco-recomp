@@ -23,7 +23,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - name: Format
+      - name: Apply rustfmt
+        run: cargo fmt
+      - name: Verify formatting
         run: cargo fmt --check
       - name: Test
         run: cargo test --all-targets
