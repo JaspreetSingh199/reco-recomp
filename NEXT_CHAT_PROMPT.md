@@ -1654,3 +1654,17 @@ Latest branch HEAD after this refinement: `0ce62cdd358686511686fffcc3e881189f6df
 A static string inventory of the uploaded 235 MiB `data1.cab` confirms it contains names for `intro_01.avi`, the other mission/logo AVI files, a `video` directory marker, ZBD world/animation/texture assets, and sound packs. This confirms the installer cabinet includes references to the media/assets; it does not establish which components a Typical install selects or prove successful extraction. Full note: `runtime/docs/RETAIL_CD_MEDIA_LOOKUP.md`.
 
 Latest branch HEAD: `0588cab4b1d63232a6ba3e1a08da3fcf5a4c5283` (documentation-only). No runtime source changed.
+
+### Video error strings and installer-format correction
+
+Further static inspection of the uploaded main game PE found exact `.data` strings:
+- `Error opening HSE... ABORTING RUN`
+- `Error opening video... ABORTING RUN` at file offset `0x000dad24`, VA `0x004da824`
+- `video\\intro_01.avi` at file offset `0x000dad74`, VA `0x004da874`
+- Nearby string-pool entries include `zbd\\zrdr.zbd`, `..\\data\\common\\zrdr`, `D:\\Proj\\Battlesport\\RecoilApp.cpp`, and `fmv.zrd`. Proximity is contextual evidence only; it does not prove a single call path.
+
+Installer-format correction: the package should not be described as simply “InstallShield 3-era.” `setup.ins` begins `b8 c9 0c 00 50 00 01 00`, matching the documented 1997-format compiled InstallShield INS signature/version family. The cabinet files begin with `ISc(`, the proprietary InstallShield Cabinet signature, not Microsoft Cabinet `MSCF`. The setup script is compiled binary, so ordinary `strings` output is only an inventory of embedded names and does not reveal component selection logic.
+
+The uploaded `Video.tar.gz` contains `Video/intro_01.avi`; this proves the archive has the file, not that a particular install placed it in the game working directory.
+
+Updated `runtime/docs/RETAIL_CD_MEDIA_LOOKUP.md` with these findings. No executable was run; no runtime source changed.
