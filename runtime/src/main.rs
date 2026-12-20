@@ -1,6 +1,7 @@
 mod compat;
 
-use std::{collections::BTreeMap, env, fs, path::Path, process};
+use compat::{ExportBinding, ImportRegistry, ImportSymbol, ProviderKind, ResolveError};
+use std::{collections::BTreeMap, env, fs, path::Path};
 
 #[derive(Debug, Clone)]
 struct Section {
@@ -290,6 +291,49 @@ fn json_symbol(s: &Symbol, res: Option<&ExportResolution>) -> String {
         }
     }
 }
+fn import_key(symbol: &Symbol) -> ImportSymbol {
+    match symbol {
+        Symbol::Name(name) => ImportSymbol::Name(name.clone()),
+        Symbol::Ordinal(ordinal) => ImportSymbol::Ordinal(*ordinal),
+    }
+}
+
+fn provider_class(provider: &ProviderKind) -> &'static str {
+    match provider {
+        ProviderKind::InternalShim { .. } => "internal-shim",
+        ProviderKind::NativePe32 { .. } => "native-pe32",
+        ProviderKind::HostModule { .. } => "host-module",
+    }
+}
+
+fn audited_symbol_json(
+    symbol: &Symbol,
+    export: Option<&ExportResolution>,
+    resolution: Result<&ExportBinding, ResolveError>,
+) -> String {
+    let mut output = json_symbol(symbol, export);
+    output.pop();
+    match resolution {
+        Ok(binding) => {
+            output.push_str(&format!(
+                ",\"resolution\":\"resolved\",\"provider_class\":\"{}\"", 
+                provider_class(&binding.provider)
+            ));
+            if let Some(name) = &binding.resolved_name {
+                output.push_str(&format!(",\"provider_resolved_name\":\"{}\"", esc(name)));
+            }
+        }
+        Err(ResolveError::ModuleNotRegistered { module }) => output.push_str(&format!(
+            ",\"resolution\":\"unresolved\",\"reason\":\"module_not_registered\",\"normalized_module\":\"{}\"", esc(&module)
+        )),
+        Err(ResolveError::SymbolNotRegistered { module, .. }) => output.push_str(&format!(
+            ",\"resolution\":\"unresolved\",\"reason\":\"symbol_not_registered\",\"normalized_module\":\"{}\"", esc(&module)
+        )),
+    }
+    output.push('}');
+    output
+}
+
 fn main() -> Result<(), String> {
     let mut a = env::args().skip(1);
     let first = a
@@ -335,9 +379,14 @@ fn main() -> Result<(), String> {
             .or_default()
             .push(i);
     }
+    // No provider is trusted by default. Concrete providers must be registered explicitly.
+    let registry = ImportRegistry::new();
     let mut total = 0usize;
     let mut ordinals = 0usize;
     let mut unresolved = 0usize;
+    let mut provider_resolved = 0usize;
+    let mut module_unregistered = 0usize;
+    let mut symbol_unregistered = 0usize;
     let mut json = String::new();
     json.push_str("{\n  \"schema_version\": 1,\n  \"source\": {\"path\": \"");
     json.push_str(&esc(&path));
@@ -390,12 +439,18 @@ fn main() -> Result<(), String> {
             } else {
                 None
             };
-            json.push_str(&json_symbol(s, resolution.as_ref()));
+            let provider_resolution = registry.resolve(&d.name, &import_key(s));
+            match &provider_resolution {
+                Ok(_) => provider_resolved += 1,
+                Err(ResolveError::ModuleNotRegistered { .. }) => module_unregistered += 1,
+                Err(ResolveError::SymbolNotRegistered { .. }) => symbol_unregistered += 1,
+            }
+            json.push_str(&audited_symbol_json(s, resolution.as_ref(), provider_resolution));
         }
         json.push_str("]}");
     }
     json.push_str("\n  ],\n  \"summary\": {");
-    json.push_str(&format!("\"dll_count\":{},\"symbol_count\":{},\"ordinal_count\":{},\"unresolved_ordinal_count\":{},\"relocation_directory_present\":{}}},\n",imports.len(),total,ordinals,unresolved,pe.dir(5).0!=0&&pe.dir(5).1!=0));
+    json.push_str(&format!("\"dll_count\":{},\"symbol_count\":{},\"ordinal_count\":{},\"unresolved_ordinal_count\":{},\"provider_resolved_import_count\":{},\"provider_unregistered_module_import_count\":{},\"provider_unregistered_symbol_import_count\":{},\"relocation_directory_present\":{}}},\n",imports.len(),total,ordinals,unresolved,provider_resolved,module_unregistered,symbol_unregistered,pe.dir(5).0!=0&&pe.dir(5).1!=0));
     json.push_str("  \"first_execution_requirements\": {\n    \"loader_rule\": \"Every static import descriptor and symbol must resolve before the PE entry point can execute; symbols need not all be reimplemented if a compatible host module supplies them.\",\n    \"priority_0\": [\"PE32 image mapping at preferred base 0x00400000\", \"all 18 imported DLL identities and all 436 static symbols resolvable\", \"MFC42 ordinal table matched to the exact target DLL build\", \"MSVCRT startup, _beginthread, SEH and C++ exception support\", \"KERNEL32 loader, file, thread, event, timing and synchronization APIs\"],\n    \"priority_1\": [\"USER32 message pump, windows, dialogs, focus and cursor APIs\", \"GDI32 bitmap, font, palette and blit APIs\", \"DirectDraw COM interfaces and surface lifecycle\", \"DirectInput initialization and device APIs\", \"DirectSound and WinMM startup paths\"],\n    \"deferred_until_called\": [\"Winsock and DirectPlay multiplayer\", \"AVIFile and Video for Windows playback\", \"registry and shell/common-dialog paths not reached during boot\"],\n    \"evidence_limit\": \"Static imports define eager loader resolution, not the actual first-boot call graph. Runtime tracing and disassembly are required to separate boot-critical calls from later features. LoadLibraryA/GetProcAddress also imply dynamic imports beyond this manifest.\"\n  }\n}\n");
     fs::write(&manifest, &json).map_err(|e| format!("cannot write manifest {manifest}: {e}"))?;
     println!("RECOIL IMPORT AUDIT");
