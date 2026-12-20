@@ -1,0 +1,31 @@
+name: Recoil runtime
+
+on:
+  push:
+    branches:
+      - runtime/v0-bootstrap
+    paths:
+      - "runtime/**"
+      - ".github/workflows/runtime.yml"
+  pull_request:
+    paths:
+      - "runtime/**"
+      - ".github/workflows/runtime.yml"
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: runtime
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Format
+        run: cargo fmt --check
+      - name: Test
+        run: cargo test --all-targets
+      - name: Release build
+        run: cargo build --release
