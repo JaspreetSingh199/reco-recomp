@@ -369,3 +369,38 @@ The post-call state fields for the campaign singleton are:
 - `0x004f0da0` (`0x004f0cc0 + 0xe0`): campaign event object pointer, written by `0x00417770` from its second stack argument.
 
 Commit `4ffecd0` adds `CAMPAIGN_STATE_UPDATED` at `0x0042e512) to log both fields after the setter returns, along with the event object's vtable and manager screen/pending state. This is a post-call guest-memory observation; no state is synthesized.
+
+
+## Initial screen routing and campaign-to-game chain — static disassembly
+
+The manager's embedded child at `+0x1a0` (`0x004f3e48`, vtable `0x004d0b18`) has a vtable slot `+0x10` at `0x0042eac0`. This method reads global route flag `0x004f3df4` and chooses the next child screen:
+
+- If the flag is nonzero, it queues child `manager + 0x1d8 = 0x004f3e80`.
+- If the flag is zero, it calls `0x004630e0`; when that helper returns zero, it queues child `manager + 0x1c8 = 0x004f3e70`.
+- Both paths use manager event insertion at `0x00443160`.
+
+The normal Game → Start handler `0x00430740` explicitly clears `0x004f3df4` before calling `0x0042e490). Thus the normal Start route enters the zero-flag branch of `0x0042eac0`, subject to the helper result. The flag's broader semantic name is not yet established, so the trace calls it `screen_route_flag`, not a multiplayer flag.
+
+The two candidate screens have distinct acceptance callbacks:
+- `0x004f3e70` (manager `+0x1c8`, vtable `0x004d0af0`) accepts through `0x0042eb20`.
+- `0x004f3e80` (manager `+0x1d8`, vtable `0x004d0b68`) accepts through `0x0042edb0`.
+
+The `0x0042edb0` callback for `0x004f3e80` reads the campaign selector from global `0x004f0d9c). If its local selector field at object `+4` is unset, it copies the global selector there. It then calls `0x0042ecb0`, which checks global event-object pointer `0x004f0da0` and builds additional campaign-specific resource/config state when present. Its normal path returns EAX=1.
+
+The campaign screen object's vtable slot `+0x10` is `0x0042ee70`. It checks object state at `+0x28), calls helper `0x004630e0` when appropriate, and on the eligible path queues manager child `+0x208 = 0x004f3eb0` through `0x00443160`.
+
+The game-screen candidate `0x004f3eb0` has vtable `0x004d0b90`; its acceptance callback at slot `+0x0c` is `0x0042eed0`. This callback performs substantial game setup and calls `0x00417810` at `0x0042f006), then calls `0x00417a00` on the successful path. `0x00417810` reads the selected campaign from global `+0xdc`, defaults it to 1 if zero, loads campaign-indexed resources/configuration, and returns EAX=1 on its normal completion path. This is the strongest static candidate for the campaign-to-game initialization stage.
+
+### Trace added for this chain
+
+Commits `6c02371`, `c6ca593`, `c523d37`, and `9729b7c` add:
+- `INITIAL_SCREEN_NEXT_STATE` at `0x0042eac0` and its return boundaries.
+- `SINGLE_PLAYER_SCREEN_ACCEPT_ENTER` at `0x0042eb20`.
+- `CAMPAIGN_SCREEN_ACCEPT_ENTER` at `0x0042edb0`.
+- `CAMPAIGN_SCREEN_TRANSITION_CHECK` at `0x0042ee70).
+- `GAME_SCREEN_EVENT_ENQUEUE` at `0x0042ee8f`.
+- `GAME_SCREEN_ACCEPT_CALLBACK_ENTER` at `0x0042eed0`.
+- `CAMPAIGN_RESOURCE_INIT_ENTER/RETURN` at `0x00417810` and `0x004179fc`.
+- `CAMPAIGN_STATE_UPDATED` after the setter at `0x0042e512).
+
+The diagnostics only observe guest registers/memory and actual callback boundaries. They do not queue events or force any state. Runtime execution is still required to establish which branch the real program takes and whether the resource loader completes.
