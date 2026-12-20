@@ -2235,16 +2235,21 @@ fn enqueue_injected_command(
             "WM_COMMAND ID must be in 1..=0xffff, got {command_id:#x}"
         ));
     }
-    let hwnd = requested_hwnd
-        .and_then(|value| root_window(crt, value))
-        .or_else(|| root_window(crt, crt.focused_window))
-        .or_else(|| {
-            crt.window_proc
-                .keys()
-                .copied()
-                .find_map(|candidate| root_window(crt, candidate))
-        })
-        .ok_or_else(|| "cannot inject WM_COMMAND: no registered top-level guest window".to_owned())?;
+    let hwnd = match requested_hwnd {
+        Some(value) => root_window(crt, value).ok_or_else(|| {
+            format!("cannot inject WM_COMMAND: requested guest window {value:#010x} is not registered")
+        })?,
+        None => root_window(crt, crt.focused_window)
+            .or_else(|| {
+                crt.window_proc
+                    .keys()
+                    .copied()
+                    .find_map(|candidate| root_window(crt, candidate))
+            })
+            .ok_or_else(|| {
+                "cannot inject WM_COMMAND: no registered top-level guest window".to_owned()
+            })?,
+    };
     push_guest_message(crt, hwnd, 0x0111, command_id, 0);
     crt.synthetic_command_sent = true;
     eprintln!(
@@ -9416,5 +9421,48 @@ mod tests {
                 .is_some()
         );
         let _ = std::fs::remove_dir_all(&cleanup_root);
+    }
+}
+
+
+#[cfg(test)]
+mod injected_command_tests {
+    use super::*;
+
+    #[test]
+    fn parses_decimal_and_hex_wm_command_ids() {
+        assert_eq!(parse_injected_command("104").unwrap(), 104);
+        assert_eq!(parse_injected_command("0x68").unwrap(), 0x68);
+        assert_eq!(parse_injected_command("0X9c55").unwrap(), 0x9c55);
+        assert!(parse_injected_command("0").is_err());
+        assert!(parse_injected_command("0x10000").is_err());
+        assert!(parse_injected_command("not-a-command").is_err());
+    }
+
+    #[test]
+    fn injected_command_targets_the_focused_window_root() {
+        let mut crt = CrtState::default();
+        crt.window_proc.insert(0x7000_0000, 0x0040_1000);
+        crt.window_proc.insert(0x7000_0004, 0x0040_2000);
+        crt.window_parent.insert(0x7000_0004, 0x7000_0000);
+        crt.focused_window = 0x7000_0004;
+
+        let hwnd = enqueue_injected_command(&mut crt, 0x68, None).unwrap();
+        assert_eq!(hwnd, 0x7000_0000);
+        assert!(crt.synthetic_command_sent);
+        let message = crt.message_queue.pop_front().unwrap();
+        assert_eq!(message.hwnd, hwnd);
+        assert_eq!(message.message, 0x0111); // WM_COMMAND
+        assert_eq!(message.wparam, 0x68);
+        assert_eq!(message.lparam, 0);
+    }
+
+    #[test]
+    fn explicit_command_window_must_be_registered() {
+        let mut crt = CrtState::default();
+        crt.window_proc.insert(0x7000_0000, 0x0040_1000);
+        assert!(enqueue_injected_command(&mut crt, 0x68, Some(0x7000_0004)).is_err());
+        assert!(!crt.synthetic_command_sent);
+        assert!(crt.message_queue.is_empty());
     }
 }
