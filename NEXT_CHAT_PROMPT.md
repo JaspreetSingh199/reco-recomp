@@ -2162,3 +2162,18 @@ All relevant source commits in this series have now passed the GitHub Actions Ru
 - Run #104 `50677367790` — commit `9729b7c613988133071e42b5658c6e762a0c9d23`.
 
 All six runs completed successfully. This validates source formatting, tests and release compilation only; none executes the retail game or proves that any of the traced callbacks runs in the real application.
+
+
+### Full manager event protocol traced
+
+Full disassembly of `0x00442d00` confirms:
+- Type 1 pops: current screen vtable `+0x18`, clears current stack slot, decrements index, calls newly exposed screen vtable `+0x20`.
+- Type 2 pushes: current screen vtable `+0x1c` with event arg, candidate vtable `+0x0c`; on nonzero return increments index and stores candidate.
+- Type 3 selects/replaces: current screen vtable `+0x18`, candidate vtable `+0x0c`; on nonzero return replaces current stack slot, otherwise calls current screen `+0x0c`.
+- All types advance ring-buffer head `manager +0x124` and decrement pending count `manager +0x144`. Post-store count is visible at `0x00442efc`.
+
+Source commits:
+- `a8196ad9b80462e64615e7eefac8a239c1c5fcb0` adds event type/record diagnostics, type-2 push callback call/return, type-1 pop/index/resume callback logs, and event-type metadata on selection acceptance.
+- `0acd045f88a0c084060d47964b9b88a2302716e8` corrects `SCREEN_EVENT_CONSUMED` to run after the pending-count store at `0x00442efc`.
+
+This makes the event instrumentation cover push, pop and replace/select, including actual queue consumption. Check CI for these latest commits before proceeding.
