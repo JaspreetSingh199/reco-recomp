@@ -3132,6 +3132,17 @@ impl Cpu {
                         rd(0x004f_3d70)
                     );
                 }
+                // The global manager's parent constructor initializes the
+                // embedded initial-screen event object at manager +0x220.
+                if eip == 0x0042_e039 {
+                    let manager = self.state.esi;
+                    eprintln!(
+                        "INITIAL_SCREEN_OBJECT_VTABLE manager={manager:#010x} object={:#010x} previous_vtable={:#010x} constructor_vtable={:#010x}",
+                        manager.wrapping_add(0x220),
+                        rd(manager.wrapping_add(0x220)),
+                        0x004d_0aa0
+                    );
+                }
                 // 0x443160 first notifies the current screen through vtable
                 // slot +0x14, then invokes the queued event object's +0x8
                 // callback. Capture both indirect targets and their returns.
@@ -3217,7 +3228,7 @@ impl Cpu {
                 }
                 if matches!(
                     eip,
-                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42e220 | 0x42e4ad | 0x42e4d0
+                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e220 | 0x42e4ad | 0x42e4d0
                         | 0x42e490 | 0x42e520 | 0x42e5da | 0x430250 | 0x430277 | 0x4302a0
                         | 0x430e77 | 0x430e83
                         | 0x4303d1 | 0x4303ef | 0x43045b | 0x430466 | 0x430478 | 0x43052b
@@ -3227,7 +3238,7 @@ impl Cpu {
                         | 0x442ce8 | 0x442d00 | 0x442d3d | 0x442d72 | 0x442d7c | 0x442d83
                         | 0x442d91 | 0x442d9b | 0x442da6 | 0x442ddd | 0x442de8 | 0x442df3
                         | 0x442e1a | 0x442e1f | 0x442e22 | 0x442e85 | 0x442e8e | 0x442e95 | 0x442e97 | 0x442eb1 | 0x442edc
-                        | 0x415740 | 0x419010 | 0x419035 | 0x419800 | 0x419830 | 0x42ee70
+                        | 0x415740 | 0x419010 | 0x419035 | 0x419740 | 0x4198d0 | 0x419800 | 0x419830 | 0x42ee70
                         | 0x42ee8f | 0x4332fa | 0x4334d5 | 0x434504 | 0x43451a | 0x435c32
                         | 0x435c59 | 0x442fbc | 0x442fea | 0x443140 | 0x443160 | 0x4432e8
                         | 0x4432f7 | 0x4432fa | 0x443300 | 0x443303 | 0x4434b0 | 0x4437d0 | 0x4437dc | 0x443900 | 0x443ae0 | 0x443b50
