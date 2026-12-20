@@ -1,91 +1,101 @@
-# Recoil Runtime — Rust PE32 import audit
+# Recoil Runtime
 
-From-scratch Rust tooling for the Recoil recomp project. The retail executable is read-only evidence; this project does not patch it, run it, or touch a Wine prefix.
+A from-scratch Rust PE32/i386 guest runtime for the 1999 retail Recoil executable. The goal is to execute the original game code inside a controlled guest environment, then incrementally reproduce the Win32/DirectDraw/GDI services it actually uses.
 
-## Build
+The retail executable and game assets are read-only evidence. The runtime does **not** patch the executable or execute it natively through Wine. It interprets guest x86 instructions and loads explicitly selected PE32 guest modules. When a module is sourced from a Wine prefix (currently MFC42.DLL), it is read as a guest PE32 image; the prefix is not modified.
 
-```fish
-cargo build --release
-```
-
-## Import audit + JSON manifest
+## Build and validate
 
 Run from `~/Desktop/HW/reco-recomp/runtime`:
 
 ```fish
-cargo run --release -- analyze /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe --manifest recoil-dependencies.json
+cargo fmt --check
+cargo test --all-targets
+cargo build --release
 ```
 
-The manifest groups modules into subsystems, preserves every import by name or ordinal, and reports summary counts and initial loader requirements.
-
-## Resolve MFC42 ordinals
-
-Ordinal names are never guessed. Supply the **matching 32-bit MFC42.DLL** from the same runtime/distribution as the game:
+## Analyze the retail executable
 
 ```fish
-cargo run --release -- analyze /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe --manifest recoil-dependencies.json --exports MFC42.DLL=/absolute/path/to/MFC42.DLL
+cargo run --release -- analyze /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe \
+  --manifest recoil-dependencies-mfc.json \
+  --exports MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll
 ```
 
-The resolver parses the DLL PE export directory (ordinal base, function table, name table and forwarders). If an ordinal is not exported, it remains unresolved in the manifest. Do not use an arbitrary modern MFC42 build as a substitute for the target's matching DLL.
+The PE32/i386 executable uses image base `0x00400000`, entry RVA `0x000C6140`, SizeOfImage `0x003C9000`, 18 imported DLLs and 436 static imported symbols. Its base-relocation directory is absent, so the current mapper is preferred-base-only.
 
-Find candidate DLLs on the user's machine without modifying them:
+## Run the guest boot probe
 
 ```fish
-find ~/Desktop/HW/Recoil_Game ~/.local/share/wineprefixes -iname 'mfc42.dll' -o -iname 'mfc42u.dll' 2>/dev/null
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe \
+  --max-steps 2000000 \
+  --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll"
 ```
 
-If Recoil's installed directory contains MFC42.DLL, prefer that exact file. Otherwise inspect the original installation media's redistributables and installed Wine prefix. Record the SHA-256 and file version before trusting an export mapping.
+Enable focused diagnostics when investigating the retail startup path:
 
-## Current executable evidence
+```fish
+set -lx RECOIL_API_TRACE 1
+set -lx RECOIL_EIP_TRACE 1
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe \
+  --max-steps 2000000 \
+  --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll" \
+  2>&1 | tee /tmp/recoil-startup-trace.log
+```
 
-The tested Recoil.exe is PE32/i386, image base `0x00400000`, entry RVA `0x000C6140`, SizeOfImage `0x003C9000`, four sections, 18 imported DLLs and 436 static imported symbols. Its PE base-relocation directory is absent. The first successful local run of the original inspector was reported by the user on 2026-12-20.
+The probe writes a primary-surface framebuffer dump to `/tmp/recoil-frame.ppm`.
 
-## Interpretation
+## Current implementation
 
-- **Static loader requirement:** Windows-style PE loading resolves every static import descriptor/symbol before entrypoint execution. A symbol can be provided by a compatible host module or a shim; it does not necessarily need a fresh implementation.
-- **Runtime implementation minimum:** the import table alone cannot identify which APIs are called before the first window/game boot. Use disassembly and runtime tracing to determine the actual call graph. `LoadLibraryA` and `GetProcAddress` mean dynamic imports must also be investigated.
-- **Ordinal safety:** ordinal imports remain numeric until resolved against the export table of the exact compatible DLL. No names are inferred from ordinal numbers.
-- **No-relocations:** current policy is fixed preferred base only; this is not proof that execution is otherwise ready.
+- PE32 parser, preferred-base image mapper, guest memory, and transactional IAT binding.
+- Exact DLL/symbol import identity; explicit provider registry.
+- x86 guest CPU with stack, FS/TEB, SEH-related support, CRT execution and native guest PE32 module loading.
+- Kernel32/CRT file APIs and isolated runtime filesystem.
+- USER32 window hierarchy, window procedures, message queue, timers and paint lifecycle.
+- Guest DirectDraw COM objects, surfaces, palettes, display mode, locking, blitting and flipping.
+- GDI DC/bitmap/font objects, PE bitmap resource loading, BitBlt/StretchBlt and text measurement.
+- Retail menu resource parsing, including classic popup label encoding.
+- Framebuffer evidence export.
 
-## First execution plan
+### Verified retail milestone
 
-1. Resolve all eager static imports, including MFC42's 193 ordinal imports.
-2. Build the guest image at `0x00400000`; model headers, section mapping, zero-fill and IAT.
-3. Establish CRT startup, x86 calling conventions, SEH and thread semantics.
-4. Trace the entrypoint and implement only the actually reached Win32/CRT APIs.
-5. Add the minimal DirectDraw/Direct3D, input, audio and video interfaces as their call paths are reached.
-6. Build our D3D11 renderer; DXVK is the D3D11-to-Vulkan translation layer, not a DirectDraw implementation.
+The latest recorded retail probe executed 2,000,000 guest instructions and rendered genuine Recoil startup/splash artwork through the game's own GDI paint path:
 
-## Boundaries
+- Display mode: 1024x768x16.
+- Primary DirectDraw surface: one.
+- Non-black framebuffer pixels: 324,984.
+- Final EIP: `0x0048ae8b`, instruction budget exhausted.
 
-Do not import upstream recomp code as the foundation. Do not modify the retail executable, original ISO, existing Wine prefixes, or the separate `reco-1999` research checkout. Preserve all user changes.
+**This is not the retail main menu.** The game reaches its message loop, but the recorded idle state has no selected screen (`+0xc8 == -1`) and no pending screen/event work (`+0x144 == 0`). The next investigation traces the natural screen activation callback and event insertion path. Do not fake a screen transition or force DirectPlay success.
 
+## Current validation
 
-## Compatibility runtime foundation
+The GitHub Actions workflow **Recoil runtime** passed on the current implementation:
 
-The runtime now contains `src/compat.rs`, an exact import-provider registry. It
-models three explicit provider classes:
+- rustfmt application and verification: passed.
+- `cargo test --all-targets`: 78 passed, 0 failed.
+- `cargo build --release`: passed.
 
-- `InternalShim`: functionality implemented by our Rust runtime.
-- `NativePe32`: a separately validated guest PE32 DLL, identified by path and SHA-256.
-- `HostModule`: an explicitly approved host facility.
+## Known gaps
 
-Import identity is exact: DLL names are normalized case-insensitively, while
-named imports and numeric ordinals remain distinct. The registry never guesses
-ordinal names and never falls back to a different DLL. This is the first
-compatibility-policy layer, not yet a PE loader or executable shim dispatcher.
+- No general PE relocations or full Windows loader.
+- x86 implementation is a deliberately scoped instruction subset, not a complete 80386 emulator.
+- DrawTextA measures text but does not yet rasterize glyphs.
+- DirectDraw/GDI/USER32 are partial compatibility implementations.
+- OLE32/DirectPlay COM activation is not implemented; the existing startup trace has not yet established that this is the menu blocker.
+- Full guest threading, audio, video and input behaviour are incomplete.
 
-The intended architecture is a from-scratch Rust recomp runtime, with internal
-compatibility implementations where practical and isolated PE32 DLLs only
-where a real guest ABI boundary is useful. DXVK remains a possible D3D11-to-
-Vulkan backend; our own DirectDraw/legacy Direct3D compatibility is still
-required above it.
+## Important research documents
 
-### Next implementation slice
+- `../NEXT_CHAT_PROMPT.md` — chronological handoff and current next steps.
+- `docs/RETAIL_STARTUP_LOOP_ANALYSIS.md` — screen/event loop and DirectPlay path evidence.
+- `docs/RETAIL_MENU_RESOURCE.md` — MYMENU and GAMEBMP resource decoding.
+- `recoil-dependencies-mfc.json` — import dependency manifest.
 
-1. Convert parsed PE imports into registry keys and produce an explicit
-   unresolved-import report.
-2. Add guest image layout/mapping at the preferred image base.
-3. Implement the import address table and guest-call boundary.
-4. Only then add first-execution shims based on observed call paths.
-5. Introduce the mod/plugin ABI after execution and lifecycle boundaries exist.
+## Safety and project boundaries
+
+- Never modify `main`.
+- Keep rendering-modernization and mod-support research on their separate research branches.
+- Do not modify the retail executable, original ISO, game assets, saves, or Wine prefix.
+- Guest writes to retail assets must be redirected into `RECOIL_RUNTIME_FS` (default `/tmp/recoil-runtime-fs`). Writable opens copy existing retail assets into the runtime filesystem before modification.
+- Preserve user changes and diagnostic evidence. Do not reset, clean, or drop stashes without explicit approval.
