@@ -974,3 +974,40 @@ Expected at 30 instructions:
 - Retail globals `0x00779ab0`, `0x00779ab8`, and `0x00779abc` read zero, `0xffffffff`, and `0xffffffff`, respectively.
 
 Next retail sequence begins with `A1 B4 9A 77 00` (load global `0x00779ab4`), `TEST EAX,EAX`, then conditional branch. If the global is zero, the path pushes guest callback VA `0x00472d30` and calls IAT slot `0x004cc58c`, confirmed as `MSVCRT.dll!__setusermatherr`. Its exact target DLL export is a one-argument setter that stores a user math-error handler pointer. Before implementing it, validate the branch semantics and confirm the callback target is executable. Do not implement the next call based only on its name.
+
+
+## CRT math-error setter and zero-branch slice — CI green
+
+The next retail IAT slot `0x004cc58c` was confirmed as `MSVCRT.dll!__setusermatherr`. The supplied redistributable's export body begins:
+`8B 44 24 04 C7 05 E0 B0 03 78 00 00 00 00 A3 E4 FA 03 78 C3`
+This reads one stack argument, clears the CRT's internal math-error flag, stores the handler pointer, and returns. The retail caller passes guest callback VA `0x00472d30`.
+
+Implemented:
+- `af926d1` — add exact one-argument `__setusermatherr` callable provider and store the callback pointer in `CrtState`.
+- `9c2a0b8` — add the observed `TEST EAX,EAX` and short `JNZ rel8` forms, using ZF for the branch. Before invoking `__setusermatherr`, the CPU verifies that a non-null callback pointer targets executable guest code.
+- CI run: https://github.com/JaspreetSingh199/reco-recomp/actions/runs/50640904626
+- Formatting passed; `cargo test --all-targets`: **55 passed, 0 failed**; release build passed.
+
+### Next local retail probe
+
+Latest branch now binds five imports: four callable CRT providers (`__set_app_type`, `__p__fmode`, `__p__commode`, `__setusermatherr`) and one data import (`_adjust_fdiv`).
+
+Run:
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+cd runtime
+cargo fmt --check
+cargo test --all-targets
+cargo build --release
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe --max-steps 36
+```
+
+Expected at 36 instructions:
+- EIP `0x004c61d1`, immediately before the next relative CALL.
+- `Approved guest imports bound: 5 (4 callable, 1 data)`.
+- `CRT user math-error handler: Some(0x00472d30)`.
+- The three CRT guest data slots remain zero after the retail copies.
+- Retail globals `0x00779ab0`, `0x00779ab8`, `0x00779abc` are `0`, `0xffffffff`, `0xffffffff`.
+
+Next direct CALL at `0x004c61d1` targets `0x004c6350`. That function pushes `0x30000` and `0x10000`, calls the `_controlfp` import thunk at `0x004c6376` (IAT slot `0x004cc574`), adds eight to ESP, and returns. The exact import is `MSVCRT.dll!_controlfp`, a two-argument CRT control-word API. Before implementing it, inspect the actual DLL function semantics and establish the guest floating-point control-word model; do not make it a no-op just to get past the call.
