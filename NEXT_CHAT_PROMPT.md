@@ -1668,3 +1668,8 @@ Installer-format correction: the package should not be described as simply “In
 The uploaded `Video.tar.gz` contains `Video/intro_01.avi`; this proves the archive has the file, not that a particular install placed it in the game working directory.
 
 Updated `runtime/docs/RETAIL_CD_MEDIA_LOOKUP.md` with these findings. No executable was run; no runtime source changed.
+### Installer launcher identification
+
+Static inspection of uploaded `SETUP.EXE` shows it is a 59 KiB 16-bit NE Windows 3.10 GUI executable. Embedded strings identify InstallShield Software Corporation (1996–1997), `Version 1.03`, and `InstallShieldSetup30`; it references `SETUP.INS`, `setup.ini`, `INSTALL.EXE`, and `_SETUP.DLL`. This is the setup launcher, distinct from the compiled `setup.ins` and the `ISc(` data cabinets. The evidence is recorded in `runtime/docs/RETAIL_CD_MEDIA_LOOKUP.md`.
+
+No installer or game executable was run.
