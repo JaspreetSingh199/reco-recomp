@@ -1320,7 +1320,11 @@ impl Cpu {
                     .map(|call| (call.target, call.arguments))
                     .collect(),
                 final_eax,
-                ProviderReturn::Void,
+                if let Some(value) = final_eax {
+                    ProviderReturn::U32(value)
+                } else {
+                    ProviderReturn::Void
+                },
             ),
             other => {
                 if let Some((start_range, end_range)) = initterm_range {
@@ -2526,6 +2530,33 @@ impl Cpu {
             0x0f => {
                 let second = self.fetch_u8(mapped, next)?;
                 match second {
+                    0x90..=0x9f => {
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start)?;
+                        let value = u8::from(self.condition(second & 0x0f));
+                        self.write_rm8(mapped, &rm, fs_override, value)?;
+                        self.state.eip = operand_start
+                            .checked_add(rm.consumed)
+                            .ok_or("EIP overflow")?;
+                    }
+                    0xaf => {
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start)?;
+                        let source = self.read_rm32(mapped, &rm, fs_override)?;
+                        let destination = self.read_reg32(rm.reg_field);
+                        let product = i64::from(destination as i32) * i64::from(source as i32);
+                        let result = product as u32;
+                        self.write_reg32(rm.reg_field, result);
+                        let overflow = i64::from(result as i32) != product;
+                        let mut flags = self.state.eflags & !(FLAG_CF | FLAG_OF | FLAG_AF);
+                        if overflow {
+                            flags |= FLAG_CF | FLAG_OF;
+                        }
+                        self.state.eflags = flags;
+                        self.state.eip = operand_start
+                            .checked_add(rm.consumed)
+                            .ok_or("EIP overflow")?;
+                    }
                     0xb6 | 0xb7 | 0xbe | 0xbf => {
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
                         let rm = self.decode_modrm(mapped, operand_start)?;

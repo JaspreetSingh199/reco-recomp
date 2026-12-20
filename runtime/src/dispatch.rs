@@ -121,6 +121,8 @@ pub enum InternalProvider {
     KernelSizeofResource,
     KernelLoadLibraryA,
     KernelGetTempPathA,
+    KernelInterlockedIncrement,
+    KernelInterlockedDecrement,
     CrtFreopen,
     CrtFopen,
     CrtFclose,
@@ -135,10 +137,23 @@ pub enum InternalProvider {
     CrtSprintf,
     CrtStrncat,
     CrtStrnicmp,
+    CrtStrtok,
+    CrtStrncmp,
+    CrtAtoi,
     DdrawEnumerateA,
     DdrawCreate,
     DdrawMethod(u8),
     UserLoadStringA,
+    UserCreateWindowExA,
+    UserDefWindowProcA,
+    UserGetParent,
+    UserSetWindowLongA,
+    UserGetWindowLongA,
+    UserCallNextHookEx,
+    UserLoadMenuA,
+    UserSetMenu,
+    UserRemoveMenu,
+    UserGetSubMenu,
     UserSetWindowsHookExA,
     UserUnhookWindowsHookEx,
     UserFindWindowA,
@@ -255,6 +270,9 @@ pub struct CrtState {
     pub window_classes: BTreeMap<String, WindowClass>,
     pub next_class_atom: u32,
     pub file_handles: BTreeMap<u32, OpenGuestFile>,
+    pub window_proc: BTreeMap<u32, u32>,
+    pub window_long: BTreeMap<(u32, i32), u32>,
+    pub strtok_cursor: u32,
 }
 
 #[derive(Debug)]
@@ -306,6 +324,9 @@ impl Default for CrtState {
             window_classes: BTreeMap::new(),
             next_class_atom: 0xc001,
             file_handles: BTreeMap::new(),
+            window_proc: BTreeMap::new(),
+            window_long: BTreeMap::new(),
+            strtok_cursor: 0,
         }
     }
 }
@@ -2626,6 +2647,267 @@ impl GuestCallRegistry {
                 }
                 Ok(ProviderReturn::U32(formatted.len() as u32))
             }
+            InternalProvider::UserCreateWindowExA => {
+                let class_selector = frame.arguments[1];
+                let class_name = if class_selector < 0x1_0000 {
+                    crt.window_classes
+                        .iter()
+                        .find(|(_, class)| class.atom == class_selector)
+                        .map(|(name, _)| name.clone())
+                } else {
+                    Some(read_guest_ascii(io, class_selector)?)
+                };
+                let Some(class_name) = class_name else {
+                    return Err(DispatchError::GuestIo(format!(
+                        "CreateWindowExA unknown class atom {class_selector:#x}"
+                    )));
+                };
+                let Some(class) = crt.window_classes.get(&class_name).cloned() else {
+                    return Err(DispatchError::GuestIo(format!(
+                        "CreateWindowExA class not registered: {class_name}"
+                    )));
+                };
+                if class.wnd_proc == 0 {
+                    return Err(DispatchError::GuestIo(
+                        "CreateWindowExA class has null WndProc".into(),
+                    ));
+                }
+                let hwnd = crt.next_object_handle;
+                crt.next_object_handle = crt.next_object_handle.saturating_add(4);
+                crt.window_proc.insert(hwnd, class.wnd_proc);
+                let create_struct = io.allocate(48).map_err(DispatchError::GuestIo)?;
+                io.write_bytes(create_struct, &[0u8; 48])
+                    .map_err(DispatchError::GuestIo)?;
+                let fields = [
+                    frame.arguments[11],
+                    frame.arguments[10],
+                    frame.arguments[9],
+                    frame.arguments[8],
+                    frame.arguments[7],
+                    frame.arguments[6],
+                    frame.arguments[5],
+                    frame.arguments[4],
+                    frame.arguments[3],
+                    frame.arguments[2],
+                    class_selector,
+                    frame.arguments[0],
+                ];
+                let mut struct_bytes = Vec::with_capacity(48);
+                for value in fields {
+                    struct_bytes.extend_from_slice(&value.to_le_bytes());
+                }
+                io.write_bytes(create_struct, &struct_bytes)
+                    .map_err(DispatchError::GuestIo)?;
+                let cbt_struct = io.allocate(8).map_err(DispatchError::GuestIo)?;
+                io.write_bytes(cbt_struct, &[0u8; 8])
+                    .map_err(DispatchError::GuestIo)?;
+                io.write_u32(cbt_struct, create_struct)
+                    .map_err(DispatchError::GuestIo)?;
+                let mut calls = Vec::new();
+                if let Some((_, hook)) = crt.hooks.iter().find(|(_, (id_hook, ..))| *id_hook == 5) {
+                    if hook.1 != 0 {
+                        calls.push(GuestCall {
+                            target: hook.1,
+                            arguments: vec![3, hwnd, cbt_struct],
+                        });
+                    }
+                }
+                let wnd_proc_is_synthetic = (0x7ffe_0000..0x7fff_0000).contains(&class.wnd_proc);
+                if !wnd_proc_is_synthetic {
+                    calls.push(GuestCall {
+                        target: class.wnd_proc,
+                        arguments: vec![hwnd, 0x81, 0, create_struct],
+                    });
+                    calls.push(GuestCall {
+                        target: class.wnd_proc,
+                        arguments: vec![hwnd, 1, 0, create_struct],
+                    });
+                }
+                Ok(ProviderReturn::GuestCallSequence {
+                    calls,
+                    final_eax: Some(hwnd),
+                })
+            }
+            InternalProvider::UserDefWindowProcA => {
+                let message = frame.arguments[1];
+                let result = if message == 0x81 { 1 } else { 0 };
+                Ok(ProviderReturn::U32(result))
+            }
+            InternalProvider::UserGetParent => Ok(ProviderReturn::U32(0)),
+            InternalProvider::UserSetWindowLongA => {
+                let hwnd = frame.arguments[0];
+                let index = frame.arguments[1] as i32;
+                let value = frame.arguments[2];
+                let old = if index == -4 {
+                    crt.window_proc.get(&hwnd).copied().unwrap_or(0)
+                } else {
+                    crt.window_long.get(&(hwnd, index)).copied().unwrap_or(0)
+                };
+                if index == -4 {
+                    crt.window_proc.insert(hwnd, value);
+                } else {
+                    crt.window_long.insert((hwnd, index), value);
+                }
+                Ok(ProviderReturn::U32(old))
+            }
+            InternalProvider::UserGetWindowLongA => {
+                let hwnd = frame.arguments[0];
+                let index = frame.arguments[1] as i32;
+                let value = if index == -4 {
+                    crt.window_proc.get(&hwnd).copied().unwrap_or(0)
+                } else {
+                    crt.window_long.get(&(hwnd, index)).copied().unwrap_or(0)
+                };
+                Ok(ProviderReturn::U32(value))
+            }
+            InternalProvider::UserCallNextHookEx => Ok(ProviderReturn::U32(0)),
+            InternalProvider::KernelInterlockedIncrement
+            | InternalProvider::KernelInterlockedDecrement => {
+                let pointer = frame.arguments[0];
+                if pointer == 0 {
+                    return Err(DispatchError::GuestIo("interlocked null pointer".into()));
+                }
+                let old = io_u32(io, pointer)?;
+                let new = if registration.implementation
+                    == InternalProvider::KernelInterlockedIncrement
+                {
+                    old.wrapping_add(1)
+                } else {
+                    old.wrapping_sub(1)
+                };
+                io.write_u32(pointer, new).map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(new))
+            }
+            InternalProvider::CrtStrtok => {
+                let mut cursor = if frame.arguments[0] != 0 {
+                    frame.arguments[0]
+                } else {
+                    crt.strtok_cursor
+                };
+                if cursor == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let delimiter_pointer = frame.arguments[1];
+                let mut delimiters = Vec::new();
+                let mut delimiter_cursor = delimiter_pointer;
+                loop {
+                    let byte = io
+                        .read_bytes(delimiter_cursor, 1)
+                        .map_err(DispatchError::GuestIo)?[0];
+                    if byte == 0 {
+                        break;
+                    }
+                    delimiters.push(byte);
+                    delimiter_cursor = delimiter_cursor.checked_add(1).ok_or_else(|| {
+                        DispatchError::GuestIo("strtok delimiter overflow".into())
+                    })?;
+                }
+                while delimiters
+                    .contains(&io.read_bytes(cursor, 1).map_err(DispatchError::GuestIo)?[0])
+                {
+                    cursor = cursor
+                        .checked_add(1)
+                        .ok_or_else(|| DispatchError::GuestIo("strtok cursor overflow".into()))?;
+                }
+                if io.read_bytes(cursor, 1).map_err(DispatchError::GuestIo)?[0] == 0 {
+                    crt.strtok_cursor = 0;
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let token = cursor;
+                loop {
+                    let byte = io.read_bytes(cursor, 1).map_err(DispatchError::GuestIo)?[0];
+                    if byte == 0 {
+                        crt.strtok_cursor = 0;
+                        break;
+                    }
+                    if delimiters.contains(&byte) {
+                        io.write_bytes(cursor, &[0])
+                            .map_err(DispatchError::GuestIo)?;
+                        crt.strtok_cursor = cursor.checked_add(1).ok_or_else(|| {
+                            DispatchError::GuestIo("strtok cursor overflow".into())
+                        })?;
+                        break;
+                    }
+                    cursor = cursor
+                        .checked_add(1)
+                        .ok_or_else(|| DispatchError::GuestIo("strtok cursor overflow".into()))?;
+                }
+                Ok(ProviderReturn::U32(token))
+            }
+            InternalProvider::CrtStrncmp => {
+                let mut left = frame.arguments[0];
+                let mut right = frame.arguments[1];
+                let mut remaining = frame.arguments[2] as usize;
+                let mut result = 0i32;
+                while remaining > 0 {
+                    let a = io.read_bytes(left, 1).map_err(DispatchError::GuestIo)?[0];
+                    let b = io.read_bytes(right, 1).map_err(DispatchError::GuestIo)?[0];
+                    if a != b || a == 0 {
+                        result = i32::from(a) - i32::from(b);
+                        break;
+                    }
+                    left = left
+                        .checked_add(1)
+                        .ok_or_else(|| DispatchError::GuestIo("strncmp overflow".into()))?;
+                    right = right
+                        .checked_add(1)
+                        .ok_or_else(|| DispatchError::GuestIo("strncmp overflow".into()))?;
+                    remaining -= 1;
+                }
+                Ok(ProviderReturn::U32(result as u32))
+            }
+            InternalProvider::UserLoadMenuA => {
+                let handle = crt.next_object_handle;
+                crt.next_object_handle = crt.next_object_handle.saturating_add(4);
+                Ok(ProviderReturn::U32(handle))
+            }
+            InternalProvider::UserSetMenu => Ok(ProviderReturn::U32(1)),
+            InternalProvider::UserRemoveMenu => Ok(ProviderReturn::U32(1)),
+            InternalProvider::UserGetSubMenu => {
+                let handle = crt.next_object_handle;
+                crt.next_object_handle = crt.next_object_handle.saturating_add(4);
+                Ok(ProviderReturn::U32(handle))
+            }
+            InternalProvider::CrtAtoi => {
+                let mut cursor = frame.arguments[0];
+                let mut bytes = Vec::new();
+                loop {
+                    let byte = io.read_bytes(cursor, 1).map_err(DispatchError::GuestIo)?[0];
+                    if byte == 0 {
+                        break;
+                    }
+                    bytes.push(byte);
+                    cursor = cursor
+                        .checked_add(1)
+                        .ok_or_else(|| DispatchError::GuestIo("atoi overflow".into()))?;
+                    if bytes.len() > 4096 {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&bytes);
+                let trimmed = text.trim_start();
+                let mut value = 0i64;
+                let mut sign = 1i64;
+                let mut chars = trimmed.chars().peekable();
+                if let Some(&ch) = chars.peek() {
+                    if ch == '-' {
+                        sign = -1;
+                        chars.next();
+                    } else if ch == '+' {
+                        chars.next();
+                    }
+                }
+                for ch in chars {
+                    if !ch.is_ascii_digit() {
+                        break;
+                    }
+                    value = value
+                        .saturating_mul(10)
+                        .saturating_add(i64::from(ch as u8 - b'0'));
+                }
+                let result = (value * sign) as i32;
+                Ok(ProviderReturn::U32(result as u32))
+            }
             InternalProvider::UnimplementedTrap => {
                 Err(DispatchError::UnimplementedProvider(identity.clone()))
             }
@@ -2888,6 +3170,20 @@ pub fn register_bootstrap_crt(registry: &mut GuestCallRegistry) -> Result<(), St
             3usize,
             InternalProvider::CrtStrnicmp,
         ),
+        (
+            "strtok",
+            0x7ffe_0270u32,
+            2usize,
+            InternalProvider::CrtStrtok,
+        ),
+        (
+            "strncmp",
+            0x7ffe_0274u32,
+            3usize,
+            InternalProvider::CrtStrncmp,
+        ),
+        ("atoi", 0x7ffe_0288u32, 1usize, InternalProvider::CrtAtoi),
+        ("atol", 0x7ffe_028cu32, 1usize, InternalProvider::CrtAtoi),
     ] {
         registry.register_internal(
             ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name(name.into())),
@@ -3004,6 +3300,66 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
             0x7ffe_01e4u32,
             3usize,
             InternalProvider::UserGetClassInfoA,
+        ),
+        (
+            "CreateWindowExA",
+            0x7ffe_0250u32,
+            12usize,
+            InternalProvider::UserCreateWindowExA,
+        ),
+        (
+            "DefWindowProcA",
+            0x7ffe_0254u32,
+            4usize,
+            InternalProvider::UserDefWindowProcA,
+        ),
+        (
+            "GetParent",
+            0x7ffe_0258u32,
+            1usize,
+            InternalProvider::UserGetParent,
+        ),
+        (
+            "SetWindowLongA",
+            0x7ffe_025cu32,
+            3usize,
+            InternalProvider::UserSetWindowLongA,
+        ),
+        (
+            "GetWindowLongA",
+            0x7ffe_0260u32,
+            2usize,
+            InternalProvider::UserGetWindowLongA,
+        ),
+        (
+            "CallNextHookEx",
+            0x7ffe_0264u32,
+            4usize,
+            InternalProvider::UserCallNextHookEx,
+        ),
+        (
+            "LoadMenuA",
+            0x7ffe_0278u32,
+            2usize,
+            InternalProvider::UserLoadMenuA,
+        ),
+        (
+            "SetMenu",
+            0x7ffe_027cu32,
+            2usize,
+            InternalProvider::UserSetMenu,
+        ),
+        (
+            "RemoveMenu",
+            0x7ffe_0280u32,
+            3usize,
+            InternalProvider::UserRemoveMenu,
+        ),
+        (
+            "GetSubMenu",
+            0x7ffe_0284u32,
+            2usize,
+            InternalProvider::UserGetSubMenu,
         ),
         (
             "RegisterClassA",
@@ -3502,6 +3858,18 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
             2usize,
             InternalProvider::KernelGetTempPathA,
         ),
+        (
+            "InterlockedIncrement",
+            0x7ffe_0268u32,
+            1usize,
+            InternalProvider::KernelInterlockedIncrement,
+        ),
+        (
+            "InterlockedDecrement",
+            0x7ffe_026cu32,
+            1usize,
+            InternalProvider::KernelInterlockedDecrement,
+        ),
     ];
     for (name, address, arguments, implementation) in providers {
         registry.register_internal(
@@ -3756,5 +4124,59 @@ mod tests {
                 zero
             )
             .is_err());
+    }
+
+    #[test]
+    fn user32_defwindowproc_and_window_long_common_paths() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let mut crt = CrtState::default();
+        let defproc =
+            ImportIdentity::new("USER32.dll", ImportSymbol::Name("DefWindowProcA".into()));
+        let make_frame = |args: Vec<u32>| GuestCallFrame {
+            return_address: 0x1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: args,
+        };
+        assert_eq!(
+            registry.invoke(
+                &defproc,
+                0x7ffe_0254,
+                &make_frame(vec![0, 0x81, 0, 0]),
+                &mut crt
+            ),
+            Ok(ProviderReturn::U32(1))
+        );
+        assert_eq!(
+            registry.invoke(
+                &defproc,
+                0x7ffe_0254,
+                &make_frame(vec![0, 1, 0, 0]),
+                &mut crt
+            ),
+            Ok(ProviderReturn::U32(0))
+        );
+        let set_long =
+            ImportIdentity::new("USER32.dll", ImportSymbol::Name("SetWindowLongA".into()));
+        let hwnd = 0x7000_0000;
+        assert_eq!(
+            registry.invoke(
+                &set_long,
+                0x7ffe_025c,
+                &make_frame(vec![hwnd, (-4i32) as u32, 0x5f40_219d]),
+                &mut crt
+            ),
+            Ok(ProviderReturn::U32(0))
+        );
+        assert_eq!(
+            registry.invoke(
+                &set_long,
+                0x7ffe_025c,
+                &make_frame(vec![hwnd, (-4i32) as u32, 0x1234]),
+                &mut crt
+            ),
+            Ok(ProviderReturn::U32(0x5f40_219d))
+        );
     }
 }

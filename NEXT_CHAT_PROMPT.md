@@ -1204,3 +1204,22 @@ error: provider invocation ... USER32.dll!CreateWindowExA: UnimplementedProvider
 ```
 
 Next blocker/task: implement USER32 window-creation compatibility needed by MFC (`CreateWindowExA`, window classes already tracked, MFC CBT hook / WndProc message flow likely needed for CWnd attachment). Do not fake HWND success without the WndProc/hook path required by MFC; inspect MFC call path at `0x5f409db1` and implement minimal hook/WM_NCCREATE/WM_CREATE dispatch using the existing provider guest-callback mechanism.
+
+## USER32 window creation and MFC bring-up — 2026-12-20
+
+Implemented the observed MFC window-creation path:
+
+- `USER32.dll!CreateWindowExA` (stdcall 12): validates class lookup via `RegisterClassA` tracking, creates guest HWND handle, writes guest `CREATESTRUCTA`/`CBT_CREATEWND` structures, invokes the registered `WH_CBT` hook (id 5) through the guest callback mechanism, and returns the HWND. When class WndProc is guest executable code it also queues `WM_NCCREATE`/`WM_CREATE`; when the stored WndProc is the synthetic `DefWindowProcA` provider address, only the CBT hook is dispatched and the synthetic messages are skipped provisionally.
+- Added `USER32.dll!DefWindowProcA` (returns 1 for WM_NCCREATE, 0 otherwise), `GetParent`, `SetWindowLongA`/`GetWindowLongA` with guest window-proc and per-window property maps, `CallNextHookEx`, `LoadMenuA`, `SetMenu`, `RemoveMenu`, `GetSubMenu`.
+- Added `KERNEL32.dll!InterlockedIncrement`/`InterlockedDecrement`.
+- Added `MSVCRT.dll!strtok`, `strncmp`, `atoi`/`atol`.
+- Added x86 `0F AF` (`IMUL r32,r/m32`) and `0F 90..9F` (`SETcc r/m8`).
+- Added regression test for `DefWindowProcA` and `SetWindowLongA` window-proc behavior.
+
+Validation:
+- `cargo fmt --check`: passed
+- `cargo test --all-targets`: 69 passed, 0 failed
+- `cargo build --release`: succeeded
+- Retail probe: **26,449 instructions**, final EIP `0x5f401ddd`, stops fail-closed at `MSVCRT.dll!_ismbcdigit` (UnimplementedProvider). DirectDraw enumeration, DirectDrawCreate/SetCooperativeLevel, MFC `WinMain`, `CreateWindowExA`, CBT hook, window subclassing, and menu APIs have executed.
+
+Next blocker/task: implement `_ismbcdigit` (and nearby `_ismbcspace`-style ctype helpers) using the existing ctype provider; continue the retail probe and handle the next observed boundary. Also revisit real `WM_NCCREATE`/`WM_CREATE` delivery and provider-target callbacks when the trace demonstrates message handling is required.
