@@ -258,3 +258,8 @@ This materially narrows the investigation: if the retail constructor at `0x0042e
 The trace now watches `0x0042dfa0`, `0x0042e039`, `0x00419740`, and `0x004198d0`. At `0x0042e039`, it emits `INITIAL_SCREEN_OBJECT_VTABLE` with the manager, embedded object, previous vtable and constructor vtable values. The existing dynamic callback logs can independently prove entry to `0x00419740` and `0x004198d0`.
 
 This is a static constructor/vtable resolution from the uploaded retail binary. It does not prove the constructor or callbacks execute in the current runtime.
+
+
+The constructor trace also records the post-write boundary at `0x0042e043` as `INITIAL_SCREEN_OBJECT_VTABLE_STORED`, reading the actual guest DWORD at manager `+0x220`. This distinguishes the intended immediate from a completed guest memory write.
+
+The type-3 success branch diagnostic is named `SCREEN_SELECTION_ACCEPTED` at `0x00442e85`: at this instruction boundary EAX is still the callback's nonzero return, while the candidate index is read separately from manager `+0xc8`. `SCREEN_SELECTION_STORED` at `0x00442e95` is the post-store observation. This avoids confusing the callback result with the screen index.
