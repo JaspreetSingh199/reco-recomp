@@ -324,6 +324,43 @@ mod tests {
     }
 
     #[test]
+    fn crt_mode_accessors_return_distinct_guest_storage_pointers() {
+        let registry = registry();
+        let mut crt = CrtState::default();
+        let fmode = ImportIdentity::new(
+            "MSVCRT.dll",
+            ImportSymbol::Name("__p__fmode".into()),
+        );
+        let commode = ImportIdentity::new(
+            "MSVCRT.dll",
+            ImportSymbol::Name("__p__commode".into()),
+        );
+        let empty = |return_address| GuestCallFrame {
+            return_address,
+            arguments: vec![],
+        };
+
+        assert_eq!(
+            registry.invoke(&fmode, 0x7ffe_0004, &empty(0x1000), &mut crt),
+            Ok(ProviderReturn::GuestPointer(CRT_FMODE_GUEST_ADDRESS))
+        );
+        assert_eq!(
+            registry.invoke(&commode, 0x7ffe_0008, &empty(0x1004), &mut crt),
+            Ok(ProviderReturn::GuestPointer(CRT_COMMODE_GUEST_ADDRESS))
+        );
+        assert_ne!(CRT_FMODE_GUEST_ADDRESS, CRT_COMMODE_GUEST_ADDRESS);
+
+        let with_argument = GuestCallFrame {
+            return_address: 0x1008,
+            arguments: vec![1],
+        };
+        assert!(matches!(
+            registry.invoke(&fmode, 0x7ffe_0004, &with_argument, &mut crt),
+            Err(DispatchError::ArgumentCount { expected: 0, actual: 1 })
+        ));
+    }
+
+    #[test]
     fn rejects_duplicate_guest_targets_and_zero_provider_addresses() {
         let mut registry = registry();
         let duplicate = ProviderRegistration {
