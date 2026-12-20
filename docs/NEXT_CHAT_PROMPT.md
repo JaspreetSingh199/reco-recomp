@@ -455,3 +455,35 @@ Do not rewrite the build helper into Fish; its shebang and Bash implementation a
 ### Next action
 
 Ask the user to run the Fish-native diagnostic block on Bessy and paste the output. Then identify only missing prerequisites for the pinned x86 D7VK build, check the distro's package names, and provide Fish-compatible installation/invocation commands. No build or runtime milestone is claimed until the DLL is actually built and verified.
+
+
+## 2026-12-20 — Bessy diagnostics received (CachyOS / hybrid AMD+NVIDIA)
+
+The user supplied diagnostics from Bessy using Fish.
+
+### Hardware and OS observed
+
+- OS: CachyOS rolling, Arch-based (`ID=cachyos`, `ID_LIKE=arch`).
+- Architecture: x86_64.
+- Discrete GPU: NVIDIA GeForce RTX 3050 Laptop GPU, PCI `10de:25a2`, 4 GiB VRAM.
+- Integrated GPU: AMD Cezanne/Radeon Vega (`1002:1638`).
+- NVIDIA driver: 620.85.02; `nvidia-smi` works.
+- Vulkan instance version: 1.4.363.
+- Vulkan devices reported by `vulkaninfo`: AMD RADV device at API 1.4.363 and NVIDIA proprietary device at API 1.4.357. NVIDIA therefore meets the pinned D7VK README's Vulkan 1.4 requirement; ensure tests/build runtime select the NVIDIA GPU when that is the intended target rather than relying on enumeration order.
+- `glslangValidator`, `git`, `ninja`, and `wine` are present.
+- Missing: `meson`, and the complete `i686-w64-mingw32-*` x86 toolchain (`gcc`, `g++`, `ar`, `strip`, `windres`, `objdump`).
+- `vulkaninfo --summary` succeeded. No package installation or system changes have occurred.
+
+### Important platform/build correction
+
+The earlier example package command targeted Debian/Ubuntu and is not appropriate for Bessy. Use CachyOS/Arch package names and verify availability first. Likely packages to investigate/install are `meson`, `mingw-w64-gcc` (Arch's MinGW-w64 toolchain package, which supplies the i686-prefixed binaries), plus any required headers/build utilities discovered from D7VK's pinned Meson setup. Do not blindly assume package names; check `pacman -Si` / `pacman -Ss` first.
+
+### Next local step
+
+Give the user Fish-compatible, read-only package/repo checks first, e.g. `pacman -Si meson mingw-w64-gcc` or `pacman -Ss mingw-w64`, plus `pacman -Q` checks. Then install only the required packages after confirming the exact Arch/CachyOS package mapping. Since Wine and glslangValidator already exist, do not ask the user to install them again.
+
+### GPU selection note
+
+The machine is hybrid graphics. The Vulkan loader enumerates AMD as GPU0 and NVIDIA as GPU1. For validation, use a deliberate NVIDIA selection (e.g. verify `__NV_PRIME_RENDER_OFFLOAD=1 __VK_LAYER_NV_optimus=NVIDIA_only vulkaninfo --summary` works on this setup) before running D7VK under Wine. Do not globally change PRIME configuration or system GPU defaults for this experiment.
+
+No D7VK build, DLL output, synthetic harness, or Recoil launch has been performed yet. This diagnostic collection is environment discovery only.
