@@ -3220,9 +3220,11 @@ impl Cpu {
                 if eip == 0x0044_2e85 {
                     let event_record = self.state.ebx;
                     let screen_object = rd(event_record.wrapping_add(8));
+                    let manager = self.state.esi;
                     eprintln!(
-                        "SCREEN_SELECTION_COMMIT index={:#010x} object={screen_object:#010x} pending={:#010x}",
+                        "SCREEN_SELECTION_ACCEPTED callback_result={:#010x} candidate_index={:#010x} object={screen_object:#010x} pending={:#010x}",
                         self.state.eax,
+                        rd(manager.wrapping_add(0xc8)),
                         rd(0x004f_3dec)
                     );
                 }
