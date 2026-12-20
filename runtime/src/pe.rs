@@ -229,7 +229,7 @@ impl<'a> Pe<'a> {
         Ok(())
     }
 
-    fn dir(&self, index: usize) -> (u32, u32) {
+    pub(crate) fn dir(&self, index: usize) -> (u32, u32) {
         self.directories.get(index).copied().unwrap_or((0, 0))
     }
 
