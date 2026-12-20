@@ -442,6 +442,81 @@ mod tests {
         }
     }
 
+    fn dispatch_image(iat_target: u32) -> MappedImage {
+        let code = [0xff, 0x15, 0x00, 0x20, 0x40, 0x00];
+        let mut bytes = vec![0; 0x3000];
+        bytes[0x1000..0x1000 + code.len()].copy_from_slice(&code);
+        bytes[0x2000..0x2004].copy_from_slice(&iat_target.to_le_bytes());
+        MappedImage {
+            preferred_base: 0x0040_0000,
+            entry_rva: 0x1000,
+            entrypoint_va: 0x0040_1000,
+            headers_size: 0x400,
+            bytes,
+            sections: vec![
+                MappedSection {
+                    name: ".text".into(), rva: 0x1000, mapped_size: 0x1000,
+                    readable: true, writable: false, executable: true,
+                },
+                MappedSection {
+                    name: ".idata".into(), rva: 0x2000, mapped_size: 0x1000,
+                    readable: true, writable: false, executable: false,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn indirect_iat_call_dispatches_exact_crt_provider_and_returns_cdecl() {
+        let mut mapped = dispatch_image(0x7ffe_0000);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            super::super::compat::ImportSymbol::Name("__set_app_type".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.push(2).unwrap();
+        let original_esp = cpu.state.esp;
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mapped, 1, &registry, &slots, &mut crt).unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.esp, original_esp);
+        assert_eq!(cpu.instructions_executed, 1);
+        assert_eq!(crt.app_type, Some(super::super::dispatch::CrtAppType::Gui));
+
+        // The caller, not this cdecl provider, removes its argument.
+        cpu.adjust_esp(4).unwrap();
+        assert_eq!(cpu.state.esp, 0x7fff_f000);
+    }
+
+    #[test]
+    fn indirect_iat_call_rejects_unresolved_disk_thunk_without_mutation() {
+        let mapped = dispatch_image(0x000d_88a6);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            super::super::compat::ImportSymbol::Name("__set_app_type".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.push(2).unwrap();
+        let before_esp = cpu.state.esp;
+
+        assert!(cpu.run_with_dispatch(&mapped, 1, &registry, &slots, &mut crt).is_err());
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.state.esp, before_esp);
+        assert_eq!(cpu.instructions_executed, 0);
+        assert_eq!(crt.app_type, None);
+    }
+
     #[test]
     fn executes_recoil_entrypoint_prologue_with_real_guest_stack() {
         let mapped = image(&[0x55, 0x8b, 0xec, 0x6a, 0xff, 0x68, 0x48, 0x43, 0x4d, 0x00]);
