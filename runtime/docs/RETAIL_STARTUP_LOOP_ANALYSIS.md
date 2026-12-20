@@ -238,7 +238,7 @@ Commits `3984b16`, `d300b86`, and `6420be8` on `runtime/v0-bootstrap` extend `ru
 The callback's return value is now directly observable rather than inferred from the later screen index. No guest state is changed by these diagnostics. CI/local compilation and retail execution still need validation; do not claim runtime findings until the probe is run.
 
 
-## Initial-screen event object vtable resolved — static disassembly, 2026-12-21
+## Manager embedded event object vtable resolved — static disassembly, 2026-12-21
 
 The object assigned to manager `+0xc4` is not an uninitialized mystery object. The supplied retail PE's parent manager constructor at `0x0042dfa0` initializes its embedded subobject:
 
@@ -253,13 +253,30 @@ Static disassembly of those callbacks:
 - `0x00419740` is the callback invoked by `0x00443160` when the type-3 event is inserted. It initializes/obtains the global object at `0x004f329c`, constructing a large object if the global is null, and then continues through the surrounding initialization path.
 - `0x004198d0` is the type-3 screen-acceptance callback. Its normal path performs a sequence of subsystem setup calls and ends with `mov eax, 1; ret` at `0x0041992a`–`0x00419930`. The static body contains no conditional early return before that normal success return.
 
-This materially narrows the investigation: if the retail constructor at `0x0042e039` runs and the type-3 event reaches the dispatcher, the candidate object's `+0x0c` callback is expected to accept it on its normal path. Therefore, if the initial screen is still absent, prioritize proving whether the parent constructor ran, whether the producer branch at `0x00430e77` ran, whether `0x00442c10` queued the type-3 event, and whether the dispatcher reached `0x004198d0`. Do not infer runtime success from this static return path.
+This establishes the callback behavior for this particular embedded object only. A later static pass identifies `0x00430d80` as a handler registered for WM_COMMAND ID `0x9c53`; the producer branch at `0x00430e77` belongs to that command handler. It must not be treated as proof of the default startup-screen path or used as a proxy for main-menu initialization. Do not infer runtime success from this static return path.
 
-The trace now watches `0x0042dfa0`, `0x0042e039`, `0x00419740`, and `0x004198d0`. At `0x0042e039`, it emits `INITIAL_SCREEN_OBJECT_VTABLE` with the manager, embedded object, previous vtable and constructor vtable values. The existing dynamic callback logs can independently prove entry to `0x00419740` and `0x004198d0`.
+The trace now watches `0x0042dfa0`, `0x0042e039`, `0x00419740`, and `0x004198d0`. At `0x0042e039`, it emits `MANAGER_EMBEDDED_EVENT_OBJECT_VTABLE` with the manager, embedded object, previous vtable and constructor vtable values. The existing dynamic callback logs can independently prove entry to `0x00419740` and `0x004198d0`.
 
 This is a static constructor/vtable resolution from the uploaded retail binary. It does not prove the constructor or callbacks execute in the current runtime.
 
 
-The constructor trace also records the post-write boundary at `0x0042e043` as `INITIAL_SCREEN_OBJECT_VTABLE_STORED`, reading the actual guest DWORD at manager `+0x220`. This distinguishes the intended immediate from a completed guest memory write.
+The constructor trace also records the post-write boundary at `0x0042e043` as `MANAGER_EMBEDDED_EVENT_OBJECT_VTABLE_STORED`, reading the actual guest DWORD at manager `+0x220`. This distinguishes the intended immediate from a completed guest memory write.
 
 The type-3 success branch diagnostic is named `SCREEN_SELECTION_ACCEPTED` at `0x00442e85`: at this instruction boundary EAX is still the callback's nonzero return, while the candidate index is read separately from manager `+0xc8`. `SCREEN_SELECTION_STORED` at `0x00442e95` is the post-store observation. This avoids confusing the callback result with the screen index.
+
+
+## Important correction: 0x00430d80 is a WM_COMMAND handler, not proven startup code
+
+The retail data at `0x004d0d00` has repeated six-DWORD records matching the standard MFC `AFX_MSGMAP_ENTRY` shape: message, notification code, command ID, last command ID, signature, handler. The entry at `0x004d0d30` is:
+
+- message: `0x0111` (`WM_COMMAND`)
+- code: `0`
+- command ID / last ID: `0x9c53`
+- signature: `0x0c`
+- handler: `0x00430d80`
+
+Neighboring entries map command IDs `0x6a`, `0x6b`, `0x9c55`, `0x9c56`, and `0x9c57` to other handlers. Therefore `0x00430d80` is a menu/command handler reached through MFC command dispatch, not an unconditional startup routine. Its body performs COM/DirectPlay-related setup and, on one conditional path, assigns embedded object `0x004f3ec8` to manager `+0xc4` before asking the manager to process it.
+
+This is a critical correction to the earlier startup hypothesis: `0x00430e77` is inside the `WM_COMMAND 0x9c53` handler. It may be a multiplayer/network-related command path, but the exact user-visible command meaning is not yet established. Do not treat its execution as a prerequisite for the default main menu. The initial-screen investigation must identify the actual startup command/event producer separately.
+
+The trace labels for the object at manager `+0x220` were renamed to `MANAGER_EMBEDDED_EVENT_OBJECT_VTABLE` and `MANAGER_EMBEDDED_EVENT_OBJECT_VTABLE_STORED` to avoid prematurely calling it the initial screen.
