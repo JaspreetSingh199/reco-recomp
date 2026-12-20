@@ -1589,3 +1589,38 @@ Detailed evidence and watchpoints are in `runtime/docs/RETAIL_STARTUP_LOOP_ANALY
 - Do not modify the retail executable, ISO, original game assets, saves, or Wine prefix without explicit approval.
 - Keep guest writes isolated under `RECOIL_RUNTIME_FS` (default `/tmp/recoil-runtime-fs`).
 - Do not claim a main-menu milestone until there is a real framebuffer/screenshot showing it.
+
+
+## Retail CD/media lookup findings — 2026-12-21
+
+A static inspection of the newly uploaded retail installer/media package found a concrete CD-ROM lookup path in the main game executable. Full evidence is documented in `runtime/docs/RETAIL_CD_MEDIA_LOOKUP.md`.
+
+Important executable distinction:
+- Uploaded `/mnt/data/Recoil.exe` (~1.2 MiB; SHA-256 `22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0`) is the main PE32 game binary used for runtime research.
+- `Westwood/RECOIL/Recoil.exe` inside `Westwood.tar.gz` is a separate ~72 KiB launcher/updater.
+- `Westwood/RECOIL/Recoil3Dfx.exe` is byte-identical to that small launcher. Do not confuse either with the 1.2 MiB game binary.
+
+Main-game CD scan:
+- The main game imports `GetLogicalDriveStringsA` and `GetDriveTypeA`.
+- Helper `0x004a59e0` enumerates logical drives, checks drive types, and tests a candidate file beneath each root.
+- Caller `0x0042e753` explicitly passes `ECX = 5` (`DRIVE_CDROM`) and the path string at `0x004dcb74`, which is `video\\intro_01.avi`.
+- If no CD-ROM contains that path, the caller enters a dialog/retry loop beginning at `0x0042e75c`.
+- Other callers at `0x0046360b` and `0x004bfd96` also request drive type 5; their exact candidate paths remain to be identified.
+- This is strong evidence of CD-ROM media discovery, not yet proof of copy protection. The README says AVI files can be copied to the hard drive during installation, so we still need to understand why this code path asks for the CD and how it interacts with installed media/configuration.
+
+Package evidence:
+- `SETUP.INI` identifies the product as Recoil and declares `FreeDiskSpace=481`.
+- InstallShield script strings show selectable HW/SW texture, sound-format, and AVI components.
+- `Video.tar.gz` contains `Video/intro_01.avi` (20,188,862 bytes) and the other mission/logo AVIs.
+- The small launcher’s `GetDriveTypeA` call at `0x0040568c` only rejects unknown/no-root drives; do not mistake that generic path validation for the main game’s explicit CD-ROM media scan.
+
+No executable was run and no Wine prefix, retail binary, or game asset was modified during this static investigation.
+
+### Next CD/media investigation
+1. Trace `0x0042e753` and `0x004a59e0`, capturing each constructed candidate path and API return value.
+2. Identify dialog string/resource ID `0x0901` and confirm retry/cancel semantics.
+3. Trace the other CD-ROM lookup callers and identify their candidate files.
+4. Determine whether the installed `Video/intro_01.avi` is checked before/after the CD scan and how working directory / registry configuration affects the lookup.
+5. Implement only the necessary guest drive/filesystem semantics with tests. Do not patch the retail executable or fake a CD-ROM result.
+
+The user's PC remains unavailable. Continue safe static analysis and remote documentation work only; when PC access returns, preserve local changes and inspect status/reflog/stashes before pulling.
