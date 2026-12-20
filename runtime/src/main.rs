@@ -914,8 +914,10 @@ mod pe_hardening_tests {
         let b = fixture();
         for end in 0..b.len() {
             let result = std::panic::catch_unwind(|| Pe::parse(&b[..end]));
-            assert!(result.is_ok(), "parser panicked for prefix length {end}");
-            assert!(result.unwrap().is_err(), "accepted truncated prefix {end}");
+            match result {
+                Ok(parsed) => assert!(parsed.is_err(), "accepted truncated prefix {end}"),
+                Err(_) => panic!("parser panicked for prefix length {end}"),
+            }
         }
     }
 
