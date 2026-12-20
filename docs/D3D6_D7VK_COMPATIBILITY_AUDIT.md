@@ -142,3 +142,54 @@ Proceed to a Recoil integration only when:
 4. The legacy renderer remains available as rollback.
 
 Do not claim native Linux output from a Windows x86 host running under Wine. Native delivery is a separate host/runtime milestone after the graphics replacement is proven.
+
+
+## Additional D7VK source verification (pinned commit)
+
+The pinned D7VK source was subsequently fetched directly at `73b8daf0afc884113c176c578d36f0c4c427a53a`:
+
+- `src/ddraw/ddraw2/ddraw2_interface.cpp`
+- `src/ddraw/d3d5/d3d5_interface.cpp`
+- `src/ddraw/d3d5/d3d5_device.cpp`
+- Corresponding DDraw2 and D3D5 interface headers.
+
+This confirms the QueryInterface mapping precisely: `DDraw2Interface::QueryInterface(__uuidof(IDirect3D2))` constructs and returns a `D3D5Interface`, whose COM type is `IDirect3D2`. The earlier shorthand “D3D2 maps to D3D5” is a compatibility implementation detail, not a wrong IID returned to the guest.
+
+### Critical backend dependency
+
+D7VK's `D3D5Interface` constructor calls `d3d9::Direct3DCreate9(D3D_SDK_VERSION)`, then queries the D3D9 object for `IDxvkLegacyD3DInterfaceBridge`. It throws if that bridge is unavailable and explicitly reports that `d3d9.dll` might not be DXVK.
+
+The D3D5 device similarly queries `IDxvkLegacyD3DDeviceBridge`. It uses this bridge for legacy D3D compatibility state and device behavior.
+
+**Therefore D7VK is not an independent Vulkan renderer.** It is the DirectDraw/legacy Direct3D compatibility frontend, and its D3D5 implementation depends on the DXVK D3D9 implementation and its private legacy bridge. The intended stack is consequently:
+
+```
+Recoil DirectDraw2 / Direct3D2 guest calls
+    -> D7VK DirectDraw2 wrapper
+        -> D7VK IDirect3D2-compatible D3D5 wrapper
+            -> DXVK D3D9 + IDxvkLegacyD3D*Bridge
+                -> Vulkan
+```
+
+This is a much more concrete candidate architecture than “replace the renderer with D7VK”. We need to validate the full D7VK + DXVK pair, including matching revisions and private bridge ABI. A stock unrelated `d3d9.dll` is not sufficient.
+
+### D3D5 device behavior observed
+
+- D7VK's D3D5 device creates a D3D9 device and applies legacy compatibility settings through the private bridge.
+- `DrawIndexedPrimitive` converts the old vertex type to an FVF and calls D3D9 `DrawIndexedPrimitiveUP` with 16-bit indices.
+- `DrawPrimitive` similarly converts the old vertex type and submits user-memory vertex data to D3D9.
+- The `SetTextureInternal` path binds texture stage 0 and explicitly rejects paletted textures as unsupported.
+- Most legacy render states are forwarded to D3D9, with selected special cases translated and some states logged as unimplemented or ignored.
+
+These are important compatibility risks for Recoil:
+1. Confirm whether Recoil uses paletted textures in its Direct3D path, or only in DirectDraw/HUD assets.
+2. Confirm whether the game requires texture stages beyond stage 0. The current pcrecomp shim supports two stages; D7VK's inspected D3D5 texture binding path is stage-0-centric.
+3. Confirm FVF conversion for the exact TL vertex structure and flags used by Recoil.
+4. Confirm the D3D9 bridge build is from the same DXVK/D7VK source family and that its private interfaces match.
+5. Verify depth-stencil attachment selection and dirty-surface upload behavior against Recoil's render-target usage.
+
+### Revised go/no-go
+
+Do not implement a bespoke provider abstraction first. The shortest meaningful proof is to build the pinned D7VK + its matching DXVK D3D9 dependency, then run a small DirectDraw2/IDirect3D2 harness under Wine. If the COM/API and pixel behavior pass, the integration can likely be much thinner than the previous generic provider design.
+
+If the D7VK/DXVK pair fails a required Recoil behavior, patch the smallest missing behavior in the D7VK layer or keep the legacy pcrecomp path. Do not fork the entire graphics stack preemptively.
