@@ -157,3 +157,52 @@ Additional static cross-references to event object `0x004f3ec8`:
 5. Watch the two additional `0x004f3ec8` producer sites only if the trace reaches their callers naturally.
 
 This is static disassembly of the uploaded retail binary. It does not prove any of these paths execute in the current runtime, and it does not justify forcing the event or changing the screen-manager state.
+
+
+## Runtime trace instrumentation expanded — 2026-12-21
+
+Two trace-only instrumentation commits were added to `runtime/src/cpu.rs`:
+
+- `6d63bbb` adds EIP watches at `0x00430e77`, `0x00430e83`, and `0x00442a50`. At watched points it records the manager's actual global fields, the event object at `0x004f3ec8`, its vtable, and the callback pointer at vtable offset `+0x8`. It also samples candidate event pointers in EDX and the first two stack arguments.
+- `8ed4f20` adds dynamic `EVENT_CALLBACK_ENTER` logging when execution reaches the callback address currently read from one of the candidate event objects' vtable `+0x8` slot. It also emits `SCREEN_MANAGER_STATE` whenever the manager's `+0xc8` current-screen field, `+0x144` pending-event count, or `+0xc4` initial-event pointer changes.
+
+The global manager object is `0x004f3ca8`, so the absolute addresses logged are:
+- `+0xc4`: `0x004f3d6c`
+- `+0xc8`: `0x004f3d70`
+- `+0xd0`: `0x004f3d78`
+- `+0xd4`: `0x004f3d7c`
+- `+0x144`: `0x004f3dec`
+
+### Reading the new trace
+
+- A `TRACE 0x00430e77` line proves the branch instruction was reached. Compare its following EIP with the branch destination and check whether `0x00430e83` appears.
+- `SCREEN_MANAGER_STATE` changing `manager_event` to `0x004f3ec8` proves the actual guest write occurred. The trace at `0x00442c10` independently reports the manager state before the virtual call.
+- `TRACE 0x00442a50` proves entry to the vtable target. `TRACE 0x00442c4a` is the caller-side continuation watch; compare EAX there to establish the observed return value (static disassembly predicts 1 on the normal path).
+- At `0x00443160`, inspect `eventc8`, `c8_vtable`, `c8_callback`, and the EDX/stack candidate pointer fields. The exact event-object argument is the one matching the retail call-site disassembly; do not infer it solely from whichever register happens to look pointer-like.
+- `EVENT_CALLBACK_ENTER` proves control reached a callback currently stored at vtable `+0x8` of one of the candidate event objects.
+- `SCREEN_MANAGER_STATE` with pending count increasing and later decreasing proves queue activity. A transition of screen from `0xffffffff` to a valid index proves selection. If the queue drains but screen remains `0xffffffff`, the callback/dispatcher path did not select a screen; inspect callback return and the type-3 event handler.
+- If the manager event pointer never changes, the initial event producer/configuration path is still the blocker; do not jump to DirectPlay.
+
+Run only after syncing and preserving local changes, with the retail MFC module path that was previously used:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git status -sb
+git branch --show-current
+git log -8 --oneline
+git stash list
+# Review/preserve local changes before fast-forwarding.
+git pull --ff-only origin runtime/v0-bootstrap
+cd runtime
+cargo fmt --check
+cargo test --all-targets
+cargo build --release
+set -lx RECOIL_API_TRACE 1
+set -lx RECOIL_EIP_TRACE 1
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe \
+  --max-steps 2000000 \
+  --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll" \
+  2>&1 | tee /tmp/recoil-screen-manager-trace.log
+```
+
+The new instrumentation has been committed remotely, but no local compile, test, or retail execution has yet been performed for these commits. CI status must be checked separately. Do not treat the presence of trace code as an answer to the five runtime questions.
