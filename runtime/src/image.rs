@@ -23,6 +23,7 @@ pub struct MappedImage {
     pub preferred_base: u32,
     pub entry_rva: u32,
     pub entrypoint_va: u32,
+    pub headers_size: u32,
     pub bytes: Vec<u8>,
     pub sections: Vec<MappedSection>,
 }
@@ -109,6 +110,7 @@ impl MappedImage {
             preferred_base: pe.image_base,
             entry_rva: pe.entry_rva,
             entrypoint_va,
+            headers_size: pe.size_headers,
             bytes,
             sections,
         })
@@ -138,7 +140,7 @@ impl MappedImage {
 
     pub fn read_va(&self, address: u32, length: usize) -> Result<&[u8], String> {
         let range = self.checked_range(address, length)?;
-        let header_end = self.bytes.len().min(0x400);
+        let header_end = (self.headers_size as usize).min(self.bytes.len());
         if range.end <= header_end {
             return Ok(&self.bytes[range]);
         }
