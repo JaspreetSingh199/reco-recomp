@@ -1943,3 +1943,40 @@ GitHub Actions run `50671475924` for source commit `8ed4f205a5af096eab074043e4fb
 Run: https://github.com/JaspreetSingh199/reco-recomp/actions/runs/50671475924
 
 This is CI validation only. It does not run the uploaded retail executable or answer any of the five runtime questions. The latest trace code is present on `runtime/v0-bootstrap`; local checkout sync and the actual retail trace remain required.
+
+
+## Follow-up: type-3 screen acceptance trace — 2026-12-21
+
+The user's PC is currently unavailable. Continue implementation and static analysis remotely; do not ask for a local trace until the user says the PC is available. Runtime facts remain unverified.
+
+### New static dispatcher finding
+
+A direct disassembly of the supplied retail Recoil.exe at `0x00442d00` shows that pending events are dispatched by type:
+
+- Type 1 pops the current screen.
+- Type 2 pushes a screen.
+- Type 3 selects the candidate screen object carried at event-record offset `+8).
+- The type-3 path calls the candidate object's vtable slot `+0x0c` at `0x00442e1f`. A nonzero return writes the object to the screen stack at `0x00442e8e); zero means the candidate is not installed.
+- The queue head advances and pending count at manager `+0x144` is decremented after processing.
+
+Therefore a queue increment followed by a decrement does not prove screen selection. The decisive result is the candidate object's `+0x0c` callback return and the subsequent screen-stack store.
+
+### New diagnostic source commits
+
+- `3984b16ff0c6e329dce82a18a08c6b1318aedbd1` — log current-screen vtable `+0x14` and queued-event vtable `+0x8` call/return boundaries in `0x00443160`.
+- `d300b86f4ad20f2a013093eb6ddc4089cecf246c` — add dynamic detection of candidate screen-accept callbacks at vtable `+0x0c`, and log type-3 callback call/return plus screen-stack commit.
+- `6420be8b361186f6f790e33e25fbffb06440a603` — correct the screen-object pointer used by the commit diagnostic to read it from the event record.
+
+New trace labels: `SCREEN_VTABLE_CALL`, `SCREEN_VTABLE_RETURN`, `EVENT_CALLBACK_CALL`, `EVENT_CALLBACK_RETURN`, `SCREEN_ACCEPT_CALLBACK_ENTER`, `SCREEN_ACCEPT_CALLBACK_CALL`, `SCREEN_ACCEPT_CALLBACK_RETURN`, `SCREEN_SELECTION_COMMIT`, and `SCREEN_SELECTION_STORED`.
+
+These commits add diagnostics only; no event, callback, screen index, or guest return value is synthesized. They have not yet been compiled/tested by CI or run against the retail executable. Check CI before further source changes.
+
+### Immediate continuation
+
+1. Check GitHub Actions for commit `6420be8b361186f6f790e33e25fbffb06440a603`. If no run exists, inspect the repository workflow trigger/path before assuming it ran.
+2. Review the new trace instrumentation for correct guest instruction boundaries and stack/register assumptions. In particular, the type-3 dispatcher has EBX pointing to the event record at `0x00442e1a`; candidate object is `[EBX+8]). At `0x00442e22`, EAX is the candidate callback return.
+3. Continue static analysis of the actual type-3 event producers and their object constructors. Identify who initializes the vtable of `0x004f3ec8` and whether its `+0x0c` callback is the initial-screen candidate.
+4. Add regression tests for any newly discovered CPU/runtime behavior; keep instrumentation itself side-effect-free.
+5. Do not force the screen selection. Keep the goal the first genuinely playable single-player mission, not merely a main-menu screenshot.
+
+CI and local runtime validation are still separate. The latest confirmed CI baseline is 78 passing tests for the earlier trace commit `8ed4f20`; that result does not cover these new callback diagnostics.
