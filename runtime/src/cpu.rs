@@ -3143,6 +3143,14 @@ impl Cpu {
                         0x004d_0aa0
                     );
                 }
+                if eip == 0x0042_e043 {
+                    let manager = self.state.esi;
+                    eprintln!(
+                        "INITIAL_SCREEN_OBJECT_VTABLE_STORED manager={manager:#010x} object={:#010x} vtable={:#010x}",
+                        manager.wrapping_add(0x220),
+                        rd(manager.wrapping_add(0x220))
+                    );
+                }
                 // 0x443160 first notifies the current screen through vtable
                 // slot +0x14, then invokes the queued event object's +0x8
                 // callback. Capture both indirect targets and their returns.
@@ -3228,7 +3236,7 @@ impl Cpu {
                 }
                 if matches!(
                     eip,
-                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e220 | 0x42e4ad | 0x42e4d0
+                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e4ad | 0x42e4d0
                         | 0x42e490 | 0x42e520 | 0x42e5da | 0x430250 | 0x430277 | 0x4302a0
                         | 0x430e77 | 0x430e83
                         | 0x4303d1 | 0x4303ef | 0x43045b | 0x430466 | 0x430478 | 0x43052b
