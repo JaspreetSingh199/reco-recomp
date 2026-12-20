@@ -921,7 +921,7 @@ fn parse_menu_level(
         // In the classic MENU resource format, popup items have no command ID:
         // the second WORD is the first UTF-16 character of the popup label.
         let id = if is_popup {
-            0
+            u32::MAX
         } else {
             encoded_id_or_first_char
         };
@@ -8691,13 +8691,13 @@ mod tests {
         .unwrap();
 
         assert_eq!(items.len(), 2);
-        assert_eq!(items[0].id, 0);
+        assert_eq!(items[0].id, u32::MAX);
         assert_eq!(items[0].text, "&Game");
         let game = menus.get(&items[0].submenu.unwrap()).unwrap();
         assert_eq!(game.items[0].id, 0x68);
         assert_eq!(game.items[0].text, "&Start");
 
-        assert_eq!(items[1].id, 0);
+        assert_eq!(items[1].id, u32::MAX);
         assert_eq!(items[1].text, "Campaigns");
         let campaigns = menus.get(&items[1].submenu.unwrap()).unwrap();
         assert_eq!(campaigns.items[0].id, 0x9c55);

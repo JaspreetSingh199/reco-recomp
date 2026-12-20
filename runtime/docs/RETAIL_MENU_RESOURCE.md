@@ -27,7 +27,7 @@ Examples from the retail resource:
 - Options: flags 0x0010, second WORD 0x0026 ('&'), following string 'Options'.
 - Help: flags 0x0090 (MF_POPUP | MF_END), second WORD 0x0026 ('&'), following string 'Help'.
 
-The previous parser treated that second WORD as a numeric command ID and therefore dropped the first character from popup labels. It also exposed bogus popup IDs such as 0x26 and 0x43. The parser now reconstructs the first character and reports popup command ID 0; submenu handles remain in MenuItem.submenu.
+The previous parser treated that second WORD as a numeric command ID and therefore dropped the first character from popup labels. It also exposed bogus popup IDs such as 0x26 and 0x43. The parser now reconstructs the first character and reports the Win32 no-command-ID sentinel (u32::MAX, equivalent to -1); submenu handles remain in MenuItem.submenu.
 
 Representative child items and command IDs observed in the resource:
 
