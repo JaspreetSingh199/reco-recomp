@@ -38,7 +38,7 @@ const MAX_IMPORT_SYMBOLS: usize = 1_000_000;
 fn checked_end(start: usize, length: usize, what: &str) -> Result<usize, String> {
     start.checked_add(length).ok_or_else(|| format!("{what} range overflow"))
 }
-fn slice_at(bytes: &[u8], offset: usize, length: usize, what: &str) -> Result<&[u8], String> {
+fn slice_at<'a>(bytes: &'a [u8], offset: usize, length: usize, what: &str) -> Result<&'a [u8], String> {
     let end = checked_end(offset, length, what)?;
     bytes.get(offset..end).ok_or_else(|| format!("truncated {what} at {offset:#x} (need {length:#x} bytes)"))
 }
