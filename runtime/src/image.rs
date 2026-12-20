@@ -55,7 +55,10 @@ impl MappedImage {
 
         let mut sections = Vec::with_capacity(pe.sections.len());
         for section in &pe.sections {
-            let mapped_size = section.virtual_size.max(section.raw_size);
+            // VirtualSize defines the section's in-memory extent. Raw data may
+            // be larger because of file alignment; bytes beyond VirtualSize
+            // are not part of the guest mapping.
+            let mapped_size = section.virtual_size;
             let virtual_end = section
                 .virtual_address
                 .checked_add(mapped_size)
@@ -79,15 +82,19 @@ impl MappedImage {
             }
 
             let virtual_start = section.virtual_address as usize;
+            // Copy only the file-backed portion that belongs to the virtual
+            // section. The destination was zero-initialized, so any remaining
+            // virtual tail is the PE-required zero-fill region.
+            let copy_size = section.virtual_size.min(section.raw_size) as usize;
             let virtual_raw_end = virtual_start
-                .checked_add(raw_size)
+                .checked_add(copy_size)
                 .ok_or_else(|| format!("{} mapped raw range overflow", section.name))?;
             if virtual_raw_end > bytes.len() {
                 return Err(format!("{} mapped raw data exceeds image", section.name));
             }
-            if raw_size > 0 {
+            if copy_size > 0 {
                 bytes[virtual_start..virtual_raw_end]
-                    .copy_from_slice(&pe.bytes[raw_start..raw_end]);
+                    .copy_from_slice(&pe.bytes[raw_start..raw_start + copy_size]);
             }
 
             let flags = section.characteristics;
@@ -238,6 +245,55 @@ mod guest_memory_tests {
                 },
             ],
         }
+    }
+
+    fn pe_with_section(virtual_size: u32, raw_size: u32) -> Pe<'static> {
+        let mut file = vec![0u8; 0x400];
+        for (index, byte) in file[0x200..0x200 + raw_size as usize].iter_mut().enumerate() {
+            *byte = (index as u8).wrapping_add(1);
+        }
+        Pe {
+            bytes: Box::leak(file.into_boxed_slice()),
+            image_base: 0x0040_0000,
+            entry_rva: 0x1000,
+            size_image: 0x3000,
+            size_headers: 0x200,
+            sections: vec![super::super::Section {
+                name: ".data".into(),
+                virtual_size,
+                virtual_address: 0x1000,
+                raw_size,
+                raw_ptr: 0x200,
+                characteristics: 0xc000_0040,
+            }],
+            directories: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn maps_raw_data_and_zero_fills_virtual_tail_when_raw_is_smaller() {
+        let pe = pe_with_section(0x100, 0x40);
+        let mapped = MappedImage::from_pe(&pe).unwrap();
+        assert_eq!(mapped.sections[0].mapped_size, 0x100);
+        assert_eq!(&mapped.bytes[0x1000..0x1040], &(1u8..=0x40).collect::<Vec<_>>());
+        assert!(mapped.bytes[0x1040..0x1100].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn maps_exact_virtual_extent_when_raw_and_virtual_sizes_match() {
+        let pe = pe_with_section(0x40, 0x40);
+        let mapped = MappedImage::from_pe(&pe).unwrap();
+        assert_eq!(mapped.sections[0].mapped_size, 0x40);
+        assert_eq!(&mapped.bytes[0x1000..0x1040], &(1u8..=0x40).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn does_not_map_raw_file_padding_beyond_virtual_extent() {
+        let pe = pe_with_section(0x40, 0x100);
+        let mapped = MappedImage::from_pe(&pe).unwrap();
+        assert_eq!(mapped.sections[0].mapped_size, 0x40);
+        assert_eq!(&mapped.bytes[0x1000..0x1040], &(1u8..=0x40).collect::<Vec<_>>());
+        assert!(mapped.read_va(0x0040_1040, 1).is_err());
     }
 
     #[test]
