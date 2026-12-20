@@ -8,7 +8,7 @@ The uploaded retail package contains several distinct executable layers:
 
 | File | Size | SHA-256 | Role / evidence |
 |---|---:|---|---|
-| `/mnt/data/Recoil.exe` | ~1.2 MiB | `22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0` | Main PE32 game executable used by the runtime research; image base `0x00400000`, entry point `0x0040c6140` (RVA `0x000c6140`). |
+| `/mnt/data/Recoil.exe` | ~1.2 MiB | `22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0` | Main PE32 game executable used by the runtime research; image base `0x00400000`, entry point VA `0x004c6140` (RVA `0x000c6140`). |
 | `Westwood/RECOIL/Recoil.exe` in `Westwood.tar.gz` | ~72 KiB | `46dc73ecde67e2592919fabc52445cf7add834674afcedbe85f2b1905f5ca1de` | Separate small launcher/updater executable, not the 1.2 MiB game binary. |
 | `Westwood/RECOIL/Recoil3Dfx.exe` in `Westwood.tar.gz` | ~72 KiB | same as launcher above | Byte-identical to the small `Recoil.exe` in that archive. |
 
