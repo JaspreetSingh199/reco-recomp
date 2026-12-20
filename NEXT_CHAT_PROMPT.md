@@ -179,3 +179,32 @@ cargo run --release -- bind-iat /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.ex
 ```
 
 No runtime shims are registered in this change. The next step after local verification is to validate the actual retail IAT section permissions and then establish a guest execution/trampoline address model before registering any shim targets.
+
+
+## Loader-phase IAT fixups — coded 2026-12-20, local verification pending
+
+The first local run of the atomic IAT work exposed a loader-phase distinction:
+
+- All 436 retail IAT slots are in `.rdata`.
+- The mapper correctly records `.rdata` as non-writable under the image's final section characteristics.
+- The initial IAT planner incorrectly reused final guest write permissions during import fixups, reporting all 436 slots as invalid and suppressing provider-resolution accounting.
+
+The runtime now models loader fixups separately from ordinary guest writes:
+
+- `MappedImage::validate_write_va` / `write_va` continue enforcing final guest section permissions.
+- `validate_loader_fixup_va` / `write_loader_fixup_va` validate image bounds and section containment but allow the loader to write fixup values before final guest protections are enforced.
+- IAT inspection uses loader-fixup destination validation, so read-only final sections are not misreported as structurally invalid.
+- IAT binding stages and commits through the loader-fixup path. It still requires every import to have an explicit nonzero provider address and preflights every destination before the first write.
+- Final section metadata remains unchanged; this does not make `.rdata` writable to guest code.
+- Added tests proving loader fixups can write a read-only section while ordinary guest writes remain denied, plus a transaction-level regression test.
+
+Expected retail planner result with the intentionally empty provider registry:
+- 18 modules, 436 IAT slots.
+- 0 provider bindings, 436 unresolved imports, 0 invalid IAT destinations.
+- Every unresolved import remains blocked; no IAT writes are committed.
+
+Latest commits:
+- `07b2b90d20765d6037844dda4ded532195d5f869` — models loader fixup writes separately from final guest permissions.
+- `22128a4773d1f41fbb77db8466f5a0f1a908fca0` — routes IAT inspection and binding through the loader-fixup path and adds regression coverage.
+
+Next: pull this change and run `cargo fmt --check`, `cargo test`, release build, `plan-iat`, and `bind-iat`. Expected unit test count is 15 if no other tests have changed. After local verification, proceed to the guest execution boundary. Do not register guessed providers or treat the Wine MFC42 export-table match as ABI proof.
