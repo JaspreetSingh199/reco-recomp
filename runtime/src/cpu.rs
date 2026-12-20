@@ -3149,6 +3149,69 @@ impl Cpu {
                 }
                 // The global manager's parent constructor initializes an
                 // embedded event object at manager +0x220.
+                if matches!(
+                    eip,
+                    0x0043_1270 | 0x0043_1290 | 0x0043_12b0
+                        | 0x0043_12d0 | 0x0043_12f0 | 0x0043_1310
+                ) {
+                    let campaign = match eip {
+                        0x0043_1270 => 1,
+                        0x0043_1290 => 2,
+                        0x0043_12b0 => 3,
+                        0x0043_12d0 => 4,
+                        0x0043_12f0 => 5,
+                        _ => 6,
+                    };
+                    eprintln!(
+                        "CAMPAIGN_MENU_COMMAND_ENTER campaign={campaign} handler={eip:#010x} window={:#010x}",
+                        self.state.ecx
+                    );
+                }
+                if matches!(
+                    eip,
+                    0x0043_1282 | 0x0043_12a2 | 0x0043_12c2
+                        | 0x0043_12e2 | 0x0043_1302 | 0x0043_1322
+                ) {
+                    let esp = self.state.esp;
+                    let object = rd(esp.wrapping_add(16));
+                    eprintln!(
+                        "CAMPAIGN_MENU_COMMAND_DISPATCH callsite={eip:#010x} manager={:#010x} arg1={:#010x} arg2={:#010x} arg3={:#010x} event_object={object:#010x} event_vtable={:#010x}",
+                        self.state.ecx,
+                        rd(esp.wrapping_add(4)),
+                        rd(esp.wrapping_add(8)),
+                        rd(esp.wrapping_add(12)),
+                        rd(object)
+                    );
+                }
+                if eip == 0x0042_e4d0 {
+                    let esp = self.state.esp;
+                    let object = rd(esp.wrapping_add(16));
+                    eprintln!(
+                        "SCREEN_EVENT_REQUEST manager={:#010x} arg1={:#010x} arg2={:#010x} arg3={:#010x} event_object={object:#010x} event_vtable={:#010x} event_callback={:#010x} screen_index={:#010x} pending={:#010x}",
+                        self.state.ecx,
+                        rd(esp.wrapping_add(4)),
+                        rd(esp.wrapping_add(8)),
+                        rd(esp.wrapping_add(12)),
+                        rd(object),
+                        rd(rd(object).wrapping_add(8)),
+                        rd(0x004f_3d70),
+                        rd(0x004f_3dec)
+                    );
+                }
+                if eip == 0x0042_e4d8 {
+                    let esp = self.state.esp;
+                    eprintln!(
+                        "SCREEN_EVENT_MANAGER_REFRESH_RETURN manager={:#010x} event_slot={:#010x} screen_index={:#010x} pending={:#010x} arg1={:#010x} arg2={:#010x} arg3={:#010x} arg4={:#010x}",
+                        self.state.esi,
+                        rd(self.state.esi.wrapping_add(0xc4)),
+                        rd(self.state.esi.wrapping_add(0xc8)),
+                        rd(self.state.esi.wrapping_add(0x144)),
+                        rd(esp.wrapping_add(8)),
+                        rd(esp.wrapping_add(12)),
+                        rd(esp.wrapping_add(16)),
+                        rd(esp.wrapping_add(20))
+                    );
+                }
                 if eip == 0x0043_0740 {
                     eprintln!(
                         "SINGLE_PLAYER_START_COMMAND_ENTER command_id={:#06x} manager={:#010x} manager_event={:#010x} screen_index={:#010x} pending={:#010x}",
@@ -3309,8 +3372,8 @@ impl Cpu {
                 if matches!(
                     eip,
                     0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e520 | 0x42e530 | 0x42e535 | 0x42e5da | 0x42e602 | 0x42e4ad | 0x42e4d0
-                        | 0x42e490 | 0x42e520 | 0x42e5da | 0x430250 | 0x430277 | 0x4302a0
-                        | 0x430740 | 0x430751 | 0x430e77 | 0x430e83
+                        | 0x42e490 | 0x42e4d8 | 0x42e4e2 | 0x42e4e8 | 0x42e4fe | 0x42e512 | 0x42e520 | 0x42e5da | 0x430250 | 0x430277 | 0x4302a0
+                        | 0x430740 | 0x430751 | 0x431270 | 0x431282 | 0x431290 | 0x4312a2 | 0x4312b0 | 0x4312c2 | 0x4312d0 | 0x4312e2 | 0x4312f0 | 0x431302 | 0x431310 | 0x431322 | 0x430e77 | 0x430e83
                         | 0x4303d1 | 0x4303ef | 0x43045b | 0x430466 | 0x430478 | 0x43052b
                         | 0x430551 | 0x43055d | 0x4308c0 | 0x430d80 | 0x430da2 | 0x430dde
                         | 0x430ee3 | 0x431730 | 0x4429d0 | 0x4429dc | 0x4429e2 | 0x4429e7
