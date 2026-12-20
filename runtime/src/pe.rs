@@ -504,6 +504,62 @@ impl<'a> Pe<'a> {
         Ok(imports)
     }
 
+    pub(crate) fn export_names(&self) -> Result<Vec<(String, u32)>, String> {
+        let (directory_rva, directory_size) = self.dir(0);
+        if directory_rva == 0 && directory_size == 0 {
+            return Ok(Vec::new());
+        }
+        if directory_size < 40 {
+            return Err("export directory is smaller than IMAGE_EXPORT_DIRECTORY".into());
+        }
+        let directory_end = checked_u32_end(directory_rva, directory_size, "export directory")?;
+        let directory_offset = self.rva_range(directory_rva, directory_size)?;
+        let header = slice_at(self.bytes, directory_offset, 40, "export directory header")?;
+        let base = u32le(header, 16)?;
+        let function_count = u32le(header, 20)?;
+        let name_count = u32le(header, 24)?;
+        let functions_rva = u32le(header, 28)?;
+        let names_rva = u32le(header, 32)?;
+        let ordinals_rva = u32le(header, 36)?;
+        if function_count > 1_000_000 || name_count > 1_000_000 {
+            return Err("export table count exceeds safety limit".into());
+        }
+        if name_count == 0 {
+            return Ok(Vec::new());
+        }
+        if functions_rva == 0 || names_rva == 0 || ordinals_rva == 0 {
+            return Err("export table has a null RVA".into());
+        }
+        let function_bytes = function_count
+            .checked_mul(4)
+            .ok_or("export function table size overflow")?;
+        let name_bytes = name_count
+            .checked_mul(4)
+            .ok_or("export name table size overflow")?;
+        let ordinal_bytes = name_count
+            .checked_mul(2)
+            .ok_or("export ordinal table size overflow")?;
+        let function_offset = self.rva_range(functions_rva, function_bytes)?;
+        let name_offset = self.rva_range(names_rva, name_bytes)?;
+        let ordinal_offset = self.rva_range(ordinals_rva, ordinal_bytes)?;
+        let mut exports = Vec::new();
+        for i in 0..name_count {
+            let name_rva = u32le(self.bytes, name_offset + i as usize * 4)?;
+            let name = self.rva_cstr(name_rva, 4096, "export name")?;
+            let ordinal_index = u16le(self.bytes, ordinal_offset + i as usize * 2)? as u32;
+            if ordinal_index >= function_count {
+                return Err("export name ordinal index exceeds function table".into());
+            }
+            let function_rva = u32le(self.bytes, function_offset + ordinal_index as usize * 4)?;
+            if function_rva != 0 && !(function_rva >= directory_rva && function_rva < directory_end)
+            {
+                let _ = base;
+                exports.push((name, function_rva));
+            }
+        }
+        Ok(exports)
+    }
+
     pub(crate) fn export_entry(&self, ordinal: u16) -> Result<ExportEntry, String> {
         let (directory_rva, directory_size) = self.dir(0);
         if directory_rva == 0 && directory_size == 0 {

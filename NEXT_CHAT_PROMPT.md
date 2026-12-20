@@ -1259,3 +1259,25 @@ Validation actually run:
 - Retail probe: **29,248 instructions**, final EIP `0x5f4120a7`, next blocker `USER32.dll!SystemParametersInfoA` (UnimplementedProvider). Game still stops before creating any visible framebuffer/menu frame.
 
 Next exact task: implement observed `SystemParametersInfoA` query (SPI_GETWORKAREA etc.) with real guest output writes; continue tracing toward DirectDraw surface/display mode and the genuine menu frame. No menu frame has been rendered yet.
+
+## Window creation semantics, DirectX detection, game assets/file IO — 2026-12-20
+
+- Fixed `WM_CREATE` semantics in `cpu.rs`: zero now means success, `-1 (0xFFFFFFFF)` means failure/destroy; `WM_NCCREATE` zero still fails. Updated regression test to cover WM_NCCREATE failure, hook effective-WndProc re-evaluation, WM_CREATE zero success and WM_CREATE -1 failure.
+- Implemented `USER32!SystemParametersInfoA` SPI_GETWORKAREA (0x30) writing a real `RECT`.
+- Implemented DirectX detection prerequisites:
+  - synthetic DDRAW/DINPUT module handles via `LoadLibraryA`/`GetProcAddress`;
+  - `GetVersionExA` now reports Windows 2000 profile (5.0.2195, VER_PLATFORM_WIN32_NT) consistent with `GetVersion` 0x08930005;
+  - `CreateSurface` creates a guest COM surface object with guest vtable (IUnknown QueryInterface/AddRef/Release implemented; remaining surface methods fail-closed traps).
+- Implemented `MSVCRT!_stat`, `_access`, `_splitpath`, `_stricmp`; mapped read-only asset lookups to the retail executable directory (writes/log files still go to `/tmp/recoil-runtime-fs`; retail directory is not modified).
+- Implemented `GetLogicalDriveStringsA` (C: and D:), `GetDriveTypeA` (D: = CDROM 5), enabling Recoil's CD check and intro video lookup (`video\intro_01.avi` exists in the retail folder).
+- Automatically loads sibling `messages.dll` native PE32 module (base `0x10000000`, export `ZLocGetID`), added PE export-by-name parsing, `GetProcAddress`, `FreeLibrary`, and `FormatMessageA` parsing RT_MESSAGETABLE resources with insert substitution. Removed the false "DirectX version 6 required" error path.
+- Added `KERNEL32` file APIs `CreateFileA`, `ReadFile`, `CloseHandle`, `SetFilePointer`, `GetFileSize`, plus `QueryPerformanceFrequency/Counter`, `GetThreadPriority/SetThreadPriority`, `GlobalMemoryStatus`, `GetLastError/SetLastError`, `OutputDebugStringA`, `MessageBeep`, `GetLogicalDriveStringsA`, `GetDriveTypeA`, `FreeLibrary`.
+- Added CPU support: `CDQ/CWDE`, `PUSHF/POPF`, `CPUID`, `RDTSC`, 8-bit ALU reg/mem opcodes, `0F AF` IMUL, `SETcc`, `QPC` synthetic timing; added `MessageBoxA` headless logging/IDOK and `DSOUND.dll!#1` failure HRESULT (audio optional path).
+
+Validation actually run:
+- `cargo fmt --check`: passed
+- `cargo test --all-targets`: **71 passed, 0 failed**
+- `cargo build --release`: succeeded
+- Retail probe: **153,681 instructions**, final EIP `0x00407abb`, stops fail-closed at `ADVAPI32.dll!GetUserNameA` (UnimplementedProvider). Game passed DirectDraw/DirectInput version check, CD/intro checks, messages.dll localization, menu resource load and substantial startup initialization. No framebuffer/menu frame yet.
+
+Next task: implement observed `GetUserNameA` (write guest username + size) and continue the trace; prioritize reaching DirectDraw surface creation/display mode and actual menu rendering.

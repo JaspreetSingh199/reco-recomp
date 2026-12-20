@@ -355,6 +355,7 @@ pub struct Cpu {
     stack_words: Vec<u32>,
     pending_callbacks: Vec<PendingGuestCallbacks>,
     fpu: FpuState,
+    tsc: u64,
     pub instructions_executed: usize,
 }
 
@@ -367,6 +368,7 @@ impl Cpu {
             stack_words: Vec::new(),
             pending_callbacks: Vec::new(),
             fpu: FpuState::default(),
+            tsc: 0,
             instructions_executed: 0,
         })
     }
@@ -622,7 +624,8 @@ impl Cpu {
                     return self.start_pending_guest_call(mapped, target, &arguments);
                 }
                 WindowPhase::AfterCreate => {
-                    if self.state.eax == 0 {
+                    // WM_CREATE: nonzero (except -1) means success; -1 means failure.
+                    if self.state.eax == u32::MAX {
                         crt.window_proc.remove(&state.hwnd);
                         crt.window_long.retain(|(hwnd, _), _| *hwnd != state.hwnd);
                         crt.window_menu.remove(&state.hwnd);
@@ -2541,6 +2544,40 @@ impl Cpu {
                     _ => return unsupported(start, opcode),
                 }
             }
+            0x98 | 0x99 => {
+                if opcode == 0x98 {
+                    if operand_override {
+                        let value = self.state.eax as u16 as i16 as i32 as u32;
+                        self.state.eax = (self.state.eax & 0xffff_0000) | (value & 0xffff);
+                    } else {
+                        self.state.eax = self.state.eax as i16 as i32 as u32;
+                    }
+                } else if operand_override {
+                    let sign = if self.state.eax & 0x8000 != 0 {
+                        0xffff
+                    } else {
+                        0
+                    };
+                    self.write_reg16(2, sign);
+                } else {
+                    self.state.edx = if self.state.eax & 0x8000_0000 != 0 {
+                        u32::MAX
+                    } else {
+                        0
+                    };
+                }
+                self.state.eip = next;
+            }
+            0x9c => {
+                self.push(self.state.eflags | 0x2)?;
+                self.state.eip = next;
+            }
+            0x9d => {
+                let value = self.memory.read_u32(self.state.esp)?;
+                self.adjust_esp(4)?;
+                self.state.eflags = value | 0x2;
+                self.state.eip = next;
+            }
             0x9b => {
                 self.state.eip = next;
             }
@@ -2659,6 +2696,36 @@ impl Cpu {
                 }
                 self.apply_flags(flags);
                 self.state.eip = end;
+            }
+            0x00 | 0x02 | 0x08 | 0x0a | 0x10 | 0x12 | 0x18 | 0x1a | 0x20 | 0x22 | 0x28 | 0x2a
+            | 0x30 | 0x32 | 0x38 | 0x3a => {
+                let rm = self.decode_modrm(mapped, next)?;
+                let op = match opcode {
+                    0x00 | 0x02 => 0,
+                    0x08 | 0x0a => 1,
+                    0x10 | 0x12 => 2,
+                    0x18 | 0x1a => 3,
+                    0x20 | 0x22 => 4,
+                    0x28 | 0x2a => 5,
+                    0x30 | 0x32 => 6,
+                    0x38 | 0x3a => 7,
+                    _ => unreachable!(),
+                };
+                if opcode & 2 == 0 {
+                    let rhs = self.read_reg8(rm.reg_field);
+                    self.alu_rm8(mapped, &rm, fs_override, op, rhs)?;
+                } else {
+                    let lhs = self.read_reg8(rm.reg_field);
+                    let rhs = self.read_rm8(mapped, &rm, fs_override)?;
+                    let carry = self.state.eflags & FLAG_CF != 0;
+                    let (result, flags) =
+                        Self::compute_alu(op, u32::from(lhs), u32::from(rhs), 8, carry);
+                    if op != 7 {
+                        self.write_reg8(rm.reg_field, result as u8);
+                    }
+                    self.apply_flags(flags);
+                }
+                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
             }
             0x01 | 0x03 | 0x09 | 0x0b | 0x11 | 0x13 | 0x19 | 0x1b | 0x21 | 0x23 | 0x29 | 0x2b
             | 0x31 | 0x33 | 0x39 | 0x3b => {
@@ -2780,6 +2847,41 @@ impl Cpu {
             0x0f => {
                 let second = self.fetch_u8(mapped, next)?;
                 match second {
+                    0x31 => {
+                        self.tsc = self.tsc.wrapping_add(1000);
+                        self.state.eax = self.tsc as u32;
+                        self.state.edx = (self.tsc >> 32) as u32;
+                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                    }
+                    0xa2 => {
+                        match self.state.eax {
+                            0 => {
+                                self.state.eax = 1;
+                                self.state.ebx = 0x756e_6547;
+                                self.state.edx = 0x4965_6e69;
+                                self.state.ecx = 0x6c65_746e;
+                            }
+                            1 => {
+                                self.state.eax = 0x0000_0683;
+                                self.state.ebx = 0;
+                                self.state.ecx = 0;
+                                self.state.edx = 0x0383_8111;
+                            }
+                            0x8000_0000 => {
+                                self.state.eax = 0x8000_0000;
+                                self.state.ebx = 0;
+                                self.state.ecx = 0;
+                                self.state.edx = 0;
+                            }
+                            _ => {
+                                self.state.eax = 0;
+                                self.state.ebx = 0;
+                                self.state.ecx = 0;
+                                self.state.edx = 0;
+                            }
+                        }
+                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                    }
                     0x90..=0x9f => {
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
                         let rm = self.decode_modrm(mapped, operand_start)?;
@@ -3014,6 +3116,7 @@ fn load_native_module(
     mapped: &mut MappedImage,
     providers: &mut GuestCallRegistry,
     slot_map: &mut BTreeMap<u32, ImportIdentity>,
+    module_exports: &mut BTreeMap<u32, BTreeMap<String, u32>>,
 ) -> Result<(String, u32, usize), String> {
     let bytes =
         fs::read(path).map_err(|error| format!("cannot read native module {path}: {error}"))?;
@@ -3091,6 +3194,13 @@ fn load_native_module(
         }
     }
     let base = module_mapped.preferred_base;
+    let mut exports = BTreeMap::new();
+    for (name, rva) in module_pe.export_names()? {
+        if let Some(va) = base.checked_add(rva) {
+            exports.insert(name, va);
+        }
+    }
+    module_exports.insert(base, exports);
     mapped.add_module(module_mapped)?;
     Ok((module_name, base, module_symbol_count))
 }
@@ -3111,12 +3221,14 @@ pub fn probe_file(
     super::dispatch::register_bootstrap_msvcp50(&mut providers)?;
     super::dispatch::register_bootstrap_ddraw(&mut providers)?;
     super::dispatch::register_bootstrap_advapi32(&mut providers)?;
+    super::dispatch::register_bootstrap_dsound(&mut providers)?;
     let all_slots = super::iat::all_import_slots(&pe, &mapped)?;
     let mut slot_map: BTreeMap<u32, ImportIdentity> = all_slots
         .iter()
         .map(|slot| (slot.slot_va, slot.identity.clone()))
         .collect();
     let mut loaded_native = Vec::new();
+    let mut module_exports = BTreeMap::new();
     for (name, module_path) in native_modules {
         loaded_native.push(load_native_module(
             name,
@@ -3125,10 +3237,32 @@ pub fn probe_file(
             &mut mapped,
             &mut providers,
             &mut slot_map,
+            &mut module_exports,
         )?);
+    }
+    if let Some(directory) = Path::new(path).parent() {
+        let messages = directory.join("messages.dll");
+        if messages.is_file()
+            && !native_modules
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("messages.dll"))
+        {
+            let messages_path = messages.to_string_lossy().into_owned();
+            loaded_native.push(load_native_module(
+                "MESSAGES.DLL",
+                &messages_path,
+                &pe,
+                &mut mapped,
+                &mut providers,
+                &mut slot_map,
+                &mut module_exports,
+            )?);
+        }
     }
     let bound_slots = super::iat::bind_registered(&pe, &mut mapped, &providers)?;
     let mut crt = CrtState::default();
+    crt.module_exports = module_exports;
+    crt.asset_root = Path::new(path).parent().map(|value| value.to_path_buf());
     if let Some(name) = Path::new(path).file_name().and_then(|value| value.to_str()) {
         crt.modules
             .insert(name.to_ascii_lowercase(), mapped.preferred_base);
@@ -3941,13 +4075,22 @@ mod tests {
         assert_eq!(cpu.state.eax, 0);
         assert!(!crt.window_proc.contains_key(&hwnd));
         assert!(cpu.pending_callbacks.is_empty());
-        // WM_CREATE success returns the HWND.
+        // WM_CREATE returning zero succeeds and returns the HWND.
         crt.window_proc.insert(hwnd, new_proc);
         let frame = make_frame(WindowPhase::AfterCreate, None);
-        cpu.state.eax = 1;
+        cpu.state.eax = 0;
         cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
             .unwrap();
         assert_eq!(cpu.state.eip, return_address);
         assert_eq!(cpu.state.eax, hwnd);
+        // WM_CREATE returning -1 fails and destroys the window.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = u32::MAX;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
     }
 }
