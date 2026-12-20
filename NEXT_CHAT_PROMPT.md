@@ -1678,3 +1678,18 @@ No installer or game executable was run.
 Resource-tree inspection of the main PE shows RT_DIALOG resource ID `0x91` is a dialog titled `Pickup Parameters`, not the missing-media prompt. RT_STRING in the main executable exposes only string-block resource ID `0x0d`, not `0x91`. Therefore the earlier `0x0901` mention is not confirmed as an RT_STRING resource ID; treat it as an unverified helper/code argument until the call at `0x0042e75c` is traced. The executable contains the literal `MESSAGES.DLL`, which may be relevant to the prompt text, but its use on this path is not established.
 
 Updated `runtime/docs/RETAIL_CD_MEDIA_LOOKUP.md`. Do not infer the CD prompt from unrelated dialog resources.
+
+### Missing-media localization path — static disassembly, 2026-12-21
+
+The uploaded main PE's missing-media branch at `0x0042e75c` has now been traced through its message lookup wrappers:
+
+- Caller sets `ECX = 0x0901` and calls `0x004a5bf0`.
+- The wrapper reaches `0x004a5b60`, which calls imported `FormatMessageA` (IAT VA `0x004cc0f4`) with flags `0x900` including `FORMAT_MESSAGE_FROM_HMODULE`, using module handle global `0x0056b670`.
+- Module initialization at `0x004a5ad0` calls `LoadLibraryA` with a module-name pointer supplied in ECX, stores the handle at `0x0056b670`, and resolves export name `ZLocGetID` at VA `0x004e2ff8` through `GetProcAddress`. The resulting function pointer is stored at `0x0056b568`.
+- `0x004a5b20` calls that pointer; `0x004a5b40` passes the supplied ID through `ZLocGetID` and then formats the returned message ID via `FormatMessageA`.
+- Main PE contains literal `MESSAGES.DLL` at VA `0x004dadc0`. Exact module-name construction/path and DLL message-table contents are not yet recovered.
+- Thus `0x0901` is a game message identifier routed through the localization export, not a confirmed RT_DIALOG/RT_STRING resource ID in the main EXE. Do not claim the human-readable prompt text until MESSAGES.DLL is extracted/read.
+- Caller passes the formatted text, a separate buffer and owner/window handle `[0x004f3eec]` to an indirect dialog function. The retry branch compares its result to 1 and retries the media scan on equality; exact dialog function identity and button labels remain unconfirmed.
+
+Updated evidence: `runtime/docs/RETAIL_CD_MEDIA_LOOKUP.md`.
+No executable was run; no runtime source, installer, retail binary, Wine prefix, or user installation was modified.
