@@ -327,8 +327,9 @@ fn audited_symbol_json(
     match resolution {
         Ok(binding) => {
             output.push_str(&format!(
-                ",\"resolution\":\"resolved\",\"provider_class\":\"{}\",\"provider_symbol\":{}",
+                ",\"resolution\":\"resolved\",\"provider_class\":\"{}\",\"provider_address\":\"0x{:08x}\",\"provider_symbol\":{}",
                 provider_class(&binding.provider),
+                binding.address.0,
                 import_symbol_json(&binding.provider_symbol)
             ));
             match &binding.provider {
@@ -614,6 +615,7 @@ mod tests {
             "KERNEL32.DLL",
             ImportSymbol::Name("CreateFileA".into()),
             ExportBinding {
+                address: compat::ProviderAddress(0x1000_0000),
                 provider: ProviderKind::InternalShim {
                     component: "win32/files".into(),
                 },
