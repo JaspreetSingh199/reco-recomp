@@ -660,6 +660,64 @@ mod tests {
     }
 
     #[test]
+    fn indirect_iat_jump_dispatches_controlfp_without_changing_stack() {
+        let mut mapped = dispatch_image(0x7ffe_0010);
+        // FF 25 disp32: the import thunk tail-jumps through the IAT.
+        mapped.bytes[0x1001] = 0x25;
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            super::super::compat::ImportSymbol::Name("_controlfp".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+
+        // Simulate the caller's CALL into the thunk:
+        // [ESP] = return VA, [ESP+4] = new, [ESP+8] = mask.
+        cpu.push(0x0003_0000).unwrap();
+        cpu.push(0x0001_0000).unwrap();
+        cpu.push(0x0040_1006).unwrap();
+        let original_esp = cpu.state.esp;
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt).unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.esp, original_esp);
+        assert_eq!(cpu.state.eax, 0x0009_001f);
+        assert_eq!(crt.fp_control_word, 0x0009_001f);
+        assert_eq!(cpu.instructions_executed, 1);
+    }
+
+    #[test]
+    fn indirect_iat_jump_rejects_unregistered_target_without_mutation() {
+        let mut mapped = dispatch_image(0x0040_1234);
+        mapped.bytes[0x1001] = 0x25;
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            super::super::compat::ImportSymbol::Name("_controlfp".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.push(0x0003_0000).unwrap();
+        cpu.push(0x0001_0000).unwrap();
+        cpu.push(0x0040_1006).unwrap();
+        let original_esp = cpu.state.esp;
+
+        assert!(cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt).is_err());
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.state.esp, original_esp);
+        assert_eq!(crt.fp_control_word, 0x0009_001f);
+        assert_eq!(cpu.instructions_executed, 0);
+    }
+
+    #[test]
     fn indirect_iat_call_rejects_unresolved_disk_thunk_without_mutation() {
         let mut mapped = dispatch_image(0x000d_88a6);
         let mut registry = GuestCallRegistry::new();
