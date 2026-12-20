@@ -500,7 +500,7 @@ mod tests {
         let original_esp = cpu.state.esp;
 
         assert_eq!(
-            cpu.run_with_dispatch(&mapped, 1, &registry, &slots, &mut crt).unwrap(),
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt).unwrap(),
             StopReason::StepLimit
         );
         assert_eq!(cpu.state.eip, 0x0040_1006);
@@ -528,7 +528,7 @@ mod tests {
         cpu.push(2).unwrap();
         let before_esp = cpu.state.esp;
 
-        assert!(cpu.run_with_dispatch(&mapped, 1, &registry, &slots, &mut crt).is_err());
+        assert!(cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt).is_err());
         assert_eq!(cpu.state.eip, 0x0040_1000);
         assert_eq!(cpu.state.esp, before_esp);
         assert_eq!(cpu.instructions_executed, 0);
@@ -550,7 +550,7 @@ mod tests {
 
     #[test]
     fn executes_push_register_opcodes_using_guest_stack_ram() {
-        let mapped = image(&[0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57]);
+        let mut mapped = image(&[0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.eax = 0xaaaa_0000;
         cpu.state.ecx = 0xbbbb_0001;
@@ -559,7 +559,7 @@ mod tests {
         cpu.state.esi = 0xeeee_0006;
         cpu.state.edi = 0xffff_0007;
 
-        assert_eq!(cpu.run(&mapped, 8).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.run(&mut mapped, 8).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.instructions_executed, 8);
         assert_eq!(cpu.state.esp, 0x7fff_efe0);
         assert_eq!(cpu.read_guest_u32(0x7fff_effc).unwrap(), 0xaaaa_0000);
@@ -575,10 +575,10 @@ mod tests {
 
     #[test]
     fn stores_imm32_to_ebp_relative_stack_local() {
-        let mapped = image(&[0xc7, 0x45, 0xfc, 0x00, 0x00, 0x00, 0x00]);
+        let mut mapped = image(&[0xc7, 0x45, 0xfc, 0x00, 0x00, 0x00, 0x00]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.ebp = 0x7fff_effc;
-        assert_eq!(cpu.run(&mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.read_guest_u32(0x7fff_eff8).unwrap(), 0);
         assert_eq!(cpu.state.eip, 0x0040_1007);
         assert_eq!(cpu.instructions_executed, 1);
@@ -586,7 +586,7 @@ mod tests {
 
     #[test]
     fn rejects_imm32_ebp_relative_store_outside_guest_memory() {
-        let mapped = image(&[0xc7, 0x45, 0xfc, 0x00, 0x00, 0x00, 0x00]);
+        let mut mapped = image(&[0xc7, 0x45, 0xfc, 0x00, 0x00, 0x00, 0x00]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.ebp = 0x1234_0000;
         assert!(cpu.step(&mut mapped).is_err());
@@ -596,50 +596,50 @@ mod tests {
 
     #[test]
     fn stores_esp_to_ebp_relative_stack_local() {
-        let mapped = image(&[0x89, 0x65, 0xe8]);
+        let mut mapped = image(&[0x89, 0x65, 0xe8]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.ebp = 0x7fff_effc;
         cpu.state.esp = 0x7fff_ef80;
-        assert_eq!(cpu.run(&mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.read_guest_u32(0x7fff_efe4).unwrap(), 0x7fff_ef80);
         assert_eq!(cpu.state.eip, 0x0040_1003);
     }
 
     #[test]
     fn rejects_ebp_relative_store_outside_guest_memory() {
-        let mapped = image(&[0x89, 0x65, 0xe8]);
+        let mut mapped = image(&[0x89, 0x65, 0xe8]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.ebp = 0x1234_0000;
         cpu.state.esp = 0x7fff_ef80;
-        assert!(cpu.step(&mapped).is_err());
+        assert!(cpu.step(&mut mapped).is_err());
         assert_eq!(cpu.state.eip, 0x0040_1000);
         assert_eq!(cpu.instructions_executed, 0);
     }
 
     #[test]
     fn writes_esp_to_fs_zero_for_retail_seh_registration() {
-        let mapped = image(&[0x64, 0x89, 0x25, 0x00, 0x00, 0x00, 0x00]);
+        let mut mapped = image(&[0x64, 0x89, 0x25, 0x00, 0x00, 0x00, 0x00]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.esp = 0x7fff_efec;
-        assert_eq!(cpu.run(&mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), 0x7fff_efec);
         assert_eq!(cpu.state.eip, 0x0040_1007);
     }
 
     #[test]
     fn adds_sign_extended_imm8_to_esp_within_guest_stack() {
-        let mapped = image(&[0x83, 0xc4, 0x98]);
+        let mut mapped = image(&[0x83, 0xc4, 0x98]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        assert_eq!(cpu.run(&mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.esp, 0x7fff_ef98);
         assert_eq!(cpu.state.eip, 0x0040_1003);
     }
 
     #[test]
     fn executes_fs_mov_eax_from_initial_teb_exception_chain() {
-        let mapped = image(&[0x64, 0xa1, 0x00, 0x00, 0x00, 0x00]);
+        let mut mapped = image(&[0x64, 0xa1, 0x00, 0x00, 0x00, 0x00]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        assert_eq!(cpu.run(&mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.eax, u32::MAX);
         assert_eq!(cpu.state.eip, 0x0040_1006);
         assert_eq!(cpu.instructions_executed, 1);
@@ -647,10 +647,10 @@ mod tests {
 
     #[test]
     fn stops_at_first_unsupported_instruction_without_advancing_eip() {
-        let mapped = image(&[0x55, 0x64, 0x90]);
+        let mut mapped = image(&[0x55, 0x64, 0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         assert_eq!(
-            cpu.run(&mapped, 8).unwrap(),
+            cpu.run(&mut mapped, 8).unwrap(),
             StopReason::UnsupportedOpcode {
                 address: 0x0040_1001,
                 opcode: 0x64,
