@@ -39,6 +39,7 @@ pub enum InternalProvider {
     CrtSetAppType,
     CrtGetFmode,
     CrtGetCommode,
+    CrtSetUserMathErr,
 }
 
 /// Guest-owned CRT data slots returned by the pointer accessors.
@@ -81,6 +82,7 @@ impl TryFrom<u32> for CrtAppType {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CrtState {
     pub app_type: Option<CrtAppType>,
+    pub user_math_error_handler: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,6 +244,14 @@ impl GuestCallRegistry {
             }
             InternalProvider::CrtGetFmode => Ok(ProviderReturn::GuestPointer(CRT_FMODE_GUEST_ADDRESS)),
             InternalProvider::CrtGetCommode => Ok(ProviderReturn::GuestPointer(CRT_COMMODE_GUEST_ADDRESS)),
+            InternalProvider::CrtSetUserMathErr => {
+                let handler = *frame.arguments.first().ok_or(DispatchError::ArgumentCount {
+                    expected: 1,
+                    actual: 0,
+                })?;
+                crt.user_math_error_handler = Some(handler);
+                Ok(ProviderReturn::Void)
+            },
         }
     }
 }
@@ -276,6 +286,14 @@ pub fn register_bootstrap_crt(registry: &mut GuestCallRegistry) -> Result<(), St
     registry.register_data(
         ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("_adjust_fdiv".into())),
         CRT_ADJUST_FDIV_GUEST_ADDRESS,
+    )?;
+    registry.register_internal(
+        ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("__setusermatherr".into())),
+        ProviderRegistration {
+            address: GuestFunctionAddress(0x7ffe_000c),
+            convention: CallingConvention::Cdecl { argument_count: 1 },
+            implementation: InternalProvider::CrtSetUserMathErr,
+        },
     )
 }
 
@@ -408,6 +426,25 @@ mod tests {
             registry.resolve_iat_target(&identity, CRT_ADJUST_FDIV_GUEST_ADDRESS),
             Err(DispatchError::ProviderNotRegistered(_))
         ));
+    }
+
+    #[test]
+    fn crt_user_math_error_setter_records_guest_callback_pointer() {
+        let registry = registry();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            ImportSymbol::Name("__setusermatherr".into()),
+        );
+        let mut crt = CrtState::default();
+        let frame = GuestCallFrame {
+            return_address: 0x1000,
+            arguments: vec![0x0047_2d30],
+        };
+        assert_eq!(
+            registry.invoke(&identity, 0x7ffe_000c, &frame, &mut crt),
+            Ok(ProviderReturn::Void)
+        );
+        assert_eq!(crt.user_math_error_handler, Some(0x0047_2d30));
     }
 
     #[test]
