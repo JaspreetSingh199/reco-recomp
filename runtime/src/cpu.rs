@@ -3228,8 +3228,8 @@ impl Cpu {
                     eprintln!(
                         "GAME_SCREEN_EVENT_ENQUEUE manager={:#010x} event_object={:#010x} event_vtable={:#010x} selector={:#010x} pending_before={:#010x}",
                         self.state.ecx,
-                        rd(esp.wrapping_add(8)),
-                        rd(rd(esp.wrapping_add(8))),
+                        rd(esp.wrapping_add(4)),
+                        rd(rd(esp.wrapping_add(4))),
                         rd(0x004f_0d9c),
                         rd(0x004f_3dec)
                     );
