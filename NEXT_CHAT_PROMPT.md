@@ -1980,3 +1980,33 @@ These commits add diagnostics only; no event, callback, screen index, or guest r
 5. Do not force the screen selection. Keep the goal the first genuinely playable single-player mission, not merely a main-menu screenshot.
 
 CI and local runtime validation are still separate. The latest confirmed CI baseline is 78 passing tests for the earlier trace commit `8ed4f20`; that result does not cover these new callback diagnostics.
+
+
+## Follow-up: initial-screen object constructor and vtable resolved — 2026-12-21
+
+Static disassembly of the supplied retail PE resolves the object passed to the type-3 screen event:
+
+- Manager: `0x004f3ca8`.
+- Embedded initial-screen event object: manager `+0x220` = `0x004f3ec8`.
+- Parent constructor `0x0042dfa0` writes vtable `0x004d0aa0` to this object at `0x0042e039`.
+- Vtable `+0x8` = `0x00419740` (called by event insertion at `0x00443160`).
+- Vtable `+0x0c` = `0x004198d0` (called by type-3 dispatcher at `0x00442e1f`).
+
+Static disassembly of `0x004198d0` shows its normal path ends with EAX=1 and RET. Thus, if the parent constructor executes and the type-3 event reaches the dispatcher, the initial screen object's acceptance callback is expected to succeed on its normal path. This is not runtime proof; a fault or early path in one of the called subsystem routines is still possible.
+
+Source commit `6cc676264c6bb741f701ba175cb7080058b7ac67` adds trace watches for `0x0042dfa0`, `0x0042e039`, `0x00419740`, and `0x004198d0`, plus an `INITIAL_SCREEN_OBJECT_VTABLE` diagnostic at the constructor's vtable write.
+
+The latest source change has not yet been validated by CI. Check the run triggered by commit `6420be8b361186f6f790e33e25fbffb06440a603` and then check/trigger CI for `6cc676264c6bb741f701ba175cb7080058b7ac67`.
+
+### Updated static reasoning
+
+If the manager stays at screen index `-1`, investigate in this order:
+
+1. Does the parent constructor `0x0042dfa0` execute, and does `0x0042e039` install vtable `0x004d0aa0` at `0x004f3ec8`?
+2. Does producer branch `0x00430e77` execute and assign `0x004f3ec8` to manager `+0xc4`?
+3. Does `0x00442c10` call `0x00442a50` and then queue the type-3 event through `0x00443160`?
+4. Does event callback `0x00419740` run?
+5. Does the dispatcher invoke `0x004198d0`, and does it return EAX=1?
+6. Does the dispatcher write `0x004f3ec8` to the screen stack at `0x00442e8e` and subsequently expose a nonnegative screen index?
+
+Do not force any of these states. The immediate implementation task remains to finish the diagnostic and runtime code path so the local test can identify the real first failing condition.
