@@ -95,7 +95,7 @@ impl ImportRegistry {
 }
 
 fn normalize_module(module: &str) -> String {
-    let name = module.rsplit(['/', '\\\\']).next().unwrap_or(module);
+    let name = module.rsplit(['/', '\\']).next().unwrap_or(module);
     let with_extension = if name.rsplit_once('.').is_some() {
         name.to_owned()
     } else {
