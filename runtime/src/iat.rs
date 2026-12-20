@@ -13,10 +13,10 @@ pub struct ResolvedIatSlot {
     pub target: u32,
 }
 
-/// Binds only imports with an exact, explicitly registered guest provider.
-/// Unimplemented imports remain untouched and unresolved; they are not
-/// assigned guessed host addresses. Every selected slot is preflighted before
-/// the first write.
+/// Binds only imports with an exact, explicitly registered guest target,
+/// whether callable or data. Unimplemented imports remain untouched and
+/// unresolved; they are not assigned guessed host addresses. Every selected
+/// slot is preflighted before the first write.
 pub fn bind_registered(
     pe: &Pe<'_>,
     mapped: &mut MappedImage,
