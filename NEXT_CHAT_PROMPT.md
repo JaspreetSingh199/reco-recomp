@@ -6,6 +6,7 @@ From-scratch Rust tooling for the Recoil recomp project. The retail executable i
 
 ```fish
 cargo build --release
+cargo test
 ```
 
 ## Import audit + JSON manifest
@@ -18,27 +19,55 @@ cargo run --release -- analyze /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
 
 The manifest groups modules into subsystems, preserves every import by name or ordinal, and reports summary counts and initial loader requirements.
 
-## Resolve MFC42 ordinals
+## MFC42 ordinal audit — verified 2026-12-20
 
-Ordinal names are never guessed. Supply the **matching 32-bit MFC42.DLL** from the same runtime/distribution as the game:
+Candidate supplied to the export parser:
 
-```fish
-cargo run --release -- analyze /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe --manifest recoil-dependencies.json --exports MFC42.DLL=/absolute/path/to/MFC42.DLL
-```
+- Path: `~/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll`
+- Format: PE32 / i386 DLL
+- SHA-256: `f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1`
+- Export ordinal base: 1
+- Export Address Table slots: 6,466
+- Named exports: 6
 
-The resolver parses the DLL PE export directory (ordinal base, function table, name table and forwarders). If an ordinal is not exported, it remains unresolved in the manifest. Do not use an arbitrary modern MFC42 build as a substitute for the target's matching DLL.
+The user-generated manifest `recoil-dependencies-mfc.json` confirms:
 
-Find candidate DLLs on the user's machine without modifying them:
+| Imported module | Ordinal imports | Export matches | Unresolved |
+|---|---:|---:|---:|
+| MFC42.DLL | 193 | 193 | 0 |
+| WS2_32.dll | 2 | 0 | 2 |
+| DSOUND.dll | 1 | 0 | 1 |
+| DPLAYX.dll | 1 | 0 | 1 |
+| **Total** | **197** | **193** | **4** |
 
-```fish
-find ~/Desktop/HW/Recoil_Game ~/.local/share/wineprefixes -iname 'mfc42.dll' -o -iname 'mfc42u.dll' 2>/dev/null
-```
+MFC42 candidate export-table coverage is therefore 193/193. This proves only that all imported ordinal values map to non-empty export entries in this candidate's export table. It does **not** prove ABI compatibility, semantic compatibility, or that this Wine-provided DLL is the exact retail-distribution build. Do not register it as a runtime provider on export-table coverage alone.
 
-If Recoil's installed directory contains MFC42.DLL, prefer that exact file. Otherwise inspect the original installation media's redistributables and installed Wine prefix. Record the SHA-256 and file version before trusting an export mapping.
+The four unresolved ordinals are:
+- WS2_32.dll: #115, #116
+- DSOUND.dll: #1
+- DPLAYX.dll: #4
+
+They remain unresolved because export tables for those DLLs were not supplied; the current manifest does not yet distinguish a missing export table from an ordinal absent/invalid in a supplied table.
+
+## Export audit implementation caveat / next increment
+
+Current code uses `table.and_then(|t| t.export_ordinal(*o).ok())`, which discards the reason an ordinal lookup failed. Improve the manifest so every ordinal has an explicit export-audit status, distinguishing at least:
+
+- `export_table_not_supplied`
+- `export_directory_missing`
+- `ordinal_below_export_base`
+- `ordinal_out_of_range`
+- `empty_export_slot`
+- `malformed_export_table`
+- `resolved_named`
+- `resolved_ordinal_only`
+- `resolved_forwarder`
+
+Keep provider resolution separate from export-table lookup. The registry is intentionally empty; export-table matches must never be counted as executable providers.
 
 ## Current executable evidence
 
-The tested Recoil.exe is PE32/i386, image base `0x00400000`, entry RVA `0x000C6140`, SizeOfImage `0x003C9000`, four sections, 18 imported DLLs and 436 static imported symbols. Its PE base-relocation directory is absent. The first successful local run of the original inspector was reported by the user on 2026-12-20.
+The tested Recoil.exe is PE32/i386, image base `0x00400000`, entry RVA `0x000C6140`, SizeOfImage `0x003C9000`, four sections, 18 imported DLLs and 436 static imported symbols. Its PE base-relocation directory is absent. The user's local branch validation previously passed: `cargo fmt --check`, 8 tests, and release build. Re-run after subsequent changes.
 
 ## Interpretation
 
@@ -49,12 +78,13 @@ The tested Recoil.exe is PE32/i386, image base `0x00400000`, entry RVA `0x000C61
 
 ## First execution plan
 
-1. Resolve all eager static imports, including MFC42's 193 ordinal imports.
-2. Build the guest image at `0x00400000`; model headers, section mapping, zero-fill and IAT.
-3. Establish CRT startup, x86 calling conventions, SEH and thread semantics.
-4. Trace the entrypoint and implement only the actually reached Win32/CRT APIs.
-5. Add the minimal DirectDraw/Direct3D, input, audio and video interfaces as their call paths are reached.
-6. Build our D3D11 renderer; DXVK is the D3D11-to-Vulkan translation layer, not a DirectDraw implementation.
+1. Improve export audit diagnostics and verify export tables for WS2_32, DSOUND and DPLAYX if matching candidates are available.
+2. Audit the exact MFC42 candidate's provenance/build and ABI compatibility; do not register solely from export-table matches.
+3. Build the guest image at `0x00400000`; model headers, section mapping, zero-fill, page-protection metadata and IAT.
+4. Establish CRT startup, x86 calling conventions, SEH and thread semantics.
+5. Trace the entrypoint and implement only the actually reached Win32/CRT APIs.
+6. Add the minimal DirectDraw/Direct3D, input, audio and video interfaces as their call paths are reached.
+7. Build our D3D11 renderer; DXVK is the D3D11-to-Vulkan translation layer, not a DirectDraw implementation.
 
 ## Boundaries
 
