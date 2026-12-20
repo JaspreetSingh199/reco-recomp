@@ -1011,3 +1011,59 @@ Expected at 36 instructions:
 - Retail globals `0x00779ab0`, `0x00779ab8`, `0x00779abc` are `0`, `0xffffffff`, `0xffffffff`.
 
 Next direct CALL at `0x004c61d1` targets `0x004c6350`. That function pushes `0x30000` and `0x10000`, calls the `_controlfp` import thunk at `0x004c6376` (IAT slot `0x004cc574`), adds eight to ESP, and returns. The exact import is `MSVCRT.dll!_controlfp`, a two-argument CRT control-word API. Before implementing it, inspect the actual DLL function semantics and establish the guest floating-point control-word model; do not make it a no-op just to get past the call.
+
+
+## Retail MSVCRT `_controlfp` + FF 25 import-thunk dispatch implemented
+
+The user supplied PE-aware LLVM disassembly for the retail executable. It confirms:
+
+```asm
+004c6350: 68 00 00 03 00    push 0x30000
+004c6355: 68 00 00 01 00    push 0x10000
+004c635a: e8 17 00 00 00    call 0x004c6376
+004c635f: 83 c4 08          add esp, 8
+004c6362: c3                ret
+004c6376: ff 25 74 c5 4c 00 jmp dword ptr [0x004cc574]
+```
+
+Caller:
+- `0x004c61d1`: direct CALL to wrapper `0x004c6350`.
+- `0x004c61d6`: continuation after wrapper returns.
+- IAT slot `0x004cc574`: exact `MSVCRT.dll!_controlfp` import.
+- Because x86 cdecl places the last pushed value at `[ESP+4]`, the provider receives `new=0x00010000` and `mask=0x00030000` (not the reverse). These are `_PC_53` and `_MCW_PC`.
+
+Implemented on `runtime/v0-bootstrap`:
+- `249484d` — register exact two-argument `MSVCRT.dll!_controlfp` provider at synthetic guest VA `0x7ffe0010`.
+- `1462d3d` — add typed 32-bit provider return and x87 control-word state; implement masked update while excluding denormal exception mask bit `0x00080000`.
+- `f661c31` — test cdecl argument order, precision mask behavior and denormal-mask exclusion.
+- `4fa89f5` — implement `FF 25 disp32` import-thunk tail-jump dispatch with exact IAT identity validation; preserve the existing caller return address and ESP; test successful and rejected dispatch.
+- `4e40704` — print the CRT x87 control word and update the probe boundary description.
+
+The default modeled x87 control word is `0x0009001f`. The retail request selects 53-bit precision using mask `0x00030000`; with that initial state the resulting word remains `0x0009001f`. The provider returns the resulting 32-bit word in EAX. The `FF 25` thunk does not push or pop anything: it reads the existing return VA from `[ESP]`, reads cdecl arguments from `[ESP+4]` and `[ESP+8]`, validates the exact import/provider and executable return site, invokes the provider, then resumes at the existing return VA. Unsupported or mismatched IAT targets fail closed.
+
+### Validation required after pull
+
+These changes have been committed remotely but have **not yet been validated in the user's local checkout**. Pull and run:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+git log -8 --oneline
+cd runtime
+cargo fmt
+cargo fmt --check
+cargo test --all-targets
+cargo build --release
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe --max-steps 43
+```
+
+Expected probe boundary after 43 executed instructions:
+- The wrapper CALL, two pushes, CALL to the import thunk, `FF 25` provider dispatch, `ADD ESP,8`, and wrapper RET have all completed.
+- EIP should be `0x004c61d6`, immediately after the wrapper call.
+- Exact import count should now be 6: 5 callable CRT providers and 1 data import.
+- CRT app type should remain `Gui`.
+- User math-error handler should remain `Some(0x00472d30)`.
+- CRT x87 control word should be `0x0009001f`.
+- ESP should be restored to its value at the wrapper's call site after the wrapper's cdecl cleanup and RET.
+
+If the probe stops at a different EIP or errors, capture the complete output; do not increase the step budget until the failure is understood. Passing unit tests/release build is not evidence of retail execution. After the 43-step retail probe passes, inspect the next instructions from `0x004c61d6` and the next helper/thunk before extending the interpreter. Keep all changes on `runtime/v0-bootstrap`; do not touch `main`.
