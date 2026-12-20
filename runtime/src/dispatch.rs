@@ -136,7 +136,7 @@ impl GuestCallRegistry {
         if registration.address.0 == 0 {
             return Err("guest provider address must be non-zero".into());
         }
-        if self.imports.contains_key(&identity) {
+        if self.imports.contains_key(&identity) || self.data.contains_key(&identity) {
             return Err(format!("duplicate provider registration: {identity:?}"));
         }
         if self.targets.contains_key(&registration.address)
