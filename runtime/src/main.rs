@@ -179,6 +179,9 @@ impl<'a> Pe<'a> {
                 if section_alignment < 0x1000 && section.raw_ptr != section.virtual_address {
                     return Err(format!("{} violates low-alignment raw/virtual address equality", section.name));
                 }
+                if section.raw_size % file_alignment != 0 {
+                    return Err(format!("{} SizeOfRawData is not FileAlignment-aligned", section.name));
+                }
                 let rend = checked_u32_end(section.raw_ptr, section.raw_size, "section raw")?;
                 if rend as u64 > bytes.len() as u64 || section.raw_ptr < size_headers {
                     return Err(format!("{} raw range overlaps headers or exceeds file", section.name));
@@ -221,6 +224,7 @@ impl<'a> Pe<'a> {
                 return Err(format!("data directory {index} has inconsistent address/size"));
             }
             if index == 4 {
+                if address & 7 != 0 { return Err("security directory file offset is not 8-byte aligned".into()); }
                 let start = usize::try_from(address).map_err(|_| "security directory offset overflow")?;
                 let length = usize::try_from(size).map_err(|_| "security directory size overflow")?;
                 slice_at(self.bytes, start, length, "security directory")?;
@@ -995,4 +999,54 @@ mod pe_hardening_tests {
             assert!(result.is_ok(), "parser panicked at input length {length}");
         }
     }
+
+    #[test]
+    fn export_name_table_and_ordinal_index_are_range_checked() {
+        let mut b = fixture();
+        let o = 0x98;
+        put32(&mut b, o + 96, 0x1000);
+        put32(&mut b, o + 100, 40);
+        put32(&mut b, 0x200 + 16, 1);
+        put32(&mut b, 0x200 + 20, 1);
+        put32(&mut b, 0x200 + 24, 1);
+        put32(&mut b, 0x200 + 28, 0x1040);
+        put32(&mut b, 0x200 + 32, 0x1044);
+        put32(&mut b, 0x200 + 36, 0x1048);
+        put32(&mut b, 0x240, 0x1100);
+        put32(&mut b, 0x244, 0x1050);
+        put16(&mut b, 0x248, 0);
+        b[0x254..0x259].copy_from_slice(b"Func\0");
+        let pe = Pe::parse(&b).unwrap();
+        assert!(matches!(pe.export_ordinal(1).unwrap(), ExportResolution::Named(name) if name == "Func"));
+    }
+
+    #[test]
+    fn export_forwarder_string_is_bounded_by_export_directory() {
+        let mut b = fixture();
+        let o = 0x98;
+        put32(&mut b, o + 96, 0x1000);
+        put32(&mut b, o + 100, 40);
+        put32(&mut b, 0x200 + 16, 1);
+        put32(&mut b, 0x200 + 20, 1);
+        put32(&mut b, 0x200 + 28, 0x1040);
+        put32(&mut b, 0x240, 0x1020);
+        b[0x220..0x228].copy_from_slice(b"X.Func\0\0");
+        let pe = Pe::parse(&b).unwrap();
+        assert!(matches!(pe.export_ordinal(1).unwrap(), ExportResolution::Forwarder(value) if value == "X.Func"));
+    }
+
+    #[test]
+    fn rejects_unterminated_import_dll_name() {
+        let mut b = fixture();
+        let o = 0x98;
+        put32(&mut b, o + 96 + 8, 0x1000);
+        put32(&mut b, o + 96 + 12, 40);
+        put32(&mut b, 0x200, 0x1040);
+        put32(&mut b, 0x20c, 0x1030);
+        put32(&mut b, 0x210, 0x1050);
+        b[0x230..0x240].fill(b'X');
+        let pe = Pe::parse(&b).unwrap();
+        assert!(pe.imports().unwrap_err().contains("unterminated import DLL name"));
+    }
+
 }
