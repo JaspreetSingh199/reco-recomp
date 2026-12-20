@@ -337,6 +337,25 @@ impl Cpu {
             0x90 => {
                 self.state.eip = next;
             }
+            0xe8 => {
+                // CALL rel32. Validate both control-flow destinations before
+                // pushing the return address onto the guest stack.
+                let displacement = self.fetch_u32(mapped, next)? as i32;
+                let return_address = next.checked_add(4).ok_or("EIP overflow")?;
+                let target_i64 = i64::from(return_address) + i64::from(displacement);
+                let target = u32::try_from(target_i64).map_err(|_| "relative CALL target outside PE32 address space")?;
+                mapped.read_executable_va(return_address, 1)?;
+                mapped.read_executable_va(target, 1)?;
+                self.push(return_address)?;
+                self.state.eip = target;
+            }
+            0xc3 => {
+                // RET. Validate the popped target before changing ESP.
+                let return_address = self.memory.read_u32(self.state.esp)?;
+                mapped.read_executable_va(return_address, 1)?;
+                self.adjust_esp(4)?;
+                self.state.eip = return_address;
+            }
             0xa1 => {
                 // MOV EAX, DWORD PTR [absolute] (moffs32).
                 let address = self.fetch_u32(mapped, next)?;
@@ -652,6 +671,19 @@ mod tests {
         assert_eq!(cpu.run(&mut mapped, 3).unwrap(), StopReason::StepLimit);
         assert_eq!(mapped.read_u32_va(0x0040_200c).unwrap(), 1);
         assert_eq!(cpu.state.eip, 0x0040_101d);
+    }
+
+    #[test]
+    fn direct_relative_call_and_ret_use_guest_stack() {
+        // CALL +1; NOP (return site); RET at the call target.
+        let mut mapped = image(&[0xe8, 0x01, 0x00, 0x00, 0x00, 0x90, 0xc3]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let original_esp = cpu.state.esp;
+
+        assert_eq!(cpu.run(&mut mapped, 2).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.instructions_executed, 2);
+        assert_eq!(cpu.state.eip, 0x0040_1005);
+        assert_eq!(cpu.state.esp, original_esp);
     }
 
     #[test]
