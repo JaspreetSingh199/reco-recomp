@@ -9,7 +9,7 @@ Produce a faithful, playable Recoil recompilation with a native Linux delivery p
 
 We use the existing upstream Recoil recompilation pipeline: the original x86 executable is catalogued/lifted into generated C, then compiled with the recompilation runtime. We do not build a general-purpose decompiler, invent a new x86 lifting pipeline, or rewrite the game engine.
 
-The focused graphics objective is to replace the current Windows/D3D11-backed graphics implementation with a D7VK-based legacy DirectDraw/Direct3D implementation, while preserving the Recoil-facing DirectDraw 2 / Direct3D 2 behavior. Keep the legacy pcrecomp renderer available as a fallback until parity is demonstrated.
+The focused graphics objective is to replace the current Windows/D3D11-backed graphics implementation with D7VK's combined DirectDraw/legacy Direct3D frontend and bundled DXVK D3D9/Vulkan backend, while preserving the Recoil-facing DirectDraw 2 / Direct3D 2 behavior. Keep the legacy pcrecomp renderer available as a fallback until parity is demonstrated.
 
 Wine is permitted as a **development convenience**: launching the original game, running Windows build tools or binaries, comparing behaviour, and debugging. Wine is not the architectural objective and must not be confused with recompilation. The desired delivery is a native Linux build/runtime where practical; if an intermediate build still requires Wine, record that honestly rather than calling it native.
 
