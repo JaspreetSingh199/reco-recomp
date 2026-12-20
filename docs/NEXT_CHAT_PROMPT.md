@@ -332,3 +332,39 @@ Do not replace the shared GPU3D renderer by blindly swapping one source file. Th
 - Do not commit retail Recoil binaries, DLLs, CAB/ISO archives, ZBD/AVI assets or generated lifted C.
 - Do not modify the retail executable, Wine prefix, registry or saves without explicit approval.
 - Keep progress metrics honest. Source inspection and documentation are not implementation or runtime milestones.
+
+
+### D7VK backend dependency clarification (verified against pinned source)
+
+The pinned D7VK source was fetched and inspected:
+- `src/ddraw/ddraw2/ddraw2_interface.cpp`
+- `src/ddraw/d3d5/d3d5_interface.cpp`
+- `src/ddraw/d3d5/d3d5_device.cpp`
+- `src/ddraw/meson.build`
+- `src/d3d9/meson.build`
+- D7VK `README.md`
+
+Important correction to avoid a false dependency:
+- `IDirectDraw2::QueryInterface(IDirect3D2)` returns D7VK's `D3D5Interface`, whose guest COM type is `IDirect3D2`.
+- D7VK's D3D5 frontend calls its internal `d3d9::Direct3DCreate9` and queries D7VK's private legacy bridge.
+- `src/ddraw/meson.build` links `d3d9_static` into the `ddraw` shared library. The modified DXVK D3D9/Vulkan backend is bundled into the built D7VK `ddraw.dll`; do not add a separate arbitrary `d3d9.dll` dependency.
+- D7VK proxies the underlying Wine or native Windows DirectDraw implementation for surface/2D operations. Its README describes the Linux use case as running with Wine.
+- The existing `tools/build-d7vk-x86.sh` copies only `ddraw.dll`; this is consistent with the pinned Meson build, which links the D3D9 backend statically into it.
+
+Correct stack:
+```
+Recoil DirectDraw2 / Direct3D2
+  -> D7VK ddraw.dll
+      -> Wine/native DirectDraw proxy (surfaces and 2D)
+      -> D7VK IDirect3D2-compatible D3D5 frontend
+          -> bundled modified DXVK D3D9 backend
+              -> Vulkan
+```
+
+Additional compatibility risks observed:
+- D7VK's D3D5 device submits DrawPrimitive/DrawIndexedPrimitive to D3D9 user-memory draw calls after FVF conversion.
+- Its texture binding path uses stage 0 and rejects paletted textures.
+- Need to verify Recoil's actual texture formats, palette usage and stage requirements before declaring parity.
+- D7VK's README explicitly says D3D retained-mode applications are unsupported and warns about games mixing DDraw/D3D with GDI. Recoil's actual mix of DirectDraw, MFC/GDI and D3D must be tested, not assumed compatible.
+
+No build or runtime test has been run; this is pinned-source inspection only.
