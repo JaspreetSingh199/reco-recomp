@@ -596,7 +596,7 @@ cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.
 
 Expected test count is 38 if the three new mapping tests compile and all previous 35 tests remain. This is an expectation only; report the actual result.
 
-## PE32 parser hardening — contract documented, implementation next
+## PE32 parser hardening — original plan (superseded by implementation below)
 
 Commit `0da8c75` adds `runtime/docs/PE32_VALIDATION_CONTRACT.md`. This is the normative contract for the parser → mapper → guest-memory boundary. Read it before changing loader code.
 
@@ -644,6 +644,8 @@ The PE32 parser-hardening slice has been implemented and committed. Latest imple
 - `3e45d9d` / `2821576` — extract parser into `runtime/src/pe.rs` and wire the runtime through it.
 - `9578948` / `2c81541` / `6a63a85` / `d0d297d` — expose exact import metadata and typed address-domain conversions to the mapper, loader and tests.
 - `ff5a13d` — record parser implementation status in the validation contract.
+- `695e530` — keep address-domain imports test-only and remove an unused fixture variable.
+- `fc4083d` / `5197776` — add a GitHub Actions Rust validation workflow (no run is currently visible for this branch).
 
 The normative contract is `runtime/docs/PE32_VALIDATION_CONTRACT.md`. Read it before changing parser or loader code.
 
