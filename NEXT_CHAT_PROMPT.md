@@ -1176,3 +1176,31 @@ Validation:
   `EIP 0x004c63de: DDRAW.dll!DirectDrawCreate` (ProviderNotRegistered), after `recoil.err` creation and DirectDraw device enumeration.
 
 Next exact task: implement the DirectDraw compatibility boundary (`DirectDrawCreate`, COM object/vtable in guest memory, `IDirectDraw` core methods and surface creation/display mode/cooperative level enough for startup) and continue the retail probe. Preserve all fail-closed identity and no-host-pointer rules.
+
+## DirectDraw compatibility boundary initial bring-up — 2026-12-20
+
+Implemented guest-memory COM object/vtable support for `DDRAW.dll`:
+
+- `DirectDrawCreate` (stdcall 3): allocates guest COM object + 24-entry vtable, writes guest executable provider addresses only, stores object in caller `lplpDD`, returns `DD_OK` (0).
+- `IDirectDraw` vtable methods implemented so far:
+  - `QueryInterface` (index 0): recognizes IID_IUnknown, IID_IDirectDraw, IID_IDirectDraw2; writes `ppv = this`; returns `S_OK`; unknown returns `E_NOINTERFACE` (`0x80004002`).
+  - `AddRef`/`Release` (indices 1/2): return 1 / 0.
+  - `GetCaps` (index 11): preserves/sets `DDCAPS.dwSize=0x17c` and returns `DD_OK`.
+  - `GetAvailableVidMem` (index 23, IDirectDraw2 extension): writes 16 MiB total/free and returns `DD_OK`.
+  - `SetCooperativeLevel` (index 20): returns `DD_OK`.
+  - all other vtable slots remain explicit fail-closed traps with method name diagnostics.
+- Added `MSVCRT.dll!sprintf` using the existing guest varargs formatter.
+- Added regression test for DirectDrawCreate guest object layout/vtable/refcount/stdcall cleanup.
+
+Validation:
+- `cargo fmt --check`: passed
+- `cargo test --all-targets`: 68 passed, 0 failed
+- `cargo build --release`: succeeded
+- Retail probe now executes **24,082 instructions**, still prints DirectDraw enumeration output, passes DirectDrawCreate/QueryInterface/GetCaps/GetAvailableVidMem/SetCooperativeLevel, and stops at:
+
+```text
+EIP: 0x5f409db1 (MFC42.DLL)
+error: provider invocation ... USER32.dll!CreateWindowExA: UnimplementedProvider
+```
+
+Next blocker/task: implement USER32 window-creation compatibility needed by MFC (`CreateWindowExA`, window classes already tracked, MFC CBT hook / WndProc message flow likely needed for CWnd attachment). Do not fake HWND success without the WndProc/hook path required by MFC; inspect MFC call path at `0x5f409db1` and implement minimal hook/WM_NCCREATE/WM_CREATE dispatch using the existing provider guest-callback mechanism.

@@ -3567,6 +3567,44 @@ mod tests {
     }
 
     #[test]
+    fn directdraw_create_populates_guest_com_object_and_returns_ddraw_ok() {
+        let mut mapped = dispatch_image(0x7ffe_0248);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("DirectDrawCreate".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let storage = 0x7fff_ee00u32;
+        cpu.memory.write_u32(storage, 0).unwrap();
+        cpu.push(0).unwrap(); // pUnkOuter
+        cpu.push(storage).unwrap(); // lplpDD
+        cpu.push(0).unwrap(); // lpGUID
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 12);
+        let object = cpu.read_guest_u32(storage).unwrap();
+        assert_ne!(object, 0);
+        let vtable = cpu.read_guest_u32(object).unwrap();
+        assert_eq!(cpu.read_guest_u32(object + 4).unwrap(), 1);
+        for index in [0usize, 11, 20, 23] {
+            assert_eq!(
+                cpu.read_guest_u32(vtable + index as u32 * 4).unwrap(),
+                super::super::dispatch::ddraw_method_provider_address(index)
+            );
+        }
+    }
+
+    #[test]
     fn refuses_instruction_fetch_from_non_executable_section() {
         let mut mapped = image(&[0x90]);
         mapped.sections[0].executable = false;

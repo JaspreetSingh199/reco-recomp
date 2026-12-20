@@ -132,9 +132,12 @@ pub enum InternalProvider {
     CrtFprintf,
     CrtPrintf,
     CrtStrncpy,
+    CrtSprintf,
     CrtStrncat,
     CrtStrnicmp,
     DdrawEnumerateA,
+    DdrawCreate,
+    DdrawMethod(u8),
     UserLoadStringA,
     UserSetWindowsHookExA,
     UserUnhookWindowsHookEx,
@@ -857,6 +860,39 @@ fn format_guest_string(
         }
     }
     Ok(output)
+}
+
+pub const DDRAW_METHOD_COUNT: usize = 24;
+pub const DDRAW_METHOD_PROVIDER_BASE: u32 = 0x7ffe_0300;
+pub const DDRAW_METHOD_NAMES: [&str; DDRAW_METHOD_COUNT] = [
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "Compact",
+    "CreateClipper",
+    "CreatePalette",
+    "CreateSurface",
+    "DuplicateSurface",
+    "EnumDisplayModes",
+    "EnumSurfaces",
+    "FlipToGDISurface",
+    "GetCaps",
+    "GetDisplayMode",
+    "GetFourCCCodes",
+    "GetGDISurface",
+    "GetMonitorFrequency",
+    "GetScanLine",
+    "GetVerticalBlankStatus",
+    "Initialize",
+    "RestoreDisplayMode",
+    "SetCooperativeLevel",
+    "SetDisplayMode",
+    "WaitForVerticalBlank",
+    "GetAvailableVidMem",
+];
+
+pub fn ddraw_method_provider_address(index: usize) -> u32 {
+    DDRAW_METHOD_PROVIDER_BASE + (index as u32) * 4
 }
 
 pub struct NoGuestIo;
@@ -2471,6 +2507,125 @@ impl GuestCallRegistry {
                 }
                 Ok(ProviderReturn::U32(result as u32))
             }
+            InternalProvider::DdrawCreate => {
+                let object_out = frame.arguments[1];
+                if object_out == 0 {
+                    return Ok(ProviderReturn::U32(0x8007_0057));
+                }
+                let vtable = io
+                    .allocate((DDRAW_METHOD_COUNT * 4) as u32)
+                    .map_err(DispatchError::GuestIo)?;
+                for index in 0..DDRAW_METHOD_COUNT {
+                    let entry = vtable
+                        .checked_add(index as u32 * 4)
+                        .ok_or_else(|| DispatchError::GuestIo("vtable overflow".into()))?;
+                    io.write_u32(entry, ddraw_method_provider_address(index))
+                        .map_err(DispatchError::GuestIo)?;
+                }
+                let object = io.allocate(8).map_err(DispatchError::GuestIo)?;
+                io.write_bytes(object, &[0u8; 8])
+                    .map_err(DispatchError::GuestIo)?;
+                io.write_u32(object, vtable)
+                    .map_err(DispatchError::GuestIo)?;
+                io.write_u32(object.checked_add(4).unwrap(), 1)
+                    .map_err(DispatchError::GuestIo)?;
+                io.write_u32(object_out, object)
+                    .map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(0))
+            }
+            InternalProvider::DdrawMethod(index) => match index {
+                0 => {
+                    let riid_pointer = frame.arguments[1];
+                    let output = frame.arguments[2];
+                    if riid_pointer == 0 || output == 0 {
+                        return Ok(ProviderReturn::U32(0x8007_0057));
+                    }
+                    let riid = io
+                        .read_bytes(riid_pointer, 16)
+                        .map_err(DispatchError::GuestIo)?;
+                    let matches = [
+                        // IID_IUnknown
+                        [
+                            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00,
+                            0x00, 0x00, 0x00, 0x46,
+                        ],
+                        // IID_IDirectDraw
+                        [
+                            0x80, 0xdb, 0x14, 0x6c, 0x33, 0xa7, 0xce, 0x11, 0xa5, 0x21, 0x00, 0x20,
+                            0xaf, 0x0b, 0xe5, 0x60,
+                        ],
+                        // IID_IDirectDraw2
+                        [
+                            0xe0, 0xf3, 0xa6, 0xb3, 0x43, 0x2b, 0xcf, 0x11, 0xa2, 0xde, 0x00, 0xaa,
+                            0x00, 0xb9, 0x33, 0x56,
+                        ],
+                    ];
+                    if matches.iter().any(|guid| guid == &riid.as_slice()) {
+                        io.write_u32(output, frame.arguments[0])
+                            .map_err(DispatchError::GuestIo)?;
+                        Ok(ProviderReturn::U32(0))
+                    } else {
+                        Ok(ProviderReturn::U32(0x8000_4002))
+                    }
+                }
+                1 => Ok(ProviderReturn::U32(1)),
+                2 => Ok(ProviderReturn::U32(0)),
+                20 => Ok(ProviderReturn::U32(0)),
+                11 => {
+                    let driver_caps = frame.arguments[1];
+                    let hel_caps = frame.arguments[2];
+                    if driver_caps != 0 {
+                        io.write_u32(driver_caps, 0x17c)
+                            .map_err(DispatchError::GuestIo)?;
+                        io.write_u32(driver_caps.checked_add(4).unwrap(), 0)
+                            .map_err(DispatchError::GuestIo)?;
+                    }
+                    if hel_caps != 0 {
+                        io.write_u32(hel_caps, 0x17c)
+                            .map_err(DispatchError::GuestIo)?;
+                        io.write_u32(hel_caps.checked_add(4).unwrap(), 0)
+                            .map_err(DispatchError::GuestIo)?;
+                    }
+                    Ok(ProviderReturn::U32(0))
+                }
+                23 => {
+                    let total = frame.arguments[2];
+                    let free = frame.arguments[3];
+                    let memory = 16 * 1024 * 1024u32;
+                    if total != 0 {
+                        io.write_u32(total, memory)
+                            .map_err(DispatchError::GuestIo)?;
+                    }
+                    if free != 0 {
+                        io.write_u32(free, memory).map_err(DispatchError::GuestIo)?;
+                    }
+                    Ok(ProviderReturn::U32(0))
+                }
+                _ => {
+                    let name = DDRAW_METHOD_NAMES
+                        .get(index as usize)
+                        .copied()
+                        .unwrap_or("<invalid>");
+                    Err(DispatchError::GuestIo(format!(
+                        "unimplemented IDirectDraw method #{index} ({name})"
+                    )))
+                }
+            },
+            InternalProvider::CrtSprintf => {
+                let buffer = frame.arguments[0];
+                let format_pointer = frame.arguments[1];
+                let format = read_guest_string_raw(io, format_pointer)?;
+                let formatted = format_guest_string(io, &frame, 2, &format)?;
+                if buffer != 0 {
+                    io.write_bytes(buffer, formatted.as_bytes())
+                        .map_err(DispatchError::GuestIo)?;
+                    let end = buffer
+                        .checked_add(formatted.len() as u32)
+                        .ok_or_else(|| DispatchError::GuestIo("sprintf overflow".into()))?;
+                    io.write_bytes(end, &[0]).map_err(DispatchError::GuestIo)?;
+                }
+                Ok(ProviderReturn::U32(formatted.len() as u32))
+            }
             InternalProvider::UnimplementedTrap => {
                 Err(DispatchError::UnimplementedProvider(identity.clone()))
             }
@@ -2716,6 +2871,12 @@ pub fn register_bootstrap_crt(registry: &mut GuestCallRegistry) -> Result<(), St
             InternalProvider::CrtStrncpy,
         ),
         (
+            "sprintf",
+            0x7ffe_024cu32,
+            2usize,
+            InternalProvider::CrtSprintf,
+        ),
+        (
             "strncat",
             0x7ffe_0240u32,
             3usize,
@@ -2918,7 +3079,38 @@ pub fn register_bootstrap_ddraw(registry: &mut GuestCallRegistry) -> Result<(), 
             convention: CallingConvention::Stdcall { argument_count: 2 },
             implementation: InternalProvider::DdrawEnumerateA,
         },
-    )
+    )?;
+    registry.register_internal(
+        ImportIdentity::new("DDRAW.dll", ImportSymbol::Name("DirectDrawCreate".into())),
+        ProviderRegistration {
+            address: GuestFunctionAddress(0x7ffe_0248),
+            convention: CallingConvention::Stdcall { argument_count: 3 },
+            implementation: InternalProvider::DdrawCreate,
+        },
+    )?;
+    for (index, name) in DDRAW_METHOD_NAMES.iter().enumerate() {
+        registry.register_internal(
+            ImportIdentity::new(
+                "DDRAW.dll",
+                ImportSymbol::Name(format!("__com_IDirectDraw_{name}")),
+            ),
+            ProviderRegistration {
+                address: GuestFunctionAddress(ddraw_method_provider_address(index)),
+                convention: CallingConvention::Stdcall {
+                    argument_count: match index {
+                        0 => 3,
+                        1 | 2 => 1,
+                        11 => 3,
+                        20 => 3,
+                        23 => 4,
+                        _ => 0,
+                    },
+                },
+                implementation: InternalProvider::DdrawMethod(index as u8),
+            },
+        )?;
+    }
+    Ok(())
 }
 
 pub fn register_bootstrap_msvcp50(registry: &mut GuestCallRegistry) -> Result<(), String> {
