@@ -1,4 +1,5 @@
 mod compat;
+mod dispatch;
 mod image;
 mod iat;
 mod cpu;
