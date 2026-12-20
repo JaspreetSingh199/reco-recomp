@@ -10,7 +10,7 @@ const STACK_SIZE: usize = 0x1_0000;
 const TEB_BASE: u32 = 0x7ffd_e000;
 const TEB_SIZE: usize = 0x1000;
 const CRT_DATA_SIZE: usize = 0x1000;
-const CRT_DATA_BASE: u32 = 0x7ffd_c000;
+const CRT_DATA_BASE: u32 = CRT_FMODE_GUEST_ADDRESS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
@@ -580,6 +580,38 @@ mod tests {
         assert_eq!(cpu.state.esp, before_esp);
         assert_eq!(cpu.instructions_executed, 0);
         assert_eq!(crt.app_type, None);
+    }
+
+    #[test]
+    fn executes_retail_crt_mode_global_copies_through_guest_pointers() {
+        // MOV ECX,[0x00402000]; MOV [EAX],ECX;
+        // MOV EDX,[0x00402004]; MOV [EAX],EDX.
+        let code = [
+            0x8b, 0x0d, 0x00, 0x20, 0x40, 0x00, 0x89, 0x08,
+            0x8b, 0x15, 0x04, 0x20, 0x40, 0x00, 0x89, 0x10,
+        ];
+        let mut mapped = image(&code);
+        mapped.bytes.resize(0x3000, 0);
+        mapped.bytes[0x2000..0x2004].copy_from_slice(&0x4000u32.to_le_bytes());
+        mapped.bytes[0x2004..0x2008].copy_from_slice(&0x1234u32.to_le_bytes());
+        mapped.sections.push(MappedSection {
+            name: ".data".into(),
+            rva: 0x2000,
+            mapped_size: 0x1000,
+            readable: true,
+            writable: true,
+            executable: false,
+        });
+
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = CRT_FMODE_GUEST_ADDRESS;
+        assert_eq!(cpu.run(&mut mapped, 2).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.read_guest_u32(CRT_FMODE_GUEST_ADDRESS).unwrap(), 0x4000);
+
+        cpu.state.eax = CRT_COMMODE_GUEST_ADDRESS;
+        assert_eq!(cpu.run(&mut mapped, 2).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.read_guest_u32(CRT_COMMODE_GUEST_ADDRESS).unwrap(), 0x1234);
+        assert_eq!(cpu.state.eip, 0x0040_1010);
     }
 
     #[test]
