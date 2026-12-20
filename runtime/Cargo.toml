@@ -1,0 +1,8 @@
+[package]
+name = "recoil-runtime"
+version = "0.1.0"
+edition = "2021"
+description = "From-scratch Rust bootstrap and PE32 inspector for Recoil"
+license = "MIT"
+
+[dependencies]
