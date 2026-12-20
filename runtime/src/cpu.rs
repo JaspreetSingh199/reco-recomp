@@ -145,12 +145,32 @@ impl Cpu {
         Ok(())
     }
 
+    fn register_value(&self, index: u8) -> Result<u32, String> {
+        match index {
+            0 => Ok(self.state.eax),
+            1 => Ok(self.state.ecx),
+            2 => Ok(self.state.edx),
+            3 => Ok(self.state.ebx),
+            4 => Ok(self.state.esp),
+            5 => Ok(self.state.ebp),
+            6 => Ok(self.state.esi),
+            7 => Ok(self.state.edi),
+            _ => Err(format!("invalid x86 register index {index}")),
+        }
+    }
+
     /// Executes one instruction from the explicitly supported bootstrap subset.
     pub fn step(&mut self, mapped: &MappedImage) -> Result<Option<StopReason>, String> {
         let start = self.state.eip;
         let opcode = self.fetch_u8(mapped, start)?;
         let next = start.checked_add(1).ok_or("EIP overflow")?;
         match opcode {
+            0x50..=0x57 => {
+                // PUSH r32. Capture the source before changing ESP (notably PUSH ESP).
+                let value = self.register_value(opcode - 0x50)?;
+                self.push(value)?;
+                self.state.eip = next;
+            }
             0x55 => {
                 let value = self.state.ebp;
                 self.push(value)?;
@@ -279,6 +299,31 @@ mod tests {
         assert_eq!(cpu.read_guest_u32(0x7fff_effc).unwrap(), 0);
         assert_eq!(cpu.read_guest_u32(0x7fff_eff8).unwrap(), u32::MAX);
         assert_eq!(cpu.read_guest_u32(0x7fff_eff4).unwrap(), 0x004d_4348);
+    }
+
+    #[test]
+    fn executes_push_register_opcodes_using_guest_stack_ram() {
+        let mapped = image(&[0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0xaaaa_0000;
+        cpu.state.ecx = 0xbbbb_0001;
+        cpu.state.edx = 0xcccc_0002;
+        cpu.state.ebx = 0xdddd_0003;
+        cpu.state.esi = 0xeeee_0006;
+        cpu.state.edi = 0xffff_0007;
+
+        assert_eq!(cpu.run(&mapped, 8).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.instructions_executed, 8);
+        assert_eq!(cpu.state.esp, 0x7fff_efe0);
+        assert_eq!(cpu.read_guest_u32(0x7fff_effc).unwrap(), 0xaaaa_0000);
+        assert_eq!(cpu.read_guest_u32(0x7fff_eff8).unwrap(), 0xbbbb_0001);
+        assert_eq!(cpu.read_guest_u32(0x7fff_eff4).unwrap(), 0xcccc_0002);
+        assert_eq!(cpu.read_guest_u32(0x7fff_eff0).unwrap(), 0xdddd_0003);
+        // PUSH ESP stores the pre-decrement ESP value.
+        assert_eq!(cpu.read_guest_u32(0x7fff_efec).unwrap(), 0x7fff_eff0);
+        assert_eq!(cpu.read_guest_u32(0x7fff_efe8).unwrap(), 0);
+        assert_eq!(cpu.read_guest_u32(0x7fff_efe4).unwrap(), 0xeeee_0006);
+        assert_eq!(cpu.read_guest_u32(0x7fff_efe0).unwrap(), 0xffff_0007);
     }
 
     #[test]
