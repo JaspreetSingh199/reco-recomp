@@ -3199,10 +3199,11 @@ impl Cpu {
                     );
                 }
                 if eip == 0x0044_2e85 {
+                    let event_record = self.state.ebx;
+                    let screen_object = rd(event_record.wrapping_add(8));
                     eprintln!(
-                        "SCREEN_SELECTION_COMMIT index={:#010x} object={:#010x} pending={:#010x}",
+                        "SCREEN_SELECTION_COMMIT index={:#010x} object={screen_object:#010x} pending={:#010x}",
                         self.state.eax,
-                        self.state.ecx,
                         rd(0x004f_3dec)
                     );
                 }
