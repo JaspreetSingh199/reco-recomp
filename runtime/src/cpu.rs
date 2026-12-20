@@ -595,6 +595,62 @@ mod tests {
     }
 
     #[test]
+    fn stores_imm32_to_absolute_writable_image_data() {
+        // C7 05 00402000 12345678: MOV DWORD PTR [0x00402000], 0x12345678.
+        let code = [
+            0xc7, 0x05, 0x00, 0x20, 0x40, 0x00, 0x78, 0x56, 0x34, 0x12,
+        ];
+        let mut bytes = vec![0; 0x3000];
+        bytes[0x1000..0x1000 + code.len()].copy_from_slice(&code);
+        let mut mapped = MappedImage {
+            preferred_base: 0x0040_0000,
+            entry_rva: 0x1000,
+            entrypoint_va: 0x0040_1000,
+            headers_size: 0x400,
+            bytes,
+            sections: vec![
+                MappedSection {
+                    name: ".text".into(),
+                    rva: 0x1000,
+                    mapped_size: 0x1000,
+                    readable: true,
+                    writable: false,
+                    executable: true,
+                },
+                MappedSection {
+                    name: ".data".into(),
+                    rva: 0x2000,
+                    mapped_size: 0x1000,
+                    readable: true,
+                    writable: true,
+                    executable: false,
+                },
+            ],
+        };
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(mapped.read_u32_va(0x0040_2000).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state.eip, 0x0040_100a);
+        assert_eq!(cpu.instructions_executed, 1);
+    }
+
+    #[test]
+    fn rejects_absolute_store_to_read_only_image_section_without_mutation() {
+        // Same instruction, but its absolute destination is the read-only .text section.
+        let code = [
+            0xc7, 0x05, 0x00, 0x10, 0x40, 0x00, 0x78, 0x56, 0x34, 0x12,
+        ];
+        let mut mapped = image(&code);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(mapped.read_executable_va(0x0040_1000, 4).unwrap(), &code[..4]);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.instructions_executed, 0);
+    }
+
+    #[test]
     fn stores_esp_to_ebp_relative_stack_local() {
         let mut mapped = image(&[0x89, 0x65, 0xe8]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
