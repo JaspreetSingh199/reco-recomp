@@ -3233,22 +3233,27 @@ impl Cpu {
                         0x004f_3e70
                     );
                 }
+                if eip == 0x0042_ec80 {
+                    eprintln!(
+                        "SECONDARY_SCREEN_ANIMATION_CHECK object={:#010x} timer_state={:#010x}",
+                        self.state.ecx,
+                        rd(self.state.ecx.wrapping_add(0x28))
+                    );
+                }
                 if eip == 0x0042_ec88 {
                     eprintln!(
-                        "SECONDARY_SCREEN_ANIMATION_GATE result={:#010x} object={:#010x} next_screen={:#010x} pending={:#010x}",
+                        "SECONDARY_SCREEN_ANIMATION_GATE result={:#010x} next_screen={:#010x} pending={:#010x}",
                         self.state.eax,
-                        self.state.ecx.wrapping_sub(0x10),
                         0x004f_3e70,
                         rd(0x004f_3dec)
                     );
                 }
                 if eip == 0x0042_ee7f {
                     eprintln!(
-                        "CAMPAIGN_TO_GAME_ANIMATION_GATE result={:#010x} object={:#010x} object_state={:#010x} game_screen={:#010x} pending={:#010x}",
+                        "CAMPAIGN_TO_GAME_ANIMATION_GATE result={:#010x} game_screen={:#010x} campaign_selector={:#010x} pending={:#010x}",
                         self.state.eax,
-                        self.state.ecx,
-                        rd(self.state.ecx.wrapping_add(0x28)),
                         0x004f_3eb0,
+                        rd(0x004f_0d9c),
                         rd(0x004f_3dec)
                     );
                 }
@@ -3557,7 +3562,7 @@ impl Cpu {
                 }
                 if matches!(
                     eip,
-                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e520 | 0x42e530 | 0x42e535 | 0x42e5da | 0x42e602 | 0x42e4ad | 0x42e4d0 | 0x42eac0 | 0x42eada | 0x42eadd | 0x42eae5 | 0x42eaf9 | 0x42eb20 | 0x42ec88 | 0x42edb0 | 0x42ee70 | 0x42ee7f | 0x42ee8f | 0x42eed0 | 0x42f006 | 0x42f019 | 0x417810 | 0x4179fc | 0x417a00
+                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e520 | 0x42e530 | 0x42e535 | 0x42e5da | 0x42e602 | 0x42e4ad | 0x42e4d0 | 0x42eac0 | 0x42eada | 0x42eadd | 0x42eae5 | 0x42eaf9 | 0x42eb20 | 0x42ec80 | 0x42ec88 | 0x42edb0 | 0x42ee70 | 0x42ee7f | 0x42ee8f | 0x42eed0 | 0x42f006 | 0x42f019 | 0x417810 | 0x4179fc | 0x417a00
                         | 0x42e490 | 0x42e4d8 | 0x42e4e2 | 0x42e4e8 | 0x42e4fe | 0x42e512 | 0x42e520 | 0x42e5da | 0x430250 | 0x430277 | 0x4302a0
                         | 0x430740 | 0x430751 | 0x431270 | 0x431282 | 0x431290 | 0x4312a2 | 0x4312b0 | 0x4312c2 | 0x4312d0 | 0x4312e2 | 0x4312f0 | 0x431302 | 0x431310 | 0x431322 | 0x430e77 | 0x430e83
                         | 0x4303d1 | 0x4303ef | 0x43045b | 0x430466 | 0x430478 | 0x43052b
