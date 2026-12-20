@@ -433,8 +433,7 @@ impl Cpu {
         Ok(StopReason::StepLimit)
     }
 
-    #[cfg(test)]
-    fn read_guest_u32(&self, address: u32) -> Result<u32, String> {
+    pub fn read_guest_u32(&self, address: u32) -> Result<u32, String> {
         self.memory.read_u32(address)
     }
 }
@@ -463,6 +462,15 @@ pub fn probe_file(path: &str, max_steps: usize) -> Result<(), String> {
     println!("Bootstrap stack values: {}", cpu.stack_words.len());
     println!("Approved guest imports bound: {}", bound_slots.len());
     println!("CRT app type: {:?}", crt.app_type);
+    for (name, address) in [
+        ("_fmode", CRT_FMODE_GUEST_ADDRESS),
+        ("_commode", CRT_COMMODE_GUEST_ADDRESS),
+    ] {
+        match cpu.read_guest_u32(address) {
+            Ok(value) => println!("CRT guest {name} [{address:#010x}] = {value:#010x}"),
+            Err(error) => println!("CRT guest {name} unavailable: {error}"),
+        }
+    }
     // These two retail startup globals are the destinations of the observed
     // C7 05 stores immediately after __set_app_type. Report their actual
     // post-execution values so the retail probe verifies writes, not only EIP.
