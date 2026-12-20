@@ -200,8 +200,11 @@ mod tests {
     fn transaction_preflights_every_slot_before_any_write() {
         let mut mapped = memory();
         let before = mapped.bytes.clone();
+        // The second destination is outside the mapped image. A read-only
+        // executable section is a valid loader-fixup target, so permissions
+        // are not the right failure condition for this transaction test.
         let staged = [(0x0040_1000, ProviderAddress(0x7000_0000)),
-                      (0x0040_2000, ProviderAddress(0x7000_0004))];
+                      (0x0040_3000, ProviderAddress(0x7000_0004))];
         assert!(commit_staged(&mut mapped, &staged).is_err());
         assert_eq!(mapped.bytes, before);
     }
