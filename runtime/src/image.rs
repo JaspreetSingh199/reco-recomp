@@ -162,6 +162,27 @@ impl MappedImage {
         Ok(())
     }
 
+    /// Validates a loader-owned fixup destination without applying final guest
+    /// page permissions. PE import/relocation fixups happen before those
+    /// protections are enforced; the destination must still be inside one
+    /// mapped section and wholly inside the image.
+    pub fn validate_loader_fixup_va(&self, address: u32, length: usize) -> Result<(), String> {
+        let range = self.checked_range(address, length)?;
+        self.section_for_range(&range)
+            .ok_or_else(|| format!("loader fixup at {address:#010x} is not contained in one mapped section"))?;
+        Ok(())
+    }
+
+    /// Writes a loader fixup while the image is in its loading phase. This is
+    /// deliberately separate from write_va, which enforces final guest
+    /// section permissions.
+    pub fn write_loader_fixup_va(&mut self, address: u32, data: &[u8]) -> Result<(), String> {
+        self.validate_loader_fixup_va(address, data.len())?;
+        let range = self.checked_range(address, data.len())?;
+        self.bytes[range].copy_from_slice(data);
+        Ok(())
+    }
+
     pub fn write_va(&mut self, address: u32, data: &[u8]) -> Result<(), String> {
         self.validate_write_va(address, data.len())?;
         let range = self.checked_range(address, data.len())?;
@@ -176,6 +197,10 @@ impl MappedImage {
 
     pub fn write_u32_va(&mut self, address: u32, value: u32) -> Result<(), String> {
         self.write_va(address, &value.to_le_bytes())
+    }
+
+    pub fn write_loader_fixup_u32_va(&mut self, address: u32, value: u32) -> Result<(), String> {
+        self.write_loader_fixup_va(address, &value.to_le_bytes())
     }
 }
 
@@ -218,6 +243,16 @@ mod guest_memory_tests {
         let mut mapped = memory();
         assert!(mapped.write_u32_va(0x0040_2000, 0xdead_beef).is_err());
         assert_eq!(mapped.read_u32_va(0x0040_2000).unwrap(), 0);
+    }
+
+    #[test]
+    fn loader_fixups_can_write_read_only_sections_without_changing_final_permissions() {
+        let mut mapped = memory();
+        assert!(mapped.write_u32_va(0x0040_2000, 0xdead_beef).is_err());
+        mapped.write_loader_fixup_u32_va(0x0040_2000, 0x1234_5678).unwrap();
+        assert_eq!(mapped.read_u32_va(0x0040_2000).unwrap(), 0x1234_5678);
+        assert!(!mapped.sections[1].writable);
+        assert!(mapped.write_u32_va(0x0040_2000, 0xdead_beef).is_err());
     }
 
     #[test]
