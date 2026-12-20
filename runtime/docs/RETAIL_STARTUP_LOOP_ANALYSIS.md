@@ -206,3 +206,33 @@ cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.
 ```
 
 The new instrumentation has been committed remotely, but no local compile, test, or retail execution has yet been performed for these commits. CI status must be checked separately. Do not treat the presence of trace code as an answer to the five runtime questions.
+
+
+## Type-3 event dispatch and screen acceptance — static disassembly, 2026-12-21
+
+A second pass through the retail dispatcher at `0x00442d00` resolves what happens after the manager's pending-event count becomes nonzero:
+
+- The dispatcher reads the event record from the manager queue and switches on the record's type at `event_record + 4`.
+- Type 1 follows the screen-pop path at `0x00442e97).
+- Type 2 follows the screen-push path at `0x00442e3a).
+- Type 3 follows the screen-selection path beginning at `0x00442ddd`.
+- For type 3, the dispatcher reads the candidate screen object from `event_record + 8`. If the current screen exists, it first calls that screen's vtable slot `+0x18`.
+- It then calls the candidate screen object's vtable slot `+0x0c` at `0x00442e1f`.
+- If that callback returns nonzero, the dispatcher writes the candidate object into the screen stack at `manager + 0xd8 + current_index * 4`, at `0x00442e8e). The store has completed by `0x00442e95`.
+- If the candidate callback returns zero, the dispatcher does not install the candidate. If a current screen exists, its vtable slot `+0x0c` is called instead.
+- After processing, the dispatcher advances the queue head and decrements the pending count at `manager + 0x144`.
+
+This gives a concrete answer to what the next runtime trace must distinguish: an event can be queued and drained while the initial screen remains unselected because the candidate object's `+0x0c` acceptance callback returns zero. That is a static control-flow explanation, not proof that this exact failure occurs in the current runtime.
+
+### Callback instrumentation added
+
+Commits `3984b16`, `d300b86`, and `6420be8` on `runtime/v0-bootstrap` extend `runtime/src/cpu.rs`:
+
+- `SCREEN_VTABLE_CALL/RETURN` capture the current screen's vtable `+0x14` callback around the event insertion path.
+- `EVENT_CALLBACK_CALL/RETURN` capture the queued event object's vtable `+0x8` target and its return EAX.
+- `SCREEN_ACCEPT_CALLBACK_CALL/RETURN` capture the type-3 candidate object's vtable `+0x0c` target and return EAX.
+- `SCREEN_ACCEPT_CALLBACK_ENTER` detects actual guest control flow reaching a candidate object's current `+0x0c` callback address.
+- `SCREEN_SELECTION_COMMIT/STORED` mark the successful screen-stack write path.
+- The trace watch list now includes the relevant call/return instruction boundaries around `0x00442e1f`, `0x00442e22`, `0x00442e85`, `0x00442e95`, `0x004432f7`, `0x004432fa`, `0x00443300`, and `0x00443303`.
+
+The callback's return value is now directly observable rather than inferred from the later screen index. No guest state is changed by these diagnostics. CI/local compilation and retail execution still need validation; do not claim runtime findings until the probe is run.
