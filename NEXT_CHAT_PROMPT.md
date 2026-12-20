@@ -2236,3 +2236,6 @@ So a delayed event can be expected animation sequencing, not a stuck manager. Co
 - Run #115 `50677950525` for `d1702685522cb0365b557ccccb7eb2e544db5af2`: success.
 
 Both passed formatting, tests and release build. Latest confirmed suite count remains 81 tests, 0 failures (run #112); run #115 also passed the full job after the animation-gate trace fix.
+
+
+Command target selection was hardened in commit `3da8bb91cc7d54a7e79a2c1dbc877733049310bc`: without an explicit HWND override, injection prefers a registered top-level guest window with an attached menu (the MFC frame) over a focused splash/child window. Added a unit test for this. Explicit HWND still resolves to its top-level root.
