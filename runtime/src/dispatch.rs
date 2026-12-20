@@ -908,7 +908,7 @@ fn parse_menu_level(
             return Err(DispatchError::GuestIo("menu template too large".into()));
         }
         let flags = u32::from(io_u16(io, *cursor)?);
-        let id = u32::from(io_u16(
+        let encoded_id_or_first_char = u32::from(io_u16(
             io,
             cursor
                 .checked_add(2)
@@ -917,7 +917,19 @@ fn parse_menu_level(
         *cursor = cursor
             .checked_add(4)
             .ok_or_else(|| DispatchError::GuestIo("menu template overflow".into()))?;
+        let is_popup = flags & MF_POPUP != 0;
+        // In the classic MENU resource format, popup items have no command ID:
+        // the second WORD is the first UTF-16 character of the popup label.
+        let id = if is_popup {
+            0
+        } else {
+            encoded_id_or_first_char
+        };
         let mut text = String::new();
+        if is_popup {
+            let first = encoded_id_or_first_char as u16;
+            text.push(if first <= 0x7f { first as u8 as char } else { '?' });
+        }
         loop {
             if *cursor + 1 >= end {
                 return Err(DispatchError::GuestIo("unterminated menu string".into()));
@@ -8594,6 +8606,102 @@ mod tests {
 
     fn identity() -> ImportIdentity {
         ImportIdentity::new("MSVCRT.DLL", ImportSymbol::Name("__set_app_type".into()))
+    }
+
+    struct MenuTestIo {
+        bytes: Vec<u8>,
+    }
+
+    impl GuestIo for MenuTestIo {
+        fn read_u32(&self, address: u32) -> Result<u32, String> {
+            let bytes = self.read_bytes(address, 4)?;
+            Ok(u32::from_le_bytes(bytes.try_into().expect("four-byte read")))
+        }
+
+        fn write_u32(&mut self, _address: u32, _value: u32) -> Result<(), String> {
+            Err("menu test memory is read-only".into())
+        }
+
+        fn write_bytes(&mut self, _address: u32, _bytes: &[u8]) -> Result<(), String> {
+            Err("menu test memory is read-only".into())
+        }
+
+        fn read_bytes(&self, address: u32, length: usize) -> Result<Vec<u8>, String> {
+            let start = address as usize;
+            let end = start
+                .checked_add(length)
+                .ok_or_else(|| "menu test read overflow".to_string())?;
+            self.bytes
+                .get(start..end)
+                .map(|bytes| bytes.to_vec())
+                .ok_or_else(|| "menu test read outside fixture".into())
+        }
+
+        fn allocate(&mut self, _size: u32) -> Result<u32, String> {
+            Err("menu test memory is read-only".into())
+        }
+
+        fn free(&mut self, _address: u32) -> Result<(), String> {
+            Err("menu test memory is read-only".into())
+        }
+
+        fn allocation_size(&self, _address: u32) -> Result<u32, String> {
+            Err("menu test memory is read-only".into())
+        }
+    }
+
+    fn append_menu_word(bytes: &mut Vec<u8>, value: u16) {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn append_menu_item(bytes: &mut Vec<u8>, flags: u16, id: u16, text: &str) {
+        append_menu_word(bytes, flags);
+        append_menu_word(bytes, id);
+        for unit in text.encode_utf16() {
+            append_menu_word(bytes, unit);
+        }
+        append_menu_word(bytes, 0);
+    }
+
+    #[test]
+    fn classic_menu_popup_uses_second_word_as_first_label_character() {
+        let mut bytes = vec![0, 0, 0, 0]; // MENUITEMTEMPLATEHEADER
+        append_menu_item(&mut bytes, MF_POPUP as u16, b'&' as u16, "Game");
+        append_menu_item(&mut bytes, MF_END as u16, 0x68, "&Start");
+        append_menu_item(
+            &mut bytes,
+            (MF_POPUP | MF_END) as u16,
+            b'C' as u16,
+            "ampaigns",
+        );
+        append_menu_item(&mut bytes, MF_END as u16, 0x9c55, "C1: Island Storm");
+
+        let io = MenuTestIo { bytes };
+        let mut cursor = 4;
+        let mut menus = BTreeMap::new();
+        let mut next_handle = 0x7000_0000;
+        let items = parse_menu_level(
+            &io,
+            &mut cursor,
+            io.bytes.len() as u32,
+            &mut menus,
+            &mut next_handle,
+            0,
+        )
+        .unwrap();
+
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, 0);
+        assert_eq!(items[0].text, "&Game");
+        let game = menus.get(&items[0].submenu.unwrap()).unwrap();
+        assert_eq!(game.items[0].id, 0x68);
+        assert_eq!(game.items[0].text, "&Start");
+
+        assert_eq!(items[1].id, 0);
+        assert_eq!(items[1].text, "Campaigns");
+        let campaigns = menus.get(&items[1].submenu.unwrap()).unwrap();
+        assert_eq!(campaigns.items[0].id, 0x9c55);
+        assert_eq!(campaigns.items[0].text, "C1: Island Storm");
     }
 
     #[test]
