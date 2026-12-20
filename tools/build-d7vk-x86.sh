@@ -32,6 +32,9 @@ fi
 
 git -C "$SOURCE_DIR" fetch --tags origin "$D7VK_COMMIT"
 git -C "$SOURCE_DIR" submodule update --init --recursive
+if git -C "$SOURCE_DIR" submodule status --recursive | grep -Eq '^[+-U]'; then
+  die "One or more D7VK submodules are not at their pinned revisions"
+fi
 git -C "$SOURCE_DIR" checkout --detach "$D7VK_COMMIT"
 
 actual_commit="$(git -C "$SOURCE_DIR" rev-parse HEAD)"
@@ -39,7 +42,8 @@ actual_commit="$(git -C "$SOURCE_DIR" rev-parse HEAD)"
 
 [[ -f "$CROSS_FILE" ]] || die "D7VK's pinned source tree is missing build-win32.txt"
 
-# DDraw in D7VK uses its D3D9/Vulkan backend. Disable unrelated API DLLs.
+# D7VK's ddraw.dll statically links its modified DXVK D3D9/Vulkan backend.
+# Do not build or install a separate d3d9.dll. Disable unrelated API DLLs.
 meson setup "$BUILD_DIR" "$SOURCE_DIR" \
   --cross-file "$CROSS_FILE" \
   --buildtype release \
