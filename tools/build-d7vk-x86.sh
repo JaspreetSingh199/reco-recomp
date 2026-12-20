@@ -27,15 +27,18 @@ need i686-w64-mingw32-objdump
 mkdir -p "$WORK_ROOT" "$OUTPUT_DIR"
 
 if [[ ! -d "${SOURCE_DIR}/.git" ]]; then
-  git clone --filter=blob:none --recurse-submodules "$D7VK_REPO" "$SOURCE_DIR"
+  git clone --filter=blob:none "$D7VK_REPO" "$SOURCE_DIR"
 fi
 
-git -C "$SOURCE_DIR" fetch --tags origin "$D7VK_COMMIT"
+origin_url="$(git -C "$SOURCE_DIR" remote get-url origin)"
+[[ "$origin_url" == "$D7VK_REPO" ]] || die "Unexpected D7VK origin: $origin_url"
+
+git -C "$SOURCE_DIR" fetch origin "$D7VK_COMMIT"
+git -C "$SOURCE_DIR" checkout --detach "$D7VK_COMMIT"
 git -C "$SOURCE_DIR" submodule update --init --recursive
 if git -C "$SOURCE_DIR" submodule status --recursive | grep -Eq '^[+-U]'; then
   die "One or more D7VK submodules are not at their pinned revisions"
 fi
-git -C "$SOURCE_DIR" checkout --detach "$D7VK_COMMIT"
 
 actual_commit="$(git -C "$SOURCE_DIR" rev-parse HEAD)"
 [[ "$actual_commit" == "$D7VK_COMMIT" ]] || die "Pinned source mismatch: expected $D7VK_COMMIT, got $actual_commit"
@@ -44,8 +47,22 @@ actual_commit="$(git -C "$SOURCE_DIR" rev-parse HEAD)"
 
 # D7VK's ddraw.dll statically links its modified DXVK D3D9/Vulkan backend.
 # Do not build or install a separate d3d9.dll. Disable unrelated API DLLs.
-meson setup "$BUILD_DIR" "$SOURCE_DIR" \
-  --cross-file "$CROSS_FILE" \
+if [[ -f "$BUILD_DIR/meson-private/coredata.dat" ]]; then
+  meson setup --reconfigure "$BUILD_DIR" "$SOURCE_DIR" \
+    --cross-file "$CROSS_FILE" \
+    --buildtype release \
+    --prefix "${OUTPUT_DIR}/install" \
+    --libdir lib \
+    -Denable_ddraw=true \
+    -Denable_d3d9=true \
+    -Denable_d3d8=false \
+    -Denable_d3d10=false \
+    -Denable_d3d11=false \
+    -Denable_dxgi=false \
+    --wrap-mode=default
+else
+  meson setup "$BUILD_DIR" "$SOURCE_DIR" \
+    --cross-file "$CROSS_FILE" \
   --buildtype release \
   --prefix "${OUTPUT_DIR}/install" \
   --libdir lib \
@@ -55,7 +72,8 @@ meson setup "$BUILD_DIR" "$SOURCE_DIR" \
   -Denable_d3d10=false \
   -Denable_d3d11=false \
   -Denable_dxgi=false \
-  --wrap-mode=default
+    --wrap-mode=default
+fi
 
 meson compile -C "$BUILD_DIR"
 
