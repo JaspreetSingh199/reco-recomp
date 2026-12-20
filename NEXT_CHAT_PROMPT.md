@@ -937,3 +937,40 @@ cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.
 ```
 
 The next relative CALL at `0x004c61b5` is not yet implemented. Do not assume its target is a provider; decode the relative target and inspect the callee's first basic block before extending the CPU. Continue using retail evidence and keep data-import and callable-import handling distinct.
+
+
+## Direct relative CALL/RET slice — CI green
+
+The retail instruction at VA `0x004c61b5` is `E8 36 15 F4 FF`, a direct relative CALL. Its signed displacement resolves to VA `0x004076f0`, whose first byte is `C3` (RET). This was confirmed directly from the uploaded retail executable.
+
+Implemented in `runtime/src/cpu.rs`:
+- `CALL rel32` validates both the call target and return site as executable before pushing the return VA to guest stack and transferring EIP.
+- `RET` reads the guest return VA, validates executable fetch before changing ESP, then restores control flow.
+- Added a focused test verifying CALL/RET round-trip and ESP restoration.
+
+Commit: `04c2579`.
+CI run: https://github.com/JaspreetSingh199/reco-recomp/actions/runs/50640760269
+- rustfmt and format check passed.
+- `cargo test --all-targets`: **53 passed, 0 failed**.
+- release build passed.
+
+### Next local retail probe
+
+With all current changes pulled, run:
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+cd runtime
+cargo fmt --check
+cargo test --all-targets
+cargo build --release
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe --max-steps 30
+```
+
+Expected at 30 instructions:
+- EIP `0x004c61ba` (the direct call to `0x004076f0` and its immediate RET have completed).
+- 4 imports bound: 3 callable, 1 data.
+- `_fmode`, `_commode`, and `_adjust_fdiv` guest storage all read zero with current guest initialization.
+- Retail globals `0x00779ab0`, `0x00779ab8`, and `0x00779abc` read zero, `0xffffffff`, and `0xffffffff`, respectively.
+
+Next retail sequence begins with `A1 B4 9A 77 00` (load global `0x00779ab4`), `TEST EAX,EAX`, then conditional branch. If the global is zero, the path pushes guest callback VA `0x00472d30` and calls IAT slot `0x004cc58c`, confirmed as `MSVCRT.dll!__setusermatherr`. Its exact target DLL export is a one-argument setter that stores a user math-error handler pointer. Before implementing it, validate the branch semantics and confirm the callback target is executable. Do not implement the next call based only on its name.
