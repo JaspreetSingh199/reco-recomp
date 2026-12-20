@@ -2024,3 +2024,10 @@ GitHub Actions run `50674299643` (run #87) for source commit `6cc676264c6bb741f7
 This validates the constructor/vtable trace addition as it existed in commit `6cc6762`. A subsequent tiny follow-up commit `c61dbcf893f3ed36c75a29e76b435db1714a9550` adds a post-write diagnostic at `0x0042e043` to prove the embedded object's vtable was actually stored; its CI run #89 is queued at the time of this handoff. Do not attribute run #87 to commit `c61dbcf`.
 
 The user does not currently have a PC running. Continue source/static work and check run #89. Do not ask for local runtime traces until the user says their PC is available.
+
+
+### Latest validation and diagnostic correction
+
+Run #89 (`50674376863`) for commit `c61dbcf893f3ed36c75a29e76b435db1714a9550` completed successfully: rustfmt application, format check, tests, and release build all passed.
+
+Follow-up commit `2c8079bd27eb80305ad6bdef5b59d793f8dd9ba8` corrects the type-3 success-branch log: at `0x00442e85`, EAX is the callback result, not the screen index. The diagnostic is now `SCREEN_SELECTION_ACCEPTED`, and it reads the candidate index separately from manager `+0xc8`. The actual post-store log remains `SCREEN_SELECTION_STORED` at `0x00442e95`. This tiny correction is not yet covered by a completed CI run at the time of this handoff.
