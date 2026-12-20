@@ -294,8 +294,9 @@ impl Cpu {
                 let target = mapped.read_u32_va(slot_address)?;
                 // Validate return fetch before mutating the guest stack.
                 mapped.read_executable_va(return_address, 1)?;
-                self.push(return_address)?;
-                let arg_address = self.state.esp.checked_add(4).ok_or("call argument address overflow")?;
+                // Internal dispatch is synchronous: extract cdecl arguments
+                // before entering the provider. The modeled CALL/RET pair has
+                // no net ESP change and failed validation cannot mutate stack.
                 let registration = registry.resolve_iat_target(identity, target)
                     .map_err(|e| format!("import dispatch rejected {identity:?}: {e:?}"))?;
                 let argument_count = match registration.convention {
@@ -305,16 +306,14 @@ impl Cpu {
                 for index in 0..argument_count {
                     let offset = u32::try_from(index).ok().and_then(|i| i.checked_mul(4))
                         .ok_or("call argument offset overflow")?;
-                    let address = arg_address.checked_add(offset).ok_or("call argument address overflow")?;
+                    let address = self.state.esp.checked_add(offset).ok_or("call argument address overflow")?;
                     arguments.push(self.memory.read_u32(address)?);
                 }
                 let frame = GuestCallFrame { return_address, arguments };
                 registry.invoke(identity, target, &frame, crt)
                     .map_err(|e: DispatchError| format!("provider invocation failed: {e:?}"))?;
-                // Internal providers return through the modeled guest boundary.
-                // RET consumes only the return address; cdecl arguments remain
-                // for the caller's subsequent ADD ESP, imm instruction.
-                self.adjust_esp(4)?;
+                // Provider return models CALL/RET. Cdecl arguments remain for
+                // the caller's subsequent ADD ESP, imm instruction.
                 self.state.eip = return_address;
             }
             0x64 => {
@@ -387,9 +386,15 @@ impl Cpu {
 pub fn probe_file(path: &str, max_steps: usize) -> Result<(), String> {
     let bytes = fs::read(path).map_err(|error| format!("cannot read {path}: {error}"))?;
     let pe = Pe::parse(&bytes)?;
-    let mapped = MappedImage::from_pe(&pe)?;
+    let mut mapped = MappedImage::from_pe(&pe)?;
+    let mut providers = GuestCallRegistry::new();
+    super::dispatch::register_bootstrap_crt(&mut providers)?;
+    let bound_slots = super::iat::bind_registered(&pe, &mut mapped, &providers)?;
+    let slot_map: BTreeMap<u32, ImportIdentity> = bound_slots.iter()
+        .map(|slot| (slot.slot_va, slot.identity.clone())).collect();
+    let mut crt = CrtState::default();
     let mut cpu = Cpu::new(&mapped, 0x7fff_f000)?;
-    let stop = cpu.run(&mapped, max_steps)?;
+    let stop = cpu.run_with_dispatch(&mapped, max_steps, &providers, &slot_map, &mut crt)?;
     println!("RECOIL GUEST EXECUTION PROBE");
     println!("Source: {}", Path::new(path).display());
     println!("Entry point: {:#010x}", mapped.entrypoint_va);
@@ -400,13 +405,15 @@ pub fn probe_file(path: &str, max_steps: usize) -> Result<(), String> {
     println!("EBP: {:#010x}", cpu.state.ebp);
     println!("FS base: {:#010x}", cpu.state.fs_base);
     println!("Bootstrap stack values: {}", cpu.stack_words.len());
+    println!("Approved guest imports bound: {}", bound_slots.len());
+    println!("CRT app type: {:?}", crt.app_type);
     match stop {
         StopReason::StepLimit => println!("Stop: instruction budget exhausted ({max_steps})."),
         StopReason::UnsupportedOpcode { address, opcode } => println!(
             "Stop: unsupported opcode {opcode:#04x} at {address:#010x}; guest state preserved."
         ),
     }
-    println!("Boundary: executable-section fetch, guest stack RAM, initial TEB/FS:[0], and limited 32-bit instruction semantics; imports, full SEH, and API calls are not implemented.");
+    println!("Boundary: executable-section fetch, guest stack RAM, initial TEB/FS:[0], exact IAT identity, one internal CRT provider, synchronous guest CALL/RET dispatch; remaining imports and full SEH/API coverage are not implemented.");
     Ok(())
 }
 
