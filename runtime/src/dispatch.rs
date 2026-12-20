@@ -1145,7 +1145,10 @@ fn open_create_file_in_root(
         .is_some_and(|candidate| candidate.is_file());
     let exists = temp_exists || asset_exists;
     let want_read = desired_access & 0x8000_0000 != 0 || desired_access & 0x1 != 0;
-    let want_write = desired_access & 0x4000_0000 != 0 || desired_access & 0x2 != 0;
+    let append_only =
+        desired_access & 0x4 != 0 && desired_access & (0x4000_0000 | 0x2) == 0;
+    let want_write =
+        desired_access & 0x4000_0000 != 0 || desired_access & (0x2 | 0x4) != 0;
     let create_parent = |target: &Path| -> Result<(), DispatchError> {
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
@@ -1222,6 +1225,7 @@ fn open_create_file_in_root(
             if want_write {
                 options.write(true);
             }
+            options.append(append_only);
             match options.open(&target) {
                 Ok(file) => Ok(Some(OpenGuestFile {
                     file,
@@ -1272,7 +1276,11 @@ fn open_create_file_in_root(
                 }));
             }
             let mut options = OpenOptions::new();
-            options.read(want_read).write(want_write).create(true);
+            options
+                .read(want_read)
+                .write(want_write)
+                .append(append_only)
+                .create(true);
             match options.open(&temp_path) {
                 Ok(file) => Ok(Some(OpenGuestFile {
                     file,
@@ -9045,6 +9053,47 @@ mod tests {
         assert_eq!(opened.path, second_runtime);
         drop(opened);
         assert_eq!(std::fs::read(&second_asset).unwrap(), b"second-original");
+
+        // FILE_APPEND_DATA alone is still a write request and must be isolated.
+        let append_only_guest_path = format!("C:\\{unique}\\append-only.bin");
+        let append_only_relative = guest_relative_path(&append_only_guest_path).unwrap();
+        let append_only_asset = asset_root.join(&append_only_relative);
+        let append_only_runtime = temp_root.join(&append_only_relative);
+        std::fs::write(&append_only_asset, b"append-original").unwrap();
+        let mut append_only = open_create_file_in_root(
+            &append_only_guest_path,
+            0x4,
+            3,
+            Some(&asset_root),
+            &temp_root,
+        )
+        .unwrap()
+        .expect("FILE_APPEND_DATA OPEN_EXISTING should succeed");
+        assert_eq!(append_only.path, append_only_runtime);
+        append_only.file.write_all(b"-tail").unwrap();
+        drop(append_only);
+        assert_eq!(std::fs::read(&append_only_asset).unwrap(), b"append-original");
+        assert_eq!(std::fs::read(&append_only_runtime).unwrap(), b"append-original-tail");
+
+        // OPEN_ALWAYS with write access must copy existing retail contents.
+        let open_always_guest_path = format!("C:\\{unique}\\open-always.bin");
+        let open_always_relative = guest_relative_path(&open_always_guest_path).unwrap();
+        let open_always_asset = asset_root.join(&open_always_relative);
+        let open_always_runtime = temp_root.join(&open_always_relative);
+        std::fs::write(&open_always_asset, b"open-always-original").unwrap();
+        let opened = open_create_file_in_root(
+            &open_always_guest_path,
+            0x4000_0000,
+            4,
+            Some(&asset_root),
+            &temp_root,
+        )
+        .unwrap()
+        .expect("writable OPEN_ALWAYS should succeed");
+        assert_eq!(opened.path, open_always_runtime);
+        drop(opened);
+        assert_eq!(std::fs::read(&open_always_asset).unwrap(), b"open-always-original");
+        assert_eq!(std::fs::read(&open_always_runtime).unwrap(), b"open-always-original");
 
         // TRUNCATE_EXISTING must truncate the runtime copy, not the asset.
         let third_guest_path = format!("C:\\{unique}\\third.bin");
