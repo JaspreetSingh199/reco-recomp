@@ -258,3 +258,29 @@ cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.
 ```
 
 Inspect the next stop address/opcode and actual register state. Do not claim the FS/TEB change works on retail until the user runs the probe. Preserve `reco-recomp_` unchanged.
+
+
+## Retail probe advanced through FS/TEB — locally verified 2026-12-20
+
+The user pulled commit `38393d5bc2895fe8632b22bbd4a0162301ad5c5c` and ran the full validation chain from the active `reco-recomp/runtime` checkout:
+
+- `cargo fmt` and `cargo fmt --check` succeeded.
+- `cargo test`: 19 passed, 0 failed.
+- `cargo build --release` succeeded.
+- Retail `boot-probe` executed 6 instructions and advanced to EIP `0x004c6155`.
+- `MOV EAX, FS:[0]` read `0xffffffff` from the initial TEB exception-chain head at FS base `0x7ffde000`.
+- ESP remained `0x7fffeff0`; EBP `0x7fffeffc`; the guest stack values are stored in guest RAM.
+- Next retail instruction is unsupported opcode `0x50` at `0x004c6155`, which is `PUSH EAX`.
+
+This verifies the guest stack RAM + initial TEB/FS:[0] slice on the retail entrypoint. It does not implement full SEH, imports, API calls, or game boot.
+
+## Register PUSH instruction slice — coded, local verification pending
+
+Commit `121ca273a2f0e55e14dbafa57c9164e6f799de6a` on `runtime/v0-bootstrap` adds:
+
+- `PUSH r32` opcode family `0x50..=0x57`, mapping the x86 register encoding to EAX, ECX, EDX, EBX, ESP, EBP, ESI and EDI.
+- Values are captured before the stack pointer is decremented, preserving the expected `PUSH ESP` source value.
+- The existing `push` helper writes to guest stack RAM before updating ESP.
+- A unit test covers all eight register encodings and verifies the values at their guest stack addresses, including the pre-decrement ESP value.
+
+Next: pull `runtime/v0-bootstrap`, run `cargo fmt`, `cargo fmt --check`, `cargo test`, `cargo build --release`, and the retail `boot-probe`. Inspect the next actual instruction boundary before extending the interpreter. Do not claim this slice is locally verified until the user shares the run output.
