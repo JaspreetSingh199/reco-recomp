@@ -1162,7 +1162,9 @@ fn open_create_file_in_root(
         | 0x0200_0000 // MAXIMUM_ALLOWED (conservatively writable)
         | 0x0000_0002 // FILE_WRITE_DATA
         | FILE_APPEND_DATA;
-    let want_read = desired_access & 0x8000_0000 != 0 || desired_access & 0x1 != 0;
+    let want_read = desired_access & 0x8000_0000 != 0
+        || desired_access & 0x1 != 0
+        || desired_access & (0x1000_0000 | 0x0200_0000) != 0;
     let append_only = desired_access & FILE_APPEND_DATA != 0
         && desired_access & (WRITE_ACCESS_MASK & !FILE_APPEND_DATA) == 0;
     let want_write = desired_access & WRITE_ACCESS_MASK != 0;
@@ -9224,6 +9226,7 @@ mod tests {
         .unwrap()
         .expect("GENERIC_ALL OPEN_EXISTING should succeed");
         assert_eq!(generic_all.path, generic_all_runtime);
+        assert!(generic_all.readable);
         generic_all.file.write_all(b"runtime").unwrap();
         drop(generic_all);
         assert_eq!(std::fs::read(&generic_all_asset).unwrap(), b"generic-all-original");
