@@ -1883,3 +1883,49 @@ git stash list
 Only after reviewing/preserving local work, sync `runtime/v0-bootstrap`, then run `cargo fmt --check`, `cargo test --all-targets`, and `cargo build --release`. The existing trace command and ordered observations in the Round 2 kickoff section remain the next runtime task. Add/enable the watch at `0x00430e83` if needed, and capture the actual vtable target/EAX at `0x00442c10`/`0x00442a50`, event-object vtable at `0x00443160`, queue count, and event consumption.
 
 Do not claim a new runtime validation from this static session. Keep `main` untouched, preserve the separate branches/checkouts, and keep the sprint scoped to the first playable single-player mission.
+
+
+## Screen-manager investigation — trace instrumentation committed, runtime answers pending — 2026-12-21
+
+The user selected the five concrete questions for the next Recoil investigation:
+
+1. Establish whether `0x00430e77` executes.
+2. Verify manager `+0xc4` receives `0x004f3ec8`.
+3. Trace the actual call to `0x00442a50`.
+4. Verify the event object's vtable callback and whether the event is consumed.
+5. Find why the manager never selects the initial screen.
+
+### Instrumentation now committed
+
+Two source commits on `runtime/v0-bootstrap` extend `runtime/src/cpu.rs`:
+
+- `6d63bbb` — add EIP watches for `0x00430e77`, `0x00430e83`, and `0x00442a50`; log manager global fields and the candidate event object's vtable/callback values, plus candidate event pointers in registers/stack.
+- `8ed4f20` — dynamically log `EVENT_CALLBACK_ENTER` when guest EIP reaches a callback currently found at a candidate event object's vtable `+0x8`; log `SCREEN_MANAGER_STATE` transitions whenever manager `+0xc4`, `+0xc8`, or `+0x144` changes.
+
+Manager global is `0x004f3ca8`:
+- `+0xc4` = `0x004f3d6c`
+- `+0xc8` = `0x004f3d70`
+- `+0xd0` = `0x004f3d78`
+- `+0xd4` = `0x004f3d7c`
+- `+0x144` = `0x004f3dec`
+
+Detailed trace interpretation and the Fish-compatible command are documented in `runtime/docs/RETAIL_STARTUP_LOOP_ANALYSIS.md` under “Runtime trace instrumentation expanded”.
+
+### Validation status — do not overclaim
+
+- GitHub Actions run `50671475924` for commit `8ed4f205a5af096eab074043e4fbd8d1c6341222` was observed as `in_progress` at the last check. No pass/fail result was available yet.
+- No local Cargo formatting/test/build run has been performed for these instrumentation commits.
+- No new retail runtime trace has been executed. Therefore none of the five runtime questions is answered yet.
+
+### Exact next operation
+
+First inspect/preserve the user's local checkout and stashes as specified in the Round 2 kickoff section. Do not overwrite local work. After safe fast-forward to `runtime/v0-bootstrap`, run format check, all-target tests, release build, then the two-million-step trace with both `RECOIL_API_TRACE=1` and `RECOIL_EIP_TRACE=1`, using the same MFC42 candidate path as the previous successful 23,193-instruction run.
+
+Interpretation order:
+1. `TRACE 0x00430e77` confirms branch reach; inspect the next EIP and whether `0x00430e83` executes.
+2. `SCREEN_MANAGER_STATE` must show manager_event changing to `0x004f3ec8` to prove the write. Check it again at `0x00442c10`.
+3. `TRACE 0x00442a50` confirms entry. The caller-side `0x00442c4a` watch captures the observed post-call EAX; static analysis predicts 1 only on the normal return path.
+4. At `0x00443160`, resolve the actual event-object argument from the caller's registers/stack and compare its object vtable +8 target. `EVENT_CALLBACK_ENTER` confirms callback execution.
+5. Pending count increment/decrement plus screen-index transition determine whether the event is enqueued, consumed and selects a screen. If the queue drains but `+0xc8` stays `-1`, inspect the actual callback/type-3 handler. If the producer never runs, follow its caller/guard. Do not force the event, screen index, or DirectPlay success.
+
+The trace additions are diagnostic-only. They do not synthesize events or alter guest state. Keep `main` untouched and retain the Round 2 goal: one genuinely playable single-player mission.
