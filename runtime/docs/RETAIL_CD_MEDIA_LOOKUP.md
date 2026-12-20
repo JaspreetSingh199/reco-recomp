@@ -76,3 +76,9 @@ When local runtime access is available:
 6. Keep all experiments read-only against the uploaded retail binary and preserve the original Wine prefix and game assets.
 
 No executable was run during this static investigation, and no retail file, Wine prefix, or user installation was modified.
+
+## Dialog/resource-ID caution
+
+A resource-tree dump of the main PE shows resource type 5 (RT_DIALOG) contains dialog resource ID `0x91`, whose decoded template begins with the caption `Pickup Parameters`; this is not the missing-media prompt. Resource type 6 (RT_STRING) in this executable exposes a single string-block resource ID `0x0d`, not `0x91`. Therefore the earlier handoff's `0x0901` should be treated as an unverified code/helper argument, not as a confirmed RT_STRING resource ID. The executable also contains the literal `MESSAGES.DLL`, suggesting an external message resource/module may be involved, but the exact dialog text source remains unresolved.
+
+Next, inspect the call path at `0x0042e75c` and determine whether it calls a message helper, loads a string from `MESSAGES.DLL`, or constructs a standard Windows dialog. Do not infer the prompt text from unrelated dialog resources.
