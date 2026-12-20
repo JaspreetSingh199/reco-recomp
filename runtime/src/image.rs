@@ -226,6 +226,7 @@ impl MappedImage {
 #[cfg(test)]
 mod guest_memory_tests {
     use super::*;
+    use crate::pe::Section;
 
     fn memory() -> MappedImage {
         MappedImage {
@@ -258,7 +259,7 @@ mod guest_memory_tests {
             entry_rva: 0x1000,
             size_image: 0x3000,
             size_headers: 0x200,
-            sections: vec![super::super::Section {
+            sections: vec![Section {
                 name: ".data".into(),
                 virtual_size,
                 virtual_address: 0x1000,
