@@ -181,13 +181,13 @@ impl Cpu {
     }
 
     /// Executes one instruction from the explicitly supported bootstrap subset.
-    pub fn step(&mut self, mapped: &MappedImage) -> Result<Option<StopReason>, String> {
+    pub fn step(&mut self, mapped: &mut MappedImage) -> Result<Option<StopReason>, String> {
         self.step_inner(mapped, None)
     }
 
     fn step_inner(
         &mut self,
-        mapped: &MappedImage,
+        mapped: &mut MappedImage,
         dispatch: Option<(&GuestCallRegistry, &BTreeMap<u32, ImportIdentity>, &mut CrtState)>,
     ) -> Result<Option<StopReason>, String> {
         let start = self.state.eip;
@@ -219,28 +219,46 @@ impl Cpu {
                 self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
             }
             0xc7 => {
-                // MOV r/m32, imm32. Exact retail form: MOV DWORD PTR [EBP-4], 0.
+                // MOV r/m32, imm32. Support the observed stack-local form and
+                // the exact absolute-memory form used by the next retail startup instruction.
                 let modrm = self.fetch_u8(mapped, next)?;
-                if modrm != 0x45 {
-                    return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode }));
+                match modrm {
+                    0x45 => {
+                        // C7 45 disp8 imm32: MOV DWORD PTR [EBP+disp8], imm32.
+                        let displacement_byte = self.fetch_u8(
+                            mapped,
+                            next.checked_add(1).ok_or("EIP overflow")?,
+                        )?;
+                        let displacement = displacement_byte as i8 as i32;
+                        let effective = if displacement >= 0 {
+                            self.state.ebp.checked_add(displacement as u32)
+                        } else {
+                            self.state.ebp.checked_sub(displacement.unsigned_abs())
+                        }
+                        .ok_or("EBP-relative address overflow")?;
+                        let immediate = self.fetch_u32(
+                            mapped,
+                            next.checked_add(2).ok_or("EIP overflow")?,
+                        )?;
+                        self.memory.write_u32(effective, immediate)?;
+                        self.state.eip = next.checked_add(6).ok_or("EIP overflow")?;
+                    }
+                    0x05 => {
+                        // C7 05 disp32 imm32: MOV DWORD PTR [absolute], imm32.
+                        // Guest writes go through mapped PE section permissions.
+                        let address = self.fetch_u32(
+                            mapped,
+                            next.checked_add(1).ok_or("EIP overflow")?,
+                        )?;
+                        let immediate = self.fetch_u32(
+                            mapped,
+                            next.checked_add(5).ok_or("EIP overflow")?,
+                        )?;
+                        mapped.write_u32_va(address, immediate)?;
+                        self.state.eip = next.checked_add(9).ok_or("EIP overflow")?;
+                    }
+                    _ => return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode })),
                 }
-                let displacement_byte = self.fetch_u8(
-                    mapped,
-                    next.checked_add(1).ok_or("EIP overflow")?,
-                )?;
-                let displacement = displacement_byte as i8 as i32;
-                let effective = if displacement >= 0 {
-                    self.state.ebp.checked_add(displacement as u32)
-                } else {
-                    self.state.ebp.checked_sub(displacement.unsigned_abs())
-                }
-                .ok_or("EBP-relative address overflow")?;
-                let immediate = self.fetch_u32(
-                    mapped,
-                    next.checked_add(2).ok_or("EIP overflow")?,
-                )?;
-                self.memory.write_u32(effective, immediate)?;
-                self.state.eip = next.checked_add(6).ok_or("EIP overflow")?;
             }
             0x89 => {
                 // MOV r/m32, r32. Observed retail form: MOV [EBP+disp8], ESP.
@@ -352,7 +370,7 @@ impl Cpu {
         Ok(None)
     }
 
-    pub fn run(&mut self, mapped: &MappedImage, max_steps: usize) -> Result<StopReason, String> {
+    pub fn run(&mut self, mapped: &mut MappedImage, max_steps: usize) -> Result<StopReason, String> {
         for _ in 0..max_steps {
             if let Some(reason) = self.step(mapped)? {
                 return Ok(reason);
@@ -363,7 +381,7 @@ impl Cpu {
 
     pub fn run_with_dispatch(
         &mut self,
-        mapped: &MappedImage,
+        mapped: &mut MappedImage,
         max_steps: usize,
         registry: &GuestCallRegistry,
         slots: &BTreeMap<u32, ImportIdentity>,
@@ -394,7 +412,7 @@ pub fn probe_file(path: &str, max_steps: usize) -> Result<(), String> {
         .map(|slot| (slot.slot_va, slot.identity.clone())).collect();
     let mut crt = CrtState::default();
     let mut cpu = Cpu::new(&mapped, 0x7fff_f000)?;
-    let stop = cpu.run_with_dispatch(&mapped, max_steps, &providers, &slot_map, &mut crt)?;
+    let stop = cpu.run_with_dispatch(&mut mapped, max_steps, &providers, &slot_map, &mut crt)?;
     println!("RECOIL GUEST EXECUTION PROBE");
     println!("Source: {}", Path::new(path).display());
     println!("Entry point: {:#010x}", mapped.entrypoint_va);
@@ -497,7 +515,7 @@ mod tests {
 
     #[test]
     fn indirect_iat_call_rejects_unresolved_disk_thunk_without_mutation() {
-        let mapped = dispatch_image(0x000d_88a6);
+        let mut mapped = dispatch_image(0x000d_88a6);
         let mut registry = GuestCallRegistry::new();
         super::super::dispatch::register_bootstrap_crt(&mut registry).unwrap();
         let identity = ImportIdentity::new(
@@ -519,9 +537,9 @@ mod tests {
 
     #[test]
     fn executes_recoil_entrypoint_prologue_with_real_guest_stack() {
-        let mapped = image(&[0x55, 0x8b, 0xec, 0x6a, 0xff, 0x68, 0x48, 0x43, 0x4d, 0x00]);
+        let mut mapped = image(&[0x55, 0x8b, 0xec, 0x6a, 0xff, 0x68, 0x48, 0x43, 0x4d, 0x00]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        assert_eq!(cpu.run(&mapped, 4).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.run(&mut mapped, 4).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.instructions_executed, 4);
         assert_eq!(cpu.state.ebp, 0x7fff_effc);
         assert_eq!(cpu.state.esp, 0x7fff_eff4);
@@ -571,7 +589,7 @@ mod tests {
         let mapped = image(&[0xc7, 0x45, 0xfc, 0x00, 0x00, 0x00, 0x00]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.ebp = 0x1234_0000;
-        assert!(cpu.step(&mapped).is_err());
+        assert!(cpu.step(&mut mapped).is_err());
         assert_eq!(cpu.state.eip, 0x0040_1000);
         assert_eq!(cpu.instructions_executed, 0);
     }
