@@ -280,3 +280,21 @@ Neighboring entries map command IDs `0x6a`, `0x6b`, `0x9c55`, `0x9c56`, and `0x9
 This is a critical correction to the earlier startup hypothesis: `0x00430e77` is inside the `WM_COMMAND 0x9c53` handler. It may be a multiplayer/network-related command path, but the exact user-visible command meaning is not yet established. Do not treat its execution as a prerequisite for the default main menu. The initial-screen investigation must identify the actual startup command/event producer separately.
 
 The trace labels for the object at manager `+0x220` were renamed to `MANAGER_EMBEDDED_EVENT_OBJECT_VTABLE` and `MANAGER_EMBEDDED_EVENT_OBJECT_VTABLE_STORED` to avoid prematurely calling it the initial screen.
+
+
+## Embedded manager child-object inventory — static disassembly
+
+The parent constructor `0x0042dfa0` initializes several embedded objects under manager `0x004f3ca8). Their vtables and relevant event callbacks are:
+
+| Object address | Manager offset | Vtable | vtable +0x8 | vtable +0x0c |
+|---|---:|---:|---:|---:|
+| `0x004f3e48` | `+0x1a0` | `0x004d0b18` | `0x00404e80` | `0x0042ea20` |
+| `0x004f3e70` | `+0x1c8` | `0x004d0af0` | `0x00404e80` | `0x0042eb20` |
+| `0x004f3e78` | `+0x1d0` | `0x004d0ac8` | `0x00404e80` | `0x0042f9d0` |
+| `0x004f3e80` | `+0x1d8` | `0x004d0b68` | `0x00404e80` | `0x0042edb0` |
+| `0x004f3eb0` | `+0x208` | `0x004d0b90` | `0x00404e80` | `0x0042eed0` |
+| `0x004f3ec8` | `+0x220` | `0x004d0aa0` | `0x00419740` | `0x004198d0` |
+
+The common `+0x8` target `0x00404e80` is a bare RET stub. The distinct `+0x0c` callbacks contain the candidate-specific acceptance/activation work. This table identifies object types and callback targets, not their user-visible roles. In particular, it does not yet identify which object is the default main menu.
+
+The CPU trace's dynamic callback matching now uses ECX (the thiscall object pointer) as well as the callback target. This avoids falsely attributing the shared `0x00404e80` stub to whichever candidate happens to be first in the scan list. Candidate `0x004f3e70` was added to both callback scans.
