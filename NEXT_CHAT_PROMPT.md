@@ -1233,3 +1233,29 @@ Next blocker/task: implement `_ismbcdigit` (and nearby `_ismbcspace`-style ctype
 - Retail probe now executes **26680 instructions**, EIP **0x00430551**, stopping fail-closed at `USER32.dll!CheckMenuItem` (UnimplementedProvider).
 - Tests: 69 passed; release build succeeded; formatting checked.
 - Next exact task: implement observed menu/message-loop API(s) starting with `CheckMenuItem` (and any `EnableMenuItem`/`GetMenu`/`ShowWindow` calls reached), then continue toward DirectDraw surface creation/display mode and first frame.
+
+## Menu model, window callback correctness, and menu bring-up — 2026-12-20
+
+- Fixed `GetModuleHandleA(NULL)` to return the main executable base (`0x00400000`) instead of the first alphabetically keyed module (`mfc42.dll`, which had misdirected `LoadMenuA` to the MFC module).
+- Implemented a real minimal guest menu model:
+  - `LoadMenuA` parses the actual PE `RT_MENU` resource template (`MYMENU`, 4 root popups: Game/Campaigns/Options/Help) into nested guest menu objects keyed by stable guest handles.
+  - Handles after `LoadMenuA` are looked up in `CrtState.menus`; `GetSubMenu` returns actual child menu handles (0 when absent).
+  - `SetMenu` validates window/menu existence and records `window_menu`.
+  - `RemoveMenu` removes by position or item ID and returns false when absent.
+  - `CheckMenuItem` looks up by ID/position, updates persisted `MF_CHECKED` state, returns previous state (`0x8`/0) or `0xFFFFFFFF` on failure.
+- Reworked `CreateWindowExA` callback semantics:
+  - new `ProviderReturn::WindowCreation` carries hwnd/create_struct/hook call;
+  - CPU continuation state machine runs the CBT hook first, re-reads effective `window_proc` after the hook (subclassing), dispatches `WM_NCCREATE`, checks its return value (failure destroys window and returns NULL), then dispatches `WM_CREATE`, checks failure, and only then returns the HWND;
+  - preserves individual guest callback return values in EAX between phases.
+- Added real `SetWindowTextA` storage in `CrtState.window_text` (still no GetWindowTextA yet; provider remains incomplete list).
+- Added `GetWindowLongA/SetWindowLongA`, `GetParent`, `CallNextHookEx`, `CallWindowProcA` (synthetic DefWindowProc path), `LoadMenuA`, `SetMenu`, `RemoveMenu`, `GetSubMenu`, `CheckMenuItem`, `SetWindowTextA`, `PostMessageA` queueing, `GetClientRect/GetWindowRect`, deferred window position APIs, `GetTopWindow`, `GetWindow`, `ADVAPI32!RegOpenKeyExA` (key-not-found) and `RegCloseKey`.
+- Added x86 `0F AF` / `0F 9x` / `A8-A9` support, MBCS ctype helpers, `vsprintf`, `strtok`, `strncmp`, `atoi/atol`.
+- Added focused regression tests for menu relationships/CheckMenuItem and for window creation callback re-evaluation + WM_NCCREATE failure.
+
+Validation actually run:
+- `cargo fmt --check`: passed
+- `cargo test --all-targets`: **71 passed, 0 failed**
+- `cargo build --release`: succeeded
+- Retail probe: **29,248 instructions**, final EIP `0x5f4120a7`, next blocker `USER32.dll!SystemParametersInfoA` (UnimplementedProvider). Game still stops before creating any visible framebuffer/menu frame.
+
+Next exact task: implement observed `SystemParametersInfoA` query (SPI_GETWORKAREA etc.) with real guest output writes; continue tracing toward DirectDraw surface/display mode and the genuine menu frame. No menu frame has been rendered yet.

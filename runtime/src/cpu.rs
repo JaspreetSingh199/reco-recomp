@@ -322,6 +322,22 @@ impl FpuState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowPhase {
+    Start,
+    AfterHook,
+    AfterNcCreate,
+    AfterCreate,
+}
+
+#[derive(Debug)]
+struct WindowCreationState {
+    hwnd: u32,
+    create_struct: u32,
+    phase: WindowPhase,
+    hook: Option<(u32, Vec<u32>)>,
+}
+
 #[derive(Debug)]
 struct PendingGuestCallbacks {
     return_address: u32,
@@ -329,6 +345,7 @@ struct PendingGuestCallbacks {
     callbacks: Vec<(u32, Vec<u32>)>,
     next_index: usize,
     final_eax: Option<u32>,
+    window_creation: Option<WindowCreationState>,
 }
 
 #[derive(Debug)]
@@ -437,37 +454,53 @@ impl Cpu {
         Ok(callbacks)
     }
 
-    fn continue_pending_callbacks(&mut self, mapped: &MappedImage) -> Result<(), String> {
-        let next_call = match self.pending_callbacks.last_mut() {
-            Some(frame) if frame.next_index < frame.callbacks.len() => {
-                let call = frame.callbacks[frame.next_index].clone();
-                frame.next_index += 1;
-                Some(call)
-            }
-            Some(_) => None,
-            None => {
-                return Err(
-                    "returned to runtime guest-call sentinel with no pending provider callback"
-                        .into(),
-                )
-            }
-        };
-        if let Some((target, arguments)) = next_call {
-            mapped.read_executable_va(target, 1)?;
-            for argument in arguments.iter().rev() {
-                self.push(*argument)?;
-            }
-            self.push(GUEST_CALL_RETURN_SENTINEL)?;
-            self.state.eip = target;
-            return Ok(());
+    fn start_pending_guest_call(
+        &mut self,
+        mapped: &MappedImage,
+        target: u32,
+        arguments: &[u32],
+    ) -> Result<(), String> {
+        mapped.read_executable_va(target, 1)?;
+        let stack_needed = 4u32
+            .checked_add(
+                u32::try_from(arguments.len())
+                    .ok()
+                    .and_then(|count| count.checked_mul(4))
+                    .ok_or("pending guest callback stack size overflow")?,
+            )
+            .ok_or("pending guest callback stack size overflow")?;
+        let sentinel_esp = self
+            .state
+            .esp
+            .checked_sub(stack_needed)
+            .ok_or("guest stack underflow")?;
+        if GuestMemory::region_offset(
+            sentinel_esp,
+            self.memory.stack_base,
+            self.memory.stack.len(),
+            stack_needed as usize,
+        )
+        .is_none()
+        {
+            return Err(format!(
+                "guest stack cannot hold runtime call frame at {sentinel_esp:#010x}"
+            ));
         }
-        let frame = self
-            .pending_callbacks
-            .pop()
-            .ok_or("pending callback frame disappeared")?;
-        if let Some(value) = frame.final_eax {
-            self.state.eax = value;
+        for argument in arguments.iter().rev() {
+            self.push(*argument)?;
         }
+        self.push(GUEST_CALL_RETURN_SENTINEL)?;
+        self.state.eip = target;
+        Ok(())
+    }
+
+    fn finish_pending_frame(
+        &mut self,
+        mapped: &MappedImage,
+        frame: PendingGuestCallbacks,
+        final_eax: u32,
+    ) -> Result<(), String> {
+        self.state.eax = final_eax;
         if frame.cleanup_bytes != 0 {
             let cleanup = i32::try_from(frame.cleanup_bytes)
                 .map_err(|_| "provider callback stack cleanup overflow")?;
@@ -476,6 +509,161 @@ impl Cpu {
         mapped.read_executable_va(frame.return_address, 1)?;
         self.state.eip = frame.return_address;
         Ok(())
+    }
+
+    fn invoke_synthetic_provider_sync(
+        &mut self,
+        mapped: &mut MappedImage,
+        registry: &GuestCallRegistry,
+        crt: &mut CrtState,
+        target: u32,
+        arguments: &[u32],
+    ) -> Result<u32, String> {
+        let (registration, identity) = registry
+            .resolve_by_target(super::dispatch::GuestFunctionAddress(target))
+            .map_err(|e| format!("pending provider target {target:#010x} rejected: {e:?}"))?;
+        if registration.implementation == InternalProvider::NativeGuest {
+            return Err(format!(
+                "pending provider target {target:#010x} is native guest code"
+            ));
+        }
+        let frame = GuestCallFrame {
+            return_address: GUEST_CALL_RETURN_SENTINEL,
+            ecx: self.state.ecx,
+            argument_base: 0,
+            arguments: arguments.to_vec(),
+        };
+        let result = {
+            let mut io = CpuGuestIo { cpu: self, mapped };
+            registry
+                .invoke_with_io(&identity, target, &frame, crt, &mut io)
+                .map_err(|e| format!("pending provider invocation failed: {e:?}"))?
+        };
+        match result {
+            ProviderReturn::U32(value) => Ok(value),
+            ProviderReturn::Void => Ok(self.state.eax),
+            ProviderReturn::GuestPointer(address) => Ok(address),
+            other => Err(format!(
+                "pending provider {target:#010x} returned unsupported action {other:?}"
+            )),
+        }
+    }
+
+    fn advance_window_creation(
+        &mut self,
+        mapped: &mut MappedImage,
+        registry: &GuestCallRegistry,
+        crt: &mut CrtState,
+        mut frame: PendingGuestCallbacks,
+    ) -> Result<(), String> {
+        let mut state = frame
+            .window_creation
+            .take()
+            .ok_or("missing window creation state")?;
+        loop {
+            match state.phase {
+                WindowPhase::Start => {
+                    state.phase = WindowPhase::AfterHook;
+                    if let Some((target, arguments)) = state.hook.take() {
+                        frame.window_creation = Some(state);
+                        self.pending_callbacks.push(frame);
+                        return self.start_pending_guest_call(mapped, target, &arguments);
+                    }
+                }
+                WindowPhase::AfterHook => {
+                    let target = crt.window_proc.get(&state.hwnd).copied().unwrap_or(0);
+                    if target == 0 {
+                        crt.window_proc.remove(&state.hwnd);
+                        crt.window_long.retain(|(hwnd, _), _| *hwnd != state.hwnd);
+                        crt.window_menu.remove(&state.hwnd);
+                        crt.window_text.remove(&state.hwnd);
+                        return self.finish_pending_frame(mapped, frame, 0);
+                    }
+                    state.phase = WindowPhase::AfterNcCreate;
+                    let arguments = [state.hwnd, 0x81, 0, state.create_struct];
+                    if (0x7ffe_0000..0x7fff_0000).contains(&target) {
+                        let result = self.invoke_synthetic_provider_sync(
+                            mapped, registry, crt, target, &arguments,
+                        )?;
+                        self.state.eax = result;
+                        continue;
+                    }
+                    frame.window_creation = Some(state);
+                    self.pending_callbacks.push(frame);
+                    return self.start_pending_guest_call(mapped, target, &arguments);
+                }
+                WindowPhase::AfterNcCreate => {
+                    if self.state.eax == 0 {
+                        crt.window_proc.remove(&state.hwnd);
+                        crt.window_long.retain(|(hwnd, _), _| *hwnd != state.hwnd);
+                        crt.window_menu.remove(&state.hwnd);
+                        crt.window_text.remove(&state.hwnd);
+                        return self.finish_pending_frame(mapped, frame, 0);
+                    }
+                    let target = crt.window_proc.get(&state.hwnd).copied().unwrap_or(0);
+                    if target == 0 {
+                        crt.window_proc.remove(&state.hwnd);
+                        crt.window_long.retain(|(hwnd, _), _| *hwnd != state.hwnd);
+                        crt.window_menu.remove(&state.hwnd);
+                        crt.window_text.remove(&state.hwnd);
+                        return self.finish_pending_frame(mapped, frame, 0);
+                    }
+                    state.phase = WindowPhase::AfterCreate;
+                    let arguments = [state.hwnd, 1, 0, state.create_struct];
+                    if (0x7ffe_0000..0x7fff_0000).contains(&target) {
+                        let result = self.invoke_synthetic_provider_sync(
+                            mapped, registry, crt, target, &arguments,
+                        )?;
+                        self.state.eax = result;
+                        continue;
+                    }
+                    frame.window_creation = Some(state);
+                    self.pending_callbacks.push(frame);
+                    return self.start_pending_guest_call(mapped, target, &arguments);
+                }
+                WindowPhase::AfterCreate => {
+                    if self.state.eax == 0 {
+                        crt.window_proc.remove(&state.hwnd);
+                        crt.window_long.retain(|(hwnd, _), _| *hwnd != state.hwnd);
+                        crt.window_menu.remove(&state.hwnd);
+                        crt.window_text.remove(&state.hwnd);
+                        return self.finish_pending_frame(mapped, frame, 0);
+                    }
+                    return self.finish_pending_frame(mapped, frame, state.hwnd);
+                }
+            }
+        }
+    }
+
+    fn continue_pending_callbacks(
+        &mut self,
+        mapped: &mut MappedImage,
+        registry: Option<&GuestCallRegistry>,
+        crt: Option<&mut CrtState>,
+    ) -> Result<(), String> {
+        let mut frame = self
+            .pending_callbacks
+            .pop()
+            .ok_or("pending callback frame disappeared")?;
+        if frame.window_creation.is_some() {
+            let (Some(registry), Some(crt)) = (registry, crt) else {
+                return Err("window creation continuation requires dispatch context".into());
+            };
+            return self.advance_window_creation(mapped, registry, crt, frame);
+        }
+        let next_call = if frame.next_index < frame.callbacks.len() {
+            let call = frame.callbacks[frame.next_index].clone();
+            frame.next_index += 1;
+            Some(call)
+        } else {
+            None
+        };
+        if let Some((target, arguments)) = next_call {
+            self.pending_callbacks.push(frame);
+            return self.start_pending_guest_call(mapped, target, &arguments);
+        }
+        let final_eax = frame.final_eax.unwrap_or(self.state.eax);
+        self.finish_pending_frame(mapped, frame, final_eax)
     }
 
     fn read_reg32(&self, index: u8) -> u32 {
@@ -1313,6 +1501,22 @@ impl Cpu {
                 .checked_add(argument_bytes)
                 .ok_or("provider return cleanup overflow")?;
         }
+        if let ProviderReturn::WindowCreation(window) = result {
+            let frame = PendingGuestCallbacks {
+                return_address,
+                cleanup_bytes,
+                callbacks: Vec::new(),
+                next_index: 0,
+                final_eax: None,
+                window_creation: Some(WindowCreationState {
+                    hwnd: window.hwnd,
+                    create_struct: window.create_struct,
+                    phase: WindowPhase::Start,
+                    hook: window.hook_call.map(|call| (call.target, call.arguments)),
+                }),
+            };
+            return self.advance_window_creation(mapped, registry, crt, frame);
+        }
         let (scheduled_callbacks, final_eax, result) = match result {
             ProviderReturn::GuestCallSequence { calls, final_eax } => (
                 calls
@@ -1373,6 +1577,7 @@ impl Cpu {
                 callbacks: scheduled_callbacks,
                 next_index: 1,
                 final_eax,
+                window_creation: None,
             });
             for argument in first_arguments.iter().rev() {
                 self.push(*argument)?;
@@ -1389,6 +1594,7 @@ impl Cpu {
             }
             ProviderReturn::U32(value) => self.state.eax = value,
             ProviderReturn::GuestCallSequence { .. } => unreachable!(),
+            ProviderReturn::WindowCreation(_) => unreachable!(),
         }
         if cleanup_bytes != 0 {
             let cleanup =
@@ -2022,6 +2228,38 @@ impl Cpu {
                 self.push(immediate)?;
                 self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
             }
+            0xa8 | 0xa9 => {
+                let bits = if opcode == 0xa8 {
+                    8
+                } else if operand_override {
+                    16
+                } else {
+                    32
+                };
+                let immediate = if bits == 8 {
+                    u32::from(self.fetch_u8(mapped, next)?)
+                } else if bits == 16 {
+                    u32::from(self.fetch_u16(mapped, next)?)
+                } else {
+                    self.fetch_u32(mapped, next)?
+                };
+                let lhs = if bits == 8 {
+                    self.state.eax & 0xff
+                } else if bits == 16 {
+                    self.state.eax & 0xffff
+                } else {
+                    self.state.eax
+                };
+                let (_, flags) = Self::compute_alu(4, lhs, immediate, bits, false);
+                self.apply_flags(flags);
+                self.state.eip = next
+                    .checked_add(match bits {
+                        8 => 1,
+                        16 => 2,
+                        _ => 4,
+                    })
+                    .ok_or("EIP overflow")?;
+            }
             0xa0 => {
                 let address = self.fetch_u32(mapped, next)?;
                 let effective = if fs_override {
@@ -2494,7 +2732,13 @@ impl Cpu {
                 let return_address = self.memory.read_u32(self.state.esp)?;
                 if return_address == GUEST_CALL_RETURN_SENTINEL {
                     self.adjust_esp(4)?;
-                    self.continue_pending_callbacks(mapped)?;
+                    let result = match dispatch {
+                        Some((registry, _slots, crt)) => {
+                            self.continue_pending_callbacks(mapped, Some(registry), Some(crt))
+                        }
+                        None => self.continue_pending_callbacks(mapped, None, None),
+                    };
+                    result?;
                 } else {
                     mapped.read_executable_va(return_address, 1)?;
                     self.adjust_esp(4)?;
@@ -2507,7 +2751,13 @@ impl Cpu {
                 if return_address == GUEST_CALL_RETURN_SENTINEL {
                     self.adjust_esp(4)?;
                     self.adjust_esp(i32::from(pop_bytes))?;
-                    self.continue_pending_callbacks(mapped)?;
+                    let result = match dispatch {
+                        Some((registry, _slots, crt)) => {
+                            self.continue_pending_callbacks(mapped, Some(registry), Some(crt))
+                        }
+                        None => self.continue_pending_callbacks(mapped, None, None),
+                    };
+                    result?;
                 } else {
                     mapped.read_executable_va(return_address, 1)?;
                     self.adjust_esp(4)?;
@@ -2860,6 +3110,7 @@ pub fn probe_file(
     super::dispatch::register_bootstrap_user32(&mut providers)?;
     super::dispatch::register_bootstrap_msvcp50(&mut providers)?;
     super::dispatch::register_bootstrap_ddraw(&mut providers)?;
+    super::dispatch::register_bootstrap_advapi32(&mut providers)?;
     let all_slots = super::iat::all_import_slots(&pe, &mapped)?;
     let mut slot_map: BTreeMap<u32, ImportIdentity> = all_slots
         .iter()
@@ -3640,5 +3891,63 @@ mod tests {
         let mut mapped = image(&[0x90]);
         mapped.sections[0].executable = false;
         assert!(Cpu::new(&mapped, 0x7fff_f000).is_err());
+    }
+
+    #[test]
+    fn window_creation_reevaluates_wndproc_and_honors_nccreate_failure() {
+        let mut mapped = image(&[0x90; 0x60]);
+        let registry = GuestCallRegistry::new();
+        let mut crt = CrtState::default();
+        let hwnd = 0x7000_0000u32;
+        let hook = 0x0040_1020u32;
+        let old_proc = 0x0040_1030u32;
+        let new_proc = 0x0040_1040u32;
+        let return_address = 0x0040_1050u32;
+        crt.window_proc.insert(hwnd, old_proc);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let make_frame =
+            |phase: WindowPhase, hook_state: Option<(u32, Vec<u32>)>| PendingGuestCallbacks {
+                return_address,
+                cleanup_bytes: 0,
+                callbacks: Vec::new(),
+                next_index: 0,
+                final_eax: None,
+                window_creation: Some(WindowCreationState {
+                    hwnd,
+                    create_struct: 0x1234_0000,
+                    phase,
+                    hook: hook_state,
+                }),
+            };
+        let frame = make_frame(WindowPhase::Start, Some((hook, vec![3, hwnd, 0x1234])));
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, hook);
+        assert_eq!(cpu.pending_callbacks.len(), 1);
+        // The hook subclasses the window before returning.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, new_proc);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 4).unwrap(), hwnd);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 8).unwrap(), 0x81);
+        // WM_NCCREATE returning FALSE destroys the window and returns NULL.
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.state.eax = 0;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
+        assert!(cpu.pending_callbacks.is_empty());
+        // WM_CREATE success returns the HWND.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = 1;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, hwnd);
     }
 }
