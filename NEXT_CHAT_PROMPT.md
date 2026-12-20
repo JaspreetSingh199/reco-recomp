@@ -403,3 +403,52 @@ Before implementing the retail `FF 15` call:
 6. Keep unsupported imports fail-closed. Do not execute a raw on-disk IAT thunk value such as `0x000d88a6`.
 
 Do not claim the executable boots from this progress. The current retail probe stops before the first imported function; import binding, API dispatch, full CRT startup, and game initialization remain unimplemented.
+
+
+## Generic fail-closed guest import dispatch core — coded, local verification pending
+
+Commits on `runtime/v0-bootstrap`:
+- `3f0dfef` — adds `runtime/src/dispatch.rs`, a generic provider-dispatch registry.
+- `6635985` — fixes import module path normalization.
+- `f9f8472` — wires the dispatch module into the runtime crate.
+
+The new dispatch core separates:
+- `ImportIdentity`: normalized DLL basename plus exact `ImportSymbol` name/ordinal.
+- `GuestFunctionAddress`: a synthetic guest trampoline VA, distinct from a host pointer.
+- `ProviderRegistration`: guest target, explicit calling convention/argument count, and internal implementation ID.
+- `GuestCallFrame`: return address plus 32-bit arguments in x86 stack order.
+- `CrtState`: runtime-owned CRT startup state.
+- `GuestCallRegistry`: exact import-to-provider and target-to-import maps; rejects duplicate identities, duplicate targets, and null targets.
+
+Fail-closed checks:
+- A null IAT value is rejected.
+- An unregistered exact DLL+symbol identity is rejected.
+- A raw on-disk import thunk value such as `0x000d88a6` does not match the synthetic provider target and is rejected.
+- A target registered for one import cannot be used under another import identity.
+- Provider invocation validates the return address and exact cdecl argument count before mutating CRT state.
+- `__set_app_type` accepts only values 0, 1, or 2; value 2 records `CrtAppType::Gui`. Invalid values do not mutate state.
+
+First registered provider helper:
+- `register_bootstrap_crt()` registers exact identity `MSVCRT.dll!__set_app_type`.
+- Synthetic guest trampoline VA: `0x7ffe0000` (reserved runtime address; never a host function pointer).
+- Calling convention: cdecl, one 32-bit argument.
+- Implementation: `InternalProvider::CrtSetAppType`.
+- Provider returns a void result; the future CPU/guest-call bridge must preserve the caller's responsibility for argument cleanup (`ADD ESP,4` in this retail call site).
+
+Five unit tests cover exact registration, raw/unresolved IAT rejection, cdecl argument/state handling, invalid arguments/counts, duplicate targets and zero addresses.
+
+**Important integration boundary:** this commit adds and wires the provider-dispatch core, but does not yet modify the CPU's `FF 15` instruction path, populate the retail IAT, or execute a guest call/return. The current `boot-probe` should still stop at `0x004c616f`. The next implementation slice must connect PE IAT-slot metadata to `ImportIdentity`, perform controlled loader binding for approved targets, then integrate indirect CALL and a guest return/trampoline path. Do not claim the retail CRT function has executed until that bridge is implemented and locally tested.
+
+Verify from the active checkout:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+cd runtime
+cargo fmt
+cargo fmt --check
+cargo test
+cargo build --release
+```
+
+Expected test count: 31 (26 existing + 5 dispatch tests). Preserve unrelated local edits; if pull is blocked by rustfmt-only changes in `runtime/src/main.rs` or `runtime/src/dispatch.rs`, inspect `git diff` before restoring only formatting-only changes.
