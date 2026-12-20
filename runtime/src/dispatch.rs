@@ -45,6 +45,7 @@ pub enum InternalProvider {
 /// These are guest virtual addresses, never host pointers.
 pub const CRT_FMODE_GUEST_ADDRESS: u32 = 0x7ffd_c000;
 pub const CRT_COMMODE_GUEST_ADDRESS: u32 = 0x7ffd_c004;
+pub const CRT_ADJUST_FDIV_GUEST_ADDRESS: u32 = 0x7ffd_c008;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderRegistration {
@@ -119,6 +120,7 @@ pub enum DispatchError {
 pub struct GuestCallRegistry {
     imports: BTreeMap<ImportIdentity, ProviderRegistration>,
     targets: BTreeMap<GuestFunctionAddress, ImportIdentity>,
+    data: BTreeMap<ImportIdentity, u32>,
 }
 
 impl GuestCallRegistry {
@@ -137,7 +139,9 @@ impl GuestCallRegistry {
         if self.imports.contains_key(&identity) {
             return Err(format!("duplicate provider registration: {identity:?}"));
         }
-        if self.targets.contains_key(&registration.address) {
+        if self.targets.contains_key(&registration.address)
+            || self.data.values().any(|address| *address == registration.address.0)
+        {
             return Err(format!(
                 "guest provider address already assigned: {:#010x}",
                 registration.address.0
@@ -146,6 +150,31 @@ impl GuestCallRegistry {
         self.targets.insert(registration.address, identity.clone());
         self.imports.insert(identity, registration);
         Ok(())
+    }
+
+    /// Registers an imported data symbol as a guest-owned storage address.
+    /// Data bindings are deliberately not callable provider registrations.
+    pub fn register_data(&mut self, identity: ImportIdentity, guest_address: u32) -> Result<(), String> {
+        if guest_address == 0 {
+            return Err("guest data address must be non-zero".into());
+        }
+        if self.imports.contains_key(&identity) || self.data.contains_key(&identity) {
+            return Err(format!("duplicate guest import registration: {identity:?}"));
+        }
+        if self.targets.keys().any(|address| address.0 == guest_address)
+            || self.data.values().any(|address| *address == guest_address)
+        {
+            return Err(format!("guest data address already assigned: {guest_address:#010x}"));
+        }
+        self.data.insert(identity, guest_address);
+        Ok(())
+    }
+
+    /// Returns the guest target for loader binding, whether callable or data.
+    /// CPU CALL dispatch still resolves only callable providers.
+    pub fn target_address(&self, identity: &ImportIdentity) -> Option<u32> {
+        self.imports.get(identity).map(|provider| provider.address.0)
+            .or_else(|| self.data.get(identity).copied())
     }
 
     /// Resolves a guest IAT call without trusting the IAT value by itself.
@@ -217,8 +246,8 @@ impl GuestCallRegistry {
     }
 }
 
-/// Registers the first observed retail CRT import. The address is reserved in
-/// the runtime's synthetic trampoline range; it is not a host function pointer.
+/// Registers the observed bootstrap CRT functions and one imported data symbol.
+/// Function addresses are synthetic guest trampolines; the data address is guest RAM.
 pub fn register_bootstrap_crt(registry: &mut GuestCallRegistry) -> Result<(), String> {
     registry.register_internal(
         ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("__set_app_type".into())),
@@ -243,6 +272,10 @@ pub fn register_bootstrap_crt(registry: &mut GuestCallRegistry) -> Result<(), St
             convention: CallingConvention::Cdecl { argument_count: 0 },
             implementation: InternalProvider::CrtGetCommode,
         },
+    )?;
+    registry.register_data(
+        ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("_adjust_fdiv".into())),
+        CRT_ADJUST_FDIV_GUEST_ADDRESS,
     )
 }
 
