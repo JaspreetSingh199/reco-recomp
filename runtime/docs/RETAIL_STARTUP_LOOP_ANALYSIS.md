@@ -298,3 +298,67 @@ The parent constructor `0x0042dfa0` initializes several embedded objects under m
 The common `+0x8` target `0x00404e80` is a bare RET stub. The distinct `+0x0c` callbacks contain the candidate-specific acceptance/activation work. This table identifies object types and callback targets, not their user-visible roles. In particular, it does not yet identify which object is the default main menu.
 
 The CPU trace's dynamic callback matching now uses ECX (the thiscall object pointer) as well as the callback target. This avoids falsely attributing the shared `0x00404e80` stub to whichever candidate happens to be first in the scan list. Candidate `0x004f3e70` was added to both callback scans.
+
+
+## Retail menu command map: single-player Start and campaigns — static resource + MFC map analysis
+
+The uploaded retail executable's `.rsrc` contains the named `MYMENU` menu resource. Decoding its menu tree yields:
+
+- Game → Start: command ID `104` (`0x0068`).
+- Game → Multi Player Start: command ID `40019` (`0x9c53`).
+- Campaigns → C1: Island Storm through C6: Network Showdown: IDs `40021` through `40026` (`0x9c55` through `0x9c5a`).
+
+The corresponding MFC `AFX_MSGMAP_ENTRY` records are in the `.rdata` table beginning at `0x004d0c10`:
+
+| Menu item | Command ID | Handler |
+|---|---:|---:|
+| Game → Start | `0x0068` | `0x00430740` |
+| Game → Multi Player Start | `0x9c53` | `0x00430d80` |
+| Campaign C1 | `0x9c55` | `0x00431270` |
+| Campaign C2 | `0x9c56` | `0x00431290` |
+| Campaign C3 | `0x9c57` | `0x004312b0` |
+| Campaign C4 | `0x9c58` | `0x004312d0` |
+| Campaign C5 | `0x9c59` | `0x004312f0` |
+| Campaign C6 | `0x9c5a` | `0x00431310` |
+
+### Single-player Start handler
+
+Handler `0x00430740` is deliberately small:
+
+- Clears global DWORDs `0x004f3df4` and `0x004f3ea8`.
+- Loads manager `0x004f3ca8` into ECX.
+- Tail-jumps to `0x0042e490`.
+
+`0x0042e490` calls manager update `0x00442c10`, which invokes vtable slot `+0xac` (target `0x00442a50`). If that succeeds, the manager queues its current event object at `+0xc4` via `0x00443160`. Therefore, the single-player Start menu command is a concrete route into the manager's screen/event pipeline. It is distinct from the multiplayer command ID `0x9c53`.
+
+### Default screen candidate initialization
+
+The manager's vtable is `0x004d09e0`; its slot `+0x58` points to `0x0042e520`. That method:
+
+- Calls `0x0042e990` and returns early if the result is zero.
+- Performs resource and subsystem initialization.
+- Sets global `0x004f3ed0 = 1`.
+- Calls `0x004429d0` on the manager.
+- Writes the manager's `+0xc4` event pointer to its embedded child at `manager + 0x1a0` = `0x004f3e48` at `0x0042e5fc`.
+
+The child object at `0x004f3e48` has vtable `0x004d0b18`; its slot `+0x0c` callback is `0x0042ea20`. The static callback ends in EAX=1 on its normal path. This is now the strongest candidate for the screen requested by Game → Start, but the exact visible screen role and runtime execution are not yet established.
+
+### Campaign handlers
+
+The six campaign handlers at `0x00431270` through `0x00431310` each:
+
+- Read the child object at window offset `+0x1d8` (manager child `0x004f3e80)).
+- Call `0x0042e4d0` with a campaign selector value 1 through 6.
+- Pass that child object as the event object argument.
+
+`0x0042e4d0` first runs the manager update path at `0x0042e490`, then stores one argument in manager `+0x14c` and calls the campaign transition helper at `0x00417770` on the global campaign object `0x004f0cc0`. The precise downstream mission-load sequence still needs analysis.
+
+### New trace instrumentation
+
+Commit `95410d3` adds:
+- `SINGLE_PLAYER_START_COMMAND_ENTER/DISPATCH` at `0x00430740` and `0x00430751`.
+- `DEFAULT_SCREEN_INIT_ENTER/CONFIG_CHECK/READY/EVENT_SLOT_STORED` around `0x0042e520) and the embedded-child assignment.
+- `CAMPAIGN_MENU_COMMAND_ENTER/DISPATCH` for all six campaign commands.
+- `SCREEN_EVENT_REQUEST` and `SCREEN_EVENT_MANAGER_REFRESH_RETURN` around `0x0042e4d0) and its return from `0x0042e490`.
+
+This trace can now distinguish the normal Start command, multiplayer command, and direct campaign selection. It does not synthesize a WM_COMMAND or force a screen transition.
