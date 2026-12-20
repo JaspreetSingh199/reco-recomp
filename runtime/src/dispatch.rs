@@ -495,6 +495,8 @@ pub struct CrtState {
     pub quit_posted: bool,
     pub synthetic_messages_sent: bool,
     pub synthetic_input_sent: bool,
+    /// True after an explicit RECOIL_INJECT_COMMAND test message has been queued.
+    pub synthetic_command_sent: bool,
     pub timers: BTreeMap<u32, u32>,
     pub timer_message_count: u32,
     pub ddraw: DdrawState,
@@ -592,6 +594,7 @@ impl Default for CrtState {
             quit_posted: false,
             synthetic_messages_sent: false,
             synthetic_input_sent: false,
+            synthetic_command_sent: false,
             timers: BTreeMap::new(),
             timer_message_count: 0,
             ddraw: DdrawState::default(),
@@ -2186,6 +2189,68 @@ fn gdi_blit(
         crt.ddraw.surfaces.insert(crt.ddraw.primary, surface);
     }
     Ok(())
+}
+
+fn parse_injected_command(value: &str) -> Result<u32, String> {
+    let parsed = if let Some(hex) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        u32::from_str_radix(hex, 16)
+    } else {
+        value.parse::<u32>()
+    }
+    .map_err(|_| format!("invalid RECOIL_INJECT_COMMAND value {value:?}"))?;
+    if parsed == 0 || parsed > u16::MAX as u32 {
+        return Err(format!(
+            "RECOIL_INJECT_COMMAND must be a nonzero WM_COMMAND ID <= 0xffff, got {parsed:#x}"
+        ));
+    }
+    Ok(parsed)
+}
+
+fn root_window(crt: &CrtState, hwnd: u32) -> Option<u32> {
+    if hwnd == 0 || !crt.window_proc.contains_key(&hwnd) {
+        return None;
+    }
+    let mut current = hwnd;
+    for _ in 0..=crt.window_parent.len() {
+        match crt.window_parent.get(&current).copied() {
+            Some(parent) if parent != 0 && crt.window_proc.contains_key(&parent) => {
+                current = parent;
+            }
+            _ => return Some(current),
+        }
+    }
+    None
+}
+
+fn enqueue_injected_command(
+    crt: &mut CrtState,
+    command_id: u32,
+    requested_hwnd: Option<u32>,
+) -> Result<u32, String> {
+    if command_id == 0 || command_id > u16::MAX as u32 {
+        return Err(format!(
+            "WM_COMMAND ID must be in 1..=0xffff, got {command_id:#x}"
+        ));
+    }
+    let hwnd = requested_hwnd
+        .and_then(|value| root_window(crt, value))
+        .or_else(|| root_window(crt, crt.focused_window))
+        .or_else(|| {
+            crt.window_proc
+                .keys()
+                .copied()
+                .find_map(|candidate| root_window(crt, candidate))
+        })
+        .ok_or_else(|| "cannot inject WM_COMMAND: no registered top-level guest window".to_owned())?;
+    push_guest_message(crt, hwnd, 0x0111, command_id, 0);
+    crt.synthetic_command_sent = true;
+    eprintln!(
+        "INJECT_WM_COMMAND hwnd={hwnd:#010x} command_id={command_id:#06x} wparam={command_id:#010x} lparam=0"
+    );
+    Ok(hwnd)
 }
 
 fn seed_synthetic_messages(crt: &mut CrtState) {
@@ -6844,6 +6909,35 @@ impl GuestCallRegistry {
                             }
                             _ => {}
                         }
+                    }
+                }
+                if crt.message_queue.is_empty()
+                    && crt.synthetic_messages_sent
+                    && !crt.synthetic_command_sent
+                {
+                    if let Ok(value) = std::env::var("RECOIL_INJECT_COMMAND") {
+                        let command_id = parse_injected_command(&value)
+                            .map_err(DispatchError::GuestIo)?;
+                        let requested_hwnd = std::env::var("RECOIL_INJECT_COMMAND_HWND")
+                            .ok()
+                            .map(|value| {
+                                if let Some(hex) = value
+                                    .strip_prefix("0x")
+                                    .or_else(|| value.strip_prefix("0X"))
+                                {
+                                    u32::from_str_radix(hex, 16)
+                                } else {
+                                    value.parse::<u32>()
+                                }
+                                .map_err(|_| {
+                                    DispatchError::GuestIo(format!(
+                                        "invalid RECOIL_INJECT_COMMAND_HWND value {value:?}"
+                                    ))
+                                })
+                            })
+                            .transpose()?;
+                        enqueue_injected_command(crt, command_id, requested_hwnd)
+                            .map_err(DispatchError::GuestIo)?;
                     }
                 }
                 if crt.message_queue.is_empty() && !crt.timers.is_empty() {
