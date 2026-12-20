@@ -1673,3 +1673,8 @@ Updated `runtime/docs/RETAIL_CD_MEDIA_LOOKUP.md` with these findings. No executa
 Static inspection of uploaded `SETUP.EXE` shows it is a 59 KiB 16-bit NE Windows 3.10 GUI executable. Embedded strings identify InstallShield Software Corporation (1996–1997), `Version 1.03`, and `InstallShieldSetup30`; it references `SETUP.INS`, `setup.ini`, `INSTALL.EXE`, and `_SETUP.DLL`. This is the setup launcher, distinct from the compiled `setup.ins` and the `ISc(` data cabinets. The evidence is recorded in `runtime/docs/RETAIL_CD_MEDIA_LOOKUP.md`.
 
 No installer or game executable was run.
+### Missing-media dialog resource-ID caution
+
+Resource-tree inspection of the main PE shows RT_DIALOG resource ID `0x91` is a dialog titled `Pickup Parameters`, not the missing-media prompt. RT_STRING in the main executable exposes only string-block resource ID `0x0d`, not `0x91`. Therefore the earlier `0x0901` mention is not confirmed as an RT_STRING resource ID; treat it as an unverified helper/code argument until the call at `0x0042e75c` is traced. The executable contains the literal `MESSAGES.DLL`, which may be relevant to the prompt text, but its use on this path is not established.
+
+Updated `runtime/docs/RETAIL_CD_MEDIA_LOOKUP.md`. Do not infer the CD prompt from unrelated dialog resources.
