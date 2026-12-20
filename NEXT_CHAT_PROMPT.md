@@ -699,3 +699,64 @@ After the test suite passes, verify the retail executable and the candidate MFC4
 The deterministic arbitrary-input test is only a smoke test, not a fuzz campaign. Add a sustained parser fuzz target only after the basic tests pass.
 
 Do not add relocations, TLS, more CPU instructions, new providers, or execution functionality until the parser/mapper/guest-memory tests pass independently. Keep `main` untouched and preserve the separate `reco-1999` research checkout.
+
+## Retail disassembly confirms the absolute MOV sequence — implementation already committed, local validation pending
+
+User supplied an LLVM objdump of the retail executable around the current stop. Exact bytes and decoded instructions:
+
+```asm
+004c6178: c7 05 b8 9a 77 00 ff ff ff ff  mov dword ptr [0x779ab8], 0xffffffff
+004c6182: c7 05 bc 9a 77 00 ff ff ff ff  mov dword ptr [0x779abc], 0xffffffff
+004c618c: ff 15 80 c5 4c 00             call dword ptr [0x4cc580]
+```
+
+This confirms two consecutive instances of the same absolute-memory instruction form:
+- Opcode/ModRM: `C7 05` (`MOV r/m32, imm32`, absolute disp32 destination).
+- First destination: VA `0x00779ab8`, immediate `0xffffffff`.
+- Second destination: VA `0x00779abc`, immediate `0xffffffff`.
+- Each instruction is 10 bytes.
+- The next instruction after both stores is an indirect IAT call through VA `0x004cc580`. The import plan identifies that slot as `MSVCRT.dll!__p__fmode`; this is a candidate next dependency, not yet implemented or executed.
+
+The current branch source already contains a narrow `C7 05 disp32 imm32` handler in `runtime/src/cpu.rs`. It fetches the complete destination/immediate, calls `MappedImage::write_u32_va` (ordinary guest-write permissions, not loader-fixup permissions), and advances EIP by 10 only after the write succeeds. Existing CPU tests include:
+- positive absolute write into a writable `.data` section;
+- rejection of the same form when targeting read-only `.text`;
+- EIP and instruction count remain unchanged on rejected write.
+
+Relevant implementation commits recorded in the earlier section: `f43576a`, `b5281f4`, `1f69009`. These tests and commits were not yet covered by the user's latest 33-test output; the user's output predates local validation of this slice.
+
+### Required next verification
+
+Pull the latest branch commits and run:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+git log -8 --oneline
+cd runtime
+cargo fmt
+cargo fmt --check
+cargo test --all-targets
+cargo build --release
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
+```
+
+Expected test count after the two absolute-store tests is 35 if all prior tests remain. This is an expectation, not a result. Confirm that the retail probe executes both stores and reaches the next actual boundary at or beyond `0x004c618c`. Check the final mapped values at `0x00779ab8` and `0x00779abc` if the probe is extended to report them; do not infer successful writes solely from a later EIP.
+
+### Clippy status from the user's local run
+
+The user ran `cargo clippy --all-targets --all-features -- -D warnings` against the earlier checkout. It failed on:
+- unnecessary `mut` in a CPU test;
+- unused `ExportResolution::OrdinalOnly.ordinal`;
+- currently unconstructed `ProviderKind` variants;
+- currently unused `ImportRegistry::register/len/is_empty`;
+- `Cpu::step/run` not used by the non-test binary path;
+- `IatPlanEntry::provider_address` not read;
+- mapped-image write helpers used by the new CPU slice but not yet used by the older checkout's compiled target.
+
+Do not use a blanket crate-wide dead-code allowance. Re-run Clippy after pulling the C7 slice. Fix the unnecessary mut directly; for intentionally staged interfaces, either wire them into the real execution path or use narrowly scoped, documented allowances only where justified. Some warnings may disappear once the newer C7 code is present. Keep test-only APIs under `#[cfg(test)]` where appropriate.
+
+### Next likely retail boundary
+
+The disassembly shows the next call is `FF 15 80 C5 4C 00`, an indirect call through IAT VA `0x004cc580`. The earlier import-plan output identifies this as `MSVCRT.dll!__p__fmode`. Do not implement it until the C7 stores compile, pass tests, and are confirmed by the retail probe. Then inspect the exact provider ABI/return contract and model the returned pointer as guest memory; never return a host pointer into the guest.
+
+Keep branch `runtime/v0-bootstrap`; do not modify `main`. Preserve local changes and the separate `reco-1999` research checkout.
