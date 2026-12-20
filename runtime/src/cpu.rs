@@ -389,36 +389,47 @@ impl Cpu {
                 self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
             }
             0xff => {
-                // CALL r/m32, restricted to the observed absolute indirect form
-                // FF 15 disp32. Dispatch is never inferred from the pointer alone:
-                // the IAT slot must map to exact PE import metadata and a provider.
+                // The retail bootstrap uses both CALL [IAT] (FF 15) and a
+                // CALL-to-thunk followed by JMP [IAT] (FF 25). Dispatch is
+                // authorized only by exact IAT-slot/import identity metadata.
                 let modrm = self.fetch_u8(mapped, next)?;
-                if modrm != 0x15 {
+                if modrm != 0x15 && modrm != 0x25 {
                     return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode }));
                 }
+                let is_indirect_jump = modrm == 0x25;
                 let slot_address = self.fetch_u32(mapped, next.checked_add(1).ok_or("EIP overflow")?)?;
-                let return_address = next.checked_add(5).ok_or("EIP overflow")?;
                 let Some((registry, slots, crt)) = dispatch else {
-                    return Err("indirect CALL blocked: no import dispatch context".into());
+                    return Err("indirect IAT dispatch blocked: no import dispatch context".into());
                 };
                 let identity = slots.get(&slot_address)
-                    .ok_or_else(|| format!("indirect CALL blocked: {slot_address:#010x} is not a known IAT slot"))?;
+                    .ok_or_else(|| format!("indirect IAT dispatch blocked: {slot_address:#010x} is not a known IAT slot"))?;
                 let target = mapped.read_u32_va(slot_address)?;
-                // Validate return fetch before mutating the guest stack.
+
+                // FF 15 returns to the instruction after itself. FF 25 is a
+                // tail jump from an import thunk: its return address is already
+                // at [ESP] from the caller's CALL and must remain on the stack.
+                let return_address = if is_indirect_jump {
+                    self.memory.read_u32(self.state.esp)?
+                } else {
+                    next.checked_add(5).ok_or("EIP overflow")?
+                };
                 mapped.read_executable_va(return_address, 1)?;
-                // Internal dispatch is synchronous: extract cdecl arguments
-                // before entering the provider. The modeled CALL/RET pair has
-                // no net ESP change and failed validation cannot mutate stack.
+
                 let registration = registry.resolve_iat_target(identity, target)
                     .map_err(|e| format!("import dispatch rejected {identity:?}: {e:?}"))?;
                 let argument_count = match registration.convention {
                     super::dispatch::CallingConvention::Cdecl { argument_count } => argument_count,
                 };
+                let argument_base = if is_indirect_jump {
+                    self.state.esp.checked_add(4).ok_or("call argument base overflow")?
+                } else {
+                    self.state.esp
+                };
                 let mut arguments = Vec::with_capacity(argument_count);
                 for index in 0..argument_count {
                     let offset = u32::try_from(index).ok().and_then(|i| i.checked_mul(4))
                         .ok_or("call argument offset overflow")?;
-                    let address = self.state.esp.checked_add(offset).ok_or("call argument address overflow")?;
+                    let address = argument_base.checked_add(offset).ok_or("call argument address overflow")?;
                     arguments.push(self.memory.read_u32(address)?);
                 }
                 if registration.implementation == InternalProvider::CrtSetUserMathErr {
@@ -431,14 +442,16 @@ impl Cpu {
                 let frame = GuestCallFrame { return_address, arguments };
                 let result = registry.invoke(identity, target, &frame, crt)
                     .map_err(|e: DispatchError| format!("provider invocation failed: {e:?}"))?;
-                if let ProviderReturn::GuestPointer(address) = result {
-                    // The provider returns a guest VA. Validate that it points
-                    // into modeled guest memory before exposing it in EAX.
-                    self.memory.read_u32(address)?;
-                    self.state.eax = address;
+                match result {
+                    ProviderReturn::Void => {}
+                    ProviderReturn::GuestPointer(address) => {
+                        self.memory.read_u32(address)?;
+                        self.state.eax = address;
+                    }
+                    ProviderReturn::U32(value) => self.state.eax = value,
                 }
-                // Provider return models CALL/RET. Cdecl arguments remain for
-                // the caller's subsequent ADD ESP, imm instruction.
+                // Neither form changes ESP. In particular, FF 25 preserves
+                // the caller's existing return address and cdecl arguments.
                 self.state.eip = return_address;
             }
             0x64 => {
