@@ -492,9 +492,9 @@ fn main() -> Result<(), String> {
             let mut symbol_json = audited_symbol_json(s, resolution.as_ref(), provider_resolution);
             if let Some(status) = export_status {
                 symbol_json.pop();
-                symbol_json.push_str(&format!(",\\"export_audit_status\\":\\"{}\\"", status));
+                symbol_json.push_str(&format!(r#","export_audit_status":"{}""#, status));
                 if let Some(error) = export_error {
-                    symbol_json.push_str(&format!(",\\"export_audit_error\\":\\"{}\\"", esc(&error)));
+                    symbol_json.push_str(&format!(r#","export_audit_error":"{}""#, esc(&error)));
                 }
                 symbol_json.push('}');
             }
