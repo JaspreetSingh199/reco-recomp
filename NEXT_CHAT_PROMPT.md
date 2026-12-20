@@ -1281,3 +1281,37 @@ Validation actually run:
 - Retail probe: **153,681 instructions**, final EIP `0x00407abb`, stops fail-closed at `ADVAPI32.dll!GetUserNameA` (UnimplementedProvider). Game passed DirectDraw/DirectInput version check, CD/intro checks, messages.dll localization, menu resource load and substantial startup initialization. No framebuffer/menu frame yet.
 
 Next task: implement observed `GetUserNameA` (write guest username + size) and continue the trace; prioritize reaching DirectDraw surface creation/display mode and actual menu rendering.
+
+## GDI rendering, message pump, and genuine retail frame — 2026-12-20
+
+- Implemented message pump and window hierarchy in `runtime/src/dispatch.rs`:
+  - `CrtState.message_queue` (`VecDeque<GuestMessage>`), synthetic startup burst, timer messages, `PeekMessageA`/`GetMessageA`/`TranslateMessage`/`DispatchMessageA`/`SendMessageA` using guest callback sequencing.
+  - Window tree/state (`window_parent`, `window_id`, `window_style`, `window_enabled`, `window_visible`, `focused_window`, `paint_contexts`, `DESKTOP_WINDOW_HANDLE = 0x7ffe1000`), plus `GetDlgItem`, `GetDlgCtrlID`, `GetFocus`/`SetFocus`, `GetForegroundWindow`/`SetForegroundWindow`, `EnableWindow`/`IsWindowEnabled`, `ShowCursor`, `GetLastActivePopup`, `IsIconic`, `DestroyWindow`, `GetDC`/`ReleaseDC`, `ClientToScreen`/`ScreenToClient`, `IntersectRect`, `SetDlgItemTextA`, `GetDesktopWindow`, `GetActiveWindow`, `IsWindowVisible`, `GetWindowThreadProcessId`, `BeginPaint`/`EndPaint` (64-byte `PAINTSTRUCT`), `GetWindow(desktop, GW_CHILD)`.
+- DirectDraw COM objects (guest memory + guest vtables only): `IDirectDraw` `0x7ffe0300` (24), `IDirectDraw2` view `0x7ffe0520` (24), surfaces `0x7ffe0400` (64), palettes `0x7ffe0500` (7); side tables in `DdrawState` (`surfaces`, `palettes`, `views`, `primary`). Surface create, lock/unlock, blit, flip, surface desc, display mode, palette and cooperative level operations implemented; defaults to 1024x768x16.
+- GDI subsystem in `CrtState.gdi_objects` (`GdiObject::{Dc,Bitmap,Font,Other}` with `GdiDc`, `GdiBitmap`, `GdiFont`):
+  - `CreateCompatibleDC`, `CreateCompatibleBitmap`, `CreateFontA`/`CreateFontIndirectA`, semantic `SelectObject`, `GetObjectA` (BITMAP 24 bytes / LOGFONTA 60 bytes), `GetDeviceCaps`, `GetSystemPaletteEntries`, `BitBlt`/`StretchBlt` (SRCCOPY, 32/16/8bpp conversion), `SetTextColor`, `SetBkColor`, `SetBkMode`, `GetTextMetricsA` (56-byte `TEXTMETRICA`), `GetTextExtentPoint32A`, `DrawTextA` (measurement/DT_CALCRECT/line counting; glyph rasterization not yet implemented — placeholder metrics only).
+  - `LoadBitmapA` parses the real PE `RT_BITMAP` resource (BIH, palettes, bottom-up/top-down rows, 1/4/8/16/24/32bpp) into a `GdiBitmap` with a guest pixel buffer. Previously `LoadBitmapA` returned an untracked generic handle; `GdiSelectObject` saw `0x70000020` as unknown, which blocked `StretchBlt` with `blit source DC has no bitmap`.
+- Window/paint DCs target the DirectDraw primary surface in `gdi_blit`; memory DCs read/write the selected bitmap.
+- Added framebuffer evidence dump at probe end in `runtime/src/cpu.rs`: writes primary surface as binary PPM to `/tmp/recoil-frame.ppm` and prints mode/surface/framebuffer summary.
+
+Validation actually run:
+- `cargo fmt`: passed (re-run `cargo fmt --check` before finalizing)
+- `cargo test --all-targets`: **76 passed, 0 failed**
+- `cargo build --release`: succeeded
+- Retail probe command:
+  `cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe --max-steps 2000000 --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll"`
+- Retail probe result:
+  - **2,000,000 instructions executed**, final EIP `0x0048ae8b`, stopped on instruction budget (not an unsupported instruction/provider).
+  - DirectDraw state: mode `1024x768x16`, 1 surface, primary `0x602ae160` (1024x768 16bpp pitch=2048 pixels=0x6012e060 caps=0x200).
+  - Framebuffer: wrote `/tmp/recoil-frame.ppm` (1024x768, **324,984 non-black pixels**), converted to `/tmp/recoil-frame.png` for visual inspection. The image contains the genuine retail Recoil startup/splash artwork rendered through the game's own GDI paint path (`0x00443900` etc.).
+  - **This is not the main menu** — no main menu frame has been reached/rendered yet. No glyph rasterization exists yet (`DrawTextA` only measures), so menu text cannot render until a rasterizer/system font is added.
+
+Probe-loop observation:
+- After the initial `WM_PAINT` and splash frame, the game spins its MFC message loop (`0x00442d3d` -> `PeekMessageA` returns 0 -> `0x00442d72` -> `0x48ae70`), repeatedly calling `0x48ae70` with `[0x56aa28] == 0`; it returns immediately and the loop cycles without advancing the splash animation or reaching menu selection. `0x48ae70` appears to be a timing/wait helper gated by `0x56aa28` (likely set by a timer/thread/input event not yet modeled). Investigate `0x56aa28` and the loop condition; do not fake progress.
+
+Next exact steps:
+1. Remove any remaining debug printing (none expected after cleanup), keep `cargo fmt --check`, all 76+ tests, release build green.
+2. Diagnose why the frame loop spins at `0x442d3d`/`0x48ae70` with `[0x56aa28] == 0` (check `SetTimer`/timer messages, multimedia timers, thread priority, or input events that would set the flag / advance splash timing).
+3. Implement glyph rasterization for `DrawTextA` (and any `TextOutA`/`ExtTextOutA` reached) so menu labels and buttons draw real pixels, with a built-in deterministic bitmap font at minimum; add focused tests.
+4. Add focused regression tests for message pump, DirectDraw surface lock/blt/flip/desc/display-mode/palette, GDI DC/bitmap/blit, and `LoadBitmapA` resource parsing.
+5. Continue retail probe toward the genuine main menu; only claim menu rendered when a new `/tmp/recoil-frame.ppm`/screenshot visibly shows the menu, and preserve that evidence.
