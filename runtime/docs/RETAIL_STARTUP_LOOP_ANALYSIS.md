@@ -82,3 +82,21 @@ Inspect these transitions in order:
 5. Is the DirectPlay initialisation path (0x430d80, 0x430da2, 0x430dde) ever reached?
 
 Do not force 0x56aa28, synthesize a screen, or fake a DirectPlay success result. We need the natural call path and the real return values first.
+
+
+## Additional static lead: screen activation callback
+
+Further disassembly of the retail image identifies a likely screen activation callback at 0x409180:
+
+- It calls 0x4434b0 with the app/screen manager at 0x004f3ca8 and activation value 1.
+- It stores 1 in global 0x004f3d7c.
+- It queues an event through 0x443160 using object pointer 0x004f3e78.
+- It then calls 0x4b5900 on its own object.
+
+The adjacent routine at 0x409160 appears to be the corresponding deactivation path: it calls 0x4434b0 with activation value 0 and then calls 0x4b5900.
+
+A screen object constructor is also visible at 0x430250. It allocates an object, calls 0x4437d0 with the string resource/pointer "recoil" (0x004dcd4c), and then initializes additional fields. This makes 0x409180 a strong candidate for the event source that should place the initial screen into the manager, but its execution in the failing retail probe has not yet been established.
+
+The EIP trace now includes 0x409160, 0x409180, 0x4091a5, 0x430250, 0x430277, 0x4302a0, the menu setup calls, 0x442a10/0x442a30, 0x442c4a/0x442ce8, and 0x4437d0/0x4437dc. It also logs globals 0x004f3d7c and 0x004f3e78.
+
+The next runtime trace should answer whether the screen activation callback runs and whether it is the event that increments the manager's +0x144 count. Do not call this callback artificially; it must be reached naturally through the retail program's own control flow.
