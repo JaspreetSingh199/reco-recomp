@@ -149,3 +149,33 @@ cargo run --release -- plan-iat /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.ex
 ```
 
 The user pulled the branch and locally verified `cargo fmt --check`, `cargo test` (8 passed), `cargo build --release`, and `cargo run --release -- plan-iat ...`. The retail executable produced 18 imported modules, 436 IAT slots inspected, 0 provider bindings, 436 unresolved imports, and 0 invalid slot bounds. The command correctly reported `BLOCKED` and did not modify the IAT. The initial pull/stash-pop caused a conflict in `runtime/src/main.rs`; the user resolved it by keeping the updated branch version (`git checkout --ours runtime/src/main.rs`, then `git add`). A local modification to `runtime/src/image.rs` remains and must be preserved/inspected; the stash entry also remains. The 436/0/436/0 result verifies the current read-only planner's output, not runtime compatibility or IAT write readiness.
+
+
+## Guest memory and atomic IAT binding — coded, local verification pending
+
+Implemented on runtime/v0-bootstrap:
+
+- MappedImage now tracks SizeOfHeaders and exposes checked guest-VA reads/writes (read_va, read_u32_va, write_va, write_u32_va).
+- Guest addresses are translated relative to the preferred image base with checked subtraction/addition and image bounds.
+- Accesses must fit wholly inside headers or one mapped section; reads require readable section metadata, writes require writable section metadata. Headers are readable and never writable. Cross-section accesses are rejected.
+- ProviderAddress(u32) is a distinct type from ProviderKind metadata. An ExportBinding carries both separately; zero provider addresses are rejected by the binder.
+- iat::bind_all stages every exact import binding, validates every destination as writable, and only then commits writes. Missing providers, null addresses, invalid slot ranges or denied permissions abort before the first write.
+- plan-iat now checks actual writable section permissions and reports guest VA + RVA.
+- bind-iat <exe> exercises the transaction. The registry remains empty by design, so the retail executable should be blocked at its first unresolved import and no guest IAT writes should occur.
+- Added unit tests for checked guest memory access, section permissions, cross-section access, successful staged writes, and all-destination preflight (a denied later write leaves earlier bytes unchanged).
+
+Local validation is pending. Run:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+cd runtime
+cargo fmt
+cargo fmt --check
+cargo test
+cargo build --release
+cargo run --release -- plan-iat /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
+cargo run --release -- bind-iat /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
+```
+
+No runtime shims are registered in this change. The next step after local verification is to validate the actual retail IAT section permissions and then establish a guest execution/trampoline address model before registering any shim targets.
