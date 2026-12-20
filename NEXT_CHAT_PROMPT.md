@@ -627,3 +627,70 @@ Important PE semantic distinction: the security/certificate data-directory entry
 Do not claim the parser is hardened because Recoil.exe still parses. Acceptance requires independent malformed-input tests and no panic/unbounded allocation for arbitrary byte input. Do not add more CPU instructions, relocations, TLS, or providers until the parser, mapper, and guest-memory suites independently satisfy the contract.
 
 Local validation is still required. The GitHub-side source edits must be pulled and tested from the user's active checkout; no local Cargo test result is implied by these commits.
+
+
+## Strict PE32 parser implementation — committed, local validation pending
+
+Branch: `runtime/v0-bootstrap`.
+
+The PE32 parser-hardening slice has been implemented and committed. Latest implementation/documentation commits include:
+- `d19cfa4` — replace the permissive PE32 header, section and directory parser with checked parsing.
+- `6c38bcc` / `737f48b` — add malformed PE32 fixture coverage and fix test error assertions.
+- `24e3fc3` — tighten section and directory bounds, including low-alignment raw/virtual equality and complete descriptor sizing.
+- `99d4cfe` / `33d3aaa` — introduce typed `Rva`, `FileOffset`, and `Va` translation boundaries and test them.
+- `8063e26` — cap bounded strings to available file-backed spans.
+- `7c31239` / `3492d24` — add export-name and forwarder tests and correct the fixture RVA.
+- `4154732` — validate export table pointers and target RVAs.
+- `3e45d9d` / `2821576` — extract parser into `runtime/src/pe.rs` and wire the runtime through it.
+- `9578948` / `2c81541` / `6a63a85` / `d0d297d` — expose exact import metadata and typed address-domain conversions to the mapper, loader and tests.
+- `ff5a13d` — record parser implementation status in the validation contract.
+
+The normative contract is `runtime/docs/PE32_VALIDATION_CONTRACT.md`. Read it before changing parser or loader code.
+
+### Implemented
+
+- Checked file slices and arithmetic; no unchecked offset+width slice construction in the parser.
+- Complete DOS/NT/COFF/declared optional-header/section-table extent checks.
+- PE32/i386 validation and explicit directory-count validation; no silent clamping.
+- Image base, SectionAlignment, FileAlignment, SizeOfImage, SizeOfHeaders, section raw/virtual range and overlap checks.
+- Typed `Rva`, `FileOffset`, and `Va` translation boundary.
+- RVA-to-file mapping uses only the file-backed prefix `min(VirtualSize, SizeOfRawData)`; zero-fill, raw padding, gaps and cross-section ranges are rejected.
+- Every declared data directory is range-checked. Security directory index 4 is correctly file-offset based and checked separately.
+- Import descriptors are bounded by the declared import directory; terminator required inside range. Thunk walks, DLL names, symbol names, ordinal reserved bits, and FirstThunk slot ranges are checked.
+- Export header and table ranges, table pointers, counts, ordinal indices, empty slots, target RVAs and forwarder strings are checked.
+- Parser moved to `runtime/src/pe.rs`; existing `image.rs`, `cpu.rs`, and `iat.rs` consume the parsed `Pe` type through the crate root.
+- Added parser fixtures for valid PE32, all truncated fixture prefixes, invalid directory count, overlapping virtual sections, import termination, exact import identity, unterminated DLL name, security-directory file offset, export name/ordinal lookup, forwarder bounds, and deterministic arbitrary-input no-panic smoke coverage.
+
+### Validation status — do not overclaim
+
+No local Cargo compiler/test run has been completed for these commits in this session. A GitHub Actions workflow was added at `.github/workflows/runtime.yml` to run rustfmt, all-target tests and release build, but no workflow run was returned for the latest branch commits. Therefore compilation, formatting and runtime compatibility remain unverified.
+
+The parser test count added in this slice is 11. The previous handoff expected 38 tests after the three mapper tests; expected total is therefore 49 if all previous tests remain present. This is an estimate, not a verified test count.
+
+### Required next actions
+
+From the user's active checkout:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+git log -12 --oneline
+
+cd runtime
+cargo fmt
+cargo fmt --check
+cargo test --all-targets
+cargo build --release
+
+cargo run --release -- map-pe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
+cargo run --release -- plan-iat /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
+```
+
+If formatting, compilation or tests fail, fix the implementation and add a regression test before proceeding. Preserve all user-local changes. Do not use a destructive reset or overwrite local modifications.
+
+After the test suite passes, verify the retail executable and the candidate MFC42 DLL against the stricter parser. Record exact command output. If a legitimate PE edge case is rejected, inspect the relevant PE fields and adjust the contract with evidence; do not reintroduce silent clamping, saturating arithmetic, unbounded string scans or permissive RVA translation.
+
+The deterministic arbitrary-input test is only a smoke test, not a fuzz campaign. Add a sustained parser fuzz target only after the basic tests pass.
+
+Do not add relocations, TLS, more CPU instructions, new providers, or execution functionality until the parser/mapper/guest-memory tests pass independently. Keep `main` untouched and preserve the separate `reco-1999` research checkout.
