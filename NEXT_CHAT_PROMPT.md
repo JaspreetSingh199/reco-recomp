@@ -284,3 +284,39 @@ Commit `121ca273a2f0e55e14dbafa57c9164e6f799de6a` on `runtime/v0-bootstrap` adds
 - A unit test covers all eight register encodings and verifies the values at their guest stack addresses, including the pre-decrement ESP value.
 
 Next: pull `runtime/v0-bootstrap`, run `cargo fmt`, `cargo fmt --check`, `cargo test`, `cargo build --release`, and the retail `boot-probe`. Inspect the next actual instruction boundary before extending the interpreter. Do not claim this slice is locally verified until the user shares the run output.
+
+
+## Retail entrypoint SEH registration and stack adjustment — coded, local verification pending
+
+Commits on `runtime/v0-bootstrap`:
+- `cac6f314` — adds the observed `FS:[0] = ESP` store form and a bounded guest-stack-pointer adjustment.
+- `a3bc1c09` — corrects the distinct instruction lengths for `64 A1 disp32` and `64 89 25 disp32`.
+- `43dfba40` — adds focused tests for the TEB SEH-chain write and sign-extended `ADD ESP, imm8`.
+
+Retail disassembly supplied by the user for `0x004c6140..0x004c6180` confirms this sequence:
+- `0x004c614f: 64 A1 00 00 00 00` — `MOV EAX, FS:[0]`
+- `0x004c6155: 50` — `PUSH EAX`
+- `0x004c6156: 64 89 25 00 00 00 00` — `MOV DWORD PTR FS:[0], ESP`
+- `0x004c615d: 83 C4 98` — `ADD ESP, -0x68`
+- `0x004c6160..0x004c6162` — `PUSH EBX/ESI/EDI`
+- `0x004c6163: 89 65 E8` — next memory store, not yet implemented.
+
+The CPU's FS store writes to the guest TEB region; `GuestMemory::write_u32` now permits validated writes to either the guest stack or TEB. `ADD ESP, imm8` sign-extends the immediate and rejects a resulting ESP outside the allocated guest stack. The redundant dedicated `0x55` PUSH EBP arm was removed because the generic `0x50..=0x57` implementation already handles it.
+
+Local verification is pending. Pull the latest branch and run:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+git log -5 --oneline
+cd runtime
+cargo fmt
+cargo fmt --check
+cargo test
+cargo build --release
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
+```
+
+Expected new test count: 22. Confirm the retail probe executes the FS registration write and stack adjustment, then stops at the first unsupported instruction. Do not assume the next EIP or instruction count until the actual run is observed. The next retail instruction after the current supported sequence is `MOV DWORD PTR [EBP-0x18], ESP` at `0x004c6163`; implement it only after the current slice is locally verified.
+
+This remains a narrow x86 bootstrap interpreter. It does not implement general FS addressing, general memory operands, full SEH, imports, API calls, or game boot.
