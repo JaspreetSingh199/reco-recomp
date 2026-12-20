@@ -12,7 +12,7 @@ pub(crate) struct Section {
 #[derive(Debug, Clone)]
 pub(crate) enum Symbol { Name(String), Ordinal(u16) }
 #[derive(Debug, Clone)]
-pub(crate) struct ImportDll { name: String, first_thunk_rva: u32, symbols: Vec<Symbol> }
+pub(crate) struct ImportDll { pub(crate) name: String, pub(crate) first_thunk_rva: u32, pub(crate) symbols: Vec<Symbol> }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Rva(u32);
