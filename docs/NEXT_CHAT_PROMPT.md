@@ -2,7 +2,7 @@
 
 Updated: 2026-12-20
 Target repository: https://github.com/JaspreetSingh199/reco-recomp
-Active branch: `experiment/rust-d7vk-modular`
+Active branch: `experiment/linux-native-win32hle`
 Base branch: `main`
 
 ## Current verified GitHub state
@@ -228,3 +228,46 @@ A follow-up GitHub commit search resolved the toolkit ambiguity:
 The upstream repository's latest commit at the inspected point remains `92ed7cec257e0a14520396063dc88e06be6415ce` (Dec 13). No later Recoil commits were found in the repository commit search.
 
 No runtime/build progress is implied by this source-pin discovery. Windows build and launch remain outstanding.
+
+
+## 2026-12-20 — direction change: native Linux port
+
+The user has explicitly changed the target: pursue a genuinely Linux-native Recoil build ("if they can fake it so can we"), not a Windows-only launch baseline. Keep the previous Windows baseline notes as historical context, but this new Linux-native path is now the active priority.
+
+New branch:
+- `experiment/linux-native-win32hle`
+- Created from the prior handoff commit `34ab77a69cb1b7ff321220bca5a5e672473d9f73`.
+- Linux port plan: `docs/LINUX_NATIVE_PORT_PLAN.md`
+- Plan commit: `76b3416326b7b005d029b8e93ca4ab129202de15`
+- Keep `main` and `experiment/rust-d7vk-modular` unchanged.
+
+### New source findings
+
+The pcrecomp README and `runtime/win32hle/README.md` document a real native Linux path:
+- Win32 PE loading and import shims implemented on POSIX/libc/SDL2, no Wine.
+- DirectDraw 1/2/4 software layer, DirectSound, DirectInput, registry, user32/GDI, timer/thread support.
+- Software Direct3D HLE exposes `IDirect3D3` / `IDirect3DDevice3`.
+- Linux selftests: `runtime/win32hle/build_selftests.sh`; documented Debian/Ubuntu prerequisites include SDL2 and gcc multilib/i386 SDL2 dev packages for 32-bit flat mode, or SDL2 dev packages for based 64-bit mode.
+- The HLE README reports Tiberian Sun, Red Alert 2/Yuri's Revenge and Civilization III running on Linux without Wine.
+
+Recoil-specific compatibility gaps confirmed from upstream source:
+1. Current Recoil host uses `runtime/native32`, real MFC42/MSVCP50 DLLs and Windows API. It cannot be reused unchanged as a Linux host.
+2. Recoil uses `IDirectDraw2` -> `IDirect3D2` / `IDirect3DDevice2`. pcrecomp's existing `gpu3d/d3d6` implements this API for Recoil but depends on the Windows Direct3D 11 backend. HLE's documented software renderer exposes D3D3 interfaces. Need a D3D2-to-HLE adapter or older interface implementation.
+3. Recoil ships `mfc42.dll`, `MSVCP50.DLL`; current host loads them natively. Investigate lifting these DLLs or implementing only the actually-used MFC surface. First inventory imports and trace reachable calls; do not speculate a full MFC rewrite.
+4. Recoil's shipped `Ir50_32.dll` / Indeo 5 and AVI files need a native decode route. HLE docs describe Bink/FFmpeg but not general VFW/Indeo. Investigate FFmpeg/libavcodec AVI decode and a small game-facing movie shim.
+5. Adapt game-specific host logic (game folder, registry seed, CD check, logging, input, movie/audio toggles) to `win32hle` and SDL2; do not carry Windows window subclassing or D3D11 presenter code across.
+
+### Immediate next actions
+
+1. Read `docs/LINUX_NATIVE_PORT_PLAN.md` first.
+2. Inspect the pinned/current pcrecomp HLE runtime and run its self-tests on Linux as soon as local shell/container execution is available. Record exact commit and compiler/dependency versions.
+3. Audit imports/exports of Recoil.exe, mfc42.dll, MSVCP50.DLL and Ir50_32.dll; distinguish imported APIs from calls actually reached on launcher/menu startup.
+4. Prototype a minimal Linux Recoil host against `win32hle`, initially with permissive unresolved-import stubs and movies disabled.
+5. Bring up PE mapping/CRT, then solve MFC dependencies based on measured runtime calls.
+6. Implement and test the Recoil D3D2 COM adapter to the HLE software rasterizer.
+7. Add FFmpeg-backed AVI playback only after launcher/menu boot works.
+8. Reach main menu, briefing and first mission with native SDL2 input/render/audio. No Wine/Proton/Windows VM in shipped runtime.
+
+### Validation status
+
+The pcrecomp HLE and its Linux games are upstream-documented, not locally reproduced in this environment. No Linux HLE selftests, Recoil Linux build, or Recoil runtime launch has been run yet. The container shell previously returned ClientError; retry local execution before claiming any test result. Keep progress evidence-based.
