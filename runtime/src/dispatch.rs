@@ -169,6 +169,10 @@ impl GuestCallRegistry {
     /// Invokes only a registered runtime-owned implementation. This is the
     /// provider side of the boundary; CPU stack extraction/RET remains a
     /// separate guest-execution responsibility.
+    pub fn registration(&self, identity: &ImportIdentity) -> Option<&ProviderRegistration> {
+        self.imports.get(identity)
+    }
+
     pub fn invoke(
         &self,
         identity: &ImportIdentity,
