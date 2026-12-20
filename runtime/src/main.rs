@@ -1,6 +1,7 @@
 mod compat;
 mod image;
 mod iat;
+mod cpu;
 
 use compat::{ExportBinding, ImportRegistry, ImportSymbol, ProviderKind, ResolveError};
 use image::MappedImage;
@@ -362,8 +363,23 @@ fn main() -> Result<(), String> {
     let mut a = env::args().skip(1);
     let first = a
         .next()
-        .ok_or("usage: recoil-runtime <analyze|map-pe|plan-iat|bind-iat> <exe>")?;
-    let path = if first == "plan-iat" {
+        .ok_or("usage: recoil-runtime <analyze|map-pe|plan-iat|bind-iat|boot-probe> <exe>")?;
+    let path = if first == "boot-probe" {
+        let pe_path = a.next().ok_or("usage: recoil-runtime boot-probe <exe> [--max-steps N]")?;
+        let mut max_steps = 64usize;
+        while let Some(arg) = a.next() {
+            match arg.as_str() {
+                "--max-steps" => {
+                    max_steps = a.next().ok_or("--max-steps requires a number")?.parse()
+                        .map_err(|_| "--max-steps must be a positive integer")?;
+                    if max_steps == 0 { return Err("--max-steps must be greater than zero".into()); }
+                }
+                _ => return Err(format!("unknown boot-probe argument: {arg}")),
+            }
+        }
+        cpu::probe_file(&pe_path, max_steps)?;
+        return Ok(());
+    } else if first == "plan-iat" {
         let pe_path = a.next().ok_or("usage: recoil-runtime plan-iat <exe>")?;
         if a.next().is_some() {
             return Err("usage: recoil-runtime plan-iat <exe>".into());
