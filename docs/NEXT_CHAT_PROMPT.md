@@ -271,3 +271,64 @@ Recoil-specific compatibility gaps confirmed from upstream source:
 ### Validation status
 
 The pcrecomp HLE and its Linux games are upstream-documented, not locally reproduced in this environment. No Linux HLE selftests, Recoil Linux build, or Recoil runtime launch has been run yet. The container shell previously returned ClientError; retry local execution before claiming any test result. Keep progress evidence-based.
+
+
+## 2026-12-20 — corrected active objective: modern recompilation + D7VK graphics replacement
+
+This section supersedes the earlier Linux HLE plan as the active product direction. Keep the HLE plan and branch as historical research; do not continue expanding it as the main implementation.
+
+### User's clarified objective
+
+- Build on the existing Recoil recompilation pipeline. **This is a modern recompilation project, not a decompiler/source-reconstruction project.**
+- Preserve the original x86 guest behavior and existing lifted C/runtime approach.
+- Replace the current Windows/D3D11-backed graphics implementation with a D7VK-based legacy DirectDraw/Direct3D path, retaining Recoil's DirectDraw2 / Direct3D2-facing contract.
+- Wine is allowed as a development convenience for running original/game binaries, build tools and test harnesses. Wine is not the product objective. Native Linux delivery remains the goal where practical.
+- Do not write a new decompiler, x86 lifter, game engine or broad Win32 HLE before proving it is needed.
+- DXVK is a separate alternative and must not be conflated with D7VK.
+- Hor+ camera/frustum work is separate from graphics-provider replacement.
+
+### Active branch
+
+- New working branch: `experiment/recomp-d7vk-linux`
+- Created from `experiment/linux-native-win32hle` so no previous work is discarded.
+- Previous branches remain intact: `experiment/rust-d7vk-modular`, `experiment/linux-native-win32hle`.
+- `main` remains untouched.
+- Added `docs/ACTIVE_RECOMP_D7VK_DIRECTION.md`.
+- Updated `README.md` to state the corrected objective.
+- Branch commits include the direction document and README alignment. The latest handoff update is being committed now.
+
+### Key architecture correction
+
+The renderer must be treated as three separate seams:
+
+1. Recoil-facing DirectDraw2 / Direct3D2 COM compatibility: vtables, QueryInterface, HRESULTs, reference counting, surface lifetime and ABI.
+2. Graphics implementation/provider: current pcrecomp GPU3D/D3D11 implementation versus candidate D7VK path.
+3. 2D composition and presentation: primary/backbuffer, Lock/Unlock, Blt, palettes, Flip, HUD overlay/key-colour composition and final present.
+
+Do not replace the shared GPU3D renderer by blindly swapping one source file. The existing pcrecomp `d3d6` layer is title-specific compatibility glue around a shared renderer/presenter. D7VK's `IDirect3D2` QueryInterface mapping is promising but not proof of Recoil behavior parity.
+
+### Immediate work queue
+
+1. Import the full upstream Recoil source tree/history into a dedicated integration branch, preserving upstream as a remote. The current target repo is only a scaffold and docs; source import is still outstanding.
+2. Pin the exact pcrecomp revision required by upstream Recoil and build the baseline with the fastest workable environment. Use Wine where useful; otherwise use the documented Windows x86 toolchain.
+3. Pin D7VK and inspect its actual DirectDraw2/Direct3D2 implementation, build architecture, exports/imports and dependencies.
+4. Extract Recoil's actual COM/API call surface from host and pcrecomp source.
+5. Create a small synthetic DirectDraw2/Direct3D2 harness. Compare legacy and D7VK behavior before touching the game.
+6. Integrate D7VK behind an explicit switch; legacy remains default and rollback.
+7. Compare launcher, menu, briefing, HUD and first-mission output. Require parity before defaulting to D7VK.
+8. Only after graphics stability, scope remaining native Linux host dependencies from runtime evidence.
+
+### Validation truth
+
+- No full upstream source import into this repo has been performed.
+- No D7VK build, synthetic harness, Wine launch, native Linux build or Recoil game launch has been run in this environment.
+- The container shell has previously returned ClientError. GitHub connector operations work for documentation, but cannot substitute for a local compiler/runtime or faithfully import the entire upstream Git history by individual content writes.
+- Do not claim a build, test, launch, or native port until actually executed. Record exact commands, source pins and logs.
+
+### Guardrails
+
+- Never rewrite/force-push `main`.
+- Preserve all experiment branches.
+- Do not commit retail Recoil binaries, DLLs, CAB/ISO archives, ZBD/AVI assets or generated lifted C.
+- Do not modify the retail executable, Wine prefix, registry or saves without explicit approval.
+- Keep progress metrics honest. Source inspection and documentation are not implementation or runtime milestones.
