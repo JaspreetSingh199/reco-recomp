@@ -407,7 +407,7 @@ fn main() -> Result<(), String> {
     let mut module_unregistered = 0usize;
     let mut symbol_unregistered = 0usize;
     let mut json = String::new();
-    json.push_str("{\n  \"schema_version\": 1,\n  \"source\": {\"path\": \"");
+    json.push_str("{\n  \"schema_version\": 2,\n  \"source\": {\"path\": \"");
     json.push_str(&esc(&path));
     json.push_str(&format!("\", \"size_bytes\": {}, \"image_base\": \"0x{:08x}\", \"entry_rva\": \"0x{:08x}\"}},\n  \"subsystems\": [",bytes.len(),pe.image_base,pe.entry_rva));
     let mut first_group = true;
@@ -490,6 +490,9 @@ fn main() -> Result<(), String> {
                 .join(", ")
         );
     }
+    println!(
+        "Provider resolution: {provider_resolved} resolved; {module_unregistered} module-unregistered; {symbol_unregistered} symbol-unregistered."
+    );
     println!("Manifest: {}", Path::new(&manifest).display());
     if ordinals > 0 && export_tables.is_empty() {
         println!("Ordinal policy: preserved exactly; unresolved until matching DLL export tables are supplied.");
