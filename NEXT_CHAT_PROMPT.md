@@ -2260,3 +2260,8 @@ With `RECOIL_INJECT_COMMAND=0x68`, expected control-flow evidence (still unverif
 If step 4 has no candidate, inspect whether manager initialization method `0x0042e520` ran and assigned `manager +0xc4 = 0x004f3e48`. If step 6 returns 1, the transition is waiting on animation, not necessarily stuck.
 
 For campaign command `0x9c55` (C1), expected evidence is campaign handler `0x00431270`, selector/object write to globals `0x004f0d9c`/`0x004f0da0`, campaign screen acceptance `0x0042edb0), animation gate `0x0042ee70), enqueue of game screen `0x004f3eb0), and game-screen acceptance `0x0042eed0` calling resource initialization `0x00417810`. The trace labels for each step are in `cpu.rs`.
+
+
+### CI for main-frame command targeting
+
+Run #117 `50678102957` for commit `3da8bb91cc7d54a7e79a2c1dbc877733049310bc` completed successfully: formatting, release build, and **82 tests passed, 0 failed**. This includes the main-frame-with-menu preference test for WM_COMMAND injection.
