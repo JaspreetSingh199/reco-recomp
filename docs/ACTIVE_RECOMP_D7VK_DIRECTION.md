@@ -94,3 +94,32 @@ After the renderer replacement is stable, determine the smallest remaining Windo
 - Never edit the user's retail executable, Wine prefix, registry or saves without explicit approval.
 - Keep legacy rendering as rollback until parity.
 - Keep progress evidence-based; docs and source inspection are not runtime milestones.
+
+
+## Platform reality of the D7VK path
+
+The pinned D7VK README says it is intended to run D3D7/6/5/3 applications on Linux using Wine. It uses a modified DXVK D3D9 Vulkan backend and proxies Wine's DirectDraw implementation (or native Windows DirectDraw on Windows). It requires a Vulkan 1.4-capable GPU/driver in this pinned line; D7VK's README points to DXVK-Sarek as an older Vulkan compatibility alternative.
+
+Consequences:
+- The D7VK experiment is a **Windows x86 recomp host + D7VK DLL running under Wine on Linux**. It is not, by itself, a native ELF Linux executable.
+- This is acceptable for the first graphics replacement and matches the user's instruction to use Wine where it speeds progress.
+- Do not describe this milestone as a fully native Linux port. A true native ELF host would require a later host/API adaptation and is a separate acceptance gate.
+- The current user-provided Recoil executable is PE32/i386, matching the x86 guest and the 32-bit D7VK DLL target.
+
+### Debian/Ubuntu build prerequisites
+
+The checked-in build helper requires:
+- Git, Meson (>= 0.58), Ninja.
+- i686 MinGW-w64 GCC/G++, archiver, strip, windres and objdump.
+- The pinned D7VK submodules (Vulkan-Headers, SPIRV-Headers, DirectX headers, libdisplay-info and dxbc-spirv).
+- A host `glslang` / `glslangValidator` executable for shader compilation.
+
+A likely Debian/Ubuntu package set is:
+
+```sh
+sudo apt install git meson ninja-build mingw-w64 \
+  gcc-mingw-w64-i686 g++-mingw-w64-i686 \
+  binutils-mingw-w64-i686 glslang-tools pkg-config
+```
+
+Confirm the exact package names and available Vulkan driver support on the target distribution before treating this as a completed setup. The script's prerequisite checks remain authoritative.
