@@ -484,3 +484,6 @@ Consequences for screen routing:
 This means a missing immediate follow-on event can be intentional while an animation sequence is still active. The manager may be correctly waiting rather than failing to select a screen.
 
 Commits `4f16b82` and `d170268` add diagnostics for the EAX result of these animation gates. The latter corrects the object attribution so post-call volatile ECX is not treated as a stable this pointer; object state is captured at the pre-call boundary where available.
+
+
+The command harness now prefers a registered top-level guest window with an attached menu (the likely MFC frame) over an unrelated focused splash/child window. An explicit `RECOIL_INJECT_COMMAND_HWND` still takes precedence and is resolved to its registered top-level root. This reduces the chance of posting `WM_COMMAND` to the splash window when the actual command map belongs to the frame.
