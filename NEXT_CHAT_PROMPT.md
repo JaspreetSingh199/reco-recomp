@@ -645,6 +645,9 @@ The PE32 parser-hardening slice has been implemented and committed. Latest imple
 - `9578948` / `2c81541` / `6a63a85` / `d0d297d` — expose exact import metadata and typed address-domain conversions to the mapper, loader and tests.
 - `ff5a13d` — record parser implementation status in the validation contract.
 - `695e530` — keep address-domain imports test-only and remove an unused fixture variable.
+- `8533c78` — expose typed address-domain values to parser tests.
+- `0c8ec88` — cap import descriptor, thunk and aggregate symbol resource usage.
+- `8d48316` — record parser resource limits in the contract.
 - `fc4083d` / `5197776` — add a GitHub Actions Rust validation workflow (no run is currently visible for this branch).
 
 The normative contract is `runtime/docs/PE32_VALIDATION_CONTRACT.md`. Read it before changing parser or loader code.
