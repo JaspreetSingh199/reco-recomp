@@ -494,6 +494,7 @@ pub struct CrtState {
     pub last_message_time: u32,
     pub quit_posted: bool,
     pub synthetic_messages_sent: bool,
+    pub synthetic_input_sent: bool,
     pub timers: BTreeMap<u32, u32>,
     pub timer_message_count: u32,
     pub ddraw: DdrawState,
@@ -590,6 +591,7 @@ impl Default for CrtState {
             last_message_time: 0,
             quit_posted: false,
             synthetic_messages_sent: false,
+            synthetic_input_sent: false,
             timers: BTreeMap::new(),
             timer_message_count: 0,
             ddraw: DdrawState::default(),
@@ -3815,6 +3817,7 @@ impl GuestCallRegistry {
                     return Ok(ProviderReturn::U32(0));
                 }
                 let name = read_guest_ascii(io, name_pointer)?;
+                eprintln!("REGCLASS name={name:?} wndproc={wnd_proc:#x} style={style:#x} bg={background:#x}");
                 let atom = if let Some(existing) = crt.window_classes.get(&name) {
                     existing.atom
                 } else {
@@ -4646,6 +4649,8 @@ impl GuestCallRegistry {
                 }
                 let hwnd = crt.next_object_handle;
                 crt.next_object_handle = crt.next_object_handle.saturating_add(4);
+                let title = read_guest_ascii(io, frame.arguments[2]).unwrap_or_default();
+                eprintln!("CREATEWINDOW class={class_name:?} title={title:?} proc={:#x} style={:#x} rect={:?},{:?},{:?},{:?}", class.wnd_proc, frame.arguments[3], frame.arguments[4] as i32, frame.arguments[5] as i32, frame.arguments[6] as i32, frame.arguments[7] as i32);
                 crt.window_proc.insert(hwnd, class.wnd_proc);
                 let x = if frame.arguments[4] == 0x8000_0000 {
                     0
@@ -6712,6 +6717,47 @@ impl GuestCallRegistry {
                     return Ok(ProviderReturn::U32(0));
                 }
                 seed_synthetic_messages(crt);
+                if crt.message_queue.is_empty()
+                    && crt.synthetic_messages_sent
+                    && !crt.synthetic_input_sent
+                {
+                    if let Ok(kind) = std::env::var("RECOIL_INJECT_INPUT") {
+                        crt.synthetic_input_sent = true;
+                        let hwnd = crt.focused_window;
+                        let key = |crt: &mut CrtState, message: u32, wparam: u32, lparam: u32| {
+                            crt.message_time = crt.message_time.wrapping_add(1);
+                            crt.message_queue.push_back(GuestMessage {
+                                hwnd,
+                                message,
+                                wparam,
+                                lparam,
+                                time: crt.message_time,
+                                pt_x: 0,
+                                pt_y: 0,
+                            });
+                        };
+                        match kind.as_str() {
+                            "space" => {
+                                key(crt, 0x0100, 0x20, 0x0039_0001);
+                                key(crt, 0x0101, 0x20, 0xc039_0001);
+                            }
+                            "enter" => {
+                                key(crt, 0x0100, 0x0d, 0x001c_0001);
+                                key(crt, 0x0101, 0x0d, 0xc01c_0001);
+                            }
+                            "esc" => {
+                                key(crt, 0x0100, 0x1b, 0x0001_0001);
+                                key(crt, 0x0101, 0x1b, 0xc001_0001);
+                            }
+                            "mouse" => {
+                                key(crt, 0x0200, 0, (240 << 16) | 320);
+                                key(crt, 0x0201, 1, (240 << 16) | 320);
+                                key(crt, 0x0202, 0, (240 << 16) | 320);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 if crt.message_queue.is_empty() && !crt.timers.is_empty() {
                     let id = *crt.timers.keys().next().unwrap();
                     let hwnd = crt.window_proc.keys().next().copied().unwrap_or(0);

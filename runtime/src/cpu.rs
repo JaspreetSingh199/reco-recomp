@@ -1473,6 +1473,9 @@ impl Cpu {
         } else {
             None
         };
+        if std::env::var_os("RECOIL_API_TRACE").is_some() {
+            eprintln!("API {identity_owned:?} ret={return_address:#010x} args={arguments:?}");
+        }
         let frame = GuestCallFrame {
             return_address,
             ecx: self.state.ecx,
@@ -3090,10 +3093,40 @@ impl Cpu {
         slots: &BTreeMap<u32, ImportIdentity>,
         crt: &mut CrtState,
     ) -> Result<StopReason, String> {
+        let trace = std::env::var_os("RECOIL_EIP_TRACE").is_some();
+        let mut trace_counts: std::collections::BTreeMap<u32, u64> = std::collections::BTreeMap::new();
         for _ in 0..max_steps {
+            if trace {
+                let eip = self.state.eip;
+                if matches!(eip, 0x42e4d0 | 0x42e520 | 0x42e5da | 0x4429d0 | 0x4429dc | 0x4429e2 | 0x4429e7 | 0x442c10 | 0x442d00 | 0x442d3d | 0x442d72 | 0x442d7c | 0x442d83 | 0x442d91 | 0x442d9b | 0x442da6 | 0x442ddd | 0x442de8 | 0x442df3 | 0x442e1a | 0x442e22 | 0x442e85 | 0x442e97 | 0x442eb1 | 0x442edc | 0x442fbc | 0x442fea | 0x443140 | 0x443160 | 0x443310 | 0x4434b0 | 0x443900 | 0x443ae0 | 0x443b50 | 0x4308c0 | 0x431730 | 0x442c00) {
+                    let count = trace_counts.entry(eip).or_insert(0);
+                    *count += 1;
+                    if *count <= 12 {
+                        let ecx = self.state.ecx;
+                        let esi = self.state.esi;
+                        let eax = self.state.eax;
+                        let edx = self.state.edx;
+                        let esp = self.state.esp;
+                        let rd = |a: u32| self.read_mem(mapped, a, 4).unwrap_or(0);
+                        let a1 = rd(esp.wrapping_add(4));
+                        let a2 = rd(esp.wrapping_add(8));
+                        let a3 = rd(esp.wrapping_add(12));
+                        let c4 = rd(ecx.wrapping_add(0xc4));
+                        let si_vt = rd(esi);
+                        let c8 = rd(esi.wrapping_add(0xc8));
+                        let d0 = rd(esi.wrapping_add(0xd0));
+                        let d8 = rd(esi.wrapping_add(0xd8));
+                        let e144 = rd(esi.wrapping_add(0x144));
+                        eprintln!("TRACE {eip:#010x} #{count} ecx={ecx:#010x} eax={eax:#010x} edx={edx:#010x} esi={esi:#010x} esp={esp:#010x} a1={a1:#010x} a2={a2:#010x} a3={a3:#010x} vt_esi={si_vt:#010x} [ecx+c4]={c4:#010x} c8={c8:#010x} d0={d0:#010x} d8_0={d8:#010x} e144={e144:#010x}");
+                    }
+                }
+            }
             if let Some(reason) = self.step_inner(mapped, Some((registry, slots, crt)))? {
                 return Ok(reason);
             }
+        }
+        if trace {
+            eprintln!("TRACE_COUNTS {trace_counts:?}");
         }
         Ok(StopReason::StepLimit)
     }
