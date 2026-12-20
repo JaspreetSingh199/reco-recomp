@@ -96,8 +96,6 @@ impl GuestMemory {
     }
 
     fn write_u32(&mut self, address: u32, value: u32) -> Result<(), String> {
-        let offset = Self::region_offset(address, self.stack_base, self.stack.len(), 4)
-            .ok_or_else(|| format!("guest write is not permitted at {address:#010x}"))?;
         if let Some(offset) = Self::region_offset(address, self.stack_base, self.stack.len(), 4) {
             self.stack[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
             return Ok(());
@@ -210,6 +208,26 @@ impl Cpu {
                 let immediate = self.fetch_u32(mapped, next)?;
                 self.push(immediate)?;
                 self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
+            }
+            0x89 => {
+                // MOV r/m32, r32. Observed retail form: MOV [EBP+disp8], ESP.
+                let modrm = self.fetch_u8(mapped, next)?;
+                if modrm != 0x65 {
+                    return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode }));
+                }
+                let displacement_byte = self.fetch_u8(
+                    mapped,
+                    next.checked_add(1).ok_or("EIP overflow")?,
+                )?;
+                let displacement = displacement_byte as i8 as i32;
+                let effective = if displacement >= 0 {
+                    self.state.ebp.checked_add(displacement as u32)
+                } else {
+                    self.state.ebp.checked_sub(displacement.unsigned_abs())
+                }
+                .ok_or("EBP-relative address overflow")?;
+                self.memory.write_u32(effective, self.state.esp)?;
+                self.state.eip = next.checked_add(2).ok_or("EIP overflow")?;
             }
             0x83 => {
                 // ADD r/m32, imm8. The observed retail form is ADD ESP, sign-extended imm8.
@@ -363,6 +381,28 @@ mod tests {
         assert_eq!(cpu.read_guest_u32(0x7fff_efe8).unwrap(), 0);
         assert_eq!(cpu.read_guest_u32(0x7fff_efe4).unwrap(), 0xeeee_0006);
         assert_eq!(cpu.read_guest_u32(0x7fff_efe0).unwrap(), 0xffff_0007);
+    }
+
+    #[test]
+    fn stores_esp_to_ebp_relative_stack_local() {
+        let mapped = image(&[0x89, 0x65, 0xe8]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.ebp = 0x7fff_effc;
+        cpu.state.esp = 0x7fff_ef80;
+        assert_eq!(cpu.run(&mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.read_guest_u32(0x7fff_efe4).unwrap(), 0x7fff_ef80);
+        assert_eq!(cpu.state.eip, 0x0040_1003);
+    }
+
+    #[test]
+    fn rejects_ebp_relative_store_outside_guest_memory() {
+        let mapped = image(&[0x89, 0x65, 0xe8]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.ebp = 0x1234_0000;
+        cpu.state.esp = 0x7fff_ef80;
+        assert!(cpu.step(&mapped).is_err());
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.instructions_executed, 0);
     }
 
     #[test]
