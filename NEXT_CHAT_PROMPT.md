@@ -2048,3 +2048,21 @@ The vtable resolution for `0x004f3ec8` remains valid, but this object should be 
 3. Identify which object corresponds to the default main menu from constructor call flow, resource references, and the startup event producer.
 4. Keep the new type-3 callback diagnostics because they apply to all candidate screen objects and can reveal acceptance/selection once the correct producer is identified.
 5. Do not force a screen transition or infer the main menu from the network command handler.
+
+
+### Embedded child-object inventory and trace fix
+
+Static constructor/vtable mapping:
+
+| Object | Offset | Vtable | slot +0x8 | slot +0x0c |
+|---|---:|---:|---:|---:|
+| `0x004f3e48` | `+0x1a0` | `0x004d0b18` | `0x00404e80` | `0x0042ea20` |
+| `0x004f3e70` | `+0x1c8` | `0x004d0af0` | `0x00404e80` | `0x0042eb20` |
+| `0x004f3e78` | `+0x1d0` | `0x004d0ac8` | `0x00404e80` | `0x0042f9d0` |
+| `0x004f3e80` | `+0x1d8` | `0x004d0b68` | `0x00404e80` | `0x0042edb0` |
+| `0x004f3eb0` | `+0x208` | `0x004d0b90` | `0x00404e80` | `0x0042eed0` |
+| `0x004f3ec8` | `+0x220` | `0x004d0aa0` | `0x00419740` | `0x004198d0` |
+
+The shared slot `+0x8` target `0x00404e80` is a bare RET stub for the first five objects. The distinct slot `+0x0c` targets contain their acceptance/activation work. These addresses do not yet establish the user-visible role of each object or which one is the default main menu.
+
+Source commit `5aa4660132a1766bc004b67664a78d53563576df` corrects dynamic callback attribution: the trace now checks ECX as the thiscall object pointer instead of scanning candidate objects and taking the first matching callback address. This matters because five embedded objects share the same `0x00404e80` callback. The missing candidate `0x004f3e70` was added. The trace now logs the object whose callback is actually executing rather than potentially mislabeling it.
