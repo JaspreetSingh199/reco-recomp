@@ -595,3 +595,35 @@ cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.
 ```
 
 Expected test count is 38 if the three new mapping tests compile and all previous 35 tests remain. This is an expectation only; report the actual result.
+
+## PE32 parser hardening — contract documented, implementation next
+
+Commit `0da8c75` adds `runtime/docs/PE32_VALIDATION_CONTRACT.md`. This is the normative contract for the parser → mapper → guest-memory boundary. Read it before changing loader code.
+
+The current branch head before the contract commit was `bf4b616`; the contract commit is now on `runtime/v0-bootstrap`.
+
+Next implementation slice (do not expand CPU/execution functionality):
+
+1. Refactor the PE parser into checked primitives and typed address domains (`FileOffset`, `Rva`, `Va`). Ensure all offset/range arithmetic is checked before slicing or indexing.
+2. Validate the complete DOS/NT/COFF/optional-header/section-table extents against the file and declared optional-header size. Reject impossible `NumberOfRvaAndSizes`; never clamp it.
+3. Validate PE32 alignment, image dimensions, section raw/virtual ranges, header overlap, and nonempty virtual-section overlap. Keep PE-defined low-alignment handling explicit.
+4. Replace the current `rva()` translation with complete-range translation into file-backed bytes only. A virtual zero-fill tail must not resolve to a file offset.
+5. Bound import descriptor traversal by the import directory size and each thunk/name read by validated file-backed ranges. Bound export table reads and forwarder strings by their declared ranges.
+6. Add parser-only malformed fixture tests before mapper/guest-memory integration tests. Include truncated headers at every boundary, overflow, alignment errors, invalid directory counts, overlaps, directory overrun, unterminated descriptors/thunks/strings, and zero-fill RVA cases.
+7. Only after parser tests pass, add independent mapper tests and guest-memory tests against their documented contracts.
+
+Known defects in the current parser source (confirmed by inspection):
+- `u16le`/`u32le` form `o + width` before checking, so the end calculation itself is not overflow-safe.
+- PE signature, COFF/optional-header and section-table offsets use unchecked additions/multiplications.
+- Directory count is silently clamped to available entries instead of rejecting a contradictory header.
+- `rva()` uses `max(VirtualSize, SizeOfRawData)`, exposing raw padding as file-backed RVA space.
+- Import descriptor traversal ignores the declared import-directory byte size and uses a fixed iteration count only.
+- Import thunk/name reads are not constrained to the containing directory/validated image range.
+- Export arrays and forwarder strings are not comprehensively range-preflighted.
+- Section overlap, header overlap, and complete alignment semantics are not validated.
+
+Important PE semantic distinction: the security/certificate data-directory entry (index 4) is file-offset based, unlike ordinary RVA-based directories. Do not run it through RVA translation. Keep directory-specific validation aware of its address domain.
+
+Do not claim the parser is hardened because Recoil.exe still parses. Acceptance requires independent malformed-input tests and no panic/unbounded allocation for arbitrary byte input. Do not add more CPU instructions, relocations, TLS, or providers until the parser, mapper, and guest-memory suites independently satisfy the contract.
+
+Local validation is still required. The GitHub-side source edits must be pulled and tested from the user's active checkout; no local Cargo test result is implied by these commits.
