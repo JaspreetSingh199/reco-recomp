@@ -1015,7 +1015,7 @@ mod pe_hardening_tests {
         put32(&mut b, 0x240, 0x1100);
         put32(&mut b, 0x244, 0x1050);
         put16(&mut b, 0x248, 0);
-        b[0x254..0x259].copy_from_slice(b"Func\0");
+        b[0x250..0x255].copy_from_slice(b"Func\0");
         let pe = Pe::parse(&b).unwrap();
         assert!(matches!(pe.export_ordinal(1).unwrap(), ExportResolution::Named(name) if name == "Func"));
     }
