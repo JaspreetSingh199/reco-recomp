@@ -2124,3 +2124,27 @@ The setter at `0x00417770` writes:
 - `[0x004f0cc0 + 0xdc]` = first stack argument, the campaign selector 1–6.
 
 So campaign selector is at absolute `0x004f0d9c`; campaign event object is at `0x004f0da0`. Source commit `4ffecd0f172298c84a694d11762b4af197d38623` adds `CAMPAIGN_STATE_UPDATED` after the setter returns to log those actual guest values, object vtable, and screen-manager state.
+
+
+### Further screen routing and game-screen initialization path
+
+Static vtable analysis reveals the next steps after the manager's embedded child at `+0x1a0` (`0x004f3e48)) is accepted:
+
+- Its vtable slot `+0x10` is `0x0042eac0`. This reads global route flag `0x004f3df4).
+  - Nonzero: queues child `manager +0x1d8 = 0x004f3e80`.
+  - Zero: calls `0x004630e0`; if that returns zero, queues child `manager +0x1c8 = 0x004f3e70`.
+- Normal Game → Start handler `0x00430740` clears `0x004f3df4`, so it enters the zero-flag route (subject to helper result). The flag's general semantics remain unknown; trace label uses neutral `screen_route_flag`.
+- Child `0x004f3e70` accepts through `0x0042eb20`.
+- Child `0x004f3e80` accepts through `0x0042edb0). This callback reads campaign selector global `0x004f0d9c`, copies it to object `+4) if unset, calls `0x0042ecb0), and returns 1 on the normal path. `0x0042ecb0` checks campaign event-object global `0x004f0da0` and builds campaign-specific resource/config state when present.
+- The `0x004f3e80` object's vtable slot `+0x10` is `0x0042ee70`. It conditionally queues manager child `+0x208 = 0x004f3eb0` via `0x00443160`.
+- Child `0x004f3eb0` has vtable `0x004d0b90), acceptance callback `0x0042eed0). That callback performs game setup and calls campaign resource initializer `0x00417810` at `0x0042f006), then `0x00417a00` on success. `0x00417810` reads selector global `0x004f0d9c`, defaults it to 1 if zero, loads campaign-indexed resources/configuration, and normally returns 1.
+
+This gives a plausible static route from campaign selection to the actual game-screen initialization, but it is not runtime proof. The decisive next evidence is whether the campaign screen callback `0x0042edb0` runs, whether its slot `+0x10` callback `0x0042ee70` queues `0x004f3eb0`, and whether `0x0042eed0` completes `0x00417810`.
+
+Source commits:
+- `6c023719ecd66cf5b88415b8eff96a031486cf69` — first campaign-to-game transition/resource-init diagnostics.
+- `c6ca593bdc2908c7b4990859e19c9a869295bad9` — correct queued event argument read at `0x0042ee8f`.
+- `c523d37ebf623da1ab26e0bfb37840bd93a19e56` — trace initial screen routing and campaign acceptance callbacks.
+- `9729b7c613988133071e42b5658c6e762a0c9d23` — rename ambiguous flag label to `screen_route_flag`.
+
+Check CI for these commits before treating source instrumentation as validated. Continue static analysis of the fallback screen `0x004f3e70` and the campaign event producer/consumer conditions. Do not synthesize menu commands or screen state.
