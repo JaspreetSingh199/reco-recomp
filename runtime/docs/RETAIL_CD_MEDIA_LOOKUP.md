@@ -88,8 +88,9 @@ At the failure branch in `0x0042e75c`:
 - `0x004a5bf0` calls `0x004a5b60`, which invokes the imported `FormatMessageA` at IAT VA `0x004cc0f4`, using `FORMAT_MESSAGE_FROM_HMODULE` (flags `0x900`) and the module handle stored at `0x0056b670`.
 - The module handle is initialized by `0x004a5ad0`: it calls imported `LoadLibraryA` with the module-name pointer supplied in ECX, stores the handle at `0x0056b670`, then calls imported `GetProcAddress` for the export name at `0x004e2ff8`.
 - The exact string at `0x004e2ff8` is `ZLocGetID`; the resolved function pointer is stored at `0x0056b568`.
+- The caller at `0x0042e602` sets ECX to `0x004dcbc0`, the exact string `MESSAGES.DLL`, before calling the loader. Thus this is a relative module name resolved from the process's normal DLL search context; the actual loaded file path is not yet known.
 - `0x004a5b20` invokes that function pointer. `0x004a5b40` first passes its input through `ZLocGetID`, then passes the returned message identifier to the FormatMessage wrapper.
-- The executable contains the literal `MESSAGES.DLL` at VA `0x004dadc0`. The exact module-name argument/path and the DLL's actual message-table contents have not yet been recovered.
+- The DLL's actual message-table contents have not yet been recovered.
 
 Interpretation:
 - `0x0901` is a game message identifier passed through the localization export `ZLocGetID`; it is not established as an RT_DIALOG or RT_STRING resource ID in the main executable.
