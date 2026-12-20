@@ -18,16 +18,10 @@ struct Section {
     characteristics: u32,
 }
 #[derive(Debug, Clone)]
-enum Symbol {
-    Name(String),
-    Ordinal(u16),
-}
+enum Symbol { Name(String), Ordinal(u16) }
 #[derive(Debug, Clone)]
-struct ImportDll {
-    name: String,
-    first_thunk_rva: u32,
-    symbols: Vec<Symbol>,
-}
+struct ImportDll { name: String, first_thunk_rva: u32, symbols: Vec<Symbol> }
+
 struct Pe<'a> {
     bytes: &'a [u8],
     image_base: u32,
@@ -36,207 +30,338 @@ struct Pe<'a> {
     size_headers: u32,
     sections: Vec<Section>,
     directories: Vec<(u32, u32)>,
+    section_alignment: u32,
+    file_alignment: u32,
 }
+const MAX_PE_IMAGE_SIZE: u32 = 512 * 1024 * 1024;
+const MAX_IMPORT_THUNKS: u32 = 65_536;
 
+fn checked_end(start: usize, length: usize, what: &str) -> Result<usize, String> {
+    start.checked_add(length).ok_or_else(|| format!("{what} range overflow"))
+}
+fn slice_at(bytes: &[u8], offset: usize, length: usize, what: &str) -> Result<&[u8], String> {
+    let end = checked_end(offset, length, what)?;
+    bytes.get(offset..end).ok_or_else(|| format!("truncated {what} at {offset:#x} (need {length:#x} bytes)"))
+}
 fn u16le(b: &[u8], o: usize) -> Result<u16, String> {
-    let s = b
-        .get(o..o + 2)
-        .ok_or_else(|| format!("truncated u16 at {o:#x}"))?;
+    let s = slice_at(b, o, 2, "u16")?;
     Ok(u16::from_le_bytes([s[0], s[1]]))
 }
 fn u32le(b: &[u8], o: usize) -> Result<u32, String> {
-    let s = b
-        .get(o..o + 4)
-        .ok_or_else(|| format!("truncated u32 at {o:#x}"))?;
+    let s = slice_at(b, o, 4, "u32")?;
     Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
-fn cstr(b: &[u8], o: usize) -> Result<String, String> {
-    let t = b.get(o..).ok_or("string offset out of range")?;
-    let e = t
-        .iter()
-        .position(|&x| x == 0)
-        .ok_or("unterminated string")?;
-    Ok(String::from_utf8_lossy(&t[..e]).into_owned())
+fn checked_u32_end(start: u32, length: u32, what: &str) -> Result<u32, String> {
+    start.checked_add(length).ok_or_else(|| format!("{what} range overflow"))
+}
+fn align_up(value: u32, alignment: u32, what: &str) -> Result<u32, String> {
+    if alignment == 0 || !alignment.is_power_of_two() {
+        return Err(format!("invalid {what} alignment {alignment:#x}"));
+    }
+    value.checked_add(alignment - 1).map(|v| v & !(alignment - 1))
+        .ok_or_else(|| format!("{what} alignment overflow"))
+}
+fn cstr_bounded(bytes: &[u8], offset: usize, limit: usize, what: &str) -> Result<String, String> {
+    let end = checked_end(offset, limit, what)?.min(bytes.len());
+    let region = bytes.get(offset..end).ok_or_else(|| format!("{what} offset outside file"))?;
+    let nul = region.iter().position(|byte| *byte == 0)
+        .ok_or_else(|| format!("unterminated {what}"))?;
+    Ok(String::from_utf8_lossy(&region[..nul]).into_owned())
 }
 impl<'a> Pe<'a> {
-    fn parse(b: &'a [u8]) -> Result<Self, String> {
-        if b.len() < 0x40 || &b[..2] != b"MZ" {
-            return Err("missing DOS MZ header".into());
-        }
-        let pe = u32le(b, 0x3c)? as usize;
-        if b.get(pe..pe + 4) != Some(b"PE\0\0") {
+    fn parse(bytes: &'a [u8]) -> Result<Self, String> {
+        slice_at(bytes, 0, 0x40, "DOS header")?;
+        if &bytes[..2] != b"MZ" { return Err("missing DOS MZ signature".into()); }
+        let pe_offset = usize::try_from(u32le(bytes, 0x3c)?).map_err(|_| "e_lfanew does not fit host")?;
+        if slice_at(bytes, pe_offset, 4, "NT signature")? != b"PE\0\0" {
             return Err("missing PE signature".into());
         }
-        let c = pe + 4;
-        let machine = u16le(b, c)?;
-        if machine != 0x14c {
-            return Err(format!("expected i386 PE, got {machine:#x}"));
+        let coff = checked_end(pe_offset, 4, "COFF header")?;
+        let coff_bytes = slice_at(bytes, coff, 20, "COFF header")?;
+        let machine = u16le(coff_bytes, 0)?;
+        if machine != 0x014c { return Err(format!("expected i386 PE, got {machine:#x}")); }
+        let section_count = usize::from(u16le(coff_bytes, 2)?);
+        let optional_size = usize::from(u16le(coff_bytes, 16)?);
+        if section_count == 0 { return Err("PE contains no sections".into()); }
+        let optional = checked_end(coff, 20, "optional header")?;
+        let opt = slice_at(bytes, optional, optional_size, "declared optional header")?;
+        if optional_size < 96 || u16le(opt, 0)? != 0x010b {
+            return Err("expected complete PE32 optional header".into());
         }
-        let n = u16le(b, c + 2)? as usize;
-        let os = u16le(b, c + 16)? as usize;
-        let o = c + 20;
-        if u16le(b, o)? != 0x10b || os < 96 {
-            return Err("expected valid PE32 optional header".into());
+        let image_base = u32le(opt, 28)?;
+        let section_alignment = u32le(opt, 32)?;
+        let file_alignment = u32le(opt, 36)?;
+        let entry_rva = u32le(opt, 16)?;
+        let size_image = u32le(opt, 56)?;
+        let size_headers = u32le(opt, 60)?;
+        let directory_count = usize::try_from(u32le(opt, 92)?).map_err(|_| "directory count does not fit host")?;
+        let available_directories = (optional_size - 96) / 8;
+        if directory_count > available_directories {
+            return Err(format!("NumberOfRvaAndSizes {directory_count} exceeds {available_directories} entries in optional header"));
         }
-        let image_base = u32le(b, o + 28)?;
-        let entry_rva = u32le(b, o + 16)?;
-        let size_image = u32le(b, o + 56)?;
-        let size_headers = u32le(b, o + 60)?;
-        let nd = u32le(b, o + 92)? as usize;
-        let count = nd.min(16).min(os.saturating_sub(96) / 8);
-        let mut directories = Vec::new();
-        for i in 0..count {
-            directories.push((u32le(b, o + 96 + i * 8)?, u32le(b, o + 100 + i * 8)?))
+        if directory_count > 16 {
+            return Err(format!("unsupported PE32 data-directory count {directory_count} (maximum 16 defined entries)"));
         }
-        let mut sections = Vec::new();
-        let st = o + os;
-        for i in 0..n {
-            let x = st + i * 40;
-            let nm = b.get(x..x + 8).ok_or("truncated section table")?;
-            let z = nm.iter().position(|&v| v == 0).unwrap_or(8);
-            sections.push(Section {
-                name: String::from_utf8_lossy(&nm[..z]).into_owned(),
-                virtual_size: u32le(b, x + 8)?,
-                virtual_address: u32le(b, x + 12)?,
-                raw_size: u32le(b, x + 16)?,
-                raw_ptr: u32le(b, x + 20)?,
-                characteristics: u32le(b, x + 36)?,
-            });
+        let mut directories = Vec::with_capacity(directory_count);
+        for i in 0..directory_count {
+            let at = 96usize.checked_add(i.checked_mul(8).ok_or("directory offset overflow")?)
+                .ok_or("directory offset overflow")?;
+            directories.push((u32le(opt, at)?, u32le(opt, at + 4)?));
         }
-        let p = Self {
-            bytes: b,
-            image_base,
-            entry_rva,
-            size_image,
-            size_headers,
-            sections,
-            directories,
-        };
-        p.validate()?;
-        Ok(p)
-    }
-    fn validate(&self) -> Result<(), String> {
-        for s in &self.sections {
-            let end = (s.raw_ptr as usize)
-                .checked_add(s.raw_size as usize)
-                .ok_or("section range overflow")?;
-            if end > self.bytes.len() {
-                return Err(format!("{} raw range exceeds file", s.name));
+        let section_table = checked_end(optional, optional_size, "section table")?;
+        let section_bytes = section_count.checked_mul(40).ok_or("section table size overflow")?;
+        let table_end = checked_end(section_table, section_bytes, "section table")?;
+        slice_at(bytes, section_table, section_bytes, "section table")?;
+
+        if section_alignment == 0 || file_alignment == 0 ||
+            !section_alignment.is_power_of_two() || !file_alignment.is_power_of_two() {
+            return Err("SectionAlignment and FileAlignment must be nonzero powers of two".into());
+        }
+        if section_alignment < 0x1000 {
+            if section_alignment != file_alignment {
+                return Err("low SectionAlignment must equal FileAlignment".into());
             }
-            let ve = s
-                .virtual_address
-                .checked_add(s.virtual_size.max(s.raw_size))
-                .ok_or("virtual range overflow")?;
-            if ve > self.size_image {
-                return Err(format!("{} exceeds SizeOfImage", s.name));
+        } else if !(0x200..=0x10000).contains(&file_alignment) || section_alignment < file_alignment {
+            return Err("invalid PE FileAlignment/SectionAlignment relationship".into());
+        }
+        if image_base == 0 || image_base & 0xffff != 0 {
+            return Err(format!("PE32 ImageBase is not 64-KiB aligned: {image_base:#x}"));
+        }
+        if size_image == 0 || size_image > MAX_PE_IMAGE_SIZE || size_image % section_alignment != 0 {
+            return Err(format!("invalid SizeOfImage {size_image:#x}"));
+        }
+        let minimum_headers = u32::try_from(table_end).map_err(|_| "header extent exceeds PE32")?;
+        if size_headers < minimum_headers || size_headers as usize > bytes.len() ||
+            size_headers % file_alignment != 0 {
+            return Err(format!("invalid SizeOfHeaders {size_headers:#x}; header table ends at {minimum_headers:#x}"));
+        }
+
+        let mut sections = Vec::with_capacity(section_count);
+        let mut raw_ranges: Vec<(u32,u32,String)> = Vec::new();
+        let mut virtual_ranges: Vec<(u32,u32,String)> = Vec::new();
+        for index in 0..section_count {
+            let at = section_table.checked_add(index.checked_mul(40).ok_or("section offset overflow")?)
+                .ok_or("section offset overflow")?;
+            let record = slice_at(bytes, at, 40, "section header")?;
+            let name_bytes = &record[..8];
+            let name_end = name_bytes.iter().position(|b| *b == 0).unwrap_or(8);
+            let name = String::from_utf8_lossy(&name_bytes[..name_end]).into_owned();
+            let section = Section {
+                name,
+                virtual_size: u32le(record, 8)?,
+                virtual_address: u32le(record, 12)?,
+                raw_size: u32le(record, 16)?,
+                raw_ptr: u32le(record, 20)?,
+                characteristics: u32le(record, 36)?,
+            };
+            let virtual_size = section.virtual_size;
+            if virtual_size > 0 {
+                if section.virtual_address % section_alignment != 0 {
+                    return Err(format!("{} VirtualAddress is not SectionAlignment-aligned", section.name));
+                }
+                let vend = checked_u32_end(section.virtual_address, virtual_size, "section virtual")?;
+                if section.virtual_address < size_headers || vend > size_image {
+                    return Err(format!("{} virtual range overlaps headers or exceeds SizeOfImage", section.name));
+                }
+                virtual_ranges.push((section.virtual_address, vend, section.name.clone()));
+            }
+            if section.raw_size > 0 {
+                if section.raw_ptr == 0 || section.raw_ptr % file_alignment != 0 {
+                    return Err(format!("{} PointerToRawData is not FileAlignment-aligned", section.name));
+                }
+                let rend = checked_u32_end(section.raw_ptr, section.raw_size, "section raw")?;
+                if rend as u64 > bytes.len() as u64 || section.raw_ptr < size_headers {
+                    return Err(format!("{} raw range overlaps headers or exceeds file", section.name));
+                }
+                raw_ranges.push((section.raw_ptr, rend, section.name.clone()));
+            }
+            sections.push(section);
+        }
+        virtual_ranges.sort_by_key(|r| r.0);
+        for pair in virtual_ranges.windows(2) {
+            if pair[1].0 < pair[0].1 {
+                return Err(format!("overlapping virtual sections {} and {}", pair[0].2, pair[1].2));
+            }
+        }
+        raw_ranges.sort_by_key(|r| r.0);
+        for pair in raw_ranges.windows(2) {
+            if pair[1].0 < pair[0].1 {
+                return Err(format!("overlapping raw sections {} and {}", pair[0].2, pair[1].2));
+            }
+        }
+        let max_virtual_end = virtual_ranges.iter().map(|r| r.1).max().unwrap_or(size_headers);
+        let required_image = align_up(max_virtual_end.max(size_headers), section_alignment, "image")?;
+        if size_image < required_image {
+            return Err(format!("SizeOfImage {size_image:#x} is smaller than required {required_image:#x}"));
+        }
+        if entry_rva != 0 && entry_rva >= size_image {
+            return Err(format!("entrypoint RVA {entry_rva:#x} is outside SizeOfImage"));
+        }
+
+        let pe = Self { bytes, image_base, entry_rva, size_image, size_headers, sections, directories,
+            section_alignment, file_alignment };
+        pe.validate_directories()?;
+        Ok(pe)
+    }
+
+    fn validate_directories(&self) -> Result<(), String> {
+        for (index, &(address, size)) in self.directories.iter().enumerate() {
+            if address == 0 && size == 0 { continue; }
+            if address == 0 || size == 0 {
+                return Err(format!("data directory {index} has inconsistent address/size"));
+            }
+            if index == 4 {
+                let start = usize::try_from(address).map_err(|_| "security directory offset overflow")?;
+                let length = usize::try_from(size).map_err(|_| "security directory size overflow")?;
+                slice_at(self.bytes, start, length, "security directory")?;
+            } else {
+                self.rva_range(address, size)?;
             }
         }
         Ok(())
     }
-    fn dir(&self, i: usize) -> (u32, u32) {
-        self.directories.get(i).copied().unwrap_or((0, 0))
+
+    fn dir(&self, index: usize) -> (u32, u32) {
+        self.directories.get(index).copied().unwrap_or((0, 0))
     }
-    fn rva(&self, r: u32) -> Result<usize, String> {
-        if r < self.size_headers && (r as usize) < self.bytes.len() {
-            return Ok(r as usize);
+
+    fn rva_range(&self, rva: u32, length: u32) -> Result<usize, String> {
+        let end = checked_u32_end(rva, length, "RVA")?;
+        if length == 0 { return Err("zero-length RVA translation is not a byte range".into()); }
+        if end <= self.size_headers {
+            let start = usize::try_from(rva).map_err(|_| "header RVA does not fit host")?;
+            slice_at(self.bytes, start, length as usize, "header RVA")?;
+            return Ok(start);
         }
-        for s in &self.sections {
-            let span = s.virtual_size.max(s.raw_size);
-            if r >= s.virtual_address && r < s.virtual_address.saturating_add(span) {
-                let d = r - s.virtual_address;
-                if d >= s.raw_size {
-                    return Err(format!("RVA {r:#x} is zero-fill in {}", s.name));
-                }
-                let x = s.raw_ptr.checked_add(d).ok_or("RVA overflow")? as usize;
-                if x >= self.bytes.len() {
-                    return Err("RVA outside file".into());
-                }
-                return Ok(x);
+        let mut found = None;
+        for section in &self.sections {
+            let file_backed = section.virtual_size.min(section.raw_size);
+            let section_end = checked_u32_end(section.virtual_address, file_backed, "file-backed section")?;
+            if rva >= section.virtual_address && end <= section_end {
+                if found.is_some() { return Err(format!("ambiguous overlapping RVA {rva:#x}")); }
+                let delta = rva - section.virtual_address;
+                let offset = section.raw_ptr.checked_add(delta).ok_or("RVA-to-file offset overflow")?;
+                let offset = usize::try_from(offset).map_err(|_| "file offset does not fit host")?;
+                slice_at(self.bytes, offset, length as usize, "RVA-backed file range")?;
+                found = Some(offset);
             }
         }
-        Err(format!("unmapped RVA {r:#x}"))
+        found.ok_or_else(|| format!("RVA range {rva:#x}..{end:#x} is unmapped, zero-fill, or crosses a section boundary"))
     }
+
+    fn rva(&self, rva: u32) -> Result<usize, String> { self.rva_range(rva, 1) }
+
+    fn rva_cstr(&self, rva: u32, max_len: u32, what: &str) -> Result<String, String> {
+        let end = checked_u32_end(rva, max_len, what)?;
+        let mut limit = max_len;
+        if rva < self.size_headers {
+            limit = limit.min(self.size_headers - rva);
+        } else {
+            let section = self.sections.iter().find(|s| {
+                let backed = s.virtual_size.min(s.raw_size);
+                s.virtual_address <= rva && rva < s.virtual_address.saturating_add(backed)
+            }).ok_or_else(|| format!("{what} RVA {rva:#x} is not file-backed"))?;
+            let backed_end = checked_u32_end(section.virtual_address, section.virtual_size.min(section.raw_size), what)?;
+            limit = limit.min(backed_end - rva);
+        }
+        if limit == 0 { return Err(format!("empty {what} range")); }
+        let offset = self.rva_range(rva, 1)?;
+        let _ = end;
+        cstr_bounded(self.bytes, offset, limit as usize, what)
+    }
+
     fn imports(&self) -> Result<Vec<ImportDll>, String> {
-        let (rva, size) = self.dir(1);
-        let mut out = Vec::new();
-        if rva == 0 || size == 0 {
-            return Ok(out);
-        }
-        let mut d = self.rva(rva)?;
-        for _ in 0..4096 {
-            let oft = u32le(self.bytes, d)?;
-            let nr = u32le(self.bytes, d + 12)?;
-            let ft = u32le(self.bytes, d + 16)?;
-            if oft == 0 && nr == 0 && ft == 0 {
-                return Ok(out);
+        let (directory_rva, directory_size) = self.dir(1);
+        if directory_rva == 0 && directory_size == 0 { return Ok(Vec::new()); }
+        if directory_size < 20 { return Err("import directory is smaller than one descriptor".into()); }
+        let directory_offset = self.rva_range(directory_rva, directory_size)?;
+        let descriptor_count = directory_size / 20;
+        let mut imports = Vec::new();
+        let mut terminated = false;
+        for index in 0..descriptor_count {
+            let delta = index.checked_mul(20).ok_or("import descriptor offset overflow")?;
+            let at = directory_offset.checked_add(delta as usize).ok_or("import descriptor offset overflow")?;
+            let descriptor = slice_at(self.bytes, at, 20, "import descriptor")?;
+            let oft = u32le(descriptor, 0)?;
+            let name_rva = u32le(descriptor, 12)?;
+            let first_thunk = u32le(descriptor, 16)?;
+            if descriptor.iter().all(|b| *b == 0) {
+                terminated = true;
+                break;
             }
-            let name = cstr(self.bytes, self.rva(nr)?)?;
-            let tr = if oft != 0 { oft } else { ft };
+            if name_rva == 0 || first_thunk == 0 {
+                return Err(format!("import descriptor {index} has null name or FirstThunk"));
+            }
+            let name = self.rva_cstr(name_rva, 4096, "import DLL name")?;
+            let lookup_rva = if oft == 0 { first_thunk } else { oft };
             let mut symbols = Vec::new();
-            let mut ended = false;
-            for i in 0..65536u32 {
-                let rr = tr
-                    .checked_add(i.checked_mul(4).ok_or("thunk overflow")?)
-                    .ok_or("thunk RVA overflow")?;
-                let v = u32le(self.bytes, self.rva(rr)?)?;
-                if v == 0 {
-                    ended = true;
-                    break;
-                }
-                if v & 0x80000000 != 0 {
-                    symbols.push(Symbol::Ordinal((v & 0xffff) as u16))
+            let mut thunk_terminated = false;
+            for thunk_index in 0..MAX_IMPORT_THUNKS {
+                let offset = thunk_index.checked_mul(4).ok_or("import thunk offset overflow")?;
+                let lookup_slot = lookup_rva.checked_add(offset).ok_or("import lookup RVA overflow")?;
+                let lookup_file = self.rva_range(lookup_slot, 4)?;
+                let value = u32le(self.bytes, lookup_file)?;
+                let iat_slot = first_thunk.checked_add(offset).ok_or("IAT RVA overflow")?;
+                self.rva_range(iat_slot, 4)?;
+                if value == 0 { thunk_terminated = true; break; }
+                if value & 0x8000_0000 != 0 {
+                    if value & 0x7fff_0000 != 0 {
+                        return Err(format!("import {name} thunk {thunk_index} has reserved ordinal bits set"));
+                    }
+                    symbols.push(Symbol::Ordinal((value & 0xffff) as u16));
                 } else {
-                    let no = self.rva(v)?;
-                    symbols.push(Symbol::Name(cstr(self.bytes, no + 2)?))
+                    let hint_name = self.rva_range(value, 2)?;
+                    let name_rva = value.checked_add(2).ok_or("import name RVA overflow")?;
+                    let symbol_name = self.rva_cstr(name_rva, 4096, "import symbol name")?;
+                    let _hint = u16le(self.bytes, hint_name)?;
+                    symbols.push(Symbol::Name(symbol_name));
                 }
             }
-            if !ended {
-                return Err(format!("unterminated import thunk table: {name}"));
-            }
-            out.push(ImportDll { name, first_thunk_rva: ft, symbols });
-            d += 20;
+            if !thunk_terminated { return Err(format!("unterminated import thunk table: {name}")); }
+            imports.push(ImportDll { name, first_thunk_rva: first_thunk, symbols });
         }
-        Err("import descriptor table did not terminate".into())
+        if !terminated { return Err("import descriptor table has no terminator within directory size".into()); }
+        Ok(imports)
     }
+
     fn export_ordinal(&self, ordinal: u16) -> Result<ExportResolution, String> {
-        let (rva, size) = self.dir(0);
-        if rva == 0 || size == 0 {
-            return Err("DLL has no export directory".into());
+        let (directory_rva, directory_size) = self.dir(0);
+        if directory_rva == 0 && directory_size == 0 { return Err("DLL has no export directory".into()); }
+        if directory_size < 40 { return Err("export directory is smaller than IMAGE_EXPORT_DIRECTORY".into()); }
+        let directory_end = checked_u32_end(directory_rva, directory_size, "export directory")?;
+        let directory_offset = self.rva_range(directory_rva, directory_size)?;
+        let header = slice_at(self.bytes, directory_offset, 40, "export directory header")?;
+        let base = u32le(header, 16)?;
+        let function_count = u32le(header, 20)?;
+        let name_count = u32le(header, 24)?;
+        let functions_rva = u32le(header, 28)?;
+        let names_rva = u32le(header, 32)?;
+        let ordinals_rva = u32le(header, 36)?;
+        if function_count > 1_000_000 || name_count > 1_000_000 { return Err("export table count exceeds safety limit".into()); }
+        let function_bytes = function_count.checked_mul(4).ok_or("export function table size overflow")?;
+        let name_bytes = name_count.checked_mul(4).ok_or("export name table size overflow")?;
+        let ordinal_bytes = name_count.checked_mul(2).ok_or("export ordinal table size overflow")?;
+        let function_offset = if function_bytes == 0 { return Err("export function table is empty".into()); } else { self.rva_range(functions_rva, function_bytes)? };
+        let name_offset = if name_bytes == 0 { None } else { Some(self.rva_range(names_rva, name_bytes)?) };
+        let ordinal_offset = if ordinal_bytes == 0 { None } else { Some(self.rva_range(ordinals_rva, ordinal_bytes)?) };
+        let index = (ordinal as u32).checked_sub(base).ok_or_else(|| format!("ordinal {ordinal} below export base {base}"))?;
+        if index >= function_count { return Err(format!("ordinal {ordinal} outside export range")); }
+        let function_rva = u32le(self.bytes, function_offset + index as usize * 4)?;
+        if function_rva == 0 { return Err(format!("ordinal {ordinal} is an empty export slot")); }
+        if function_rva >= directory_rva && function_rva < directory_end {
+            let remaining = directory_end - function_rva;
+            return Ok(ExportResolution::Forwarder(self.rva_cstr(function_rva, remaining, "export forwarder")?));
         }
-        let o = self.rva(rva)?;
-        let base = u32le(self.bytes, o + 16)?;
-        let nf = u32le(self.bytes, o + 20)?;
-        let nn = u32le(self.bytes, o + 24)?;
-        let funcs = u32le(self.bytes, o + 28)?;
-        let names = u32le(self.bytes, o + 32)?;
-        let ords = u32le(self.bytes, o + 36)?;
-        let idx = (ordinal as u32)
-            .checked_sub(base)
-            .ok_or_else(|| format!("ordinal {ordinal} below export base {base}"))?;
-        if idx >= nf {
-            return Err(format!(
-                "ordinal {ordinal} outside export range base={base} functions={nf}"
-            ));
-        }
-        let fr = u32le(self.bytes, self.rva(funcs)? + (idx as usize) * 4)?;
-        if fr == 0 {
-            return Err(format!("ordinal {ordinal} is an empty export slot"));
-        }
-        let end = rva.saturating_add(size);
-        if fr >= rva && fr < end {
-            return Ok(ExportResolution::Forwarder(cstr(
-                self.bytes,
-                self.rva(fr)?,
-            )?));
-        }
-        for i in 0..nn {
-            let nr = u32le(self.bytes, self.rva(names)? + (i as usize) * 4)?;
-            let oi = u16le(self.bytes, self.rva(ords)? + (i as usize) * 2)? as u32;
-            if oi == idx {
-                return Ok(ExportResolution::Named(cstr(self.bytes, self.rva(nr)?)?));
+        if let (Some(names_at), Some(ordinals_at)) = (name_offset, ordinal_offset) {
+            for i in 0..name_count {
+                let name_rva = u32le(self.bytes, names_at + i as usize * 4)?;
+                let name = self.rva_cstr(name_rva, 4096, "export name")?;
+                let ordinal_index = u16le(self.bytes, ordinals_at + i as usize * 2)? as u32;
+                if ordinal_index >= function_count { return Err("export name ordinal index exceeds function table".into()); }
+                if ordinal_index == index { return Ok(ExportResolution::Named(name)); }
             }
         }
-        Ok(ExportResolution::OrdinalOnly { ordinal, rva: fr })
+        Ok(ExportResolution::OrdinalOnly { ordinal, rva: function_rva })
     }
 }
 #[derive(Debug)]
