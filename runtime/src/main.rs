@@ -1,5 +1,6 @@
 mod compat;
 mod image;
+mod iat;
 
 use compat::{ExportBinding, ImportRegistry, ImportSymbol, ProviderKind, ResolveError};
 use image::MappedImage;
@@ -22,6 +23,8 @@ enum Symbol {
 #[derive(Debug, Clone)]
 struct ImportDll {
     name: String,
+    lookup_rva: u32,
+    first_thunk_rva: u32,
     symbols: Vec<Symbol>,
 }
 struct Pe<'a> {
@@ -189,7 +192,7 @@ impl<'a> Pe<'a> {
             if !ended {
                 return Err(format!("unterminated import thunk table: {name}"));
             }
-            out.push(ImportDll { name, symbols });
+            out.push(ImportDll { name, lookup_rva: tr, first_thunk_rva: ft, symbols });
             d += 20;
         }
         Err("import descriptor table did not terminate".into())
@@ -360,7 +363,35 @@ fn main() -> Result<(), String> {
     let first = a
         .next()
         .ok_or("usage: recoil-runtime analyze <exe> [--manifest path] [--exports DLL=path]")?;
-    let path = if first == "map-pe" {
+    let path = if first == "plan-iat" {
+        let pe_path = a.next().ok_or("usage: recoil-runtime plan-iat <exe>")?;
+        if a.next().is_some() {
+            return Err("usage: recoil-runtime plan-iat <exe>".into());
+        }
+        let file = fs::read(&pe_path).map_err(|e| format!("cannot read {pe_path}: {e}"))?;
+        let pe = Pe::parse(&file)?;
+        let mapped = MappedImage::from_pe(&pe)?;
+        let registry = ImportRegistry::new();
+        let report = iat::inspect(&pe, &mapped, &registry)?;
+        println!("RECOIL IAT BINDING PLAN");
+        println!("Source: {}", Path::new(&pe_path).display());
+        println!("Imported modules: {}", report.module_count);
+        println!("IAT slots inspected: {}", report.slot_count);
+        println!("Provider bindings available: {}", report.resolved_count);
+        println!("Unresolved imports: {}", report.unresolved_count);
+        println!("Invalid IAT slots: {}", report.invalid_slot_count);
+        for entry in &report.entries {
+            if let Some(reason) = &entry.unresolved_reason {
+                println!("BLOCKED {}!{} at RVA {:#010x}: {}", entry.module, entry.symbol, entry.slot_rva, reason);
+            }
+        }
+        if report.invalid_slot_count > 0 || report.unresolved_count > 0 {
+            println!("Status: BLOCKED; no IAT entries were modified.");
+        } else {
+            println!("Status: READY TO BIND; this command is inspection-only and did not modify the IAT.");
+        }
+        return Ok(());
+    } else if first == "map-pe" {
         let pe_path = a.next().ok_or("usage: recoil-runtime map-pe <exe> [--dump path]")?;
         let mut dump_path: Option<String> = None;
         while let Some(arg) = a.next() {
