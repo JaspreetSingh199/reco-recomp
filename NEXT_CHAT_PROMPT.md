@@ -213,3 +213,21 @@ A deliberately narrow bootstrap interpreter is now part of the implementation:
 - The current stack is intentionally a shadow-value stack, not guest-addressable RAM. FS/TEB/SEH, memory operands, calls, imports, and full x86 semantics are not implemented. This is a controlled execution-boundary MVP, not a claim that the game can boot.
 
 The added CPU unit tests cover the supported prologue semantics, fail-closed unsupported-opcode stopping, and executable-section fetch enforcement. Verify locally with `cargo fmt --check`, `cargo test`, `cargo build --release`, and the `boot-probe` command before expanding the instruction set.
+
+## First local guest execution probe — verified 2026-12-20
+
+The user ran the first retail executable probe from the active `reco-recomp` folder on `runtime/v0-bootstrap` at commit `4ca2370`.
+
+Observed:
+- `cargo build --release` succeeded.
+- `boot-probe` successfully parsed and mapped the retail Recoil.exe, then executed five supported instructions.
+- Entry VA: `0x004c6140`; stopped at EIP `0x004c614f` on unsupported opcode `0x64` (FS prefix), preserving guest state.
+- ESP `0x7fffeff0`, EBP `0x7fffeffc`, four shadow-stack values.
+- This confirms the first real retail guest instruction execution in our Rust interpreter. It does not mean the game boots; imports, guest RAM stack, FS/TEB/SEH, and API calls remain unimplemented.
+
+Local validation also exposed:
+- `cargo fmt --check` fails because committed Rust files need standard rustfmt formatting.
+- `cargo test` ran 18 tests: 17 passed, one failed. The failing prologue test asked the CPU to run 8 instructions even though its fixture contains only 4 supported instructions; after those 4, the zero-filled next byte correctly triggers unsupported opcode 0. The test budget is corrected to 4 in the next commit.
+- Rust dead-code warnings are non-fatal.
+
+Next: pull the test-budget fix, run `cargo fmt` to format the active checkout, then rerun formatting check, tests, release build, and `boot-probe`. Preserve the old `reco-recomp_` checkout unchanged.
