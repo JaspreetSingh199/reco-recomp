@@ -2,7 +2,7 @@
 //! execution boundary. Unsupported instructions stop cleanly; this is not a
 //! general-purpose 80386 emulator yet.
 
-use super::{dispatch::{CrtState, DispatchError, GuestCallFrame, GuestCallRegistry, ImportIdentity, ProviderReturn, CRT_FMODE_GUEST_ADDRESS, CRT_COMMODE_GUEST_ADDRESS, CRT_ADJUST_FDIV_GUEST_ADDRESS}, image::MappedImage, Pe};
+use super::{dispatch::{CrtState, DispatchError, GuestCallFrame, GuestCallRegistry, ImportIdentity, InternalProvider, ProviderReturn, CRT_FMODE_GUEST_ADDRESS, CRT_COMMODE_GUEST_ADDRESS, CRT_ADJUST_FDIV_GUEST_ADDRESS}, image::MappedImage, Pe};
 use std::collections::BTreeMap;
 use std::{fs, path::Path};
 
@@ -356,6 +356,32 @@ impl Cpu {
                 self.adjust_esp(4)?;
                 self.state.eip = return_address;
             }
+            0x85 => {
+                // TEST EAX,EAX. The bootstrap branch immediately following it
+                // depends on ZF; clear CF/OF and set ZF from the zero result.
+                let modrm = self.fetch_u8(mapped, next)?;
+                if modrm != 0xc0 {
+                    return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode }));
+                }
+                self.state.eflags &= !((1 << 0) | (1 << 6) | (1 << 11));
+                if self.state.eax == 0 {
+                    self.state.eflags |= 1 << 6;
+                }
+                self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+            }
+            0x75 => {
+                // JNZ rel8. Only the observed short form is supported.
+                let displacement = self.fetch_u8(mapped, next)? as i8 as i32;
+                let fallthrough = next.checked_add(1).ok_or("EIP overflow")?;
+                let target = if self.state.eflags & (1 << 6) == 0 {
+                    let value = i64::from(fallthrough) + i64::from(displacement);
+                    u32::try_from(value).map_err(|_| "JNZ target outside PE32 address space")?
+                } else {
+                    fallthrough
+                };
+                mapped.read_executable_va(target, 1)?;
+                self.state.eip = target;
+            }
             0xa1 => {
                 // MOV EAX, DWORD PTR [absolute] (moffs32).
                 let address = self.fetch_u32(mapped, next)?;
@@ -394,6 +420,13 @@ impl Cpu {
                         .ok_or("call argument offset overflow")?;
                     let address = self.state.esp.checked_add(offset).ok_or("call argument address overflow")?;
                     arguments.push(self.memory.read_u32(address)?);
+                }
+                if registration.implementation == InternalProvider::CrtSetUserMathErr {
+                    let handler = *arguments.first().ok_or("missing __setusermatherr callback argument")?;
+                    if handler != 0 {
+                        mapped.read_executable_va(handler, 1)
+                            .map_err(|error| format!("__setusermatherr callback is not executable: {error}"))?;
+                    }
                 }
                 let frame = GuestCallFrame { return_address, arguments };
                 let result = registry.invoke(identity, target, &frame, crt)
@@ -505,6 +538,7 @@ pub fn probe_file(path: &str, max_steps: usize) -> Result<(), String> {
         bound_slots.len(), callable_bound, data_bound
     );
     println!("CRT app type: {:?}", crt.app_type);
+    println!("CRT user math-error handler: {:?}", crt.user_math_error_handler);
     for (name, address) in [
         ("_fmode", CRT_FMODE_GUEST_ADDRESS),
         ("_commode", CRT_COMMODE_GUEST_ADDRESS),
@@ -671,6 +705,23 @@ mod tests {
         assert_eq!(cpu.run(&mut mapped, 3).unwrap(), StopReason::StepLimit);
         assert_eq!(mapped.read_u32_va(0x0040_200c).unwrap(), 1);
         assert_eq!(cpu.state.eip, 0x0040_101d);
+    }
+
+    #[test]
+    fn test_eax_and_jnz_short_follow_zero_flag() {
+        let mut zero_image = image(&[0x85, 0xc0, 0x75, 0x02, 0x90, 0x90, 0x90]);
+        let mut zero_cpu = Cpu::new(&zero_image, 0x7fff_f000).unwrap();
+        zero_cpu.state.eax = 0;
+        assert_eq!(zero_cpu.run(&mut zero_image, 3).unwrap(), StopReason::StepLimit);
+        assert_eq!(zero_cpu.state.eip, 0x0040_1005);
+        assert_ne!(zero_cpu.state.eflags & (1 << 6), 0);
+
+        let mut nonzero_image = image(&[0x85, 0xc0, 0x75, 0x02, 0x90, 0x90, 0x90]);
+        let mut nonzero_cpu = Cpu::new(&nonzero_image, 0x7fff_f000).unwrap();
+        nonzero_cpu.state.eax = 1;
+        assert_eq!(nonzero_cpu.run(&mut nonzero_image, 2).unwrap(), StopReason::StepLimit);
+        assert_eq!(nonzero_cpu.state.eip, 0x0040_1006);
+        assert_eq!(nonzero_cpu.state.eflags & (1 << 6), 0);
     }
 
     #[test]
