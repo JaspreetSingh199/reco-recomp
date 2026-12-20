@@ -3353,6 +3353,115 @@ pub fn probe_file(
             return Err(error);
         }
     }
+    println!(
+        "DirectDraw state: mode {}x{}x{} surfaces={} primary={:#x} palettes={}",
+        crt.ddraw.display_width,
+        crt.ddraw.display_height,
+        crt.ddraw.display_bpp,
+        crt.ddraw.surfaces.len(),
+        crt.ddraw.primary,
+        crt.ddraw.palettes.len()
+    );
+    for (handle, surface) in &crt.ddraw.surfaces {
+        println!(
+            "DirectDraw surface {handle:#010x}: {}x{} {}bpp pitch={} pixels={:#x} caps={:#x} attached={:?} locked={}",
+            surface.width,
+            surface.height,
+            surface.bpp,
+            surface.pitch,
+            surface.pixels,
+            surface.caps,
+            surface.attached,
+            surface.locked
+        );
+    }
+    if let Some(primary) = crt.ddraw.surfaces.get(&crt.ddraw.primary) {
+        let raw = cpu
+            .memory
+            .read_slice(primary.pixels, (primary.pitch * primary.height) as usize)
+            .map(|slice| slice.to_vec());
+        match raw {
+            Ok(raw) => {
+                let palette: Option<Vec<[u8; 3]>> = if primary.bpp == 8 {
+                    crt.ddraw.palettes.get(&primary.palette).map(|palette| {
+                        palette
+                            .entries
+                            .iter()
+                            .map(|entry| {
+                                [
+                                    ((entry >> 16) & 0xff) as u8,
+                                    ((entry >> 8) & 0xff) as u8,
+                                    (entry & 0xff) as u8,
+                                ]
+                            })
+                            .collect()
+                    })
+                } else {
+                    None
+                };
+                let mut ppm =
+                    Vec::with_capacity((primary.width * primary.height * 3) as usize + 32);
+                ppm.extend_from_slice(
+                    format!("P6\n{} {}\n255\n", primary.width, primary.height).as_bytes(),
+                );
+                let mut nonblack = 0usize;
+                for y in 0..primary.height {
+                    for x in 0..primary.width {
+                        let (r, g, b) = match primary.bpp {
+                            32 => {
+                                let offset = (y * primary.pitch + x * 4) as usize;
+                                (raw[offset + 2], raw[offset + 1], raw[offset])
+                            }
+                            24 => {
+                                let offset = (y * primary.pitch + x * 3) as usize;
+                                (raw[offset + 2], raw[offset + 1], raw[offset])
+                            }
+                            16 => {
+                                let offset = (y * primary.pitch + x * 2) as usize;
+                                let value = u16::from_le_bytes([raw[offset], raw[offset + 1]]);
+                                let r5 = ((value >> 11) & 0x1f) as u8;
+                                let g6 = ((value >> 5) & 0x3f) as u8;
+                                let b5 = (value & 0x1f) as u8;
+                                (
+                                    (r5 << 3) | (r5 >> 2),
+                                    (g6 << 2) | (g6 >> 4),
+                                    (b5 << 3) | (b5 >> 2),
+                                )
+                            }
+                            _ => {
+                                let offset = (y * primary.pitch + x) as usize;
+                                let index = raw[offset] as usize;
+                                if let Some(ref palette) = palette {
+                                    let entry = palette.get(index).copied().unwrap_or([0, 0, 0]);
+                                    (entry[0], entry[1], entry[2])
+                                } else {
+                                    let value = raw[offset];
+                                    (value, value, value)
+                                }
+                            }
+                        };
+                        if r != 0 || g != 0 || b != 0 {
+                            nonblack += 1;
+                        }
+                        ppm.push(r);
+                        ppm.push(g);
+                        ppm.push(b);
+                    }
+                }
+                let path = "/tmp/recoil-frame.ppm";
+                match std::fs::write(path, &ppm) {
+                    Ok(()) => println!(
+                        "Framebuffer: wrote {path} ({}x{}, non-black pixels={nonblack})",
+                        primary.width, primary.height
+                    ),
+                    Err(error) => println!("Framebuffer: failed to write {path}: {error}"),
+                }
+            }
+            Err(error) => println!("Framebuffer: primary surface read failed: {error}"),
+        }
+    } else {
+        println!("Framebuffer: no primary surface");
+    }
     println!("Boundary: executable-section fetch, guest stack RAM, initial TEB/FS:[0], exact IAT identity, registered CRT call/data providers, generic 32-bit ModRM addressing, _initterm callbacks, FF 15 CALL and FF 25 thunk-JMP dispatch; remaining imports and full SEH/API coverage are not implemented.");
     Ok(())
 }

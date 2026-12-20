@@ -273,6 +273,21 @@ pub enum InternalProvider {
     CrtSetMbCp,
     CrtOnexit,
     GdiGetStockObject,
+    GdiCreateCompatibleDC,
+    GdiCreateCompatibleBitmap,
+    GdiCreateFont,
+    GdiGetObject,
+    GdiSelectObjectSemantic,
+    GdiGetDeviceCaps,
+    GdiGetSystemPaletteEntries,
+    GdiBitBlt,
+    GdiStretchBlt,
+    GdiSetTextColor,
+    GdiSetBkMode,
+    GdiSetBkColor,
+    GdiGetTextMetricsA,
+    GdiGetTextExtentPoint32A,
+    UserDrawTextA,
     CrtMalloc,
     CrtCalloc,
     CrtRealloc,
@@ -394,7 +409,41 @@ impl Default for DdrawState {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GdiDc {
+    pub bitmap: u32,
+    pub hwnd: u32,
+    pub is_window_dc: bool,
+    pub font: u32,
+    pub text_color: u32,
+    pub bk_color: u32,
+    pub bk_mode: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GdiBitmap {
+    pub width: i32,
+    pub height: i32,
+    pub bpp: u32,
+    pub pixels: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GdiFont {
+    pub height: i32,
+    pub weight: i32,
+    pub italic: bool,
+    pub facename: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GdiObject {
+    Dc(GdiDc),
+    Bitmap(GdiBitmap),
+    Font(GdiFont),
+    Other,
+}
+
 pub struct CrtState {
     pub app_type: Option<CrtAppType>,
     pub user_math_error_handler: Option<u32>,
@@ -435,6 +484,7 @@ pub struct CrtState {
     pub focused_window: u32,
     pub cursor_show_count: i32,
     pub paint_contexts: BTreeMap<u32, u32>,
+    pub gdi_objects: BTreeMap<u32, GdiObject>,
     pub defer_positions: BTreeMap<u32, Vec<(u32, i32, i32, i32, i32)>>,
     pub menus: BTreeMap<u32, Menu>,
     pub next_menu_handle: u32,
@@ -530,6 +580,7 @@ impl Default for CrtState {
             focused_window: 0,
             cursor_show_count: 0,
             paint_contexts: BTreeMap::new(),
+            gdi_objects: BTreeMap::new(),
             defer_positions: BTreeMap::new(),
             menus: BTreeMap::new(),
             next_menu_handle: 0x7200_0000,
@@ -1901,6 +1952,152 @@ fn push_guest_message(crt: &mut CrtState, hwnd: u32, message: u32, wparam: u32, 
     });
 }
 
+fn gdi_next_handle(crt: &mut CrtState) -> u32 {
+    let handle = crt.next_object_handle;
+    crt.next_object_handle = crt.next_object_handle.saturating_add(4);
+    handle
+}
+
+fn gdi_font_metrics(crt: &CrtState, dc: u32) -> (i32, i32) {
+    let font_height = match crt.gdi_objects.get(&dc) {
+        Some(GdiObject::Dc(state)) => match crt.gdi_objects.get(&state.font) {
+            Some(GdiObject::Font(font)) => font.height.abs().max(8),
+            _ => 16,
+        },
+        _ => 16,
+    };
+    (font_height, (font_height / 2).max(4))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gdi_blit(
+    io: &mut dyn GuestIo,
+    crt: &mut CrtState,
+    dest_hdc: u32,
+    dx: i32,
+    dy: i32,
+    dw: i32,
+    dh: i32,
+    src_hdc: u32,
+    sx: i32,
+    sy: i32,
+    sw: i32,
+    sh: i32,
+) -> Result<(), DispatchError> {
+    if dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 {
+        return Ok(());
+    }
+    let dest_dc = match crt.gdi_objects.get(&dest_hdc) {
+        Some(GdiObject::Dc(dc)) => dc.clone(),
+        _ => {
+            return Err(DispatchError::GuestIo(format!(
+                "blit destination {dest_hdc:#x} is not a DC"
+            )))
+        }
+    };
+    let src_dc = match crt.gdi_objects.get(&src_hdc) {
+        Some(GdiObject::Dc(dc)) => dc.clone(),
+        _ => {
+            return Err(DispatchError::GuestIo(format!(
+                "blit source {src_hdc:#x} is not a DC"
+            )))
+        }
+    };
+    let src_bitmap = match crt.gdi_objects.get(&src_dc.bitmap) {
+        Some(GdiObject::Bitmap(bitmap)) => bitmap.clone(),
+        _ => {
+            return Err(DispatchError::GuestIo(format!(
+                "blit source DC has no bitmap"
+            )))
+        }
+    };
+    let src_bytes = io
+        .read_bytes(
+            src_bitmap.pixels,
+            (src_bitmap.width * src_bitmap.height * 4) as usize,
+        )
+        .map_err(DispatchError::GuestIo)?;
+    let dest_bitmap = match crt.gdi_objects.get(&dest_dc.bitmap) {
+        Some(GdiObject::Bitmap(bitmap)) => Some(bitmap.clone()),
+        _ => None,
+    };
+    let primary = if dest_dc.is_window_dc {
+        crt.ddraw.surfaces.get(&crt.ddraw.primary).cloned()
+    } else {
+        None
+    };
+    // Clip to destination bounds.
+    let (dest_w, dest_h) = if let Some(bitmap) = &dest_bitmap {
+        (bitmap.width, bitmap.height)
+    } else if let Some(surface) = &primary {
+        (surface.width as i32, surface.height as i32)
+    } else {
+        return Ok(());
+    };
+    let x0 = dx.max(0);
+    let y0 = dy.max(0);
+    let x1 = (dx + dw).min(dest_w);
+    let y1 = (dy + dh).min(dest_h);
+    if x1 <= x0 || y1 <= y0 {
+        return Ok(());
+    }
+    let sample = |x: i32, y: i32| -> [u8; 4] {
+        let px =
+            (sx + ((x - dx) as i64 * sw as i64 / dw as i64) as i32).clamp(0, src_bitmap.width - 1);
+        let py =
+            (sy + ((y - dy) as i64 * sh as i64 / dh as i64) as i32).clamp(0, src_bitmap.height - 1);
+        let offset = ((py * src_bitmap.width + px) * 4) as usize;
+        [
+            src_bytes[offset],
+            src_bytes[offset + 1],
+            src_bytes[offset + 2],
+            src_bytes[offset + 3],
+        ]
+    };
+    if let Some(bitmap) = dest_bitmap {
+        let mut rows = Vec::new();
+        for y in y0..y1 {
+            let mut row = Vec::with_capacity(((x1 - x0) * 4) as usize);
+            for x in x0..x1 {
+                row.extend_from_slice(&sample(x, y));
+            }
+            rows.push((y, row));
+        }
+        for (y, row) in rows {
+            let offset = (y * bitmap.width + x0) * 4;
+            io.write_bytes(bitmap.pixels + offset as u32, &row)
+                .map_err(DispatchError::GuestIo)?;
+        }
+    } else if let Some(mut surface) = primary {
+        let bpp_bytes = ddraw_bpp_bytes(surface.bpp)?;
+        let mut rows = Vec::new();
+        for y in y0..y1 {
+            let mut row = Vec::with_capacity(((x1 - x0) as usize) * bpp_bytes as usize);
+            for x in x0..x1 {
+                let [b, g, r, _] = sample(x, y);
+                match surface.bpp {
+                    32 => row.extend_from_slice(&[b, g, r, 0]),
+                    16 => {
+                        let value =
+                            (((r as u16 >> 3) << 11) | ((g as u16 >> 2) << 5) | (b as u16 >> 3))
+                                .to_le_bytes();
+                        row.extend_from_slice(&value);
+                    }
+                    _ => row.push(g),
+                }
+            }
+            rows.push((y, row));
+        }
+        for (y, row) in rows {
+            let offset = y as u32 * surface.pitch + x0 as u32 * bpp_bytes;
+            io.write_bytes(surface.pixels + offset, &row)
+                .map_err(DispatchError::GuestIo)?;
+        }
+        crt.ddraw.surfaces.insert(crt.ddraw.primary, surface);
+    }
+    Ok(())
+}
+
 fn seed_synthetic_messages(crt: &mut CrtState) {
     if crt.synthetic_messages_sent {
         return;
@@ -3068,11 +3265,136 @@ impl GuestCallRegistry {
                 Ok(ProviderReturn::U32(u32::from(removed)))
             }
             InternalProvider::UserFindWindowA => Ok(ProviderReturn::U32(0)),
-            InternalProvider::UserLoadIconA
-            | InternalProvider::UserLoadCursorA
-            | InternalProvider::GdiLoadBitmapA => {
+            InternalProvider::UserLoadIconA | InternalProvider::UserLoadCursorA => {
                 let handle = crt.next_object_handle;
                 crt.next_object_handle = crt.next_object_handle.saturating_add(4);
+                Ok(ProviderReturn::U32(handle))
+            }
+            InternalProvider::GdiLoadBitmapA => {
+                let module = frame.arguments[0];
+                let base = if module == 0 {
+                    crt.main_module_base
+                } else {
+                    module
+                };
+                let key = ResourceKey::from_guest(io, frame.arguments[1])?;
+                let Some((data_rva, size)) = find_pe_resource(io, base, &ResourceKey::Id(2), &key)?
+                else {
+                    return Ok(ProviderReturn::U32(0));
+                };
+                if size < 40 {
+                    return Err(DispatchError::GuestIo("bitmap resource too small".into()));
+                }
+                let data = base
+                    .checked_add(data_rva)
+                    .ok_or_else(|| DispatchError::GuestIo("bitmap resource overflow".into()))?;
+                let raw = io
+                    .read_bytes(data, size as usize)
+                    .map_err(DispatchError::GuestIo)?;
+                let width = i32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
+                let raw_height = i32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]);
+                let bit_count = u16::from_le_bytes([raw[14], raw[15]]) as u32;
+                let compression = u32::from_le_bytes([raw[16], raw[17], raw[18], raw[19]]);
+                let colors_used = u32::from_le_bytes([raw[32], raw[33], raw[34], raw[35]]);
+                if width <= 0
+                    || raw_height == 0
+                    || compression != 0
+                    || !matches!(bit_count, 1 | 4 | 8 | 16 | 24 | 32)
+                {
+                    return Err(DispatchError::GuestIo(format!(
+                        "unsupported bitmap resource {width}x{raw_height} {bit_count}bpp compression={compression}"
+                    )));
+                }
+                let height = raw_height.abs();
+                let bottom_up = raw_height > 0;
+                let header_size = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+                let palette_count = if bit_count <= 8 {
+                    if colors_used == 0 {
+                        1usize << bit_count
+                    } else {
+                        colors_used as usize
+                    }
+                } else if colors_used > 0 {
+                    colors_used as usize
+                } else {
+                    0
+                };
+                let palette_offset = header_size;
+                let pixel_offset = palette_offset + palette_count * 4;
+                let row_stride = (((width as usize) * bit_count as usize + 31) / 32) * 4;
+                if pixel_offset + row_stride * height as usize > raw.len() {
+                    return Err(DispatchError::GuestIo("truncated bitmap resource".into()));
+                }
+                let total = (width as u32) * (height as u32) * 4;
+                let pixels = io.allocate(total).map_err(DispatchError::GuestIo)?;
+                let mut output = vec![0u8; total as usize];
+                for y in 0..height as usize {
+                    let src_y = if bottom_up {
+                        height as usize - 1 - y
+                    } else {
+                        y
+                    };
+                    let row = &raw[pixel_offset + src_y * row_stride..];
+                    for x in 0..width as usize {
+                        let out = (y * width as usize + x) * 4;
+                        let (b, g, r) = match bit_count {
+                            32 => (row[x * 4], row[x * 4 + 1], row[x * 4 + 2]),
+                            24 => (row[x * 3], row[x * 3 + 1], row[x * 3 + 2]),
+                            16 => {
+                                let value = u16::from_le_bytes([row[x * 2], row[x * 2 + 1]]);
+                                let r5 = ((value >> 10) & 0x1f) as u8;
+                                let g5 = ((value >> 5) & 0x1f) as u8;
+                                let b5 = (value & 0x1f) as u8;
+                                (
+                                    (b5 << 3) | (b5 >> 2),
+                                    (g5 << 3) | (g5 >> 2),
+                                    (r5 << 3) | (r5 >> 2),
+                                )
+                            }
+                            8 | 4 | 1 => {
+                                let index = match bit_count {
+                                    8 => row[x] as usize,
+                                    4 => {
+                                        let byte = row[x / 2];
+                                        if x % 2 == 0 {
+                                            (byte >> 4) as usize
+                                        } else {
+                                            (byte & 0xf) as usize
+                                        }
+                                    }
+                                    _ => {
+                                        let byte = row[x / 8];
+                                        if byte & (0x80 >> (x % 8)) != 0 {
+                                            1
+                                        } else {
+                                            0
+                                        }
+                                    }
+                                };
+                                let entry =
+                                    palette_offset + index.min(palette_count.saturating_sub(1)) * 4;
+                                (raw[entry], raw[entry + 1], raw[entry + 2])
+                            }
+                            _ => (0, 0, 0),
+                        };
+                        output[out] = b;
+                        output[out + 1] = g;
+                        output[out + 2] = r;
+                        output[out + 3] = 0xff;
+                    }
+                }
+                io.write_bytes(pixels, &output)
+                    .map_err(DispatchError::GuestIo)?;
+                let handle = gdi_next_handle(crt);
+                crt.gdi_objects.insert(
+                    handle,
+                    GdiObject::Bitmap(GdiBitmap {
+                        width,
+                        height,
+                        bpp: 32,
+                        pixels,
+                    }),
+                );
                 Ok(ProviderReturn::U32(handle))
             }
             InternalProvider::UserGetSystemMetrics => {
@@ -3116,6 +3438,363 @@ impl GuestCallRegistry {
                 io.write_bytes(buffer, &vec![0u8; capped])
                     .map_err(DispatchError::GuestIo)?;
                 Ok(ProviderReturn::U32(capped as u32))
+            }
+            InternalProvider::GdiCreateCompatibleDC => {
+                let handle = gdi_next_handle(crt);
+                crt.gdi_objects.insert(
+                    handle,
+                    GdiObject::Dc(GdiDc {
+                        bitmap: 0,
+                        hwnd: 0,
+                        is_window_dc: false,
+                        font: 0,
+                        text_color: 0,
+                        bk_color: 0x00ff_ffff,
+                        bk_mode: 2,
+                    }),
+                );
+                Ok(ProviderReturn::U32(handle))
+            }
+            InternalProvider::GdiCreateCompatibleBitmap => {
+                let width = frame.arguments[1] as i32;
+                let height = frame.arguments[2] as i32;
+                if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let size = (width as u32) * (height as u32) * 4;
+                let pixels = io.allocate(size).map_err(DispatchError::GuestIo)?;
+                io.write_bytes(pixels, &vec![0u8; size as usize])
+                    .map_err(DispatchError::GuestIo)?;
+                let handle = gdi_next_handle(crt);
+                crt.gdi_objects.insert(
+                    handle,
+                    GdiObject::Bitmap(GdiBitmap {
+                        width,
+                        height,
+                        bpp: 32,
+                        pixels,
+                    }),
+                );
+                Ok(ProviderReturn::U32(handle))
+            }
+            InternalProvider::GdiCreateFont => {
+                let is_indirect = frame.arguments.len() == 1;
+                let (mut height, mut weight, face) = if is_indirect {
+                    let pointer = frame.arguments[0];
+                    if pointer == 0 {
+                        return Ok(ProviderReturn::U32(0));
+                    }
+                    let raw = io.read_bytes(pointer, 60).map_err(DispatchError::GuestIo)?;
+                    let height = i32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+                    let weight = i32::from_le_bytes([raw[16], raw[17], raw[18], raw[19]]);
+                    let end = raw[28..60].iter().position(|b| *b == 0).unwrap_or(32);
+                    let face = String::from_utf8_lossy(&raw[28..28 + end]).into_owned();
+                    (height, weight, face)
+                } else {
+                    let face_pointer = frame.arguments[13];
+                    let face = if face_pointer != 0 {
+                        read_guest_ascii(io, face_pointer)?
+                    } else {
+                        String::new()
+                    };
+                    (frame.arguments[0] as i32, frame.arguments[4] as i32, face)
+                };
+                if height == 0 {
+                    height = 16;
+                }
+                if weight == 0 {
+                    weight = 400;
+                }
+                let handle = gdi_next_handle(crt);
+                crt.gdi_objects.insert(
+                    handle,
+                    GdiObject::Font(GdiFont {
+                        height,
+                        weight,
+                        italic: false,
+                        facename: face,
+                    }),
+                );
+                Ok(ProviderReturn::U32(handle))
+            }
+            InternalProvider::GdiGetObject => {
+                let object = frame.arguments[0];
+                let size = frame.arguments[1] as usize;
+                let buffer = frame.arguments[2];
+                if object == 0 || buffer == 0 || size == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                match crt.gdi_objects.get(&object).cloned() {
+                    Some(GdiObject::Bitmap(bitmap)) => {
+                        let mut raw = vec![0u8; 24];
+                        raw[4..8].copy_from_slice(&bitmap.width.to_le_bytes());
+                        raw[8..12].copy_from_slice(&bitmap.height.to_le_bytes());
+                        raw[12..16].copy_from_slice(&(bitmap.width * 4).to_le_bytes());
+                        raw[16..18].copy_from_slice(&1u16.to_le_bytes());
+                        raw[18..20].copy_from_slice(&(bitmap.bpp as u16).to_le_bytes());
+                        raw[20..24].copy_from_slice(&bitmap.pixels.to_le_bytes());
+                        let count = size.min(24);
+                        io.write_bytes(buffer, &raw[..count])
+                            .map_err(DispatchError::GuestIo)?;
+                        Ok(ProviderReturn::U32(count as u32))
+                    }
+                    Some(GdiObject::Font(font)) => {
+                        let mut raw = vec![0u8; 60];
+                        raw[0..4].copy_from_slice(&font.height.to_le_bytes());
+                        raw[16..20].copy_from_slice(&font.weight.to_le_bytes());
+                        let bytes = font.facename.as_bytes();
+                        let count = bytes.len().min(31);
+                        raw[28..28 + count].copy_from_slice(&bytes[..count]);
+                        let count = size.min(60);
+                        io.write_bytes(buffer, &raw[..count])
+                            .map_err(DispatchError::GuestIo)?;
+                        Ok(ProviderReturn::U32(count as u32))
+                    }
+                    _ => {
+                        io.write_bytes(buffer, &vec![0u8; size.min(64)])
+                            .map_err(DispatchError::GuestIo)?;
+                        Ok(ProviderReturn::U32(size.min(64) as u32))
+                    }
+                }
+            }
+            InternalProvider::GdiSelectObjectSemantic => {
+                let hdc = frame.arguments[0];
+                let object = frame.arguments[1];
+                let Some(GdiObject::Dc(dc)) = crt.gdi_objects.get(&hdc).cloned() else {
+                    return Ok(ProviderReturn::U32(0));
+                };
+                let mut updated = dc;
+                let old = match crt.gdi_objects.get(&object) {
+                    Some(GdiObject::Bitmap(_)) => {
+                        let previous = updated.bitmap;
+                        updated.bitmap = object;
+                        previous
+                    }
+                    Some(GdiObject::Font(_)) => {
+                        let previous = updated.font;
+                        updated.font = object;
+                        previous
+                    }
+                    Some(GdiObject::Other) => 0,
+                    _ => return Ok(ProviderReturn::U32(0)),
+                };
+                crt.gdi_objects.insert(hdc, GdiObject::Dc(updated));
+                Ok(ProviderReturn::U32(old))
+            }
+            InternalProvider::GdiGetDeviceCaps => {
+                let hdc = frame.arguments[0];
+                if !matches!(crt.gdi_objects.get(&hdc), Some(GdiObject::Dc(_))) {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let index = frame.arguments[1];
+                let value = match index {
+                    8 | 10 => 1024, // HORZRES/VERTRES
+                    12 => 32,       // BITSPIXEL
+                    14 => 1,        // PLANES
+                    30 => 256,      // PALETTESIZE
+                    38 => 0,        // RASTERCAPS
+                    88 | 90 => 96,  // LOGPIXELSX/Y
+                    _ => 0,
+                };
+                Ok(ProviderReturn::U32(value))
+            }
+            InternalProvider::GdiGetSystemPaletteEntries => {
+                let entries = frame.arguments[2] as usize;
+                let pointer = frame.arguments[3];
+                let count = entries.min(256);
+                if pointer != 0 {
+                    io.write_bytes(pointer, &vec![0u8; count * 4])
+                        .map_err(DispatchError::GuestIo)?;
+                }
+                Ok(ProviderReturn::U32(count as u32))
+            }
+            InternalProvider::GdiBitBlt | InternalProvider::GdiStretchBlt => {
+                let is_stretch = registration.implementation == InternalProvider::GdiStretchBlt;
+                let rop = if is_stretch {
+                    frame.arguments[10]
+                } else {
+                    frame.arguments[8]
+                };
+                if rop & 0x00ff_ffff != 0x00cc_0020 {
+                    return Err(DispatchError::GuestIo(format!(
+                        "unimplemented GDI blit rop {rop:#010x}"
+                    )));
+                }
+                if is_stretch {
+                    gdi_blit(
+                        io,
+                        crt,
+                        frame.arguments[0],
+                        frame.arguments[1] as i32,
+                        frame.arguments[2] as i32,
+                        frame.arguments[3] as i32,
+                        frame.arguments[4] as i32,
+                        frame.arguments[5],
+                        frame.arguments[6] as i32,
+                        frame.arguments[7] as i32,
+                        frame.arguments[8] as i32,
+                        frame.arguments[9] as i32,
+                    )?;
+                } else {
+                    gdi_blit(
+                        io,
+                        crt,
+                        frame.arguments[0],
+                        frame.arguments[1] as i32,
+                        frame.arguments[2] as i32,
+                        frame.arguments[3] as i32,
+                        frame.arguments[4] as i32,
+                        frame.arguments[5],
+                        frame.arguments[6] as i32,
+                        frame.arguments[7] as i32,
+                        frame.arguments[3] as i32,
+                        frame.arguments[4] as i32,
+                    )?;
+                }
+                Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::GdiSetTextColor => {
+                let hdc = frame.arguments[0];
+                let color = frame.arguments[1];
+                let Some(GdiObject::Dc(mut dc)) = crt.gdi_objects.get(&hdc).cloned() else {
+                    return Ok(ProviderReturn::U32(0xffff_ffff));
+                };
+                let previous = dc.text_color;
+                dc.text_color = color;
+                crt.gdi_objects.insert(hdc, GdiObject::Dc(dc));
+                Ok(ProviderReturn::U32(previous))
+            }
+            InternalProvider::GdiSetBkColor => {
+                let hdc = frame.arguments[0];
+                let color = frame.arguments[1];
+                let Some(GdiObject::Dc(mut dc)) = crt.gdi_objects.get(&hdc).cloned() else {
+                    return Ok(ProviderReturn::U32(0xffff_ffff));
+                };
+                let previous = dc.bk_color;
+                dc.bk_color = color;
+                crt.gdi_objects.insert(hdc, GdiObject::Dc(dc));
+                Ok(ProviderReturn::U32(previous))
+            }
+            InternalProvider::GdiSetBkMode => {
+                let hdc = frame.arguments[0];
+                let mode = frame.arguments[1] as i32;
+                let Some(GdiObject::Dc(mut dc)) = crt.gdi_objects.get(&hdc).cloned() else {
+                    return Ok(ProviderReturn::U32(0));
+                };
+                let previous = dc.bk_mode;
+                dc.bk_mode = mode;
+                crt.gdi_objects.insert(hdc, GdiObject::Dc(dc));
+                Ok(ProviderReturn::U32(previous as u32))
+            }
+            InternalProvider::GdiGetTextMetricsA => {
+                let hdc = frame.arguments[0];
+                let pointer = frame.arguments[1];
+                if pointer == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let (height, width) = gdi_font_metrics(crt, hdc);
+                let mut raw = vec![0u8; 56];
+                let fields: [(usize, i32); 7] = [
+                    (0, height),
+                    (4, height - (height / 4).max(1)),
+                    (8, (height / 4).max(1)),
+                    (12, 0),
+                    (16, 0),
+                    (20, width),
+                    (24, width),
+                ];
+                for (offset, value) in fields {
+                    raw[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+                }
+                raw[28..32].copy_from_slice(&400i32.to_le_bytes());
+                raw[44] = 32;
+                raw[45] = 255;
+                raw[46] = 63;
+                raw[47] = 32;
+                io.write_bytes(pointer, &raw)
+                    .map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::GdiGetTextExtentPoint32A => {
+                let hdc = frame.arguments[0];
+                let text = frame.arguments[1];
+                let count = frame.arguments[2] as usize;
+                let size_pointer = frame.arguments[3];
+                if size_pointer == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let raw = io.read_bytes(text, count).map_err(DispatchError::GuestIo)?;
+                let (height, width) = gdi_font_metrics(crt, hdc);
+                let total_width = raw
+                    .iter()
+                    .map(|byte| {
+                        if *byte == b' ' {
+                            width / 2
+                        } else if *byte == b'i' || *byte == b'l' {
+                            (width * 2) / 3
+                        } else {
+                            width
+                        }
+                    })
+                    .sum::<i32>();
+                io.write_u32(size_pointer, total_width as u32)
+                    .map_err(DispatchError::GuestIo)?;
+                io.write_u32(size_pointer + 4, height as u32)
+                    .map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::UserDrawTextA => {
+                let hdc = frame.arguments[0];
+                let text = frame.arguments[1];
+                let count = frame.arguments[2] as i32;
+                let rect_pointer = frame.arguments[3];
+                let flags = frame.arguments[4];
+                if rect_pointer == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let raw = if count < 0 {
+                    let mut bytes = Vec::new();
+                    let mut cursor = text;
+                    loop {
+                        let byte = io.read_bytes(cursor, 1).map_err(DispatchError::GuestIo)?[0];
+                        if byte == 0 {
+                            break;
+                        }
+                        bytes.push(byte);
+                        cursor = cursor + 1;
+                    }
+                    bytes
+                } else {
+                    io.read_bytes(text, count as usize)
+                        .map_err(DispatchError::GuestIo)?
+                };
+                let lines: Vec<&[u8]> = raw.split(|byte| *byte == b'\n').collect();
+                let (height, width) = gdi_font_metrics(crt, hdc);
+                let mut bounds = ddraw_rect_bounds(io, rect_pointer)?.unwrap_or((0, 0, 0, 0));
+                let line_height = height + 2;
+                let mut max_width = 0i32;
+                for line in &lines {
+                    let w: i32 = line.iter().map(|_| width).sum();
+                    max_width = max_width.max(w);
+                }
+                if flags & 0x0000_0400 != 0 {
+                    bounds.2 = bounds.0 + max_width;
+                    bounds.3 = bounds.1 + line_height * lines.len() as i32;
+                    for (offset, value) in [bounds.0, bounds.1, bounds.2, bounds.3]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        io.write_u32(rect_pointer + offset as u32 * 4, value as u32)
+                            .map_err(DispatchError::GuestIo)?;
+                    }
+                    return Ok(ProviderReturn::U32(
+                        (line_height * lines.len() as i32) as u32,
+                    ));
+                }
+                let _ = &mut bounds;
+                Ok(ProviderReturn::U32(
+                    (line_height * lines.len() as i32) as u32,
+                ))
             }
             InternalProvider::UserGetClassInfoA => Ok(ProviderReturn::U32(0)),
             InternalProvider::UserRegisterClassA => {
@@ -4675,11 +5354,26 @@ impl GuestCallRegistry {
                 if !crt.window_proc.contains_key(&hwnd) {
                     return Ok(ProviderReturn::U32(0));
                 }
-                let handle = crt.next_object_handle;
-                crt.next_object_handle = crt.next_object_handle.saturating_add(4);
+                let handle = gdi_next_handle(crt);
+                crt.gdi_objects.insert(
+                    handle,
+                    GdiObject::Dc(GdiDc {
+                        bitmap: 0,
+                        hwnd,
+                        is_window_dc: true,
+                        font: 0,
+                        text_color: 0,
+                        bk_color: 0x00ff_ffff,
+                        bk_mode: 2,
+                    }),
+                );
                 Ok(ProviderReturn::U32(handle))
             }
-            InternalProvider::UserReleaseDC => Ok(ProviderReturn::U32(1)),
+            InternalProvider::UserReleaseDC => {
+                let hdc = frame.arguments[1];
+                crt.gdi_objects.remove(&hdc);
+                Ok(ProviderReturn::U32(1))
+            }
             InternalProvider::UserClientToScreen | InternalProvider::UserScreenToClient => {
                 let hwnd = frame.arguments[0];
                 let point = frame.arguments[1];
@@ -4783,9 +5477,20 @@ impl GuestCallRegistry {
                 }
                 let (left, top, right, bottom) =
                     crt.window_rect.get(&hwnd).copied().unwrap_or((0, 0, 0, 0));
-                let hdc = crt.next_object_handle;
-                crt.next_object_handle = crt.next_object_handle.saturating_add(4);
+                let hdc = gdi_next_handle(crt);
                 crt.paint_contexts.insert(hdc, hwnd);
+                crt.gdi_objects.insert(
+                    hdc,
+                    GdiObject::Dc(GdiDc {
+                        bitmap: 0,
+                        hwnd,
+                        is_window_dc: true,
+                        font: 0,
+                        text_color: 0,
+                        bk_color: 0x00ff_ffff,
+                        bk_mode: 2,
+                    }),
+                );
                 io.write_bytes(paint_struct, &vec![0u8; 64])
                     .map_err(DispatchError::GuestIo)?;
                 io.write_u32(paint_struct, hdc)
@@ -4810,11 +5515,10 @@ impl GuestCallRegistry {
                 };
                 if hdc != 0 {
                     crt.paint_contexts.remove(&hdc);
-                } else if let Some(hwnd) = crt.window_proc.keys().next().copied() {
-                    let _ = hwnd;
-                    if let Some((&first, _)) = crt.paint_contexts.iter().next() {
-                        crt.paint_contexts.remove(&first);
-                    }
+                    crt.gdi_objects.remove(&hdc);
+                } else if let Some((&first, _)) = crt.paint_contexts.iter().next() {
+                    crt.paint_contexts.remove(&first);
+                    crt.gdi_objects.remove(&first);
                 }
                 Ok(ProviderReturn::U32(1))
             }
@@ -7027,6 +7731,12 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
             2usize,
             InternalProvider::UserEndPaint,
         ),
+        (
+            "DrawTextA",
+            0x7ffe_0684u32,
+            5usize,
+            InternalProvider::UserDrawTextA,
+        ),
     ] {
         registry.register_internal(
             ImportIdentity::new("USER32.dll", ImportSymbol::Name(name.into())),
@@ -7247,31 +7957,31 @@ pub fn register_bootstrap_gdi32(registry: &mut GuestCallRegistry) -> Result<(), 
             "CreateFontA",
             0x7ffe_01c0u32,
             14usize,
-            InternalProvider::GdiCreateObject,
+            InternalProvider::GdiCreateFont,
         ),
         (
             "CreateFontIndirectA",
             0x7ffe_01c4u32,
             1usize,
-            InternalProvider::GdiCreateObject,
+            InternalProvider::GdiCreateFont,
         ),
         (
             "CreateCompatibleDC",
             0x7ffe_01c8u32,
             1usize,
-            InternalProvider::GdiCreateObject,
+            InternalProvider::GdiCreateCompatibleDC,
         ),
         (
             "CreateCompatibleBitmap",
             0x7ffe_01ccu32,
             3usize,
-            InternalProvider::GdiCreateObject,
+            InternalProvider::GdiCreateCompatibleBitmap,
         ),
         (
             "SelectObject",
             0x7ffe_01d0u32,
             2usize,
-            InternalProvider::GdiSelectObject,
+            InternalProvider::GdiSelectObjectSemantic,
         ),
         (
             "DeleteObject",
@@ -7289,7 +7999,61 @@ pub fn register_bootstrap_gdi32(registry: &mut GuestCallRegistry) -> Result<(), 
             "GetObjectA",
             0x7ffe_01dcu32,
             3usize,
-            InternalProvider::GdiGetObjectA,
+            InternalProvider::GdiGetObject,
+        ),
+        (
+            "BitBlt",
+            0x7ffe_0660u32,
+            9usize,
+            InternalProvider::GdiBitBlt,
+        ),
+        (
+            "StretchBlt",
+            0x7ffe_0664u32,
+            11usize,
+            InternalProvider::GdiStretchBlt,
+        ),
+        (
+            "GetDeviceCaps",
+            0x7ffe_0668u32,
+            2usize,
+            InternalProvider::GdiGetDeviceCaps,
+        ),
+        (
+            "GetSystemPaletteEntries",
+            0x7ffe_066cu32,
+            4usize,
+            InternalProvider::GdiGetSystemPaletteEntries,
+        ),
+        (
+            "SetTextColor",
+            0x7ffe_0670u32,
+            2usize,
+            InternalProvider::GdiSetTextColor,
+        ),
+        (
+            "SetBkMode",
+            0x7ffe_0674u32,
+            2usize,
+            InternalProvider::GdiSetBkMode,
+        ),
+        (
+            "SetBkColor",
+            0x7ffe_0678u32,
+            2usize,
+            InternalProvider::GdiSetBkColor,
+        ),
+        (
+            "GetTextMetricsA",
+            0x7ffe_067cu32,
+            2usize,
+            InternalProvider::GdiGetTextMetricsA,
+        ),
+        (
+            "GetTextExtentPoint32A",
+            0x7ffe_0680u32,
+            4usize,
+            InternalProvider::GdiGetTextExtentPoint32A,
         ),
     ];
     for (name, address, arguments, implementation) in functions {
