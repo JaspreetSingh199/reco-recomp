@@ -1315,3 +1315,102 @@ Next exact steps:
 3. Implement glyph rasterization for `DrawTextA` (and any `TextOutA`/`ExtTextOutA` reached) so menu labels and buttons draw real pixels, with a built-in deterministic bitmap font at minimum; add focused tests.
 4. Add focused regression tests for message pump, DirectDraw surface lock/blt/flip/desc/display-mode/palette, GDI DC/bitmap/blit, and `LoadBitmapA` resource parsing.
 5. Continue retail probe toward the genuine main menu; only claim menu rendered when a new `/tmp/recoil-frame.ppm`/screenshot visibly shows the menu, and preserve that evidence.
+
+
+## Runtime takeover continuation — filesystem isolation, retail menu decoding, and next trace — 2026-12-20
+
+Current branch: runtime/v0-bootstrap. Latest source work is committed on this branch. Do not modify main.
+
+### Commits added after the 6968189 splash milestone
+
+- 3047db97 — fix: isolate writable guest asset opens.
+- 6a53bc86 — research: trace retail screen initialization and startup loop.
+- 138e1905 — fix: isolate append-only guest file access.
+- 79cf0b70 — fix: decode classic popup menu labels correctly.
+- 303a3620 — fix: use no-command sentinel for popup menu items.
+- 23bffa4b — docs: record complete retail menu and GAMEBMP resource.
+
+The user’s diagnostic tracing and one-shot input experiment were committed separately as b3795ce ("some incomplete"). The local working tree had matched origin after that push.
+
+### Filesystem write-isolation fix
+
+The retail asset directory must remain read-only from the guest's perspective. Writable opens now use a private copy under RECOIL_RUNTIME_FS (default /tmp/recoil-runtime-fs):
+
+- CRT fopen modes r+ and a/a+ copy an existing retail asset before opening it writable; plain r can continue to read the retail asset.
+- CreateFileA OPEN_EXISTING and OPEN_ALWAYS with write intent copy an existing asset into the runtime filesystem first.
+- TRUNCATE_EXISTING copies an existing retail asset before truncating the runtime copy.
+- FILE_APPEND_DATA (0x4) is treated as write access and uses append semantics when it is the only write right.
+
+Regression coverage checks that r+, append, OPEN_EXISTING, OPEN_ALWAYS, and TRUNCATE_EXISTING do not modify the retail source asset. These changes passed the GitHub Actions Rust workflow (formatting, tests, release build).
+
+### Retail popup-menu parser correction
+
+The actual RT_MENU resource MYMENU uses the classic MENUITEMTEMPLATE format. For MF_POPUP items, the second WORD is the first UTF-16 character of the popup label, not a command ID. The old parser incorrectly treated it as an ID and dropped the first character.
+
+The parser now reconstructs labels and assigns the Win32 no-command-ID sentinel u32::MAX to popup items. A regression test covers both an ampersand-prefixed popup label and a popup whose first letter is stored in that second WORD.
+
+The retail resource inventory is documented in runtime/docs/RETAIL_MENU_RESOURCE.md. Recovered top-level labels:
+
+- &Game
+- Campaigns
+- &Options
+- &Help
+
+The full nested menu tree and command IDs are recorded in that document. The resource is RT_MENU type 4, name MYMENU, language 0x0409, data RVA 0x0037a530, size 976 bytes.
+
+### GAMEBMP resource
+
+The retail executable also contains RT_BITMAP type 2, name GAMEBMP, language 0x0409, data RVA 0x0037cd20, size 308266 bytes. It is a 640x480, 8bpp, uncompressed DIB with a 256-entry palette. It contains Recoil title/vehicle artwork and EA/Zipper branding.
+
+The OpenCode API trace records USER32 LoadBitmapA with the GAMEBMP resource name during the painting path. This confirms the resource-loading call is reached; it does not by itself prove the bitmap was fully blitted in that specific trace. No retail asset binary was added to the repository.
+
+### Startup-loop analysis — evidence vs hypothesis
+
+New detailed analysis: runtime/docs/RETAIL_STARTUP_LOOP_ANALYSIS.md.
+
+Observed from the recorded two-million-instruction run:
+
+- The app reaches its message loop and renders genuine retail splash artwork.
+- App/screen-manager object observed at 0x004f3ca8.
+- Current screen index at +0xc8 is -1.
+- Active flag at +0xd0 is observed as 1.
+- Pending event count at +0x144 is 0 at the idle check.
+- 0x442d00 is the message-loop routine; 0x442d3d calls PeekMessageA; 0x442d72 is the no-message path; 0x443140 checks the active screen; 0x442d91 checks pending events.
+
+DirectPlay is a separate polling subsystem:
+
+- 0x48ae70 returns immediately when global 0x0056aa28 is zero.
+- 0x489d00 sets that flag only after 0x48b730 succeeds.
+- 0x48b730 calls OLE32 CoInitialize and CoCreateInstance for CLSID_DirectPlay d1eb6d20-8923-11d0-9d97-00a0c90a43cb and IID_IDirectPlay4A 0ab1c531-4745-11d1-a7a1-0000f803abfc.
+- The captured two-million-instruction API trace does not show CoInitialize or CoCreateInstance. Do not claim DirectPlay initialization failure is the main-menu blocker until a new trace proves that path is reached.
+
+The immediate observed idle state is: no selected screen and no pending screen/event work. The exact reason the initial screen is not selected remains unresolved.
+
+### New diagnostic instrumentation
+
+runtime/src/cpu.rs now traces additional EIPs and state around:
+
+- Screen setup: 0x42e220, 0x42e4ad, 0x42e4d0, 0x42e490.
+- Window/application startup: 0x42e520, 0x42e5da, 0x4308c0.
+- DirectPlay path: 0x430d80, 0x430da2, 0x430dde, 0x430ee3, 0x489d00, 0x489d32, 0x489d3f, 0x489e10, 0x48b730, 0x48ae70.
+- Screen/event manager: 0x442c00, 0x442c10, 0x442c3f, 0x442d00, 0x442d3d, 0x442d72, 0x442d91, 0x442fbc, 0x443140, 0x443160, 0x4432e8.
+
+The trace includes registers, stack arguments, app fields +0xc4/+0xc8/+0xd0/+0xd4/+0xd8/+0x118/+0x120/+0x124/+0x128/+0x12c/+0x140/+0x144/+0x14c, and DirectPlay globals 0x56aa28/0x56aaf0.
+
+### Validation
+
+Latest code-changing commits passed the GitHub Actions workflow "Recoil runtime":
+- rustfmt applied and formatting verification passed.
+- cargo test passed: 78 tests, 0 failed.
+- cargo build --release succeeded.
+
+The docs-only 23bffa4b commit was queued for the same workflow at the time of this handoff update. Existing compiler warnings are non-fatal.
+
+### Next work
+
+1. Continue the retail startup analysis from the new trace. Do not fabricate a screen, force DirectPlay success, or inject events as proof of natural progress.
+2. Determine whether 0x42e4d0 / 0x442c10 / 0x443160 execute, and whether the initial event count at +0x144 increments.
+3. Determine why current screen index +0xc8 remains -1.
+4. Only investigate/implement OLE32/DirectPlay if the new trace reaches 0x430d80/0x430da2.
+5. Add focused tests for message pump, DirectDraw, GDI, resource parsing, and glyph rendering. DrawTextA still measures text but does not rasterize glyphs.
+6. Keep retail asset writes isolated. Never modify the uploaded retail executable, game assets, saves, Wine prefix, or main branch without explicit approval.
