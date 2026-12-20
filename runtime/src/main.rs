@@ -22,6 +22,13 @@ enum Symbol { Name(String), Ordinal(u16) }
 #[derive(Debug, Clone)]
 struct ImportDll { name: String, first_thunk_rva: u32, symbols: Vec<Symbol> }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rva(u32);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileOffset(usize);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Va(u32);
+
 struct Pe<'a> {
     bytes: &'a [u8],
     image_base: u32,
@@ -126,6 +133,7 @@ impl<'a> Pe<'a> {
         if image_base == 0 || image_base & 0xffff != 0 {
             return Err(format!("PE32 ImageBase is not 64-KiB aligned: {image_base:#x}"));
         }
+        image_base.checked_add(size_image).ok_or("image range exceeds PE32 address space")?;
         if size_image == 0 || size_image > MAX_PE_IMAGE_SIZE || size_image % section_alignment != 0 {
             return Err(format!("invalid SizeOfImage {size_image:#x}"));
         }
@@ -227,13 +235,14 @@ impl<'a> Pe<'a> {
         self.directories.get(index).copied().unwrap_or((0, 0))
     }
 
-    fn rva_range(&self, rva: u32, length: u32) -> Result<usize, String> {
+    fn rva_to_file(&self, address: Rva, length: u32) -> Result<FileOffset, String> {
+        let rva = address.0;
         let end = checked_u32_end(rva, length, "RVA")?;
         if length == 0 { return Err("zero-length RVA translation is not a byte range".into()); }
         if end <= self.size_headers {
             let start = usize::try_from(rva).map_err(|_| "header RVA does not fit host")?;
             slice_at(self.bytes, start, length as usize, "header RVA")?;
-            return Ok(start);
+            return Ok(FileOffset(start));
         }
         let mut found = None;
         for section in &self.sections {
@@ -245,13 +254,20 @@ impl<'a> Pe<'a> {
                 let offset = section.raw_ptr.checked_add(delta).ok_or("RVA-to-file offset overflow")?;
                 let offset = usize::try_from(offset).map_err(|_| "file offset does not fit host")?;
                 slice_at(self.bytes, offset, length as usize, "RVA-backed file range")?;
-                found = Some(offset);
+                found = Some(FileOffset(offset));
             }
         }
         found.ok_or_else(|| format!("RVA range {rva:#x}..{end:#x} is unmapped, zero-fill, or crosses a section boundary"))
     }
 
-    fn rva(&self, rva: u32) -> Result<usize, String> { self.rva_range(rva, 1) }
+    fn rva_range(&self, rva: u32, length: u32) -> Result<usize, String> {
+        Ok(self.rva_to_file(Rva(rva), length)?.0)
+    }
+
+    fn rva_to_va(&self, rva: Rva) -> Result<Va, String> {
+        self.image_base.checked_add(rva.0).map(Va)
+            .ok_or_else(|| format!("RVA {:#x} overflows the PE32 guest address space", rva.0))
+    }
 
     fn rva_cstr(&self, rva: u32, max_len: u32, what: &str) -> Result<String, String> {
         let _requested_end = checked_u32_end(rva, max_len, what)?;
