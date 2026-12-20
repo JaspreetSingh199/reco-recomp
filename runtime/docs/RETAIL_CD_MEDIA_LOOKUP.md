@@ -14,9 +14,9 @@ The uploaded retail package contains several distinct executable layers:
 
 Do not confuse the two files named `Recoil.exe`. The launcher has its own PE image (entry RVA `0x5c1e`, image size `0x14000`) and imports `GetDriveTypeA`; the main game has a different PE image and the media-discovery path below.
 
-The installer metadata is InstallShield 3-era:
+The installer metadata identifies a compiled InstallShield script and a proprietary InstallShield cabinet (not a Microsoft Cabinet):
 - `SETUP.INI`: `AppName=Recoil`, `FreeDiskSpace=481`.
-- `setup.tar.gz` contains `setup.ins`, identified as an InstallShield script.
+- `setup.tar.gz` contains `setup.ins`; its first eight bytes are `b8 c9 0c 00 50 00 01 00`, matching the documented 1997-format InstallShield INS signature/version family (the script is compiled, not plain text). The cabinet files begin with `ISc(`, the InstallShield Cabinet signature, not Microsoft's `MSCF` signature.
 - Script strings expose selectable components for HW Texture Files, SW Texture Files, several sound formats, and AVI Files.
 - `ReadMe.txt` says the AVI files can be copied to the hard drive during installation; it specifically recommends this for slow CD-ROM drives.
 - `Video.tar.gz` contains `Video/intro_01.avi` (20,188,862 bytes) plus the other mission and logo videos.
