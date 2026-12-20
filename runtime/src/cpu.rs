@@ -3475,7 +3475,7 @@ impl Cpu {
                         rd(self.state.ebx.wrapping_add(12))
                     );
                 }
-                if eip == 0x0044_2ef6 {
+                if eip == 0x0044_2efc {
                     eprintln!(
                         "SCREEN_EVENT_CONSUMED pending={:#010x} queue_head={:#010x} current_index={:#010x}",
                         rd(self.state.esi.wrapping_add(0x144)),
