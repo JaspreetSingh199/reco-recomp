@@ -228,21 +228,30 @@ impl Cpu {
             0x64 => {
                 // FS:[disp32] forms observed at the retail entrypoint.
                 let following = self.fetch_u8(mapped, next)?;
-                let modrm = self.fetch_u8(mapped, next.checked_add(1).ok_or("EIP overflow")?)?;
-                let displacement_address = next.checked_add(2).ok_or("EIP overflow")?;
+                let displacement_address = match following {
+                    0xa1 => next.checked_add(1).ok_or("EIP overflow")?,
+                    0x89 => {
+                        let modrm_address = next.checked_add(1).ok_or("EIP overflow")?;
+                        if self.fetch_u8(mapped, modrm_address)? != 0x25 {
+                            return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode }));
+                        }
+                        modrm_address.checked_add(1).ok_or("EIP overflow")?
+                    }
+                    _ => return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode })),
+                };
                 let displacement = self.fetch_u32(mapped, displacement_address)?;
                 let effective = self.state.fs_base.checked_add(displacement)
                     .ok_or("FS address overflow")?;
-                match (following, modrm) {
-                    (0xa1, _) => {
+                match following {
+                    0xa1 => {
                         // MOV EAX, FS:[disp32]
                         self.state.eax = self.memory.read_u32(effective)?;
                     }
-                    (0x89, 0x25) => {
+                    0x89 => {
                         // MOV FS:[disp32], ESP (the observed SEH-chain registration write).
                         self.memory.write_u32(effective, self.state.esp)?;
                     }
-                    _ => return Ok(Some(StopReason::UnsupportedOpcode { address: start, opcode })),
+                    _ => unreachable!("FS opcode was validated above"),
                 }
                 self.state.eip = displacement_address.checked_add(4).ok_or("EIP overflow")?;
             }
