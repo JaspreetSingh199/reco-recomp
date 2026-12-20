@@ -128,3 +128,24 @@ Important limits (not implemented yet):
 - The user pulled commit `d7eb6af` and locally verified the mapper on the retail executable. `cargo fmt --check`, `cargo test` (8 passed), `cargo build --release`, and `cargo run --release -- map-pe ...` all completed successfully. The output reported preferred base `0x00400000`, mapped size `0x3c9000`, entrypoint RVA `0x000c6140` / VA `0x004c6140`, and four mapped sections (`.text`, `.rdata`, `.data`, `.rsrc`). The user's `cargo fmt` left a formatting-only modification in local `runtime/src/main.rs`; preserve it. There are non-fatal dead-code warnings in `main.rs` and `compat.rs`.
 
 Next vertical slice: implement explicit import/IAT slot metadata and a fail-closed binding plan. Validate every IAT slot RVA against the mapped image, retain exact DLL/name-or-ordinal identity, and do not write any IAT entry unless every required symbol has an explicitly registered provider. Initially the registry is empty, so the expected result is a clear blocked report, not fabricated bindings. Then define the guest execution boundary. Keep scope focused on reaching a real entrypoint; defer exhaustive adversarial testing and full API coverage.
+
+
+## Read-only IAT binding planner — coded, local verification pending
+
+Commits on `runtime/v0-bootstrap`:
+- `84174507ec77a16ca4862541769f6ace6ed0a23e` — adds `plan-iat` CLI and records each import descriptor's FirstThunk RVA.
+- `8b6324e8f1788deb305ef648f4b36412e32f091a` — adds `runtime/src/iat.rs`, a read-only IAT inspection and provider-resolution report.
+- Latest follow-up removes unused lookup metadata from `ImportDll`.
+
+Run from `~/Desktop/HW/reco-recomp`:
+```fish
+git pull --ff-only origin runtime/v0-bootstrap
+cd runtime
+cargo fmt
+cargo fmt --check
+cargo test
+cargo build --release
+cargo run --release -- plan-iat /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
+```
+
+The planner maps the PE, parses imports, calculates each 32-bit IAT slot RVA from FirstThunk, checks slot bounds against the mapped image, and resolves exact name/ordinal identities through the explicit provider registry. The registry is intentionally empty. Expected result: 436 inspected slots, zero provider bindings, unresolved imports reported, and status BLOCKED. It does not write to the IAT or execute guest code. Local verification is pending.
