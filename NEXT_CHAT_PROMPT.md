@@ -1486,3 +1486,14 @@ Two intermediate commits had a failing assertion in the new GENERIC_ALL test bec
 - cargo build --release passed.
 
 Current branch head at this handoff update: d570d3afa36b9d8a602d87466544742cca1e86d0. No runtime code remains unvalidated by the latest successful workflow.
+
+
+## Retail menu API follow-up — 2026-12-20
+
+Commit 517f386a records the observed MYMENU API sequence in runtime/docs/RETAIL_MENU_RESOURCE.md.
+
+The API trace shows LoadMenuA -> SetMenu -> RemoveMenu(root position 1, MF_BYPOSITION) -> GetSubMenu(root position 2) -> RemoveMenu(submenu command ID 0x9c4e). The decoded resource puts 0x9c4e (Fullscreen) under Options, but after removing root position 1 (Campaigns), zero-based root position 2 would be Help. The trace does not include provider return values, so this is an unresolved observation, not a confirmed runtime bug. Do not reorder menus or alter GetSubMenu semantics without result logging and confirmation.
+
+Current branch head: 517f386a5cefc19911a95820f3ce367e6b4c8f86.
+
+Latest code-changing commit d570d3af passed rustfmt, all tests, and release build. The commits after it are documentation-only.
