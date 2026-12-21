@@ -12807,6 +12807,27 @@ mod tests {
             ProviderReturn::U32(257)
         );
 
+        let error_string = ImportIdentity::new(
+            "WINMM.dll",
+            ImportSymbol::Name("mciGetErrorStringA".into()),
+        );
+        let error_target = registry.target_address(&error_string).unwrap();
+        let mut io = DdrawTestIo::new(0x1000);
+        let error_frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![257, 0x200, 64],
+        };
+        assert_eq!(
+            registry.invoke(&error_string, error_target, &error_frame, &mut CrtState::default()).unwrap(),
+            ProviderReturn::U32(1)
+        );
+        assert_eq!(
+            io.read_bytes(0x200, b"Invalid device ID.".len() + 1).unwrap(),
+            b"Invalid device ID.\\0"
+        );
+
         let num_devs = ImportIdentity::new(
             "WINMM.dll",
             ImportSymbol::Name("auxGetNumDevs".into()),
