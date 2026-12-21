@@ -2876,3 +2876,46 @@ Static xrefs show that `0x004f3ec8` is not only assigned to `manager+0xc4` by th
 - Both calls therefore enqueue the same type-3 event record with payload `0x004f3ec8) and second argument zero, without going through the `+0xc4` staging field.
 - The first producer derives several state flags from a 16-bit value at `[EDX+0x0c]`; when bit 1 is set it writes `1` to global `0x004f3f38) and enqueues the shared payload. The second path checks that flag and bit 1 before setting it and enqueuing the same payload.
 - This strengthens the classification of `0x004f3ec8` as a shared type-3 event payload used by multiple state transitions. It does not identify the object's high-level class or prove that its consumer installs a particular screen.
+
+
+## Retail screen-manager consumer and transition callback trace — 2026-12-21
+
+### Exact consumer control flow confirmed from the uploaded retail PE
+
+A fresh disassembly of `Recoil.exe` at `0x00442d00` confirms the manager's event consumer. The queue is not merely drained: it dispatches three distinct screen-stack operations.
+
+- The consumer obtains the current screen through `0x00443140`, then processes the queued record from the manager's ring buffer.
+- Event type is the DWORD at `event_record+4`; payload object is at `+8); transition argument is at `+0xc`.
+- **Type 1 (pop):** current screen vtable `+0x18) is called; the current stack slot is cleared; manager `+0xc8) is decremented and clamped at zero; the newly exposed screen's vtable `+0x20) receives the event argument.
+- **Type 2 (push):** the current screen's vtable `+0x1c) receives the transition argument; the candidate's vtable `+0x0c) is called; only a nonzero result increments `+0xc8) and stores the candidate at `manager+0xd8+index*4`.
+- **Type 3 (replace/select):** if a current screen exists, its vtable `+0x18) is called first. The candidate's vtable `+0x0c) then decides acceptance. A nonzero result stores the candidate into the existing current stack slot without incrementing the index. A zero result leaves the stack unchanged and calls the current screen's own vtable `+0x0c) callback.
+- Each event is consumed by advancing queue head `+0x124) and decrementing pending count `+0x144). Therefore, pending count returning to zero does not imply that a screen was installed.
+
+### New diagnostic coverage
+
+Commit `d4c4d60d17334dd0b4d695b8147ef540ea60997c` adds diagnostics to `runtime/src/cpu.rs` for the transition callbacks that were previously only implicit in the disassembly:
+
+- `SCREEN_REPLACE_CURRENT_DEACTIVATE_CALL/RETURN`: current screen vtable `+0x18) around type-3 replacement.
+- `SCREEN_REPLACE_REJECT_RESUME_CALL/RETURN`: current screen vtable `+0x0c) when the type-3 candidate rejects.
+- `SCREEN_PUSH_CURRENT_PREPARE_CALL/RETURN`: current screen vtable `+0x1c) before a type-2 push.
+- `SCREEN_POP_CURRENT_DEACTIVATE_CALL/RETURN`: current screen vtable `+0x18) during a type-1 pop.
+- Existing logs still capture candidate `+0x0c) acceptance, successful stack storage, resumed-screen `+0x20), and event consumption.
+- The EIP watchlist includes the new callback boundaries. These are observation-only logs; they do not modify guest state.
+
+### Default intro-to-fallback route: tighter static description
+
+- The manager's initial embedded screen candidate is `0x004f3e48) (manager `+0x1a0)). Its acceptance callback `0x0042ea20) loads the FMV resource `fmv.zrd` entry `INTRO`; it also prepares the `ATTRACT` entry when the route flag is clear.
+- Its update callback `0x0042eac0) checks route flag `0x004f3df4). A nonzero flag queues campaign candidate `0x004f3e80). A zero flag checks the animation/timer helper `0x004630e0); when that helper returns zero, it queues fallback candidate `0x004f3e70).
+- Candidate `0x004f3e70)'s type-3 acceptance callback is `0x0042eb20). Its normal path performs shared setup, initializes its local state field at `+4) to zero, and returns 1. Its exact user-visible label is not proven by these instructions alone; call it the fallback candidate, not definitively the main menu.
+- Candidate `0x004f3e80) is the campaign screen; its update callback `0x0042ec80) queues game screen `0x004f3eb0) after its own animation gate.
+- This makes the static intended path more explicit: initial intro/attract object -> fallback candidate when route flag is zero and animation completes, or campaign candidate when route flag is nonzero -> game screen after the campaign transition gate. Runtime execution is still unverified.
+
+### Local probe questions, in priority order
+
+1. Does the retail run naturally initialize and enqueue `0x004f3e48) through the default-screen initialization path?
+2. Does the type-3 consumer reach candidate `0x004f3e48)'s acceptance callback `0x0042ea20), and does it store the object into the manager stack?
+3. Does the intro object's update callback `0x0042eac0) execute? What does `0x004630e0) return over time?
+4. Does the resulting type-3 event for `0x004f3e70) reach `0x0042eb20), return nonzero, and get stored at the current stack index?
+5. If the queue drains without a valid stack index, use the new replace-deactivate / candidate-accept / reject-resume logs to identify the exact branch.
+
+Do not inject a menu command as a substitute for the default intro route. The optional `RECOIL_INJECT_COMMAND=0x68` harness remains useful only as a separate controlled test of the explicit Game -> Start command path.
