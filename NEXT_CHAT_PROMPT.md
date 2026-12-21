@@ -2430,6 +2430,7 @@ When the PC is available, enable the sequenced command injection and file tracin
 set -e RECOIL_INJECT_COMMAND
 set -lx RECOIL_INJECT_COMMAND_SEQUENCE '0x68,0x9c55@0x004f3e70'
 set -lx RECOIL_FILE_TRACE 1
+set -lx RECOIL_DDRAW_TRACE 1
 set -lx RECOIL_EIP_TRACE 1
 set -lx RECOIL_API_TRACE 1
 cargo run --release -- boot-probe /home/jaspreet/Desktop/HW/Recoil_Game/Recoil.exe \
@@ -2605,3 +2606,12 @@ set -lx RECOIL_DDRAW_TRACE 1
 ```
 
 Use it alongside `RECOIL_INJECT_COMMAND_SEQUENCE`, `RECOIL_FILE_TRACE`, `RECOIL_EIP_TRACE), and `RECOIL_API_TRACE`. The next local trace will show selected graphics mode and actual resource opens.
+
+
+### CI for graphics-mode diagnostics
+
+- Run #145 (`50735288495`), commit `e69c4ba`: 89 passed, 0 failed; format check and release build passed.
+- Run #146 (`50735298210`), commit `7e2d85c`: 89 passed, 0 failed; format check and release build passed.
+- Run #148 (`50735348962`), commit `ad93b59`: 89 passed, 0 failed; format check and release build passed.
+
+Commit `77f063f` adds explicit QueryInterface result logs; no workflow run was returned for that commit at the time of this handoff, so check CI before treating that final log-only change as validated.
