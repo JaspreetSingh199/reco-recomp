@@ -3095,12 +3095,11 @@ impl Cpu {
         crt: &mut CrtState,
     ) -> Result<StopReason, String> {
         let trace = std::env::var_os("RECOIL_EIP_TRACE").is_some();
-        // The retail MFC42 AfxWinMain dispatcher calls CWinApp::InitInstance
-        // through vtable slot +0x8c. Keep this trace independent of the very
-        // noisy per-instruction EIP trace so the first application callback
-        // can be identified without dumping the entire MFC startup sequence.
+        // Retail MFC42 AfxWinMain calls CWinApp::InitApplication (+0x8c),
+        // InitInstance (+0x58), then Run (+0x5c). Resolve each target from the
+        // live application's vtable and trace its actual entry/return.
         let mfc_trace = std::env::var_os("RECOIL_MFC_TRACE").is_some();
-        let mut mfc_app_callback: Option<(u32, u32)> = None;
+        let mut mfc_app_callback: Option<(u32, u32, u32, &'static str)> = None;
         let mut mfc_app_callback_entered = false;
         let mut trace_counts: std::collections::BTreeMap<u32, u64> = std::collections::BTreeMap::new();
         let mut last_screen = self.read_mem(mapped, 0x004f_3d70, 4).unwrap_or(0);
@@ -3120,27 +3119,48 @@ impl Cpu {
                         let object = self.state.ecx;
                         let vtable = self.state.eax;
                         let callback = self.read_mem(mapped, vtable.wrapping_add(0x8c), 4)?;
-                        mfc_app_callback = Some((object, callback));
+                        mfc_app_callback = Some((object, callback, 0x5f40_8773, "InitApplication"));
                         mfc_app_callback_entered = false;
                         eprintln!(
-                            "MFC_INITINSTANCE_DISPATCH object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} slot=+0x8c"
+                            "RECOIL_APP_CALLBACK_DISPATCH name=InitApplication object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} slot=+0x8c"
+                        );
+                    }
+                    0x5f40_877b => {
+                        let object = self.state.ecx;
+                        let vtable = self.state.eax;
+                        let callback = self.read_mem(mapped, vtable.wrapping_add(0x58), 4)?;
+                        mfc_app_callback = Some((object, callback, 0x5f40_877e, "InitInstance"));
+                        mfc_app_callback_entered = false;
+                        eprintln!(
+                            "RECOIL_APP_CALLBACK_DISPATCH name=InitInstance object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} slot=+0x58"
+                        );
+                    }
+                    0x5f40_8786 => {
+                        let object = self.state.ecx;
+                        let vtable = self.state.eax;
+                        let callback = self.read_mem(mapped, vtable.wrapping_add(0x5c), 4)?;
+                        mfc_app_callback = Some((object, callback, 0x5f40_8789, "Run"));
+                        mfc_app_callback_entered = false;
+                        eprintln!(
+                            "RECOIL_APP_CALLBACK_DISPATCH name=Run object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} slot=+0x5c"
                         );
                     }
                     _ => {}
                 }
-                if let Some((object, callback)) = mfc_app_callback {
+                if let Some((object, callback, return_eip, phase)) = mfc_app_callback {
                     if !mfc_app_callback_entered && callback != 0 && before_eip == callback {
                         mfc_app_callback_entered = true;
                         let vtable = self.read_mem(mapped, object, 4).unwrap_or(0);
                         eprintln!(
-                            "RECOIL_APP_INITINSTANCE_ENTER object={object:#010x} vtable={vtable:#010x} callback={callback:#010x}"
+                            "RECOIL_APP_{phase}_ENTER object={object:#010x} vtable={vtable:#010x} callback={callback:#010x}"
                         );
-                    } else if mfc_app_callback_entered && before_eip == 0x5f40_8773 {
+                    } else if mfc_app_callback_entered && before_eip == return_eip {
                         eprintln!(
-                            "RECOIL_APP_INITINSTANCE_RETURN object={object:#010x} callback={callback:#010x} eax={:#010x}",
+                            "RECOIL_APP_{phase}_RETURN object={object:#010x} callback={callback:#010x} eax={:#010x}",
                             self.state.eax
                         );
                         mfc_app_callback = None;
+                        mfc_app_callback_entered = false;
                     }
                 }
             }
