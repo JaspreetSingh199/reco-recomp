@@ -10036,7 +10036,7 @@ impl GuestCallRegistry {
                 }
                 let message = match error {
                     257 => b"Invalid device ID.".as_slice(),
-                    307 => b"The device is not installed.".as_slice(),
+                    306 => b"The device is not installed.".as_slice(),
                     _ => b"Multimedia device unavailable.".as_slice(),
                 };
                 let count = message.len().min(capacity.saturating_sub(1));
@@ -10093,9 +10093,10 @@ impl GuestCallRegistry {
             | InternalProvider::MsvfwICClose => Ok(ProviderReturn::U32(0)),
             InternalProvider::AvifilAviStreamInfoA
             | InternalProvider::AvifilAviStreamReadFormat
-            | InternalProvider::AvifilAviStreamRead
-            | InternalProvider::MsvfwICSendMessage
-            | InternalProvider::MsvfwICDecompress => Ok(ProviderReturn::U32(0x8000_4001)),
+            | InternalProvider::AvifilAviStreamRead => Ok(ProviderReturn::U32(0x8004_4065)),
+            InternalProvider::MsvfwICSendMessage | InternalProvider::MsvfwICDecompress => {
+                Ok(ProviderReturn::U32(u32::MAX))
+            }
             InternalProvider::AvifilAviStreamLength => Ok(ProviderReturn::U32(u32::MAX)),
             InternalProvider::MsvfwICLocate => Ok(ProviderReturn::U32(0)),
             InternalProvider::CrtSplitpath => {
