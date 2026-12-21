@@ -3101,6 +3101,7 @@ impl Cpu {
         let mut last_manager_event = self.read_mem(mapped, 0x004f_3d6c, 4).unwrap_or(0);
         let mut initial_screen_object = 0u32;
         let mut initial_animation_controller_before = 0u32;
+        let mut last_com_create_hresult = 0u32;
         for _ in 0..max_steps {
             let before_eip = self.state.eip;
             if trace {
@@ -3523,14 +3524,27 @@ impl Cpu {
                     );
                 }
                 if eip == 0x0043_d186 {
+                    last_com_create_hresult = self.state.eax;
                     let object = rd(0x0053_8574);
                     let vtable = rd(object);
                     eprintln!(
-                        "RECOIL_COM_CREATE_RETURN hresult={:#010x} object={object:#010x} vtable={vtable:#010x} is_manager_global={} manager_global={:#010x} manager_vtable={:#010x}",
-                        self.state.eax,
+                        "RECOIL_COM_CREATE_RETURN hresult={last_com_create_hresult:#010x} object={object:#010x} vtable={vtable:#010x} is_manager_global={} manager_global={:#010x} manager_vtable={:#010x}",
                         object == 0x004f_3ca8,
                         0x004f_3ca8,
                         rd(0x004f_3ca8)
+                    );
+                }
+                if eip == 0x0043_d193 {
+                    eprintln!(
+                        "RECOIL_COM_ACTIVATION_FALLBACK hresult={last_com_create_hresult:#010x} output_object={:#010x}",
+                        rd(0x0053_8574)
+                    );
+                }
+                if eip == 0x0043_d21d {
+                    let object = rd(0x0053_8574);
+                    eprintln!(
+                        "RECOIL_COM_ACTIVATION_SUCCESS hresult={last_com_create_hresult:#010x} object={object:#010x} vtable={:#010x}",
+                        rd(object)
                     );
                 }
                 if eip == 0x0044_01b8 {
@@ -3842,7 +3856,7 @@ impl Cpu {
                 }
                 if matches!(
                     eip,
-                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e520 | 0x42e530 | 0x42e535 | 0x42e5cb | 0x43d180 | 0x43d186 | 0x4401b8 | 0x4401bb | 0x42e5da | 0x42e602 | 0x42e4ad | 0x42e4d0 | 0x42eaa5 | 0x42eaac | 0x42eab1 | 0x42eac0 | 0x42eada | 0x42eadd | 0x42eae5 | 0x42eaf9 | 0x42eb20 | 0x42ec80 | 0x42ec88 | 0x42edb0 | 0x42ee70 | 0x42ee7f | 0x42ee8f | 0x42eed0 | 0x42f006 | 0x42f019 | 0x417810 | 0x4179fc | 0x417a00
+                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e520 | 0x42e530 | 0x42e535 | 0x42e5cb | 0x43d180 | 0x43d186 | 0x43d193 | 0x43d21d | 0x4401b8 | 0x4401bb | 0x42e5da | 0x42e602 | 0x42e4ad | 0x42e4d0 | 0x42eaa5 | 0x42eaac | 0x42eab1 | 0x42eac0 | 0x42eada | 0x42eadd | 0x42eae5 | 0x42eaf9 | 0x42eb20 | 0x42ec80 | 0x42ec88 | 0x42edb0 | 0x42ee70 | 0x42ee7f | 0x42ee8f | 0x42eed0 | 0x42f006 | 0x42f019 | 0x417810 | 0x4179fc | 0x417a00
                         | 0x42e490 | 0x42e4d8 | 0x42e4e2 | 0x42e4e8 | 0x42e4fe | 0x42e512 | 0x42e520 | 0x42e5da | 0x430250 | 0x430277 | 0x4302a0
                         | 0x430740 | 0x430751 | 0x431270 | 0x431282 | 0x431290 | 0x4312a2 | 0x4312b0 | 0x4312c2 | 0x4312d0 | 0x4312e2 | 0x4312f0 | 0x431302 | 0x431310 | 0x431322 | 0x430e77 | 0x430e83 | 0x431730 | 0x43178b | 0x431790 | 0x4317a0 | 0x4317b0 | 0x4317c0 | 0x4304eb | 0x430532 | 0x430563 | 0x43074c | 0x430769 | 0x430dfb | 0x431a3f | 0x41a6b8
                         | 0x4303d1 | 0x4303ef | 0x43045b | 0x430466 | 0x430478 | 0x43052b
