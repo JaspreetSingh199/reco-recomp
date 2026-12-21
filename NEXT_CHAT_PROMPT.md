@@ -3455,3 +3455,12 @@ Both failures were caused by 12 stale `.0` field accesses in `runtime/src/dispat
 Commit `8e73de314ee26b087798ca8206990dbd0707356b` removes those 12 invalid `.0` accesses. A source re-read confirms zero remaining `target_address(...).unwrap().0` occurrences. Its commit message includes `[skip ci]`; the push produced no workflow run. This fix is not compiled or test-validated here.
 
 **CI restriction remains active until 2027-01-01.** Do not trigger or retry Actions. The next allowed validation should run `cargo fmt --check`, `cargo test --all-targets`, and `cargo build --release` locally first, then use CI only after the restriction expires. Do not claim the guest CRT path fix or this compile repair is validated until then.
+
+
+## Guest CRT command-line storage boundary hardened (2026-12-21)
+
+A second source audit found that the configurable command line starts at `CRT_CMDLINE_GUEST_ADDRESS` (`0x7ffd_c100`) while the argv pointer table starts at `CRT_ARGV_GUEST_ADDRESS` (`0x7ffd_c300`). The earlier size check only guarded the end of the 0x1000-byte CRT region, so a command line longer than the 0x200-byte gap could overwrite the argv table and adjacent CRT state before reaching the region boundary.
+
+Commit `7c2593b01eb4a1029a9daee2f49c8971ed520a13` now rejects a command line whose terminating NUL would overlap the argv table. The configured-path regression also verifies `_acmdln`, `argv[0]`, `argv[1] == NULL`, and the empty environment array. A new regression rejects a command line exactly as long as the available gap. The bound is exclusive: at most 511 command-line bytes fit before the argv table at `0x7ffd_c300`.
+
+This is source-level reasoning and test coverage only. The test has not been compiled or run. The commit uses `[skip ci]`; no workflow run was created. Keep CI disabled until 2027-01-01.
