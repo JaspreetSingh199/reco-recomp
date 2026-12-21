@@ -4056,3 +4056,96 @@ Continue the exact static audit from the MFC CWinApp constructor and final _init
 ### Current branch state after documentation update
 
 The last runtime implementation change remains 9c799ae; the README update is a231b52; the handoff now includes this source audit. Check the live branch head before further writes. No tests or runtime probe have been executed in this environment.
+
+
+## DeepSeek continuation handoff — latest remote commit review (2026-12-21)
+
+**Repository:** `JaspreetSingh199/reco-recomp`  
+**Branch:** `runtime/v0-bootstrap`  
+**Reviewed branch head:** `00424912f81d66f36d31a7e80bb36964e9691332`  
+**Parent:** `a2133235`  
+**Commit:** `runtime: fix EH prolog EAX and virtual allocation state [skip ci]`  
+**Files changed:** `runtime/src/cpu.rs`, `runtime/src/dispatch.rs`, `runtime/README.md`.
+
+This section is the current handoff for DeepSeek. Preserve all earlier safety and repository constraints. Never touch `main`; do not trigger GitHub Actions/CI; retain `[skip ci]` on any required remote commit. Do not spend DeepSeek budget without the user's approval. Do not claim local formatting, compilation, tests, or retail execution unless actually performed.
+
+### Commit contents inspected
+
+1. **Retail MSVCRT `_EH_prolog` CPU special helper**
+   - The implementation now preserves the incoming handler address from EAX in the SEH record.
+   - It writes the old FS:[0] chain head, handler, and `0xffffffff` sentinel to the guest stack, installs the new FS:[0], saves old EBP in the former CALL return-address slot, sets EBP, and resumes at the call return address.
+   - EAX is set to the call return address, matching the retail helper's `mov eax,[esp+0xc]` / final `push eax; ret` behavior.
+   - Normal CALL and import-thunk tail-JMP cases are both handled.
+   - Guest stack bounds are checked before mutation.
+   - New tests cover normal call, tail jump, stack-boundary rejection, epilogue restoration, and aligned guest heap allocation.
+
+2. **VirtualAlloc / VirtualFree**
+   - Adds aligned guest heap allocation, including 64 KiB allocation granularity.
+   - Tracks reservation size and committed 4 KiB pages in `VirtualRegion`.
+   - Implements the supported reserve/commit/decommit/release state transitions and zeroes decommitted pages.
+   - The README explicitly documents unsupported fixed-address reservations, protection enforcement, guard/no-access faults, and other limitations.
+
+3. **Bootstrap code pages**
+   - Adds CP1252 and CP437 tables alongside UTF-8 handling for the relevant conversion providers.
+   - Unsupported code pages fail with invalid-parameter behavior.
+   - README documents limitations: ignored conversion flags/best-fit behavior, replacement handling for malformed UTF-8, and simplified GetCPInfo.
+
+### Important review finding: reconcile the _EH_prolog test's stack offsets
+
+The exact retail export previously disassembled from the supplied REDIST MSVCRT.DLL (SHA-256 `e11e3ede579dddca1f8b7507d51f4ec13bcb419b1ab9b6e993fb7acfe5200553`, base `0x78000000`, `_EH_prolog` VA `0x78001000`) is:
+
+```asm
+78001000: 6a ff                push -1
+78001002: 50                   push eax
+78001003: 64 a1 00 00 00 00    mov eax, fs:[0]
+78001009: 50                   push eax
+7800100a: 8b 44 24 0c          mov eax, [esp+0xc]
+7800100e: 64 89 25 00 00 00 00 mov fs:[0], esp
+78001015: 89 6c 24 0c          mov [esp+0xc], ebp
+78001019: 8d 6c 24 0c          lea ebp, [esp+0xc]
+7800101d: 50                   push eax
+7800101e: c3                   ret
+```
+
+Let `S0` be ESP on entry to the helper, after CALL has pushed its return address. The retail instructions imply this final state:
+
+- `[S0-12] = old FS:[0]`
+- `[S0-8] = incoming handler EAX`
+- `[S0-4] = 0xffffffff`
+- `[S0] = old EBP` (the CALL return slot is overwritten)
+- `FS:[0] = S0-12`
+- `EBP = S0`
+- `ESP = S0-12`
+- `EIP = original CALL return address`
+- `EAX = original CALL return address`
+
+The new test `eh_prolog_call_builds_retail_seh_frame_and_returns_to_callsite` currently appears inconsistent with that layout: it defines `frame = entry_esp - 16`, expects EBP `entry_esp - 4`, and then expects old FS:[0] at `frame`. The tail-jump test similarly defines `frame = entry_esp - 12` but expects EBP `entry_esp`; inspect the exact CPU dispatch implementation and test fixture before changing anything. The retail instruction sequence above is the authority. Correct the tests and/or implementation so both paths agree exactly with the retail semantics, including the distinction between normal CALL and tail-JMP entry stack shape. Do not paper over the discrepancy by changing expected values without checking the helper's actual dispatch path and return-slot handling.
+
+### Required DeepSeek work
+
+1. Re-open and inspect the current `runtime/src/cpu.rs` implementation around the _EH_prolog special handling, including the dispatch path that distinguishes a normal CALL from an import thunk tail JMP. Derive stack addresses symbolically from the actual CPU state at helper entry.
+2. Correct the `_EH_prolog` tests to assert the exact retail stack layout for both call forms. Confirm the epilogue fixture restores the original FS:[0], EBP and ESP using the actual retail frame offsets.
+3. Audit whether the implementation's guest stack/TEB bound checks cover every memory access before any mutation. Keep the operation atomic on rejection.
+4. Review the new VirtualAlloc/VirtualFree reservation bookkeeping for overflow, alignment, page-rounding, invalid flags, decommit/recommit, and release edge cases. Do not expand into full Windows page protection unless required by observed retail execution.
+5. Review CP1252/CP437/UTF-8 conversion semantics and document any intentional compatibility limits. Avoid claiming full Windows NLS compatibility.
+6. Ensure the MFC provider inventory includes both `MSVCRT.dll!_EH_prolog` and `USER32.dll!GetCursorPos`, as identified in the previous handoff.
+7. Add or amend focused tests for any defect found. Keep changes narrowly scoped to the bootstrap milestone.
+8. Do not run CI. Local tests/format/build may be run only in an environment that actually has the Rust toolchain; report exactly what was and was not run.
+
+### Validation and next live milestone
+
+After static review and local test correction, the user's next local validation remains:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git status --short --branch
+git log -3 --oneline --decorate
+cd runtime
+cargo fmt --check
+cargo test
+cargo build --release
+```
+
+Then, if those commands succeed, run the controlled retail startup probe with the trace variables and exact MFC42 module path already documented in the preceding continuation checkpoint. First verify the MFC42 16-bit C7 initializer fix, then the final _initterm callback and _EH_prolog state, then MFC attach return, MFC InitApplication at `0x5f40882f`, AfxWinMain at `0x5f408743`, and Recoil InitInstance at `0x0042e520`. Do not call it a game boot unless execution is observed through the required callbacks.
+
+**Current evidence status:** commit `00424912` is present on the remote branch and its diff was inspected. No local build, formatting, unit test, CI run, or post-fix retail guest execution has been established by this review. The stack-offset discrepancy above is a review finding to resolve, not a confirmed runtime failure.
