@@ -5385,6 +5385,12 @@ pub fn probe_file(
     if !has_native_module("winmm.dll") {
         super::dispatch::register_bootstrap_winmm(&mut providers)?;
     }
+    if !has_native_module("avifil32.dll") {
+        super::dispatch::register_bootstrap_avifil32(&mut providers)?;
+    }
+    if !has_native_module("msvfw32.dll") {
+        super::dispatch::register_bootstrap_msvfw32(&mut providers)?;
+    }
     // Prefer an explicitly supplied native MFC42 image when present; otherwise
     // provide the narrow, evidence-backed AfxGetModuleState bootstrap export.
     if !has_native_module("mfc42.dll") {
