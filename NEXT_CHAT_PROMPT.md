@@ -3078,9 +3078,9 @@ The diagnostic-only rename is committed as `93f76069fc9c6b6d866aa92c37e545d9304a
 
 ### Next exact tasks
 
-1. Resolve the top-level MFC command/dialog path that constructs the outer WOL dialog.
-2. Decode typelib signatures and pointer ownership for RequestServerList, RequestConnection, RequestChannelList, and RequestUserIP; map the remaining IChat slots without assuming string-pool order.
-3. Reconcile the 29 callback pointers in Recoil's IChatEvent sink against the 30 type-library method names and recover callback argument layouts.
+1. Resolve the MFC message-map owner and the exact state/control path for menu command `0x9c7e` (“Westwood Online…”); decode the exact MFC virtual call sequence inside `0x43efe0` and distinguish the outer resource-`0x9a` dialog from the secondary resource-`0x9d` dialog.
+2. Decode typelib signatures and pointer ownership for IChat methods RequestServerList, RequestConnection, RequestChannelList, and RequestUserIP; map the remaining IChat slots without assuming signatures from string names alone.
+3. The IChatEvent count discrepancy is resolved: 30 callback slots match 30 type-library methods, and the method names are positionally aligned to the observed vtable in `runtime/docs/WOLAPI_DIALOG_REACHABILITY.md`. Recover the Automation parameter types, pointer ownership, and per-callback semantics, especially the final OnSquadInfo slot at `+0x80` / `0x00441a00`.
 4. Keep unsupported COM activation fail-closed. The next local checkpoint is to run the registered OLE32 providers through `boot-probe`, confirm the IAT binding result, and verify that the default single-player path is not pulled into the WOL/DirectPlay dialogs.
 
 No local retail execution or visible-menu result is claimed. Latest code commit: `3414a106726d9b6e36ca6ce6b1d790e60819f8b0`; CI run #223 passed formatting, tests, and release build. The handoff and analysis documents are updated on this branch; use the current branch HEAD for their exact documentation revision. Preserve `main`, the separate `reco-recomp_` checkout, the retail executable, ISO, and Wine prefixes.
@@ -3095,6 +3095,6 @@ New static analysis from the uploaded retail Recoil.exe is documented in `runtim
 - `0x0043efe0` constructs the WOL dialog class through `0x0043d740`; the constructor uses CDialog resource `0x9a` and installs vtable `0x004d1bb8`.
 - The same routine constructs a second dialog class at `0x00442220`, based on resource `0x9d`; its exact role remains unresolved.
 - WOL dialog initialization continues through `0x0043dcd0 -> 0x0043d2e0 -> 0x0043d130`, where Chat Class F5/IChat F4 is activated and IChatEvent F6 is advised.
-- The event sink vtable at `0x004d1c90` has 3 IUnknown entries plus 30 code pointers (`+0x0c` through `+0x80`). The prior 29-callback count was off by one; the 30 slots match the 30 IChatEvent names. The final code pointer is `0x00441a00`. Name-to-slot mapping and callback signatures remain unverified.
+- The event sink vtable at `0x004d1c90` has 3 IUnknown entries plus 30 code pointers (`+0x0c` through `+0x80`). The prior 29-callback count was off by one. The 30 method names from the IChatEvent type-library declaration are now positionally aligned to those 30 slots in `runtime/docs/WOLAPI_DIALOG_REACHABILITY.md`; the final OnSquadInfo slot is `+0x80` / `0x00441a00`. Parameter types, pointer ownership, and callback semantics remain unverified.
 
-Static only: do not claim visible menu reachability or successful runtime execution. Next investigate the `0x9c7e` command-map owner/resource label, the MFC virtual call inside `0x0043efe0`, and all 30 event callback signatures.
+Static only: the menu resource label and command-map route are established, but this does not prove the item is enabled in a particular running state or that the runtime reaches it. Next investigate the command-map owner/state, the MFC virtual call inside `0x0043efe0`, and all 30 callback signatures.
