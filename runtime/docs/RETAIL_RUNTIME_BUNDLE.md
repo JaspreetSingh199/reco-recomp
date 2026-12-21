@@ -549,3 +549,15 @@ The retail path literal is zbd\zrdr.zbd, so with the current asset_root mapping 
 The uploaded standalone zrdr.zbd file should be placed under the zbd directory in the game asset tree; merely placing it beside the executable does not satisfy the literal guest path. The case-insensitive host resolver now allows the uppercase Video directory from Video.tar.gz to satisfy the lowercase guest video path. The archive file itself is opened through the same case-insensitive asset path resolver.
 
 **Evidence boundary:** this is static disassembly and source inspection only. The archive open/read provider path has not been executed in the guest. No claim is made that detail.zrd was found, that zrdr.zbd was accepted, or that InitInstance returned TRUE.
+
+
+### Correction / unresolved detail.zrd source
+
+The archive retry must not be described as proof that detail.zrd is present. Further inspection of the retail lookup path shows:
+
+- 0x48d1c0 iterates the mounted archive objects and calls 0x4a6630 with the requested name.
+- 0x4a6630 calls 0x4a65d0, which iterates the archive's 0x94-byte directory records and compares each record name at +0x08 against the requested name using MSVCRT _stricmp.
+- The uploaded /mnt/data/zrdr.zbd has a trailing member count of 149. Using the retail record stride (0x94), its directory table begins at file offset 368,507 and contains 149 names. None of those names is detail.zrd; the visible names include ai.zrd, anim.zrd, declient.zrd, location.zrd, movers.zrd, net.zrd, objectives.zrd, and mission resources.
+- Therefore this particular uploaded archive does not satisfy the detail.zrd lookup by itself. InitInstance retries the lookup after loading zbd\zrdr.zbd, but the success of that retry remains unproven. The expected archive at that exact installed path may be a different file, or another mounted archive/search source may provide detail.zrd.
+
+Do not change the guest code or claim the archive retry succeeds until the exact file mapped to zbd\zrdr.zbd and the source of detail.zrd are established. The next investigation should map the InstallShield cabinet's duplicate zrdr.zbd payloads to their installed destination paths and hashes, then parse the archive that the executable actually opens. If no archive or standalone source contains detail.zrd, continue tracing the caller's error path and installation data rather than inventing the missing member.
