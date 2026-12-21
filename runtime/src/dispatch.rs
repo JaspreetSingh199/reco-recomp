@@ -9962,6 +9962,28 @@ mod tests {
                 "LoadLibraryA",
                 InternalProvider::KernelLoadLibraryA,
             ),
+            (
+                "KERNEL32.dll",
+                "InitializeCriticalSection",
+                InternalProvider::KernelInitializeCriticalSection,
+            ),
+            (
+                "KERNEL32.dll",
+                "LeaveCriticalSection",
+                InternalProvider::KernelLeaveCriticalSection,
+            ),
+            ("KERNEL32.dll", "TlsAlloc", InternalProvider::KernelTlsAlloc),
+            (
+                "KERNEL32.dll",
+                "TlsGetValue",
+                InternalProvider::KernelTlsGetValue,
+            ),
+            (
+                "KERNEL32.dll",
+                "TlsSetValue",
+                InternalProvider::KernelTlsSetValue,
+            ),
+            ("KERNEL32.dll", "TlsFree", InternalProvider::KernelTlsFree),
             ("KERNEL32.dll", "lstrcatA", InternalProvider::KernelLstrcatA),
             ("KERNEL32.dll", "lstrcpyA", InternalProvider::CrtStrcpy),
             (
@@ -9980,6 +10002,7 @@ mod tests {
             ("MSVCRT.dll", "__dllonexit", InternalProvider::CrtDllonexit),
             ("MSVCRT.dll", "malloc", InternalProvider::CrtMalloc),
             ("MSVCRT.dll", "free", InternalProvider::CrtFree),
+            ("MSVCRT.dll", "memcmp", InternalProvider::CrtMemcmp),
             ("USER32.dll", "LoadStringA", InternalProvider::UserLoadStringA),
             (
                 "USER32.dll",
