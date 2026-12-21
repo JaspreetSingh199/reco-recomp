@@ -3961,3 +3961,78 @@ Return a concise dependency table and the single next missing provider/semantic 
 - Do not spend DeepSeek budget without explicit approval.
 - The next validation gate is local `cargo fmt --check`, `cargo test`, and `cargo build --release`, followed by the controlled retail startup probe. The tests in `00424912` are source-level additions, not yet verified runtime results.
 - No MFC DllMain completion, MFC InitApplication execution, Recoil InitInstance entry, or Recoil Run success has been newly observed in this continuation.
+
+## VirtualFree semantics audit — MEM_DECOMMIT range correction (2026-12-21)
+
+**Current runtime commit:** `9c799ae42b71653813ac974cdae8018f4b11d673` (short `9c799ae`), followed by README-only commit `a231b52f5fc4a82ec669e5e8b3bdb0d4d2c31b1c` (short `a231b52`). Current branch head after those commits: `a231b52f5fc4a82ec669e5e8b3bdb0d4d2c31b1c`.
+
+### Agent A finding: a real VirtualFree compatibility gap
+
+A source audit of the VirtualAlloc/VirtualFree work in `00424912` found that `KernelVirtualFree` was too strict for `MEM_DECOMMIT`:
+- It rejected every unaligned `lpAddress`.
+- It rejected every `dwSize` that was not page-aligned.
+- It rejected `dwSize == 0`, even when `lpAddress` was the reservation base.
+
+Microsoft's VirtualFree contract says MEM_DECOMMIT affects every page containing one or more bytes in `[lpAddress, lpAddress + dwSize)`; a two-byte range crossing a page boundary decommits both pages. When `lpAddress` is the VirtualAlloc reservation base and `dwSize == 0`, the entire reservation is decommitted. It also succeeds when the range includes pages that are already uncommitted. Official reference: https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualfree (the parameter contract is explicit at lines 54-68 of the current page).
+
+### Changes made
+
+Commit `9c799ae` in `runtime/src/dispatch.rs`:
+- Accepts nonzero byte ranges for MEM_DECOMMIT and rounds the covered range down/up to page boundaries.
+- Supports the special base-address + zero-size form to decommit the entire reservation.
+- Continues to ignore already-uncommitted pages and zeroes only pages currently marked committed.
+- Rejects address zero, overflow, a zero-size request that is not the reservation base, and ranges outside a tracked reservation.
+
+Regression test `virtual_alloc_aligns_reservations_and_tracks_commit_and_decommit_pages` now covers:
+- A two-byte unaligned range crossing a page boundary, decommitting both pages.
+- Recommit after decommit and zero-filled contents.
+- Base-address + zero-size whole-reservation decommit.
+- Existing reserve/commit/release lifecycle checks remain.
+
+README commit `a231b52` updates the documented compatibility boundary.
+
+### Validation status
+
+This is a source-level correction only. No rustfmt, compilation, unit tests, release build, or retail guest probe has been run here. Do not report the new test as passing until locally executed. CI remains disabled.
+
+### Agent A follow-up
+
+1. Recheck `MEM_DECOMMIT` range arithmetic, overflow, and cross-reservation rejection against the official contract.
+2. Check whether the implementation should preserve the API's success behavior for mixed committed/uncommitted ranges (the current implementation removes/zeroes only committed pages and returns success).
+3. Audit `MEM_RELEASE` with mixed committed/reserved pages and ensure all reservation state is removed exactly once.
+4. Keep the current documented limitation: reserved-but-uncommitted pages remain backed by synthetic guest heap RAM and do not fault on access. Do not imply true page protection.
+
+### Agent B status — MFC attach provider inventory
+
+The MFC startup inventory test was re-fetched and verified at the current source. It includes `MSVCRT.dll!_EH_prolog`, `USER32.dll!GetCursorPos`, `KERNEL32.dll!GetCurrentThread`, `GetCurrentThreadId`, TLS APIs, LocalAlloc/LocalFree, critical-section APIs, module/path helpers, SetErrorMode, and SetWindowsHookExA, plus the documented CRT/MFC helpers. This confirms inventory registration only; it does not prove the provider behavior is correct or that MFC attach has executed.
+
+Agent B should now compare the provider implementation contracts against the actual callsites in the exact retail MFC42 binary, especially:
+- CWinApp constructor `0x5f408201` and its helper path.
+- `__dllonexit` registration from the final `_initterm` callback.
+- DllMain attach return and the MFC `InitApplication` path at `0x5f40882f`.
+
+Do not add generic MFC APIs without a concrete retail callsite.
+
+### Updated DeepSeek / OpenCode parallel tasks
+
+**A — Virtual memory + CPU boundary audit**
+```text
+Review runtime/v0-bootstrap at a231b52f5fc4a82ec669e5e8b3bdb0d4d2c31b1c.
+Audit exec_eh_prolog and KernelVirtualAlloc/KernelVirtualFree.
+For _EH_prolog, derive CALL and import-thunk tail-jump stack states from the retail assembly; do not mistake the pre-CALL test ESP for the helper-entry ESP.
+For VirtualFree, compare MEM_DECOMMIT and MEM_RELEASE semantics against the official Win32 contract. Focus on range rounding, zero-size base form, mixed committed/uncommitted pages, overflow, and state/memory mutation atomicity.
+Identify concrete defects only. If a defect exists, provide a minimal patch and regression test. No CI, no main, no retail/Wine-prefix writes, and no unsupported test-pass claims.
+```
+
+**B — Retail MFC startup dependency audit**
+```text
+Review runtime/v0-bootstrap at a231b52f5fc4a82ec669e5e8b3bdb0d4d2c31b1c.
+Continue the exact retail MFC42 attach path from CWinApp constructor 0x5f408201 through __dllonexit registration, DllMain return, MFC InitApplication 0x5f40882f, and AfxWinMain.
+Cross-check each exact retail callsite against provider registration AND implementation behavior. The inventory already includes _EH_prolog and GetCursorPos.
+Return a callsite/provider table, missing semantics, and the next exact control-flow gate. Do not invent APIs or claim live execution.
+No CI, no main, no retail/Wine-prefix writes, and no DeepSeek budget spending without approval.
+```
+
+### Current gate
+
+Current remote head is `a231b52`. Next local validation remains `cargo fmt --check`, `cargo test`, `cargo build --release`, then the controlled startup probe. CI remains prohibited. The latest static changes do not establish MFC DllMain completion, InitApplication execution, Recoil InitInstance entry, or Recoil Run success.
