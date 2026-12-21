@@ -3135,3 +3135,14 @@ The caveat is recorded in `runtime/docs/WOLAPI_DIALOG_REACHABILITY.md` (commit `
 - Outer WOL dialog `0x0043efe0` calls MFC42 ordinal 2514 via vtable `+0xc0`, which is `CDialog::DoModal()`. The resource-`0x9d` object's role is still unresolved.
 
 Next: parse the embedded WOLAPI typelib FUNCDESC/TYPEATTR records; trace all IChatEvent invocation sites and Advise storage; then recover signatures/ownership for the 29 real callbacks. Keep local boot-probe separate. Static analysis only; no local game run claimed.
+
+
+## Latest authoritative IChatEvent typelib and sink mapping (2026-12-21)
+
+The embedded `TYPELIB` resource in `Westwood/wolapi.dll` has now been parsed beyond strings. `IChatEvent` is TypeInfo index 8, `TKIND_INTERFACE`, `cFuncs=30`, `cVars=0`, `cbSizeVft=0x84` (3 IUnknown entries + 30 methods). Its 30 FUNCDESC records are `FUNC_PUREVIRTUAL`, `INVOKE_FUNC`, `CC_STDCALL`, with explicit `oVft` values `0x0c..0x80` in 4-byte steps. Parameter counts/names are in `runtime/docs/WOLAPI_DIALOG_REACHABILITY.md`; `OnPrivateGameOptions` is before `OnPublicGameOptions` (earlier string-order table had them swapped).
+
+Mapping: the first 29 FUNCDESC methods map by their explicit `oVft` to the first 29 sink targets, ending `OnChannelBan` at `+0x7c -> 0x004412c0`. The declared `OnSquadInfo` method is `+0x80` with params `res, id, Squad`, but the sink target at `0x00441a00` is not a callback implementation: it loads MFC42 IAT slot `0x004cc2b0` and returns it. That slot is MFC42 ordinal 4234, `?messageMap@CDialog@@1UAFX_MSGMAP@@B` (`CDialog::messageMap`). The same address is also the `pBaseMap` field of an `AFX_MSGMAP` at `0x004d1d10`; `0x00441a10` returns that message-map structure. Therefore the final expected callback slot is occupied/aliased by MFC message-map machinery. Treat `OnSquadInfo` as unimplemented/unverified; don't label `0x00441a00` as its valid callback.
+
+Correction to previous count language: there are 30 declared callback slots after IUnknown and 30 pointer positions in the expected vtable; only 29 are valid callback handlers. The final pointer is anomalous. Do not say the +0x80 pointer is outside the vtable; it is at the declared `OnSquadInfo` offset but has the wrong target semantics.
+
+Next: decode the full TYPEDESC chain for all callback params (including BSTR, pointers, SAFEARRAY, custom user-defined types and PARAMFLAGs); trace WOLAPI invocation of the final slot; inspect whether OnSquadInfo is optional/never fired or a retail implementation defect. The 30 method names/counts/offsets and parameter names are now explicit from FUNCDESC, not string order. Static only; no local runtime test claimed.
