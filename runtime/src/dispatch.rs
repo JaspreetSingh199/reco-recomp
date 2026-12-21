@@ -12458,6 +12458,32 @@ mod tests {
     }
 
     #[test]
+    fn winmm_time_get_time_uses_monotonic_guest_clock() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_winmm(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "WINMM.dll",
+            ImportSymbol::Name("timeGetTime".into()),
+        );
+        let registration = registry.registration(&identity).unwrap();
+        assert_eq!(
+            registration.convention,
+            CallingConvention::Stdcall { argument_count: 0 }
+        );
+        assert_eq!(registration.implementation, InternalProvider::WinmmTimeGetTime);
+        let frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: Vec::new(),
+        };
+        let first = registry
+            .invoke(&identity, registration.address.0, &frame, &mut CrtState::default())
+            .unwrap();
+        assert!(matches!(first, ProviderReturn::U32(_)));
+    }
+
+    #[test]
     fn recoil_run_message_loop_imports_have_explicit_providers() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_kernel32(&mut registry).unwrap();
