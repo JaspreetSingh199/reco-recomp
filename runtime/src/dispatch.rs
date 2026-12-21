@@ -111,6 +111,7 @@ pub enum InternalProvider {
     KernelGetModuleHandleA,
     KernelSetErrorMode,
     KernelGetModuleFileNameA,
+    KernelGetSystemDirectoryA,
     KernelGetCommandLineA,
     KernelLstrcpynA,
     KernelLstrcatA,
@@ -4054,6 +4055,27 @@ impl GuestCallRegistry {
                 )
                 .map_err(DispatchError::GuestIo)?;
                 Ok(ProviderReturn::U32(copy as u32))
+            }
+            InternalProvider::KernelGetSystemDirectoryA => {
+                const SYSTEM_DIRECTORY: &[u8] = b"C:\\Windows\\System32";
+                let buffer = frame.arguments[0];
+                let size = frame.arguments[1] as usize;
+                let required = SYSTEM_DIRECTORY.len() + 1;
+                if buffer == 0 || size < required {
+                    return Ok(ProviderReturn::U32(required as u32));
+                }
+                io.write_bytes(buffer, SYSTEM_DIRECTORY)
+                    .map_err(DispatchError::GuestIo)?;
+                io.write_bytes(
+                    buffer
+                        .checked_add(SYSTEM_DIRECTORY.len() as u32)
+                        .ok_or_else(|| {
+                            DispatchError::GuestIo("system directory buffer overflow".into())
+                        })?,
+                    &[0],
+                )
+                .map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(SYSTEM_DIRECTORY.len() as u32))
             }
             InternalProvider::KernelGetCommandLineA => {
                 Ok(ProviderReturn::U32(CRT_CMDLINE_GUEST_ADDRESS))
@@ -9629,6 +9651,12 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
             InternalProvider::KernelGetModuleFileNameA,
         ),
         (
+            "GetSystemDirectoryA",
+            0x7ffe_0156u32,
+            2usize,
+            InternalProvider::KernelGetSystemDirectoryA,
+        ),
+        (
             "GetCommandLineA",
             0x7ffe_0158u32,
             0usize,
@@ -9857,6 +9885,11 @@ mod tests {
                 "KERNEL32.dll",
                 "GetModuleFileNameA",
                 InternalProvider::KernelGetModuleFileNameA,
+            ),
+            (
+                "KERNEL32.dll",
+                "GetSystemDirectoryA",
+                InternalProvider::KernelGetSystemDirectoryA,
             ),
             ("KERNEL32.dll", "lstrcatA", InternalProvider::KernelLstrcatA),
             ("KERNEL32.dll", "lstrcpyA", InternalProvider::CrtStrcpy),
