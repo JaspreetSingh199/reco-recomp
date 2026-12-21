@@ -3155,7 +3155,22 @@ impl Cpu {
                         let object = self.state.ecx;
                         let vtable = self.state.eax;
                         let callback = self.read_mem(mapped, vtable.wrapping_add(0x8c), 4)?;
-                        let callback_image = match callback {
+                        let opcode = self.read_mem(mapped, callback, 1).unwrap_or(0) as u8;
+                        let modrm = self
+                            .read_mem(mapped, callback.wrapping_add(1), 1)
+                            .unwrap_or(0) as u8;
+                        let thunk_slot = if opcode == 0xff && modrm == 0x25 {
+                            self.read_mem(mapped, callback.wrapping_add(2), 4)
+                                .unwrap_or(0)
+                        } else {
+                            0
+                        };
+                        let resolved_callback = if thunk_slot != 0 {
+                            self.read_mem(mapped, thunk_slot, 4).unwrap_or(callback)
+                        } else {
+                            callback
+                        };
+                        let callback_image = match resolved_callback {
                             0x0040_0000..=0x007c_8fff => "Recoil.exe",
                             0x5f40_0000..=0x5f4e_cfff => "MFC42.dll",
                             _ => "other",
@@ -3163,7 +3178,7 @@ impl Cpu {
                         mfc_app_callback = Some((object, callback, 0x5f40_8773, "InitApplication"));
                         mfc_app_callback_entered = false;
                         eprintln!(
-                            "MFC_APP_CALLBACK_DISPATCH name=InitApplication image={callback_image} object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} slot=+0x8c"
+                            "MFC_APP_CALLBACK_DISPATCH name=InitApplication image={callback_image} object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} resolved={resolved_callback:#010x} thunk_slot={thunk_slot:#010x} slot=+0x8c"
                         );
                     }
                     0x5f40_877b => {
