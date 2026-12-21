@@ -5404,3 +5404,5 @@ Scope and caveats:
 
 - `adf622402e20ea5ceb6e2be66625f2634136309a` — correct GDI BitBlt/StretchBlt from a compatible memory bitmap into a window DC backed by the primary DirectDraw surface: use the destination's actual RGB masks for 16-bit formats, support 8/24/32-bit conversion paths, and honor destination pitch. Added an ARGB1555 regression test proving the red+alpha masks are used instead of hardcoded RGB565.
 - `74dafe3226e6c67f33e7f9e66a46f737e76fde28` — validate destination surface backing storage/pitch and checked address arithmetic before writing GDI blit rows.
+
+- `0ad7658308b4bd7b7f62ae490001beb4584fd5e3` — reject GDI destination row offsets that cannot be represented in the guest 32-bit address space before adding them to the surface pointer.
