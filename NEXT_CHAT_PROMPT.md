@@ -2303,7 +2303,7 @@ The two earlier failed runs (#119 and #120) were caused by test fixture pointer/
 
 Continue along the real default-start path. The next initialization segment in `0x0042e520` builds a `WNDCLASSA` and calls MFC42 ordinal 1232 through thunk `0x004c5d44`. The ordinal map identifies this as `AfxRegisterClass(WNDCLASSA*)`, not `AfxRegisterWndClass` (ordinal 1233). The structure uses style `0x0b`, `DefWindowProcA`, the module instance, icon resource ID `0x97`, cursor resource ID `0x7f00`, a black solid brush from `CreateSolidBrush(0)`, a null menu name, and class name `RecoilClass`. The brush model is no longer a generic opaque stub: solid/stock brush objects and selected-brush lifetime tracking are implemented. Preserve the fail-closed rule: don't invent window creation or manager state to bypass failed class registration.
 
-The user's PC remains unavailable; continue source/static work and CI. Do not claim retail runtime validation.
+The user's PC remains unavailable; continue source/static work only. CI is stopped because GitHub minutes are unavailable; do not trigger or retry Actions. Do not claim retail runtime validation.
 
 
 ## Follow-up: retail route-flag producers and campaign flow mapped — 2026-12-21
@@ -2338,7 +2338,7 @@ Source commit `2e17bea2ef4b39184939c2ef3511e036b9c4142d` adds `SCREEN_ROUTE_FLAG
 
 ### CI
 
-The latest completed CI run before this route-flag instrumentation is run #125 (`50731893094`), commit `65b623a`: 86 tests passed, 0 failed; formatting and release build passed. Commit `2e17bea` still needs CI verification.
+The latest completed CI run before this route-flag instrumentation is run #125 (`50731893094`), commit `65b623a`: 86 tests passed, 0 failed; formatting and release build passed. Commit `2e17bea` remains unvalidated; do not run CI while GitHub minutes are unavailable.
 
 ### Next investigation
 
@@ -2346,7 +2346,7 @@ The latest completed CI run before this route-flag instrumentation is run #125 (
 2. Treat `0x00431a38` / `0x0043efe0` as the Westwood Online path (`0x9c7e`); the remaining unresolved route-flag path is `0x0041a6b1` and its caller.
 3. Trace `0x0041a6b1` and its caller to identify the later in-game route transition.
 4. Continue auditing game-screen acceptance at `0x0042eed0` and the exact prerequisites for `0x00417810`.
-5. Check CI for commit `2e17bea`. No retail runtime validation has occurred; the user's PC is still unavailable.
+5. Leave commit `2e17bea` unvalidated until CI minutes are restored. No retail runtime validation has occurred; the user's PC is still unavailable.
 
 
 ## Follow-up: sequenced campaign command injection and resource bootstrap — 2026-12-21
@@ -3630,3 +3630,35 @@ Commits:
 - 57c793c22de9be85a0b8e15646ff7a219019152e corrects the NUL-terminated class-name test fixture and keeps one CRT state in the ExitProcess test.
 
 Tests added: Recoil InitInstance provider inventory, UnregisterClassA live-window/refusal and removal behavior, and ExitProcess guest-code reporting. Source was re-fetched and inspected, but no Rust formatting, compilation, tests, guest execution, or CI was run.
+
+
+## Current continuation checkpoint — 2026-12-21 (supersedes older startup/CI notes)
+
+Repository: `JaspreetSingh199/reco-recomp`, branch `runtime/v0-bootstrap`. Never touch `main`. User has explicitly stopped CI because GitHub minutes are unavailable. Do not trigger, retry, or request Actions. Keep `[skip ci]` on any necessary remote commits. Historical "check CI" notes above are superseded by this current rule.
+
+### Correct current Recoil startup path
+
+- Global app object: `0x004f3ca8).
+- CRT global initializer: `0x0042de20 -> 0x0042de30 -> 0x0042dfa0`.
+- Complete constructor wrapper `0x0042dfa0) calls inner constructor `0x00442c70), constructs embedded members, then writes final app vtable `0x004d09e0) at `0x0042e043). `0x004d2020) is only an intermediate construction vtable.
+- MFC base constructor stores the app pointer in the current thread-state wrapper at `[wrapper+4]`.
+- MFC AfxWinMain: MFC ordinal 1576 / `0x5f408743). It retrieves the same app pointer and dispatches InitApplication `0x004c5cfc), Recoil InitInstance `0x0042e520), then Recoil Run `0x00442d00).
+- Actual first Recoil-owned callback is `0x0042e520), not `0x004429d0). The latter is a helper called from InitInstance at `0x0042e5e6).
+- Final app vtable `0x004d09e0) has `+0xb8 = 0x0042e110). The helper callsite `0x004429dc) therefore calls a real Recoil method; the prior purecall prediction from intermediate vtable `0x004d2020) is false for the software payload.
+- `0x0042e110) allocates a 0x230-byte object and calls `0x00430250), which installs vtable `0x004d1140) on that object.
+- InitInstance starts with single-instance guard `0x0042e990), then class/resource and manager initialization. It links the embedded child object at `0x004f3e48) into the manager at `manager+0xc4).
+
+### MFC42 and provider work in this continuation
+
+- Exact retail MFC42 `__dllonexit` globals and call arguments are mapped: begin global `0x5f4cefd8), end global `0x5f4cefd4); MFC CRT attach allocates 0x80 bytes before `_initterm).
+- Exact MFC42 DllMain path is statically audited: CRT attach, 63-entry initializer table, TLS/thread-state setup, LocalAlloc(0x40,...), MFC42LOC optional load, CTL3D32 optional load through ordinal 2621, and synthetic SetWindowsHookExA registration. Hook callback delivery remains unsupported.
+- Added MFC-style `malloc(0x80) + __dllonexit` regression, and provider inventory coverage for LocalAlloc/LocalFree and critical-section APIs.
+- Added explicit KERNEL32 ExitProcess provider that fails closed with guest exit code without terminating host, and USER32 UnregisterClassA provider with atom/name lookup, HINSTANCE check, live-window guard, and class removal. Added provider inventory and behavior tests.
+- Expanded trace at `0x004429dc) to log ECX, EAX vtable, independently read `[ECX]`, slot target and purecall IAT target; event label is `RECOIL_APP_VCALL`.
+
+### Validation truth
+
+- All recent remote commits use `[skip ci]`; CI has not been triggered by this continuation.
+- No Rust formatting, compilation, unit tests, release build, or retail guest execution was run. The current container lacks the Rust toolchain. Do not imply tests passed.
+- No MFC DllMain completion, MFC InitApplication execution, Recoil InitInstance entry, or boot success has been observed.
+- The first live trace must verify object `0x004f3ca8), final vtable `0x004d09e0), AfxWinMain callback target `0x0042e520), and helper target `0x0042e110). No boot claim until executed.
