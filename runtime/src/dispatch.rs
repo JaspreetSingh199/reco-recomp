@@ -4583,6 +4583,11 @@ impl GuestCallRegistry {
             InternalProvider::DdrawEnumerateA => {
                 let callback = frame.arguments[0];
                 let context = frame.arguments[1];
+                if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                    eprintln!(
+                        "DDRAW_ENUMERATE callback={callback:#010x} context={context:#010x} description=Primary\\ Display\\ Driver name=display"
+                    );
+                }
                 if callback == 0 {
                     return Ok(ProviderReturn::U32(0));
                 }
@@ -4722,6 +4727,9 @@ impl GuestCallRegistry {
                     .map_err(DispatchError::GuestIo)?;
                 io.write_u32(object_out, object)
                     .map_err(DispatchError::GuestIo)?;
+                if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                    eprintln!("DDRAW_CREATE object={object:#010x} vtable={vtable:#010x}");
+                }
                 Ok(ProviderReturn::U32(0))
             }
             InternalProvider::DdrawMethod(index) => match index {
@@ -4735,6 +4743,11 @@ impl GuestCallRegistry {
                     let riid = io
                         .read_bytes(riid_pointer, 16)
                         .map_err(DispatchError::GuestIo)?;
+                    if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                        eprintln!(
+                            "DDRAW_QUERY_INTERFACE this={this:#010x} iid={riid:02x?} output={output:#010x}"
+                        );
+                    }
                     let iid_unknown: [u8; 16] =
                         [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
                     let iid_ddraw1: [u8; 16] = [
@@ -4903,6 +4916,12 @@ impl GuestCallRegistry {
                 11 => {
                     let driver_caps = frame.arguments[1];
                     let hel_caps = frame.arguments[2];
+                    if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                        eprintln!(
+                            "DDRAW_GETCAPS this={:#010x} driver_caps={driver_caps:#010x} hel_caps={hel_caps:#010x} caps=0x17c caps2=0 (no DDCAPS_3D)",
+                            frame.arguments[0]
+                        );
+                    }
                     if driver_caps != 0 {
                         io.write_u32(driver_caps, 0x17c)
                             .map_err(DispatchError::GuestIo)?;
