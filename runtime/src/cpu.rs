@@ -5283,14 +5283,13 @@ fn load_native_module(
     let mut resolver_bases = loaded_module_bases.clone();
     resolver_bases.insert(module_name.clone(), base);
     let mut exports = BTreeMap::new();
-    for (name, entry) in module_pe.export_named_entries()? {
+    for (name, _entry) in module_pe.export_named_entries()? {
         let symbol = super::Symbol::Name(name.clone());
         let address = resolve_native_export_va(
             &module_pe, &module_name, base, &symbol,
             &resolver_bytes, &resolver_bases,
             &mut std::collections::BTreeSet::new(), 0,
         )?;
-        let _ = entry;
         exports.insert(name, address);
     }
     for (ordinal, _entry) in module_pe.export_all_ordinal_entries()? {
