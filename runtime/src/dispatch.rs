@@ -500,6 +500,9 @@ pub struct CrtState {
     pub synthetic_input_sent: bool,
     /// True after an explicit RECOIL_INJECT_COMMAND test message has been queued.
     pub synthetic_command_sent: bool,
+    injected_commands: VecDeque<InjectedCommand>,
+    injected_commands_initialized: bool,
+    injected_command_hwnd: Option<u32>,
     pub timers: BTreeMap<u32, u32>,
     pub timer_message_count: u32,
     pub ddraw: DdrawState,
@@ -601,6 +604,9 @@ impl Default for CrtState {
             synthetic_messages_sent: false,
             synthetic_input_sent: false,
             synthetic_command_sent: false,
+            injected_commands: VecDeque::new(),
+            injected_commands_initialized: false,
+            injected_command_hwnd: None,
             timers: BTreeMap::new(),
             timer_message_count: 0,
             ddraw: DdrawState::default(),
@@ -2274,6 +2280,131 @@ fn parse_injected_command(value: &str) -> Result<u32, String> {
         ));
     }
     Ok(parsed)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InjectedCommand {
+    command_id: u32,
+    after_screen_object: Option<u32>,
+}
+
+fn parse_injected_u32(value: &str, context: &str) -> Result<u32, String> {
+    if let Some(hex) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        u32::from_str_radix(hex, 16)
+    } else {
+        value.parse::<u32>()
+    }
+    .map_err(|_| format!("invalid {context} value {value:?}"))
+}
+
+/// Sequence syntax: "0x68,0x9c55@0x004f3e70". A command with an
+/// @screen-object suffix is held until that object is the active top screen
+/// and the manager's pending-event queue has drained.
+fn parse_injected_command_sequence(value: &str) -> Result<VecDeque<InjectedCommand>, String> {
+    let mut commands = VecDeque::new();
+    for token in value.split(',') {
+        let token = token.trim();
+        if token.is_empty() {
+            return Err("RECOIL_INJECT_COMMAND_SEQUENCE contains an empty command".into());
+        }
+        let (command, screen) = match token.split_once('@') {
+            Some((command, screen)) if !screen.trim().is_empty() => {
+                (command.trim(), Some(screen.trim()))
+            }
+            Some(_) => {
+                return Err(format!(
+                    "invalid command sequence token {token:?}: missing screen object after @"
+                ))
+            }
+            None => (token, None),
+        };
+        let command_id = parse_injected_command(command)?;
+        let after_screen_object = screen
+            .map(|value| parse_injected_u32(value, "screen object"))
+            .transpose()?;
+        if after_screen_object == Some(0) {
+            return Err("screen object address must be nonzero".into());
+        }
+        commands.push_back(InjectedCommand {
+            command_id,
+            after_screen_object,
+        });
+        if commands.len() > 16 {
+            return Err("RECOIL_INJECT_COMMAND_SEQUENCE is limited to 16 commands".into());
+        }
+    }
+    Ok(commands)
+}
+
+fn active_screen_object(io: &dyn GuestIo) -> Result<Option<u32>, DispatchError> {
+    let index = io.read_u32(0x004f_3d70).map_err(DispatchError::GuestIo)?;
+    if index == u32::MAX || index > 31 {
+        return Ok(None);
+    }
+    let pending = io.read_u32(0x004f_3dec).map_err(DispatchError::GuestIo)?;
+    if pending != 0 {
+        return Ok(None);
+    }
+    let slot = 0x004f_3d80u32
+        .checked_add(index.checked_mul(4).ok_or_else(|| {
+            DispatchError::GuestIo("active screen index overflow".into())
+        })?)
+        .ok_or_else(|| DispatchError::GuestIo("active screen slot overflow".into()))?;
+    let object = io.read_u32(slot).map_err(DispatchError::GuestIo)?;
+    Ok((object != 0).then_some(object))
+}
+
+fn initialize_injected_commands(crt: &mut CrtState) -> Result<(), DispatchError> {
+    if crt.injected_commands_initialized {
+        return Ok(());
+    }
+    crt.injected_commands_initialized = true;
+    let sequence = std::env::var("RECOIL_INJECT_COMMAND_SEQUENCE").ok();
+    let single = std::env::var("RECOIL_INJECT_COMMAND").ok();
+    if sequence.is_some() && single.is_some() {
+        return Err(DispatchError::GuestIo(
+            "set either RECOIL_INJECT_COMMAND_SEQUENCE or RECOIL_INJECT_COMMAND, not both".into(),
+        ));
+    }
+    if let Some(value) = sequence {
+        crt.injected_commands = parse_injected_command_sequence(&value)
+            .map_err(DispatchError::GuestIo)?;
+    } else if let Some(value) = single {
+        crt.injected_commands.push_back(InjectedCommand {
+            command_id: parse_injected_command(&value).map_err(DispatchError::GuestIo)?,
+            after_screen_object: None,
+        });
+    }
+    if !crt.injected_commands.is_empty() {
+        crt.injected_command_hwnd = std::env::var("RECOIL_INJECT_COMMAND_HWND")
+            .ok()
+            .map(|value| parse_injected_u32(&value, "RECOIL_INJECT_COMMAND_HWND"))
+            .transpose()
+            .map_err(DispatchError::GuestIo)?;
+    }
+    Ok(())
+}
+
+fn enqueue_next_injected_command(
+    crt: &mut CrtState,
+    io: &dyn GuestIo,
+) -> Result<bool, DispatchError> {
+    initialize_injected_commands(crt)?;
+    let Some(command) = crt.injected_commands.front().copied() else {
+        return Ok(false);
+    };
+    if let Some(expected) = command.after_screen_object {
+        if active_screen_object(io)? != Some(expected) {
+            return Ok(false);
+        }
+    }
+    enqueue_injected_command(crt, command.command_id, crt.injected_command_hwnd)
+        .map_err(DispatchError::GuestIo)?;
+    crt.injected_commands.pop_front();
+    Ok(true)
 }
 
 fn root_window(crt: &CrtState, hwnd: u32) -> Option<u32> {
@@ -7040,34 +7171,8 @@ impl GuestCallRegistry {
                         }
                     }
                 }
-                if crt.message_queue.is_empty()
-                    && crt.synthetic_messages_sent
-                    && !crt.synthetic_command_sent
-                {
-                    if let Ok(value) = std::env::var("RECOIL_INJECT_COMMAND") {
-                        let command_id = parse_injected_command(&value)
-                            .map_err(DispatchError::GuestIo)?;
-                        let requested_hwnd = std::env::var("RECOIL_INJECT_COMMAND_HWND")
-                            .ok()
-                            .map(|value| {
-                                if let Some(hex) = value
-                                    .strip_prefix("0x")
-                                    .or_else(|| value.strip_prefix("0X"))
-                                {
-                                    u32::from_str_radix(hex, 16)
-                                } else {
-                                    value.parse::<u32>()
-                                }
-                                .map_err(|_| {
-                                    DispatchError::GuestIo(format!(
-                                        "invalid RECOIL_INJECT_COMMAND_HWND value {value:?}"
-                                    ))
-                                })
-                            })
-                            .transpose()?;
-                        enqueue_injected_command(crt, command_id, requested_hwnd)
-                            .map_err(DispatchError::GuestIo)?;
-                    }
+                if crt.message_queue.is_empty() && crt.synthetic_messages_sent {
+                    enqueue_next_injected_command(crt, io)?;
                 }
                 if crt.message_queue.is_empty() && !crt.timers.is_empty() {
                     let id = *crt.timers.keys().next().unwrap();
