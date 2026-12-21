@@ -811,3 +811,17 @@ The runtime now traces `WOLAPI_STARTUP_GATE`, `WOLAPI_STARTUP_CONTINUE`, and `WO
 ### Recomp runtime dependency
 
 The current runtime has no ole32 provider for `CoCreateInstance`, `CoInitialize`, or `CoUninitialize`. Its IAT binder is all-or-nothing, so these unresolved imports prevent the retail PE from reaching its entry point. A correct implementation needs a real WOLAPI activation path or a narrow, documented compatibility object that supports the exact startup vtable/connection-point calls; a fake success return is not acceptable.
+
+
+### WOLAPI Download connection-point path
+
+The startup COM sequence has now been resolved further:
+
+- `CoCreateInstance` requests CLSID `{BF6EA206-9E55-11D1-9DC6-006097C54321}` and IID `{4DD3BAF4-7579-11D1-B1C6-006097176556}` (WOLAPI Download interface).
+- The event IID at `0x004d1848` is `{4DD3BAF6-7579-11D1-B1C6-006097176556}`.
+- `0x0042dc30` queries `IID_IConnectionPointContainer` (`{B196B284-BAB4-101A-B69C-00AA00341D07}`), calls FindConnectionPoint at vtable `+0x10` with the event IID, then calls Advise at vtable `+0x14` with the guest event sink. It releases the temporary interface pointers afterward.
+- The event sink is allocated by `0x0043f610` and uses vtable `0x004d1c90`.
+- The later application path calls WOLAPI object vtable slots `+0x18` (`0x00440123)) and `+0x58` (`0x004401b8)). Their actual targets depend on the returned COM object's vtable and are not statically assumed to be screen-manager methods.
+- New runtime logs capture connection-point advising and slot-`+0x18` call/return. The slot-`+0x58` target is also logged.
+
+This establishes the minimum COM surface a faithful offline WOLAPI compatibility object would need to satisfy before the application can pass the WOLAPI startup gate: IUnknown, IConnectionPointContainer, IConnectionPoint, Download interface methods used by the caller, and the Download event sink contract.
