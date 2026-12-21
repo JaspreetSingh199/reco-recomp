@@ -5158,3 +5158,53 @@ Current deliberate limitations:
 - No native DLL process attach, MFC callback, or Recoil boot result has been executed in this environment.
 
 Validation status: source was re-fetched after each commit and the helper, dependency resolution path, conditional CRT fallback registration, all three loader call sites, and focused tests were inspected. No cargo fmt, compilation, tests, release build, local guest execution, or CI was run. Keep CI disabled until 2027-01-01. The next local validation should run cargo fmt --check, cargo test --all-targets, and cargo build --release, then test the exact retail MFC42/MSVCRT/MSVCP50 modules in dependency-unsorted CLI order to verify the loader sorts and links them correctly. Do not claim success until that trace is observed.
+
+## Broader Windows/runtime project comparison — 2026-12-21
+
+Additional source-level review beyond the same-game Recoil projects:
+
+### Wine
+
+Repository: https://github.com/wine-mirror/wine
+
+Inspected: top-level README, dlls/ntdll/loader.c, dlls/ddraw/ddraw.c and dlls/dsound/dsound.c.
+
+- Wine separates PE loading from Windows API implementation: its README describes a Windows binary loader plus Win32 API libraries implemented over Unix/X11/macOS.
+- ntdll loader source has explicit load_dll and process_attach stages. LdrLoadDll calls load_dll, then process_attach. process_attach recursively walks dependency nodes before invoking a module entrypoint; it marks modules LOAD_IN_PROGRESS / PROCESS_ATTACHED to avoid recursive attach loops.
+- It has separate named and ordinal export resolution paths, and maintains module/load-order structures. This is a much stronger reference than a simple topological sort for a general loader.
+- Wine DirectDraw and DirectSound are full COM implementations. DirectSoundCreate validates output/aggregation parameters, creates the interface, then initializes it. The same-game pcrecomp observation about CoCreateInstance is still important: Recoil may take the COM activation path instead of DirectSoundCreate.
+- **Use:** compare loader ordering, recursive/cyclic dependency handling, attach failure cleanup, export resolution, and exact COM method behavior. Do not transplant Wine wholesale; Recoil's current guest-memory model and provider boundary are intentionally smaller and different.
+
+### ReactOS
+
+Repository: https://github.com/reactos/reactos
+
+Inspected: README, dll/ntdll/ldr/ldrinit.c and dll/ntdll/ldr/ldrutils.c.
+
+- ReactOS is a Windows NT-compatible operating system, not a focused game runtime.
+- LdrpLoadDll handles module name/extension normalization and invokes initialization routines when requested and when the loader database is ready. If initialization fails, it unloads the DLL.
+- LdrpRunInitializeRoutines iterates the loader's initialization-order list and invokes module entrypoints with exception handling.
+- **Use:** cross-check Windows loader sequencing and failure cleanup, especially when comparing our process-attach behavior against Wine. It is not a sensible source for copying an entire kernel/loader subsystem into Recoil.
+
+### DOSBox Staging and 86Box
+
+Repositories:
+- https://github.com/dosbox-staging/dosbox-staging
+- https://github.com/86Box/86Box
+
+Inspected: project READMEs and stated scope.
+
+- DOSBox Staging is a DOS-focused continuation of DOSBox. It is not a Win32 PE/DLL loader reference for this target.
+- 86Box is a low-level x86 PC emulator that emulates CPU generations and hardware/peripherals to run complete operating systems. It could be a useful independent baseline for old hardware/peripheral behavior, but it is far heavier than the current targeted runtime and does not solve our native Linux Win32 API layer.
+- **Use:** neither is a direct implementation donor for the current boot path. Keep them as optional full-system comparison environments, not as architecture candidates.
+
+### Updated project-reference conclusions
+
+- Same-game guest DLL/recomp work remains the most valuable source of concrete Recoil behavior.
+- Wine is the best general reference for loader dependency graphs, attach recursion/cycles, and COM semantics.
+- ReactOS is a useful second implementation for loader sequencing and failure handling.
+- retrowin32 remains the best narrow interpreter reference.
+- DOSBox Staging and 86Box are not candidates for replacing this targeted runtime.
+- No dedicated Recoil mod-loader framework was established by this search. recoil-patch is a narrow patch project, not evidence of a general mod API. Keep mod support research separate from loader boot work until the game’s asset lookup and override paths are mapped.
+
+No additional code was ported from these broader projects in this pass. The source review is recorded to guide later targeted comparisons.
