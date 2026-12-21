@@ -8862,12 +8862,12 @@ mod tests {
         crt.window_class.insert(hwnd, "recoilclass".into());
         crt.window_text.insert(hwnd, "recoil".into());
 
-        let mut bytes = vec![0u8; 0x140];
+        let mut bytes = vec![0u8; 0x1_0140];
         bytes[0x100..0x10c].copy_from_slice(b"RecoilClass\0");
         let io = MenuTestIo { bytes };
 
-        assert_eq!(find_window_a(&crt, &io, 0x100, 0), Ok(hwnd));
-        assert_eq!(find_window_a(&crt, &io, 0x100, 0x120), Ok(0));
+        assert_eq!(find_window_a(&crt, &io, 0x1_0100, 0), Ok(hwnd));
+        assert_eq!(find_window_a(&crt, &io, 0x1_0100, 0x1_0120), Ok(0));
     }
 
     #[test]
@@ -8883,15 +8883,15 @@ mod tests {
         crt.window_text.insert(child, "Recoil".into());
         crt.window_parent.insert(child, main);
 
-        let mut bytes = vec![0u8; 0x140];
+        let mut bytes = vec![0u8; 0x1_0140];
         bytes[0x100..0x10c].copy_from_slice(b"RECOILCLASS\0");
         bytes[0x120..0x127].copy_from_slice(b"recoil\0");
         bytes[0x130..0x137].copy_from_slice(b"other\0");
         let io = MenuTestIo { bytes };
 
         assert_eq!(find_window_a(&crt, &io, 0x100, 0x120), Ok(main));
-        assert_eq!(find_window_a(&crt, &io, 0x100, 0x130), Ok(0));
-        assert_eq!(find_window_a(&crt, &io, 0, 0x120), Ok(main));
+        assert_eq!(find_window_a(&crt, &io, 0x1_0100, 0x1_0130), Ok(0));
+        assert_eq!(find_window_a(&crt, &io, 0, 0x1_0120), Ok(main));
     }
 
     #[test]
