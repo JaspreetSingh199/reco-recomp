@@ -709,3 +709,17 @@ Source commits `5383848` and `f663696` implement and test this path. GitHub Acti
 The retail binary contains indirect calls through surface-vtable offsets `+0x34` and `+0x48), corresponding to `GetBltStatus` (slot 13) and `GetFlipStatus` (slot 18). Both were missing from the bootstrap provider and are now implemented as synchronous status checks: invalid object, lost surface, busy/locked surface, or DD_OK. The regression test covers all four conditions.
 
 CI run #160 (`50736606985`) for commit `b38927f` passed: 92 tests, 0 failures; formatting and release build passed.
+
+
+### Clipper and overlay surface metadata
+
+The retail hardware-driver path at `0x004a8a9a` calls IDirectDraw::CreateClipper, then IDirectDrawClipper::SetHWnd, and attaches the clipper to a surface with SetClipper. This occurs after the Direct3D2 hardware-interface setup. The current software fallback does not expose IDirect3D2, so this hardware-specific CreateClipper path should not be entered.
+
+For general surface compatibility, the provider now implements:
+- GetClipper / SetClipper as per-surface handle metadata (GetClipper returns a null handle when none is attached).
+- GetOverlayPosition / SetOverlayPosition as per-surface coordinate metadata.
+- UpdateOverlay / UpdateOverlayDisplay / UpdateOverlayZOrder as successful no-ops; actual overlay composition remains unsupported.
+
+This is intentionally not a full IDirectDrawClipper COM implementation or overlay renderer. If a local software-mode trace enters CreateClipper or depends on overlay composition, that is a separate blocker to implement. The latest CI run validates compilation/tests, not runtime call reachability.
+
+Latest branch CI: run #164 (`50736944695`), head `16db234bf6353a77acb4e438014c8b7ee3ba842a`: 92 passed, 0 failed; formatting and release build passed.
