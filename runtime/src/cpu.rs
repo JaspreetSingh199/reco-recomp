@@ -3558,10 +3558,9 @@ impl Cpu {
                 }
                 if eip == 0x0044_1cea {
                     eprintln!(
-                        "WOL_LOGIN_DIALOG_RESULT modal_result={:#010x} dialog_resource={:#010x} dialog_title_ptr={:#010x}",
+                        "WOL_LOGIN_DIALOG_RESULT modal_result={:#010x} dialog_resource={:#010x}",
                         self.state.eax,
-                        0x9c,
-                        0x004d_???? 
+                        0x9c
                     );
                 }
                 if eip == 0x0044_1cf3 {
