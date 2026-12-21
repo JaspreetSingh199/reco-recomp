@@ -2972,9 +2972,9 @@ CI run #183 (`50742279417`) passed: formatting, release build, and 99 tests (0 f
 ### Current remote checkpoint — 2026-12-21
 
 - Active branch: `runtime/v0-bootstrap`; `main) remains untouched.
-- Latest code commit: `bae629ba783e6eef5203830a5bd791f18719dd83` (identify MFC42 ordinal 1232 as AfxRegisterClass and log WNDCLASS fields).
-- Latest code CI: run #189 (`50742822447`) passed; 99 tests, 0 failures; formatting and release build passed.
-- Latest handoff update: documentation commit `55263d569eb004bf32bf2d598f42b0db2b95d79a` follows the code commit. Local checkout status remains unknown because the PC has not been available.
+- Latest code commit: `2281be162930b00d8f5dfe164510b7a51906554f` (trace CoCreateInstance and the later virtual slot-`+0x58` dispatch).
+- Latest code CI: run #191 (`50743238896`) passed; 99 tests, 0 failures; formatting and release build passed.
+- Latest handoff update: documentation commit `ce6d66263a86a7095b483ad2774297124b601f7c` follows the code commit. Local checkout status remains unknown because the PC has not been available.
 - The static default-route path is now mapped as initial intro object `0x004f3e48) -> FMV/animation gate -> fallback object `0x004f3e70) when route flag is zero, or campaign object `0x004f3e80) when nonzero. The manager's type-1/type-2/type-3 consumer and transition callbacks are fully mapped statically.
 - Next useful work is not another generic UI shim. It is to keep the local probe precise: confirm the `RecoilClass` FindWindow result, default-screen instance guard, intro resource/controller initialization, animation-gate return, type-3 candidate acceptance, and stack store. No retail execution or visible-menu result is claimed.
 
