@@ -3398,3 +3398,8 @@ Update the documented boot-probe example to target `/path/to/recoil.dat`, the pa
 ## Callback trace import-thunk resolution (2026-12-21)
 
 Commit fe143eaafd10cb1ea3f80d357ed751d13ff764c7 extends RECOIL_MFC_TRACE: at callback entry it recognizes `FF 25 [IAT]` import thunks and follows one IAT indirection, logging raw thunk address, IAT slot and resolved target/image. This prevents the MFC InitApplication thunk in Recoil.exe from being mislabeled as a Recoil-owned callback. Commit bfe6c510bbad69f56c83d2cd1118b8bcd7372b02 documents it. Not compiled or run.
+
+
+## InitApplication dispatch thunk classification (2026-12-21)
+
+Commit 5eb58d02b66f764e6a28c8f8c0955a469bdb7eff resolves the +0x8c InitApplication thunk at dispatch time as well as callback entry, logging raw thunk, IAT slot, resolved target and actual image. Commit 7134ea05257a99b5caa2b07d4af4be2e56aba5ca records this. Not compiled or run.
