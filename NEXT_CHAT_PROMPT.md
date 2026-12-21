@@ -3424,3 +3424,8 @@ Commit 6afc1eb388d2c6134bd43a2aa7b669d8f16387a8 documents the option. Not compil
 ## MFC42 DLL process attach is part of boot-probe (2026-12-21)
 
 Current `probe_file` invokes every explicitly loaded native PE32 module's entrypoint with `(base, DLL_PROCESS_ATTACH, reserved)` before the primary payload entrypoint. Explicit startup dependencies get non-null process-startup reserved marker; optional messages.dll side-load gets null. A zero DllMain result aborts. Thus MFC42 CRT/DllMain/static initializer path is intended to execute before Recoil CRT; it is not merely mapped. Its imported calls use registered bootstrap providers or fail-closed traps. Source-level only, uncompiled/unexecuted. Commit 6576ead29eb65919525a8020f5a2707abc4431c documents this.
+
+
+## Launcher RTPatch caveat
+
+The small launcher references Patchw32.dll, RTPatchApply32@12 and a `patches\\*.%s` search before launching the configured `.dat` payload. No patch archive/file was found in the supplied Westwood tarball; this does not rule out updates in the user's installed directory or downloaded later. The base cabinet payload's vtable is authoritative only for that base file. Compare the installed recoil.dat hash when PC is available. Commit 7d12649869d606a030483bf7304b6d397a1622cb documents this.
