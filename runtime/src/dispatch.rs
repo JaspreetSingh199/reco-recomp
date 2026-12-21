@@ -4283,14 +4283,51 @@ impl GuestCallRegistry {
         identity: ImportIdentity,
         address: GuestFunctionAddress,
     ) -> Result<(), String> {
-        self.register_internal(
-            identity,
-            ProviderRegistration {
-                address,
-                convention: CallingConvention::Cdecl { argument_count: 0 },
-                implementation: InternalProvider::NativeGuest,
-            },
-        )
+        if address.0 == 0 {
+            return Err("native guest export address must be non-zero".into());
+        }
+        if self.imports.contains_key(&identity) || self.data.contains_key(&identity) {
+            return Err(format!("duplicate native guest export: {identity:?}"));
+        }
+        if self
+            .data
+            .values()
+            .any(|existing| *existing == address.0)
+        {
+            return Err(format!(
+                "native guest export address {:#010x} is already registered as data",
+                address.0
+            ));
+        }
+
+        let registration = ProviderRegistration {
+            address,
+            convention: CallingConvention::Cdecl { argument_count: 0 },
+            implementation: InternalProvider::NativeGuest,
+        };
+        if let Some(existing_identity) = self.targets.get(&address) {
+            let existing = self.imports.get(existing_identity).ok_or_else(|| {
+                format!(
+                    "native guest export address {:#010x} has no provider registration",
+                    address.0
+                )
+            })?;
+            if existing.implementation != InternalProvider::NativeGuest
+                || existing.address != address
+            {
+                return Err(format!(
+                    "native guest export address {:#010x} is already assigned to a non-native provider",
+                    address.0
+                ));
+            }
+            // PE export tables may intentionally publish several names or
+            // ordinals for the same function RVA. Keep one reverse lookup
+            // identity for direct calls, but retain every IAT identity.
+        } else {
+            self.targets.insert(address, identity.clone());
+        }
+        self.imports.insert(identity, registration);
+        Ok(())
     }
 
     pub fn register_internal(
@@ -4376,7 +4413,16 @@ impl GuestCallRegistry {
                 actual: iat_value,
             });
         }
-        if self.targets.get(&registration.address) != Some(identity) {
+        let target_identity = self.targets.get(&registration.address);
+        let target_matches = target_identity == Some(identity);
+        let native_alias_matches = registration.implementation == InternalProvider::NativeGuest
+            && target_identity
+                .and_then(|target_identity| self.imports.get(target_identity))
+                .is_some_and(|target_registration| {
+                    target_registration.implementation == InternalProvider::NativeGuest
+                        && target_registration.address == registration.address
+                });
+        if !target_matches && !native_alias_matches {
             return Err(DispatchError::ProviderNotRegistered(identity.clone()));
         }
         Ok(registration)
@@ -12145,6 +12191,38 @@ mod tests {
         register_bootstrap_dsound(&mut registry).unwrap();
         register_bootstrap_mfc42(&mut registry).unwrap();
         assert!(!registry.targets.is_empty());
+    }
+
+    #[test]
+    fn native_guest_export_aliases_share_an_address_but_keep_iat_identity() {
+        let mut registry = GuestCallRegistry::new();
+        let first = ImportIdentity::new("MFC42.dll", ImportSymbol::Name("AfxFirst".into()));
+        let second = ImportIdentity::new("MFC42.dll", ImportSymbol::Ordinal(1576));
+        let address = GuestFunctionAddress(0x6200_1234);
+
+        registry.register_native_guest(first.clone(), address).unwrap();
+        registry.register_native_guest(second.clone(), address).unwrap();
+
+        assert_eq!(registry.target_address(&first), Some(address.0));
+        assert_eq!(registry.target_address(&second), Some(address.0));
+        assert_eq!(
+            registry
+                .resolve_iat_target(&first, address.0)
+                .unwrap()
+                .implementation,
+            InternalProvider::NativeGuest
+        );
+        assert_eq!(
+            registry
+                .resolve_iat_target(&second, address.0)
+                .unwrap()
+                .implementation,
+            InternalProvider::NativeGuest
+        );
+        assert_eq!(
+            registry.resolve_by_target(address).unwrap().1,
+            first
+        );
     }
 
     #[test]
