@@ -4712,3 +4712,31 @@ This is a concrete memory-boundary correction based on the retail structure size
 3. Review surface Lock/Unlock and Blt argument semantics against retail callsites; method-entry tracing is now available through `RECOIL_DDRAW_METHOD_TRACE=1`.
 4. Verify the next `0x0042e330` branch conditions and distinguish graphics setup failures from unsupported APIs.
 5. No local format/build/test/retail execution or CI has been run for these changes. Preserve `[skip ci]`.
+
+
+## DirectDraw 16-bit pixel-format preservation — 2026-12-21
+
+**Implementation chain:** `9b78ca9` → `b7abde6` → `a584c10` → `3efd39d` → `e000d13` → `4852dd2` → `6ecf499` → `875c6c4` → `9b255e9` → `669ad74`.  
+**README update:** `6b97240165520630b2387d670209963de7ebc52d`.
+
+Further inspection of retail `0x004aa0f0` shows the game populates the `DDPIXELFORMAT` masks for 16-bit surfaces, including ARGB1555-style masks (`R=0x7c00, G=0x03e0, B=0x001f, A=0x8000`) and ARGB4444-style masks (`R=0x0f00, G=0x00f0, B=0x000f, A=0xf000`) on the corresponding branches. The previous provider retained only bit depth and hardcoded RGB565 for every 16-bit surface, so it discarded the retail channel layout.
+
+The runtime now:
+- Stores a `DdrawPixelFormat` with flags, bit count, and R/G/B/A masks on each `DdrawSurface`.
+- Parses the masks from the legacy `DDSURFACEDESC` pixel format at offsets `+88`, `+92`, `+96`, and `+100`.
+- Preserves the mask values when returning surface descriptions.
+- Converts 16-bit pixels through the stored masks rather than assuming RGB565, including GDI GetDC/ReleaseDC staging conversions.
+- Uses default RGB masks only when all three RGB masks are absent; explicit zero channel masks are otherwise retained.
+- Adds tests for 108-byte descriptor parsing/writing, extended 124-byte caps2 handling, and ARGB1555/ARGB4444 pixel round trips.
+
+This extends the prior descriptor-boundary correction. The retail callsite is statically disassembled evidence; the new code/tests have not been run locally, and no runtime rendering claim is made from this change.
+
+### Remaining DirectDraw audit points
+
+1. Confirm all 16-bit retail branches and masks from `0x004aa0f0`; don't assume the two observed formats are exhaustive.
+2. Review `Blt`/color-fill operations for format-aware packing. The GDI conversion paths now use channel masks, but the generic fill path must be checked separately if retail uses it.
+3. Confirm same-depth surface blits are between compatible pixel formats; if not, add explicit conversion or fail with a documented unsupported-format HRESULT.
+4. Verify the 108-byte legacy descriptor and 124-byte extended descriptor behavior with local tests before the next guest probe.
+5. Continue tracing `0x0042e330` and distinguish graphics setup failures from unsupported provider methods.
+
+**Validation status:** static source review and regression tests were authored; no rustfmt, Cargo test/build, CI, or live retail guest execution has been performed.
