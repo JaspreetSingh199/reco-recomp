@@ -5233,7 +5233,13 @@ impl GuestCallRegistry {
                 }
                 13 | 18 => {
                     let this = frame.arguments[0];
-                    Ok(ProviderReturn::U32(ddraw_surface_ready_status(crt, this)))
+                    let result = ddraw_surface_ready_status(crt, this);
+                    if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                        eprintln!(
+                            "DDRAW_SURFACE_STATUS method={index} surface={this:#010x} result={result:#010x}"
+                        );
+                    }
+                    Ok(ProviderReturn::U32(result))
                 }
                 12 => {
                     let description = frame.arguments[1];
@@ -6867,6 +6873,17 @@ impl GuestCallRegistry {
                     }
                     let hdc = ddraw_surface_get_dc(crt, io, this)?;
                     io.write_u32(output, hdc).map_err(DispatchError::GuestIo)?;
+                    if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                        let surface = &crt.ddraw.surfaces[&this];
+                        eprintln!(
+                            "DDRAW_SURFACE_GETDC surface={this:#010x} hdc={hdc:#010x} width={} height={} bpp={} pitch={} refs={}",
+                            surface.width,
+                            surface.height,
+                            surface.bpp,
+                            surface.pitch,
+                            surface.dc_count
+                        );
+                    }
                     Ok(ProviderReturn::U32(DD_OK))
                 }
                 20 => {
@@ -7014,6 +7031,17 @@ impl GuestCallRegistry {
                     let this = frame.arguments[0];
                     let hdc = frame.arguments[1];
                     let result = ddraw_surface_release_dc(crt, io, this, hdc)?;
+                    if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                        let refs = crt
+                            .ddraw
+                            .surfaces
+                            .get(&this)
+                            .map(|surface| surface.dc_count)
+                            .unwrap_or(0);
+                        eprintln!(
+                            "DDRAW_SURFACE_RELEASEDC surface={this:#010x} hdc={hdc:#010x} result={result:#010x} refs={refs}"
+                        );
+                    }
                     Ok(ProviderReturn::U32(result))
                 }
                 27 => {
