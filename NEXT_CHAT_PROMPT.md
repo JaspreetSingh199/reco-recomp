@@ -4307,3 +4307,34 @@ No external IAT calls were observed in the inspected tail helpers (0x4086b0, 0x4
 Continue with the next MFC/Recoil stage: AfxWinMain calls the Recoil Run callback at 0x00442d00 after InitInstance returns TRUE. Trace the first Run path, identify the first window/message-loop APIs and any required assets/providers, and update the provider inventory. Do not call InitInstance or Run successful until a guest trace actually reaches them.
 
 No local cargo fmt, cargo test, cargo build, CI, guest archive load, MFC attach, InitApplication, InitInstance, or Run execution has been performed in this continuation. No boot claim. Keep CI disabled, never touch main, and do not modify retail files, Wine prefix, saves, or registry.
+
+
+## Continuation update — Run message-loop boundary (2026-12-21)
+
+**Latest provider-test commit:** de7fdebea87254aa92018d8bf7e529de353cf7b1 — test: cover Recoil Run message-loop providers [skip ci].  
+**Latest research-document commit:** 09a92fc6a0e40240b7b146b2a2a728e50ab6c6b5 — docs: map Run message-loop boundary [skip ci].
+
+### Run callback static trace
+
+AfxWinMain invokes Recoil Run at 0x00442d00 after InitInstance returns TRUE.
+
+- Run first calls KERNEL32!SetThreadPriority with priority 2 and the CWinThread object's m_hThread at [this+0x2c].
+- It then calls USER32!PeekMessageA with hwnd=0, message range 0..0, and wRemoveMsg=0 (PM_NOREMOVE).
+- If the queue is empty, it calls internal 0x0048ae70(-1), then 0x00443140 to process internal work. If there is still no work, it peeks again and calls USER32!WaitMessage at 0x00443000.
+- If a message is present, it calls the MFC virtual at vtable+0x64. If that reports unhandled, it calls the Recoil virtual at vtable+0x70 (0x0042e930).
+
+The Recoil vtable+0x70 method checks global 0x004f3ed0, which InitInstance sets to 1 at 0x0042e5dc. It then performs additional helper initialization. It is not reached on the initial empty-queue path.
+
+### Current headless boundary
+
+The runtime has providers for SetThreadPriority, PeekMessageA, WaitMessage, PostQuitMessage, GetMessageA, TranslateMessage, and DispatchMessageA. Commit de7fdebe adds a recoil_run_message_loop_imports_have_explicit_providers regression.
+
+WaitMessage deliberately returns a GuestIo error because the headless runtime has no asynchronous event source. This prevents an accidental tight loop. Thus, after InitInstance, Run will stop at WaitMessage when there is no queued message. Do not make WaitMessage a no-op, inject WM_QUIT, or claim an interactive message loop without an actual bounded event source.
+
+The Run error branch at 0x0044300b calls USER32!MessageBoxExA and MSVCRT!exit; these are not on the initial empty-queue path and remain unimplemented until an observed trace requires them.
+
+### Next task
+
+Continue static inspection of the Recoil vtable+0x70 method (0x0042e930) and its helper chain, and separately design a bounded host event/message source for Run. Keep the distinction clear: InitInstance's EAX=1 return is a statically mapped path, not an observed execution. Do not claim Run or boot completion.
+
+No local cargo fmt, cargo test, cargo build, CI, guest archive load, MFC attach, InitApplication, InitInstance, or Run execution has been performed. Keep CI disabled and do not touch main, retail files, Wine prefix, saves, or registry.
