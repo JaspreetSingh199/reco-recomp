@@ -3304,6 +3304,25 @@ impl Cpu {
                         rd(0x004f_3dec)
                     );
                 }
+                if eip == 0x0043_04eb {
+                    eprintln!(
+                        "ZBD_FILES_DEFAULT this={:#010x} mode={:#010x}",
+                        self.state.esi,
+                        rd(self.state.esi.wrapping_add(0x1d8))
+                    );
+                }
+                if eip == 0x0043_0532 {
+                    eprintln!(
+                        "ZBD_TEXTURES_DEFAULT mode={:#010x}",
+                        rd(0x004e_073c)
+                    );
+                }
+                if eip == 0x0043_0563 {
+                    eprintln!(
+                        "ZBD_FILES_MODE_GLOBAL mode={:#010x}",
+                        rd(0x004f_0da0)
+                    );
+                }
                 if eip == 0x0042_eed0 {
                     eprintln!(
                         "GAME_SCREEN_ACCEPT_CALLBACK_ENTER object={:#010x} selector={:#010x} zbd_files_mode={:#010x} zbd_texture_mode={:#010x}",
@@ -3329,7 +3348,7 @@ impl Cpu {
                         self.state.eax,
                         rd(0x004f_0d9c),
                         rd(0x004f_0da0),
-                        rd(0x004f_0da0)
+                        rd(self.state.esi.wrapping_add(0xe0))
                     );
                 }
                 if eip == 0x0042_e512 {
@@ -3588,7 +3607,7 @@ impl Cpu {
                     eip,
                     0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e520 | 0x42e530 | 0x42e535 | 0x42e5da | 0x42e602 | 0x42e4ad | 0x42e4d0 | 0x42eac0 | 0x42eada | 0x42eadd | 0x42eae5 | 0x42eaf9 | 0x42eb20 | 0x42ec80 | 0x42ec88 | 0x42edb0 | 0x42ee70 | 0x42ee7f | 0x42ee8f | 0x42eed0 | 0x42f006 | 0x42f019 | 0x417810 | 0x4179fc | 0x417a00
                         | 0x42e490 | 0x42e4d8 | 0x42e4e2 | 0x42e4e8 | 0x42e4fe | 0x42e512 | 0x42e520 | 0x42e5da | 0x430250 | 0x430277 | 0x4302a0
-                        | 0x430740 | 0x430751 | 0x431270 | 0x431282 | 0x431290 | 0x4312a2 | 0x4312b0 | 0x4312c2 | 0x4312d0 | 0x4312e2 | 0x4312f0 | 0x431302 | 0x431310 | 0x431322 | 0x430e77 | 0x430e83 | 0x43074c | 0x430769 | 0x430dfb | 0x431a3f | 0x41a6b8
+                        | 0x430740 | 0x430751 | 0x431270 | 0x431282 | 0x431290 | 0x4312a2 | 0x4312b0 | 0x4312c2 | 0x4312d0 | 0x4312e2 | 0x4312f0 | 0x431302 | 0x431310 | 0x431322 | 0x430e77 | 0x430e83 | 0x4304eb | 0x430532 | 0x430563 | 0x43074c | 0x430769 | 0x430dfb | 0x431a3f | 0x41a6b8
                         | 0x4303d1 | 0x4303ef | 0x43045b | 0x430466 | 0x430478 | 0x43052b
                         | 0x430551 | 0x43055d | 0x4308c0 | 0x430d80 | 0x430da2 | 0x430dde
                         | 0x430ee3 | 0x431730 | 0x4429d0 | 0x4429dc | 0x4429e2 | 0x4429e7
