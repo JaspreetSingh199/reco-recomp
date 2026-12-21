@@ -55,7 +55,7 @@ The probe writes a primary-surface framebuffer dump to `/tmp/recoil-frame.ppm`. 
 - Kernel32/CRT file APIs and isolated runtime filesystem.
 - USER32 window hierarchy, window procedures, message queue, timers and paint lifecycle.
 - Guest DirectDraw COM objects, surfaces, palettes, display mode, locking, blitting and flipping, with descriptor-size-aware legacy/extended capability fields and mask-aware 16-bit pixel conversion (including ARGB1555 and ARGB4444 layouts).
-- GDI DC/bitmap/font objects, PE bitmap resource loading, BitBlt/StretchBlt and text measurement.
+- GDI DC/bitmap/font objects, PE bitmap resource loading, mask-aware BitBlt/StretchBlt to the primary DirectDraw surface, and limited 5x7 ASCII text rasterization.
 - Retail menu resource parsing, including classic popup label encoding.
 
 - A monotonic `WINMM!timeGetTime` provider for the retail intro-animation transition path. This supplies elapsed milliseconds; the guest animation/controller logic still determines when a screen transition occurs.
