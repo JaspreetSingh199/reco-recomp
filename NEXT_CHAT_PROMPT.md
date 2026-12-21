@@ -3258,3 +3258,16 @@ env RECOIL_MFC_TRACE=1 cargo run --release -- boot-probe /path/to/Recoil.exe --m
 ```
 
 Commit e8d66b3a178ccaeddf42464715f2f65073cdcdfc adds the expanded static call-path and provider audit to runtime/docs/RETAIL_RUNTIME_BUNDLE.md. The trace and loader changes are not compiled or executed here (no cargo/rustc). No CRT-to-MFC execution, first callback entry, or game boot is claimed. No CI; keep CI disabled until Jan 1.
+
+
+## Correction: exact MFC application callback order (2026-12-21)
+
+Important correction: retail MFC42 AfxWinMain vtable slot +0x8c is CWinApp::InitApplication, not InitInstance. Sequence is +0x8c InitApplication (call at 0x5f40876d, return 0x5f408773), +0x58 InitInstance (0x5f40877b -> 0x5f40877e), then +0x5c Run (0x5f408786 -> 0x5f408789). The first Recoil app callback to validate is InitApplication.
+
+Commit 5584f2a4e808f02788006b9f9b1738be7c118212 corrects and expands RECOIL_MFC_TRACE=1 to resolve all three targets from the live vtable and log each callback entry/return with EAX. Previous commit f5e10d7 had incorrectly labelled +0x8c as InitInstance; use the corrected trace.
+
+Static C++ initializer table in Recoil.exe spans 0x004da000..0x004da0b4. First non-null initializer is 0x004c8214 -> 0x004c8201 -> 0x004c81d8, passing ECX=0x0056cc28. The helper calls MFC ordinal #1168 through 0x004c5d50 (retail MFC42 VA 0x5f401083) and writes fields +0x14 and +0x1040 on the object returned by that MFC accessor. The live MFC callback trace must confirm the actual CWinApp object/vtable; do not overstate static identity.
+
+Before the first app callback, MFC helper 0x5f4087ab calls USER32!SetWindowsHookExA for a thread-specific WH_MSGFILTER hook with callback 0x5f402d34. Current provider returns a synthetic nonzero handle and stores the hook tuple, but does not deliver hook callbacks. This may matter when the message pump begins, not merely for reaching InitApplication.
+
+See runtime/docs/RETAIL_RUNTIME_BUNDLE.md for details. All findings are static; no callback has been entered by execution, no boot success claimed. No CI until Jan 1.
