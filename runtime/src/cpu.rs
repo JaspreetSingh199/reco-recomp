@@ -3306,35 +3306,41 @@ impl Cpu {
                 }
                 if eip == 0x0042_eed0 {
                     eprintln!(
-                        "GAME_SCREEN_ACCEPT_CALLBACK_ENTER object={:#010x} selector={:#010x} campaign_object={:#010x}",
+                        "GAME_SCREEN_ACCEPT_CALLBACK_ENTER object={:#010x} selector={:#010x} zbd_files_mode={:#010x} zbd_texture_mode={:#010x}",
                         self.state.ecx,
                         rd(0x004f_0d9c),
-                        rd(0x004f_0da0)
+                        rd(0x004f_0da0),
+                        rd(0x004e_073c)
                     );
                 }
                 if eip == 0x0041_7810 {
                     eprintln!(
-                        "CAMPAIGN_RESOURCE_INIT_ENTER state={:#010x} selector={:#010x} event_object={:#010x} game_mode={:#010x}",
+                        "CAMPAIGN_RESOURCE_INIT_ENTER state={:#010x} selector={:#010x} zbd_files_mode={:#010x} state_mode={:#010x} zbd_texture_mode={:#010x}",
                         self.state.ecx,
                         rd(0x004f_0d9c),
                         rd(0x004f_0da0),
-                        rd(self.state.ecx.wrapping_add(0xe0))
+                        rd(self.state.ecx.wrapping_add(0xe0)),
+                        rd(0x004e_073c)
                     );
                 }
                 if eip == 0x0041_79fc {
                     eprintln!(
-                        "CAMPAIGN_RESOURCE_INIT_RETURN eax={:#010x} selector={:#010x} event_object={:#010x}",
+                        "CAMPAIGN_RESOURCE_INIT_RETURN eax={:#010x} selector={:#010x} zbd_files_mode={:#010x} state_mode={:#010x}",
                         self.state.eax,
                         rd(0x004f_0d9c),
+                        rd(0x004f_0da0),
                         rd(0x004f_0da0)
                     );
                 }
                 if eip == 0x0042_e512 {
+                    let manager_event = rd(0x004f_3d6c);
                     eprintln!(
-                        "CAMPAIGN_STATE_UPDATED selector={:#010x} event_object={:#010x} event_vtable={:#010x} manager_screen={:#010x} pending={:#010x}",
+                        "CAMPAIGN_STATE_UPDATED selector={:#010x} zbd_files_mode={:#010x} campaign_screen_object={:#010x} campaign_screen_vtable={:#010x} manager_event={manager_event:#010x} manager_event_vtable={:#010x} manager_screen={:#010x} pending={:#010x}",
                         rd(0x004f_0d9c),
                         rd(0x004f_0da0),
-                        rd(rd(0x004f_0da0)),
+                        0x004f_3e80,
+                        rd(0x004f_3e80),
+                        rd(manager_event),
                         rd(0x004f_3d70),
                         rd(0x004f_3dec)
                     );
@@ -3357,7 +3363,7 @@ impl Cpu {
                     0x0041_a6b8 | 0x0043_074c | 0x0043_0769 | 0x0043_0dfb | 0x0043_1a3f
                 ) {
                     eprintln!(
-                        "SCREEN_ROUTE_FLAG_WRITE after={eip:#010x} route_flag={:#010x} secondary_flag={:#010x} campaign_selector={:#010x} campaign_object={:#010x} manager_event={:#010x} screen_index={:#010x} pending={:#010x}",
+                        "SCREEN_ROUTE_FLAG_WRITE after={eip:#010x} route_flag={:#010x} secondary_flag={:#010x} campaign_selector={:#010x} zbd_files_mode={:#010x} manager_event={:#010x} screen_index={:#010x} pending={:#010x}",
                         rd(0x004f_3df4),
                         rd(0x004f_3ea8),
                         rd(0x004f_0d9c),
