@@ -680,3 +680,10 @@ Set `RECOIL_DDRAW_TRACE=1` to emit:
 - `DDRAW_GETCAPS` (caps and absence of 3D caps)
 
 The CPU trace now emits `GRAPHICS_MODE_INIT_ENTER` and `GRAPHICS_MODE_INIT_RETURN`, including the selected 3D-driver record/interface globals and the frame's graphics-mode slots, plus `GRAPHICS_MODE_COMMAND` for menu mode selections. These diagnostics distinguish a successful software fallback from an unexpected hardware-mode selection without forcing either mode.
+
+
+### Direct3D2 interface request in the hardware-only path
+
+The GUID at retail VA `0x004d3048` is `IID_IDirect3D2`. Hardware-driver initialization at `0x004a9627` calls QueryInterface on the DirectDraw interface held at global `0x006333d8`, passing this IID and storing the returned interface at `0x006333ec`. A second attempt appears at `0x004a9d59). This path is associated with the selected driver record at `0x00632f98).
+
+The bootstrap provider returns E_NOINTERFACE for IDirect3D2. The retail graphics-mode selector at `0x00431730` falls back to Software - GameZ when the selected driver record is absent. This confirms the current mission-boot strategy: keep the Direct3D2 hardware path unsupported and validate the software renderer path first. The runtime trace must confirm the selected driver record remains zero and graphics-mode slot 0 is selected before this is considered runtime-verified.
