@@ -5027,3 +5027,12 @@ Keep `runtime/v0-bootstrap`; never touch `main`. Preserve user-local changes. Ke
 - Added a regression test for EAX and EDI byte reversal.
 - Commit: `2fb0ae9f5ee8290e972633216680a6da03cb30dc` — `feat: implement x86 BSWAP instruction [skip ci]`.
 - No local formatting, compilation, tests or CI have been run.
+
+
+### PUSHA/POPA operand-size correction — 2026-12-21
+
+- Follow-up audit caught an important edge case: the initial PUSHA/POPA port handled only the default 32-bit operand size.
+- Updated both opcodes to honor the `0x66` operand-size override. The 16-bit forms now push/pop AX,CX,DX,BX, original SP, BP,SI,DI in the architectural order, preserve upper halves of general-purpose registers, and skip the saved SP slot during POPA.
+- Added a separate 16-bit regression test for stack layout, register preservation and ESP restoration.
+- Commit: `32ab74b3549e0888a0ccfc01b5dcc05683649297` — `fix: honor operand-size override for PUSHA POPA [skip ci]`.
+- Still requires local formatting, compilation and test validation.
