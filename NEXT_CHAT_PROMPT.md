@@ -2971,13 +2971,13 @@ CI run #183 (`50742279417`) passed: formatting, release build, and 99 tests (0 f
 
 ### Current remote checkpoint — 2026-12-21
 
-- Active branch: `runtime/v0-bootstrap`; `main) remains untouched.
-- Latest code commit: `c6e2eed7f073c95324520c7039943ba9bb6cf6f0` (name COM diagnostics for the bundled WOLAPI Download activation path).
-- Latest code CI: run #193 (`50743813008`) passed; 99 tests, 0 failures; formatting and release build passed.
-- Latest handoff update: documentation commit `52a7a4f20cdb3de6fe38e6ef99a7a8f7ff0d68ac` follows the code commit. Local checkout status remains unknown because the PC has not been available.
-- The static default-route path is now mapped as initial intro object `0x004f3e48) -> FMV/animation gate -> fallback object `0x004f3e70) when route flag is zero, or campaign object `0x004f3e80) when nonzero. The manager's type-1/type-2/type-3 consumer and transition callbacks are fully mapped statically.
-- Next useful work is not another generic UI shim. It is to keep the local probe precise: confirm the `RecoilClass` FindWindow result, default-screen instance guard, intro resource/controller initialization, animation-gate return, type-3 candidate acceptance, and stack store. No retail execution or visible-menu result is claimed.
-
+- Active branch: `runtime/v0-bootstrap`; `main` remains untouched.
+- Latest code commit: `c6b3f986d6c237ab17a915f24e9a4c84773e0de8` (fix WOL login dialog trace format and labels).
+- Latest code CI: run #200 (`50744745702`) passed; 99 tests, 0 failures; formatting and release build passed. Run #199 was the intentionally superseded compile failure from the first malformed trace format.
+- Latest handoff update: documentation commit `37da519a9cac98678e1a08c3a76e6b5e08e98f02`. Local checkout status remains unknown because the PC has not been available.
+- The static default-route path is mapped as intro object `0x004f3e48` -> FMV/animation gate -> fallback object `0x004f3e70` when route flag is zero, or campaign object `0x004f3e80` when nonzero. The manager's type-1/type-2/type-3 consumer and transition callbacks are mapped statically.
+- WOLAPI Download COM activation and the WOL Name and Password dialog are mapped as a separate likely multiplayer path. Do not conflate that path with the default intro/single-player route; its caller still needs confirmation.
+- Next remote work: resolve the WOLAPI init routine's caller and actual Download vtable targets, while keeping the default-screen local probe ready. No retail execution or visible-menu result is claimed.
 
 ### Default-screen class registration gate decoded
 
