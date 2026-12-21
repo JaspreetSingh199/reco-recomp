@@ -2299,7 +2299,7 @@ The two earlier failed runs (#119 and #120) were caused by test fixture pointer/
 
 ### Next implementation target
 
-Continue along the real default-start path. The next important initialization segment in `0x0042e520) after the single-instance check includes MFC resource-handle setup, `LoadIconA`, `LoadCursorA`, `CreateSolidBrush`, and `AfxRegisterWndClass` (the internal MFC helper at `0x004c5d44`). The brush provider is currently a generic opaque-handle stub. Audit the exact arguments and downstream use before deciding whether to add a typed GDI brush object. Preserve the fail-closed rule: don't invent window creation or manager state to bypass a missing resource/class registration result.
+Continue along the real default-start path. The next initialization segment in `0x0042e520` builds a `WNDCLASSA` and calls MFC42 ordinal 1232 through thunk `0x004c5d44`. The ordinal map identifies this as `AfxRegisterClass(WNDCLASSA*)`, not `AfxRegisterWndClass` (ordinal 1233). The structure uses style `0x0b`, `DefWindowProcA`, the module instance, icon resource ID `0x97`, cursor resource ID `0x7f00`, a black solid brush from `CreateSolidBrush(0)`, a null menu name, and class name `RecoilClass`. The brush model is no longer a generic opaque stub: solid/stock brush objects and selected-brush lifetime tracking are implemented. Preserve the fail-closed rule: don't invent window creation or manager state to bypass failed class registration.
 
 The user's PC remains unavailable; continue source/static work and CI. Do not claim retail runtime validation.
 
@@ -2979,11 +2979,12 @@ CI run #183 (`50742279417`) passed: formatting, release build, and 99 tests (0 f
 - Next useful work is not another generic UI shim. It is to keep the local probe precise: confirm the `RecoilClass` FindWindow result, default-screen instance guard, intro resource/controller initialization, animation-gate return, type-3 candidate acceptance, and stack store. No retail execution or visible-menu result is claimed.
 
 
-### Second default-screen gate instrumented
+### Default-screen class registration gate decoded
 
-The retail method `0x0042e520) has two separate early gates:
+The retail method `0x0042e520` has two separate early gates:
 
-1. `0x0042e990) single-instance guard: `FindWindowA("RecoilClass", NULL)`. Existing window -> restore/foreground and return zero; no existing window -> return one.
-2. After resource/subsystem setup, helper `0x004c5d44` is called. Its return is tested at `0x0042e5cb). Zero exits at `0x0042e5cf`; nonzero continues at `0x0042e5da), sets `0x004f3ed0), and eventually stores the embedded intro candidate at manager `+0xc4).
+1. `0x0042e990` single-instance guard: `FindWindowA("RecoilClass", NULL)`. Existing window -> restore/foreground and return zero; no existing window -> return one.
+2. It constructs a 40-byte `WNDCLASSA` and calls MFC42 ordinal 1232 through thunk `0x004c5d44`. The public ordinal map resolves 1232 to `AfxRegisterClass(WNDCLASSA*)`; ordinal 1233 is the distinct `AfxRegisterWndClass`. The WNDCLASS uses style `0x0b`, `DefWindowProcA`, the module instance, icon ID `0x97`, cursor ID `0x7f00`, a black brush from `CreateSolidBrush(0)`, null menu name, and class name `RecoilClass`.
+3. The BOOL result is tested at `0x0042e5cb`. Zero exits at `0x0042e5cf`; nonzero continues at `0x0042e5da`, sets `0x004f3ed0`, and eventually stores the embedded intro candidate at manager `+0xc4`.
 
-Commit `f736c14cc8d29bf55bb019b40065c4e9d62c5db6` adds `DEFAULT_SCREEN_RESOURCE_GATE` at `0x0042e5cb` so the local trace can distinguish a failed resource gate from an existing-instance short circuit. The helper at `0x004c5d44` is not yet semantically named; keep it as an observed gate until separately resolved.
+Commit `f736c14cc8d29bf55bb019b40065c4e9d62c5db6` first added the result trace under the provisional name `DEFAULT_SCREEN_RESOURCE_GATE`. Commit `bae629ba783e6eef5203830a5bd791f18719dd83` corrects this to `DEFAULT_SCREEN_CLASS_REGISTER` and logs the WNDCLASS fields, including style, WndProc, module instance, icon, cursor, background brush, and class-name pointer. The class registration helper is now semantically resolved; the local trace must still establish whether registration succeeds in the retail bootstrap run.
