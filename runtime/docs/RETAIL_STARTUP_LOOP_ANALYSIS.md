@@ -608,3 +608,15 @@ The route-flag stores are now better understood:
 - `0x0041a6b1) is a later in-game route transition.
 
 This confirms the first single-player probe sequence should remain `0x68`, then `0x9c55` after fallback menu object `0x004f3e70` becomes active. Leave both ZBD modes at their retail defaults.
+
+
+## Mission 1 archive contents confirmed from supplied ZBD files
+
+A raw archive-string pass over the uploaded retail asset packs confirms that the static resource names in `0x00417810` correspond to actual entries in the supplied files:
+
+- `gamez.zbd` contains group/name `M1` and the resources `world1`, `window1`, `camera1`, and `display`. Their observed offsets in this file are `M1: 0x104`, `world1: 0x1b3d54`, `window1: 0x1b3e18`, `camera1: 0x1b3edc`, and `display: 0x1b3fa0`.
+- `anim.zbd` contains the path `..\\data\\m1\\zrdr\\anim.zrd`, plus references to `start_single_m1.zrd` and many Mission 1 animation/model resources.
+- `zrdr.zbd` contains `anim.zrd`, `pickup.zrd`, `StartAnims.zrd`, `objectives.zrd`, and Mission 1 objective/message identifiers such as `MSG_M1_O1_SUMMARY), `MSG_M1_O1_OBJ), and `MSG_M1_O1_COMP).
+- All five supplied texture packs expose the `M1` group marker at the same directory offset `0x2026), consistent with the previously established shared 576-name texture directory.
+
+This proves the supplied packs contain the exact named resources expected by the static game-screen initializer. It does not yet prove that the runtime's file/path resolver successfully opens the packs or that every required mission dependency is present. The opt-in `RECOIL_FILE_TRACE` will provide that evidence in the next local run.
