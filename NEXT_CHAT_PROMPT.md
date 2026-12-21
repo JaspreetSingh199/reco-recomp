@@ -3388,3 +3388,8 @@ Westwood.tar.gz contains a 73,728-byte `Westwood/RECOIL/Recoil.exe` launcher, no
 Cabinet also contains 1,271,296-byte `recoil3dfx.exe` payload (1999 timestamp, SizeOfImage 0x004d0000). Its CRecoilApp vtable at 0x004d60c8 has +0x8c -> MFC thunk 0x004c946c, +0x58 -> InitInstance 0x00442a20, +0x5c -> Run 0x00442d50, +0xb8 -> 0x004c9a60 -> MSVCRT!_purecall. Its InitInstance calls +0xb8 at 0x00442a2c. Both software and 3Dfx payloads therefore share the static purecall pattern; this is not proof of runtime reachability. Commit 2d010f555e2e609eba77e05293158c5f104c7d48 adds the 3Dfx call-site trace.
 
 Commit 9a05ed77b7963dc022f567d1dd4b8decdf929bad documents this distinction. No build/test/guest execution or CI has run.
+
+
+## Boot-probe target path correction (2026-12-21)
+
+Update the documented boot-probe example to target `/path/to/recoil.dat`, the payload named by `recoil.lcf`, rather than the small `Recoil.exe` launcher. PE parsing does not depend on the extension. The installed recoil.dat may have been modified by RTPatch, so compare its hash to the cabinet payload before interpreting runtime results. Commit 8855d049cbb3b613cccdfdf682ffbb4c75181f7c updates the example.
