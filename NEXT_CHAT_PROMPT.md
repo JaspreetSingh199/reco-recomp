@@ -3873,3 +3873,91 @@ The inventory test currently checks GetCurrentThread and GetCurrentThreadId but 
 - No Rust format, build, or unit tests were run in this environment.
 - CI remains disabled.
 - Do not call this the observed next failure until a local probe reaches the final _initterm callback and confirms the predicted state/fault.
+
+## Agent A/B continuation — post-DeepSeek _EH_prolog review (2026-12-21)
+
+Repository: `JaspreetSingh199/reco-recomp`, branch `runtime/v0-bootstrap`.
+Reviewed head: `00424912f81d66f36d31a7e80bb36964e9691332`.
+Reviewed commit message: `runtime: fix EH prolog EAX and virtual allocation state [skip ci]`.
+The branch head is still this commit at the time of this handoff update.
+
+### Attribution and evidence boundary
+
+The user identified this as the latest DeepSeek-produced commit. GitHub metadata records the repository owner as author and committer; GitHub does not independently identify which AI system authored the changes. Treat DeepSeek as user-provided attribution, not verified Git metadata.
+
+### Agent A — exact _EH_prolog CPU semantics
+
+Reviewed `runtime/src/cpu.rs::exec_eh_prolog`, its dispatch interception, and the new regression tests against the exact retail MSVCRT assembly documented above.
+
+**Correction to the immediately preceding ChatGPT review:** the apparent normal-call test stack mismatch is not a defect. The test's `entry_esp` is captured before the guest CALL instruction is intercepted. For a normal CALL, `exec_eh_prolog` models the CALL-pushed return address at `s0 = entry_esp - 4`; final ESP is `s0 - 12 = entry_esp - 16`, and final EBP is `s0 = entry_esp - 4`. Those are exactly the normal-call test expectations. For the import-thunk tail-jump case, entry ESP already points at the caller's return address; final ESP is `entry_esp - 12`, EBP is `entry_esp`. The tail-jump test expectations are also correct.
+
+The final retail frame layout, expressed relative to final EBP (= S0), is:
+- `[EBP-0x0c]`: previous FS:[0] chain head.
+- `[EBP-0x08]`: exception handler originally supplied in EAX.
+- `[EBP-0x04]`: `0xffffffff` sentinel.
+- `[EBP]`: previous EBP.
+
+The helper returns with EAX = original return address, EIP = original return address, and ESP = EBP - 0x0c. The epilogue fixture reads `[EBP-0x0c]`, restores FS:[0], sets ESP=EBP, pops old EBP, then returns. This matches the documented retail byte sequence.
+
+Current tests cover normal CALL, import-thunk tail jump, stack-boundary rejection without mutation, epilogue restoration, and 64 KiB heap alignment. The normal-call and tail-jump stack expectations are consistent with the dispatch interception model.
+
+**Validation remains outstanding:** no local rustfmt, compilation, unit tests, release build, or retail guest probe has been run for commit `00424912`. Do not report these tests as passing merely because they exist in source.
+
+Agent A next tasks:
+1. Independently compare every state mutation and stack bound in `exec_eh_prolog` with the exact retail instructions, including failure atomicity and FS-base/TEB bounds.
+2. Check whether a CALL through the import thunk and a direct provider call have any additional return-address/stack differences not represented by the current fixtures.
+3. Do not rewrite correct test offsets. If a concrete defect is found, provide a minimal patch and a regression test with a derivation from the retail instruction sequence.
+4. No CI. No changes to `main`.
+
+### Agent B — MFC attach dependency audit
+
+Re-fetched and checked `runtime/src/dispatch.rs` at the same branch head.
+
+The test `mfc_dll_attach_and_pre_initapplication_imports_have_explicit_providers` now includes both previously identified coverage gaps:
+- `MSVCRT.dll!_EH_prolog` -> `InternalProvider::CrtEhProlog`.
+- `USER32.dll!GetCursorPos` -> `InternalProvider::UserGetCursorPos`.
+
+Both providers are registered. The `GetCursorPos` provider writes a zero POINT and returns FALSE; the statically audited MFC CWinApp constructor does not branch on its BOOL result. Do not change its behavior without new retail evidence.
+
+The next static audit should continue from exact MFC42 CWinApp constructor `0x5f408201` and its helper/callers:
+1. Enumerate every direct and indirect call/import on the path through the constructor return.
+2. Verify provider identity, calling convention, argument count, return semantics, guest-memory effects, and any thread/TLS state touched.
+3. Follow the final MFC initializer callback at `0x5f4081ea` through destructor registration using `__dllonexit`.
+4. Continue the DllMain return path into MFC `InitApplication` at `0x5f40882f`, then the AfxWinMain dispatch to Recoil `InitInstance` at `0x0042e520`.
+5. Distinguish statically proven control flow from live execution. Do not claim the callback ran until a local trace proves it.
+
+### Parallel handoff briefs for DeepSeek / OpenCode
+
+**A — CPU/SEH correctness review**
+```text
+Review commit 00424912f81d66f36d31a7e80bb36964e9691332 on runtime/v0-bootstrap.
+Focus only on runtime/src/cpu.rs exec_eh_prolog and its tests.
+Use the exact retail MSVCRT.DLL _EH_prolog bytes and derive stack addresses instruction by instruction.
+The CALL-interception fixture captures entry_esp before CALL; the normal path models the pushed return address at entry_esp-4. The tail-jump path enters with ESP already pointing at the caller return address.
+Do not assume the normal and tail-jump expected offsets should be identical.
+Find concrete semantic, bounds, or atomicity defects only. If none, report none.
+Do not run CI, touch main, modify retail inputs, or claim tests passed without execution.
+Return findings with file/line, exact state derivation, and minimal regression-test proposal.
+```
+
+**B — MFC startup provider audit**
+```text
+Review runtime/v0-bootstrap at 00424912f81d66f36d31a7e80bb36964e9691332.
+Continue the exact retail MFC42 DLL_PROCESS_ATTACH audit from CWinApp constructor 0x5f408201 through the final _initterm callback, __dllonexit registration, DllMain return, MFC InitApplication 0x5f40882f, and AfxWinMain.
+Cross-check each actual import/call against runtime/src/dispatch.rs registration and provider behavior.
+The provider inventory already includes MSVCRT!_EH_prolog and USER32!GetCursorPos.
+Do not invent APIs or add providers from generic MFC expectations; only use exact retail callsites.
+Separate static findings from live execution evidence.
+No CI, no main, no retail/Wine-prefix writes, no DeepSeek API spending without explicit approval.
+Return a concise dependency table and the single next missing provider/semantic issue, if any.
+```
+
+### Current shared constraints and next gate
+
+- Keep work on `runtime/v0-bootstrap`; never touch `main`.
+- GitHub Actions/CI are disabled due to the user's budget constraint. Do not trigger or retry them. Keep `[skip ci]` on any remote commit.
+- Do not reset, rebase, force-push, discard local work, or manipulate the existing stash.
+- Retail executable, MFC/MSVCRT DLLs, CAB/ISO, game assets, saves, registry exports, and Wine prefix remain read-only.
+- Do not spend DeepSeek budget without explicit approval.
+- The next validation gate is local `cargo fmt --check`, `cargo test`, and `cargo build --release`, followed by the controlled retail startup probe. The tests in `00424912` are source-level additions, not yet verified runtime results.
+- No MFC DllMain completion, MFC InitApplication execution, Recoil InitInstance entry, or Recoil Run success has been newly observed in this continuation.
