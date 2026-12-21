@@ -10479,6 +10479,73 @@ mod tests {
     }
 
     #[test]
+    fn dllonexit_appends_to_preallocated_mfc_dll_table() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_crt(&mut registry).unwrap();
+        let malloc_identity =
+            ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("malloc".into()));
+        let dllonexit_identity =
+            ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("__dllonexit".into()));
+        let malloc_target = registry.target_address(&malloc_identity).unwrap();
+        let dllonexit_target = registry.target_address(&dllonexit_identity).unwrap();
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x200],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+
+        // Retail MFC42's CRT attach helper calls malloc(0x80), stores the
+        // returned base in both globals, then invokes _initterm callbacks.
+        let malloc_frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![0x80],
+        };
+        let table = registry
+            .invoke_with_io(
+                &malloc_identity,
+                malloc_target,
+                &malloc_frame,
+                &mut CrtState::default(),
+                &mut io,
+            )
+            .unwrap();
+        let table = match table {
+            ProviderReturn::U32(pointer) => pointer,
+            other => panic!("malloc returned unexpected value: {other:?}"),
+        };
+
+        let begin_pointer = 0x40;
+        let end_pointer = 0x44;
+        io.write_u32(begin_pointer, table).unwrap();
+        io.write_u32(end_pointer, table).unwrap();
+        let callback = 0x0040_7890;
+        let dllonexit_frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![callback, begin_pointer, end_pointer],
+        };
+
+        let result = registry
+            .invoke_with_io(
+                &dllonexit_identity,
+                dllonexit_target,
+                &dllonexit_frame,
+                &mut CrtState::default(),
+                &mut io,
+            )
+            .unwrap();
+
+        assert_eq!(result, ProviderReturn::U32(callback));
+        assert_eq!(io.read_u32(begin_pointer).unwrap(), table);
+        assert_eq!(io.read_u32(end_pointer).unwrap(), table + 4);
+        assert_eq!(io.read_u32(table).unwrap(), callback);
+        assert_eq!(io.allocation_size(table).unwrap(), 0x80);
+    }
+
+    #[test]
     fn dllonexit_initializes_null_table_before_appending_callback() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_crt(&mut registry).unwrap();
