@@ -2729,3 +2729,13 @@ Retail code has indirect surface-vtable calls at offsets `+0x44` (GetDC) and `+0
 The status methods at slots 13 and 18 now return DD_OK for ready surfaces, SURFACELOST for lost surfaces, SURFACEBUSY for locked/DC-acquired surfaces, and INVALIDOBJECT for unknown handles. Test added for these states.
 
 CI run #160 (`50736606985`), commit `b38927f`: 92 passed, 0 failed; format check and release build passed.
+
+
+### Clipper/overlay surface compatibility boundary
+
+Static disassembly at `0x004a8a9a` shows the retail hardware path creates a DirectDraw clipper, sets its HWND, then attaches it to a surface. This follows the Direct3D2 hardware-interface setup. Current software fallback does not expose IDirect3D2, so this CreateClipper path should not be reached.
+
+For generic surface compatibility, the current provider now stores GetClipper/SetClipper handles and GetOverlayPosition/SetOverlayPosition coordinates. UpdateOverlay/UpdateOverlayDisplay/UpdateOverlayZOrder return successful no-ops. This is not full clipper COM support or overlay composition. If the software path reaches CreateClipper or relies on actual overlay display, implement that separately based on trace evidence.
+
+Latest branch head: `16db234bf6353a77acb4e438014c8b7ee3ba842a`.
+CI run #164 (`50736944695`): 92 passed, 0 failed; formatting and release build passed.
