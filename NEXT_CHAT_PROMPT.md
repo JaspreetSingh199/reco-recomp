@@ -5366,3 +5366,16 @@ This is a host monotonic clock, not a fabricated animation-completion result. It
 Source audit confirms the enum, provider match arm, registration helper, CrtState clock origin/default, and probe_file registration are all present. **No Rust compilation, cargo test, release build, local retail execution, or CI was run.** Next runtime validation should trace the initial intro acceptance/update callbacks, the actual call through IAT `0x004cc6d8`, the animation controller state, fallback event enqueue, candidate acceptance, and manager screen-stack store. Do not claim a menu until the framebuffer shows the actual menu and the guest screen index is valid.
 
 - `bfbcdb0b8c65eb345ab7809ad40b3f36aa20b964` — prevent an unrequested forwarded export from making an otherwise loadable native DLL fail. The dynamic `GetProcAddress` map now logs and omits a forwarded export whose target is unavailable; direct exports remain available. Static imports that actually require the unavailable forwarder still fail closed during IAT binding.
+
+
+## Startup activation messages target the main frame — 2026-12-21
+
+A source audit found that `seed_synthetic_messages` delivered the initial `WM_SHOWWINDOW`, `WM_ACTIVATE`, `WM_SETFOCUS`, `WM_SIZE`, and `WM_PAINT` sequence to the first HWND in a BTreeMap. With multiple guest windows, that can be a child or splash/helper window rather than the actual top-level frame that owns the retail menu and startup command map.
+
+Commit:
+- `1fb1f6f4506f0c13b21aa3471e180beeb10247f1` — add `initial_message_window`, exclude `WS_CHILD` windows when a top-level candidate exists, and rank candidates by visible+menu, menu, visible, then remaining top-level. The startup synthetic activation/focus/paint messages now target the best main-frame candidate rather than an arbitrary first HWND.
+- Added `initial_synthetic_messages_target_visible_top_level_menu_window` to cover a child inserted first and a visible top-level menu frame.
+
+This does not manufacture a screen event or call a retail callback directly. It routes the existing startup window-message sequence to the most plausible real frame HWND, allowing the guest's actual MFC/WndProc path to decide what happens. If the main frame does not yet have a menu attached when initial messages are seeded, the visible top-level fallback is used.
+
+No local compilation, tests, release build, or retail execution was run. This is a high-priority validation target because the 2M-step splash capture previously proved paint dispatch but did not prove that activation/focus messages reached the actual frame. Inspect the trace for `WM_ACTIVATE` dispatch, entry into any activation callback, event enqueue, event drain, and screen selection; do not assume this change fixes the menu until the guest state/framebuffer confirms it.
