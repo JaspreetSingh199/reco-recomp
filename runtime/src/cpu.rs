@@ -3524,7 +3524,7 @@ impl Cpu {
                 }
                 if eip == 0x0042_e535 {
                     eprintln!(
-                        "DEFAULT_SCREEN_CONFIG_CHECK result={:#010x} manager={:#010x}",
+                        "DEFAULT_SCREEN_INSTANCE_GUARD result={:#010x} manager={:#010x}",
                         self.state.eax,
                         self.state.esi
                     );
