@@ -3568,3 +3568,28 @@ A targeted regression models the exact MFC sequence through the providers: `mall
 This resolves the static MFC per-DLL onexit globals and call argument order. It does not prove the actual DllMain path executes or that all 63 initializer callbacks complete. No Rust formatting, compilation, tests, guest execution, or CI was run. CI remains stopped.
 
 Next: continue static audit of the MFC DllMain/CRT attach path before AfxWinMain, including the exact post-`_initterm` return path and all required providers. Then, when local machine access is available, run the controlled guest trace with `RECOIL_API_TRACE=1` and `RECOIL_MFC_TRACE=1`; no first Recoil callback or boot claim until observed.
+
+
+## Exact MFC42 DllMain post-CRT attach path audited (2026-12-21)
+
+The exact MFC42 binary extracted from `data1.cab` was disassembled beyond its CRT helper. PE entrypoint is `0x5f406c92). For `DLL_PROCESS_ATTACH` (reason 1), static control flow is:
+1. Optional callback at global `0x5f4cbc50` if non-null.
+2. CRT attach helper `0x5f406f4b`: allocate the 0x80-byte per-DLL onexit table, run `_initterm(0x5f4c8000, 0x5f4c8100)` (63 non-null entries), increment attach count.
+3. MFC module initializer `0x5f4070c0).
+4. Return success if the preceding calls succeed.
+
+MFC module initializer `0x5f4070c0` statically calls these setup paths:
+- `0x5f407603`: `TlsAlloc` via IAT `0x5f4cf200`, stores TLS index, then `InitializeCriticalSection` via `0x5f4cf1fc`.
+- `0x5f406e22`: `LocalAlloc(0x40, size)` via IAT `0x5f4cf1f8`; `0x40` is `LMEM_ZEROINIT`. First thread-state allocation from `0x5f408679` is `0x1090` bytes.
+- `TlsGetValue` / `TlsSetValue`, `GetModuleFileNameA`, `_mbsrchr`, `_strdup`, critical-section helpers, `lstrcatA`, and `lstrcpyA` are used to build thread/module state.
+- `SetErrorMode(0)`, then `SetErrorMode(previous | 0x8001)`.
+- `GetSystemDirectoryA` plus `lstrcatA("\\MFC42")`, `lstrcatA("LOC")`, and `lstrcatA(".DLL")` construct `C:\\Windows\\System32\\MFC42LOC.DLL`; `LoadLibraryA` result is stored, with no failure branch on a zero handle. MFC42LOC is optional.
+- `SetWindowsHookExA(-1, 0x5f402d34, 0, GetCurrentThreadId())` is called via IAT `0x5f4cf55c`. The current provider only records the hook and returns a synthetic handle; callback delivery is not implemented. That limitation does not by itself block DllMain return, but later message-driven hook behavior remains unsupported.
+- `0x5f408517` walks an extension-module list. The fresh thread-state constructor `0x5f4086c5` zeros `[thread_state+0x2c]`, so the initial list is empty unless another path populated it first.
+
+The provider inventory test `mfc_dll_attach_and_pre_initapplication_imports_have_explicit_providers` was expanded to explicitly check `LocalAlloc`, `LocalFree`, `EnterCriticalSection`, and `DeleteCriticalSection` in addition to the existing MFC startup providers. Commit `231d4ce2a63ac4182ae261a6e68c7a9fe7401b5e`.
+
+Detailed findings are in `runtime/docs/RETAIL_RUNTIME_BUNDLE.md`, commit `f97b60cba98e1a3280f4b1cb5d706b61bdb967e2`.
+
+This is a static path audit only. No Rust formatting, compilation, tests, DllMain guest execution, MFC InitApplication, or Recoil callback was performed. The hook provider remains synthetic; do not claim callback delivery. The next live milestone remains MFC DllMain return followed by MFC `InitApplication`, then Recoil `InitInstance`.
+
