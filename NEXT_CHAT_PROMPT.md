@@ -4480,3 +4480,29 @@ cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.
 Expected next evidence: actual WM_COMMAND `0x68` dispatch through the guest message map, then the genuine Game → Start handler, event enqueue, screen callback, and manager state mutation. The harness only inserts the command into the guest message queue; it must not directly call the handler. If no transition occurs, inspect the actual callback result and event queue fields. Do not force a screen or claim the menu is visible without framebuffer/runtime evidence.
 
 **CI remains disabled.** Keep `[skip ci]`, never touch `main`, and preserve all retail assets, Wine prefix, saves, registry exports, and local stashes.
+
+
+## Continuation update — Game Start callback and session predicate traced (2026-12-21)
+
+**Research doc commit:** `48770cd9205ab96db0327031bf58abacdaeeb110` — `docs: trace Game Start screen callback and session predicate [skip ci]`.
+
+### Static call chain now established
+
+- Main-window message-map accessor `0x004306e0` returns map metadata `0x004d0c08`; entries at `0x004d0c10` map `WM_COMMAND 0x68` to `0x00430740` (Game → Start), and `WM_COMMAND 0x9c53` to `0x00430d80` (separate DirectPlay/session path).
+- Game → Start: `0x00430740` → `0x0042e490` → `0x00442c10`.
+- `0x00442c10` loads `[manager+0xc4]`, invokes vtable slot `+0xac`, and queues an internal event if the virtual callback succeeds.
+- App object `0x004f3ca8` has final vtable `0x004d09e0`; slot `+0xac` is `0x0042e220`. That method forwards its incoming stack argument to `0x00442a50`. Therefore `[0x004f3ca8+0xc4]` is the argument that ultimately reaches `0x00442a50`.
+
+### Manager +0xc4 assignment is conditional, not yet runtime-proven
+
+- The absolute store at `0x00430e83` writes `0x004f3ec8` to `0x004f3d6c` (= app object +0xc4).
+- The branch is gated by `0x00430e6d`: compare local `[esp+0x10]` with `0xff`; `jbe 0x00430e9a` skips the store.
+- `0x0048a520` fills that local from `DPSESSIONDESC2` user fields at offsets +0x48/+0x4c. The DirectPlay header confirms these are `dwUser3` and `dwUser4`. Thus `0x00430e77` executes iff the selected session's `dwUser3 > 0xff`.
+- `0x00430d80` is the separate `WM_COMMAND 0x9c53` DirectPlay/session handler. It uses `IDirectPlay4A::Open` with `DPOPEN_JOIN`; after the conditional store it calls `0x0048c0a0` with event type 2 and handler `0x004344b0`.
+- This proves the predicate and data flow, **not** that the branch executes in a particular run. The selected session's `dwUser3` is runtime data. The `0x68` Game → Start command injection does not create a DirectPlay session or force `dwUser3`.
+
+### Next investigation
+
+When the PC is available, use the trace harness to observe the actual `WM_COMMAND 0x68` path and the manager callback. If investigating the separate `0x9c53` path, capture the selected `DPSESSIONDESC2.dwUser3` before `0x430e6d`; do not assume the predicate is true. Record whether the `0x430e83` store happens, whether `0x48c0a0` enqueues its type-2 event, and whether the later `0x442c10` → `0x42e220` → `0x442a50` chain receives `0x4f3ec8`.
+
+Do not hardcode the pointer or force the branch to manufacture a screen transition. No runtime execution, cargo tests, or CI has been performed for this static finding.
