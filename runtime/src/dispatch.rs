@@ -2493,14 +2493,17 @@ fn ddraw_surface_release_dc(
     Ok(DD_OK)
 }
 
-fn ddraw_pixel_format(bpp: u32) -> [u32; 7] {
+fn ddraw_pixel_format(format: DdrawPixelFormat) -> [u32; 7] {
     // [dwFlags, dwFourCC, dwRGBBitCount, dwRBitMask, dwGBitMask, dwBBitMask, dwABitMask]
-    match bpp {
-        8 => [0x20, 0, 8, 0, 0, 0, 0],
-        16 => [0x40, 0, 16, 0xf800, 0x07e0, 0x001f, 0],
-        24 => [0x40, 0, 24, 0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0],
-        _ => [0x40, 0, 32, 0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0],
-    }
+    [
+        format.flags,
+        0,
+        format.bit_count,
+        format.red_mask,
+        format.green_mask,
+        format.blue_mask,
+        format.alpha_mask,
+    ]
 }
 
 fn ddraw_write_desc_fields(
@@ -2511,7 +2514,7 @@ fn ddraw_write_desc_fields(
     height: u32,
     width: u32,
     pitch: u32,
-    bpp: u32,
+    pixel_format: DdrawPixelFormat,
     pixels: Option<u32>,
     caps: u32,
     caps2: u32,
@@ -2533,7 +2536,7 @@ fn ddraw_write_desc_fields(
     if flags & DDSD_PIXELFORMAT != 0 {
         io.write_u32(pointer + 72, 32)
             .map_err(DispatchError::GuestIo)?;
-        let format = ddraw_pixel_format(bpp);
+        let format = ddraw_pixel_format(pixel_format);
         for (index, value) in format.iter().enumerate() {
             io.write_u32(pointer + 76 + index as u32 * 4, *value)
                 .map_err(DispatchError::GuestIo)?;
@@ -7452,7 +7455,7 @@ impl GuestCallRegistry {
                             height,
                             width,
                             pitch,
-                            bpp,
+                            ddraw_default_pixel_format(bpp),
                             None,
                             0,
                             0,
@@ -9286,7 +9289,7 @@ impl GuestCallRegistry {
                             surface.height,
                             surface.width,
                             surface.pitch,
-                            surface.bpp,
+                            surface.pixel_format,
                             None,
                             surface.caps,
                             surface.caps2,
@@ -15502,7 +15505,7 @@ mod injected_command_tests {
             0,
             0,
             0,
-            16,
+            ddraw_default_pixel_format(16),
             None,
             DDSCAPS_PRIMARYSURFACE,
             0xfeed_beef,
