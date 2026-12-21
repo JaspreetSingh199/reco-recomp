@@ -425,3 +425,24 @@ The `0x5f408517` extension-module walk uses the thread-state linked-list head at
 The existing explicit provider inventory covers the path's CRT, KERNEL32, and USER32 dependencies. The test `mfc_dll_attach_and_pre_initapplication_imports_have_explicit_providers` was expanded in commit `231d4ce2a63ac4182ae261a6e68c7a9fe7401b5e` to include `LocalAlloc`, `LocalFree`, `EnterCriticalSection`, and `DeleteCriticalSection` alongside the previously listed providers.
 
 Static audit only: no compile, tests, guest DllMain execution, MFC InitApplication, or Recoil callback was performed. The synthetic hook remains a known limitation and must not be represented as real callback delivery.
+
+
+## Recoil InitInstance +0xb8 purecall hazard: preceding MFC call does not replace app vtable (2026-12-21)
+
+The prior question was whether the MFC call at Recoil `CRecoilApp::InitInstance` entry changes the app object's vtable before the indirect call at `0x004429dc`. The exact retail MFC42 export target has now been resolved:
+
+- Recoil thunk `0x004c5e5e` jumps through IAT `0x004cc254`.
+- The Recoil import table identifies `0x004cc254` as MFC42 ordinal `2621` (adjacent `0x004cc258` is ordinal `561`, the CWinApp base constructor).
+- MFC42 ordinal 2621 resolves to VA `0x5f408a67`.
+- Its path initializes MFC global/module state and may load optional MFC support components; it does not write through the incoming ECX app object or replace its vtable.
+
+The CRecoilApp constructor at `0x00442c70` calls the MFC base constructor thunk `0x004c5e64` (ordinal 561), then explicitly stores its derived vtable address `0x004d2020` at `[this]`. The MFC `InitApplication` call (ordinal 3922, target `0x5f40882f`) also does not replace that vtable in the observed path.
+
+Therefore, if the expected CRecoilApp instance reaches `InitInstance` with the constructor-established vtable unchanged:
+- `[this]` is `0x004d2020`.
+- `[0x004d2020 + 0xb8]` is `0x004c62f0`.
+- `0x004c62f0` is a thunk through IAT `0x004cc498`, imported as `MSVCRT!_purecall`.
+
+This materially strengthens the previous purecall concern: the immediate MFC call at `0x004429d3` does not explain away the target. It is still not a live execution finding. The trace must confirm the actual ECX/object pointer and vtable at `0x004429dc`; if they match the static constructor state, the retail code reaches its purecall provider and should fail closed. Do not patch the vtable, skip the call, or make `_purecall` succeed to force progress.
+
+The runtime already has callback tracing and logs the `+0xb8` target before stepping. No source change is justified by this static finding alone. No guest execution, compile/test, or CI was run.
