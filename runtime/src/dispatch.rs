@@ -10496,6 +10496,7 @@ mod tests {
 
         // Retail MFC42's CRT attach helper calls malloc(0x80), stores the
         // returned base in both globals, then invokes _initterm callbacks.
+        let mut crt = CrtState::default();
         let malloc_frame = GuestCallFrame {
             return_address: 0x0040_1000,
             ecx: 0,
@@ -10507,7 +10508,7 @@ mod tests {
                 &malloc_identity,
                 malloc_target,
                 &malloc_frame,
-                &mut CrtState::default(),
+                &mut crt,
                 &mut io,
             )
             .unwrap();
@@ -10533,7 +10534,7 @@ mod tests {
                 &dllonexit_identity,
                 dllonexit_target,
                 &dllonexit_frame,
-                &mut CrtState::default(),
+                &mut crt,
                 &mut io,
             )
             .unwrap();
