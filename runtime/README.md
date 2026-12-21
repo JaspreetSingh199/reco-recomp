@@ -75,7 +75,7 @@ The latest recorded retail probe executed 2,000,000 guest instructions and rende
 
 ## Current validation
 
-The GitHub Actions workflow **Recoil runtime** passed on the current implementation:
+The last recorded GitHub Actions validation predates the latest unverified loader, WINMM, startup-window, and GDI changes:
 
 - rustfmt application and verification: passed.
 - `cargo test --all-targets`: 78 passed, 0 failed.
@@ -85,10 +85,11 @@ The GitHub Actions workflow **Recoil runtime** passed on the current implementat
 
 - No general PE relocations or full Windows loader.
 - x86 implementation is a deliberately scoped instruction subset, not a complete 80386 emulator.
-- DrawTextA measures text but does not yet rasterize glyphs.
+- DrawTextA has a limited built-in 5x7 ASCII glyph rasterizer for memory bitmaps and the primary DirectDraw-backed window DC. It is not a complete Windows font engine; font selection/metrics, glyph coverage, clipping and presentation semantics remain partial.
 - DirectDraw/GDI/USER32 are partial compatibility implementations.
 - OLE32/DirectPlay COM activation is not implemented; the existing startup trace has not yet established that this is the menu blocker.
 - Full guest threading, audio, video and input behaviour are incomplete.
+- The last recorded retail probe rendered splash artwork but still had no accepted screen on the manager stack; no main-menu boot has been confirmed.
 
 ## Bootstrap provider limitations
 
