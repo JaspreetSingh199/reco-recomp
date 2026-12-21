@@ -8,7 +8,7 @@ Scope: static disassembly only. No retail process was launched and no runtime tr
 
 The previously unresolved outer WOL dialog entry path is now statically identified:
 
-1. The MFC command-map data at `0x004d1008` contains a `WM_COMMAND` entry for command/control ID `0x9c7e`, with handler pointer `0x004319a0`. The neighbouring entries are IDs `0x9c7d`, `0x9c7f`, `0x9c81`, and `0x9c84`; do not infer their labels from numeric proximity.
+1. The menu resource identifies command ID `0x9c7e` as **“Westwood Online…”**. The MFC command-map entry at `0x004d1008` routes it to handler `0x004319a0`. The same menu resource identifies `0x9c53` as **“Multi Player Start”**, confirming that DirectPlay setup is a separate menu route. The neighbouring IDs `0x9c7d`, `0x9c7f`, `0x9c81`, and `0x9c84` remain unlabeled.
 2. Handler `0x004319a0` uses global guard `0x004f3f04`, loads localized string resources `0x12` and `0x26`, and calls `0x0043ce80`. On the successful branch it sets `0x004f3df4=1` and `0x004f3ea8=1`, then calls `0x0043efe0`.
 3. `0x0043efe0` constructs the dialog class whose constructor is `0x0043d740`. That constructor calls the MFC `CDialog` base constructor with resource ID `0x9a` and installs vtable `0x004d1bb8`. Its message map is the previously analysed WOL dialog map at `0x004d1918`; its initialization override is `0x0043dcd0`.
 4. The same routine also constructs a second dialog class at `0x00442220`, whose base dialog resource ID is `0x9d` and vtable is `0x004d1ed0`. The WOL dialog pointer is staged through global `0x00538568`. The exact user-visible semantics of this secondary dialog and the MFC virtual call sequence in `0x0043efe0` remain to be named; the constructor/vtable identity is concrete.
