@@ -10120,9 +10120,23 @@ mod tests {
         register_bootstrap_crt(&mut registry).unwrap();
         register_bootstrap_kernel32(&mut registry).unwrap();
         register_bootstrap_user32(&mut registry).unwrap();
+        register_bootstrap_gdi32(&mut registry).unwrap();
 
         let expected = [
             ("KERNEL32.dll", "SetErrorMode", InternalProvider::KernelSetErrorMode),
+            ("KERNEL32.dll", "GetVersion", InternalProvider::KernelGetVersion),
+            ("KERNEL32.dll", "GetCPInfo", InternalProvider::KernelGetCPInfo),
+            ("KERNEL32.dll", "GetOEMCP", InternalProvider::KernelGetOEMCP),
+            (
+                "KERNEL32.dll",
+                "GetProcessVersion",
+                InternalProvider::KernelGetProcessVersion,
+            ),
+            (
+                "KERNEL32.dll",
+                "GetCurrentThread",
+                InternalProvider::KernelGetCurrentThread,
+            ),
             (
                 "KERNEL32.dll",
                 "GetModuleFileNameA",
@@ -10179,7 +10193,32 @@ mod tests {
             ("MSVCRT.dll", "malloc", InternalProvider::CrtMalloc),
             ("MSVCRT.dll", "free", InternalProvider::CrtFree),
             ("MSVCRT.dll", "memcmp", InternalProvider::CrtMemcmp),
+            ("GDI32.dll", "GetDeviceCaps", InternalProvider::GdiGetDeviceCaps),
             ("USER32.dll", "LoadStringA", InternalProvider::UserLoadStringA),
+            (
+                "USER32.dll",
+                "RegisterWindowMessageA",
+                InternalProvider::UserRegisterWindowMessageA,
+            ),
+            ("USER32.dll", "GetSysColor", InternalProvider::UserGetSysColor),
+            (
+                "USER32.dll",
+                "GetSysColorBrush",
+                InternalProvider::UserGetSysColorBrush,
+            ),
+            (
+                "USER32.dll",
+                "RegisterClipboardFormatA",
+                InternalProvider::UserRegisterClipboardFormatA,
+            ),
+            ("USER32.dll", "GetDC", InternalProvider::UserGetDC),
+            ("USER32.dll", "ReleaseDC", InternalProvider::UserReleaseDC),
+            (
+                "USER32.dll",
+                "GetSystemMetrics",
+                InternalProvider::UserGetSystemMetrics,
+            ),
+            ("USER32.dll", "LoadCursorA", InternalProvider::UserLoadCursorA),
             (
                 "USER32.dll",
                 "SetWindowsHookExA",
