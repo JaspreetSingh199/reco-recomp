@@ -2472,3 +2472,11 @@ Do not inject `0x9c6b` or `0x9c7b` in the first campaign test: these are toggles
 The route-flag write at `0x00431a38` is inside the Westwood Online command handler (`0x9c7e`), not the single-player route. The write at `0x00430df4` is Multi Player Start (`0x9c53`). Game → Start (`0x68`) clears the flag. The `0x00430760` handler for `0x9c51` is not present in the parsed `MYMENU`; its UI role is still unknown.
 
 Source commits `685467b` and `d916173` correct the CPU trace labels and add explicit `ZBD_FILES_DEFAULT`, `ZBD_FILES_MODE_GLOBAL`, and `ZBD_TEXTURES_DEFAULT` diagnostics. `CAMPAIGN_STATE_UPDATED` now reports the manager event pointer separately from the ZBD-files mode flag.
+
+
+### Latest CI for ZBD trace corrections
+
+- Run #137 (`50733847843`), commit `685467b`: 89 passed, 0 failed; format check and release build passed.
+- Run #138 (`50733876604`), commit `d916173`: 89 passed, 0 failed; format check and release build passed.
+
+The source trace now distinguishes the manager's actual event pointer from the game-state ZBD-files boolean. Do not interpret `0x004f0da0` as a pointer.
