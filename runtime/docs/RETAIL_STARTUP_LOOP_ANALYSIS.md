@@ -702,3 +702,10 @@ The software renderer may use GDI on a DirectDraw surface. The surface vtable's 
 A regression test verifies an RGB565 red surface pixel is exposed as BGRA through GetDC, a GDI-style blue pixel written into the staging buffer is converted back to RGB565 on ReleaseDC, and all temporary GDI/guest allocations are released.
 
 Source commits `5383848` and `f663696` implement and test this path. GitHub Actions run #158 (`50736478477`) passed: 91 tests, 0 failures; formatting and release build passed.
+
+
+### Additional DirectDraw surface status methods
+
+The retail binary contains indirect calls through surface-vtable offsets `+0x34` and `+0x48), corresponding to `GetBltStatus` (slot 13) and `GetFlipStatus` (slot 18). Both were missing from the bootstrap provider and are now implemented as synchronous status checks: invalid object, lost surface, busy/locked surface, or DD_OK. The regression test covers all four conditions.
+
+CI run #160 (`50736606985`) for commit `b38927f` passed: 92 tests, 0 failures; formatting and release build passed.
