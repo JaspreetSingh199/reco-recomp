@@ -6,3 +6,4 @@ description = "From-scratch Rust bootstrap and PE32 inspector for Recoil"
 license = "MIT"
 
 [dependencies]
+iced-x86 = "1.17.0"
