@@ -584,3 +584,16 @@ The nested settings helper at 0x4b2e80 also calls LocalAlloc(1, 0x20) and _strdu
 InstallShield format references used for the cabinet metadata and compressed-block extraction: [unshield libunshield.c](https://github.com/twogood/unshield/blob/master/lib/libunshield.c) and [unshield file.c](https://github.com/twogood/unshield/blob/master/lib/file.c).
 
 **Evidence boundary:** archive identity, member table, and member offset/size are statically established from the supplied CAB and the retail executable. No cargo fmt, cargo test, cargo build, CI, guest archive load, MFC attach, InitApplication, or InitInstance execution has been run.
+
+
+### InitInstance tail after detail.zrd lookup
+
+The remaining success path from the retail disassembly is now mapped:
+
+- The root archive's detail.zrd member is 2,190 bytes (SHA-256 aa6370a2e93007d21d4d768c2075abf82e24c87923f0eab1f10d4870bff0c634). Its strings include VMode, CPU_CLASS, TextureMemory_SW/HW, SoundLOD, GlobalLight_HW/SW, Perspective, EffectsLevel_HW/SW, ObjectLOD_HW/SW, HUDFlag_HW/SW, HUDType_HW/SW, and SoundAPI.
+- 0x0042e8ea calls 0x004086b0 to retrieve the current display/config object, then 0x00408720 to apply its mode and rectangle settings.
+- It retrieves the app-owned manager at 0x00442c00 and passes it to 0x004308c0, which derives mode-dependent flags from the selected mode and the current detail settings.
+- It retrieves the manager again and calls 0x00431730. That helper checks the global returned by 0x004a7480 (a getter for 0x00632f98); if available it configures the selected path, otherwise it writes fallback mode flags and calls 0x00431680.
+- InitInstance then restores its saved registers, sets EAX=1 at 0x0042e915, and returns at 0x0042e921.
+
+No external IAT calls were observed in the inspected tail helpers (0x4086b0, 0x408720, 0x4308c0, 0x431730); these are internal object/configuration operations. This establishes the static success epilogue and its dependencies, not that the code has executed. AfxWinMain's next stage after a TRUE InitInstance return is the app's Run callback at 0x00442d00; that is the next static trace target.
