@@ -2998,84 +2998,68 @@ Commit `f736c14cc8d29bf55bb019b40065c4e9d62c5db6` first added the result trace u
 - Latest code change is CI-validated. The subsequent handoff/doc commits are documentation-only.
 
 
-## WOLAPI Download COM path — likely multiplayer-specific, not default-screen startup
+## WOLAPI Chat COM path — separate from default-screen startup
 
-### COM identity and bundled server
+The previous handoff incorrectly identified the object created by Recoil as the Download component. A fresh inspection of the actual retail PE and the bundled `Westwood/wolapi.dll` corrects this: Recoil activates **Chat Class / IChat**, not Download Class / IDownload. Do not implement or describe this call as Download COM.
 
-- At `0x0043d17b`, Recoil calls `CoCreateInstance` with CLSID pointer `0x004d18d8`, IID pointer `0x004d1838`, context `1`, and output pointer `0x00538574`.
-- CLSID `{BF6EA206-9E55-11D1-9DC6-006097C54321}` maps in the supplied registry export to ProgID `Download.Download` / `Download.Download.1`.
-- The extracted `Westwood/wolapi.dll` contains the matching embedded registration script, including `InprocServer32=%MODULE%`. It exports `DllGetClassObject`, `DllRegisterServer`, and `DllUnregisterServer`; its type library includes `Download Class`, `IDownload Interface`, `IDownloadEvent Interface`, `DownloadFile`, `OnProgressUpdate`, and `OnStatusUpdate`.
-- The supplied registry export shows the ProgID mapping but no matching CLSID server-registration key. If that export reflects the active prefix, WOLAPI may not have been registered. Confirm with the CoCreateInstance HRESULT before changing registry state.
+### Exact retail COM identity
 
-### Connection-point and event-sink contract
+At `0x0043d180), Recoil calls `CoCreateInstance` with:
 
-- CoCreateInstance requests IID `{4DD3BAF4-7579-11D1-B1C6-006097176556}` for the Download interface.
-- The event IID at `0x004d1848` is `{4DD3BAF6-7579-11D1-B1C6-006097176556}`.
-- Helper `0x0042dc30` queries `IID_IConnectionPointContainer` (`{B196B284-BAB4-101A-B69C-00AA00341D07}`), calls FindConnectionPoint at vtable `+0x10` with the event IID, then calls Advise at vtable `+0x14` with the guest event-sink object.
-- The guest event sink is allocated by `0x0043f610`; its vtable begins at `0x004d1c90`.
-- The later WOLAPI object path invokes vtable slot `+0x18` at `0x00440123` and slot `+0x58` at `0x004401b8`. Their actual targets depend on the runtime COM object's vtable; do not assume they are Recoil screen-manager methods.
+- CLSID pointer `0x004d18d8`: `{4DD3BAF5-7579-11D1-B1C6-006097176556}`.
+- Requested IID pointer `0x004d1838`: `{4DD3BAF4-7579-11D1-B1C6-006097176556}`.
+- Event IID pointer `0x004d1848`: `{4DD3BAF6-7579-11D1-B1C6-006097176556}`.
+- Context `1`; output pointer `0x00538574`.
 
-### WOL login dialog and return gate
+The embedded registration script in the supplied DLL maps CLSID F5 to `Chat.Chat` / `Chat.Chat.1`, display name **Chat Class**, with `InprocServer32=%MODULE%`. The same DLL separately registers Download Class as CLSID `{BF6EA206-9E55-11D1-9DC6-006097C54321}`, and DownloadEvent Class as CLSID `{6869E99E-9FB4-11D1-9DC8-006097C54321}`. Those are distinct components and are not the object Recoil requests here.
 
-- The WOL path creates dialog resource `0x9c`, whose embedded dialog template title is **WOL Name and Password** and whose controls include Name, Password, Remember Password, OK, and Cancel.
-- At `0x00441ce5`, the code calls MFC42 ordinal 2514, `CDialog::DoModal`. Its return is checked at `0x00441cea`; only result `1` continues. Other results take the rejection path and cause the helper to return zero.
-- The routine containing `0x0043d318` calls the WOLAPI initializer, tests its result at `0x0043d31d`, and branches to a zero-return epilogue at `0x0043d626` on failure. This proves that WOLAPI activation/login failure aborts that routine.
-- The Recoil ReadMe describes Westwood Online as the multiplayer feature and says it is installed during Recoil installation. The WOLAPI path is therefore consistent with multiplayer startup. Its caller has not yet been statically tied to the Game -> Multi Player Start command ID `0x9c53`; do not claim it blocks the default intro/single-player route. The default intro route is independently mapped through objects `0x004f3e48` and `0x004f3e70`.
+The embedded type library identifies IID F4 as `IChat Interface` and IID F6 as `IChatEvent Interface`. The DLL class descriptor row for CLSID F5 selects creator `0x1000d9a7`, which calls constructor `0x1000db6b`.
 
-### Runtime blocker and diagnostics
+### Returned IChat interface and retail calls
 
-- Recoil statically imports `CoCreateInstance`, `CoInitialize`, and `CoUninitialize` from `ole32.dll`. `runtime/src/dispatch.rs` currently has no ole32 provider, and the IAT binder requires every static import to resolve before entry-point execution.
-- A faithful WOLAPI path requires more than returning S_OK from CoInitialize: it needs Download COM activation, IConnectionPointContainer / IConnectionPoint, event advising, the Download interface methods used by Recoil, and the event-sink contract.
-- The bundled `wolapi.dll` imports KERNEL32, USER32, ADVAPI32, OLE32, OLEAUT32, WSOCK32, and WINMM. Loading it as a guest module would require a larger dependency surface.
-- Diagnostics now include `WOLAPI_DOWNLOAD_COM_CREATE_CALL/RETURN`, `WOLAPI_DOWNLOAD_COM_SUCCESS/FALLBACK`, `WOLAPI_EVENT_SINK_ADVISE_CALL/RETURN`, `WOLAPI_CORE_INIT_RESULT`, `WOLAPI_OBJECT_SLOT18_CALL/RETURN`, `WOLAPI_DOWNLOAD_VCALL/RETURN`, `WOL_LOGIN_DIALOG_RESULT/ACCEPTED/REJECTED`, and `WOLAPI_INIT_GATE/CONTINUE/ABORT_RETURN`.
-- Relevant commits: `2281be162930b00d8f5dfe164510b7a51906554f` (COM object trace), `b6be75b713f91f4621ed1493eb8faf2c0316ce32` (activation branch trace), `c6e2eed7f073c95324520c7039943ba9bb6cf6f0` (WOLAPI log names), `1579a3d388fd226edfa41cce20304559b4ba271a` (connection-point trace), `130a742ce662dc5d43fecddcc5029548619ca6a2` (WOLAPI init gate), `078eab5997ae9e17c58d22df33f7b882037b4313` (login dialog trace labels), and `c6b3f986d6c237ab17a915f24e9a4c84773e0de8` (trace format fix).
+Constructor `0x1000db6b` installs primary vtable `0x1001ba34`, secondary vtable `0x1001ba14`, and the IChat interface subobject vtable `0x1001b960` at object offset `+0x10`. QueryInterface thunk `0x1000e169` uses interface map `0x1001bc48`: IID F4 maps to offset `+0x10); `IID_IConnectionPointContainer` maps to offset `+0). Thus Recoil receives the IChat subobject at `base+0x10`, with vtable `0x1001b960`.
 
-### Next work
+The embedded type library's ordered IChat methods map the relevant slots:
 
-1. Resolve the caller of the WOLAPI initialization routine and establish whether it is reached only from the multiplayer command/screen flow.
-2. Identify the actual WOLAPI vtable targets at slots `+0x18` and `+0x58`, and determine whether slot `+0x58` is `DownloadFile` or another inherited interface method.
-3. Decide between loading the actual bundled WOLAPI DLL with COM support or a documented offline compatibility object. Do not add a fake CoCreateInstance success stub.
-4. Add explicit ole32 providers only with defined semantics; keep unsupported COM activation fail-closed.
+- Vtable slot `+0x18` (fourth custom method) is `IChat::RequestChannelCreate`. Recoil calls it at `0x00440123`, passing `1` and the value at `0x004f53c8`.
+- Vtable slot `+0x58` (twentieth custom method) is `IChat::GetGametypeInfo`. Recoil calls it at `0x004401b8`, passing the value held in EBP.
 
+The actual outer wrappers are `0x100028a5` and `0x10002ada`. They forward respectively to inner-object vtable slots `+0x28` and `+0x64`, after checking the inner pointer at interface `this+0x0c`. The corresponding internal targets are `0x10006ba9` and `0x100077bc`. These belong to the Chat component; do not interpret them as DownloadFile/Abort.
 
-## WOLAPI caller + bundled interface dispatch — static follow-up, 2026-12-21
+IChat vtable slot `+0x10` is `0x10002749` (the type-library order identifies this as `RequestConnection`). It releases any prior inner object, allocates a `0x65c0)-byte object, constructs it through `0x10006358`, stores it at interface `this+0x0c`, then invokes the inner object's vtable slot `+0x20`. Constructor `0x10006358` installs inner vtable `0x1001b5a0`. The internal targets `0x10006ba9` and `0x100077bc` manipulate Chat state/UI fields; their full argument semantics still need to be decoded.
 
-Fresh static disassembly of the supplied retail `Recoil.exe` and bundled `Westwood/wolapi.dll` resolves the class/IID chain, exact outer-interface wrapper targets, and where the inner UI object is created. This remains static analysis; it does not prove runtime reachability.
+### IChatEvent connection-point contract
 
-### Retail caller chain
+Recoil's helper `0x0042dc30` performs the actual COM event hookup:
 
-- Recoil calls `CoCreateInstance` at `0x0043d180`. The CLSID pointer `0x004d18d8` contains `{4DD3BAF5-7579-11D1-B1C6-006097176556}`; the requested IID pointer `0x004d1838` contains `{4DD3BAF4-7579-11D1-B1C6-006097176556}`; the event IID at `0x004d1848` is `{4DD3BAF6-7579-11D1-B1C6-006097176556}`. Output pointer: `0x00538574`.
-- The WOLAPI initializer is `0x0043d130`. Its direct caller is `0x0043d2e0` at `0x0043d318`; the result is tested at `0x0043d31d`, and failure branches to the zero-return epilogue at `0x0043d626`.
-- `0x0043d2e0` is called at `0x0043de60`, inside the larger UI/dialog method beginning at `0x0043dcd0`, after that method initializes dialog/control strings and fields. This narrows the path to UI/dialog initialization. The MFC message-map/command path invoking `0x0043dcd0` remains unresolved; do not claim exclusive multiplayer reachability or tie it to command ID `0x9c53` yet.
+1. Query the Chat object for `IID_IConnectionPointContainer` (`{B196B284-BAB4-101A-B69C-00AA00341D07}`).
+2. Call `FindConnectionPoint` at vtable `+0x10` using event IID F6.
+3. Call `Advise` at connection-point vtable `+0x14`, passing the guest event-sink object and cookie output.
 
-### WOLAPI class factory and requested interface
+The event sink is allocated by `0x0043f610`; it is a `0x20)-byte guest object whose vtable pointer is `0x004d1c90`. That vtable contains the three IUnknown entries followed by 30 IChatEvent callbacks, matching the embedded type-library order:
 
-- The DLL class descriptor array begins at `0x1001dc50`. The row whose CLSID pointer is `0x1001b898` contains `{4DD3BAF5-7579-11D1-B1C6-006097176556}` and selects creator `0x1000d9a7`. That creator calls object constructor `0x1000db6b`.
-- `0x1000db6b` installs the primary vtable `0x1001ba34`, secondary interface vtable `0x1001ba14`, and interface subobject vtable `0x1001b960` at object offset `+0x10`.
-- The primary QueryInterface thunk `0x1000e169` dispatches through interface-map table `0x1001bc48`. Its first entry points to IID F4, offset `+0x10`, direct-offset flag `1`; its second entry is `IID_IConnectionPointContainer` at offset `+0`. Therefore the requested F4 interface is returned as the object subobject at `base+0x10`, whose vtable is `0x1001b960`. This confirms the actual interface pointer shape used by Recoil.
-- Important correction: the earlier candidate vtables `0x1001b94c` and `0x1001bafc` are not the F4 interface returned for Recoil's F5/F4 activation pair. Do not use those candidate slots for the retail calls.
+`OnServerList`, `OnUpdateList`, `OnServerError`, `OnConnection`, `OnMessageOfTheDay`, `OnChannelList`, `OnChannelCreate`, `OnChannelJoin`, `OnChannelLeave`, `OnChannelTopic`, `OnPrivateAction`, `OnPublicAction`, `OnUserList`, `OnPublicMessage`, `OnPrivateMessage`, `OnSystemMessage`, `OnNetStatus`, `OnLogout`, `OnPublicGameOptions`, `OnPrivateGameOptions`, `OnGameStart`, `OnUserKick`, `OnUserIP`, `OnFind`, `OnPageSend`, `OnPaged`, `OnServerBannedYou`, `OnUserFlags`, `OnChannelBan`, `OnSquadInfo`.
 
-### Exact retail vtable wrapper targets
+### Caller scope and login gate
 
-For returned interface vtable `0x1001b960`:
+- The WOLAPI initializer is `0x0043d130). Its direct caller is `0x0043d2e0` at `0x0043d318); failure branches to the zero-return epilogue at `0x0043d626`.
+- `0x0043d2e0` is called at `0x0043de60), inside the larger UI/dialog method beginning at `0x0043dcd0`. The MFC message-map/command path invoking that method remains unresolved. Do not claim it is exclusively reachable from Game -> Multi Player Start command ID `0x9c53) until the message map is resolved.
+- The path creates dialog resource `0x9c`, titled **WOL Name and Password**, with Name, Password, Remember Password, OK, and Cancel controls. MFC42 ordinal 2514 (`CDialog::DoModal`) is called at `0x00441ce5); only modal result 1 continues.
+- The default intro/attract route remains independently mapped through objects `0x004f3e48` and `0x004f3e70`. Do not conflate this Chat/Westwood Online path with the default single-player bootstrap.
 
-- Slot `+0x18` (index 6) points to `0x100028a5`. The wrapper checks inner object pointer `this+0x0c`; if null it returns `0x800401f4`. Otherwise it forwards two explicit arguments to the inner object's vtable slot `+0x28`. Recoil calls this slot at `0x00440123`, passing `1` and the value at `0x004f53c8`.
-- Slot `+0x58` (index 22) points to `0x10002ada`. It checks the same inner pointer and, if present, forwards one explicit argument to the inner object's vtable slot `+0x64`. Recoil calls this slot at `0x004401b8`, passing the value held in `EBP`.
+### Runtime implications and diagnostics
 
-### Inner object creation and resolved leaf targets
+- Recoil statically imports `CoCreateInstance`, `CoInitialize`, and `CoUninitialize` from `ole32.dll`. The current runtime has no ole32 provider; the IAT binder requires every static import to resolve before entry-point execution.
+- A faithful path needs COM activation for CLSID F5/IID F4, IConnectionPointContainer / IConnectionPoint, IChat methods used by Recoil, IChatEvent advising and callbacks, and explicit failure behavior for unsupported online operations.
+- The bundled DLL also contains Download, DownloadEvent, Chat2 and other classes. Do not accidentally instantiate those when implementing the F5/F4 Chat path.
+- Existing trace labels still say `WOLAPI_DOWNLOAD_*` and `download_object`; they are legacy labels for the F5/F4 Chat object and should be renamed to `WOLAPI_CHAT_*` / `chat_object` in a code-only cleanup. Preserve the same trace addresses and fields.
+- The bundled DLL imports KERNEL32, USER32, ADVAPI32, OLE32, OLEAUT32, WSOCK32, and WINMM. Loading the real DLL as a guest module is a much larger dependency task than implementing a narrowly scoped, documented offline Chat compatibility object.
 
-- The interface-relative inner pointer at `this+0x0c` is the base object field at `base+0x1c`. Constructor helper `0x100026ae` explicitly zeros this field.
-- Interface vtable slot `+0x10` is `0x10002749`. This method releases any prior inner object, allocates a `0x65c0`-byte object, constructs it through `0x10006358`, stores the result at `[this+0x0c]`, then calls the inner object's vtable slot `+0x20` with the supplied arguments. This identifies the inner object's creation/assignment path.
-- Constructor `0x10006358` installs inner vtable `0x1001b5a0`.
-- Inner vtable slot `+0x28` resolves to `0x10006ba9`. It updates the inner object's progress/status fields (including offsets `+0x65b4` and `+0x6298`, formats a string, and updates its UI helper.
-- Inner vtable slot `+0x64` resolves to `0x100077bc`. It validates its pointer argument, reads a field at argument offset `+0x24`, formats a string using resource data at `0x1001d80c`, and updates the same UI helper.
-- These leaf methods look like progress/status UI operations, but their public type-library names and full argument semantics are not yet proven. Do not relabel them `DownloadFile` or `Abort` based only on names. The embedded type-library strings corroborate `IDownload` methods `DownloadFile` and `Abort`, and `IDownloadEvent` methods `OnEnd`, `OnError`, `OnProgressUpdate`, `OnQueryResume`, and `OnStatusUpdate`.
+### Next exact tasks
 
-### Next exact static tasks
+1. Resolve the MFC message-map entry and all callers of `0x0043dcd0`; determine the precise command/dialog relationship.
+2. Decode the typelib signatures for `RequestConnection`, `RequestChannelCreate`, and `GetGametypeInfo`; follow the inner targets `0x10006ba9` and `0x100077bc` to understand the arguments and side effects.
+3. Map the IConnectionPoint implementation and the 30 guest IChatEvent callbacks, including callback argument layouts.
+4. Implement explicit ole32/Chat behavior only after those contracts are defined. Keep unsupported COM activation and online operations fail-closed; no fake S_OK path.
 
-1. Resolve the MFC message-map entry and all callers of `0x0043dcd0`; establish whether this path is exclusively the multiplayer UI flow.
-2. Map interface vtable slots `+0x10`, `+0x14`, and `+0x18` to the type-library contract and find the retail call sites for `DownloadFile` / `Abort`.
-3. Decode event IID F6 and the connection-point path against the actual DownloadEvent class and the inner object's progress/status callbacks.
-4. Keep COM activation fail-closed until the actual interface and connection-point contract is implemented. No fake `CoCreateInstance` success path.
-
-No local retail execution or visible-menu result is claimed. The latest code commit remains `c6b3f986d6c237ab17a915f24e9a4c84773e0de8`; subsequent branch commits are documentation/handoff updates. Preserve `main`, the separate `reco-recomp_` checkout, the retail executable, ISO, and Wine prefixes.
+No local retail execution or visible-menu result is claimed. The latest code commit remains `c6b3f986d6c237ab17a915f24e9a4c84773e0de8`; later commits are documentation/handoff updates. Preserve `main`, the separate `reco-recomp_` checkout, the retail executable, ISO, and Wine prefixes.
