@@ -3662,3 +3662,214 @@ Repository: JaspreetSingh199/reco-recomp, branch runtime/v0-bootstrap. Never tou
 - No Rust formatting, compilation, unit tests, release build, or retail guest execution was run. The current container lacks the Rust toolchain. Do not imply tests passed.
 - No MFC DllMain completion, MFC InitApplication execution, Recoil InitInstance entry, or boot success has been observed.
 - The first live trace must verify object 0x004f3ca8, final vtable 0x004d09e0, AfxWinMain callback target 0x0042e520, and helper target 0x0042e110. No boot claim until executed.
+
+## Latest CPU correction — MFC42 operand-size decode and control-flow instrumentation (2026-12-21)
+
+**Runtime code checkpoint:** `dc4b8c991db9caa507fe90281abe835460ad3704` (short `dc4b8c9`), pushed after the prior `bf2ace8` checkpoint. The handoff update itself is commit `8ef85499a3c6f983b0b1acc4d75a0105d7bec43b` (short `8ef8549`). A later documentation-only correction moved the remote branch head to `1735e12ec23185cea8d221f73c6777e5ffda01bf` (short `1735e12`), the branch head at the time of this audit. Commit message: `runtime: fix 16-bit C7 immediate decode [skip ci]`.
+
+### What the preceding live trace established
+
+The user's release probe on the prior source reached this failure:
+
+```text
+guest data read failed: EIP=0x5f4081d8, address=0xbec00004, width=0x2
+```
+
+The exact retail MFC42.DLL was recovered from the supplied `data1.cab`, with SHA-256:
+
+`f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1`
+
+Its disassembly around the failure site is:
+
+```asm
+5f4081cc: 66 c7 05 48 de 4c 5f 0a 00    movw $0xa, 0x5f4cde48
+5f4081d5: c7 05 50 de 4c 5f 04 00 02 80 movl $0x80020004, 0x5f4cde50
+5f4081df: c3                            retl
+```
+
+The first instruction is `MOV r/m16, imm16` (`66 C7 /0`). The interpreter's C7 /0 implementation previously always fetched a 32-bit immediate, wrote 32 bits, and advanced EIP by four immediate bytes. That incorrectly consumed the beginning of the next instruction and desynchronized execution. The reported EIP `0x5f4081d8` was therefore a decode-boundary symptom, not evidence that the game legitimately dereferenced `0xbec00004`. Do not map or synthesize that address.
+
+### Changes in dc4b8c9
+
+In `runtime/src/cpu.rs`:
+
+- C7 /0 now honors the operand-size override. With prefix `0x66`, it fetches a 16-bit immediate, writes through `write_rm16`, and advances EIP by two immediate bytes. Without the prefix, the existing 32-bit path remains.
+- Added regression coverage for:
+  - `66 C7 05 <addr32> 0A 00` absolute word store.
+  - The exact MFC42 word-store followed by the next dword-store and RET, ensuring the next instruction remains aligned.
+  - Register-form `66 C7 C0 34 12`, preserving the upper half of EAX.
+- Added opt-in `RECOIL_CF_TRACE=1` instrumentation for relative CALL/JMP, indirect CALL/JMP, RET/RET imm, pending guest calls and pending guest returns. Trace lines include transfer kind, source instruction, destination, ESP before/after, target and return address.
+- Expanded unmapped guest-read diagnostics to include ESP, EBP and all general registers, in addition to EIP/address/width.
+
+The regression tests are present in source. **They have not yet been run locally in the evidence available at this checkpoint.** The commit message and code describe the intended fix; do not claim the full retail startup probe is fixed until the user executes it.
+
+### Immediate next validation — do not use CI
+
+From `~/Desktop/HW/reco-recomp`:
+
+```fish
+git status --short --branch
+git log -3 --oneline --decorate
+cd runtime
+cargo fmt --check
+cargo test
+cargo build --release
+
+set -lx RECOIL_API_TRACE 1
+set -lx RECOIL_EIP_TRACE 1
+set -lx RECOIL_MFC_TRACE 1
+set -lx RECOIL_CF_TRACE 1
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe --max-steps 2000000 --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll" 2>&1 | tee /tmp/recoil-startup-trace.log
+```
+
+Review the resulting trace in this order:
+
+1. Confirm execution passes the MFC42 word store at `0x5f4081cc` and the following dword store at `0x5f4081d5` without EIP entering an instruction's immediate/displacement bytes.
+2. Confirm the old `EIP=0x5f4081d8 / address=0xbec00004` failure is gone. If another fault occurs, use the new register snapshot and the last `CF_TRANSFER` line to identify the actual preceding control transfer; do not patch around an unexplained address.
+3. Determine whether MFC42 process attach completes and returns successfully.
+4. Then verify MFC `InitApplication` at `0x5f40882f`, AfxWinMain at `0x5f408743`, and the first Recoil-owned callback at `0x0042e520`. The expected app object is `0x004f3ca8`, final vtable `0x004d09e0`, and the +0xb8 helper target `0x0042e110`; these remain static expectations until logged live.
+5. Do not call this a game boot or claim InitInstance/Run success unless those callbacks actually execute.
+
+### Repository and operating constraints
+
+- Never touch `main`; do not trigger/retry GitHub Actions. CI minutes are unavailable. Keep `[skip ci]` on any required commit.
+- The user's local branch previously contained rustfmt commit `1ed15b8` and a merge of the diagnostic commit, while remote was still at `bf2ace8`. The user has now pushed the later commit `dc4b8c9`; reconcile local status carefully before any pull/push. Do not reset, rebase, force-push, or discard local work.
+- Preserve the existing stash `stash@{0}: On runtime/v0-bootstrap: pre-sync rustfmt-only changes`. Do not manipulate it.
+- Retail executable, MFC DLL, CAB/ISO, assets, saves, registry exports and Wine prefix remain read-only. Do not spend DeepSeek budget without approval.
+- User runs Rust locally and shares results; the assistant environment does not have the user's active checkout/toolchain.
+
+
+
+## MFC initializer tail and first application callback clarified (2026-12-21)
+
+A fresh read-only disassembly of the exact MFC42 member from the supplied `data1.cab` (SHA-256 `f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1`) and the uploaded retail `Recoil.exe` confirms the next path after the previous MFC42 decode failure.
+
+### Final three MFC `_initterm` entries
+
+The MFC initializer table is `0x5f4c8000..0x5f4c8100` and contains 63 non-null callbacks. Its final three entries are:
+
+| Table slot | Callback | Verified behavior |
+|---|---:|---|
+| `0x5f4c80f4` | `0x5f4081cc` | `66 C7 /0` writes word `0x000a` to `0x5f4cde48`; following 32-bit C7 writes `0x80020004` to `0x5f4cde50`; RET. |
+| `0x5f4c80f8` | `0x5f4081e0` | A second `66 C7 /0` writes word `0x0001` to `0x5f4cde38`; RET. |
+| `0x5f4c80fc` | `0x5f4081ea` | Calls `0x5f4081f4`, then jumps to `0x5f40834f`. The helper calls MFC `CWinApp` constructor `0x5f408201` with `this=0x5f4ceef0`; the continuation registers destructor callback `0x5f413467` through MFC wrapper `0x5f407723` / MSVCRT `__dllonexit`. |
+
+The C7 correction in `dc4b8c9` therefore covers two adjacent 16-bit immediate stores in the last two initializer callbacks, not only the original failing store. The existing MFC-style `malloc(0x80)` + `__dllonexit` regression covers the final callback's destructor-registration contract. This remains static evidence; the callbacks have not been observed executing after the fix.
+
+### MFC CWinApp constructor provider inventory
+
+MFC `CWinApp` constructor `0x5f408201` is ordinal #561. Its helper path calls these imported APIs:
+
+- `KERNEL32!GetCurrentThread`, IAT `0x5f4cf2a4`, callsite `0x5f408246`.
+- `KERNEL32!GetCurrentThreadId`, IAT `0x5f4cf240`, callsite `0x5f40824f`.
+- `USER32!GetCursorPos`, IAT `0x5f4cf688`, callsite `0x5f408339`.
+
+The current runtime has explicit providers for all three. `GetCursorPos` is registered as `InternalProvider::UserGetCursorPos` at guest trampoline `0x7ffe0134`, stdcall with one argument. The provider writes an eight-byte zero POINT and returns zero. The inspected MFC constructor does not test the BOOL return; it proceeds after the call. Do not change this provider based only on this path.
+
+**Test coverage gap:** `mfc_dll_attach_and_pre_initapplication_imports_have_explicit_providers` in `runtime/src/dispatch.rs` includes `GetCurrentThread` and `GetCurrentThreadId`, but does not include `USER32!GetCursorPos`, despite the MFC CWinApp constructor calling it during the final `_initterm` callback. Add `("USER32.dll", "GetCursorPos", InternalProvider::UserGetCursorPos)` to that expected-provider list. This is a test-only inventory correction; the provider already exists. No implementation change is indicated by the static evidence.
+
+### Exact MFC InitApplication dispatch
+
+The Recoil final app vtable at `0x004d09e0` has slot +0x8c = `0x004c5cfc`. That address is a six-byte import thunk:
+
+```asm
+004c5cfc: ff 25 20 c2 4c 00    jmp dword ptr [0x004cc220]
+```
+
+The IAT slot `0x004cc220` is MFC42 ordinal #3922. In the exact retail MFC42 export table, ordinal #3922 resolves to RVA `0x882f`, VA `0x5f40882f`. This is the MFC `CWinApp::InitApplication` implementation called by AfxWinMain at `0x5f40876d`; it is not a Recoil-owned implementation in the EXE. The first Recoil-owned application callback remains `InitInstance` at `0x0042e520` (vtable +0x58).
+
+The MFC `InitApplication` body at `0x5f40882f`:
+
+1. Reads `0x5f4cdc00`, which lies in MFC42 `.data` virtual zero-fill (section VirtualSize `0x6fdc`, raw size `0x3e00`; RVA `0xcdc00` is beyond the raw-data extent). Its mapped initial value is therefore zero.
+2. Reads `[this+0x84]`. MFC `CWinApp` constructor `0x5f408201` explicitly zeroes this field at `0x5f40827f`. The Recoil constructor invokes that base constructor through thunk `0x004c5e64` (MFC ordinal #561) and does not overwrite +0x84 in the inspected constructor path.
+3. With both values zero, clears MFC global `0x5f4c9438` and returns `EAX=1` at `0x5f408862..0x5f408865`.
+
+Thus the statically expected path is: AfxWinMain `0x5f408743` -> Recoil vtable thunk `0x004c5cfc` -> MFC body `0x5f40882f` -> return to `0x5f408773` with TRUE -> dispatch Recoil `InitInstance` at `0x0042e520`. The default InitApplication body has no external import calls on this path. Do not add a fake Recoil InitApplication implementation or API provider to make it pass.
+
+The existing MFC trace resolves the one-hop thunk and reports `resolved=0x5f40882f`; the control-flow trace should independently show the indirect jump from `0x004c5cfc` to `0x5f40882f`. A callback-return event at `0x5f408773` with EAX=1 is the useful live confirmation before expecting the `InitInstance` dispatch at `0x5f40877b`.
+
+### Next research/implementation checkpoint
+
+- First validate the C7 fix locally; do not use CI.
+- Confirm the two final MFC word-store callbacks complete, followed by the CWinApp constructor/destructor registration callback.
+- Add the missing `GetCursorPos` entry to the MFC startup provider-inventory regression (provider already registered).
+- Then verify live MFC InitApplication return and Recoil InitInstance entry. No game-boot claim until InitInstance and Run are actually observed.
+
+
+## Exact retail MSVCRT _EH_prolog semantics and next predicted blocker (2026-12-21)
+
+A read-only disassembly of the exact REDIST/DIRECTX6/DIRECTX/MSVCRT.DLL supplied in REDIST.tar.gz establishes that the current CrtEhProlog provider is not semantically sufficient for the next MFC initializer callback.
+
+Exact binary:
+- SHA-256: e11e3ede579dddca1f8b7507d51f4ec13bcb419b1ab9b6e993fb7acfe5200553.
+- PE image base: 0x78000000.
+- Export _EH_prolog: ordinal #67, RVA 0x1000, VA 0x78001000.
+
+Retail x86 implementation:
+
+~~~asm
+78001000: 6a ff                push -1
+78001002: 50                   push eax
+78001003: 64 a1 00 00 00 00    mov eax, fs:[0]
+78001009: 50                   push eax
+7800100a: 8b 44 24 0c          mov eax, [esp+0xc]
+7800100e: 64 89 25 00 00 00 00 mov fs:[0], esp
+78001015: 89 6c 24 0c          mov [esp+0xc], ebp
+78001019: 8d 6c 24 0c          lea ebp, [esp+0xc]
+7800101d: 50                   push eax
+7800101e: c3                   ret
+~~~
+
+This is a compiler-generated nonstandard prologue helper. EAX carries the exception-handler address. The helper:
+1. Pushes the SEH sentinel 0xffffffff and handler address.
+2. Pushes the previous FS:[0] chain head.
+3. Installs the new stack record at FS:[0].
+4. Saves the previous EBP in the helper return-address slot and establishes EBP at that slot.
+5. Returns to the instruction after CALL while leaving the 12-byte SEH record on the stack.
+
+The current runtime source has:
+- InternalProvider::CrtEhProlog => Ok(ProviderReturn::Void) — a no-op.
+- _EH_prolog registered as a zero-argument CRT provider at guest trampoline 0x7ffe007c.
+- CpuState::at_entrypoint initializes EBP to zero.
+- call_guest_stdcall preserves the original CPU state, pushes the DLL entrypoint arguments/return address, and does not establish EBP before executing DLL_PROCESS_ATTACH.
+- No CPU-side special handling for CrtEhProlog was found.
+
+### Why this is the next likely failure
+
+The final MFC _initterm callback at 0x5f4081ea calls 0x5f4081f4, which invokes MFC CWinApp constructor 0x5f408201 with this=0x5f4ceef0. At 0x5f408206, that constructor calls the MFC import thunk 0x5f40107d, which jumps through IAT 0x5f4cf06c to MSVCRT.dll!_EH_prolog.
+
+Immediately after the helper call, the constructor pushes ECX/EBX/ESI/EDI and executes mov [ebp-0x10], esi at 0x5f408211. With the current no-op provider and the DLL attach CPU's initial EBP still zero, this address calculation is 0xfffffff0, outside the guest stack and mapped images. This is a strong static prediction, not a failure observed after the C7 fix. The preceding live trace stopped earlier at 0x5f4081d8, before this callback.
+
+### Recommended implementation contract for OpenCode
+
+Do not keep _EH_prolog as a generic no-op provider if MFC is expected to execute with the synthetic MSVCRT provider.
+
+Preferred minimal implementation: handle _EH_prolog as a CPU-level special helper with the exact retail effects. At entry, after CALL has pushed the return address:
+- Read the old SEH head from guest FS:[0].
+- Push 0xffffffff, then the handler currently in EAX, then the old SEH head.
+- Write the new ESP to FS:[0].
+- Save old EBP at [ESP+0x0c].
+- Set EBP to ESP+0x0c.
+- Return to the original call return address, leaving the three dwords of SEH registration record on the stack.
+- Match the retail helper's resulting EAX (the call return address).
+- Enforce guest stack and TEB bounds; never use host pointers.
+
+Alternative: explicitly map the exact retail MSVCRT.DLL as a native guest module and execute its real export. That is a larger integration path and requires checking its dependency imports and native-module binding precedence. Do not silently assume that adding MSVCRT as a module is collision-free or fully supported.
+
+### Required regression tests
+
+1. Exercise _EH_prolog with known EAX handler, ESP, EBP, return address, and initial FS:[0]. Assert the resulting EIP, EAX, ESP, EBP, and exact SEH stack layout.
+2. Exercise a matching epilogue that restores FS:[0] from [EBP-0x0c], executes the frame teardown, and verifies the original EBP/ESP/SEH head are restored.
+3. Add a focused MFC constructor-prologue fixture or equivalent CPU-level test proving the first EBP-relative local store lands in guest stack RAM rather than 0xfffffff0.
+4. Extend mfc_dll_attach_and_pre_initapplication_imports_have_explicit_providers to cover both existing provider registrations used by the audited CWinApp constructor:
+   - MSVCRT.dll!_EH_prolog -> InternalProvider::CrtEhProlog (or its explicitly documented CPU special-helper registration).
+   - USER32.dll!GetCursorPos -> InternalProvider::UserGetCursorPos.
+
+The inventory test currently checks GetCurrentThread and GetCurrentThreadId but omits GetCursorPos; it also omits _EH_prolog. Both providers are registered, so these are coverage gaps. The important functional correction is the missing _EH_prolog state transition, not merely adding its name to the test.
+
+### Validation boundaries
+
+- Static analysis only; no post-C7 retail guest execution was run.
+- No Rust format, build, or unit tests were run in this environment.
+- CI remains disabled.
+- Do not call this the observed next failure until a local probe reaches the final _initterm callback and confirms the predicted state/fault.
