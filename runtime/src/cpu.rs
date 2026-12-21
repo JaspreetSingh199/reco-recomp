@@ -3157,15 +3157,23 @@ impl Cpu {
             if mfc_trace {
                 if matches!(before_eip, 0x0044_29dc | 0x0044_2a2c) {
                     let object = self.state.ecx;
-                    let vtable = self.state.eax;
-                    let target = self.read_mem(mapped, vtable.wrapping_add(0xb8), 4)?;
-                    let target_kind = if matches!(target, 0x004c_62f0 | 0x004c_9a60) {
+                    let eax_vtable = self.state.eax;
+                    let object_vtable = self.read_mem(mapped, object, 4)?;
+                    let target = self.read_mem(mapped, object_vtable.wrapping_add(0xb8), 4)?;
+                    let (iat_slot, iat_target) =
+                        if matches!(target, 0x004c_62f0 | 0x004c_9a60) {
+                            let slot = self.read_mem(mapped, target.wrapping_add(2), 4)?;
+                            (slot, self.read_mem(mapped, slot, 4)?)
+                        } else {
+                            (0, 0)
+                        };
+                    let target_kind = if iat_slot != 0 {
                         "MSVCRT!_purecall import thunk"
                     } else {
                         "guest virtual target"
                     };
                     eprintln!(
-                        "RECOIL_INITINSTANCE_VCALL call_site={before_eip:#010x} object={object:#010x} vtable={vtable:#010x} slot=+0xb8 target={target:#010x} kind={target_kind}"
+                        "RECOIL_INITINSTANCE_VCALL call_site={before_eip:#010x} object={object:#010x} eax_vtable={eax_vtable:#010x} object_vtable={object_vtable:#010x} slot=+0xb8 target={target:#010x} iat_slot={iat_slot:#010x} iat_target={iat_target:#010x} kind={target_kind}"
                     );
                 }
                 match before_eip {
