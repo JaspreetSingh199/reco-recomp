@@ -311,3 +311,6 @@ Commit fe143eaafd10cb1ea3f80d357ed751d13ff764c7 improves RECOIL_MFC_TRACE callba
 ## InitApplication dispatch trace classification (2026-12-21)
 
 Commit 5eb58d02b66f764e6a28c8f8c0955a469bdb7eff also resolves the +0x8c InitApplication thunk at dispatch time, not only at callback entry. Its dispatch line now reports both raw callback thunk and resolved MFC42 target, avoiding the misleading `image=Recoil.exe` label for the import stub.
+## Guest module path now preserves payload filename (2026-12-21)
+
+Commit a4317c516d8a41dfcec837493ecb73145e009367 removes the hardcoded guest path `C:\\Recoil\\Recoil.exe`. `probe_file` now derives the filename from the supplied host payload path and reports a guest path under `C:\\Recoil\\`. Probing `recoil.dat` therefore exposes `C:\\Recoil\\recoil.dat` to GetModuleFileNameA rather than falsely reporting Recoil.exe. The directory remains a synthetic default; exact installed guest path can be made configurable if the startup path proves directory-sensitive.
