@@ -2686,3 +2686,20 @@ This improves the path needed for retail GDI drawing onto a DirectDraw surface. 
 - CI run #156 for `5383848e` completed successfully. Run #157 for `eed5c94e` failed because the new test asserted against the wrong allocation map; commit `f663696b` corrected the assertion to use the fixture's `io.allocations`. CI run #158 for `f663696b` then completed successfully.
 - Branch HEAD at this update: `f663696bcc` (the subsequent handoff-only commit is `cbaa44658a`). The latest implementation has an automated RGB565 GetDC/ReleaseDC round-trip regression, but runtime visual validation on the retail executable remains outstanding.
 
+
+
+## DirectDraw GetDC implementation completed — 2026-12-21
+
+The software GameZ renderer can use GDI against DirectDraw surfaces. Surface vtable slot 17 (`GetDC`) was missing despite slot 26 (`ReleaseDC`) being present. It is now implemented:
+
+- GetDC creates/reuses a per-surface HDC and 32-bit BGRA staging bitmap in guest memory.
+- GDI providers write to the staging bitmap.
+- ReleaseDC converts the staging pixels back into the surface format: indexed 8-bit palette, RGB565 16-bit, 24-bit BGR, or 32-bit BGRA.
+- Multiple acquisitions reuse the same HDC; the final release flushes and frees GDI objects and guest memory.
+- Locked/lost surfaces are rejected.
+
+Regression test: RGB565 red → BGRA red staging → GDI-style blue write → RGB565 blue after ReleaseDC, with allocation cleanup verified.
+
+Source commits: `5383848e1b1725e682b0c13f7d5fd638c7f143cc` (implementation), `f663696bccb44408e62d4d3715b2bba68220abf0` (test).
+
+CI run #158 (`50736478477`) passed: 91 tests, 0 failures; `cargo fmt --check` and release build passed.
