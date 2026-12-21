@@ -2227,6 +2227,26 @@ fn ddraw_pitch(width: u32, bpp: u32) -> Result<u32, DispatchError> {
         * 4)
 }
 
+fn ddraw_unpack_channel(value: u32, mask: u32) -> u8 {
+    if mask == 0 {
+        return 0;
+    }
+    let shift = mask.trailing_zeros();
+    let maximum = mask >> shift;
+    let component = (value & mask) >> shift;
+    ((u64::from(component) * 255 + u64::from(maximum) / 2) / u64::from(maximum)) as u8
+}
+
+fn ddraw_pack_channel(value: u8, mask: u32) -> u32 {
+    if mask == 0 {
+        return 0;
+    }
+    let shift = mask.trailing_zeros();
+    let maximum = mask >> shift;
+    let component = (u64::from(value) * u64::from(maximum) + 127) / 255;
+    ((component as u32) << shift) & mask
+}
+
 fn ddraw_surface_to_bgra(
     io: &mut dyn GuestIo,
     surface: &DdrawSurface,
@@ -2277,14 +2297,11 @@ fn ddraw_surface_to_bgra(
                     )
                 }
                 16 => {
-                    let value = u16::from_le_bytes([raw[src], raw[src + 1]]);
-                    let red = ((value >> 11) & 0x1f) as u8;
-                    let green = ((value >> 5) & 0x3f) as u8;
-                    let blue = (value & 0x1f) as u8;
+                    let value = u16::from_le_bytes([raw[src], raw[src + 1]]) as u32;
                     (
-                        (blue << 3) | (blue >> 2),
-                        (green << 2) | (green >> 4),
-                        (red << 3) | (red >> 2),
+                        ddraw_unpack_channel(value, surface.pixel_format.blue_mask),
+                        ddraw_unpack_channel(value, surface.pixel_format.green_mask),
+                        ddraw_unpack_channel(value, surface.pixel_format.red_mask),
                     )
                 }
                 24 | 32 => (raw[src], raw[src + 1], raw[src + 2]),
@@ -2365,10 +2382,11 @@ fn ddraw_bgra_to_surface(
                     output[dst] = index.min(255) as u8;
                 }
                 16 => {
-                    let value =
-                        (((r as u16 >> 3) << 11) | ((g as u16 >> 2) << 5) | (b as u16 >> 3))
-                            .to_le_bytes();
-                    output[dst..dst + 2].copy_from_slice(&value);
+                    let value = ddraw_pack_channel(r, surface.pixel_format.red_mask)
+                        | ddraw_pack_channel(g, surface.pixel_format.green_mask)
+                        | ddraw_pack_channel(b, surface.pixel_format.blue_mask)
+                        | ddraw_pack_channel(bgra[src + 3], surface.pixel_format.alpha_mask);
+                    output[dst..dst + 2].copy_from_slice(&(value as u16).to_le_bytes());
                 }
                 24 => output[dst..dst + 3].copy_from_slice(&[b, g, r]),
                 32 => output[dst..dst + 4].copy_from_slice(&[b, g, r, bgra[src + 3]]),
