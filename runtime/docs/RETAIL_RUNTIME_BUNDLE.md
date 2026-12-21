@@ -132,3 +132,26 @@ The MFC42 import slots reached in the first dispatcher path were cross-checked a
 The broader retail MFC42 import table contains functions that are not currently registered and will therefore be represented by the runtime's unimplemented-import traps. Examples include CreateSemaphoreA, WaitForMultipleObjects, GetPrivateProfileStringA, _beginthreadex, _except_handler3, and __dllonexit. This is not yet proof that the first AfxWinMain path calls them; it identifies likely later compatibility work. The current design is appropriately fail-closed: a missing provider must stop visibly rather than silently pretending to implement the API.
 
 The MFC42 dispatcher at ordinal #1576 uses the SetErrorMode import, calls internal MFC startup, and then dispatches through the guest application vtable. The first game-specific vtable method and its imports should be audited before treating the native MFC mapping as sufficient.
+
+## MFC startup path and first application callback trace (2026-12-21)
+
+The exact retail MFC42 path was followed further from ordinal #1576:
+
+- 0x5f408743 is the AfxWinMain-style entry. It calls 0x5f40839d and, on successful MFC initialization, calls the current application's vtable slot +0x8c at 0x5f40876d. It then conditionally calls slots +0x58 and +0x5c at 0x5f40877b and 0x5f408786.
+- The first slot +0x8c is the CWinApp InitInstance callback by MFC CWinApp vtable layout. Its actual target is read from the live guest object's vtable, not hardcoded.
+- 0x5f40839d calls SetErrorMode, stores WinMain parameters into the current application object, and calls 0x5f408400.
+- 0x5f408400 reaches these imported APIs in the inspected startup path: KERNEL32!GetModuleFileNameA (IAT 0x5f4cf198), MSVCRT!_mbsrchr (0x5f4cf0d8), MSVCRT!_strdup (0x5f4cf084), KERNEL32!lstrcatA (0x5f4cf244), KERNEL32!lstrcpyA (0x5f4cf334), and KERNEL32!FindResourceA (0x5f4cf254).
+- The non-DLL initialization branch at 0x5f4087ab also calls KERNEL32!GetCurrentThreadId (0x5f4cf240) and USER32!SetWindowsHookExA (0x5f4cf55c).
+- Each of those imports has an explicit provider registration in the current bootstrap registry. This is provider-presence evidence, not proof that the provider's behavior is fully compatible or that the guest path has executed.
+
+A focused trace was added to runtime/src/cpu.rs (commit f5e10d7049aa072d3fab9220e4d77b8bc55a681f). With RECOIL_MFC_TRACE=1, the interpreter logs entry into retail MFC42 ordinal #1576, the live CWinApp object/vtable/+0x8c callback target immediately before dispatch, entry into that actual callback target, and return from the callback to the MFC dispatcher.
+
+This trace is independent of RECOIL_EIP_TRACE, so it avoids a full per-instruction dump. Example Fish command:
+
+```fish
+env RECOIL_MFC_TRACE=1 cargo run --release -- boot-probe /path/to/Recoil.exe --module MFC42.DLL=/path/to/retail/mfc42.dll --max-steps 1000000
+```
+
+The --module loader maps native PE32 modules at preferred bases, rejects overlap with the primary image or other modules, binds exact primary ordinal imports to native guest exports, and binds module imports to registered providers or fail-closed traps. No MFC import is treated as implemented merely because its trap has an IAT address.
+
+**Validation status:** instrumentation is committed but not compiled or executed in this container (no Rust toolchain). The exact retail MFC42 was statically inspected only. No CRT-to-MFC execution, MFC callback entry, or game boot is claimed. No CI was triggered.
