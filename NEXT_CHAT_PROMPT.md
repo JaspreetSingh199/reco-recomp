@@ -4740,3 +4740,28 @@ This extends the prior descriptor-boundary correction. The retail callsite is st
 5. Continue tracing `0x0042e330` and distinguish graphics setup failures from unsupported provider methods.
 
 **Validation status:** static source review and regression tests were authored; no rustfmt, Cargo test/build, CI, or live retail guest execution has been performed.
+
+
+## Follow-up: mask-aware surface model and trace compile correction — 2026-12-21
+
+**Latest code commit:** `e282842a39d507acf014885d7da942cc056a7c35`.
+
+The DirectDraw surface model now carries a `DdrawPixelFormat` (flags, bit count, and R/G/B/A masks) rather than reducing every descriptor to bit depth. The 16-bit GDI staging conversion uses the actual masks for decode and encode, preserving the retail ARGB1555/ARGB4444-style layouts while retaining RGB565 as the default only when a descriptor provides no RGB masks. `GetSurfaceDesc` writes the retained pixel format back to the caller.
+
+Regression coverage now includes:
+- legacy 108-byte descriptor parse/write with the buffer ending exactly at the descriptor boundary;
+- extended 124-byte descriptor `caps2` read/write;
+- custom mask preservation in descriptor output;
+- ARGB1555 and ARGB4444 pixel round trips;
+- existing RGB565 GDI staging conversion.
+
+The opt-in DirectDraw method trace also had its method-name lookup corrected to cast the provider's `u8` method index to `usize`. This was found by static type review; it has not been confirmed by a Rust compiler in this environment.
+
+### Important review caveats
+
+- The code changes and regression tests are present remotely, but **no Cargo formatting, compilation, test execution, CI, or retail guest execution has occurred here**.
+- The DirectDraw trace logs method entry and arguments; it does not itself guarantee an HRESULT/result trace for every early-return path. Correlate with EIP/API tracing.
+- The GDI conversion paths are now mask-aware. Review the generic DirectDraw color-fill path separately if a retail callsite is found; it still needs its own format-specific audit.
+- Raw Blt copies should be checked for source/destination format compatibility when the retail path creates multiple surfaces.
+
+Next local validation must run `cargo fmt --check`, `cargo test --all-targets`, and `cargo build --release` before using the opt-in DirectDraw trace. Do not run CI; keep `[skip ci]`.
