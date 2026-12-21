@@ -4897,3 +4897,10 @@ This is the MFC `AfxInitialize(FALSE, _MFC_VER)` initializer path, and it is inv
 **State initialization consequence:** the provider must return a stable base MFC module-state object during global initialization. At this point the constructor-established defaults apply; do not pre-fill `m_hCurrentInstanceHandle` or `m_hCurrentResourceHandle` with the EXE base merely because the later `InitInstance` code reads them. MFC's later `AfxWinInit` path is responsible for setting those handles to `hInstance`. The first initializer then overwrites `m_bDLL` with FALSE and `m_dwVersion` with `0x421`.
 
 The earlier provider-design step that suggested initializing the instance/resource handles immediately from `crt.main_module_base` is superseded by this correction. Preserve zero-initialized handle fields until the actual `AfxWinInit` path writes them. The 100k probe remains the latest runtime execution evidence; no boot or InitInstance entry is established by it.
+
+
+### Follow-up: initializer's second import is the already-supported MSVCRT _setmbcp
+
+The IAT slot used by the helper after its state writes is `0x004CC5E0`. Parsing the retail PE import directory identifies it exactly as `MSVCRT.dll!_setmbcp` (not `SetErrorMode`). The helper pushes `-3` before calling it, matching MFC's `_MBCS` branch in `AfxInitialize(FALSE, _MFC_VER)`, where `_setmbcp(_MB_CP_ANSI)` is invoked and `_MB_CP_ANSI == -3`.
+
+The current runtime already registers `MSVCRT.dll!_setmbcp` as `InternalProvider::CrtSetMbCp` at synthetic address `0x7FFE00C0`, and records the selected code page in `CrtState.mb_codepage`. Thus the only missing provider on this first initializer path is `MFC42.dll!#1168 AfxGetModuleState`; after it returns a valid state pointer, this helper's subsequent `_setmbcp(-3)` call has an existing provider.
