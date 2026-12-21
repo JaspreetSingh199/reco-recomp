@@ -850,3 +850,14 @@ The diagnostic-only rename is commit `93f76069fc9c6b6d866aa92c37e545d9304a00d4`:
 4. Validate the registered fail-closed OLE32 path with local boot-probe: confirm IAT binding, then verify the default single-player path is not pulled into WOL/DirectPlay dialogs.
 
 Static analysis only; no local retail execution or visible-menu result is claimed. Latest code commit `3414a106726d9b6e36ca6ce6b1d790e60819f8b0`; CI run #223 passed formatting, tests, and release build.
+
+
+## WOLAPI outer-dialog entry path and event sink count — 2026-12-21
+
+See `runtime/docs/WOLAPI_DIALOG_REACHABILITY.md` for the detailed static chain and evidence.
+
+The previously unresolved outer-dialog command path is now identified statically: MFC command/control ID `0x9c7e` maps to handler `0x004319a0`; that handler sets globals `0x004f3df4` and `0x004f3ea8`, then calls `0x0043efe0`. The latter constructs the WOL dialog class via `0x0043d740` (CDialog resource `0x9a`, vtable `0x004d1bb8`), plus a second dialog class at `0x00442220` (resource `0x9d`, vtable `0x004d1ed0`). The WOL class initialization path continues `0x0043dcd0 -> 0x0043d2e0 -> 0x0043d130`, reaching Chat COM activation and IChatEvent Advise.
+
+The event sink vtable at `0x004d1c90` contains 3 IUnknown entries and 30 code pointers through offset `+0x80). This corrects the earlier 29-callback count and matches the 30 IChatEvent names in WOLAPI metadata. The last slot points to `0x00441a00`; the method-name mapping and signatures remain to be decoded.
+
+All findings are static. They do not establish visible menu state, successful COM activation, or a runtime trace.
