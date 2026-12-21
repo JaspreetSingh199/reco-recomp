@@ -326,3 +326,24 @@ The previously unresolved `+0x8c` call is now identified. Inner constructor `0x1
 This closes the dispatch chain for a cached squad result: `RequestSquadInfo` cache hit -> parent Chat vtable `+0x8c` (`0x10003468`) -> advised IChatEvent sink `+0x80` (`OnSquadInfo`). The `Squad*` passed by this path points to the request method's stack-local 188-byte copy, not the cache node. Its lifetime is therefore callback-scoped; a sink must copy the fields it needs before returning and must not free the pointer. This is a stronger ownership conclusion for this specific cache-hit path, not yet a complete analysis of every server-response parser path.
 
 The earlier note that `+0x8c` must not be conflated with the external `+0x80` sink slot remains semantically important: they are different vtables/dispatch layers, but the parent Chat `+0x8c` method is now proven to be the fan-out that reaches the external sink `+0x80`. No local runtime execution or boot success is claimed.
+
+
+## WOLAPI numeric receive-dispatch narrowed (2026-12-21)
+
+The receive-line parser at `0x10007808` parses the server numeric and dispatches the custom WOL range `0x25a..0x262` through a nine-entry jump table at `0x10009d93`. The exact table is:
+
+| Numeric | Handler |
+|---:|---:|
+| `0x25a` | `0x10009d50` |
+| `0x25b` | `0x10009d82` |
+| `0x25c` | `0x10009d82` |
+| `0x25d` | `0x10009bef` |
+| `0x25e` | `0x100098b4` |
+| `0x25f` | `0x10009d50` |
+| `0x260` | `0x10009c2f` |
+| `0x261` | `0x10009c6f` |
+| `0x262` | `0x10009d26` |
+
+The `0x262` handler (`0x10009d26`) parses a numeric value from the third parsed token (`[esi+8]`, bounded to 0x20 chars) and calls `0x10003b2c` on the Chat parent object stored at inner `+0x2014`. That method writes the value to Chat object offset `+0x24`. This proves the numeric route and state update, but does not yet prove that `0x262` is the full Squad-record payload or that it directly invokes `OnSquadInfo`. No Squad pointer is constructed in this handler. Avoid labeling it as the Squad event until the neighbouring `0x260/0x261` handlers and the state consumer are traced.
+
+The two adjacent handlers `0x10009c2f` and `0x10009c6f` allocate and populate `0xf8`-byte records, while `Squad` is 188 bytes. They are therefore not straightforward copies of the typelib Squad record. The receive parser likely has a multi-message or separate record path; next trace is the consumer of Chat+0x24 and the semantics of numeric 0x260/0x261, then follow any cache insertion keyed by the stored ID. This remains static analysis only.
