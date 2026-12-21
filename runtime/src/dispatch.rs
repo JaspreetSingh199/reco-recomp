@@ -9939,7 +9939,7 @@ mod tests {
     }
 
     #[test]
-    fn mfc_pre_initapplication_imports_have_explicit_bootstrap_providers() {
+    fn mfc_dll_attach_and_pre_initapplication_imports_have_explicit_providers() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_crt(&mut registry).unwrap();
         register_bootstrap_kernel32(&mut registry).unwrap();
