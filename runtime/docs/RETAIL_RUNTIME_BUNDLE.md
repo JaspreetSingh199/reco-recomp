@@ -155,3 +155,19 @@ env RECOIL_MFC_TRACE=1 cargo run --release -- boot-probe /path/to/Recoil.exe --m
 The --module loader maps native PE32 modules at preferred bases, rejects overlap with the primary image or other modules, binds exact primary ordinal imports to native guest exports, and binds module imports to registered providers or fail-closed traps. No MFC import is treated as implemented merely because its trap has an IAT address.
 
 **Validation status:** instrumentation is committed but not compiled or executed in this container (no Rust toolchain). The exact retail MFC42 was statically inspected only. No CRT-to-MFC execution, MFC callback entry, or game boot is claimed. No CI was triggered.
+
+## Corrected CWinApp callback order and global app initializer (2026-12-21)
+
+Correction to the previous section: the virtual callback at vtable +0x8c is CWinApp::InitApplication, not InitInstance. The retail MFC42 AfxWinMain sequence at 0x5f40876d, 0x5f40877b and 0x5f408786 is:
+
+- +0x8c: InitApplication; call returns at 0x5f408773.
+- +0x58: InitInstance; call returns at 0x5f40877e.
+- +0x5c: Run; call returns at 0x5f408789.
+
+The runtime trace was corrected and expanded in commit 5584f2a4e808f02788006b9f9b1738be7c118212. RECOIL_MFC_TRACE=1 now resolves and reports each slot from the live vtable, logs each callback's actual entry, and logs its return EAX. The first Recoil application callback to verify is InitApplication.
+
+The executable's C++ initializer table spans 0x004da000..0x004da0b4. Its first non-null initializer is 0x004c8214, which enters 0x004c8201 and 0x004c81d8 with ECX=0x0056cc28. The helper calls MFC ordinal #1168 (IAT thunk 0x004c5d50; retail MFC42 VA 0x5f401083) and writes application-state fields at offsets +0x14 and +0x1040 on the object returned by that MFC accessor. This statically ties the initializer to the application state; the live callback trace must still confirm the actual object address and vtable.
+
+Before the first application callback, MFC's helper at 0x5f4087ab installs a thread-specific WH_MSGFILTER hook using USER32!SetWindowsHookExA with callback 0x5f402d34 and the current thread ID. The runtime provider currently returns a synthetic nonzero hook handle and stores the hook tuple; it does not implement Windows hook delivery. That is enough to model the immediate handle-registration result, but it is not a complete hook implementation and may become relevant once the message loop runs.
+
+**Validation status:** the corrected trace and initializer/hook analysis are static-only. No callback has been entered by execution. No CRT/MFC execution or boot success is claimed; no CI was triggered.
