@@ -813,8 +813,15 @@ IChat slot +0x10 is `0x10002749`: it allocates a 0x65c0-byte inner object, const
 
 Recoil helper `0x0042dc30`:
 1. Queries the Chat object for IID_IConnectionPointContainer (`{B196B284-BAB4-101A-B69C-00AA00341D07}`).
-2. Calls FindConnectionPoint at vtable +0x10 with event IID F6.
+2. Calls FindConnectionPoint at container vtable +0x10 with event IID F6.
 3. Calls Advise at connection-point vtable +0x14 with the guest event sink and cookie output.
+
+The DLL's connection-point implementation is now mapped:
+- Chat base vtable `0x1001ba34` implements IConnectionPointContainer: EnumConnectionPoints (+0x0c) is `0x10003b3a`; FindConnectionPoint (+0x10) is `0x10003c42`.
+- The embedded connection-point subobject is at Chat object offset +4, with vtable `0x1001ba14`. Its methods are QueryInterface `0x10003cc5`, AddRef thunk `0x1000fcd9`, Release thunk `0x1000fce3`, GetConnectionInterface `0x10003d36` (+0x0c), GetConnectionPointContainer `0x10003d57` (+0x10), Advise `0x1000ccf3` (+0x14), Unadvise `0x1000cd78` (+0x18), and EnumConnections `0x10004c3e` (+0x1c).
+- GetConnectionInterface returns IID F6 from DLL global `0x1001b808`. GetConnectionPointContainer QIs the parent Chat object for IID_IConnectionPointContainer.
+- FindConnectionPoint enumerates the embedded connection-point list and compares the requested IID. The list initializer at `0x10003c10` contains one connection-point offset (+4) followed by its terminator.
+- Advise validates the sink/cookie pointers, QIs the sink for IChatEvent, and stores the returned interface pointer in the sink array. The cookie returned to Recoil is that interface-pointer value. Unadvise removes the matching pointer by cookie and releases the sink interface. This is the concrete lifetime/ownership contract; it is not a DownloadEvent connection point.
 
 The event sink is created by `0x0043f610` as a 0x20-byte guest object with vtable `0x004d1c90`. The vtable has three IUnknown entries followed by 30 IChatEvent methods in typelib order: OnServerList, OnUpdateList, OnServerError, OnConnection, OnMessageOfTheDay, OnChannelList, OnChannelCreate, OnChannelJoin, OnChannelLeave, OnChannelTopic, OnPrivateAction, OnPublicAction, OnUserList, OnPublicMessage, OnPrivateMessage, OnSystemMessage, OnNetStatus, OnLogout, OnPublicGameOptions, OnPrivateGameOptions, OnGameStart, OnUserKick, OnUserIP, OnFind, OnPageSend, OnPaged, OnServerBannedYou, OnUserFlags, OnChannelBan, OnSquadInfo.
 
