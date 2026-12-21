@@ -473,6 +473,7 @@ pub struct CrtState {
     pub next_class_atom: u32,
     pub file_handles: BTreeMap<u32, OpenGuestFile>,
     pub window_proc: BTreeMap<u32, u32>,
+    pub window_class: BTreeMap<u32, String>,
     pub window_long: BTreeMap<(u32, i32), u32>,
     pub window_menu: BTreeMap<u32, u32>,
     pub window_text: BTreeMap<u32, String>,
@@ -572,6 +573,7 @@ impl Default for CrtState {
             next_class_atom: 0xc001,
             file_handles: BTreeMap::new(),
             window_proc: BTreeMap::new(),
+            window_class: BTreeMap::new(),
             window_long: BTreeMap::new(),
             window_menu: BTreeMap::new(),
             window_text: BTreeMap::new(),
@@ -671,6 +673,65 @@ fn read_guest_ascii(io: &dyn GuestIo, address: u32) -> Result<String, DispatchEr
         }
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Implements FindWindowA over the guest-owned USER32 window registry.
+/// Only top-level windows participate; null class/title arguments are wildcards.
+fn find_window_a(
+    crt: &CrtState,
+    io: &dyn GuestIo,
+    class_pointer: u32,
+    title_pointer: u32,
+) -> Result<u32, DispatchError> {
+    let class_name = if class_pointer == 0 {
+        None
+    } else if class_pointer < 0x1_0000 {
+        match crt
+            .window_classes
+            .iter()
+            .find(|(_, class)| class.atom == class_pointer)
+        {
+            Some((name, _)) => Some(name.clone()),
+            None => return Ok(0),
+        }
+    } else {
+        Some(read_guest_ascii(io, class_pointer)?)
+    };
+    let title = if title_pointer == 0 {
+        None
+    } else {
+        Some(read_guest_ascii(io, title_pointer)?)
+    };
+
+    Ok(crt
+        .window_proc
+        .keys()
+        .copied()
+        .find(|hwnd| {
+            if crt.window_parent.get(hwnd).copied().unwrap_or(0) != 0 {
+                return false;
+            }
+            if let Some(expected) = &class_name {
+                if !crt
+                    .window_class
+                    .get(hwnd)
+                    .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
+                {
+                    return false;
+                }
+            }
+            if let Some(expected) = &title {
+                if !crt
+                    .window_text
+                    .get(hwnd)
+                    .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
+                {
+                    return false;
+                }
+            }
+            true
+        })
+        .unwrap_or(0))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3437,7 +3498,12 @@ impl GuestCallRegistry {
                 let removed = crt.hooks.remove(&frame.arguments[0]).is_some();
                 Ok(ProviderReturn::U32(u32::from(removed)))
             }
-            InternalProvider::UserFindWindowA => Ok(ProviderReturn::U32(0)),
+            InternalProvider::UserFindWindowA => Ok(ProviderReturn::U32(find_window_a(
+                crt,
+                io,
+                frame.arguments[0],
+                frame.arguments[1],
+            )?)),
             InternalProvider::UserLoadIconA | InternalProvider::UserLoadCursorA => {
                 let handle = crt.next_object_handle;
                 crt.next_object_handle = crt.next_object_handle.saturating_add(4);
@@ -4823,6 +4889,8 @@ impl GuestCallRegistry {
                 let title = read_guest_ascii(io, frame.arguments[2]).unwrap_or_default();
                 eprintln!("CREATEWINDOW class={class_name:?} title={title:?} proc={:#x} style={:#x} rect={:?},{:?},{:?},{:?}", class.wnd_proc, frame.arguments[3], frame.arguments[4] as i32, frame.arguments[5] as i32, frame.arguments[6] as i32, frame.arguments[7] as i32);
                 crt.window_proc.insert(hwnd, class.wnd_proc);
+                crt.window_class.insert(hwnd, class_name.clone());
+                crt.window_text.insert(hwnd, title);
                 let x = if frame.arguments[4] == 0x8000_0000 {
                     0
                 } else {
@@ -5511,6 +5579,7 @@ impl GuestCallRegistry {
                     return Ok(ProviderReturn::U32(0));
                 }
                 crt.window_proc.remove(&hwnd);
+                crt.window_class.remove(&hwnd);
                 crt.window_long
                     .retain(|(candidate, _), _| *candidate != hwnd);
                 crt.window_menu.remove(&hwnd);
@@ -8783,6 +8852,70 @@ mod tests {
             append_menu_word(bytes, unit);
         }
         append_menu_word(bytes, 0);
+    }
+
+    #[test]
+    fn find_window_a_matches_registered_top_level_class() {
+        let mut crt = CrtState::default();
+        let hwnd = 0x7000_0000;
+        crt.window_proc.insert(hwnd, 0x0040_1000);
+        crt.window_class.insert(hwnd, "recoilclass".into());
+        crt.window_text.insert(hwnd, "recoil".into());
+
+        let mut bytes = vec![0u8; 0x140];
+        bytes[0x100..0x10c].copy_from_slice(b"RecoilClass\0");
+        let io = MenuTestIo { bytes };
+
+        assert_eq!(find_window_a(&crt, &io, 0x100, 0), Ok(hwnd));
+        assert_eq!(find_window_a(&crt, &io, 0x100, 0x120), Ok(0));
+    }
+
+    #[test]
+    fn find_window_a_honors_title_and_ignores_child_windows() {
+        let mut crt = CrtState::default();
+        let main = 0x7000_0000;
+        let child = 0x7000_0004;
+        crt.window_proc.insert(main, 0x0040_1000);
+        crt.window_proc.insert(child, 0x0040_2000);
+        crt.window_class.insert(main, "recoilclass".into());
+        crt.window_class.insert(child, "recoilclass".into());
+        crt.window_text.insert(main, "Recoil".into());
+        crt.window_text.insert(child, "Recoil".into());
+        crt.window_parent.insert(child, main);
+
+        let mut bytes = vec![0u8; 0x140];
+        bytes[0x100..0x10c].copy_from_slice(b"RECOILCLASS\0");
+        bytes[0x120..0x127].copy_from_slice(b"recoil\0");
+        bytes[0x130..0x137].copy_from_slice(b"other\0");
+        let io = MenuTestIo { bytes };
+
+        assert_eq!(find_window_a(&crt, &io, 0x100, 0x120), Ok(main));
+        assert_eq!(find_window_a(&crt, &io, 0x100, 0x130), Ok(0));
+        assert_eq!(find_window_a(&crt, &io, 0, 0x120), Ok(main));
+    }
+
+    #[test]
+    fn find_window_a_supports_registered_class_atoms() {
+        let mut crt = CrtState::default();
+        let hwnd = 0x7000_0000;
+        crt.window_proc.insert(hwnd, 0x0040_1000);
+        crt.window_class.insert(hwnd, "recoilclass".into());
+        crt.window_classes.insert(
+            "recoilclass".into(),
+            WindowClass {
+                atom: 0xc001,
+                wnd_proc: 0x0040_1000,
+                instance: 0,
+                cursor: 0,
+                icon: 0,
+                background: 0,
+                style: 0,
+            },
+        );
+        let io = MenuTestIo { bytes: vec![0; 0x140] };
+
+        assert_eq!(find_window_a(&crt, &io, 0xc001, 0), Ok(hwnd));
+        assert_eq!(find_window_a(&crt, &io, 0xc002, 0), Ok(0));
     }
 
     #[test]
