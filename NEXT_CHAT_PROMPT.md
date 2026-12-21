@@ -3291,3 +3291,8 @@ Latest code/doc commits after the previous handoff: 5584f2a (trace all callbacks
 Do not equate 0x0056cc28 with the CWinApp object. The initializer 0x004c8214 passes ECX=0x0056cc28 to 0x004c8201/0x004c81d8, but 0x004c81d8 does not visibly dereference ECX. It calls MFC ordinal #1168 / 0x5f401083 and writes +0x14 and +0x1040 on the returned MFC state wrapper. In AfxWinMain, at 0x5f408751, EAX is that state wrapper and ESI is loaded from [EAX+4]; ESI is the actual object used for virtual callbacks. Thus the app pointer is state+4, not the accessor result itself.
 
 Commit 5ff8d1957336576ccb575d7ed3f2b80da8b0544b adds a `MFC_CURRENT_APP_STATE` trace at 0x5f408751 logging both wrapper and [wrapper+4] app object. Each callback dispatch then logs the live object and vtable. Use these live values to correlate the static initializer only after execution.
+
+
+## Callback target ownership classification (2026-12-21)
+
+Commit 92fc2e53581309380f52f5997bf8aff943cc3e70 changes callback trace labels to MFC_APP_CALLBACK_* and classifies each target as Recoil.exe, MFC42.dll, or other using mapped image intervals. Do not assume +0x8c is a Recoil override: it may be inherited MFC CWinApp::InitApplication. The first Recoil-owned application callback is the earliest phase whose target resolves inside Recoil.exe; inspect InitApplication, InitInstance and Run independently. Commit e386af3c44d2c79236254205e0ecea15e2b74fb3 documents this distinction.
