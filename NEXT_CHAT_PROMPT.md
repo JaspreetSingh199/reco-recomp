@@ -189,7 +189,7 @@ The loader-phase distinction is implemented and locally exercised:
 - `validate_loader_fixup_va` / `write_loader_fixup_va` validate image bounds and section containment but permit loader writes before final guest protections are enforced.
 - IAT inspection and binding use the loader-fixup path.
 - Retail planner output: 18 modules, 436 IAT slots, 0 provider bindings, 436 unresolved imports, and 0 invalid IAT destinations.
-- `bind-iat` safely blocks at `ole32.dll!CoCreateInstance`; no guest IAT writes are committed because the provider registry is intentionally empty.
+- At that earlier checkpoint, `bind-iat` safely blocked at `ole32.dll!CoCreateInstance` because the provider registry was intentionally empty. This was superseded by the fail-closed OLE32 providers added on 2026-12-21.
 - The user ran `cargo fmt`, `cargo fmt --check`, release build, `plan-iat`, and `bind-iat`. Formatting and release build succeeded. The test run exposed one failing atomicity-test fixture; 14 other tests passed.
 
 Test-fixture correction committed after inspecting the failure:
@@ -2972,12 +2972,13 @@ CI run #183 (`50742279417`) passed: formatting, release build, and 99 tests (0 f
 ### Current remote checkpoint — 2026-12-21
 
 - Active branch: `runtime/v0-bootstrap`; `main` remains untouched.
-- Latest code commit: `c6b3f986d6c237ab17a915f24e9a4c84773e0de8` (fix WOL login dialog trace format and labels).
-- Latest code CI: run #200 (`50744745702`) passed; 99 tests, 0 failures; formatting and release build passed. Run #199 was the intentionally superseded compile failure from the first malformed trace format.
-- Latest handoff update: documentation commit `43fa09f0703c763c4de05db829172a9b0870ac8f` (the WOLAPI scope and formatting reconciliation). Local checkout status remains unknown because the PC has not been available.
-- The static default-route path is mapped as intro object `0x004f3e48` -> FMV/animation gate -> fallback object `0x004f3e70` when route flag is zero, or campaign object `0x004f3e80` when nonzero. The manager's type-1/type-2/type-3 consumer and transition callbacks are mapped statically.
-- WOLAPI Download COM activation and the WOL Name and Password dialog are mapped as a separate likely multiplayer path. Do not conflate that path with the default intro/single-player route; its caller still needs confirmation.
-- Next remote work: resolve the WOLAPI init routine's caller and actual Download vtable targets, while keeping the default-screen local probe ready. No retail execution or visible-menu result is claimed.
+- Latest code commit: `3414a106726d9b6e36ca6ce6b1d790e60819f8b0` (tests fail-closed OLE32 activation with retail Chat CLSID F5 and IID F4).
+- Latest code CI: run #223 (`50756475139`) passed formatting, tests, and release build.
+- Latest handoff update: `67a7488af638d81653b60775a11a006d1904e517`; current branch tip after analysis-document updates is `81945f606fe9a8ae2e7d1a1e6c4391266cc04cbc`.
+- Local checkout state has not been queried; no local retail execution or visible-menu result is claimed.
+- The static default-route path remains mapped as intro object `0x004f3e48` -> FMV/animation gate -> fallback object `0x004f3e70` when route flag is zero, or campaign object `0x004f3e80` when nonzero. The manager's type-1/type-2/type-3 consumer and transition callbacks are mapped statically.
+- Corrected WOLAPI identity: the F5/F4/F6 activation is Chat Class / IChat / IChatEvent, not Download. The WOL Chat dialog and its MFC control message map are mapped; the top-level command that opens it remains unresolved. Download, DirectPlay, and A3D are separate CoCreateInstance clients.
+- Next work: decode the typelib signatures/remaining IChat vtable slots, reconcile the IChatEvent vtable's 29 observed callbacks against 30 typelib names, then validate the fail-closed OLE32 path with a local boot-probe. The PC is available, but no local test has been started. Preserve the separate `reco-recomp_` checkout and all retail/Wine assets.
 
 ### Default-screen class registration gate decoded
 
