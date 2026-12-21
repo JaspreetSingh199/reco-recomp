@@ -16,6 +16,7 @@ The separately uploaded `zrdr.zbd` is the Mission 1 archive at `zbd/m1/zrdr.zbd`
 The `fmv.zrd` INTRO script includes `PLAYAVI zipperlogo.avi` and `PLAYAVI intro_01.avi`. The uploaded Video archive contains both. ffprobe reports Cinepak and Indeo5 respectively, both 320x240 at 30 fps; intro_01 is approximately 71.7 seconds.
 
 The extracted Recoil.exe from `data1.cab` is byte-identical to the separately uploaded executable (SHA-256 `22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0`).
+The native runtime DLL set was also reconstructed: `mfc42.dll` and `MSVCP50.DLL` from `data1.cab`, plus the exact retail `MSVCRT.DLL` from `REDIST.tar.gz` (`REDIST/DIRECTX6/DIRECTX/MSVCRT.DLL`, SHA-256 `e11e3ede579dddca1f8b7507d51f4ec13bcb419b1ab9b6e993fb7acfe5200553`). The reconstructed workspace has these three DLLs under `system32/`.
 
 A reconstructed asset tree is available in the analysis workspace at `/mnt/data/RecoilRetail`; it is not committed to this repository.
 
@@ -62,7 +63,8 @@ set -lx RECOIL_EIP_TRACE 1
 set -lx RECOIL_WINDOW_TRACE 1
 set -lx RECOIL_AVI_TRACE 1
 set -lx RECOIL_MCI_TRACE 1
-cargo run --release --manifest-path runtime/Cargo.toml -- boot-probe /path/to/Recoil.exe --max-steps 2000000 --guest-path 'C:\Recoil\Recoil.exe' --module MFC42.DLL=/path/to/mfc42.dll --module MSVCP50.DLL=/path/to/MSVCP50.DLL --module MSVCRT.DLL=/path/to/msvcrt.dll
+set -l game /path/to/RecoilRetail
+cargo run --release --manifest-path runtime/Cargo.toml -- boot-probe "$game/Recoil.exe" --max-steps 2000000 --guest-path 'C:\Recoil\Recoil.exe' --module MFC42.DLL="$game/system32/mfc42.dll" --module MSVCP50.DLL="$game/system32/MSVCP50.DLL" --module MSVCRT.DLL="$game/system32/MSVCRT.DLL"
 ```
 
 Expected proof sequence:
