@@ -10278,9 +10278,8 @@ mod tests {
             Self { bytes: vec![0; 0x400] }
         }
 
-        fn put_guid(&mut self, address: u32) {
-            self.bytes[address as usize..address as usize + 16]
-                .copy_from_slice(&[0x55; 16]);
+        fn put_guid(&mut self, address: u32, guid: [u8; 16]) {
+            self.bytes[address as usize..address as usize + 16].copy_from_slice(&guid);
         }
     }
 
@@ -10375,8 +10374,9 @@ mod tests {
         register_bootstrap_ole32(&mut registry).unwrap();
         let mut state = CrtState::default();
         let mut io = ComTestIo::new();
-        io.put_guid(0x100);
-        io.put_guid(0x120);
+        // Retail Recoil requests CLSID Chat (F5) and IID IChat (F4).
+        io.put_guid(0x100, [0xf5, 0xba, 0xd3, 0x4d, 0x79, 0x75, 0xd1, 0x11, 0xb1, 0xc6, 0x00, 0x60, 0x97, 0x17, 0x65, 0x56]);
+        io.put_guid(0x120, [0xf4, 0xba, 0xd3, 0x4d, 0x79, 0x75, 0xd1, 0x11, 0xb1, 0xc6, 0x00, 0x60, 0x97, 0x17, 0x65, 0x56]);
         io.write_u32(0x140, 0xdead_beef).unwrap();
         let create = ImportIdentity::new("OLE32.dll", ImportSymbol::Name("CoCreateInstance".into()));
         let args = vec![0x100, 0, 1, 0x120, 0x140];
