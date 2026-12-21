@@ -394,12 +394,23 @@ pub struct GuestMessage {
     pub pt_y: i32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DdrawPixelFormat {
+    pub flags: u32,
+    pub bit_count: u32,
+    pub red_mask: u32,
+    pub green_mask: u32,
+    pub blue_mask: u32,
+    pub alpha_mask: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DdrawSurface {
     pub width: u32,
     pub height: u32,
     pub pitch: u32,
     pub bpp: u32,
+    pub pixel_format: DdrawPixelFormat,
     pub caps: u32,
     pub caps2: u32,
     pub pixels: u32,
