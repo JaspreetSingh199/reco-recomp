@@ -4206,7 +4206,7 @@ fn initial_message_window(crt: &CrtState) -> Option<u32> {
             .is_none_or(|style| *style & 0x4000_0000 == 0)
     }).collect::<Vec<_>>();
     if top_level.is_empty() {
-        return crt.window_proc.keys().next().copied();
+        return None;
     }
     let rank = |hwnd: &u32| {
         let visible = crt.window_visible.get(hwnd).copied().unwrap_or(false);
@@ -12898,6 +12898,20 @@ mod tests {
         state.window_menu.insert(frame, 0x7200_0001);
 
         assert_eq!(initial_message_window(&state), Some(frame));
+    }
+
+    #[test]
+    fn startup_message_target_waits_for_top_level_instead_of_child_only() {
+        let mut state = CrtState::default();
+        let child = 0x1000;
+        state.window_proc.insert(child, 0x0040_1000);
+        state.window_style.insert(child, 0x4000_0000);
+        state.window_parent.insert(child, 0x2000);
+
+        assert_eq!(initial_message_window(&state), None);
+        seed_synthetic_messages(&mut state);
+        assert!(!state.synthetic_messages_sent);
+        assert!(state.message_queue.is_empty());
     }
 
     #[test]
