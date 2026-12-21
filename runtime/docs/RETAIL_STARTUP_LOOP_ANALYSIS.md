@@ -750,3 +750,16 @@ The embedded screen at manager `+0x1a0) (`0x004f3e48)) is the initial intro/attr
 - Campaign candidate `0x004f3e80) updates through `0x0042ec80), which queues game screen `0x004f3eb0) after its animation gate.
 
 The next runtime trace should prioritize the natural default path (initial intro object -> timer/animation gate -> fallback candidate) rather than assuming the multiplayer command handler is responsible for startup. The opt-in Game -> Start command injection is a separate diagnostic path and should remain separate from the default startup probe.
+
+
+## Intro animation gate decoded — static analysis
+
+The fallback-screen gate in `0x0042eac0) calls `0x004630e0), which is a timer-driven animation-controller update, not a DirectPlay or generic readiness predicate:
+
+- `0x004630e0` calls the timer import at IAT slot `0x004cc6d8`, multiplies the millisecond count by `0.001) (float constant at `0x004d2580)), then calls `0x00463000`.
+- `0x00463000` returns zero immediately if its animation/controller pointer at object `+0x1c) is null.
+- If a controller exists, it advances it using elapsed time and invokes its lifecycle callbacks. When the controller completes, the helper can clear the pointer and return zero; while the animation remains active it returns one.
+- Intro acceptance callback `0x0042ea20` loads `fmv.zrd:INTRO`; when the route flag is clear it also loads `fmv.zrd:ATTRACT) into the child animation state and initializes the controller.
+- Intro update callback `0x0042eac0` queues fallback candidate `0x004f3e70) only when the timer-driven update returns zero.
+
+The existing `INITIAL_SCREEN_ANIMATION_GATE` diagnostic at `0x0042eae5) captures the helper return before the branch. The next retail trace should correlate that value with file-open logs for `fmv.zrd`, the initial screen acceptance callback, and the fallback type-3 event. A zero result can mean no controller or a completed controller; distinguish those by observing the child `+0x1c) pointer and the FMV resource initialization path.
