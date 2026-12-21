@@ -4488,7 +4488,7 @@ impl GuestCallRegistry {
             }
             InternalProvider::GdiCreateFont => {
                 let is_indirect = frame.arguments.len() == 1;
-                let (mut height, mut weight, face) = if is_indirect {
+                let (mut height, mut weight, italic, face) = if is_indirect {
                     let pointer = frame.arguments[0];
                     if pointer == 0 {
                         return Ok(ProviderReturn::U32(0));
@@ -4496,9 +4496,10 @@ impl GuestCallRegistry {
                     let raw = io.read_bytes(pointer, 60).map_err(DispatchError::GuestIo)?;
                     let height = i32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
                     let weight = i32::from_le_bytes([raw[16], raw[17], raw[18], raw[19]]);
+                    let italic = raw[20] != 0;
                     let end = raw[28..60].iter().position(|b| *b == 0).unwrap_or(32);
                     let face = String::from_utf8_lossy(&raw[28..28 + end]).into_owned();
-                    (height, weight, face)
+                    (height, weight, italic, face)
                 } else {
                     let face_pointer = frame.arguments[13];
                     let face = if face_pointer != 0 {
@@ -4506,7 +4507,12 @@ impl GuestCallRegistry {
                     } else {
                         String::new()
                     };
-                    (frame.arguments[0] as i32, frame.arguments[4] as i32, face)
+                    (
+                        frame.arguments[0] as i32,
+                        frame.arguments[4] as i32,
+                        frame.arguments[5] != 0,
+                        face,
+                    )
                 };
                 if height == 0 {
                     height = 16;
@@ -4520,7 +4526,7 @@ impl GuestCallRegistry {
                     GdiObject::Font(GdiFont {
                         height,
                         weight,
-                        italic: false,
+                        italic,
                         facename: face,
                     }),
                 );
@@ -4551,6 +4557,7 @@ impl GuestCallRegistry {
                         let mut raw = vec![0u8; 60];
                         raw[0..4].copy_from_slice(&font.height.to_le_bytes());
                         raw[16..20].copy_from_slice(&font.weight.to_le_bytes());
+                        raw[20] = u8::from(font.italic);
                         let bytes = font.facename.as_bytes();
                         let count = bytes.len().min(31);
                         raw[28..28 + count].copy_from_slice(&bytes[..count]);
