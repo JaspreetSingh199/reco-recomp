@@ -201,6 +201,24 @@ pub enum InternalProvider {
     DinputDeviceMethod(u8),
     DsoundCreate,
     WinmmTimeGetTime,
+    WinmmAuxGetDevCapsA,
+    WinmmAuxGetNumDevs,
+    WinmmAuxGetVolume,
+    WinmmAuxSetVolume,
+    WinmmMciSendCommandA,
+    WinmmMciGetErrorStringA,
+    AvifilAviFileInit,
+    AvifilAviFileExit,
+    AvifilAviStreamOpenFromFileA,
+    AvifilAviStreamRelease,
+    AvifilAviStreamInfoA,
+    AvifilAviStreamLength,
+    AvifilAviStreamReadFormat,
+    AvifilAviStreamRead,
+    MsvfwICLocate,
+    MsvfwICSendMessage,
+    MsvfwICDecompress,
+    MsvfwICClose,
     UserLoadStringA,
     UserCreateWindowExA,
     UserDefWindowProcA,
@@ -9991,6 +10009,95 @@ impl GuestCallRegistry {
             InternalProvider::WinmmTimeGetTime => Ok(ProviderReturn::U32(
                 crt.time_origin.elapsed().as_millis() as u32,
             )),
+            InternalProvider::WinmmAuxGetDevCapsA
+            | InternalProvider::WinmmAuxGetVolume
+            | InternalProvider::WinmmAuxSetVolume => Ok(ProviderReturn::U32(2)),
+            InternalProvider::WinmmAuxGetNumDevs => Ok(ProviderReturn::U32(0)),
+            InternalProvider::WinmmMciSendCommandA => {
+                let device = frame.arguments[0];
+                let command = frame.arguments[1];
+                if std::env::var_os("RECOIL_MCI_TRACE").is_some() {
+                    eprintln!(
+                        "MCI_UNAVAILABLE device={device:#010x} command={command:#06x} flags={:#010x}",
+                        frame.arguments[2]
+                    );
+                }
+                // The retail path uses MCI for optional CD-audio control. No
+                // host MCI device is exposed; report the normal invalid-device
+                // result so the guest's own error path can disable CD audio.
+                Ok(ProviderReturn::U32(257))
+            }
+            InternalProvider::WinmmMciGetErrorStringA => {
+                let error = frame.arguments[0];
+                let output = frame.arguments[1];
+                let capacity = frame.arguments[2] as usize;
+                if output == 0 || capacity == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let message = match error {
+                    257 => b"Invalid device ID.".as_slice(),
+                    307 => b"The device is not installed.".as_slice(),
+                    _ => b"Multimedia device unavailable.".as_slice(),
+                };
+                let count = message.len().min(capacity.saturating_sub(1));
+                io.write_bytes(output, &message[..count])
+                    .map_err(DispatchError::GuestIo)?;
+                io.write_bytes(
+                    output.checked_add(count as u32).ok_or_else(|| {
+                        DispatchError::GuestIo("MCI error string address overflow".into())
+                    })?,
+                    &[0],
+                )
+                .map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::AvifilAviFileInit | InternalProvider::AvifilAviFileExit => {
+                Ok(ProviderReturn::Void)
+            }
+            InternalProvider::AvifilAviStreamOpenFromFileA => {
+                let output_stream = frame.arguments[0];
+                let path_pointer = frame.arguments[1];
+                let stream_type = frame.arguments[2];
+                let path = if path_pointer != 0 {
+                    read_guest_string_raw(io, path_pointer)?
+                } else {
+                    String::new()
+                };
+                if output_stream != 0 {
+                    io.write_u32(output_stream, 0).map_err(DispatchError::GuestIo)?;
+                }
+                let exists = crt
+                    .asset_root
+                    .as_ref()
+                    .and_then(|root| guest_relative_path(&path).map(|relative| {
+                        resolve_case_insensitive_path(root, &relative).is_file()
+                    }))
+                    .unwrap_or(false);
+                let error = if exists { 0x8000_4001 } else { 0x8004_401c };
+                if std::env::var_os("RECOIL_AVI_TRACE").is_some() {
+                    let fourcc = String::from_utf8_lossy(&stream_type.to_le_bytes());
+                    eprintln!(
+                        "AVI_STREAM_OPEN_UNAVAILABLE path={path:?} type={fourcc:?} exists={} mode={:#x} result={error:#010x}",
+                        exists,
+                        frame.arguments[5]
+                    );
+                }
+                // The retail AVI controller checks for a null stream on any
+                // failed open and leaves its playback-active flag clear. This
+                // allows its own null-controller fallback path to run; it is
+                // preferable to trapping on an absent host codec or inventing
+                // decoded frames.
+                Ok(ProviderReturn::U32(error))
+            }
+            InternalProvider::AvifilAviStreamRelease
+            | InternalProvider::MsvfwICClose => Ok(ProviderReturn::U32(0)),
+            InternalProvider::AvifilAviStreamInfoA
+            | InternalProvider::AvifilAviStreamReadFormat
+            | InternalProvider::AvifilAviStreamRead
+            | InternalProvider::MsvfwICSendMessage
+            | InternalProvider::MsvfwICDecompress => Ok(ProviderReturn::U32(0x8000_4001)),
+            InternalProvider::AvifilAviStreamLength => Ok(ProviderReturn::U32(u32::MAX)),
+            InternalProvider::MsvfwICLocate => Ok(ProviderReturn::U32(0)),
             InternalProvider::CrtSplitpath => {
                 let path_pointer = frame.arguments[0];
                 let drive_out = frame.arguments[1];
@@ -11401,6 +11508,73 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
 }
 
 pub fn register_bootstrap_winmm(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    let providers = [
+        ("timeGetTime", 0x7ffe_0810, 0, InternalProvider::WinmmTimeGetTime),
+        ("auxGetDevCapsA", 0x7ffe_0814, 3, InternalProvider::WinmmAuxGetDevCapsA),
+        ("auxGetNumDevs", 0x7ffe_0818, 0, InternalProvider::WinmmAuxGetNumDevs),
+        ("auxGetVolume", 0x7ffe_081c, 2, InternalProvider::WinmmAuxGetVolume),
+        ("auxSetVolume", 0x7ffe_0820, 2, InternalProvider::WinmmAuxSetVolume),
+        ("mciSendCommandA", 0x7ffe_0824, 4, InternalProvider::WinmmMciSendCommandA),
+        ("mciGetErrorStringA", 0x7ffe_0828, 3, InternalProvider::WinmmMciGetErrorStringA),
+    ];
+    for (name, address, arguments, implementation) in providers {
+        registry.register_internal(
+            ImportIdentity::new("WINMM.dll", ImportSymbol::Name(name.into())),
+            ProviderRegistration {
+                address: GuestFunctionAddress(address),
+                convention: CallingConvention::Stdcall { argument_count: arguments },
+                implementation,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+pub fn register_bootstrap_avifil32(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    let providers = [
+        ("AVIFileInit", 0x7ffe_0830, 0, InternalProvider::AvifilAviFileInit),
+        ("AVIFileExit", 0x7ffe_0834, 0, InternalProvider::AvifilAviFileExit),
+        ("AVIStreamOpenFromFileA", 0x7ffe_0838, 6, InternalProvider::AvifilAviStreamOpenFromFileA),
+        ("AVIStreamRelease", 0x7ffe_083c, 1, InternalProvider::AvifilAviStreamRelease),
+        ("AVIStreamInfoA", 0x7ffe_0840, 3, InternalProvider::AvifilAviStreamInfoA),
+        ("AVIStreamLength", 0x7ffe_0844, 1, InternalProvider::AvifilAviStreamLength),
+        ("AVIStreamReadFormat", 0x7ffe_0848, 4, InternalProvider::AvifilAviStreamReadFormat),
+        ("AVIStreamRead", 0x7ffe_084c, 7, InternalProvider::AvifilAviStreamRead),
+    ];
+    for (name, address, arguments, implementation) in providers {
+        registry.register_internal(
+            ImportIdentity::new("AVIFIL32.dll", ImportSymbol::Name(name.into())),
+            ProviderRegistration {
+                address: GuestFunctionAddress(address),
+                convention: CallingConvention::Stdcall { argument_count: arguments },
+                implementation,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+pub fn register_bootstrap_msvfw32(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    let providers = [
+        ("ICDecompress", 0x7ffe_0850, 6, InternalProvider::MsvfwICDecompress),
+        ("ICLocate", 0x7ffe_0854, 5, InternalProvider::MsvfwICLocate),
+        ("ICSendMessage", 0x7ffe_0858, 4, InternalProvider::MsvfwICSendMessage),
+        ("ICClose", 0x7ffe_085c, 1, InternalProvider::MsvfwICClose),
+    ];
+    for (name, address, arguments, implementation) in providers {
+        registry.register_internal(
+            ImportIdentity::new("MSVFW32.dll", ImportSymbol::Name(name.into())),
+            ProviderRegistration {
+                address: GuestFunctionAddress(address),
+                convention: CallingConvention::Stdcall { argument_count: arguments },
+                implementation,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+
     registry.register_internal(
         ImportIdentity::new("WINMM.dll", ImportSymbol::Name("timeGetTime".into())),
         ProviderRegistration {
