@@ -11544,6 +11544,47 @@ mod tests {
                 "MessageBoxA",
                 InternalProvider::UserMessageBoxA,
             ),
+            (
+                "KERNEL32.dll",
+                "GetVersionExA",
+                InternalProvider::KernelGetVersionExA,
+            ),
+            (
+                "KERNEL32.dll",
+                "FreeLibrary",
+                InternalProvider::KernelFreeLibrary,
+            ),
+            (
+                "KERNEL32.dll",
+                "CreateFileA",
+                InternalProvider::KernelCreateFileA,
+            ),
+            (
+                "KERNEL32.dll",
+                "ReadFile",
+                InternalProvider::KernelReadFile,
+            ),
+            (
+                "KERNEL32.dll",
+                "CloseHandle",
+                InternalProvider::KernelCloseHandle,
+            ),
+            (
+                "KERNEL32.dll",
+                "SetFilePointer",
+                InternalProvider::KernelSetFilePointer,
+            ),
+            (
+                "KERNEL32.dll",
+                "GetFileSize",
+                InternalProvider::KernelGetFileSize,
+            ),
+            ("MSVCRT.dll", "_splitpath", InternalProvider::CrtSplitpath),
+            ("MSVCRT.dll", "_strdup", InternalProvider::CrtStrdup),
+            ("MSVCRT.dll", "strtok", InternalProvider::CrtStrtok),
+            ("MSVCRT.dll", "realloc", InternalProvider::CrtRealloc),
+            ("MSVCRT.dll", "malloc", InternalProvider::CrtMalloc),
+            ("MSVCRT.dll", "free", InternalProvider::CrtFree),
         ];
         for (module, symbol, implementation) in expected {
             let identity = ImportIdentity::new(module, ImportSymbol::Name(symbol.into()));
