@@ -2029,6 +2029,15 @@ fn ddraw_surface_get_dc(
     Ok(hdc)
 }
 
+fn ddraw_surface_ready_status(crt: &CrtState, surface_handle: u32) -> u32 {
+    match crt.ddraw.surfaces.get(&surface_handle) {
+        None => DDERR_INVALIDOBJECT,
+        Some(surface) if surface.lost => DDERR_SURFACELOST,
+        Some(surface) if surface.locked || surface.dc_count != 0 => DDERR_SURFACEBUSY,
+        Some(_) => DD_OK,
+    }
+}
+
 fn ddraw_surface_release_dc(
     crt: &mut CrtState,
     io: &mut dyn GuestIo,
@@ -5221,6 +5230,10 @@ impl GuestCallRegistry {
                             .map_err(DispatchError::GuestIo)?;
                     }
                     Ok(ProviderReturn::U32(DD_OK))
+                }
+                13 | 18 => {
+                    let this = frame.arguments[0];
+                    Ok(ProviderReturn::U32(ddraw_surface_ready_status(crt, this)))
                 }
                 12 => {
                     let description = frame.arguments[1];
@@ -10424,6 +10437,48 @@ mod injected_command_tests {
         assert!(!crt.ddraw.surface_dcs.contains_key(&surface_handle));
         assert!(!crt.gdi_objects.contains_key(&hdc));
         assert!(io.allocations.is_empty());
+    }
+    #[test]
+    fn directdraw_surface_status_reports_lost_and_busy_states() {
+        let mut crt = CrtState::default();
+        let surface_handle = 0x7200;
+        crt.ddraw.surfaces.insert(
+            surface_handle,
+            DdrawSurface {
+                width: 1,
+                height: 1,
+                pitch: 2,
+                bpp: 16,
+                caps: 0,
+                caps2: 0,
+                pixels: 0x1000,
+                locked: false,
+                lost: false,
+                attached: Vec::new(),
+                palette: 0,
+                src_color_key: None,
+                dest_color_key: None,
+                is_primary: false,
+                dc_count: 0,
+            },
+        );
+        assert_eq!(ddraw_surface_ready_status(&crt, surface_handle), DD_OK);
+        crt.ddraw.surfaces.get_mut(&surface_handle).unwrap().locked = true;
+        assert_eq!(
+            ddraw_surface_ready_status(&crt, surface_handle),
+            DDERR_SURFACEBUSY
+        );
+        let surface = crt.ddraw.surfaces.get_mut(&surface_handle).unwrap();
+        surface.locked = false;
+        surface.lost = true;
+        assert_eq!(
+            ddraw_surface_ready_status(&crt, surface_handle),
+            DDERR_SURFACELOST
+        );
+        assert_eq!(
+            ddraw_surface_ready_status(&crt, 0xdead),
+            DDERR_INVALIDOBJECT
+        );
     }
 
 }
