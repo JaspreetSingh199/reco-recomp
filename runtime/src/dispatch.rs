@@ -2408,6 +2408,43 @@ fn gdi_next_handle(crt: &mut CrtState) -> u32 {
     handle
 }
 
+fn gdi_delete_object(
+    io: &mut dyn GuestIo,
+    crt: &mut CrtState,
+    handle: u32,
+) -> Result<bool, DispatchError> {
+    if handle == 0 || crt.stock_gdi_objects.values().any(|stock| *stock == handle) {
+        return Ok(false);
+    }
+    if crt.gdi_objects.values().any(|object| match object {
+        GdiObject::Dc(dc) => dc.bitmap == handle || dc.font == handle,
+        _ => false,
+    }) {
+        return Ok(false);
+    }
+    match crt.gdi_objects.get(&handle) {
+        Some(GdiObject::Bitmap(bitmap)) => {
+            if io.allocation_size(bitmap.pixels).is_ok() {
+                io.free(bitmap.pixels).map_err(DispatchError::GuestIo)?;
+            }
+        }
+        Some(GdiObject::Font(_)) | Some(GdiObject::Other) => {}
+        Some(GdiObject::Dc(_)) | None => return Ok(false),
+    }
+    crt.gdi_objects.remove(&handle);
+    Ok(true)
+}
+
+fn gdi_delete_dc(crt: &mut CrtState, handle: u32) -> bool {
+    match crt.gdi_objects.get(&handle) {
+        Some(GdiObject::Dc(dc)) if !dc.is_window_dc => {
+            crt.gdi_objects.remove(&handle);
+            true
+        }
+        _ => false,
+    }
+}
+
 fn gdi_font_metrics(crt: &CrtState, dc: u32) -> (i32, i32) {
     let font_height = match crt.gdi_objects.get(&dc) {
         Some(GdiObject::Dc(state)) => match crt.gdi_objects.get(&state.font) {
@@ -4335,8 +4372,13 @@ impl GuestCallRegistry {
                 crt.next_object_handle = crt.next_object_handle.saturating_add(4);
                 Ok(ProviderReturn::U32(handle))
             }
-            InternalProvider::GdiDeleteObject | InternalProvider::GdiDeleteDC => {
-                Ok(ProviderReturn::U32(1))
+            InternalProvider::GdiDeleteObject => {
+                let handle = frame.arguments[0];
+                Ok(ProviderReturn::U32(u32::from(gdi_delete_object(io, crt, handle)?)))
+            }
+            InternalProvider::GdiDeleteDC => {
+                let handle = frame.arguments[0];
+                Ok(ProviderReturn::U32(u32::from(gdi_delete_dc(crt, handle))))
             }
             InternalProvider::GdiGetObjectA => {
                 let object = frame.arguments[0];
@@ -10889,6 +10931,74 @@ mod injected_command_tests {
         assert_eq!(gdi_measure_text(b"AAAA", nominal_width), 32);
         assert_eq!(gdi_measure_text(b"", nominal_width), 0);
         assert_eq!(gdi_measure_text(b"AAAA", i32::MAX), i32::MAX);
+    }
+
+
+    #[test]
+    fn gdi_delete_object_rejects_selected_bitmap_then_frees_it() {
+        let mut crt = CrtState::default();
+        let bitmap_handle = 0x7600;
+        let dc_handle = 0x7610;
+        let mut io = DdrawTestIo::new(0x1000);
+        let pixels = io.allocate(64).unwrap();
+        crt.gdi_objects.insert(
+            bitmap_handle,
+            GdiObject::Bitmap(GdiBitmap {
+                width: 4,
+                height: 4,
+                bpp: 32,
+                pixels,
+            }),
+        );
+        crt.gdi_objects.insert(
+            dc_handle,
+            GdiObject::Dc(GdiDc {
+                bitmap: bitmap_handle,
+                hwnd: 0,
+                is_window_dc: false,
+                font: 0,
+                text_color: 0,
+                bk_color: 0x00ff_ffff,
+                bk_mode: 2,
+            }),
+        );
+
+        assert!(!gdi_delete_object(&mut io, &mut crt, bitmap_handle).unwrap());
+        assert!(crt.gdi_objects.contains_key(&bitmap_handle));
+        assert!(io.allocations.contains_key(&pixels));
+
+        if let Some(GdiObject::Dc(dc)) = crt.gdi_objects.get_mut(&dc_handle) {
+            dc.bitmap = 0;
+        }
+        assert!(gdi_delete_object(&mut io, &mut crt, bitmap_handle).unwrap());
+        assert!(!crt.gdi_objects.contains_key(&bitmap_handle));
+        assert!(!io.allocations.contains_key(&pixels));
+    }
+
+    #[test]
+    fn gdi_delete_dc_only_removes_compatible_memory_dcs() {
+        let mut crt = CrtState::default();
+        let memory_dc = 0x7700;
+        let window_dc = 0x7710;
+        for (handle, is_window_dc) in [(memory_dc, false), (window_dc, true)] {
+            crt.gdi_objects.insert(
+                handle,
+                GdiObject::Dc(GdiDc {
+                    bitmap: 0,
+                    hwnd: if is_window_dc { 0x1234 } else { 0 },
+                    is_window_dc,
+                    font: 0,
+                    text_color: 0,
+                    bk_color: 0x00ff_ffff,
+                    bk_mode: 2,
+                }),
+            );
+        }
+
+        assert!(gdi_delete_dc(&mut crt, memory_dc));
+        assert!(!crt.gdi_objects.contains_key(&memory_dc));
+        assert!(!gdi_delete_dc(&mut crt, window_dc));
+        assert!(crt.gdi_objects.contains_key(&window_dc));
     }
 
 
