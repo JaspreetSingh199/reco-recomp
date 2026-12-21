@@ -5399,3 +5399,5 @@ Scope and caveats:
 - The README's previous blanket statement that DrawTextA did not rasterize text was stale; it now records memory-bitmap and primary-window-surface support, plus the remaining limitations.
 
 - `86afc0ae9a0518311e11d7d3bfa70104eddb3302` — extend the seeded main-frame activation sequence with `WM_ACTIVATEAPP(TRUE)` and `WM_NCACTIVATE(TRUE)` before `WM_ACTIVATE`/`WM_SETFOCUS`, matching the normal Win32 activation notification order. Added a queue-order regression test. This is OS-message simulation only; it does not directly invoke a retail screen callback or insert a screen-manager event.
+
+- `f55ede48ba0621294c9fdbc340bce334eae89491` — extend the opt-in WAIT_MESSAGE_IDLE trace with retail manager state: screen index/current stack object, pending-event count, +0xc4 manager event pointer, route flag, default-screen init flag, selected screen context, plus host-side window/menu/timer/message counts. This gives the next local probe a useful state snapshot even when no screen-state transition occurred after the previous trace sample.
