@@ -4763,6 +4763,30 @@ mod tests {
     }
 
     #[test]
+    fn indirect_iat_call_to_purecall_fails_closed_without_mutation() {
+        let mut mapped = dispatch_image(0x7ffe_040c);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            super::super::compat::ImportSymbol::Name("_purecall".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let original_esp = cpu.state.esp;
+
+        let error = cpu
+            .run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap_err();
+        assert!(error.contains("PureVirtualCall"));
+        assert!(error.contains("0x00401006"));
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.state.esp, original_esp);
+        assert_eq!(cpu.instructions_executed, 0);
+    }
+
+    #[test]
     fn indirect_iat_jump_rejects_unregistered_target_without_mutation() {
         let mut mapped = dispatch_image(0x0040_1234);
         mapped.bytes[0x1001] = 0x25;
