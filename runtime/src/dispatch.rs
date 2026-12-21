@@ -2461,6 +2461,39 @@ fn gdi_font_metrics(crt: &CrtState, dc: u32) -> (i32, i32) {
     (font_height, (font_height / 2).max(4))
 }
 
+fn gdi_text_metrics(crt: &CrtState, hdc: u32) -> Option<[u8; 56]> {
+    let GdiObject::Dc(dc) = crt.gdi_objects.get(&hdc)? else {
+        return None;
+    };
+    let (height, width) = gdi_font_metrics(crt, hdc);
+    let font = match crt.gdi_objects.get(&dc.font) {
+        Some(GdiObject::Font(font)) => Some(font),
+        _ => None,
+    };
+    let weight = font.map(|font| font.weight).unwrap_or(400);
+    let italic = font.is_some_and(|font| font.italic);
+    let mut raw = [0u8; 56];
+    let fields: [(usize, i32); 8] = [
+        (0, height),
+        (4, height - (height / 4).max(1)),
+        (8, (height / 4).max(1)),
+        (12, 0),
+        (16, 0),
+        (20, width),
+        (24, width),
+        (28, weight),
+    ];
+    for (offset, value) in fields {
+        raw[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    raw[44] = 32;
+    raw[45] = 255;
+    raw[46] = b'?';
+    raw[47] = b' ';
+    raw[48] = u8::from(italic);
+    Some(raw)
+}
+
 fn gdi_glyph_rows(byte: u8) -> [u8; 7] {
     let character = (byte as char).to_ascii_uppercase();
     match character {
@@ -4671,25 +4704,9 @@ impl GuestCallRegistry {
                 if pointer == 0 {
                     return Ok(ProviderReturn::U32(0));
                 }
-                let (height, width) = gdi_font_metrics(crt, hdc);
-                let mut raw = vec![0u8; 56];
-                let fields: [(usize, i32); 7] = [
-                    (0, height),
-                    (4, height - (height / 4).max(1)),
-                    (8, (height / 4).max(1)),
-                    (12, 0),
-                    (16, 0),
-                    (20, width),
-                    (24, width),
-                ];
-                for (offset, value) in fields {
-                    raw[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-                }
-                raw[28..32].copy_from_slice(&400i32.to_le_bytes());
-                raw[44] = 32;
-                raw[45] = 255;
-                raw[46] = 63;
-                raw[47] = 32;
+                let Some(raw) = gdi_text_metrics(crt, hdc) else {
+                    return Ok(ProviderReturn::U32(0));
+                };
                 io.write_bytes(pointer, &raw)
                     .map_err(DispatchError::GuestIo)?;
                 Ok(ProviderReturn::U32(1))
@@ -6442,6 +6459,7 @@ impl GuestCallRegistry {
             InternalProvider::UserReleaseDC => {
                 let hdc = frame.arguments[1];
                 crt.gdi_objects.remove(&hdc);
+                crt.gdi_dc_brushes.remove(&hdc);
                 Ok(ProviderReturn::U32(1))
             }
             InternalProvider::UserClientToScreen | InternalProvider::UserScreenToClient => {
@@ -11052,6 +11070,40 @@ mod injected_command_tests {
         assert!(!gdi_delete_object(&mut io, &mut crt, brush).unwrap());
         crt.gdi_dc_brushes.remove(&hdc);
         assert!(gdi_delete_object(&mut io, &mut crt, brush).unwrap());
+    }
+
+
+    #[test]
+    fn gdi_text_metrics_reflect_selected_font_weight_and_italic_state() {
+        let mut crt = CrtState::default();
+        let hdc = 0x7900;
+        let font = 0x7910;
+        crt.gdi_objects.insert(
+            font,
+            GdiObject::Font(GdiFont {
+                height: 18,
+                weight: 700,
+                italic: true,
+                facename: "Arial".into(),
+            }),
+        );
+        crt.gdi_objects.insert(
+            hdc,
+            GdiObject::Dc(GdiDc {
+                bitmap: 0,
+                hwnd: 0,
+                is_window_dc: false,
+                font,
+                text_color: 0,
+                bk_color: 0x00ff_ffff,
+                bk_mode: 2,
+            }),
+        );
+        let metrics = gdi_text_metrics(&crt, hdc).unwrap();
+        assert_eq!(i32::from_le_bytes(metrics[0..4].try_into().unwrap()), 18);
+        assert_eq!(i32::from_le_bytes(metrics[28..32].try_into().unwrap()), 700);
+        assert_eq!(metrics[48], 1);
+        assert!(gdi_text_metrics(&crt, 0xdead).is_none());
     }
 
 
