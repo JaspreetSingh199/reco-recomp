@@ -832,4 +832,4 @@ Existing WOLAPI_DOWNLOAD_* diagnostics are legacy labels for this Chat object. R
 3. Map the actual connection-point implementation and the 30 IChatEvent callbacks, including argument layouts.
 4. Implement explicit ole32/Chat behavior only after those contracts are defined. Keep unsupported activation and online operations fail-closed.
 
-Static findings only; no local retail execution or visible-menu result is claimed. Latest code commit remains `c6b3f986d6c237ab17a915f24e9a4c84773e0de8`; subsequent commits are documentation/handoff updates.
+Static findings only; no local retail execution or visible-menu result is claimed. Latest code commit is `93f76069fc9c6b6d866aa92c37e545d9304a00d4` (diagnostic-label cleanup only); GitHub Actions run #210 is pending.
