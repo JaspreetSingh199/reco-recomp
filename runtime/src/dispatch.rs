@@ -9112,7 +9112,7 @@ mod tests {
         bytes[0x004f_3dec..0x004f_3df0].copy_from_slice(&1u32.to_le_bytes());
         bytes[0x004f_3d84..0x004f_3d88]
             .copy_from_slice(&0x004f_3e70u32.to_le_bytes());
-        let io = MenuTestIo { bytes };
+        let mut io = MenuTestIo { bytes };
 
         let mut crt = CrtState::default();
         let hwnd = 0x7000_0000;
@@ -9125,6 +9125,15 @@ mod tests {
         assert!(!enqueue_next_injected_command(&mut crt, &io).unwrap());
         assert!(crt.message_queue.is_empty());
         assert_eq!(crt.injected_commands.len(), 1);
+
+        io.bytes[0x004f_3dec..0x004f_3df0]
+            .copy_from_slice(&0u32.to_le_bytes());
+        assert!(enqueue_next_injected_command(&mut crt, &io).unwrap());
+        assert_eq!(crt.injected_commands.len(), 0);
+        let message = crt.message_queue.pop_front().unwrap();
+        assert_eq!(message.hwnd, hwnd);
+        assert_eq!(message.message, 0x0111);
+        assert_eq!(message.wparam, 0x9c55);
     }
 
     #[test]
