@@ -3515,7 +3515,7 @@ A read-only disassembly of the exact supplied redistributable `REDIST/DIRECTX6/D
 - Retail code computes `used = *end - *begin`, obtains allocation capacity through the CRT allocation-size helper, and grows when capacity is not greater than used.
 - Retail growth requests `capacity + 0x10` bytes through its reallocation helper. With both pointers null, the first table allocation is 16 bytes. After preserving the old callbacks, it updates begin/end and appends the new callback. The export uses plain `ret`, consistent with cdecl; the provider's three-argument cdecl registration is correct.
 
-Commit `7579fea9c7db0af67f134d12f5902fa1047939ce` updates `runtime/src/dispatch.rs` to match the retail 16-byte growth policy instead of an 0x80-byte initial allocation and geometric doubling. The existing tests now assert the exact initial 0x10 capacity and growth from 0x08 to 0x18. It retains guest-owned allocation/copy/free semantics; no host pointer enters guest memory.
+Commit `7579fea9c7db0af67f134d12f5902fa1047939ce` updates `runtime/src/dispatch.rs` to match the retail 16-byte growth policy instead of an 0x80-byte initial allocation and geometric doubling. The null-table test asserts the exact initial 0x10 capacity. The growth regression fills a 0x10-byte allocation with four callbacks, appends a fifth, and verifies growth to 0x20 with all old callbacks preserved. It retains guest-owned allocation/copy/free semantics; no host pointer enters guest memory.
 
 Commit `c5ef9617b57c0b144061a184cc3c7c590d596bb9` records the disassembly and policy in `runtime/docs/RETAIL_RUNTIME_BUNDLE.md`.
 
