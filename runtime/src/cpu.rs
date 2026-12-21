@@ -3514,7 +3514,7 @@ impl Cpu {
                 }
                 if eip == 0x0043_d31d {
                     eprintln!(
-                        "WOLAPI_STARTUP_GATE result={:#010x} download_object={:#010x} download_vtable={:#010x}",
+                        "WOLAPI_INIT_GATE result={:#010x} download_object={:#010x} download_vtable={:#010x}",
                         self.state.eax,
                         rd(0x0053_8574),
                         rd(rd(0x0053_8574))
@@ -3522,14 +3522,14 @@ impl Cpu {
                 }
                 if eip == 0x0043_d325 {
                     eprintln!(
-                        "WOLAPI_STARTUP_CONTINUE download_object={:#010x} download_vtable={:#010x}",
+                        "WOLAPI_INIT_CONTINUE download_object={:#010x} download_vtable={:#010x}",
                         rd(0x0053_8574),
                         rd(rd(0x0053_8574))
                     );
                 }
                 if eip == 0x0043_d626 {
                     eprintln!(
-                        "WOLAPI_STARTUP_ABORT_RETURN download_object={:#010x} download_vtable={:#010x}",
+                        "WOLAPI_INIT_ABORT_RETURN download_object={:#010x} download_vtable={:#010x}",
                         rd(0x0053_8574),
                         rd(rd(0x0053_8574))
                     );
@@ -3554,6 +3554,26 @@ impl Cpu {
                         object == 0x004f_3ca8,
                         0x004f_3ca8,
                         rd(0x004f_3ca8)
+                    );
+                }
+                if eip == 0x0044_1cea {
+                    eprintln!(
+                        "WOL_LOGIN_DIALOG_RESULT modal_result={:#010x} dialog_resource={:#010x} dialog_title_ptr={:#010x}",
+                        self.state.eax,
+                        0x9c,
+                        0x004d_???? 
+                    );
+                }
+                if eip == 0x0044_1cf3 {
+                    eprintln!(
+                        "WOL_LOGIN_DIALOG_ACCEPTED modal_result={:#010x}",
+                        self.state.eax
+                    );
+                }
+                if eip == 0x0044_1e48 {
+                    eprintln!(
+                        "WOL_LOGIN_DIALOG_REJECTED modal_result={:#010x}",
+                        self.state.eax
                     );
                 }
                 if eip == 0x0043_d24f {
@@ -3921,7 +3941,7 @@ impl Cpu {
                 }
                 if matches!(
                     eip,
-                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e520 | 0x42e530 | 0x42e535 | 0x42e5cb | 0x43d180 | 0x43d186 | 0x43d193 | 0x43d21d | 0x43d24f | 0x43d255 | 0x43d25a | 0x43d31d | 0x43d325 | 0x43d626 | 0x440123 | 0x440126 | 0x4401b8 | 0x4401bb | 0x42e5da | 0x42e602 | 0x42e4ad | 0x42e4d0 | 0x42eaa5 | 0x42eaac | 0x42eab1 | 0x42eac0 | 0x42eada | 0x42eadd | 0x42eae5 | 0x42eaf9 | 0x42eb20 | 0x42ec80 | 0x42ec88 | 0x42edb0 | 0x42ee70 | 0x42ee7f | 0x42ee8f | 0x42eed0 | 0x42f006 | 0x42f019 | 0x417810 | 0x4179fc | 0x417a00
+                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e520 | 0x42e530 | 0x42e535 | 0x42e5cb | 0x43d180 | 0x43d186 | 0x43d193 | 0x43d21d | 0x43d24f | 0x43d255 | 0x43d25a | 0x43d31d | 0x43d325 | 0x43d626 | 0x441cea | 0x441cf3 | 0x441e48 | 0x440123 | 0x440126 | 0x4401b8 | 0x4401bb | 0x42e5da | 0x42e602 | 0x42e4ad | 0x42e4d0 | 0x42eaa5 | 0x42eaac | 0x42eab1 | 0x42eac0 | 0x42eada | 0x42eadd | 0x42eae5 | 0x42eaf9 | 0x42eb20 | 0x42ec80 | 0x42ec88 | 0x42edb0 | 0x42ee70 | 0x42ee7f | 0x42ee8f | 0x42eed0 | 0x42f006 | 0x42f019 | 0x417810 | 0x4179fc | 0x417a00
                         | 0x42e490 | 0x42e4d8 | 0x42e4e2 | 0x42e4e8 | 0x42e4fe | 0x42e512 | 0x42e520 | 0x42e5da | 0x430250 | 0x430277 | 0x4302a0
                         | 0x430740 | 0x430751 | 0x431270 | 0x431282 | 0x431290 | 0x4312a2 | 0x4312b0 | 0x4312c2 | 0x4312d0 | 0x4312e2 | 0x4312f0 | 0x431302 | 0x431310 | 0x431322 | 0x430e77 | 0x430e83 | 0x431730 | 0x43178b | 0x431790 | 0x4317a0 | 0x4317b0 | 0x4317c0 | 0x4304eb | 0x430532 | 0x430563 | 0x43074c | 0x430769 | 0x430dfb | 0x431a3f | 0x41a6b8
                         | 0x4303d1 | 0x4303ef | 0x43045b | 0x430466 | 0x430478 | 0x43052b
