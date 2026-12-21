@@ -2939,12 +2939,20 @@ fn dinput_device_method(
             if property != 1 || header == 0 {
                 DIERR_UNSUPPORTED
             } else {
+                let header_size_address = header.checked_add(4).ok_or_else(|| {
+                    DispatchError::GuestIo("DirectInput property header address overflow".into())
+                })?;
+                let data_address = header.checked_add(16).ok_or_else(|| {
+                    DispatchError::GuestIo("DirectInput property data address overflow".into())
+                })?;
                 let size = io.read_u32(header).map_err(DispatchError::GuestIo)?;
-                let header_size = io.read_u32(header + 4).map_err(DispatchError::GuestIo)?;
+                let header_size = io
+                    .read_u32(header_size_address)
+                    .map_err(DispatchError::GuestIo)?;
                 if size < 20 || header_size < 16 {
                     DIERR_INVALIDPARAM
                 } else {
-                    let buffer_size = io.read_u32(header + 16).map_err(DispatchError::GuestIo)?;
+                    let buffer_size = io.read_u32(data_address).map_err(DispatchError::GuestIo)?;
                     if let Some(device) = crt.dinput.devices.get_mut(&this) {
                         device.buffer_size = buffer_size;
                     }
