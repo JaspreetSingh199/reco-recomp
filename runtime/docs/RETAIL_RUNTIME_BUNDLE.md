@@ -251,3 +251,12 @@ Relevant exact commits: GetSystemDirectoryA provider `ef0e7aa400e2e53e3e2bb4b287
 Follow-up call-graph inspection of MFC helpers 0x5f401000, 0x5f401494 and 0x5f401624 found additional direct imports on the process-attach path: KERNEL32!TlsAlloc, TlsGetValue, TlsSetValue, TlsFree, InitializeCriticalSection and LeaveCriticalSection, plus MSVCRT!memcmp. All are already implemented in the bootstrap registry. The provider coverage test now asserts these registrations as well as the entrypoint's GetSystemDirectoryA/LoadLibraryA path and the MFC CRT `_initterm`/`__dllonexit` path.
 
 This is static call-graph coverage; no MFC DllMain has yet executed under the interpreter.
+### MFC CRT initializer import coverage: locale, window and GDI APIs
+
+Disassembly of all 63 non-null `_initterm` callback targets (the complete range 0x5f40770f..0x5f4081ea) found additional imported APIs used during MFC42 process attach: KERNEL32!GetOEMCP, GetCPInfo, GetVersion, GetProcessVersion, GetCurrentThread, GetCurrentThreadId, InitializeCriticalSection and LeaveCriticalSection; USER32!RegisterWindowMessageA, GetSystemMetrics, GetDC, ReleaseDC, GetSysColor, GetSysColorBrush, RegisterClipboardFormatA and LoadCursorA; GDI32!GetDeviceCaps; and MSVCRT!memcmp. The previous TLS APIs are also reached through the MFC module-state helpers.
+
+Providers added for GetOEMCP (437), GetCPInfo (single-byte OEM/ANSI code pages plus UTF-8 sizing), GetProcessVersion (the Recoil image's 4.0 subsystem version), RegisterWindowMessageA, GetSysColor, GetSysColorBrush and RegisterClipboardFormatA. Registered message and clipboard-format names receive stable per-process IDs in the 0xC000..0xFFFF range. System color brushes are cached synthetic GDI brush handles. GetDC(NULL) now creates a desktop DC, allowing the MFC initializer to call GetDeviceCaps(LOGPIXELSX/LOGPIXELSY) and ReleaseDC.
+
+The MFC import-provider regression test now covers these APIs along with the previously audited CRT, TLS, critical-section, hook and AfxWinMain startup imports. Dedicated tests cover CPINFO contents, stable registered IDs, system colors, desktop DC behavior and release. `GetVersion`'s provider comment was corrected: 0x08930005 encodes Windows 2000 5.0 build 2195, not NT 4.0. `GetProcessVersion(0)` returns 0x00040000, matching Recoil.exe's PE subsystem version 4.0.
+
+All of this remains static/provider-level validation. The MFC initializer callbacks have not executed under the guest interpreter.
