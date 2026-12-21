@@ -3429,3 +3429,16 @@ Current `probe_file` invokes every explicitly loaded native PE32 module's entryp
 ## Launcher RTPatch caveat
 
 The small launcher references Patchw32.dll, RTPatchApply32@12 and a `patches\\*.%s` search before launching the configured `.dat` payload. No patch archive/file was found in the supplied Westwood tarball; this does not rule out updates in the user's installed directory or downloaded later. The base cabinet payload's vtable is authoritative only for that base file. Compare the installed recoil.dat hash when PC is available. Commit 7d12649869d606a030483bf7304b6d397a1622cb documents this.
+
+
+## Guest CRT command line follows configured payload path (2026-12-21)
+
+The --guest-path option previously updated the path returned by GetModuleFileNameA, but GuestMemory::new still initialized the CRT command-line buffer to C:\\Recoil\\Recoil.exe. This made a recoil.dat probe expose inconsistent executable paths to guest startup code.
+
+Commits:
+- 970e42c31ef17355c35f5a367d61bd5df5684776 adds Cpu::new_with_command_line, validates the command-line buffer bounds and embedded NULs, and passes the resolved guest module path from probe_file into guest CRT memory.
+- c60c6ed7e7c8aa47eab149bc3af88fc8ebc01ca6 corrects the retained default Cpu::new path literal.
+
+A regression test verifies the configured path bytes, trailing NUL, and _acmdln pointer. Existing Cpu::new callers retain the previous default for isolated fixtures.
+
+**Validation status:** source and regression test are committed but not compiled or run in this environment (no cargo/rustc). No CI was triggered, per the no-CI-until-Jan-1 restriction. This fixes the executable-path mismatch only; it does not claim full CRT argument parsing or runtime startup success.
