@@ -3019,12 +3019,14 @@ The embedded type library identifies IID F4 as `IChat Interface` and IID F6 as `
 
 Constructor `0x1000db6b` installs primary vtable `0x1001ba34`, secondary vtable `0x1001ba14`, and the IChat interface subobject vtable `0x1001b960` at object offset `+0x10`. QueryInterface thunk `0x1000e169` uses interface map `0x1001bc48`: IID F4 maps to offset `+0x10); `IID_IConnectionPointContainer` maps to offset `+0). Thus Recoil receives the IChat subobject at `base+0x10`, with vtable `0x1001b960`.
 
-The embedded type library's ordered IChat methods map the relevant slots:
+The relevant slots are mapped by following their inner implementations to the wire-command format strings, not by assuming the type-library string-pool order is vtable order:
 
-- Vtable slot `+0x18` (fourth custom method) is `IChat::RequestChannelCreate`. Recoil calls it at `0x00440123`, passing `1` and the value at `0x004f53c8`.
-- Vtable slot `+0x58` (twentieth custom method) is `IChat::GetGametypeInfo`. Recoil calls it at `0x004401b8`, passing the value held in EBP.
+- Vtable slot `+0x18` calls wrapper `0x100028a5`, which forwards to inner slot `+0x28` / target `0x10006ba9`. That target formats and sends the IRC `LIST %d %d` / `LIST -1 %d` command, identifying this as `IChat::RequestChannelList`. Recoil calls it at `0x00440123`, passing the value at `0x004f53c8` and `1`.
+- Vtable slot `+0x58` calls wrapper `0x10002ada`, which forwards to inner slot `+0x64` / target `0x100077bc`. That target formats and sends `USERIP %s`, identifying this as `IChat::RequestUserIP`. Recoil calls it at `0x004401b8`, passing the user-data pointer held in EBP.
 
-The actual outer wrappers are `0x100028a5` and `0x10002ada`. They forward respectively to inner-object vtable slots `+0x28` and `+0x64`, after checking the inner pointer at interface `this+0x0c`. The corresponding internal targets are `0x10006ba9` and `0x100077bc`. These belong to the Chat component; do not interpret them as DownloadFile/Abort.
+The type library's string pool lists `RequestChannelList`, `RequestUserIP`, and `GetGametypeInfo`, but string-pool ordering alone does not establish vtable order. The wire-command evidence above is the stronger slot-to-method mapping.
+
+The actual outer wrappers are `0x100028a5` and `0x10002ada`. They forward respectively to inner-object vtable slots `+0x28` and `+0x64`, after checking the inner pointer at interface `this+0x0c`. The corresponding internal targets are `0x10006ba9` (LIST command / RequestChannelList) and `0x100077bc` (USERIP command / RequestUserIP). These belong to Chat; do not interpret them as DownloadFile/Abort.
 
 IChat vtable slot `+0x10` is `0x10002749` (the type-library order identifies this as `RequestConnection`). It releases any prior inner object, allocates a `0x65c0)-byte object, constructs it through `0x10006358`, stores it at interface `this+0x0c`, then invokes the inner object's vtable slot `+0x20`. Constructor `0x10006358` installs inner vtable `0x1001b5a0`. The internal targets `0x10006ba9` and `0x100077bc` manipulate Chat state/UI fields; their full argument semantics still need to be decoded.
 
@@ -3058,7 +3060,7 @@ The event sink is allocated by `0x0043f610`; it is a `0x20)-byte guest object wh
 ### Next exact tasks
 
 1. Resolve the MFC message-map entry and all callers of `0x0043dcd0`; determine the precise command/dialog relationship.
-2. Decode the typelib signatures for `RequestConnection`, `RequestChannelCreate`, and `GetGametypeInfo`; follow the inner targets `0x10006ba9` and `0x100077bc` to understand the arguments and side effects.
+2. Decode the typelib signatures for `RequestConnection`, `RequestChannelList`, and `RequestUserIP`; follow the inner targets `0x10006ba9` and `0x100077bc` to confirm parameter types, ownership, and side effects. Map the remaining IChat slots without assuming typelib string-pool order.
 3. Map the IConnectionPoint implementation and the 30 guest IChatEvent callbacks, including callback argument layouts.
 4. Implement explicit ole32/Chat behavior only after those contracts are defined. Keep unsupported COM activation and online operations fail-closed; no fake S_OK path.
 
