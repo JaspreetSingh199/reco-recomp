@@ -122,3 +122,28 @@ The WOLAPI type-library string block places the heading `IChatEvent Interface` i
 | `OnSquadInfo` | `+0x80` | `0x00441a00` |
 
 This is a positional alignment from the type-library interface declaration order to the observed implementation vtable. It closes the slot-count/name-count discrepancy. It does **not** recover the Automation parameter types, pointer ownership, BSTR lifetime rules, or per-callback semantic behavior.
+
+
+## Outer WOL dialog modal dispatch resolved — static, 2026-12-21
+
+The indirect call in `0x0043efe0` is now identified as MFC `CDialog::DoModal()`, not an unknown dialog helper:
+
+- The first dialog object is constructed at stack-local `[ESP+0x64]` through `0x0043d740`; that constructor calls the MFC base constructor with resource ID `0x9a` and installs vtable `0x004d1bb8`.
+- The object pointer is stored in global `0x00538568`. At `0x0043f068`, Recoil loads its vtable and dispatches through byte offset `+0xc0`.
+- Vtable slot `0x004d1c78` contains thunk `0x004c5a6e`. The thunk is `jmp dword ptr [0x004cc3f8]`; the IAT entry at RVA `0x000cc3f8` is MFC42 ordinal 2514.
+- MFC42 ordinal 2514 resolves to decorated symbol `?DoModal@CDialog@@UAEHXZ` (`CDialog::DoModal()`). Reference: [MFC42 ordinal map](https://github.com/vivisect/vivisect/blob/master/PE/ordlookup/mfc42.py).
+
+Therefore the concrete sequence is: construct the resource-`0x9a` WOL dialog, store its pointer, then call its virtual `CDialog::DoModal()`. This closes the specific virtual-call identification gap. It still does not establish whether the dialog is enabled/visible in a particular runtime state or whether the guest runtime can reach the call.
+
+The routine also constructs a second dialog at `0x00442220` with resource ID `0x9d` and vtable `0x004d1ed0`. Its semantic role remains unresolved; do not describe it as a second modal dialog without tracing its use.
+
+### Final event-sink slot observation
+
+The final observed sink target, `0x00441a00`, is a two-instruction leaf:
+
+```asm
+mov eax, dword ptr [0x004cc2b0]
+ret
+```
+
+The DWORD at `0x004cc2b0` is `0x8000108a`. The function does not dereference ECX or read stack arguments. This is consistent with a no-argument status-returning stub, but it does not identify the HRESULT's symbolic meaning or independently prove that the method is `OnSquadInfo`. Keep the existing name-to-slot mapping explicitly provisional until the type-library FUNCDESC/vtable metadata or caller-side event contract confirms it.
