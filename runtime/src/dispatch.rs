@@ -3957,9 +3957,12 @@ fn gdi_blit(
                 .checked_mul(pitch)
                 .and_then(|value| value.checked_add(x0 as usize * bpp_bytes))
                 .ok_or_else(|| DispatchError::GuestIo("GDI blit destination offset overflow".into()))?;
+            let offset = u32::try_from(offset).map_err(|_| {
+                DispatchError::GuestIo("GDI blit destination offset exceeds guest address space".into())
+            })?;
             let address = surface
                 .pixels
-                .checked_add(offset as u32)
+                .checked_add(offset)
                 .ok_or_else(|| DispatchError::GuestIo("GDI blit destination address overflow".into()))?;
             io.write_bytes(address, &row)
                 .map_err(DispatchError::GuestIo)?;
