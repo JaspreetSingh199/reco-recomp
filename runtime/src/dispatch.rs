@@ -10295,4 +10295,135 @@ mod injected_command_tests {
         assert_eq!(DDRAW_PRIMARY_CAPS & DDCAPS_3D, 0);
     }
 
+    #[derive(Default)]
+    struct DdrawTestIo {
+        memory: Vec<u8>,
+        next_allocation: u32,
+        allocations: BTreeMap<u32, u32>,
+    }
+
+    impl DdrawTestIo {
+        fn new(size: usize) -> Self {
+            Self {
+                memory: vec![0; size],
+                next_allocation: size as u32,
+                allocations: BTreeMap::new(),
+            }
+        }
+
+        fn range(&self, address: u32, length: usize) -> Result<std::ops::Range<usize>, String> {
+            let start = address as usize;
+            let end = start
+                .checked_add(length)
+                .ok_or_else(|| "test memory range overflow".to_owned())?;
+            if end > self.memory.len() {
+                return Err("test memory access out of range".into());
+            }
+            Ok(start..end)
+        }
+    }
+
+    impl GuestIo for DdrawTestIo {
+        fn read_u32(&self, address: u32) -> Result<u32, String> {
+            let range = self.range(address, 4)?;
+            Ok(u32::from_le_bytes(
+                self.memory[range].try_into().expect("four bytes"),
+            ))
+        }
+
+        fn write_u32(&mut self, address: u32, value: u32) -> Result<(), String> {
+            self.write_bytes(address, &value.to_le_bytes())
+        }
+
+        fn write_bytes(&mut self, address: u32, bytes: &[u8]) -> Result<(), String> {
+            let range = self.range(address, bytes.len())?;
+            self.memory[range].copy_from_slice(bytes);
+            Ok(())
+        }
+
+        fn read_bytes(&self, address: u32, length: usize) -> Result<Vec<u8>, String> {
+            let range = self.range(address, length)?;
+            Ok(self.memory[range].to_vec())
+        }
+
+        fn allocate(&mut self, size: u32) -> Result<u32, String> {
+            let address = self.next_allocation;
+            let end = address
+                .checked_add(size)
+                .ok_or_else(|| "test allocation overflow".to_owned())?;
+            self.memory.resize(end as usize, 0);
+            self.allocations.insert(address, size);
+            self.next_allocation = end;
+            Ok(address)
+        }
+
+        fn free(&mut self, address: u32) -> Result<(), String> {
+            self.allocations
+                .remove(&address)
+                .map(|_| ())
+                .ok_or_else(|| "test free of unknown allocation".into())
+        }
+
+        fn allocation_size(&self, address: u32) -> Result<u32, String> {
+            self.allocations
+                .get(&address)
+                .copied()
+                .ok_or_else(|| "test allocation not found".into())
+        }
+    }
+
+    #[test]
+    fn directdraw_surface_getdc_stages_rgb565_and_releases_back_to_surface() {
+        let mut crt = CrtState::default();
+        let surface_handle = 0x7100;
+        let surface = DdrawSurface {
+            width: 1,
+            height: 1,
+            pitch: 2,
+            bpp: 16,
+            caps: 0,
+            caps2: 0,
+            pixels: 0x1000,
+            locked: false,
+            lost: false,
+            attached: Vec::new(),
+            palette: 0,
+            src_color_key: None,
+            dest_color_key: None,
+            is_primary: false,
+            dc_count: 0,
+        };
+        crt.ddraw.surfaces.insert(surface_handle, surface);
+        let mut io = DdrawTestIo::new(0x2000);
+        io.write_bytes(0x1000, &0xf800u16.to_le_bytes())
+            .unwrap();
+
+        let hdc = ddraw_surface_get_dc(&mut crt, &mut io, surface_handle).unwrap();
+        let dc = match crt.gdi_objects.get(&hdc).unwrap() {
+            GdiObject::Dc(dc) => dc,
+            other => panic!("expected GDI DC, got {other:?}"),
+        };
+        let bitmap = match crt.gdi_objects.get(&dc.bitmap).unwrap() {
+            GdiObject::Bitmap(bitmap) => bitmap,
+            other => panic!("expected GDI bitmap, got {other:?}"),
+        };
+        assert_eq!(bitmap.bpp, 32);
+        assert_eq!(io.read_bytes(bitmap.pixels, 4).unwrap(), [0, 0, 255, 255]);
+
+        // Simulate GDI drawing a blue pixel into the staging bitmap.
+        io.write_bytes(bitmap.pixels, &[255, 0, 0, 255]).unwrap();
+        assert_eq!(
+            ddraw_surface_release_dc(&mut crt, &mut io, surface_handle, hdc).unwrap(),
+            DD_OK
+        );
+        assert_eq!(
+            io.read_bytes(0x1000, 2).unwrap(),
+            0x001fu16.to_le_bytes()
+        );
+        assert_eq!(crt.ddraw.surfaces[&surface_handle].dc_count, 0);
+        assert!(!crt.ddraw.surface_dcs.contains_key(&surface_handle));
+        assert!(!crt.gdi_objects.contains_key(&hdc));
+        assert!(crt.allocations.is_empty());
+    }
+
 }
