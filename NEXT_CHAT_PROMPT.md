@@ -2703,3 +2703,13 @@ Regression test: RGB565 red → BGRA red staging → GDI-style blue write → RG
 Source commits: `5383848e1b1725e682b0c13f7d5fd638c7f143cc` (implementation), `f663696bccb44408e62d4d3715b2bba68220abf0` (test).
 
 CI run #158 (`50736478477`) passed: 91 tests, 0 failures; `cargo fmt --check` and release build passed.
+
+### Additional static xrefs for the 0x004f3ec8 candidate
+
+A second xref pass over the supplied retail executable found two additional type-3 screen-event enqueue sites:
+
+- In callback `0x00433250`, when its `[edx+0x0c]` flags include bit `0x2`, it calls `0x00443160` with manager `0x004f3ca8`, candidate object `0x004f3ec8`, and argument 0.
+- In callback `0x00433410`, after its state/flag checks, the `0x2` path likewise calls `0x00443160` with manager `0x004f3ca8`, candidate `0x004f3ec8`, and argument 0.
+- Registration tables around `0x00431ca0` and `0x004321e0` register these callback functions under IDs `0x0d` and `0x0c`, respectively. This links the object to callback-driven state transitions, but does not yet establish the screen's user-visible identity or prove that either callback runs during startup.
+- The EIP watchlist already includes the enqueue call sites `0x004332fa` and `0x004334d5`. Correlate those records with the type-3 dispatcher, its vtable `+0x0c` acceptance callback, and the resulting screen-stack write. Keep the distinction between "candidate enqueued" and "screen accepted/installed".
+
