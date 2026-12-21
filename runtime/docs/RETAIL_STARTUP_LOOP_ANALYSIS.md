@@ -512,3 +512,37 @@ The earlier bootstrap provider returned zero unconditionally for `FindWindowA`, 
 - Model minimized state for `IsIconic`/`ShowWindow(SW_RESTORE)`, plus the foreground HWND for `SetForegroundWindow`/`GetForegroundWindow`. `GetLastActivePopup` returns the live HWND (there is not yet a separate popup/owner activation model).
 
 This removes a misleading always-zero stub from the very first manager initialization gate. It does not claim that the manager initialization or the subsequent screen flow has executed in the retail probe.
+
+
+## Retail route-flag producers and the default single-player screen path — static disassembly
+
+The global route flag at `0x004f3df4` has five static write sites in the retail executable:
+
+| Store site | Next instruction | Context established statically |
+|---|---|---|
+| `0x00430747` | `0x0043074c` | command handler `0x68`; clears route flag and secondary flag `0x004f3ea8`, then calls manager processing at `0x0042e490` |
+| `0x00430760` | `0x00430769` | MFC command `0x9c51`; sets route flag and jumps into handler `0x00430770` |
+| `0x00430df4` | `0x00430dfb` | command `0x9c53` handler `0x00430d80`; DirectPlay/COM path, sets route and secondary flags |
+| `0x00431a38` | `0x00431a3f` | later UI/event path; sets route and secondary flags before calling `0x0043efe0` |
+| `0x0041a6b1` | `0x0041a6b8` | later in-game UI/event path; sets route flag before calling `0x00433710` |
+
+The MFC `WM_COMMAND` table around `0x004d0c10` maps command IDs to handlers:
+
+- `0x68` -> `0x00430740` (the existing single-player-start command trace).
+- `0x9c51` -> `0x00430760`.
+- `0x65` -> `0x00430770`.
+- `0x67` -> `0x004308a0`.
+- `0x9c53` -> `0x00430d80`.
+- `0x9c55` through `0x9c5a` -> `0x00431270` through `0x00431310`, selecting campaign indices 1 through 6 via the manager's embedded campaign-screen object at `0x004f3e80).
+
+This confirms that the single-player-start command `0x68` explicitly clears the route flag. The initial screen object at `0x004f3e48) has vtable `0x004d0b18): its acceptance callback `0x0042ea20` loads `fmv.zrd` entry `INTRO`; its update callback `0x0042eac0` then branches on the route flag. If the flag is nonzero, it queues the campaign screen object `0x004f3e80` (manager `+0x1d8)). If zero, it waits for the intro animation controller and queues the fallback/main-menu candidate `0x004f3e70` (manager `+0x1c8)).
+
+The campaign-screen candidate's acceptance callback is `0x0042edb0`. It reads the selected campaign state, initializes the corresponding campaign/intro resource, and its update callback `0x0042ee70` queues the game-screen object `0x004f3eb0) (manager `+0x208)) after its animation gate. The game-screen acceptance callback at `0x0042eed0` performs the game-mode setup and reaches campaign-resource initialization at `0x00417810`.
+
+This establishes the static intended path from intro to main menu, then campaign selection, then the actual game-screen initializer. It does not yet prove which UI interaction sets the route flag for the normal single-player selection flow, nor that the runtime currently executes all callbacks.
+
+### New route-flag trace
+
+Source commit `2e17bea` adds `SCREEN_ROUTE_FLAG_WRITE` diagnostics after all five stores. Each record includes route flag, secondary flag, campaign selector/object, manager event slot, current screen index and pending event count. The trace watch list now includes the post-store instruction boundaries `0x0041a6b8`, `0x0043074c`, `0x00430769`, `0x00430dfb`, and `0x00431a3f`.
+
+This should distinguish a default Start command from later campaign/UI or multiplayer routes in the eventual local trace, without forcing any state.
