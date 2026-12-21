@@ -3180,12 +3180,13 @@ fn ddraw_surface_descriptor(
             let green_mask = io.read_u32(pointer + 92).map_err(DispatchError::GuestIo)?;
             let blue_mask = io.read_u32(pointer + 96).map_err(DispatchError::GuestIo)?;
             let alpha_mask = io.read_u32(pointer + 100).map_err(DispatchError::GuestIo)?;
+            let use_default_rgb_masks = red_mask == 0 && green_mask == 0 && blue_mask == 0;
             pixel_format = DdrawPixelFormat {
                 flags: pf_flags,
                 bit_count,
-                red_mask: if red_mask == 0 { defaults.red_mask } else { red_mask },
-                green_mask: if green_mask == 0 { defaults.green_mask } else { green_mask },
-                blue_mask: if blue_mask == 0 { defaults.blue_mask } else { blue_mask },
+                red_mask: if use_default_rgb_masks { defaults.red_mask } else { red_mask },
+                green_mask: if use_default_rgb_masks { defaults.green_mask } else { green_mask },
+                blue_mask: if use_default_rgb_masks { defaults.blue_mask } else { blue_mask },
                 alpha_mask,
             };
         }
