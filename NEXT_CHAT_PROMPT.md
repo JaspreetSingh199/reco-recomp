@@ -5059,3 +5059,73 @@ Keep `runtime/v0-bootstrap`; never touch `main`. Preserve user-local changes. Ke
 - Commit: `4488d3d649a7c59b34ea7c803de14af31412f709` — `feat: implement x86 CMPXCHG and XADD [skip ci]`.
 - Follow-up cleanup commit: `3b14f76b8d3f2e926c2fd386b539a3b08e38265b` — `style: simplify byte CMPXCHG flags calculation [skip ci]`.
 - No local formatting, compilation or tests; no CI run. These instruction additions need the complete local validation pass before relying on them.
+
+## Expanded Recoil ecosystem and runtime research — 2026-12-21
+
+The upstream review is no longer limited to retrowin32. The following repositories were inspected directly (README plus selected source/docs); distinguish documented project claims from independently reproduced results.
+
+### Same-game implementation: rustcoil
+
+Repository: https://github.com/RadiatorTwo/rustcoil
+
+Inspected: `README.md`, `PLAN.md`, `CLAUDE.md`, `Cargo.toml`, `crates/win32/src/setup.rs`, and its shared framework `recomp_kit` documentation.
+
+- rustcoil is a native recompilation, not an emulator. It uses `recomp_kit` to lift the player's Recoil executable to native code with Cranelift and rebuilds Windows/DirectX/Glide/audio/input services in Rust.
+- Its README documents Windows and Linux support, own-copy input (CD image, copied CD files, or installed folder), automatic first-run setup, and release packages. It explicitly labels the project work in progress.
+- Its PLAN records that the port currently targets the Glide executable (`recoil3dfx.exe`), not the DirectDraw `Recoil.exe` used by this runtime branch. The Glide route avoids the software-renderer MMX routines and has a mature OpenGL/Glide backend.
+- Important MFC/CRT strategy: rustcoil loads the game's own `MFC42.DLL`, `MSVCRT.DLL`, and `MSVCP50.DLL` as guest modules, combines them with the EXE image, resolves inter-module exports, and compiles their functions together. Its PLAN reports 24,076 combined functions at the recorded checkpoint. This is a strong alternative to implementing all MFC behavior as Rust shims.
+- Its PLAN records the MFC window layer work (GDI objects, window classes, CBT hooks, subclassing, resources, menus, file APIs) and the first startup stop at USER32 `GetSysColor`; this is useful evidence for the shape of the startup boundary.
+- It also documents a working main menu, first mission, audio, videos, saves and Linux support in the README/PLAN. These are project-reported milestones, not reproduced by this runtime branch.
+- Its setup implementation has a valuable safety pattern: known executable SHA-256 validation, staged `.part` writes, EXE copied last, and explicit no-delete behavior. Reuse the defensive patterns if adding a setup/asset staging path; do not transplant unrelated setup UI.
+
+**Decision:** rustcoil is now the highest-priority technical reference for guest DLL loading, import/export resolution, CRT/MFC initialization, Win32 windowing, and Linux host integration. It is not a drop-in replacement: its current target executable is the Glide build and its runtime architecture is Cranelift recompilation, while this branch currently maps and interprets the DirectDraw executable.
+
+### Same-game implementation: sp00nznet/recoil-recomp + pcrecomp
+
+Repositories:
+- https://github.com/sp00nznet/recoil-recomp
+- https://github.com/sp00nznet/pcrecomp
+
+Inspected: upstream Recoil README, `src/runtime/host.c`, `src/runtime/sound.c`, and pcrecomp native32 headers/runtime search results.
+
+- This Recoil project uses static x86-to-C lifting and pcrecomp's 32-bit `native32` runtime. Its README reports the DirectDraw 2 / Direct3D 2 path routed through a D3D11-backed `gpu3d/d3d6` layer, with the first mission reached on Windows WARP in a VM.
+- The documented build lifts 6,850 functions (4,549 bodies plus 2,301 alias stubs) and reports zero unsupported instructions at that checkpoint. It loads the game's own MFC42/MSVCP50 and binds imports to Windows/DirectX/game DLLs; guest functions run as lifted C.
+- `host.c` demonstrates a narrow COM interception point: after `DirectDrawCreate`, it attaches the returned object to `d3d6_attach`. The DirectSound tap also accounts for the engine creating DirectSound through `CoCreateInstance(CLSID_DirectSound)`, not only `DirectSoundCreate`.
+- `sound.c` demonstrates a useful diagnostic technique: hook the DirectSound buffer vtable's `Play`, snapshot buffer contents at playback time, and mix them into a WAV timeline. This is a diagnostic tap, not an audio backend to copy wholesale.
+- pcrecomp `native32` exposes guest module mapping, import binding, guest entry invocation, export lookup, shim lookup, and guest ABI ranges. Search results also identify dedicated SEH, C++ EH, registry, DirectInput and x87 bridge components. Inspect exact files and contracts before adapting any of them.
+- This route is Windows-hosted and uses native Windows APIs/DirectX; it is not a direct Linux runtime. Its strongest value is the same-game DirectDraw path, import/ABI/SEH design, and exact call-path evidence.
+
+**Decision:** compare the existing Recoil Rust COM/provider model against the pcrecomp `native32` and `d3d6` contracts. Do not replace Recoil's DirectDraw provider blindly; Recoil already has its own guest-memory-safe surfaces/palettes/locks/blits model. The pcrecomp path is a reference for missing semantics and for the long-term option of lifting rather than interpreting the whole EXE.
+
+### Framework: recomp_kit
+
+Repository: https://github.com/RadiatorTwo/recomp_kit
+
+- The framework is a reusable Rust native-port kit: x86-to-Cranelift lifting (including x87 and self-modifying-code support), Win32/DirectDraw/Direct3D/DirectSound/DirectInput/DirectShow/DirectPlay/Glide, tools, and game-specific hook points.
+- Its guide explicitly recommends adding each missing instruction with a test, then carrying generally useful instruction support back to the shared framework.
+- Its import guidance says inspect sibling ports before implementing APIs; game-specific imports belong in the game layer.
+- Its architecture and code are a more mature alternative to expanding the current interpreter indefinitely. The cost is a major architecture migration: recompilation/lifting, function discovery, guest DLL combination, and host ABI integration.
+- Do not attempt a wholesale switch during the current bootstrap. First extract a compatibility inventory: x86 instruction coverage, FPU semantics, PE/DLL loading, callback/SEH behavior, and API subsystem coverage.
+
+### Patch-only reference: recoil-patch
+
+Repository: https://github.com/DustTheory/recoil-patch
+
+- README documents widescreen/HUD and no-CD patches for the DirectX build; it does not support the 3dfx/Glide executable.
+- Treat it as a narrow reference for known binary locations and behavior only. Do not make binary patching the runtime architecture.
+
+### Updated upstream priority
+
+1. **rustcoil / recomp_kit:** guest DLL loading, MFC/CRT, x86 lifting, Win32 windowing, Linux-native port patterns.
+2. **sp00nznet/recoil-recomp / pcrecomp:** exact DirectDraw build behavior, DirectDraw2/Direct3D2 integration, native32 ABI/SEH/import binding, DirectSound COM creation.
+3. **retrowin32:** individual x86 instruction semantics, interpreter architecture, guest callback patterns, and selective Win32 API comparisons.
+4. **recoil-patch:** isolated compatibility behavior only.
+
+Do not start a wholesale framework replacement based on README claims. Pin the exact upstream commits, inspect the concrete implementation, map its ABI and memory assumptions to Recoil's types, and port one vertical slice with tests. The next high-value slice is a guest-DLL/export model spike, because it may eliminate a large amount of hand-written MFC compatibility work.
+
+### Branch and validation discipline
+
+- Continue only on `runtime/v0-bootstrap`; never touch `main`.
+- CI remains disabled until 2027-01-01. Use `[skip ci]` on commits.
+- No claims of compilation, test success, or retail boot without actual local execution evidence.
+- Preserve local changes and the separate `reco-1999` research checkout.
