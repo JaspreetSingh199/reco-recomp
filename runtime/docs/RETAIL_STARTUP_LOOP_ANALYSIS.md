@@ -820,7 +820,7 @@ The event sink is created by `0x0043f610` as a 0x20-byte guest object with vtabl
 
 ### Reachability and implementation implications
 
-The WOLAPI initializer is `0x0043d130`; direct caller `0x0043d2e0` calls it at `0x0043d318), with failure returning zero at `0x0043d626`. That caller is reached at `0x0043de60` inside UI/dialog method `0x0043dcd0`. The MFC message-map/command path is unresolved; do not claim an exclusive Game -> Multi Player Start command ID 0x9c53 path yet.
+The WOLAPI initializer is `0x0043d130`; direct caller `0x0043d2e0` calls it at `0x0043d318`, with failure returning zero at `0x0043d626`. That caller is reached at `0x0043de60` inside UI/dialog method `0x0043dcd0`. The MFC message-map/command path is unresolved; do not claim an exclusive Game -> Multi Player Start command ID 0x9c53 path yet.
 
 The flow creates dialog resource 0x9c, WOL Name and Password; MFC42 ordinal 2514 (CDialog::DoModal) is called at 0x00441ce5 and only result 1 continues. The default intro/attract route remains separate, through objects 0x004f3e48 and 0x004f3e70.
 
