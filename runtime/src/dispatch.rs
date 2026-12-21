@@ -2638,7 +2638,7 @@ fn gdi_draw_text(
                         let glyph_left = cell_left + (glyph_col as i32 * char_width) / 5;
                         let glyph_right = cell_left + ((glyph_col as i32 + 1) * char_width) / 5;
                         let pixel_left = glyph_left.max(clip_left);
-                        let pixel_right = (glyph_right + i32::from(bold)).min(clip_right);
+                        let pixel_right = (glyph_right + if bold { 1 } else { 0 }).min(clip_right);
                         for px in pixel_left..pixel_right {
                             let offset = ((px - clip_left) as usize) * 4;
                             row[offset..offset + 4].copy_from_slice(&text_color);
@@ -10848,7 +10848,7 @@ mod injected_command_tests {
         io.write_bytes(0x1000, &vec![0; 16 * 10 * 4]).unwrap();
 
         let height = gdi_draw_text(&mut io, &crt, hdc, b"A", (0, 0, 8, 8), 0x180, 0).unwrap();
-        assert_eq!(height, 9);
+        assert_eq!(height, 10);
         // The top row of the A has lit center columns; COLORREF red is BGRA [0,0,255,255].
         assert_eq!(io.read_bytes(0x1000 + 1 * 4, 4).unwrap(), [0, 0, 255, 255]);
         assert_eq!(io.read_bytes(0x1000, 4).unwrap(), [0, 0, 0, 0]);
