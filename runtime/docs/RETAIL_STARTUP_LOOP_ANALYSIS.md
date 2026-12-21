@@ -927,3 +927,15 @@ The first helper inside `0x00442a50` is `0x004a12c0`; it stores the selected sub
 ### Correction — selected screen context is consumed by multiple initializers
 
 The earlier wording that called `0x004a12c0` the *first* helper in `0x00442a50` was imprecise. The function first calls `0x0048c7d0`, `0x0048cc70`, and `0x00475c40`, then performs diagnostic `printf` calls through IAT `0x004cc4dc`. It later calls `0x004a12c0` with the selected subobject pointer; that helper stores it at global `0x0056b2a8`. It also calls `0x00471b50` with the same pointer in ECX and app field `[this+0x6c]` in EDX; `0x00471b50` stores the selected object at global `0x00561cb4` and initializes the associated graphics/screen subsystem. The selected `+0xc4` subobject therefore feeds at least these two global initialization paths.
+
+
+## DirectInput boundary on the Game → Start path
+
+The `0x00442a50` initializer calls `0x00471b50` with the selected `app+0xc4` subobject. `0x00471b50` calls the `DINPUT.dll!DirectInputCreateA` thunk at `0x004c7498` with four stdcall arguments (`hinst, 0x500, &0x00561cb0, NULL`). On success it stores the selected subobject in `0x00561cb4` and initializes keyboard and mouse devices.
+
+Observed COM calls in the retail path:
+- `IDirectInputA::CreateDevice` at vtable `+0x0c` for `GUID_SysKeyboard` (`0x4d2830`) and `GUID_SysMouse` (`0x4d2820`). The method receives `this, GUID, output, outer` (four stack arguments including `this`).
+- Keyboard device: `SetCooperativeLevel` (`+0x34`), `SetProperty(DIPROP_BUFFERSIZE)` (`+0x18`), `SetDataFormat` (`+0x2c`), and `Acquire` (`+0x1c`). Its data format at `0x4c73f0` describes 256 bytes/256 objects.
+- Mouse device: `QueryInterface` at `0x47021b` requests IID `IDirectInputDevice2A` (GUID bytes at `0x4d2740`), then uses `SetDataFormat` with the 16-byte/7-object format at `0x4c7480`, `SetCooperativeLevel`, and `SetProperty(DIPROP_BUFFERSIZE)`. The poll path calls `IDirectInputDevice2A::Poll` at vtable `+0x64` and `GetDeviceState` at `+0x24`.
+
+The runtime now has a minimal synthetic DirectInput provider for exactly this observed keyboard/mouse path. It returns successful setup calls, zeroes device-state buffers, and reports zero buffered events. It does not forward host input or claim general DirectInput support. This removes the previously explicit `DirectInputCreateA` fail-closed boundary, but the next retail trace is still required to identify any subsequent missing provider or runtime behavior. Enable `RECOIL_DINPUT_TRACE=1` for provider-side object creation logs.
