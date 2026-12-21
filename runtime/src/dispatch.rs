@@ -12750,6 +12750,42 @@ mod tests {
     }
 
     #[test]
+    fn recoil_video_and_optional_audio_imports_have_explicit_fallbacks() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_winmm(&mut registry).unwrap();
+        register_bootstrap_avifil32(&mut registry).unwrap();
+        register_bootstrap_msvfw32(&mut registry).unwrap();
+        let expected = [
+            ("WINMM.dll", "timeGetTime"),
+            ("WINMM.dll", "auxGetDevCapsA"),
+            ("WINMM.dll", "auxGetNumDevs"),
+            ("WINMM.dll", "auxGetVolume"),
+            ("WINMM.dll", "auxSetVolume"),
+            ("WINMM.dll", "mciSendCommandA"),
+            ("WINMM.dll", "mciGetErrorStringA"),
+            ("AVIFIL32.dll", "AVIFileInit"),
+            ("AVIFIL32.dll", "AVIFileExit"),
+            ("AVIFIL32.dll", "AVIStreamOpenFromFileA"),
+            ("AVIFIL32.dll", "AVIStreamRelease"),
+            ("AVIFIL32.dll", "AVIStreamInfoA"),
+            ("AVIFIL32.dll", "AVIStreamLength"),
+            ("AVIFIL32.dll", "AVIStreamReadFormat"),
+            ("AVIFIL32.dll", "AVIStreamRead"),
+            ("MSVFW32.dll", "ICDecompress"),
+            ("MSVFW32.dll", "ICLocate"),
+            ("MSVFW32.dll", "ICSendMessage"),
+            ("MSVFW32.dll", "ICClose"),
+        ];
+        for (module, name) in expected {
+            let identity = ImportIdentity::new(module, ImportSymbol::Name(name.into()));
+            assert!(
+                registry.registration(&identity).is_some(),
+                "missing startup fallback provider for {module}!{name}"
+            );
+        }
+    }
+
+    #[test]
     fn avi_stream_open_fails_cleanly_when_video_backend_is_unavailable() {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
