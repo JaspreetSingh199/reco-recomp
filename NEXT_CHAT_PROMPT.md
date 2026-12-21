@@ -2302,3 +2302,46 @@ The two earlier failed runs (#119 and #120) were caused by test fixture pointer/
 Continue along the real default-start path. The next important initialization segment in `0x0042e520) after the single-instance check includes MFC resource-handle setup, `LoadIconA`, `LoadCursorA`, `CreateSolidBrush`, and `AfxRegisterWndClass` (the internal MFC helper at `0x004c5d44`). The brush provider is currently a generic opaque-handle stub. Audit the exact arguments and downstream use before deciding whether to add a typed GDI brush object. Preserve the fail-closed rule: don't invent window creation or manager state to bypass a missing resource/class registration result.
 
 The user's PC remains unavailable; continue source/static work and CI. Do not claim retail runtime validation.
+
+
+## Follow-up: retail route-flag producers and campaign flow mapped — 2026-12-21
+
+Static scan of the retail PE found five writes to route flag `0x004f3df4`:
+
+- `0x00430747` (next EIP `0x0043074c`): command `0x68`, clears route flag and secondary flag `0x004f3ea8`, then calls manager processing.
+- `0x00430760` (next EIP `0x00430769`): MFC command `0x9c51`, sets route flag then jumps to handler `0x00430770`.
+- `0x00430df4` (next EIP `0x00430dfb`): command `0x9c53`, DirectPlay/COM handler, sets route and secondary flags.
+- `0x00431a38` (next EIP `0x00431a3f`): later UI/event path, sets route and secondary flags before `0x0043efe0`.
+- `0x0041a6b1` (next EIP `0x0041a6b8`): later UI/event path, sets route flag before `0x00433710`.
+
+MFC `WM_COMMAND` map around `0x004d0c10`:
+- `0x68` -> `0x00430740` (single-player-start command).
+- `0x9c51` -> `0x00430760`.
+- `0x65` -> `0x00430770`.
+- `0x67` -> `0x004308a0`.
+- `0x9c53` -> `0x00430d80`.
+- `0x9c55` through `0x9c5a` -> `0x00431270` through `0x00431310`, campaign selectors 1–6.
+
+Static screen flow:
+1. The intro screen object `0x004f3e48` is accepted through `0x0042ea20`, which loads `fmv.zrd` entry `INTRO`.
+2. Its update method `0x0042eac0` checks route flag `0x004f3df4`.
+3. Route flag nonzero queues campaign-screen object `0x004f3e80` (manager `+0x1d8)); route flag zero waits for the intro animation controller then queues fallback/main-menu candidate `0x004f3e70` (manager `+0x1c8)).
+4. Campaign screen acceptance callback `0x0042edb0` reads the selected campaign and initializes its campaign/intro resource.
+5. Campaign screen update callback `0x0042ee70` queues game-screen object `0x004f3eb0` (manager `+0x208)) after its animation gate.
+6. Game-screen acceptance callback `0x0042eed0` performs game-mode setup and reaches campaign resource initialization at `0x00417810`.
+
+The route flag is explicitly cleared by single-player-start command `0x68`, so the default route proceeds intro -> fallback/main menu. Campaign selector commands `0x9c55`–`0x9c5a` carry the campaign-screen object and selector 1–6. Still unknown statically: which normal UI interaction changes the route flag for the single-player campaign-selection route, and which exact command is expected after the default main menu.
+
+Source commit `2e17bea2ef4b39184939c2ef3511e036b9c4142d` adds `SCREEN_ROUTE_FLAG_WRITE` logs after every static route-flag store. It records the flags, campaign globals, manager event pointer, screen index, and pending count.
+
+### CI
+
+The latest completed CI run before this route-flag instrumentation is run #125 (`50731893094`), commit `65b623a`: 86 tests passed, 0 failed; formatting and release build passed. Commit `2e17bea` still needs CI verification.
+
+### Next investigation
+
+1. Identify the exact user-visible labels/resources associated with command IDs `0x68`, `0x9c51`, `0x65`, `0x67`, and `0x9c55`–`0x9c5a`.
+2. Disassemble the route-flag setter at `0x00431a38` and its callee `0x0043efe0`; determine whether it is the normal single-player campaign UI interaction.
+3. Trace `0x0041a6b1` and its caller to identify the later in-game route transition.
+4. Continue auditing game-screen acceptance at `0x0042eed0` and the exact prerequisites for `0x00417810`.
+5. Check CI for commit `2e17bea`. No retail runtime validation has occurred; the user's PC is still unavailable.
