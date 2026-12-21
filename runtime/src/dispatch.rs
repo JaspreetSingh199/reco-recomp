@@ -12841,7 +12841,7 @@ mod tests {
         );
         assert_eq!(io.read_u32(0x200).unwrap(), 0);
 
-        io.write_bytes(0x300, b"missing.avi\\0").unwrap();
+        io.write_bytes(0x300, b"missing.avi\0").unwrap();
         io.write_u32(0x204, 0xdead_beef).unwrap();
         let missing_frame = GuestCallFrame {
             return_address: 0x0040_1000,
