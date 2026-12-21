@@ -1409,11 +1409,34 @@ fn guest_relative_path(path: &str) -> Option<PathBuf> {
     Some(relative)
 }
 
+fn resolve_case_insensitive_path(root: &Path, relative: &Path) -> PathBuf {
+    let mut resolved = root.to_path_buf();
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            continue;
+        };
+        let exact = resolved.join(name);
+        if exact.exists() {
+            resolved = exact;
+            continue;
+        }
+        let wanted = name.to_string_lossy();
+        let matched = std::fs::read_dir(&resolved).ok().and_then(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .find(|entry| entry.file_name().to_string_lossy().eq_ignore_ascii_case(&wanted))
+                .map(|entry| entry.path())
+        });
+        resolved = matched.unwrap_or(exact);
+    }
+    resolved
+}
+
 fn map_guest_path(path: &str) -> Option<PathBuf> {
     let root = std::env::var("RECOIL_RUNTIME_FS")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/tmp/recoil-runtime-fs"));
-    Some(root.join(guest_relative_path(path)?))
+    Some(resolve_case_insensitive_path(&root, &guest_relative_path(path)?))
 }
 
 fn open_guest_path(
@@ -1436,7 +1459,7 @@ fn open_guest_path_in_root(
     let Some(relative) = guest_relative_path(path) else {
         return Ok(None);
     };
-    let temp_path = temp_root.join(&relative);
+    let temp_path = resolve_case_insensitive_path(temp_root, &relative);
     let mut host_path = temp_path.clone();
     let write_intent =
         mode_string.contains('w') || mode_string.contains('a') || mode_string.contains('+');
@@ -1445,7 +1468,7 @@ fn open_guest_path_in_root(
     // retail asset directly.
     if (mode_string.contains('r') || mode_string.contains('a')) && !temp_path.exists() {
         if let Some(root) = asset_root {
-            let candidate = root.join(&relative);
+            let candidate = resolve_case_insensitive_path(root, &relative);
             if candidate.is_file() {
                 if write_intent {
                     if let Some(parent) = temp_path.parent() {
@@ -1534,7 +1557,7 @@ fn open_create_file_in_root(
         return Ok(None);
     };
     let temp_path = temp_root.join(&relative);
-    let asset_path = asset_root.map(|root| root.join(&relative));
+    let asset_path = asset_root.map(|root| resolve_case_insensitive_path(root, &relative));
     let temp_exists = temp_path.is_file();
     let asset_exists = asset_path
         .as_ref()
@@ -8262,7 +8285,7 @@ impl GuestCallRegistry {
                 };
                 let mut found: Option<std::fs::Metadata> = None;
                 if let Some(root) = &crt.asset_root {
-                    if let Ok(metadata) = std::fs::metadata(root.join(&relative)) {
+                    if let Ok(metadata) = std::fs::metadata(resolve_case_insensitive_path(root, &relative)) {
                         found = Some(metadata);
                     }
                 }
@@ -9069,7 +9092,7 @@ impl GuestCallRegistry {
                 let exists = crt
                     .asset_root
                     .as_ref()
-                    .is_some_and(|root| root.join(&relative).exists());
+                    .is_some_and(|root| resolve_case_insensitive_path(root, &relative).exists());
                 if exists {
                     Ok(ProviderReturn::U32(0))
                 } else {
