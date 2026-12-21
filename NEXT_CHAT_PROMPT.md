@@ -2504,3 +2504,55 @@ Run #141 (`50734431766`), commit `1bdf248f03cb6b3dfede62f68b15504dc6f77315`, com
 - `cargo build --release`: passed.
 
 The added regression verifies that `FindWindowA` excludes `WS_CHILD) windows but still finds an owned top-level window.
+
+
+## Follow-up: first-campaign init script dependency found — 2026-12-21
+
+### Read of the latest handoff
+
+Read the current `NEXT_CHAT_PROMPT.md` on `runtime/v0-bootstrap` (file blob SHA `8815457e3f20ce92acb950b3f35630933f71dc86`, 2,497 lines). Its latest completed section records:
+- Campaign mode global `0x004f0da0` is **Use ZBD Files**, not a pointer.
+- Both Use ZBD Files and Use ZBD Textures are enabled by default.
+- Retail menu labels/IDs are confirmed, including Game → Start `0x68` and Campaigns → C1: Island Storm `0x9c55`.
+- Mission 1 named resources are present in the uploaded ZBD packs.
+- Sequenced command injection and `RECOIL_FILE_TRACE` are implemented.
+- Run #138 passed with 89 tests, format check and release build.
+- No local retail runtime probe has been run for this prepared sequence.
+
+### New static finding: `support\\initm1.gw`
+
+A complete mapped-image disassembly of the retail executable shows that `0x00417810` checks an additional campaign-specific file before selecting the `m%d.gs` / `m%d_zbd.gs` resource name:
+
+- Format string at `0x004db034`: `support\\initm%d.gw`.
+- Campaign selector comes from state `+0xdc), with zero normalized to 1.
+- For C1, the expected path is `support\\initm1.gw`.
+- It passes the formatted path to file/resource object `0x004edb78) via `0x004c1500`.
+- The uncached path in `0x004c1500` calls imported `MSVCRT!fopen` at IAT VA `0x004cc5b8` with mode `"r"` (string `0x004df81c`), then obtains file metadata/length and hands the stream to the loader.
+- Only after that lookup does the initializer format `m1_zbd.gs` (default ZBD-files mode) or `m1.gs`, register the `M1` group name, and resolve `world1`, `camera1`, `window1), and `display`.
+
+This is a new dependency, separate from the named resources found inside `gamez.zbd`, `anim.zbd), and `zrdr.zbd`. The InstallShield `data1.cab` has not been unpacked; a raw-string search not finding the path does not establish that the installer lacks it.
+
+### Next local probe interpretation
+
+The existing `RECOIL_FILE_TRACE=1` instrumentation covers this `fopen` call. Inspect for:
+
+- `CRT_FOPEN path="support\\initm1.gw" mode="r"` and its resolved path; or
+- `CRT_FOPEN_MISSING path="support\\initm1.gw" mode="r"`.
+
+If missing, inspect the installed retail `support/` directory and the probe's asset-root/current-directory mapping before investigating the ZBD parser. Do not fabricate the file or bypass the resource loader.
+
+The prepared Fish probe remains:
+
+```fish
+set -e RECOIL_INJECT_COMMAND
+set -lx RECOIL_INJECT_COMMAND_SEQUENCE '0x68,0x9c55@0x004f3e70'
+set -lx RECOIL_FILE_TRACE 1
+set -lx RECOIL_EIP_TRACE 1
+set -lx RECOIL_API_TRACE 1
+cargo run --release -- boot-probe /home/jaspreet/Desktop/HW/Recoil_Game/Recoil.exe \
+  --max-steps 2000000 \
+  --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll" \
+  2>&1 | tee /tmp/recoil-single-player-sequence.log
+```
+
+This is still a prepared command, not a runtime result. The user's PC remains unavailable.
