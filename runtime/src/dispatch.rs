@@ -6837,6 +6837,25 @@ impl GuestCallRegistry {
                         .map_err(DispatchError::GuestIo)?;
                     Ok(ProviderReturn::U32(DD_OK))
                 }
+                17 => {
+                    let this = frame.arguments[0];
+                    let output = frame.arguments[1];
+                    if output == 0 {
+                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                    }
+                    let Some(surface) = crt.ddraw.surfaces.get(&this) else {
+                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                    };
+                    if surface.lost {
+                        return Ok(ProviderReturn::U32(DDERR_SURFACELOST));
+                    }
+                    if surface.locked {
+                        return Ok(ProviderReturn::U32(DDERR_SURFACEBUSY));
+                    }
+                    let hdc = ddraw_surface_get_dc(crt, io, this)?;
+                    io.write_u32(output, hdc).map_err(DispatchError::GuestIo)?;
+                    Ok(ProviderReturn::U32(DD_OK))
+                }
                 20 => {
                     let this = frame.arguments[0];
                     let output = frame.arguments[1];
@@ -6980,15 +6999,9 @@ impl GuestCallRegistry {
                 }
                 26 => {
                     let this = frame.arguments[0];
-                    let Some(mut surface) = crt.ddraw.surfaces.get(&this).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    if surface.dc_count == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    surface.dc_count -= 1;
-                    crt.ddraw.surfaces.insert(this, surface);
-                    Ok(ProviderReturn::U32(DD_OK))
+                    let hdc = frame.arguments[1];
+                    let result = ddraw_surface_release_dc(crt, io, this, hdc)?;
+                    Ok(ProviderReturn::U32(result))
                 }
                 27 => {
                     let this = frame.arguments[0];
