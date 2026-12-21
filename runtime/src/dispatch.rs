@@ -9068,6 +9068,66 @@ mod tests {
     }
 
     #[test]
+    fn injected_command_sequence_parses_screen_gated_steps() {
+        let commands =
+            parse_injected_command_sequence("0x68,0x9c55@0x004f3e70,104").unwrap();
+        assert_eq!(
+            commands,
+            VecDeque::from([
+                InjectedCommand {
+                    command_id: 0x68,
+                    after_screen_object: None,
+                },
+                InjectedCommand {
+                    command_id: 0x9c55,
+                    after_screen_object: Some(0x004f_3e70),
+                },
+                InjectedCommand {
+                    command_id: 104,
+                    after_screen_object: None,
+                },
+            ])
+        );
+        assert!(parse_injected_command_sequence("0x68,,0x69").is_err());
+        assert!(parse_injected_command_sequence("0x68@").is_err());
+        assert!(parse_injected_command_sequence("0x68@0").is_err());
+    }
+
+    #[test]
+    fn active_screen_object_requires_drained_queue_and_reads_top_stack_entry() {
+        let mut bytes = vec![0u8; 0x004f_3df0];
+        bytes[0x004f_3d70..0x004f_3d74].copy_from_slice(&1u32.to_le_bytes());
+        bytes[0x004f_3dec..0x004f_3df0].copy_from_slice(&0u32.to_le_bytes());
+        bytes[0x004f_3d84..0x004f_3d88]
+            .copy_from_slice(&0x004f_3e70u32.to_le_bytes());
+        let io = MenuTestIo { bytes };
+
+        assert_eq!(active_screen_object(&io).unwrap(), Some(0x004f_3e70));
+    }
+
+    #[test]
+    fn scheduled_command_waits_for_target_screen_and_pending_events() {
+        let mut bytes = vec![0u8; 0x004f_3df0];
+        bytes[0x004f_3d70..0x004f_3d74].copy_from_slice(&1u32.to_le_bytes());
+        bytes[0x004f_3dec..0x004f_3df0].copy_from_slice(&1u32.to_le_bytes());
+        bytes[0x004f_3d84..0x004f_3d88]
+            .copy_from_slice(&0x004f_3e70u32.to_le_bytes());
+        let io = MenuTestIo { bytes };
+
+        let mut crt = CrtState::default();
+        let hwnd = 0x7000_0000;
+        crt.window_proc.insert(hwnd, 0x0040_1000);
+        crt.injected_commands.push_back(InjectedCommand {
+            command_id: 0x9c55,
+            after_screen_object: Some(0x004f_3e70),
+        });
+
+        assert!(!enqueue_next_injected_command(&mut crt, &io).unwrap());
+        assert!(crt.message_queue.is_empty());
+        assert_eq!(crt.injected_commands.len(), 1);
+    }
+
+    #[test]
     fn classic_menu_popup_uses_second_word_as_first_label_character() {
         let mut bytes = vec![0, 0, 0, 0]; // MENUITEMTEMPLATEHEADER
         append_menu_item(&mut bytes, MF_POPUP as u16, b'&' as u16, "Game");
