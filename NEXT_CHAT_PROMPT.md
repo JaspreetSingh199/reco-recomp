@@ -3201,3 +3201,10 @@ Independent Python PE audit of `/mnt/data/Recoil.exe` (SHA-256 `22423e0bb090b6be
 The uploaded `data1.cab` is an InstallShield cabinet (magic `ISc(`). Its internal name table contains `MFC42.DLL`, `MSVCP50.DLL`, and `WS2_32.DLL`; they have not been extracted in this environment. The original retail MFC42 candidate should be extracted and audited before relying on the Wine-prefix MFC42 candidate for further execution. The `REDIST.tar.gz` contains DirectX 6 redistributables including DPLAYX.DLL and DSOUND.DLL.
 
 The WOLAPI Chat/OnSquadInfo analysis is an optional Westwood Online path, not evidence of a default single-player startup blocker. The default intro/attract/screen-manager route remains the relevant boot path. Keep all future work off CI until the user lifts the restriction. No local boot success is claimed.
+
+
+## WOLAPI numeric receive parser follow-up (2026-12-21)
+
+`0x10007808` parses incoming server numerics and dispatches `0x25a..0x262` via a nine-entry table at `0x10009d93`: 25a->10009d50, 25b->10009d82, 25c->10009d82, 25d->10009bef, 25e->100098b4, 25f->10009d50, 260->10009c2f, 261->10009c6f, 262->10009d26. The 0x262 handler parses a numeric from token `[esi+8]` and writes it to Chat parent offset +0x24 through `0x10003b2c`. This is a confirmed receive-side state update, but not yet proven to be the full Squad response or an OnSquadInfo dispatch. It constructs no Squad pointer. Do not label it OnSquadInfo yet.
+
+Handlers 0x10009c2f and 0x10009c6f allocate/populate 0xf8-byte records, not the 188-byte typelib Squad record. Next trace the Chat+0x24 state consumer, the 0x260/0x261 message semantics, and any cache insertion keyed by that state. Static only; no CI or local game execution.
