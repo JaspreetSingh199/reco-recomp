@@ -842,7 +842,7 @@ The WOLAPI initializer is `0x0043d130`; direct caller `0x0043d2e0` calls it at `
 
 The flow creates dialog resource 0x9c, WOL Name and Password; MFC42 ordinal 2514 (CDialog::DoModal) is called at 0x00441ce5 and only result 1 continues. The default intro/attract route remains separate, through objects 0x004f3e48 and 0x004f3e70.
 
-The runtime still lacks ole32 providers for CoCreateInstance, CoInitialize and CoUninitialize, and the all-or-nothing IAT binder blocks entrypoint execution until every static import resolves. A faithful Chat path requires COM activation, IConnectionPointContainer/IConnectionPoint, the IChat calls Recoil uses, IChatEvent advising/callbacks, and fail-closed behavior for unsupported online operations. Do not load Download/DownloadEvent/Chat2 by mistake; do not add a fake S_OK stub.
+Minimal fail-closed OLE32 providers are implemented and registered in `probe_file`: CoInitialize tracks the main-thread apartment count (S_OK first call, S_FALSE nested calls, E_INVALIDARG for non-null reserved); CoUninitialize decrements it; CoCreateInstance validates GUID pointers, clears `*ppv`, returns CO_E_NOTINITIALIZED outside an initialized apartment, and otherwise returns REGDB_E_CLASSNOTREG. This resolves the static ole32 imports without fabricating a Chat object or returning activation S_OK. A real Chat path still requires COM activation, IConnectionPointContainer/IConnectionPoint, IChat methods, and IChatEvent advising/callbacks. Do not load Download/DownloadEvent/Chat2 by mistake.
 
 The diagnostic-only rename is committed as `93f76069fc9c6b6d866aa92c37e545d9304a00d4`; WOLAPI_DOWNLOAD_* trace labels were renamed to WOLAPI_CHAT_* and download_object/download_vtable to chat_object/chat_vtable without changing trace addresses or fields.
 
@@ -853,4 +853,4 @@ The diagnostic-only rename is committed as `93f76069fc9c6b6d866aa92c37e545d9304a
 3. Map the actual connection-point implementation and the 30 IChatEvent callbacks, including argument layouts.
 4. Implement explicit ole32/Chat behavior only after those contracts are defined. Keep unsupported activation and online operations fail-closed.
 
-Static findings only; no local retail execution or visible-menu result is claimed. Latest code commit is `93f76069fc9c6b6d866aa92c37e545d9304a00d4`; GitHub Actions runs #209, #210, and #211 passed formatting, tests, and release build.
+Static findings only; no local retail execution or visible-menu result is claimed. Latest code commit is `468d27cd73c535c8044ae01e32e95976eaddd404` (fail-closed OLE32 provider registration); GitHub Actions runs #215 and #216 passed formatting, tests, and release build.
