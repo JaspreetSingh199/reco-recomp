@@ -5252,3 +5252,24 @@ The runtime sets the process working directory to the game directory because Rec
 6. Treat executable/DLL replacement as a separate, explicitly trusted extension mechanism; ordinary asset mods should not be allowed to replace code modules.
 
 No generic mod framework was found in the searched projects. The current useful precedent is the patch-assets table and original-loader fallback, plus the separate game-directory staging model. Do not implement a mod loader until the asset path and ZBD member lookup call graph is mapped.
+
+## Native PE export alias compatibility — 2026-12-21
+
+A follow-up audit of the native DLL linker found an ordinary PE compatibility case that the first implementation rejected: multiple export names/ordinals can legally point to the same function RVA or data RVA. The original provider registry required every callable address and every data address to be unique, which could make a valid native MFC/CRT DLL fail to load even though each IAT identity was distinct.
+
+Commits on runtime/v0-bootstrap:
+
+- `9d993b16bc0dd41c284dabc27aa1ebfb57af709e` — allow multiple native guest export identities to share one function VA while preserving identity-specific IAT registrations. Reverse lookup of a direct address keeps one canonical identity; IAT resolution validates the requested identity's own registration and accepts aliases only when both registrations resolve to the same native guest address. Synthetic host providers remain unique and cannot be aliased onto native guest functions.
+- `1f7028c232e386057619fea04f43daa372781795` — allow multiple native data export identities to share the same guest storage address, while still rejecting a data export that collides with a callable provider address.
+
+Added focused tests:
+- `native_guest_export_aliases_share_an_address_but_keep_iat_identity` — two import identities share one guest function VA and both resolve through their own IAT identities.
+- `native_guest_data_export_aliases_share_storage_address` — two data identities share one guest storage VA.
+
+Validation is source-level only. No cargo fmt, compile, test, or runtime execution was performed. The current provider registry still intentionally uses one reverse-lookup identity per callable VA; this is sufficient for direct guest execution because the CPU jumps into the mapped guest code, while import dispatch remains identity-aware.
+
+Remaining native-loader gaps to investigate after local validation:
+- GetProcAddress currently handles named exports only; ordinal-form MAKEINTRESOURCE arguments are not implemented in the bootstrap provider.
+- Forwarded exports are rejected.
+- Cyclic DLL graphs are rejected instead of being handled through map-all / resolve-all / attach-order phases.
+- Loader module state is not yet a complete PEB/LDR model.
