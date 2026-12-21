@@ -3408,3 +3408,14 @@ Commit 5eb58d02b66f764e6a28c8f8c0955a469bdb7eff resolves the +0x8c InitApplicati
 ## Guest module path basename correction (2026-12-21)
 
 Commit a4317c516d8a41dfcec837493ecb73145e009367 replaces hardcoded `C:\\Recoil\\Recoil.exe` with `C:\\Recoil\\<input basename>` and prints the guest module path. When probing installed `recoil.dat`, GetModuleFileNameA now reports `C:\\Recoil\\recoil.dat`. Directory remains synthetic/default and may need `--guest-path` if path-sensitive startup requires the exact install directory. Commit e6efec1e1ea0a6d570a9455385d640b6d4299130 documents this.
+
+
+## Explicit guest module path option (2026-12-21)
+
+Commits a1fc2249e0106b1eb0309b1794350e57cebe2aac (CLI) and 7f10a8f0bb8bbc59afb137f7342f67331fd8439c (probe) add `boot-probe --guest-path WINDOWS_PATH`. Default is `C:\\Recoil\\<payload basename>`; explicit path can model the installed payload location for GetModuleFileNameA/path-sensitive startup. Example (illustrative path only):
+
+```fish
+env RECOIL_MFC_TRACE=1 cargo run --release -- boot-probe /path/to/recoil.dat --guest-path 'Z:\\home\\user\\games\\Reco\\recoil.dat' --module MFC42.DLL=/path/to/mfc42.dll --max-steps 1000000
+```
+
+Commit 6afc1eb388d2c6134bd43a2aa7b669d8f16387a8 documents the option. Not compiled or executed.
