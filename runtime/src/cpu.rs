@@ -3514,7 +3514,7 @@ impl Cpu {
                 }
                 if eip == 0x0043_d31d {
                     eprintln!(
-                        "WOLAPI_INIT_GATE result={:#010x} download_object={:#010x} download_vtable={:#010x}",
+                        "WOLAPI_CHAT_INIT_GATE result={:#010x} chat_object={:#010x} chat_vtable={:#010x}",
                         self.state.eax,
                         rd(0x0053_8574),
                         rd(rd(0x0053_8574))
@@ -3522,21 +3522,21 @@ impl Cpu {
                 }
                 if eip == 0x0043_d325 {
                     eprintln!(
-                        "WOLAPI_INIT_CONTINUE download_object={:#010x} download_vtable={:#010x}",
+                        "WOLAPI_CHAT_INIT_CONTINUE chat_object={:#010x} chat_vtable={:#010x}",
                         rd(0x0053_8574),
                         rd(rd(0x0053_8574))
                     );
                 }
                 if eip == 0x0043_d626 {
                     eprintln!(
-                        "WOLAPI_INIT_ABORT_RETURN download_object={:#010x} download_vtable={:#010x}",
+                        "WOLAPI_CHAT_INIT_ABORT_RETURN chat_object={:#010x} chat_vtable={:#010x}",
                         rd(0x0053_8574),
                         rd(rd(0x0053_8574))
                     );
                 }
                 if eip == 0x0043_d180 {
                     eprintln!(
-                        "WOLAPI_DOWNLOAD_COM_CREATE_CALL clsid_ptr={:#010x} clsid_first_dword={:#010x} iid_ptr={:#010x} iid_first_dword={:#010x} context={:#010x} output_ptr={:#010x}",
+                        "WOLAPI_CHAT_COM_CREATE_CALL clsid_ptr={:#010x} clsid_first_dword={:#010x} iid_ptr={:#010x} iid_first_dword={:#010x} context={:#010x} output_ptr={:#010x}",
                         rd(self.state.esp),
                         rd(rd(self.state.esp)),
                         rd(self.state.esp.wrapping_add(12)),
@@ -3550,7 +3550,7 @@ impl Cpu {
                     let object = rd(0x0053_8574);
                     let vtable = rd(object);
                     eprintln!(
-                        "WOLAPI_DOWNLOAD_COM_CREATE_RETURN hresult={last_com_create_hresult:#010x} object={object:#010x} vtable={vtable:#010x} is_manager_global={} manager_global={:#010x} manager_vtable={:#010x}",
+                        "WOLAPI_CHAT_COM_CREATE_RETURN hresult={last_com_create_hresult:#010x} object={object:#010x} vtable={vtable:#010x} is_manager_global={} manager_global={:#010x} manager_vtable={:#010x}",
                         object == 0x004f_3ca8,
                         0x004f_3ca8,
                         rd(0x004f_3ca8)
@@ -3558,20 +3558,20 @@ impl Cpu {
                 }
                 if eip == 0x0044_1cea {
                     eprintln!(
-                        "WOL_LOGIN_DIALOG_RESULT modal_result={:#010x} dialog_resource={:#010x}",
+                        "WOL_CHAT_LOGIN_DIALOG_RESULT modal_result={:#010x} dialog_resource={:#010x}",
                         self.state.eax,
                         0x9c
                     );
                 }
                 if eip == 0x0044_1cf3 {
                     eprintln!(
-                        "WOL_LOGIN_DIALOG_ACCEPTED modal_result={:#010x}",
+                        "WOL_CHAT_LOGIN_DIALOG_ACCEPTED modal_result={:#010x}",
                         self.state.eax
                     );
                 }
                 if eip == 0x0044_1e48 {
                     eprintln!(
-                        "WOL_LOGIN_DIALOG_REJECTED modal_result={:#010x}",
+                        "WOL_CHAT_LOGIN_DIALOG_REJECTED modal_result={:#010x}",
                         self.state.eax
                     );
                 }
@@ -3579,7 +3579,7 @@ impl Cpu {
                     let object = self.state.edx;
                     let event_sink = self.state.eax;
                     eprintln!(
-                        "WOLAPI_EVENT_SINK_ADVISE_CALL object={object:#010x} object_vtable={:#010x} event_iid={:#010x} event_sink={event_sink:#010x} event_sink_vtable={:#010x} connection_point_out={:#010x}",
+                        "WOLAPI_CHAT_EVENT_SINK_ADVISE_CALL object={object:#010x} object_vtable={:#010x} event_iid={:#010x} event_sink={event_sink:#010x} event_sink_vtable={:#010x} connection_point_out={:#010x}",
                         rd(object),
                         0x004d_1848,
                         rd(event_sink),
@@ -3588,14 +3588,14 @@ impl Cpu {
                 }
                 if eip == 0x0043_d255 {
                     eprintln!(
-                        "WOLAPI_EVENT_SINK_ADVISE_RETURN hresult={:#010x} connection_point={:#010x}",
+                        "WOLAPI_CHAT_EVENT_SINK_ADVISE_RETURN hresult={:#010x} connection_point={:#010x}",
                         self.state.eax,
                         rd(0x0053_8570)
                     );
                 }
                 if eip == 0x0043_d25a {
                     eprintln!(
-                        "WOLAPI_CORE_INIT_RESULT result={:#010x} download_object={:#010x} connection_point={:#010x}",
+                        "WOLAPI_CHAT_CORE_INIT_RESULT result={:#010x} chat_object={:#010x} connection_point={:#010x}",
                         self.state.eax,
                         rd(0x0053_8574),
                         rd(0x0053_8570)
@@ -3603,14 +3603,14 @@ impl Cpu {
                 }
                 if eip == 0x0043_d193 {
                     eprintln!(
-                        "WOLAPI_DOWNLOAD_COM_FALLBACK hresult={last_com_create_hresult:#010x} output_object={:#010x}",
+                        "WOLAPI_CHAT_COM_FALLBACK hresult={last_com_create_hresult:#010x} output_object={:#010x}",
                         rd(0x0053_8574)
                     );
                 }
                 if eip == 0x0043_d21d {
                     let object = rd(0x0053_8574);
                     eprintln!(
-                        "WOLAPI_DOWNLOAD_COM_SUCCESS hresult={last_com_create_hresult:#010x} object={object:#010x} vtable={:#010x}",
+                        "WOLAPI_CHAT_COM_SUCCESS hresult={last_com_create_hresult:#010x} object={object:#010x} vtable={:#010x}",
                         rd(object)
                     );
                 }
@@ -3618,7 +3618,7 @@ impl Cpu {
                     let object = self.state.eax;
                     let vtable = self.state.ecx;
                     eprintln!(
-                        "WOLAPI_OBJECT_SLOT18_CALL object={object:#010x} vtable={vtable:#010x} target={:#010x} callback={:#010x} flag={:#010x}",
+                        "WOLAPI_CHAT_SLOT18_CALL object={object:#010x} vtable={vtable:#010x} target={:#010x} callback={:#010x} flag={:#010x}",
                         rd(vtable.wrapping_add(0x18)),
                         self.state.edx,
                         rd(self.state.esp.wrapping_add(4))
@@ -3626,7 +3626,7 @@ impl Cpu {
                 }
                 if eip == 0x0044_0126 {
                     eprintln!(
-                        "WOLAPI_OBJECT_SLOT18_RETURN eax={:#010x} object={:#010x}",
+                        "WOLAPI_CHAT_SLOT18_RETURN eax={:#010x} object={:#010x}",
                         self.state.eax,
                         rd(0x0053_8574)
                     );
@@ -3635,7 +3635,7 @@ impl Cpu {
                     let object = self.state.eax;
                     let vtable = self.state.ecx;
                     eprintln!(
-                        "WOLAPI_DOWNLOAD_VCALL object={object:#010x} vtable={vtable:#010x} slot_58_target={:#010x} is_manager_global={} manager_global={:#010x}",
+                        "WOLAPI_CHAT_VCALL object={object:#010x} vtable={vtable:#010x} slot_58_target={:#010x} is_manager_global={} manager_global={:#010x}",
                         rd(vtable.wrapping_add(0x58)),
                         object == 0x004f_3ca8,
                         0x004f_3ca8
@@ -3643,7 +3643,7 @@ impl Cpu {
                 }
                 if eip == 0x0044_01bb {
                     eprintln!(
-                        "WOLAPI_DOWNLOAD_VCALL_RETURN eax={:#010x} object={:#010x}",
+                        "WOLAPI_CHAT_VCALL_RETURN eax={:#010x} object={:#010x}",
                         self.state.eax,
                         rd(0x0053_8574)
                     );
