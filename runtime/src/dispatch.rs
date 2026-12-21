@@ -3890,32 +3890,68 @@ fn gdi_blit(
             io.write_bytes(bitmap.pixels + offset as u32, &row)
                 .map_err(DispatchError::GuestIo)?;
         }
-    } else if let Some(mut surface) = primary {
-        let bpp_bytes = ddraw_bpp_bytes(surface.bpp)?;
+    } else if let Some(surface) = primary {
+        let bpp_bytes = ddraw_bpp_bytes(surface.bpp)? as usize;
+        let pitch = if surface.pitch == 0 {
+            ddraw_pitch(surface.width, surface.bpp)? as usize
+        } else {
+            surface.pitch as usize
+        };
+        let palette = crt.ddraw.palettes.get(&surface.palette);
         let mut rows = Vec::new();
         for y in y0..y1 {
-            let mut row = Vec::with_capacity(((x1 - x0) as usize) * bpp_bytes as usize);
+            let mut row = Vec::with_capacity(((x1 - x0) as usize) * bpp_bytes);
             for x in x0..x1 {
-                let [b, g, r, _] = sample(x, y);
+                let [b, g, r, a] = sample(x, y);
                 match surface.bpp {
-                    32 => row.extend_from_slice(&[b, g, r, 0]),
-                    16 => {
-                        let value =
-                            (((r as u16 >> 3) << 11) | ((g as u16 >> 2) << 5) | (b as u16 >> 3))
-                                .to_le_bytes();
-                        row.extend_from_slice(&value);
+                    8 => {
+                        let index = if let Some(palette) = palette {
+                            palette
+                                .entries
+                                .iter()
+                                .enumerate()
+                                .min_by_key(|(_, entry)| {
+                                    let pr = (**entry & 0xff) as i32;
+                                    let pg = ((**entry >> 8) & 0xff) as i32;
+                                    let pb = ((**entry >> 16) & 0xff) as i32;
+                                    let dr = pr - r as i32;
+                                    let dg = pg - g as i32;
+                                    let db = pb - b as i32;
+                                    dr * dr + dg * dg + db * db
+                                })
+                                .map(|(index, _)| index)
+                                .unwrap_or(0)
+                        } else {
+                            ((r as u16 + g as u16 + b as u16) / 3) as usize
+                        };
+                        row.push(index.min(255) as u8);
                     }
-                    _ => row.push(g),
+                    16 => {
+                        let value = ddraw_pack_channel(r, surface.pixel_format.red_mask)
+                            | ddraw_pack_channel(g, surface.pixel_format.green_mask)
+                            | ddraw_pack_channel(b, surface.pixel_format.blue_mask)
+                            | ddraw_pack_channel(a, surface.pixel_format.alpha_mask);
+                        row.extend_from_slice(&(value as u16).to_le_bytes());
+                    }
+                    24 => row.extend_from_slice(&[b, g, r]),
+                    32 => row.extend_from_slice(&[b, g, r, a]),
+                    other => {
+                        return Err(DispatchError::GuestIo(format!(
+                            "unsupported GDI window blit depth {other}"
+                        )))
+                    }
                 }
             }
             rows.push((y, row));
         }
         for (y, row) in rows {
-            let offset = y as u32 * surface.pitch + x0 as u32 * bpp_bytes;
-            io.write_bytes(surface.pixels + offset, &row)
+            let offset = (y as usize)
+                .checked_mul(pitch)
+                .and_then(|value| value.checked_add(x0 as usize * bpp_bytes))
+                .ok_or_else(|| DispatchError::GuestIo("GDI blit destination offset overflow".into()))?;
+            io.write_bytes(surface.pixels + offset as u32, &row)
                 .map_err(DispatchError::GuestIo)?;
         }
-        crt.ddraw.surfaces.insert(crt.ddraw.primary, surface);
     }
     Ok(())
 }
@@ -16195,6 +16231,87 @@ mod injected_command_tests {
         assert_eq!(
             ddraw_surface_ready_status(&crt, 0xdead),
             DDERR_INVALIDOBJECT
+        );
+    }
+
+    #[test]
+    fn gdi_blit_to_window_surface_uses_actual_argb1555_masks() {
+        let mut crt = CrtState::default();
+        let dest_hdc = 0x7100;
+        let src_hdc = 0x7110;
+        let src_bitmap = 0x7120;
+        let surface_handle = 0x7130;
+        let format = DdrawPixelFormat {
+            flags: 0x40,
+            bit_count: 16,
+            red_mask: 0x7c00,
+            green_mask: 0x03e0,
+            blue_mask: 0x001f,
+            alpha_mask: 0x8000,
+        };
+        crt.ddraw.primary = surface_handle;
+        crt.ddraw.surfaces.insert(
+            surface_handle,
+            DdrawSurface {
+                width: 1,
+                height: 1,
+                pitch: 2,
+                bpp: 16,
+                pixel_format: format,
+                caps: 0,
+                caps2: 0,
+                pixels: 0x1100,
+                locked: false,
+                lost: false,
+                attached: Vec::new(),
+                palette: 0,
+                src_color_key: None,
+                dest_color_key: None,
+                is_primary: true,
+                dc_count: 0,
+            },
+        );
+        crt.gdi_objects.insert(
+            dest_hdc,
+            GdiObject::Dc(GdiDc {
+                bitmap: 0,
+                hwnd: 0x1234,
+                is_window_dc: true,
+                font: 0,
+                text_color: 0,
+                bk_color: 0,
+                bk_mode: 2,
+            }),
+        );
+        crt.gdi_objects.insert(
+            src_bitmap,
+            GdiObject::Bitmap(GdiBitmap {
+                width: 1,
+                height: 1,
+                bpp: 32,
+                pixels: 0x1000,
+            }),
+        );
+        crt.gdi_objects.insert(
+            src_hdc,
+            GdiObject::Dc(GdiDc {
+                bitmap: src_bitmap,
+                hwnd: 0,
+                is_window_dc: false,
+                font: 0,
+                text_color: 0,
+                bk_color: 0,
+                bk_mode: 2,
+            }),
+        );
+        let mut io = DdrawTestIo::new(0x2000);
+        io.write_bytes(0x1000, &[0, 0, 255, 255]).unwrap();
+        io.write_bytes(0x1100, &[0, 0]).unwrap();
+
+        gdi_blit(&mut io, &mut crt, dest_hdc, 0, 0, 1, 1, src_hdc, 0, 0, 1, 1).unwrap();
+        assert_eq!(
+            io.read_bytes(0x1100, 2).unwrap(),
+            (0xfc00u16).to_le_bytes()
         );
     }
 
