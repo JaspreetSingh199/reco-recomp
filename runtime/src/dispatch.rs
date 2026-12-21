@@ -2033,6 +2033,7 @@ fn dinput_device_method_argument_count(index: usize) -> usize {
 
 const DI_OK: u32 = 0;
 const DIERR_INVALIDPARAM: u32 = 0x8007_0057;
+const DIERR_NOTACQUIRED: u32 = 0x8007_000c;
 const DIERR_UNSUPPORTED: u32 = 0x8000_4001;
 const DIERR_NOINTERFACE: u32 = 0x8000_4002;
 const CLASS_E_NOAGGREGATION: u32 = 0x8004_0110;
@@ -2973,6 +2974,8 @@ fn dinput_device_method(
             let output = frame.arguments.get(2).copied().unwrap_or(0);
             if size > 0x10000 || (size != 0 && output == 0) {
                 DIERR_INVALIDPARAM
+            } else if !crt.dinput.devices.get(&this).is_some_and(|device| device.acquired) {
+                DIERR_NOTACQUIRED
             } else if size != 0 {
                 io.write_bytes(output, &vec![0; size as usize])
                     .map_err(DispatchError::GuestIo)?;
@@ -2986,6 +2989,8 @@ fn dinput_device_method(
             let count_pointer = frame.arguments.get(3).copied().unwrap_or(0);
             if object_size < 16 || count_pointer == 0 {
                 DIERR_INVALIDPARAM
+            } else if !crt.dinput.devices.get(&this).is_some_and(|device| device.acquired) {
+                DIERR_NOTACQUIRED
             } else {
                 io.write_u32(count_pointer, 0).map_err(DispatchError::GuestIo)?;
                 DI_OK
@@ -3024,7 +3029,14 @@ fn dinput_device_method(
             device.cooperative_flags = flags;
             DI_OK
         }
-        15 | 17 | 25 => DI_OK,
+        15 | 17 => DI_OK,
+        25 => {
+            if crt.dinput.devices.get(&this).is_some_and(|device| device.acquired) {
+                DI_OK
+            } else {
+                DIERR_NOTACQUIRED
+            }
+        }
         _ => DIERR_UNSUPPORTED,
     };
     Ok(ProviderReturn::U32(result))
@@ -15787,6 +15799,20 @@ mod injected_command_tests {
         assert_eq!(crt.dinput.devices[&keyboard].cooperative_window, 0x1234);
         assert_eq!(crt.dinput.devices[&keyboard].cooperative_flags, 0x0a);
 
+        let count_pointer = 0x500;
+        io.write_u32(count_pointer, 12).unwrap();
+        let get_data_before_acquire = GuestCallFrame {
+            return_address: 0,
+            ecx: keyboard,
+            argument_base: 0,
+            arguments: vec![keyboard, 16, 0x600, count_pointer, 0],
+        };
+        assert_eq!(
+            dinput_device_method(10, &get_data_before_acquire, &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(DIERR_NOTACQUIRED)
+        );
+        assert_eq!(io.read_u32(count_pointer).unwrap(), 12);
+
         let acquire = GuestCallFrame {
             return_address: 0,
             ecx: keyboard,
@@ -15799,8 +15825,6 @@ mod injected_command_tests {
         );
         assert!(crt.dinput.devices[&keyboard].acquired);
 
-        let count_pointer = 0x500;
-        io.write_u32(count_pointer, 12).unwrap();
         let get_data = GuestCallFrame {
             return_address: 0,
             ecx: keyboard,
@@ -15846,6 +15870,34 @@ mod injected_command_tests {
             argument_base: 0,
             arguments: vec![mouse, 16, 0x740],
         };
+        assert_eq!(
+            dinput_device_method(9, &get_state, &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(DIERR_NOTACQUIRED)
+        );
+        assert_eq!(io.read_bytes(0x740, 16).unwrap(), vec![0xaa; 16]);
+
+        let poll = GuestCallFrame {
+            return_address: 0,
+            ecx: mouse,
+            argument_base: 0,
+            arguments: vec![mouse],
+        };
+        assert_eq!(
+            dinput_device_method(25, &poll, &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(DIERR_NOTACQUIRED)
+        );
+
+        let acquire_mouse = GuestCallFrame {
+            return_address: 0,
+            ecx: mouse,
+            argument_base: 0,
+            arguments: vec![mouse],
+        };
+        assert_eq!(
+            dinput_device_method(7, &acquire_mouse, &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(DI_OK)
+        );
+
         assert_eq!(
             dinput_device_method(9, &get_state, &mut crt, &mut io).unwrap(),
             ProviderReturn::U32(DI_OK)
