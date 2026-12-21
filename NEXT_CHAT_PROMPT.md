@@ -2494,3 +2494,13 @@ A static raw-string inspection of the actual uploaded packs confirms the expecte
 The exact offsets in `gamez.zbd`: `M1=0x104`, `world1=0x1b3d54`, `window1=0x1b3e18`, `camera1=0x1b3edc), `display=0x1b3fa0`.
 
 The archive strings confirm that the expected Mission 1 resources exist in the supplied packs, but actual guest path resolution and resource-open success remain unverified until the local run with `RECOIL_FILE_TRACE=1`.
+
+
+### Latest CI: FindWindowA owned-window semantics
+
+Run #141 (`50734431766`), commit `1bdf248f03cb6b3dfede62f68b15504dc6f77315`, completed successfully:
+- `cargo fmt --check`: passed.
+- `cargo test --all-targets`: 89 passed, 0 failed.
+- `cargo build --release`: passed.
+
+The added regression verifies that `FindWindowA` excludes `WS_CHILD) windows but still finds an owned top-level window.
