@@ -5998,6 +5998,30 @@ mod tests {
     }
 
     #[test]
+    fn native_guest_export_registration_keeps_guest_va_and_import_identity() {
+        let mapped = image(&[0x90]);
+        let mut providers = GuestCallRegistry::new();
+        let identity = ImportIdentity::new(
+            "MFC42.DLL",
+            super::super::compat::ImportSymbol::Ordinal(1576),
+        );
+
+        register_native_export(
+            &mut providers,
+            identity.clone(),
+            mapped.entrypoint_va,
+            &mapped,
+        )
+        .unwrap();
+
+        assert_eq!(providers.target_address(&identity), Some(mapped.entrypoint_va));
+        assert_eq!(
+            providers.registration(&identity).unwrap().implementation,
+            InternalProvider::NativeGuest
+        );
+    }
+
+    #[test]
     fn native_module_dependency_order_loads_dependencies_first() {
         let names = vec![
             "mfc42.dll".to_owned(),
