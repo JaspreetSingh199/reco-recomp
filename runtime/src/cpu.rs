@@ -83,7 +83,7 @@ struct GuestMemory {
 }
 
 impl GuestMemory {
-    fn new(stack_top: u32) -> Result<Self, String> {
+    fn new(stack_top: u32, command_line: &str) -> Result<Self, String> {
         let stack_size = u32::try_from(STACK_SIZE).map_err(|_| "stack size overflow")?;
         let stack_base = stack_top
             .checked_sub(stack_size)
@@ -91,10 +91,19 @@ impl GuestMemory {
         let mut teb = vec![0; TEB_SIZE];
         teb[..4].copy_from_slice(&u32::MAX.to_le_bytes());
         let mut crt = vec![0; CRT_DATA_SIZE];
-        let cmdline = b"C:\\Recoil\\Recoil.exe";
+        let command_line_bytes = command_line.as_bytes();
+        if command_line_bytes.contains(&0) {
+            return Err("guest command line contains an embedded NUL".into());
+        }
         let cmdline_offset = usize::try_from(CRT_CMDLINE_GUEST_ADDRESS - CRT_DATA_BASE)
             .map_err(|_| "CRT command line offset overflow")?;
-        crt[cmdline_offset..cmdline_offset + cmdline.len()].copy_from_slice(cmdline);
+        let cmdline_end = cmdline_offset
+            .checked_add(command_line_bytes.len())
+            .ok_or("CRT command line length overflow")?;
+        if cmdline_end >= crt.len() {
+            return Err("guest command line does not fit in CRT data region".into());
+        }
+        crt[cmdline_offset..cmdline_end].copy_from_slice(command_line_bytes);
         let acmdln_offset = usize::try_from(CRT_ACMDLN_GUEST_ADDRESS - CRT_DATA_BASE)
             .map_err(|_| "CRT _acmdln offset overflow")?;
         crt[acmdln_offset..acmdln_offset + 4]
@@ -363,10 +372,18 @@ pub struct Cpu {
 
 impl Cpu {
     pub fn new(mapped: &MappedImage, stack_top: u32) -> Result<Self, String> {
+        Self::new_with_command_line(mapped, stack_top, r"C:\\Recoil\\Recoil.exe")
+    }
+
+    pub fn new_with_command_line(
+        mapped: &MappedImage,
+        stack_top: u32,
+        command_line: &str,
+    ) -> Result<Self, String> {
         mapped.read_executable_va(mapped.entrypoint_va, 1)?;
         Ok(Self {
             state: CpuState::at_entrypoint(mapped, stack_top),
-            memory: GuestMemory::new(stack_top)?,
+            memory: GuestMemory::new(stack_top, command_line)?,
             stack_words: Vec::new(),
             pending_callbacks: Vec::new(),
             fpu: FpuState::default(),
@@ -4469,7 +4486,7 @@ pub fn probe_file(
             crt.modules.insert(format!("{name}.dll"), *base);
         }
     }
-    let mut cpu = Cpu::new(&mapped, 0x7fff_f000)?;
+    let mut cpu = Cpu::new_with_command_line(&mapped, 0x7fff_f000, &guest_module_path)?;
     // Native PE32 modules receive DLL_PROCESS_ATTACH before the primary
     // executable entrypoint, in the same order they were loaded. Explicit
     // dependencies receive a non-null process-startup reserved marker; the
@@ -4705,6 +4722,24 @@ mod tests {
                 executable: true,
             }],
         }
+    }
+
+    #[test]
+    fn configured_guest_path_is_used_as_the_crt_command_line() {
+        let mapped = image(&[0x90]);
+        let guest_path = r"Z:\Games\Recoil\release\recoil.dat";
+        let cpu = Cpu::new_with_command_line(&mapped, 0x7fff_f000, guest_path).unwrap();
+        let command_line = cpu
+            .memory
+            .read_slice(CRT_CMDLINE_GUEST_ADDRESS, guest_path.len() + 1)
+            .unwrap();
+
+        assert_eq!(&command_line[..guest_path.len()], guest_path.as_bytes());
+        assert_eq!(command_line[guest_path.len()], 0);
+        assert_eq!(
+            cpu.read_guest_u32(CRT_ACMDLN_GUEST_ADDRESS).unwrap(),
+            CRT_CMDLINE_GUEST_ADDRESS
+        );
     }
 
     fn dispatch_image(iat_target: u32) -> MappedImage {
