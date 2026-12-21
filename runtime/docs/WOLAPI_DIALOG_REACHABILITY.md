@@ -347,3 +347,8 @@ The receive-line parser at `0x10007808` parses the server numeric and dispatches
 The `0x262` handler (`0x10009d26`) parses a numeric value from the third parsed token (`[esi+8]`, bounded to 0x20 chars) and calls `0x10003b2c` on the Chat parent object stored at inner `+0x2014`. That method writes the value to Chat object offset `+0x24`. This proves the numeric route and state update, but does not yet prove that `0x262` is the full Squad-record payload or that it directly invokes `OnSquadInfo`. No Squad pointer is constructed in this handler. Avoid labeling it as the Squad event until the neighbouring `0x260/0x261` handlers and the state consumer are traced.
 
 The two adjacent handlers `0x10009c2f` and `0x10009c6f` allocate and populate `0xf8`-byte records, while `Squad` is 188 bytes. They are therefore not straightforward copies of the typelib Squad record. The receive parser likely has a multi-message or separate record path; next trace is the consumer of Chat+0x24 and the semantics of numeric 0x260/0x261, then follow any cache insertion keyed by the stored ID. This remains static analysis only.
+
+
+### Correction: receive jump-table indexing (2026-12-21)
+
+A second byte-accurate read of the nine DWORDs at `0x10009d93` corrects the table printed in the preceding section. The actual order is: `0x25a -> 0x10009d50`, `0x25b -> 0x10009d82`, `0x25c -> 0x10009d82`, `0x25d -> 0x10009bef`, `0x25e -> 0x100098b4`, `0x25f -> 0x10009d50`, `0x260 -> 0x10009c2f`, `0x261 -> 0x10009c6f`, `0x262 -> 0x10009d26`. The previous mapping omitted the duplicate second entry and shifted the later handlers by one; use this corrected mapping. The semantic caveat about 0x262 remains unchanged.
