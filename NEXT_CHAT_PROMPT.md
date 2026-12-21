@@ -3665,7 +3665,7 @@ Repository: JaspreetSingh199/reco-recomp, branch runtime/v0-bootstrap. Never tou
 
 ## Latest CPU correction — MFC42 operand-size decode and control-flow instrumentation (2026-12-21)
 
-**Runtime code checkpoint:** `dc4b8c991db9caa507fe90281abe835460ad3704` (short `dc4b8c9`), pushed after the prior `bf2ace8` checkpoint. The handoff update itself is commit `8ef85499a3c6f983b0b1acc4d75a0105d7bec43b` (short `8ef8549`), which is now the current remote branch head. Commit message: `runtime: fix 16-bit C7 immediate decode [skip ci]`.
+**Runtime code checkpoint:** `dc4b8c991db9caa507fe90281abe835460ad3704` (short `dc4b8c9`), pushed after the prior `bf2ace8` checkpoint. The handoff update itself is commit `8ef85499a3c6f983b0b1acc4d75a0105d7bec43b` (short `8ef8549`). A later documentation-only correction moved the remote branch head to `1735e12ec23185cea8d221f73c6777e5ffda01bf` (short `1735e12`), the branch head at the time of this audit. Commit message: `runtime: fix 16-bit C7 immediate decode [skip ci]`.
 
 ### What the preceding live trace established
 
@@ -3738,3 +3738,59 @@ Review the resulting trace in this order:
 - Retail executable, MFC DLL, CAB/ISO, assets, saves, registry exports and Wine prefix remain read-only. Do not spend DeepSeek budget without approval.
 - User runs Rust locally and shares results; the assistant environment does not have the user's active checkout/toolchain.
 
+
+
+## MFC initializer tail and first application callback clarified (2026-12-21)
+
+A fresh read-only disassembly of the exact MFC42 member from the supplied `data1.cab` (SHA-256 `f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1`) and the uploaded retail `Recoil.exe` confirms the next path after the previous MFC42 decode failure.
+
+### Final three MFC `_initterm` entries
+
+The MFC initializer table is `0x5f4c8000..0x5f4c8100` and contains 63 non-null callbacks. Its final three entries are:
+
+| Table slot | Callback | Verified behavior |
+|---|---:|---|
+| `0x5f4c80f4` | `0x5f4081cc` | `66 C7 /0` writes word `0x000a` to `0x5f4cde48`; following 32-bit C7 writes `0x80020004` to `0x5f4cde50`; RET. |
+| `0x5f4c80f8` | `0x5f4081e0` | A second `66 C7 /0` writes word `0x0001` to `0x5f4cde38`; RET. |
+| `0x5f4c80fc` | `0x5f4081ea` | Calls `0x5f4081f4`, then jumps to `0x5f40834f`. The helper calls MFC `CWinApp` constructor `0x5f408201` with `this=0x5f4ceef0`; the continuation registers destructor callback `0x5f413467` through MFC wrapper `0x5f407723` / MSVCRT `__dllonexit`. |
+
+The C7 correction in `dc4b8c9` therefore covers two adjacent 16-bit immediate stores in the last two initializer callbacks, not only the original failing store. The existing MFC-style `malloc(0x80)` + `__dllonexit` regression covers the final callback's destructor-registration contract. This remains static evidence; the callbacks have not been observed executing after the fix.
+
+### MFC CWinApp constructor provider inventory
+
+MFC `CWinApp` constructor `0x5f408201` is ordinal #561. Its helper path calls these imported APIs:
+
+- `KERNEL32!GetCurrentThread`, IAT `0x5f4cf2a4`, callsite `0x5f408246`.
+- `KERNEL32!GetCurrentThreadId`, IAT `0x5f4cf240`, callsite `0x5f40824f`.
+- `USER32!GetCursorPos`, IAT `0x5f4cf688`, callsite `0x5f408339`.
+
+The current runtime has explicit providers for all three. `GetCursorPos` is registered as `InternalProvider::UserGetCursorPos` at guest trampoline `0x7ffe0134`, stdcall with one argument. The provider writes an eight-byte zero POINT and returns zero. The inspected MFC constructor does not test the BOOL return; it proceeds after the call. Do not change this provider based only on this path.
+
+**Test coverage gap:** `mfc_dll_attach_and_pre_initapplication_imports_have_explicit_providers` in `runtime/src/dispatch.rs` includes `GetCurrentThread` and `GetCurrentThreadId`, but does not include `USER32!GetCursorPos`, despite the MFC CWinApp constructor calling it during the final `_initterm` callback. Add `("USER32.dll", "GetCursorPos", InternalProvider::UserGetCursorPos)` to that expected-provider list. This is a test-only inventory correction; the provider already exists. No implementation change is indicated by the static evidence.
+
+### Exact MFC InitApplication dispatch
+
+The Recoil final app vtable at `0x004d09e0` has slot +0x8c = `0x004c5cfc`. That address is a six-byte import thunk:
+
+```asm
+004c5cfc: ff 25 20 c2 4c 00    jmp dword ptr [0x004cc220]
+```
+
+The IAT slot `0x004cc220` is MFC42 ordinal #3922. In the exact retail MFC42 export table, ordinal #3922 resolves to RVA `0x882f`, VA `0x5f40882f`. This is the MFC `CWinApp::InitApplication` implementation called by AfxWinMain at `0x5f40876d`; it is not a Recoil-owned implementation in the EXE. The first Recoil-owned application callback remains `InitInstance` at `0x0042e520` (vtable +0x58).
+
+The MFC `InitApplication` body at `0x5f40882f`:
+
+1. Reads `0x5f4cdc00`, which lies in MFC42 `.data` virtual zero-fill (section VirtualSize `0x6fdc`, raw size `0x3e00`; RVA `0xcdc00` is beyond the raw-data extent). Its mapped initial value is therefore zero.
+2. Reads `[this+0x84]`. MFC `CWinApp` constructor `0x5f408201` explicitly zeroes this field at `0x5f40827f`. The Recoil constructor invokes that base constructor through thunk `0x004c5e64` (MFC ordinal #561) and does not overwrite +0x84 in the inspected constructor path.
+3. With both values zero, clears MFC global `0x5f4c9438` and returns `EAX=1` at `0x5f408862..0x5f408865`.
+
+Thus the statically expected path is: AfxWinMain `0x5f408743` -> Recoil vtable thunk `0x004c5cfc` -> MFC body `0x5f40882f` -> return to `0x5f408773` with TRUE -> dispatch Recoil `InitInstance` at `0x0042e520`. The default InitApplication body has no external import calls on this path. Do not add a fake Recoil InitApplication implementation or API provider to make it pass.
+
+The existing MFC trace resolves the one-hop thunk and reports `resolved=0x5f40882f`; the control-flow trace should independently show the indirect jump from `0x004c5cfc` to `0x5f40882f`. A callback-return event at `0x5f408773` with EAX=1 is the useful live confirmation before expecting the `InitInstance` dispatch at `0x5f40877b`.
+
+### Next research/implementation checkpoint
+
+- First validate the C7 fix locally; do not use CI.
+- Confirm the two final MFC word-store callbacks complete, followed by the CWinApp constructor/destructor registration callback.
+- Add the missing `GetCursorPos` entry to the MFC startup provider-inventory regression (provider already registered).
+- Then verify live MFC InitApplication return and Recoil InitInstance entry. No game-boot claim until InitInstance and Run are actually observed.
