@@ -4370,3 +4370,37 @@ The first empty-queue Run path reaches WaitMessage. Its provider intentionally r
 Next: trace the internal queue producer/consumer and determine what initial message/window event is expected after InitInstance. Design a bounded host event source only after the event contract is grounded. The vtable+0x70 cleanup path is not a startup callback; focus on the empty-queue path and the MFC ordinal-5307 PumpMessage path.
 
 No local cargo fmt, cargo test, cargo build, CI, guest archive load, MFC attach, InitApplication, InitInstance, or Run execution has been performed. No boot claim. Keep CI disabled and do not touch main, retail files, Wine prefix, saves, or registry.
+
+
+## Continuation update — DirectPlay COM dependency discovered in Run (2026-12-21)
+
+**Latest research-doc commit:** 26b531e2851236579c604dfa8c3c603deeb3990c — docs: map DirectPlay Run polling dependency [skip ci].  
+**Latest provider-test commit remains:** de7fdebea87254aa92018d8bf7e529de353cf7b1 — test: cover Recoil Run message-loop providers [skip ci].
+
+### DirectPlay COM identity confirmed from the uploaded redistributable
+
+The uploaded DirectX 6 redistributable contains DPLAYX.DLL, DPLAY.DLL, and DPLAY.INF. DPLAY.INF registers:
+- CLSID_DirectPlay: {D1EB6D20-8923-11D0-9D97-00A0C90A43CB}, InprocServer32=dplayx.dll.
+- The retail EXE's IID bytes at 0x4d2bc8 are IID_IDirectPlay4A: {0AB1C531-4745-11D1-A7A1-0000F803ABFC}.
+- The retail EXE's CLSID bytes at 0x4d2bd8 match CLSID_DirectPlay.
+
+Function 0x00489d00 calls CoInitialize and CoCreateInstance(CLSID_DirectPlay, NULL, CLSCTX_INPROC_SERVER, IID_IDirectPlay4A, &object). On success it stores the interface pointer at 0x0056aaf0 and sets flag 0x0056aa28. This initializer is called from 0x00430d80 and 0x004404d0; the call path proving whether either runs before the first Run iteration is still unresolved.
+
+### DirectPlay polling in Run
+
+Run's no-window-message helper 0x0048ae70 checks 0x0056aa28. If initialized, it calls IDirectPlay4A::Receive through vtable offset 0x64. The IDirectPlay4A declaration confirms this method signature:
+`Receive(LPDPID lpidFrom, LPDPID lpidTo, DWORD dwFlags, LPVOID lpData, LPDWORD lpdwDataSize)`.
+The retail call supplies DPRECEIVE_ALL (1), global data buffer 0x0056ab3c, and local output pointers. It handles DPERR_NOMESSAGES (0x8877001e) by resizing the buffer with realloc. This is DirectPlay/network polling, separate from USER32 window messages.
+
+**Important unresolved precondition:** if 0x0056aa28 is zero, 0x48ae70 returns early without producing the ECX consumed by the immediately following 0x00443140 call. That helper reads [ECX+0xc8]. Determine the actual ECX value and queue-object ownership from the complete call path; do not assume the poll is a no-op.
+
+The current OLE32 provider fails closed for unknown COM classes and does not instantiate DirectPlay. The redistributable includes DPLAYX.DLL, but the runtime has no DirectPlay COM object or network transport.
+
+### Next work
+
+1. Trace whether 0x430d80 or 0x4404d0 is invoked before Run and therefore creates the DirectPlay object.
+2. Trace the 0x48ae70 -> 0x443140 register/queue ownership and the role of global 0x56add4.
+3. If DirectPlay is required before Run can proceed, implement only the narrow observed DirectPlay4A COM surface (initially Receive + empty-queue DPERR_NOMESSAGES, correct vtable and reference lifetime), with focused tests. Do not implement or claim full networking.
+4. Keep the separate USER32 WaitMessage boundary: even after DirectPlay polling works, the empty window-message queue still requires a bounded host event source or an explicit headless stop.
+
+No local cargo fmt, cargo test, cargo build, CI, guest archive load, MFC attach, InitApplication, InitInstance, or Run execution has been performed. No boot claim. Keep CI disabled and do not touch main, retail files, Wine prefix, saves, or registry.
