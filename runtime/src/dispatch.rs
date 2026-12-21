@@ -380,6 +380,13 @@ pub struct DdrawPalette {
     pub flags: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DdrawSurfaceDc {
+    hdc: u32,
+    bitmap: u32,
+    staging_pixels: u32,
+}
+
 #[derive(Debug)]
 pub struct DdrawState {
     pub display_width: u32,
@@ -391,6 +398,7 @@ pub struct DdrawState {
     pub next_palette_handle: u32,
     pub primary: u32,
     pub views: BTreeMap<u32, u32>,
+    surface_dcs: BTreeMap<u32, DdrawSurfaceDc>,
 }
 
 impl Default for DdrawState {
@@ -405,6 +413,7 @@ impl Default for DdrawState {
             next_palette_handle: 0x7300_0000,
             primary: 0,
             views: BTreeMap::new(),
+            surface_dcs: BTreeMap::new(),
         }
     }
 }
@@ -1796,6 +1805,264 @@ fn ddraw_pitch(width: u32, bpp: u32) -> Result<u32, DispatchError> {
         .ok_or_else(|| DispatchError::GuestIo("surface pitch overflow".into()))?
         / 32
         * 4)
+}
+
+fn ddraw_surface_to_bgra(
+    io: &mut dyn GuestIo,
+    surface: &DdrawSurface,
+    palette: Option<&DdrawPalette>,
+) -> Result<Vec<u8>, DispatchError> {
+    let bytes_per_pixel = ddraw_bpp_bytes(surface.bpp)? as usize;
+    let row_bytes = (surface.width as usize)
+        .checked_mul(bytes_per_pixel)
+        .ok_or_else(|| DispatchError::GuestIo("surface row size overflow".into()))?;
+    let pitch = if surface.pitch == 0 {
+        ddraw_pitch(surface.width, surface.bpp)? as usize
+    } else {
+        surface.pitch as usize
+    };
+    if pitch < row_bytes || surface.pixels == 0 {
+        return Err(DispatchError::GuestIo(
+            "invalid DirectDraw surface backing store".into(),
+        ));
+    }
+    let raw_len = pitch
+        .checked_mul(surface.height as usize)
+        .ok_or_else(|| DispatchError::GuestIo("surface buffer size overflow".into()))?;
+    let raw = io
+        .read_bytes(surface.pixels, raw_len)
+        .map_err(DispatchError::GuestIo)?;
+    let output_len = (surface.width as usize)
+        .checked_mul(surface.height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| DispatchError::GuestIo("GDI staging buffer size overflow".into()))?;
+    let mut output = vec![0u8; output_len];
+    for y in 0..surface.height as usize {
+        for x in 0..surface.width as usize {
+            let src = y * pitch + x * bytes_per_pixel;
+            let (b, g, r) = match surface.bpp {
+                8 => {
+                    let index = raw[src] as usize;
+                    let entry = palette
+                        .and_then(|palette| palette.entries.get(index))
+                        .copied()
+                        .unwrap_or_else(|| {
+                            let value = raw[src] as u32;
+                            value | (value << 8) | (value << 16)
+                        });
+                    (
+                        ((entry >> 16) & 0xff) as u8,
+                        ((entry >> 8) & 0xff) as u8,
+                        (entry & 0xff) as u8,
+                    )
+                }
+                16 => {
+                    let value = u16::from_le_bytes([raw[src], raw[src + 1]]);
+                    let red = ((value >> 11) & 0x1f) as u8;
+                    let green = ((value >> 5) & 0x3f) as u8;
+                    let blue = (value & 0x1f) as u8;
+                    (
+                        (blue << 3) | (blue >> 2),
+                        (green << 2) | (green >> 4),
+                        (red << 3) | (red >> 2),
+                    )
+                }
+                24 | 32 => (raw[src], raw[src + 1], raw[src + 2]),
+                other => {
+                    return Err(DispatchError::GuestIo(format!(
+                        "unsupported DirectDraw GetDC depth {other}"
+                    )))
+                }
+            };
+            let dst = (y * surface.width as usize + x) * 4;
+            output[dst..dst + 4].copy_from_slice(&[b, g, r, 0xff]);
+        }
+    }
+    Ok(output)
+}
+
+fn ddraw_bgra_to_surface(
+    io: &mut dyn GuestIo,
+    surface: &DdrawSurface,
+    bgra: &[u8],
+    palette: Option<&DdrawPalette>,
+) -> Result<(), DispatchError> {
+    let bytes_per_pixel = ddraw_bpp_bytes(surface.bpp)? as usize;
+    let row_bytes = (surface.width as usize)
+        .checked_mul(bytes_per_pixel)
+        .ok_or_else(|| DispatchError::GuestIo("surface row size overflow".into()))?;
+    let pitch = if surface.pitch == 0 {
+        ddraw_pitch(surface.width, surface.bpp)? as usize
+    } else {
+        surface.pitch as usize
+    };
+    if pitch < row_bytes || surface.pixels == 0 {
+        return Err(DispatchError::GuestIo(
+            "invalid DirectDraw surface backing store".into(),
+        ));
+    }
+    let expected = (surface.width as usize)
+        .checked_mul(surface.height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| DispatchError::GuestIo("GDI staging buffer size overflow".into()))?;
+    if bgra.len() < expected {
+        return Err(DispatchError::GuestIo(
+            "GDI staging buffer is shorter than the DirectDraw surface".into(),
+        ));
+    }
+    let output_len = pitch
+        .checked_mul(surface.height as usize)
+        .ok_or_else(|| DispatchError::GuestIo("surface buffer size overflow".into()))?;
+    let mut output = vec![0u8; output_len];
+    for y in 0..surface.height as usize {
+        for x in 0..surface.width as usize {
+            let src = (y * surface.width as usize + x) * 4;
+            let b = bgra[src];
+            let g = bgra[src + 1];
+            let r = bgra[src + 2];
+            let dst = y * pitch + x * bytes_per_pixel;
+            match surface.bpp {
+                8 => {
+                    let index = if let Some(palette) = palette {
+                        palette
+                            .entries
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, entry)| {
+                                let pr = (**entry & 0xff) as i32;
+                                let pg = ((**entry >> 8) & 0xff) as i32;
+                                let pb = ((**entry >> 16) & 0xff) as i32;
+                                let dr = pr - r as i32;
+                                let dg = pg - g as i32;
+                                let db = pb - b as i32;
+                                dr * dr + dg * dg + db * db
+                            })
+                            .map(|(index, _)| index)
+                            .unwrap_or(0)
+                    } else {
+                        ((r as u16 + g as u16 + b as u16) / 3) as usize
+                    };
+                    output[dst] = index.min(255) as u8;
+                }
+                16 => {
+                    let value = (((r as u16 >> 3) << 11)
+                        | ((g as u16 >> 2) << 5)
+                        | (b as u16 >> 3))
+                        .to_le_bytes();
+                    output[dst..dst + 2].copy_from_slice(&value);
+                }
+                24 => output[dst..dst + 3].copy_from_slice(&[b, g, r]),
+                32 => output[dst..dst + 4].copy_from_slice(&[b, g, r, bgra[src + 3]]),
+                other => {
+                    return Err(DispatchError::GuestIo(format!(
+                        "unsupported DirectDraw ReleaseDC depth {other}"
+                    )))
+                }
+            }
+        }
+    }
+    io.write_bytes(surface.pixels, &output)
+        .map_err(DispatchError::GuestIo)
+}
+
+fn ddraw_surface_get_dc(
+    crt: &mut CrtState,
+    io: &mut dyn GuestIo,
+    surface_handle: u32,
+) -> Result<u32, DispatchError> {
+    if let Some(existing) = crt.ddraw.surface_dcs.get(&surface_handle).cloned() {
+        let Some(mut surface) = crt.ddraw.surfaces.get(&surface_handle).cloned() else {
+            return Err(DispatchError::GuestIo(
+                "DirectDraw surface DC refers to a missing surface".into(),
+            ));
+        };
+        surface.dc_count = surface.dc_count.saturating_add(1);
+        crt.ddraw.surfaces.insert(surface_handle, surface);
+        return Ok(existing.hdc);
+    }
+    let Some(surface) = crt.ddraw.surfaces.get(&surface_handle).cloned() else {
+        return Err(DispatchError::GuestIo("invalid DirectDraw surface".into()));
+    };
+    let palette = crt.ddraw.palettes.get(&surface.palette).cloned();
+    let bgra = ddraw_surface_to_bgra(io, &surface, palette.as_ref())?;
+    let staging_size = u32::try_from(bgra.len())
+        .map_err(|_| DispatchError::GuestIo("GDI staging buffer exceeds 4 GiB".into()))?;
+    let staging_pixels = io.allocate(staging_size).map_err(DispatchError::GuestIo)?;
+    if let Err(error) = io.write_bytes(staging_pixels, &bgra) {
+        let _ = io.free(staging_pixels);
+        return Err(DispatchError::GuestIo(error));
+    }
+    let bitmap = gdi_next_handle(crt);
+    let hdc = gdi_next_handle(crt);
+    crt.gdi_objects.insert(
+        bitmap,
+        GdiObject::Bitmap(GdiBitmap {
+            width: surface.width as i32,
+            height: surface.height as i32,
+            bpp: 32,
+            pixels: staging_pixels,
+        }),
+    );
+    crt.gdi_objects.insert(
+        hdc,
+        GdiObject::Dc(GdiDc {
+            bitmap,
+            hwnd: 0,
+            is_window_dc: false,
+            font: 0,
+            text_color: 0,
+            bk_color: 0x00ff_ffff,
+            bk_mode: 2,
+        }),
+    );
+    crt.ddraw.surface_dcs.insert(
+        surface_handle,
+        DdrawSurfaceDc {
+            hdc,
+            bitmap,
+            staging_pixels,
+        },
+    );
+    let mut surface = surface;
+    surface.dc_count = 1;
+    crt.ddraw.surfaces.insert(surface_handle, surface);
+    Ok(hdc)
+}
+
+fn ddraw_surface_release_dc(
+    crt: &mut CrtState,
+    io: &mut dyn GuestIo,
+    surface_handle: u32,
+    hdc: u32,
+) -> Result<u32, DispatchError> {
+    let Some(mut surface) = crt.ddraw.surfaces.get(&surface_handle).cloned() else {
+        return Ok(DDERR_INVALIDOBJECT);
+    };
+    let Some(dc) = crt.ddraw.surface_dcs.get(&surface_handle).cloned() else {
+        return Ok(DDERR_INVALIDPARAMS);
+    };
+    if dc.hdc != hdc || surface.dc_count == 0 {
+        return Ok(DDERR_INVALIDPARAMS);
+    }
+    let next_count = surface.dc_count - 1;
+    if next_count == 0 {
+        let size = (surface.width as usize)
+            .checked_mul(surface.height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or_else(|| DispatchError::GuestIo("GDI staging buffer size overflow".into()))?;
+        let bgra = io
+            .read_bytes(dc.staging_pixels, size)
+            .map_err(DispatchError::GuestIo)?;
+        let palette = crt.ddraw.palettes.get(&surface.palette).cloned();
+        ddraw_bgra_to_surface(io, &surface, &bgra, palette.as_ref())?;
+        crt.gdi_objects.remove(&dc.hdc);
+        crt.gdi_objects.remove(&dc.bitmap);
+        crt.ddraw.surface_dcs.remove(&surface_handle);
+        io.free(dc.staging_pixels).map_err(DispatchError::GuestIo)?;
+    }
+    surface.dc_count = next_count;
+    crt.ddraw.surfaces.insert(surface_handle, surface);
+    Ok(DD_OK)
 }
 
 fn ddraw_pixel_format(bpp: u32) -> [u32; 7] {
