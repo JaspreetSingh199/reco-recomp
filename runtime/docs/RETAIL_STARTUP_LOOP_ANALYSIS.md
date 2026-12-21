@@ -620,3 +620,23 @@ A raw archive-string pass over the uploaded retail asset packs confirms that the
 - All five supplied texture packs expose the `M1` group marker at the same directory offset `0x2026), consistent with the previously established shared 576-name texture directory.
 
 This proves the supplied packs contain the exact named resources expected by the static game-screen initializer. It does not yet prove that the runtime's file/path resolver successfully opens the packs or that every required mission dependency is present. The opt-in `RECOIL_FILE_TRACE` will provide that evidence in the next local run.
+
+
+## Additional first-campaign dependency: support/initm%d.gw — static disassembly
+
+A deeper pass over the full retail PE mapping found an earlier campaign-specific file lookup inside `0x00417810), before the `m%d.gs` / `m%d_zbd.gs` resource-group selection:
+
+1. The function normalizes `state +0xdc` (campaign selector) to 1 if it is zero.
+2. It formats the path `support\\initm%d.gw` using that selector. The format string is at `0x004db034`; for C1 the resulting path is `support\\initm1.gw`.
+3. It passes that path to the file/resource object at `0x004edb78` through `0x004c1500`.
+4. The `0x004c1500` path checks the object's cached/resource-backed path first. On the uncached path it calls the retail import `MSVCRT!fopen` at IAT VA `0x004cc5b8` with mode `"r"` (mode string at `0x004df81c`), then queries file length/metadata and hands the stream to the parser/loader.
+5. Only after this step does `0x00417810` format `m%d.gs` or `m%d_zbd.gs`, build the `M%d` group name, and resolve `world1`, `camera1`, `window1`, and `display`.
+
+This makes `support\\initm1.gw` a concrete first-campaign dependency to check before blaming the ZBD packs. It is not one of the named entries previously found in `gamez.zbd`, `anim.zbd), or `zrdr.zbd`; those packs are separate resource containers. The uploaded InstallShield `data1.cab` is not unpacked here, so a raw-string miss in that cabinet is not evidence that the file is absent from the installer.
+
+The runtime's opt-in `RECOIL_FILE_TRACE=1` already instruments `fopen`, so the next local trace should show either:
+
+- `CRT_FOPEN path="support\\initm1.gw" mode="r"` with the resolved host path; or
+- `CRT_FOPEN_MISSING path="support\\initm1.gw" mode="r"`.
+
+If it is missing, first establish whether the retail installation contains `support/initm1.gw` and whether the probe's asset root/current-directory mapping exposes the installed `support` directory. Do not synthesize the file or bypass the loader. The resource-group and ZRD lookups happen later in this same initializer.
