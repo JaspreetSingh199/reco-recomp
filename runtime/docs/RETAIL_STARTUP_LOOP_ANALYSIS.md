@@ -804,7 +804,7 @@ The embedded type library's IChat method order identifies the retail vtable call
 - Slot +0x18 is the fourth custom method, `RequestChannelCreate`. Recoil calls it at `0x00440123`, passing 1 and the value at `0x004f53c8`.
 - Slot +0x58 is the twentieth custom method, `GetGametypeInfo`. Recoil calls it at `0x004401b8), passing EBP.
 
-The outer wrappers are `0x100028a5` and `0x10002ada`; they forward to inner-object slots +0x28 and +0x64. IChat slot +0x10 (`RequestConnection`) is `0x10002749`: it allocates a 0x65c0-byte inner object, constructs it through `0x10006358`, stores it at interface this+0x0c, and calls inner slot +0x20. Constructor `0x10006358` installs inner vtable `0x1001b5a0`. Inner targets +0x28 and +0x64 are `0x10006ba9` and `0x100077bc`; they update Chat object/UI state. Their full signatures and side effects remain open. They are not DownloadFile/Abort.
+The outer wrappers are `0x100028a5` and `0x10002ada`; they forward to inner-object slots +0x28 and +0x64. IChat slot +0x10 is `0x10002749`: it allocates a 0x65c0-byte inner object, constructs it through `0x10006358`, stores it at interface this+0x0c, and calls inner slot +0x20. This is the candidate RequestConnection/setup path, but its public method name and signature still need typelib descriptor confirmation. Constructor `0x10006358` installs inner vtable `0x1001b5a0`. Inner target +0x28 (`0x10006ba9`) sends LIST / RequestChannelList; inner target +0x64 (`0x100077bc`) sends USERIP / RequestUserIP. Their complete parameter types and side effects remain open.
 
 ### IChatEvent connection point
 
@@ -828,7 +828,7 @@ Existing WOLAPI_DOWNLOAD_* diagnostics are legacy labels for this Chat object. R
 ### Next tasks
 
 1. Resolve the MFC message-map entry and all callers of 0x0043dcd0.
-2. Decode typelib signatures for RequestConnection, RequestChannelCreate, GetGametypeInfo; trace inner targets 0x10006ba9 and 0x100077bc.
+2. Decode typelib signatures for RequestConnection, RequestChannelList, and RequestUserIP; confirm parameter types and map remaining IChat slots without assuming string-pool order.
 3. Map the actual connection-point implementation and the 30 IChatEvent callbacks, including argument layouts.
 4. Implement explicit ole32/Chat behavior only after those contracts are defined. Keep unsupported activation and online operations fail-closed.
 
