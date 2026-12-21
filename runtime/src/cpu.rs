@@ -30,6 +30,7 @@ pub enum StopReason {
     StepLimit,
     MessageQueueEmpty,
     UnsupportedOpcode { address: u32, opcode: u8 },
+    GuestCallReturned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3094,6 +3095,18 @@ impl Cpu {
         slots: &BTreeMap<u32, ImportIdentity>,
         crt: &mut CrtState,
     ) -> Result<StopReason, String> {
+        self.run_with_dispatch_until(mapped, max_steps, registry, slots, crt, None)
+    }
+
+    pub fn run_with_dispatch_until(
+        &mut self,
+        mapped: &mut MappedImage,
+        max_steps: usize,
+        registry: &GuestCallRegistry,
+        slots: &BTreeMap<u32, ImportIdentity>,
+        crt: &mut CrtState,
+        stop_at_eip: Option<u32>,
+    ) -> Result<StopReason, String> {
         let trace = std::env::var_os("RECOIL_EIP_TRACE").is_some();
         // Retail MFC42 AfxWinMain calls CWinApp::InitApplication (+0x8c),
         // InitInstance (+0x58), then Run (+0x5c). Resolve each target from the
@@ -3109,6 +3122,9 @@ impl Cpu {
         let mut initial_animation_controller_before = 0u32;
         let mut last_com_create_hresult = 0u32;
         for _ in 0..max_steps {
+            if stop_at_eip == Some(self.state.eip) {
+                return Ok(StopReason::GuestCallReturned);
+            }
             let before_eip = self.state.eip;
             if mfc_trace {
                 match before_eip {
@@ -4137,6 +4153,52 @@ impl Cpu {
             eprintln!("TRACE_COUNTS {trace_counts:?}");
         }
         Ok(StopReason::StepLimit)
+    }
+
+    fn call_guest_stdcall(
+        &mut self,
+        mapped: &mut MappedImage,
+        target: u32,
+        arguments: &[u32],
+        max_steps: usize,
+        registry: &GuestCallRegistry,
+        slots: &BTreeMap<u32, ImportIdentity>,
+        crt: &mut CrtState,
+    ) -> Result<u32, String> {
+        let return_address = self.state.eip;
+        mapped
+            .read_executable_va(target, 1)
+            .map_err(|error| format!("guest DLL entrypoint {target:#010x} is not executable: {error}"))?;
+        mapped
+            .read_executable_va(return_address, 1)
+            .map_err(|error| format!("guest DLL return boundary {return_address:#010x} is not executable: {error}"))?;
+        let original_esp = self.state.esp;
+        for argument in arguments.iter().rev() {
+            self.push(*argument)?;
+        }
+        self.push(return_address)?;
+        self.state.eip = target;
+        let stop = self.run_with_dispatch_until(
+            mapped,
+            max_steps,
+            registry,
+            slots,
+            crt,
+            Some(return_address),
+        )?;
+        if stop != StopReason::GuestCallReturned {
+            return Err(format!(
+                "guest DLL entrypoint {target:#010x} did not return normally: {stop:?} at {:#010x}",
+                self.state.eip
+            ));
+        }
+        if self.state.esp != original_esp {
+            return Err(format!(
+                "guest DLL entrypoint {target:#010x} violated stdcall stack cleanup: ESP {:#010x}, expected {original_esp:#010x}",
+                self.state.esp
+            ));
+        }
+        Ok(self.state.eax)
     }
 
     pub fn read_guest_u32(&self, address: u32) -> Result<u32, String> {
