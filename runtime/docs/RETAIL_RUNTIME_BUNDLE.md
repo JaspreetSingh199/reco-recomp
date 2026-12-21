@@ -329,3 +329,21 @@ The current `probe_file` path does more than map MFC42: after binding imports an
 ## Launcher patch behavior caveat (2026-12-21)
 
 The 73 KB launcher references `Patchw32.dll`, `RTPatchApply32@12`, and a `patches\\*.%s` search pattern before it starts the configured `.dat` payload. No patch archive/file was found in the supplied Westwood tarball; the supplied cabinet contains the base software and 3Dfx payloads. This does not rule out updates already applied in the user's installed directory or downloaded later by the launcher. Consequently, the raw cabinet payload's vtable bytes are authoritative only for that base payload; the installed `recoil.dat` hash remains necessary to determine whether a patch changed the callback path.
+
+## Retail MSVCRT __dllonexit allocation-growth semantics (2026-12-21)
+
+The exact redistributable MSVCRT was extracted from the supplied `REDIST.tar.gz` and inspected read-only:
+
+- SHA-256: `e11e3ede579dddca1f8b7507d51f4ec13bcb419b1ab9b6e993fb7acfe5200553`.
+- Image base: `0x78000000`.
+- `__dllonexit`: export ordinal 86, RVA `0x361a`, VA `0x7800361a`.
+
+Disassembly of `0x7800361a` establishes the table growth contract:
+- Reads `*begin`, calls the CRT allocation-size helper (the `_msize` path), and computes used bytes as `*end - *begin`.
+- If allocation capacity is greater than used bytes, appends the callback and advances `*end` by four.
+- Otherwise requests `capacity + 0x10` bytes through the CRT reallocation helper, copies/retains the existing table, updates `*end` to the new base plus used bytes and updates `*begin` to the new base, then appends the callback.
+- With both pointers initially null, the zero-capacity path requests a 16-byte allocation. The function returns the callback pointer and uses plain `ret`, consistent with cdecl rather than callee argument cleanup.
+
+The guest provider initially used a conservative 0x80-byte first allocation and geometric doubling. Commit `7579fea9c7db0af67f134d12f5902fa1047939ce` changes that policy to match the retail `+0x10` growth increments while preserving the runtime's guest-owned allocation/copy/free model (the provider does not pass host pointers into guest memory). The existing growth test now asserts an 8-byte table grows to 0x18 bytes; the null-table test asserts the first allocation is 0x10 bytes.
+
+This is a source-level correction based on exact retail MSVCRT disassembly. It has not been formatted, compiled, or tested locally; no CI or guest execution was run. It does not establish the MFC42 DLL attach path or Recoil callback reachability.
