@@ -5406,3 +5406,54 @@ Scope and caveats:
 - `74dafe3226e6c67f33e7f9e66a46f737e76fde28` — validate destination surface backing storage/pitch and checked address arithmetic before writing GDI blit rows.
 
 - `0ad7658308b4bd7b7f62ae490001beb4584fd5e3` — reject GDI destination row offsets that cannot be represented in the guest 32-bit address space before adding them to the surface pointer.
+
+
+## Retail root archive recovery and natural AVI-to-menu fallback — 2026-12-21
+
+### Reconstructed the actual retail asset layout
+
+The uploaded standalone `zrdr.zbd` is the Mission 1 archive, not the shared root archive. The root archive was recovered from InstallShield `data1.cab`, file entry 95, path `zbd/zrdr.zbd`.
+
+Validated extraction facts:
+- Root `zbd/zrdr.zbd`: 794,432 bytes, SHA-256 `72affea4bdffde5e841d853d177d24ae0aa5baf8e541f9f73901b7872796ac68`.
+- Its trailer is DWORD version=1 followed by DWORD member_count=127; the index starts at EOF - (127 * 0x94 + 8). This corrects the earlier handoff's reversed trailer-word order.
+- The index contains `detail.zrd` at offset `0x8a48`, length 2,190, and `fmv.zrd` at offset `0x92d6`, length 1,791.
+- The root `fmv.zrd` INTRO script contains `PLAYAVI zipperlogo.avi` and `PLAYAVI intro_01.avi`, followed by blur/demo/show-image/wait actions.
+- The uploaded Video archive contains both AVI files. ffprobe identifies zipperlogo as Cinepak and intro_01 as Indeo5, both 320x240 at 30 fps; intro_01 duration is about 71.7 seconds. FFmpeg can decode frames on the analysis host.
+- The extracted Recoil.exe from data1.cab is byte-identical to the separately uploaded Recoil.exe: SHA-256 `22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0`.
+- A reconstructed working asset tree exists in the current analysis workspace at `/mnt/data/RecoilRetail`, including root ZBDs, Mission 1 ZBDs/textures, messages.dll, sound archives, and the Video folder. It is not part of the Git repository.
+
+InstallShield format reference: https://github.com/twogood/unshield (MIT license). I used its published CAB structure as a reference while writing a small one-off Python extractor; no Unshield source code was copied into the runtime or committed. Preserve attribution if the extraction helper is later committed or redistributed.
+
+### Static proof of the retail AVI failure fallback
+
+Disassembly of the exact uploaded retail Recoil.exe establishes a useful natural path to the menu:
+
+1. `0x463ef0` initializes the video player, clears its stream field, and calls `AVIFIL32!AVIStreamOpenFromFileA` for FOURCC `vids` (mode `0x10`).
+2. If the call returns nonzero, the guest branches at `0x463f17` to its own error/log path at `0x463fb5`, calls `AVIFileExit` at `0x463fc7`, and returns at `0x463fd1`. This is before the player-active/controller state is established; the controller pointer remains null.
+3. The shared update routine at `0x463000` checks that controller pointer at `this+0x1c`; if null, it returns zero.
+4. The default-screen update callback at `0x42eac0` calls `0x4630e0`; when the result is zero, it calls the real manager enqueue routine `0x443160` with the candidate object at `0x004f3e70` — the retail main-menu candidate.
+5. Therefore, a clean AVI-open failure lets the guest's own fallback logic enqueue the menu. This does not write the screen index, call the screen callback directly, or fabricate a manager event.
+
+### Implemented graceful multimedia providers
+
+Commits on `runtime/v0-bootstrap`:
+- `c26282d61db16e10af2111b95abeac1be1095203` — add WINMM optional audio/MCI providers, AVIFIL32 lifecycle/open/read fallbacks, and MSVFW32 codec fail-closed providers.
+- `8367a4f8ee6fb3e135043891ff5cec4cb867ab0e` — register these providers only when the corresponding native modules are not supplied.
+- `0b2a74c2857b61a00768b26b4d211411227ccf92`, `bd6918e16d6fc20e2642d559a6b514f068ec56e5`, `fec93fad36509528a97892611af191dd6e033939`, `d5eb7de29f02f6e50bf9abd616c6cb3bbf1201e7`, `5213eb961d266575882d9a6bb0d1843b95e4d6f9`, `93146634ad79204c11f4518f73ebd82223ccbc8c`, `632c0c3f33e754141756dd257cbddbdecb46e786`, and `013d5cd99dad1940f26ce06bb025f198aa63e588` — ABI tests, null output stream handling, argument-order correction, MCI error-string coverage, import coverage, and AVI-specific error codes.
+
+Behavior:
+- WINMM timeGetTime is monotonic host elapsed milliseconds.
+- MCI and AUX audio-device calls report unavailable/invalid device results; no CD-audio device or auxiliary mixer is fabricated.
+- AVIFileInit/Exit are no-ops. AVIStreamOpenFromFileA clears the output stream and returns AVIERR_UNSUPPORTED when the referenced file exists, or AVIERR_FILEOPEN when missing. This deliberately disables intro AVI playback while allowing the guest's null-controller fallback to execute.
+- Remaining AVIFIL32 stream operations fail closed; MSVFW32 codec lookup reports no codec and decode calls fail closed. This is not AVI playback support.
+
+### Validation boundary
+
+All changes remain source-reviewed. No cargo fmt, compile, unit test execution, release build, retail execution, screenshot, or CI was run. The current next probe must use the reconstructed root archive and Video folder, set `RECOIL_AVI_TRACE=1`, `RECOIL_WINDOW_TRACE=1`, and the existing retail trace, then confirm:
+- AVI open failure follows the guest error branch.
+- `0x463000` returns zero because the controller pointer is null.
+- `0x42eac0` enqueues `0x004f3e70` through `0x443160`.
+- the manager drains the event, accepts the main-menu candidate, stores a valid screen index, and the framebuffer shows the actual retail menu.
+
+Do not claim menu boot until those runtime conditions and the visible menu are confirmed. If the natural fallback does not complete, implement the next missing guest dependency from the trace; do not force the manager's screen index or call the callback directly.
