@@ -3530,10 +3530,19 @@ impl Cpu {
                     );
                 }
                 if eip == 0x0042_e5cb {
+                    let wndclass = self.state.esp.wrapping_add(0x1c);
+                    let class_name = rd(wndclass.wrapping_add(0x24));
                     eprintln!(
-                        "DEFAULT_SCREEN_RESOURCE_GATE result={:#010x} manager={:#010x} candidate={:#010x} candidate_vtable={:#010x}",
+                        "DEFAULT_SCREEN_CLASS_REGISTER result={:#010x} manager={:#010x} wndclass={wndclass:#010x} style={:#010x} wndproc={:#010x} instance={:#010x} icon={:#010x} cursor={:#010x} background={:#010x} class_name_ptr={class_name:#010x} class_name_word={:#010x} candidate={:#010x} candidate_vtable={:#010x}",
                         self.state.eax,
                         self.state.esi,
+                        rd(wndclass),
+                        rd(wndclass.wrapping_add(4)),
+                        rd(wndclass.wrapping_add(16)),
+                        rd(wndclass.wrapping_add(20)),
+                        rd(wndclass.wrapping_add(24)),
+                        rd(wndclass.wrapping_add(28)),
+                        rd(class_name),
                         self.state.esi.wrapping_add(0x1a0),
                         rd(self.state.esi.wrapping_add(0x1a0))
                     );
