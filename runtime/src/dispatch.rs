@@ -9849,7 +9849,6 @@ mod tests {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_crt(&mut registry).unwrap();
         register_bootstrap_kernel32(&mut registry).unwrap();
-        register_bootstrap_msvcrt50(&mut registry).unwrap();
         register_bootstrap_user32(&mut registry).unwrap();
 
         let expected = [
