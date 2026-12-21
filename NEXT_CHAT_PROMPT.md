@@ -3634,31 +3634,31 @@ Tests added: Recoil InitInstance provider inventory, UnregisterClassA live-windo
 
 ## Current continuation checkpoint — 2026-12-21 (supersedes older startup/CI notes)
 
-Repository: `JaspreetSingh199/reco-recomp`, branch `runtime/v0-bootstrap`. Never touch `main`. User has explicitly stopped CI because GitHub minutes are unavailable. Do not trigger, retry, or request Actions. Keep `[skip ci]` on any necessary remote commits. Historical "check CI" notes above are superseded by this current rule.
+Repository: JaspreetSingh199/reco-recomp, branch runtime/v0-bootstrap. Never touch main. User has explicitly stopped CI because GitHub minutes are unavailable. Do not trigger, retry, or request Actions. Keep [skip ci] on any necessary remote commits. Historical "check CI" notes above are superseded by this current rule.
 
 ### Correct current Recoil startup path
 
-- Global app object: `0x004f3ca8).
-- CRT global initializer: `0x0042de20 -> 0x0042de30 -> 0x0042dfa0`.
-- Complete constructor wrapper `0x0042dfa0) calls inner constructor `0x00442c70), constructs embedded members, then writes final app vtable `0x004d09e0) at `0x0042e043). `0x004d2020) is only an intermediate construction vtable.
-- MFC base constructor stores the app pointer in the current thread-state wrapper at `[wrapper+4]`.
-- MFC AfxWinMain: MFC ordinal 1576 / `0x5f408743). It retrieves the same app pointer and dispatches InitApplication `0x004c5cfc), Recoil InitInstance `0x0042e520), then Recoil Run `0x00442d00).
-- Actual first Recoil-owned callback is `0x0042e520), not `0x004429d0). The latter is a helper called from InitInstance at `0x0042e5e6).
-- Final app vtable `0x004d09e0) has `+0xb8 = 0x0042e110). The helper callsite `0x004429dc) therefore calls a real Recoil method; the prior purecall prediction from intermediate vtable `0x004d2020) is false for the software payload.
-- `0x0042e110) allocates a 0x230-byte object and calls `0x00430250), which installs vtable `0x004d1140) on that object.
-- InitInstance starts with single-instance guard `0x0042e990), then class/resource and manager initialization. It links the embedded child object at `0x004f3e48) into the manager at `manager+0xc4).
+- Global app object: **0x004f3ca8**.
+- CRT global initializer: **0x0042de20 -> 0x0042de30 -> 0x0042dfa0**.
+- Complete constructor wrapper 0x0042dfa0 calls inner constructor 0x00442c70, constructs embedded members, then writes final app vtable **0x004d09e0** at **0x0042e043**. 0x004d2020 is only an intermediate construction vtable.
+- MFC base constructor stores the app pointer in the current thread-state wrapper at [wrapper+4].
+- MFC AfxWinMain: ordinal 1576 / **0x5f408743**. It retrieves the same app pointer and dispatches InitApplication **0x004c5cfc**, Recoil InitInstance **0x0042e520**, then Recoil Run **0x00442d00**.
+- Actual first Recoil-owned callback is **0x0042e520**, not 0x004429d0. The latter is a helper called from InitInstance at **0x0042e5e6**.
+- Final app vtable 0x004d09e0 has +0xb8 = **0x0042e110**. The helper callsite 0x004429dc therefore calls a real Recoil method; the prior purecall prediction from intermediate vtable 0x004d2020 is false for the software payload.
+- 0x0042e110 allocates a 0x230-byte object and calls 0x00430250, which installs vtable 0x004d1140 on that object.
+- InitInstance starts with single-instance guard 0x0042e990, then class/resource and manager initialization. It links the embedded child object at 0x004f3e48 into the manager at manager+0xc4.
 
 ### MFC42 and provider work in this continuation
 
-- Exact retail MFC42 `__dllonexit` globals and call arguments are mapped: begin global `0x5f4cefd8), end global `0x5f4cefd4); MFC CRT attach allocates 0x80 bytes before `_initterm).
-- Exact MFC42 DllMain path is statically audited: CRT attach, 63-entry initializer table, TLS/thread-state setup, LocalAlloc(0x40,...), MFC42LOC optional load, CTL3D32 optional load through ordinal 2621, and synthetic SetWindowsHookExA registration. Hook callback delivery remains unsupported.
-- Added MFC-style `malloc(0x80) + __dllonexit` regression, and provider inventory coverage for LocalAlloc/LocalFree and critical-section APIs.
+- Exact retail MFC42 __dllonexit globals and call arguments are mapped: begin global 0x5f4cefd8, end global 0x5f4cefd4; MFC CRT attach allocates 0x80 bytes before _initterm.
+- Exact MFC42 DllMain path is statically audited: CRT attach, 63-entry initializer table, TLS/thread-state setup, LocalAlloc(0x40,...), optional MFC42LOC load, optional CTL3D32 load through ordinal 2621, and synthetic SetWindowsHookExA registration. Hook callback delivery remains unsupported.
+- Added MFC-style malloc(0x80) + __dllonexit regression, and provider inventory coverage for LocalAlloc/LocalFree and critical-section APIs.
 - Added explicit KERNEL32 ExitProcess provider that fails closed with guest exit code without terminating host, and USER32 UnregisterClassA provider with atom/name lookup, HINSTANCE check, live-window guard, and class removal. Added provider inventory and behavior tests.
-- Expanded trace at `0x004429dc) to log ECX, EAX vtable, independently read `[ECX]`, slot target and purecall IAT target; event label is `RECOIL_APP_VCALL`.
+- Expanded trace at 0x004429dc to log ECX, EAX vtable, independently read [ECX], slot target and purecall IAT target; event label is RECOIL_APP_VCALL.
 
 ### Validation truth
 
-- All recent remote commits use `[skip ci]`; CI has not been triggered by this continuation.
+- All recent remote commits use [skip ci]; CI has not been triggered by this continuation.
 - No Rust formatting, compilation, unit tests, release build, or retail guest execution was run. The current container lacks the Rust toolchain. Do not imply tests passed.
 - No MFC DllMain completion, MFC InitApplication execution, Recoil InitInstance entry, or boot success has been observed.
-- The first live trace must verify object `0x004f3ca8), final vtable `0x004d09e0), AfxWinMain callback target `0x0042e520), and helper target `0x0042e110). No boot claim until executed.
+- The first live trace must verify object 0x004f3ca8, final vtable 0x004d09e0, AfxWinMain callback target 0x0042e520, and helper target 0x0042e110. No boot claim until executed.
