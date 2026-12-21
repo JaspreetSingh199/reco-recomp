@@ -10409,6 +10409,187 @@ mod tests {
         assert!(io.allocation_size(old_begin).is_err());
     }
 
+    #[test]
+    fn mfc_codepage_and_process_version_providers_match_retail_expectations() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let cp_info = ImportIdentity::new(
+            "KERNEL32.dll",
+            ImportSymbol::Name("GetCPInfo".into()),
+        );
+        let cp_target = registry.target_address(&cp_info).unwrap().0;
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x200],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        let frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![437, 0x80],
+        };
+        let result = registry
+            .invoke_with_io(
+                &cp_info,
+                cp_target,
+                &frame,
+                &mut CrtState::default(),
+                &mut io,
+            )
+            .unwrap();
+        assert_eq!(result, ProviderReturn::U32(1));
+        let info = io.read_bytes(0x80, 20).unwrap();
+        assert_eq!(u32::from_le_bytes(info[..4].try_into().unwrap()), 1);
+        assert_eq!(&info[4..6], b"?\\0");
+        assert!(info[6..].iter().all(|byte| *byte == 0));
+
+        let oem = ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name("GetOEMCP".into()));
+        let oem_frame = GuestCallFrame {
+            arguments: Vec::new(),
+            ..frame.clone()
+        };
+        assert_eq!(
+            registry
+                .invoke(&oem, registry.target_address(&oem).unwrap().0, &oem_frame, &mut CrtState::default())
+                .unwrap(),
+            ProviderReturn::U32(437)
+        );
+
+        let process_version = ImportIdentity::new(
+            "KERNEL32.dll",
+            ImportSymbol::Name("GetProcessVersion".into()),
+        );
+        let version_frame = GuestCallFrame {
+            arguments: vec![0],
+            ..frame
+        };
+        assert_eq!(
+            registry
+                .invoke(
+                    &process_version,
+                    registry.target_address(&process_version).unwrap().0,
+                    &version_frame,
+                    &mut CrtState::default(),
+                )
+                .unwrap(),
+            ProviderReturn::U32(0x0004_0000)
+        );
+    }
+
+    #[test]
+    fn registered_window_messages_and_clipboard_formats_are_stable() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let message = ImportIdentity::new(
+            "USER32.dll",
+            ImportSymbol::Name("RegisterWindowMessageA".into()),
+        );
+        let clipboard = ImportIdentity::new(
+            "USER32.dll",
+            ImportSymbol::Name("RegisterClipboardFormatA".into()),
+        );
+        let message_target = registry.target_address(&message).unwrap().0;
+        let clipboard_target = registry.target_address(&clipboard).unwrap().0;
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x200],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        io.write_bytes(0x80, b"AfxWndProc\\0").unwrap();
+        io.write_bytes(0xa0, b"AfxSendMsg\\0").unwrap();
+        io.write_bytes(0xc0, b"Rich Text Format\\0").unwrap();
+        let mut crt = CrtState::default();
+        let call = |pointer| GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![pointer],
+        };
+        let first = registry
+            .invoke_with_io(&message, message_target, &call(0x80), &mut crt, &mut io)
+            .unwrap();
+        let same = registry
+            .invoke_with_io(&message, message_target, &call(0x80), &mut crt, &mut io)
+            .unwrap();
+        let second = registry
+            .invoke_with_io(&message, message_target, &call(0xa0), &mut crt, &mut io)
+            .unwrap();
+        assert_eq!(first, same);
+        assert_eq!(first, ProviderReturn::U32(0xc000));
+        assert_eq!(second, ProviderReturn::U32(0xc001));
+
+        let format = registry
+            .invoke_with_io(&clipboard, clipboard_target, &call(0xc0), &mut crt, &mut io)
+            .unwrap();
+        assert_eq!(format, ProviderReturn::U32(0xc000));
+    }
+
+    #[test]
+    fn mfc_system_colors_and_desktop_dc_are_available() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        register_bootstrap_gdi32(&mut registry).unwrap();
+        let mut crt = CrtState::default();
+        let color = ImportIdentity::new("USER32.dll", ImportSymbol::Name("GetSysColor".into()));
+        let brush = ImportIdentity::new(
+            "USER32.dll",
+            ImportSymbol::Name("GetSysColorBrush".into()),
+        );
+        let get_dc = ImportIdentity::new("USER32.dll", ImportSymbol::Name("GetDC".into()));
+        let get_caps = ImportIdentity::new("GDI32.dll", ImportSymbol::Name("GetDeviceCaps".into()));
+        let release_dc = ImportIdentity::new("USER32.dll", ImportSymbol::Name("ReleaseDC".into()));
+        let frame = |arguments| GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments,
+        };
+        assert_eq!(
+            registry
+                .invoke(&color, registry.target_address(&color).unwrap().0, &frame(vec![15]), &mut crt)
+                .unwrap(),
+            ProviderReturn::U32(0x00c0_c0c0)
+        );
+        let brush_handle = match registry
+            .invoke(&brush, registry.target_address(&brush).unwrap().0, &frame(vec![15]), &mut crt)
+            .unwrap()
+        {
+            ProviderReturn::U32(handle) => handle,
+            other => panic!("unexpected brush result: {other:?}"),
+        };
+        assert_eq!(
+            crt.gdi_objects.get(&brush_handle),
+            Some(&GdiObject::Brush(0x00c0_c0c0))
+        );
+
+        let hdc = match registry
+            .invoke(&get_dc, registry.target_address(&get_dc).unwrap().0, &frame(vec![0]), &mut crt)
+            .unwrap()
+        {
+            ProviderReturn::U32(handle) => handle,
+            other => panic!("unexpected GetDC result: {other:?}"),
+        };
+        assert_ne!(hdc, 0);
+        assert!(matches!(
+            crt.gdi_objects.get(&hdc),
+            Some(GdiObject::Dc(GdiDc { hwnd: 0, is_window_dc: false, .. }))
+        ));
+        assert_eq!(
+            registry
+                .invoke(&get_caps, registry.target_address(&get_caps).unwrap().0, &frame(vec![hdc, 88]), &mut crt)
+                .unwrap(),
+            ProviderReturn::U32(96)
+        );
+        assert_eq!(
+            registry
+                .invoke(&release_dc, registry.target_address(&release_dc).unwrap().0, &frame(vec![0, hdc]), &mut crt)
+                .unwrap(),
+            ProviderReturn::U32(1)
+        );
+        assert!(!crt.gdi_objects.contains_key(&hdc));
+    }
+
     struct MenuTestIo {
         bytes: Vec<u8>,
     }
