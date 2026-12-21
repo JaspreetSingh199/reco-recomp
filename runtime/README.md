@@ -53,7 +53,7 @@ The probe writes a primary-surface framebuffer dump to `/tmp/recoil-frame.ppm`. 
 - x86 guest CPU with stack, FS/TEB, SEH-related support, CRT execution and native guest PE32 module loading.
 - Kernel32/CRT file APIs and isolated runtime filesystem.
 - USER32 window hierarchy, window procedures, message queue, timers and paint lifecycle.
-- Guest DirectDraw COM objects, surfaces, palettes, display mode, locking, blitting and flipping.
+- Guest DirectDraw COM objects, surfaces, palettes, display mode, locking, blitting and flipping, with descriptor-size-aware legacy/extended capability fields and mask-aware 16-bit pixel conversion (including ARGB1555 and ARGB4444 layouts).
 - GDI DC/bitmap/font objects, PE bitmap resource loading, BitBlt/StretchBlt and text measurement.
 - Retail menu resource parsing, including classic popup label encoding.
 - Framebuffer evidence export.
