@@ -795,7 +795,12 @@ impl Cpu {
             let slice = self.memory.read_slice(address, width)?;
             buf[..width].copy_from_slice(slice);
         } else {
-            let slice = mapped.read_va(address, width)?;
+            let slice = mapped.read_va(address, width).map_err(|error| {
+                format!(
+                    "guest data read failed: EIP={:#010x}, address={:#010x}, width={:#x}: {}",
+                    self.state.eip, address, width, error
+                )
+            })?;
             buf[..width].copy_from_slice(slice);
         }
         Ok(u32::from_le_bytes(buf))
