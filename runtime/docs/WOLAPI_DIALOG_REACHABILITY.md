@@ -220,3 +220,49 @@ The typeinfo auxiliary arrays provide explicit MEMBERIDs, function-name offsets,
 This is the precise resolution of the count issue: the typelib declares 30 methods and a 0x84-byte vtable; Recoil's object has the expected 30 post-IUnknown pointer positions, but the final position resolves to MFC message-map machinery rather than a semantically valid OnSquadInfo handler. Earlier claims that the 0x80 entry was outside the vtable were too strong; it is at the declared slot address, but its target is the wrong kind of function.
 
 Next: decode the 30 parameter TYPEDESCs (including pointer/BSTR/SAFEARRAY and flags), inspect why the final slot aliases the MFC message map, and trace WOLAPI's callsite for DISPID/method 29. Keep boot-probe separate; no local execution is claimed.
+
+
+## IChatEvent parameter TYPEDESCs decoded — 2026-12-21
+
+The MSFT TYPEDESC segment resolves the callback parameter encodings. The interface GUID is `{4DD3BAF6-7579-11D1-B1C6-006097176556}`. All methods return HRESULT and use `CC_STDCALL`. The record types `Channel`, `User`, `Update`, and `Squad` are `TKIND_RECORD`, so the `*` below denotes a pointer to a record, not an interface pointer.
+
+Signatures reconstructed from the 30 FUNCDESC records:
+
+| Method | Parameter signature |
+|---|---|
+| `OnServerList` | `HRESULT res, BSTR servers` |
+| `OnUpdateList` | `HRESULT res, Update* updates` |
+| `OnServerError` | `HRESULT res, LPSTR ircmsg` |
+| `OnConnection` | `HRESULT res, LPSTR motd` |
+| `OnMessageOfTheDay` | `HRESULT res, LPSTR motd` |
+| `OnChannelList` | `HRESULT res, Channel* channels` |
+| `OnChannelCreate` | `HRESULT res, Channel* Channel` |
+| `OnChannelJoin` | `HRESULT res, Channel* Channel, User* User` |
+| `OnChannelLeave` | `HRESULT res, Channel* Channel, User* User` |
+| `OnChannelTopic` | `HRESULT res, Channel* Channel, LPSTR topic` |
+| `OnPrivateAction` | `HRESULT res, User* User, LPSTR action` |
+| `OnPublicAction` | `HRESULT res, Channel* Channel, User* User, LPSTR action` |
+| `OnUserList` | `HRESULT res, Channel* Channel, User* users` |
+| `OnPublicMessage` | `HRESULT res, Channel* Channel, User* User, LPSTR message` |
+| `OnPrivateMessage` | `HRESULT res, User* User, LPSTR message` |
+| `OnSystemMessage` | `HRESULT res, LPSTR message` |
+| `OnNetStatus` | `HRESULT res` |
+| `OnLogout` | `HRESULT status, User* User` |
+| `OnPrivateGameOptions` | `HRESULT res, User* User, LPSTR options` |
+| `OnPublicGameOptions` | `HRESULT res, Channel* Channel, User* User, LPSTR options` |
+| `OnGameStart` | `HRESULT res, Channel* Channel, User* users, INT gameid` |
+| `OnUserKick` | `HRESULT res, Channel* Channel, User* kicked, User* kicker` |
+| `OnUserIP` | `HRESULT res, User* User` |
+| `OnFind` | `HRESULT res, Channel* chan` |
+| `OnPageSend` | `HRESULT res` |
+| `OnPaged` | `HRESULT res, User* User, LPSTR message` |
+| `OnServerBannedYou` | `HRESULT res, INT bannedTill` |
+| `OnUserFlags` | `HRESULT res, LPSTR name, UINT flags, UINT mask` |
+| `OnChannelBan` | `HRESULT res, LPSTR name, INT banned` |
+| `OnSquadInfo` | `HRESULT res, UINT id, Squad* Squad` |
+
+Important limits: these are the typelib's declared native Automation/TYPEDESC types, not yet a proof of the runtime's ownership rules. `LPSTR` is a NUL-terminated narrow string, `BSTR` is a length-prefixed Automation string, and the record pointers are not automatically owned by the sink. We still need to inspect the WOLAPI invocation/caller side to determine whether pointers are borrowed for the callback duration, copied, or retained, and whether any callback uses a nonstandard marshalling path. Do not free or retain these values based on the signature alone.
+
+The parameter flags are stored per parameter in the FUNCDESC data; the typelib has several trailing callback records with zero parameter flags rather than the usual `PARAMFLAG_FIN` bit. Preserve those raw flags when implementing the eventual callback ABI instead of normalizing every parameter to `[in]`.
+
+Next: inspect WOLAPI's actual callback invocation sites and the lifetime of its Channel/User/Update/Squad records and LPSTR/BSTR buffers; verify the final OnSquadInfo slot anomaly; only then implement the callback sink. No local game execution is claimed.
