@@ -4833,10 +4833,24 @@ impl Cpu {
                     ) =>
                 {
                     if trace {
+                        let screen_index = self.read_mem(mapped, 0x004f_3d70, 4).unwrap_or(u32::MAX);
+                        let pending_events = self.read_mem(mapped, 0x004f_3dec, 4).unwrap_or(u32::MAX);
+                        let manager_event = self.read_mem(mapped, 0x004f_3d6c, 4).unwrap_or(0);
+                        let current_screen = if screen_index < 64 {
+                            self.read_mem(mapped, 0x004f_3d80 + screen_index * 4, 4).unwrap_or(0)
+                        } else {
+                            0
+                        };
+                        let route_flag = self.read_mem(mapped, 0x004f_3df4, 4).unwrap_or(0);
+                        let init_flag = self.read_mem(mapped, 0x004f_3ed0, 4).unwrap_or(0);
+                        let selected_context = self.read_mem(mapped, 0x0056_b2a8, 4).unwrap_or(0);
                         eprintln!(
-                            "WAIT_MESSAGE_IDLE eip={before_eip:#010x} instructions={} pending_messages={}",
+                            "WAIT_MESSAGE_IDLE eip={before_eip:#010x} instructions={} pending_messages={} timers={} windows={} menu_windows={} screen_index={screen_index:#010x} current_screen={current_screen:#010x} pending_events={pending_events:#010x} manager_event={manager_event:#010x} route_flag={route_flag:#010x} init_flag={init_flag:#010x} selected_context={selected_context:#010x}",
                             self.instructions_executed,
-                            crt.message_queue.len()
+                            crt.message_queue.len(),
+                            crt.timers.len(),
+                            crt.window_proc.len(),
+                            crt.window_menu.len(),
                         );
                     }
                     return Ok(StopReason::WaitMessageIdle);
