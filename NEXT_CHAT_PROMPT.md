@@ -4904,3 +4904,44 @@ The earlier provider-design step that suggested initializing the instance/resour
 The IAT slot used by the helper after its state writes is `0x004CC5E0`. Parsing the retail PE import directory identifies it exactly as `MSVCRT.dll!_setmbcp` (not `SetErrorMode`). The helper pushes `-3` before calling it, matching MFC's `_MBCS` branch in `AfxInitialize(FALSE, _MFC_VER)`, where `_setmbcp(_MB_CP_ANSI)` is invoked and `_MB_CP_ANSI == -3`.
 
 The current runtime already registers `MSVCRT.dll!_setmbcp` as `InternalProvider::CrtSetMbCp` at synthetic address `0x7FFE00C0`, and records the selected code page in `CrtState.mb_codepage`. Thus the only missing provider on this first initializer path is `MFC42.dll!#1168 AfxGetModuleState`; after it returns a valid state pointer, this helper's subsequent `_setmbcp(-3)` call has an existing provider.
+
+
+## MFC42 ordinal 1168 bootstrap provider added — 2026-12-21
+
+**Latest implementation commits:**
+- `8f8cb9aadaa3964a986c6dbdceae19e351a919f8` — add MFC42 module-state provider and regression test.
+- `9e96d12b9dd871d0cc23ce0794bfd60f458b4820` — register the fallback provider in `probe_file`.
+- `14964d3e4cc354e6450d03264d22bc191bde8dd3` — move its synthetic address to avoid DirectInput method slots.
+
+### Implemented
+
+- Added `InternalProvider::MfcGetModuleState` for `MFC42.dll` ordinal `1168`, with zero-argument stdcall convention.
+- Added `CrtState.mfc_base_module_state` to retain one stable guest allocation across calls.
+- Added `register_bootstrap_mfc42`, using synthetic guest address `0x7FFE09B0`.
+- `probe_file` registers this fallback only when the caller has not explicitly supplied a native `MFC42.dll` module. An explicit native MFC image therefore retains precedence and does not collide with the fallback export.
+- The provider allocates a `0x1100`-byte guest storage envelope (an over-allocation for bootstrap use, **not** a claim about exact `sizeof(AFX_MODULE_STATE)`) and initializes the confirmed MFC42 base-state fields:
+  - `+0x14` `m_bDLL = TRUE` (base-state constructor default; the retail `AfxInitialize(FALSE, 0x421)` initializer overwrites it).
+  - `+0x38` `m_bUserCtrl = TRUE` (constructor default).
+  - `+0x1040` `m_dwVersion = 0x421` (shared MFC base-state constructor version).
+  - `+0x04` current application pointer and `+0x08/+0x0c` instance/resource handles remain zero at this early global-initializer stage; later constructors / `AfxWinInit` must establish them through their real paths.
+- Added a unit test checking the provider returns a stable guest pointer, preserves the expected initial fields, leaves the app/instance/resource fields zero, and does not allocate a second state on repeat calls.
+- The chosen address `0x7FFE09B0` follows the DirectInput device method range (`base 0x7FFE0940`, 27 methods, last slot `0x7FFE09A8`) and avoids its registrations.
+
+### Deliberate limitations / review items
+
+- This is a narrow bootstrap provider for the first observed MFC42 getter call, not a full MFC42 implementation.
+- The backing storage is zero-filled by the guest allocator. The MFC `CNoTrackObject` vtable pointer and `m_pfnAfxWndProc` at `+0x103c` are not yet represented; neither is a per-thread `_AFX_THREAD_STATE` override. Add these only when the retail call path demonstrates they are needed, or load the matching native MFC42 DLL explicitly.
+- Do not initialize instance/resource handles in this provider. The first observed call is the global `AfxInitialize(FALSE, 0x421)` initializer, before the later `AfxWinInit` handle assignment.
+- The initializer's next import is already supported: `0x004CC5E0` is `MSVCRT.dll!_setmbcp`, called with `-3` (`_MB_CP_ANSI`) and handled by `InternalProvider::CrtSetMbCp`.
+
+### Validation status
+
+**No local Rust formatting, compilation, unit tests, release build, or retail guest probe has been run for these commits. No GitHub Actions/CI was run.** These changes were made through the repository connection only. Preserve `[skip ci]` and wait for local validation before claiming the provider works.
+
+### Next local validation and probe
+
+1. Run `cargo fmt --check`.
+2. Run the focused `mfc42_get_module_state_returns_stable_initialized_guest_storage` test, then `cargo test --all-targets`.
+3. Run `cargo build --release`.
+4. Re-run the 100k-step retail `boot-probe` without CI. At the prior boundary, expected stack return address for the first getter call is `0x004C81DD` (`[ESP]` at the unresolved thunk); verify that this is the callsite before treating the earlier callsite inference as runtime-confirmed.
+5. Confirm the global initializer continues through its `m_bDLL` / `m_dwVersion` writes and `_setmbcp(-3)`. Record the next exact unresolved import or CPU boundary. Do not claim `InitInstance` entry until the guest reaches `0x0042E520` and the callback trace confirms it.
