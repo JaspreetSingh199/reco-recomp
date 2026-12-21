@@ -482,7 +482,9 @@ pub struct CrtState {
     pub window_id: BTreeMap<u32, u32>,
     pub window_style: BTreeMap<u32, u32>,
     pub window_enabled: BTreeMap<u32, bool>,
+    pub window_minimized: BTreeMap<u32, bool>,
     pub focused_window: u32,
+    pub foreground_window: u32,
     pub cursor_show_count: i32,
     pub paint_contexts: BTreeMap<u32, u32>,
     pub gdi_objects: BTreeMap<u32, GdiObject>,
@@ -582,7 +584,9 @@ impl Default for CrtState {
             window_id: BTreeMap::new(),
             window_style: BTreeMap::new(),
             window_enabled: BTreeMap::new(),
+            window_minimized: BTreeMap::new(),
             focused_window: 0,
+            foreground_window: 0,
             cursor_show_count: 0,
             paint_contexts: BTreeMap::new(),
             gdi_objects: BTreeMap::new(),
@@ -4925,6 +4929,7 @@ impl GuestCallRegistry {
                     crt.window_id.insert(hwnd, frame.arguments[9]);
                 }
                 crt.window_enabled.insert(hwnd, true);
+                crt.window_minimized.insert(hwnd, false);
                 let create_struct = io.allocate(48).map_err(DispatchError::GuestIo)?;
                 io.write_bytes(create_struct, &[0u8; 48])
                     .map_err(DispatchError::GuestIo)?;
@@ -5513,6 +5518,8 @@ impl GuestCallRegistry {
                 let command = frame.arguments[1] as i32;
                 let was_visible = crt.window_visible.get(&hwnd).copied().unwrap_or(false);
                 crt.window_visible.insert(hwnd, command != 0);
+                let minimized = matches!(command, 2 | 6 | 7 | 11);
+                crt.window_minimized.insert(hwnd, minimized);
                 Ok(ProviderReturn::U32(u32::from(was_visible)))
             }
             InternalProvider::UserGetDlgItem => {
@@ -5549,14 +5556,23 @@ impl GuestCallRegistry {
                 Ok(ProviderReturn::U32(previous))
             }
             InternalProvider::UserGetForegroundWindow => {
-                let result = if crt.focused_window != 0 {
+                let result = if crt.window_proc.contains_key(&crt.foreground_window) {
+                    crt.foreground_window
+                } else if crt.window_proc.contains_key(&crt.focused_window) {
                     crt.focused_window
                 } else {
                     crt.window_proc.keys().next().copied().unwrap_or(0)
                 };
                 Ok(ProviderReturn::U32(result))
             }
-            InternalProvider::UserSetForegroundWindow => Ok(ProviderReturn::U32(1)),
+            InternalProvider::UserSetForegroundWindow => {
+                let hwnd = frame.arguments[0];
+                if !crt.window_proc.contains_key(&hwnd) {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                crt.foreground_window = hwnd;
+                Ok(ProviderReturn::U32(1))
+            }
             InternalProvider::UserEnableWindow => {
                 let hwnd = frame.arguments[0];
                 let enable = frame.arguments[1] != 0;
@@ -5581,8 +5597,20 @@ impl GuestCallRegistry {
                 }
                 Ok(ProviderReturn::U32(crt.cursor_show_count as u32))
             }
-            InternalProvider::UserGetLastActivePopup => Ok(ProviderReturn::U32(frame.arguments[0])),
-            InternalProvider::UserIsIconic => Ok(ProviderReturn::U32(0)),
+            InternalProvider::UserGetLastActivePopup => {
+                let hwnd = frame.arguments[0];
+                Ok(ProviderReturn::U32(if crt.window_proc.contains_key(&hwnd) {
+                    hwnd
+                } else {
+                    0
+                }))
+            }
+            InternalProvider::UserIsIconic => {
+                let hwnd = frame.arguments[0];
+                Ok(ProviderReturn::U32(u32::from(
+                    crt.window_minimized.get(&hwnd).copied().unwrap_or(false),
+                )))
+            }
             InternalProvider::UserDestroyWindow => {
                 let hwnd = frame.arguments[0];
                 if !crt.window_proc.contains_key(&hwnd) {
@@ -5599,8 +5627,12 @@ impl GuestCallRegistry {
                 crt.window_id.remove(&hwnd);
                 crt.window_style.remove(&hwnd);
                 crt.window_enabled.remove(&hwnd);
+                crt.window_minimized.remove(&hwnd);
                 if crt.focused_window == hwnd {
                     crt.focused_window = 0;
+                }
+                if crt.foreground_window == hwnd {
+                    crt.foreground_window = 0;
                 }
                 Ok(ProviderReturn::U32(1))
             }
