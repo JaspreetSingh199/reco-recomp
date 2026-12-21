@@ -3284,3 +3284,10 @@ Before InitApplication, MFC installs a thread-specific WH_MSGFILTER hook via USE
 Static pre-InitApplication external imports audited: KERNEL32 SetErrorMode, GetModuleFileNameA, lstrcatA, lstrcpyA (registered as CrtStrcpy), FindResourceA, GetCurrentThreadId; MSVCRT _mbsrchr and _strdup; USER32 LoadStringA and SetWindowsHookExA. All ten have explicit bootstrap provider registrations. Commit f5318196ecb9e2b3ba4886aa4a03c601f34f5b87 adds unit test mfc_pre_initapplication_imports_have_explicit_bootstrap_providers to guard that mapping. Commit 878ab8d85e59b939236a72c20506bea54b4bed19 documents the guard.
 
 Latest code/doc commits after the previous handoff: 5584f2a (trace all callbacks), 936d011 (callback-order/app-init analysis), f1a695c (pre-InitApplication API inventory), 7577eb6 (correct lstrcpy provider label), f531819 (provider coverage test and correction), 878ab8d (doc). No cargo/rustc in container; test not run. No CI. No execution, callback-entry or boot success claim.
+
+
+## Clarification: MFC state wrapper and CWinApp pointer (2026-12-21)
+
+Do not equate 0x0056cc28 with the CWinApp object. The initializer 0x004c8214 passes ECX=0x0056cc28 to 0x004c8201/0x004c81d8, but 0x004c81d8 does not visibly dereference ECX. It calls MFC ordinal #1168 / 0x5f401083 and writes +0x14 and +0x1040 on the returned MFC state wrapper. In AfxWinMain, at 0x5f408751, EAX is that state wrapper and ESI is loaded from [EAX+4]; ESI is the actual object used for virtual callbacks. Thus the app pointer is state+4, not the accessor result itself.
+
+Commit 5ff8d1957336576ccb575d7ed3f2b80da8b0544b adds a `MFC_CURRENT_APP_STATE` trace at 0x5f408751 logging both wrapper and [wrapper+4] app object. Each callback dispatch then logs the live object and vtable. Use these live values to correlate the static initializer only after execution.
