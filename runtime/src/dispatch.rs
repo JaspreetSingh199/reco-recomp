@@ -9652,7 +9652,7 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
         ),
         (
             "GetSystemDirectoryA",
-            0x7ffe_0156u32,
+            0x7ffe_03a0u32,
             2usize,
             InternalProvider::KernelGetSystemDirectoryA,
         ),
