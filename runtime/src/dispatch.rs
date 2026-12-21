@@ -12820,7 +12820,7 @@ mod tests {
             arguments: vec![257, 0x200, 64],
         };
         assert_eq!(
-            registry.invoke(&error_string, error_target, &error_frame, &mut CrtState::default()).unwrap(),
+            registry.invoke(&error_string, error_target, &error_frame, &mut io).unwrap(),
             ProviderReturn::U32(1)
         );
         assert_eq!(
