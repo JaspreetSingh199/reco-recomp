@@ -2419,6 +2419,238 @@ fn gdi_font_metrics(crt: &CrtState, dc: u32) -> (i32, i32) {
     (font_height, (font_height / 2).max(4))
 }
 
+fn gdi_glyph_rows(byte: u8) -> [u8; 7] {
+    let character = (byte as char).to_ascii_uppercase();
+    match character {
+        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
+        'C' => [0b01111, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b01111],
+        'D' => [0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110],
+        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
+        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
+        'G' => [0b01111, 0b10000, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111],
+        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'I' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b11111],
+        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
+        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
+        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
+        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
+        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
+        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
+        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
+        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
+        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
+        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010],
+        'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
+        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
+        'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
+        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        '2' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
+        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        '5' => [0b11111, 0b10000, 0b10000, 0b11110, 0b00001, 0b00001, 0b11110],
+        '6' => [0b01110, 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
+        '-' => [0, 0, 0, 0b11111, 0, 0, 0],
+        '_' => [0, 0, 0, 0, 0, 0, 0b11111],
+        '.' => [0, 0, 0, 0, 0, 0b01100, 0b01100],
+        ',' => [0, 0, 0, 0, 0b01100, 0b01100, 0b01000],
+        ':' => [0, 0b01100, 0b01100, 0, 0b01100, 0b01100, 0],
+        ';' => [0, 0b01100, 0b01100, 0, 0b01100, 0b01100, 0b01000],
+        '!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0, 0b00100],
+        '?' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0, 0b00100],
+        '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
+        '\\' => [0b10000, 0b01000, 0b01000, 0b00100, 0b00010, 0b00010, 0b00001],
+        '(' => [0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010],
+        ')' => [0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000],
+        '+' => [0, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0],
+        '=' => [0, 0b11111, 0, 0b11111, 0, 0, 0],
+        '\'' => [0b00100, 0b00100, 0b00010, 0, 0, 0, 0],
+        '"' => [0b01010, 0b01010, 0b00100, 0, 0, 0, 0],
+        ' ' => [0; 7],
+        _ => [0b11111, 0b10001, 0b10101, 0b10101, 0b10101, 0b10001, 0b11111],
+    }
+}
+
+fn gdi_character_width(byte: u8, nominal_width: i32) -> i32 {
+    match byte {
+        b' ' => (nominal_width / 2).max(1),
+        b'i' | b'I' | b'l' | b'L' => ((nominal_width * 2) / 3).max(1),
+        _ => nominal_width.max(1),
+    }
+}
+
+fn gdi_color_bgra(color: u32) -> [u8; 4] {
+    [
+        ((color >> 16) & 0xff) as u8,
+        ((color >> 8) & 0xff) as u8,
+        (color & 0xff) as u8,
+        0xff,
+    ]
+}
+
+fn gdi_draw_text(
+    io: &mut dyn GuestIo,
+    crt: &CrtState,
+    hdc: u32,
+    raw: &[u8],
+    mut bounds: (i32, i32, i32, i32),
+    flags: u32,
+) -> Result<u32, DispatchError> {
+    const DT_CENTER: u32 = 0x0000_0001;
+    const DT_RIGHT: u32 = 0x0000_0002;
+    const DT_VCENTER: u32 = 0x0000_0004;
+    const DT_BOTTOM: u32 = 0x0000_0008;
+    const DT_SINGLELINE: u32 = 0x0000_0020;
+    const DT_NOCLIP: u32 = 0x0000_0100;
+    const DT_CALCRECT: u32 = 0x0000_0400;
+
+    let (font_height, nominal_width) = gdi_font_metrics(crt, hdc);
+    let line_height = font_height.saturating_add(2).max(1);
+    let single_line = flags & DT_SINGLELINE != 0;
+    let mut lines: Vec<Vec<u8>> = if single_line {
+        vec![raw.iter().map(|byte| if matches!(*byte, b'\r' | b'\n') { b' ' } else { *byte }).collect()]
+    } else {
+        raw.split(|byte| *byte == b'\n')
+            .map(|line| {
+                let line = line.strip_suffix(b"\r").unwrap_or(line);
+                line.to_vec()
+            })
+            .collect()
+    };
+    if lines.is_empty() {
+        lines.push(Vec::new());
+    }
+
+    let line_widths: Vec<i32> = lines
+        .iter()
+        .map(|line| line.iter().map(|byte| gdi_character_width(*byte, nominal_width)).sum())
+        .collect();
+    let max_width = line_widths.iter().copied().max().unwrap_or(0);
+    let total_height = line_height.saturating_mul(lines.len() as i32);
+
+    if flags & DT_CALCRECT != 0 {
+        bounds.2 = bounds.0.saturating_add(max_width);
+        bounds.3 = bounds.1.saturating_add(total_height);
+        for (index, value) in [bounds.0, bounds.1, bounds.2, bounds.3].into_iter().enumerate() {
+            io.write_u32(0, value as u32).ok();
+            let _ = index;
+        }
+        return Ok(total_height as u32);
+    }
+
+    let Some(GdiObject::Dc(dc)) = crt.gdi_objects.get(&hdc) else {
+        return Ok(total_height as u32);
+    };
+    let Some(GdiObject::Bitmap(bitmap)) = crt.gdi_objects.get(&dc.bitmap) else {
+        // Window DCs have no software backing bitmap yet. Preserve layout and
+        // return semantics without pretending that pixels were presented.
+        return Ok(total_height as u32);
+    };
+    if bitmap.bpp != 32 || bitmap.width <= 0 || bitmap.height <= 0 {
+        return Err(DispatchError::GuestIo("DrawTextA requires a 32-bit GDI bitmap".into()));
+    }
+
+    let clip = flags & DT_NOCLIP == 0;
+    let clip_left = if clip { bounds.0.max(0) } else { 0 };
+    let clip_right = if clip { bounds.2.min(bitmap.width) } else { bitmap.width };
+    let clip_top = if clip { bounds.1.max(0) } else { 0 };
+    let clip_bottom = if clip { bounds.3.min(bitmap.height) } else { bitmap.height };
+    if clip_right <= clip_left || clip_bottom <= clip_top {
+        return Ok(total_height as u32);
+    }
+
+    let mut start_y = bounds.1;
+    if single_line {
+        let available_height = bounds.3.saturating_sub(bounds.1);
+        if flags & DT_VCENTER != 0 {
+            start_y = start_y.saturating_add((available_height - font_height).max(0) / 2);
+        } else if flags & DT_BOTTOM != 0 {
+            start_y = start_y.saturating_add((available_height - font_height).max(0));
+        }
+    }
+
+    let text_color = gdi_color_bgra(dc.text_color);
+    let background_color = gdi_color_bgra(dc.bk_color);
+    let opaque = dc.bk_mode == 2;
+    let bold = matches!(crt.gdi_objects.get(&dc.font), Some(GdiObject::Font(font)) if font.weight >= 600);
+    let bitmap_row_bytes = (bitmap.width as u32)
+        .checked_mul(4)
+        .ok_or_else(|| DispatchError::GuestIo("GDI bitmap row size overflow".into()))?;
+
+    for (line_index, line) in lines.iter().enumerate() {
+        let line_width = line_widths[line_index];
+        let mut x = if flags & DT_CENTER != 0 {
+            bounds.0.saturating_add((bounds.2.saturating_sub(bounds.0) - line_width).max(0) / 2)
+        } else if flags & DT_RIGHT != 0 {
+            bounds.2.saturating_sub(line_width)
+        } else {
+            bounds.0
+        };
+        let y = start_y.saturating_add(line_index as i32 * line_height);
+        let y0 = y.max(clip_top).max(0);
+        let y1 = y.saturating_add(font_height).min(clip_bottom).min(bitmap.height);
+        if y1 <= y0 {
+            continue;
+        }
+        for pixel_y in y0..y1 {
+            let row_start = bitmap.pixels
+                .checked_add((pixel_y as u32).checked_mul(bitmap_row_bytes).ok_or_else(|| DispatchError::GuestIo("GDI bitmap row offset overflow".into()))?)
+                .and_then(|value| value.checked_add((clip_left as u32).checked_mul(4)?))
+                .ok_or_else(|| DispatchError::GuestIo("GDI bitmap row address overflow".into()))?;
+            let row_len = ((clip_right - clip_left) as usize) * 4;
+            let mut row = io.read_bytes(row_start, row_len).map_err(DispatchError::GuestIo)?;
+            let glyph_y = pixel_y - y;
+            for byte in line {
+                let char_width = gdi_character_width(*byte, nominal_width);
+                let cell_left = x;
+                let cell_right = x.saturating_add(char_width);
+                if opaque {
+                    let fill_left = cell_left.max(clip_left);
+                    let fill_right = cell_right.min(clip_right);
+                    for px in fill_left..fill_right {
+                        let offset = ((px - clip_left) as usize) * 4;
+                        row[offset..offset + 4].copy_from_slice(&background_color);
+                    }
+                }
+
+                let glyph = gdi_glyph_rows(*byte);
+                for glyph_row in 0..7 {
+                    let glyph_top = y + (glyph_row as i32 * font_height) / 7;
+                    let glyph_bottom = y + ((glyph_row as i32 + 1) * font_height) / 7;
+                    if glyph_y < glyph_top - y || glyph_y >= glyph_bottom - y {
+                        continue;
+                    }
+                    for glyph_col in 0..5 {
+                        if glyph[glyph_row] & (1 << (4 - glyph_col)) == 0 {
+                            continue;
+                        }
+                        let glyph_left = cell_left + (glyph_col as i32 * char_width) / 5;
+                        let glyph_right = cell_left + ((glyph_col as i32 + 1) * char_width) / 5;
+                        let pixel_left = glyph_left.max(clip_left);
+                        let pixel_right = (glyph_right + i32::from(bold)).min(clip_right);
+                        for px in pixel_left..pixel_right {
+                            let offset = ((px - clip_left) as usize) * 4;
+                            row[offset..offset + 4].copy_from_slice(&text_color);
+                        }
+                    }
+                }
+                x = cell_right;
+            }
+            io.write_bytes(row_start, &row).map_err(DispatchError::GuestIo)?;
+        }
+    }
+
+    Ok(total_height as u32)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn gdi_blit(
     io: &mut dyn GuestIo,
@@ -4418,7 +4650,7 @@ impl GuestCallRegistry {
                 let count = frame.arguments[2] as i32;
                 let rect_pointer = frame.arguments[3];
                 let flags = frame.arguments[4];
-                if rect_pointer == 0 {
+                if rect_pointer == 0 || text == 0 {
                     return Ok(ProviderReturn::U32(0));
                 }
                 let raw = if count < 0 {
@@ -4430,40 +4662,38 @@ impl GuestCallRegistry {
                             break;
                         }
                         bytes.push(byte);
-                        cursor = cursor + 1;
+                        cursor = cursor.checked_add(1).ok_or_else(|| {
+                            DispatchError::GuestIo("DrawTextA string address overflow".into())
+                        })?;
+                        if bytes.len() > 1024 * 1024 {
+                            return Err(DispatchError::GuestIo(
+                                "DrawTextA string exceeds 1 MiB".into(),
+                            ));
+                        }
                     }
                     bytes
                 } else {
-                    io.read_bytes(text, count as usize)
-                        .map_err(DispatchError::GuestIo)?
+                    io.read_bytes(text, count as usize).map_err(DispatchError::GuestIo)?
                 };
-                let lines: Vec<&[u8]> = raw.split(|byte| *byte == b'\n').collect();
-                let (height, width) = gdi_font_metrics(crt, hdc);
-                let mut bounds = ddraw_rect_bounds(io, rect_pointer)?.unwrap_or((0, 0, 0, 0));
-                let line_height = height + 2;
-                let mut max_width = 0i32;
-                for line in &lines {
-                    let w: i32 = line.iter().map(|_| width).sum();
-                    max_width = max_width.max(w);
-                }
+                let bounds = ddraw_rect_bounds(io, rect_pointer)?
+                    .ok_or_else(|| DispatchError::GuestIo("DrawTextA received a null RECT".into()))?;
+                let height = gdi_draw_text(io, crt, hdc, &raw, bounds, flags)?;
                 if flags & 0x0000_0400 != 0 {
-                    bounds.2 = bounds.0 + max_width;
-                    bounds.3 = bounds.1 + line_height * lines.len() as i32;
-                    for (offset, value) in [bounds.0, bounds.1, bounds.2, bounds.3]
+                    let measured = (
+                        bounds.0,
+                        bounds.1,
+                        bounds.0.saturating_add(raw.len() as i32 * gdi_font_metrics(crt, hdc).1),
+                        bounds.1.saturating_add(height as i32),
+                    );
+                    for (offset, value) in [measured.0, measured.1, measured.2, measured.3]
                         .into_iter()
                         .enumerate()
                     {
                         io.write_u32(rect_pointer + offset as u32 * 4, value as u32)
                             .map_err(DispatchError::GuestIo)?;
                     }
-                    return Ok(ProviderReturn::U32(
-                        (line_height * lines.len() as i32) as u32,
-                    ));
                 }
-                let _ = &mut bounds;
-                Ok(ProviderReturn::U32(
-                    (line_height * lines.len() as i32) as u32,
-                ))
+                Ok(ProviderReturn::U32(height))
             }
             InternalProvider::UserGetClassInfoA => Ok(ProviderReturn::U32(0)),
             InternalProvider::UserRegisterClassA => {
@@ -10588,6 +10818,77 @@ mod injected_command_tests {
             ddraw_surface_ready_status(&crt, 0xdead),
             DDERR_INVALIDOBJECT
         );
+    }
+
+    #[test]
+    fn draw_text_a_rasterizes_glyphs_into_selected_bitmap() {
+        let mut crt = CrtState::default();
+        let hdc = 0x7400;
+        let bitmap = 0x7410;
+        let font = 0x7420;
+        crt.gdi_objects.insert(
+            bitmap,
+            GdiObject::Bitmap(GdiBitmap {
+                width: 16,
+                height: 10,
+                bpp: 32,
+                pixels: 0x1000,
+            }),
+        );
+        crt.gdi_objects.insert(
+            font,
+            GdiObject::Font(GdiFont {
+                height: 7,
+                weight: 400,
+                italic: false,
+                facename: "Arial".into(),
+            }),
+        );
+        crt.gdi_objects.insert(
+            hdc,
+            GdiObject::Dc(GdiDc {
+                bitmap,
+                hwnd: 0,
+                is_window_dc: false,
+                font,
+                text_color: 0x0000_00ff,
+                bk_color: 0x00ff_ffff,
+                bk_mode: 1,
+            }),
+        );
+        let mut io = DdrawTestIo::new(0x2000);
+        io.write_bytes(0x1000, &vec![0; 16 * 10 * 4]).unwrap();
+
+        let height = gdi_draw_text(&mut io, &crt, hdc, b"A", (0, 0, 8, 8), 0).unwrap();
+        assert_eq!(height, 9);
+        // The top row of the A has lit center columns; COLORREF red is BGRA [0,0,255,255].
+        assert_eq!(io.read_bytes(0x1000 + 3 * 4, 4).unwrap(), [0, 0, 255, 255]);
+        assert_eq!(io.read_bytes(0x1000, 4).unwrap(), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn draw_text_a_calcrect_updates_bounds_without_drawing() {
+        let mut crt = CrtState::default();
+        let hdc = 0x7500;
+        crt.gdi_objects.insert(
+            hdc,
+            GdiObject::Dc(GdiDc {
+                bitmap: 0,
+                hwnd: 0,
+                is_window_dc: true,
+                font: 0,
+                text_color: 0,
+                bk_color: 0x00ff_ffff,
+                bk_mode: 2,
+            }),
+        );
+        let mut io = DdrawTestIo::new(0x2000);
+        io.write_bytes(0x100, &[0, 0, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        let height = gdi_draw_text(&mut io, &crt, hdc, b"HI", (0, 0, 40, 20), 0x400).unwrap();
+        assert_eq!(height, 18);
+        assert_eq!(io.read_bytes(0x100, 16).unwrap(), [
+            0, 0, 0, 0, 8, 0, 0, 0, 18, 0, 0, 0, 0, 0, 0, 0
+        ]);
     }
 
 }
