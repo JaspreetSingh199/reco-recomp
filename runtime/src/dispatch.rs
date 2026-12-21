@@ -11551,6 +11551,11 @@ mod tests {
             ),
             (
                 "KERNEL32.dll",
+                "LocalAlloc",
+                InternalProvider::KernelLocalAlloc,
+            ),
+            (
+                "KERNEL32.dll",
                 "FreeLibrary",
                 InternalProvider::KernelFreeLibrary,
             ),
