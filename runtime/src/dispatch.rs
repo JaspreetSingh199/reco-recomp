@@ -4240,9 +4240,14 @@ fn resolve_avi_asset(
             .split(['\\', '/'])
             .filter(|component| !component.is_empty())
             .collect::<Vec<_>>();
-        let drive_prefix = usize::from(
-            components.first().is_some_and(|component| component.ends_with(':')),
-        );
+        let drive_prefix = if components
+            .first()
+            .is_some_and(|component| component.ends_with(':'))
+        {
+            1
+        } else {
+            0
+        };
         if components.len() > drive_prefix + 1 {
             let install_prefix = PathBuf::from_iter(
                 components[drive_prefix..components.len() - 1].iter(),
