@@ -3271,3 +3271,16 @@ Static C++ initializer table in Recoil.exe spans 0x004da000..0x004da0b4. First n
 Before the first app callback, MFC helper 0x5f4087ab calls USER32!SetWindowsHookExA for a thread-specific WH_MSGFILTER hook with callback 0x5f402d34. Current provider returns a synthetic nonzero handle and stores the hook tuple, but does not deliver hook callbacks. This may matter when the message pump begins, not merely for reaching InitApplication.
 
 See runtime/docs/RETAIL_RUNTIME_BUNDLE.md for details. All findings are static; no callback has been entered by execution, no boot success claimed. No CI until Jan 1.
+
+
+## MFC callback trace correction and provider guard (2026-12-21)
+
+Commit 5584f2a4e808f02788006b9f9b1738be7c118212 corrected the earlier trace mislabel: vtable +0x8c is InitApplication, +0x58 is InitInstance, +0x5c is Run. RECOIL_MFC_TRACE=1 now resolves each target from the live vtable and logs dispatch, actual entry and return EAX for each callback. The first callback to prove is InitApplication.
+
+Static startup path: Recoil.exe C++ initializer range 0x004da000..0x004da0b4 includes initializer 0x004c8214 -> 0x004c8201 -> 0x004c81d8 with ECX=0x0056cc28. Its helper calls MFC ordinal #1168 via 0x004c5d50 (retail MFC42 0x5f401083) and writes app-state fields +0x14 and +0x1040 on the object returned by that accessor. Keep the 0x56cc28 identity tentative until the live AfxGetApp object/vtable is logged.
+
+Before InitApplication, MFC installs a thread-specific WH_MSGFILTER hook via USER32!SetWindowsHookExA, callback 0x5f402d34. Current provider returns a synthetic handle and records the tuple but does not deliver callbacks. This is a known later message-pump gap.
+
+Static pre-InitApplication external imports audited: KERNEL32 SetErrorMode, GetModuleFileNameA, lstrcatA, lstrcpyA (registered as CrtStrcpy), FindResourceA, GetCurrentThreadId; MSVCRT _mbsrchr and _strdup; USER32 LoadStringA and SetWindowsHookExA. All ten have explicit bootstrap provider registrations. Commit f5318196ecb9e2b3ba4886aa4a03c601f34f5b87 adds unit test mfc_pre_initapplication_imports_have_explicit_bootstrap_providers to guard that mapping. Commit 878ab8d85e59b939236a72c20506bea54b4bed19 documents the guard.
+
+Latest code/doc commits after the previous handoff: 5584f2a (trace all callbacks), 936d011 (callback-order/app-init analysis), f1a695c (pre-InitApplication API inventory), 7577eb6 (correct lstrcpy provider label), f531819 (provider coverage test and correction), 878ab8d (doc). No cargo/rustc in container; test not run. No CI. No execution, callback-entry or boot success claim.
