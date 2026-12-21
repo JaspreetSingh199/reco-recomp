@@ -10086,16 +10086,17 @@ impl GuestCallRegistry {
                 if output_stream != 0 {
                     io.write_u32(output_stream, 0).map_err(DispatchError::GuestIo)?;
                 }
-                let exists = crt
+                let resolved_path = crt
                     .asset_root
                     .as_ref()
-                    .and_then(|root| resolve_avi_asset(root, &path))
-                    .is_some();
+                    .and_then(|root| resolve_avi_asset(root, &path));
+                let exists = resolved_path.is_some();
                 let error = if exists { 0x8004_4065 } else { 0x8004_406f };
                 if std::env::var_os("RECOIL_AVI_TRACE").is_some() {
                     let fourcc = String::from_utf8_lossy(&stream_type.to_le_bytes());
                     eprintln!(
-                        "AVI_STREAM_OPEN_UNAVAILABLE path={path:?} type={fourcc:?} exists={} mode={:#x} result={error:#010x}",
+                        "AVI_STREAM_OPEN_UNAVAILABLE path={path:?} resolved={:?} type={fourcc:?} exists={} mode={:#x} result={error:#010x}",
+                        resolved_path.as_ref().map(|resolved| resolved.display().to_string()),
                         exists,
                         frame.arguments[4]
                     );
