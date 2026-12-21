@@ -5467,3 +5467,5 @@ Do not claim menu boot until those runtime conditions and the visible menu are c
 - `a31fe3a5846b9e81b2402a5e31af29ff80199080` — do not seed activation/focus messages when only child HWNDs exist. The helper now waits for a top-level window instead of falling back to an arbitrary child. Added a regression test for the child-only state.
 
 - `58389b870c9e9555cdcd435920d7a37e51e47723` — resolve bare AVI clip names from fmv.zrd under the installed `Video/` directory when the direct game-root path misses. The AVIFIL32 regression test now uses the same bare `intro_01.avi` form as the script.
+
+- `f0ec9acd21cd89f625e91c8bba9832c26d81bccc` — include the resolved host path in `RECOIL_AVI_TRACE`, not just the guest path/existence flag.
