@@ -3362,3 +3362,10 @@ Static hazard: Recoil InitInstance calls MFC ordinal #2621 via 0x004c5e5e, then 
 Commit 04cee16e07188f0e7bebfb559cdc2f433534ad4c adds RECOIL_MFC_TRACE output at 0x004429dc for the live object/vtable/+0xb8 target. Commit eba237de1053268ec4a1fdc0808610fbbacda1bc documents the object-construction path and purecall hazard in runtime/docs/RETAIL_RUNTIME_BUNDLE.md.
 
 Keep the existing no-CI-until-Jan-1 restriction. No Rust compilation, guest execution, callback entry, purecall reachability, or boot success is claimed.
+
+
+## Fail-closed _purecall handling (2026-12-21)
+
+Commit e2d5e258a237530f71a5a13429900819f1f8d8d6 adds InternalProvider::CrtPurecall and DispatchError::PureVirtualCall. MSVCRT!_purecall is registered at synthetic address 0x7ffe040c, cdecl/zero args, and always returns a fail-closed error with the guest return site. It does not return a fake zero. The dispatch unit test verifies the error. This is intended to make the CRecoilApp InitInstance +0xb8 target diagnostic if reached.
+
+Commit a63654bd641aac89a8c4a056ba38fdebc463f5ce records this in runtime/docs/RETAIL_RUNTIME_BUNDLE.md. This source change is not compiled or executed. Keep CI disabled until Jan 1. No callback completion or boot success claimed.
