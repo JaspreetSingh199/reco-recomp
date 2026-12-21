@@ -4798,3 +4798,85 @@ This is still not a compiler validation. The branch must be checked locally befo
 - Corrective fixture change: write `32` to `description + 72` before initializing the remaining pixel-format fields. Re-run the focused test, then `cargo test --all-targets` and `cargo build --release`. The reported command chain stopped at the failed test, so no successful release build or retail `boot-probe` result is established.
 - The run emitted 18 warnings, including duplicate/unreachable match arms in `cpu.rs` and `dispatch.rs`; track these separately rather than mixing warning cleanup into the pixel-format fixture fix.
 - **Working agreement:** for Recoil/reco-recomp tasks, the assistant should make the code and handoff-document changes directly in the active repository branch and commit/push them when repository tools permit. Do not merely give the user manual edit instructions. If direct repository modification is unavailable, state that limitation clearly. Keep `NEXT_CHAT_PROMPT.md` current with actionable handoff state. Never touch `main`; preserve branch safety and avoid force-push/reset/rebase or overwriting unreviewed local work.
+
+
+## MFC42 ordinal 1168 / module-state implementation research — 2026-12-21
+
+**Branch:** `runtime/v0-bootstrap`  
+**Code baseline at start of this investigation:** `c00733feb9d2536dc629702de0fcc3cc4b0d5471` (latest branch commit observed before this documentation update; parent `5a61e88c47512c8811931944c01ef5eabb819e82`).  
+**Retail input:** uploaded `Recoil.exe`, PE32 image base `0x00400000`.
+
+### Runtime frontier
+
+The latest user-run release probe used `--max-steps 100000` and executed 24,096 guest instructions. Native `messages.dll` process attach returned TRUE. The probe stopped before mutation at the first unresolved MFC import:
+
+- Import identity: `mfc42.dll`, ordinal `1168`.
+- Retail import thunk: `0x004c5d50` (`jmp [0x004cc19c]`).
+- First known callsite: `0x0042e562`; after the call at `0x0042e567`, retail reads `[EAX+8]`.
+- Other observed callsites: `0x0042e93c` and `0x004c81d8`.
+
+The exact Ghidra export database entry is:
+
+```xml
+<EXPORT ORDINAL="1168" NAME="?AfxGetModuleState@@YGPAVAFX_MODULE_STATE@@XZ" PURGE="-1" COMMENT="" />
+```
+
+This identifies a zero-argument MFC C++ method returning `AFX_MODULE_STATE*`; the MSVC decoration indicates stdcall. Register the provider with zero stack arguments and stdcall semantics if implementing it in the guest dispatcher.
+
+### Critical disassembly correction: 0x004c81d8 is AfxInitialize's helper path
+
+Static disassembly of `0x004c81d8..0x004c821e`:
+
+- `0x004c81d8` calls the MFC import thunk `0x004c5d50`.
+- It writes the first argument's low byte to `[EAX+0x14]`.
+- It writes the second argument to `[EAX+0x1040]`.
+- It returns TRUE and performs `ret 8`.
+- `0x004c8201` calls this helper with arguments `0` and `0x421`, then returns its original `this` pointer.
+- `0x004c8219` loads `ECX=0x0056cc28` and tail-jumps to `0x004c8201`.
+
+This matches the MFC 4.2 source for `AfxInitialize(BOOL bDLL, DWORD dwVersion)`: it calls `AfxGetModuleState()`, writes `m_bDLL`, and under `_AFXDLL` writes `m_dwVersion`. Therefore:
+
+- `AFX_MODULE_STATE.m_bDLL` is at offset `+0x14`.
+- `AFX_MODULE_STATE.m_dwVersion` is at offset `+0x1040` in this ANSI/32-bit layout.
+- The observed value `0x421` is the MFC version passed by this retail initializer.
+- `0x0056cc28` is the `this` pointer for the surrounding static object constructor, not the module-state pointer.
+
+Do not interpret the write at `+0x1040` as proof that the getter itself always needs an allocation of precisely that size; it proves the returned state must expose that field at that offset, and the full structure extends beyond it.
+
+### MFC source semantics established from 1992–1998 MFC source mirror
+
+The MFC source mirror's `afxstate.cpp` provides the relevant implementation:
+
+- `AfxGetAppModuleState()` returns `_afxBaseModuleState.GetData()`.
+- `AfxGetModuleState()` checks the current `_AFX_THREAD_STATE::m_pModuleState`; if non-null it returns that override, otherwise it falls back to `_afxBaseModuleState.GetData()`.
+- The base module state is a process-local `_AFX_BASE_MODULE_STATE` object derived from `AFX_MODULE_STATE`.
+- Its constructor uses `AFX_MODULE_STATE(TRUE, AfxWndProcBase, _MFC_VER)` in the shared-MFC build, or `AFX_MODULE_STATE(TRUE)` otherwise.
+- The base constructor initializes the runtime-class/factory list heads, registered-class flags, `m_bDLL`, version fields when present, and `m_bUserCtrl=TRUE`; other static-storage fields begin zeroed.
+
+The MFC source mirror's `appmodul.cpp` matches the retail helper sequence exactly: `AfxInitialize(FALSE, _MFC_VER)` calls `AfxGetModuleState()`, writes `m_bDLL=FALSE`, and for `_AFXDLL` writes `m_dwVersion=dwVersion`. The retail immediate value `0x421` matches the MFC version constant expected by this code path.
+
+The MFC source mirror's `appinit.cpp` confirms that `AfxWinInit` obtains the module state and sets both `m_hCurrentInstanceHandle` and `m_hCurrentResourceHandle` to `hInstance`. The retail caller's `[EAX+8]` read is therefore the expected `m_hCurrentInstanceHandle` access.
+
+Microsoft TN058 describes the active module state as a per-thread context that changes at module boundaries and is restored when the managed scope ends. This reinforces that the provider should not blindly return an arbitrary pointer. For the current single-thread bootstrap, the initial expected path is the base application module state unless evidence shows a thread override was installed first.
+
+### Provider design implications (not implemented yet)
+
+1. Implement a stable guest-address representation of the MFC base module state, not a host pointer.
+2. Preserve a per-thread current-state override slot if/when the runtime reaches `AfxSetModuleState`/thread-state setup; initial `AfxGetModuleState` should follow the base-state fallback when no override exists.
+3. Initialize static-zero fields and the constructor-established values/list heads that are actually consumed; verify the exact ANSI MFC42 layout before defining a Rust layout or hard-coded offsets.
+4. Ensure `m_hCurrentInstanceHandle` and `m_hCurrentResourceHandle` become the mapped guest module handle (`0x00400000`) through the correct MFC initialization path, rather than fabricating a host handle.
+5. The returned object must cover the full MFC structure fields accessed by subsequent retail calls. The `+0x1040` write alone is not a complete size contract.
+6. Add isolated dispatcher tests for zero-argument stdcall return, stable pointer, state-field initialization, and no guest stack corruption. Add memory-layout tests for offsets `+0x08`, `+0x0c`, `+0x14`, and `+0x1040`.
+7. Re-run the retail probe only after local compilation/tests are available. Do not claim boot from the current frontier.
+
+### Next investigation steps
+
+- Verify whether MFC's current thread override is initialized before the failing call in the actual guest path; inspect MFC TLS initialization and the retail call stack/return address at the import boundary.
+- Derive the exact MFC42 ANSI `AFX_MODULE_STATE` size and relevant member offsets from the matching headers/source, including optional OLE/OCC/DAO configuration. Avoid using an arbitrary 0x1044 or 0x2000 allocation as a claimed exact structure.
+- Trace `0x0042e562` in the actual runtime stack to confirm the caller and confirm that `AfxWinInit` has already populated the instance/resource handles before this point.
+- Inspect the next MFC imports likely to be reached after ordinal 1168, and implement only explicit, evidence-backed providers.
+- Keep CI disabled until Jan 1; do not run GitHub Actions. Preserve `[skip ci]` on commits. Do not spend DeepSeek API budget without explicit approval.
+
+**Validation:** static disassembly and source comparison only. No repository code change, local Cargo validation, or new guest execution was performed during this investigation. The previously reported 100k probe remains the latest runtime evidence.
+
+**Research sources:** Microsoft MFC TN058; MFC 4.2 source mirror files `afxstat_.h`, `afxstate.cpp`, `appmodul.cpp`, and `appinit.cpp`; Ghidra Win32 `mfc42.exports`; retail `Recoil.exe` disassembly. These are research references, not vendored dependencies.
