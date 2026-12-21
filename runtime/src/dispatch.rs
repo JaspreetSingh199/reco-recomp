@@ -12836,7 +12836,7 @@ mod tests {
         };
 
         assert_eq!(
-            registry.invoke(&identity, target, &frame, &mut state).unwrap(),
+            registry.invoke_with_io(&identity, target, &frame, &mut state, &mut io).unwrap(),
             ProviderReturn::U32(0x8004_4065)
         );
         assert_eq!(io.read_u32(0x200).unwrap(), 0);
@@ -12850,7 +12850,7 @@ mod tests {
             arguments: vec![0x204, 0x300, u32::from_le_bytes(*b"vids"), 0, 0x10, 0],
         };
         assert_eq!(
-            registry.invoke(&identity, target, &missing_frame, &mut state).unwrap(),
+            registry.invoke_with_io(&identity, target, &missing_frame, &mut state, &mut io).unwrap(),
             ProviderReturn::U32(0x8004_406f)
         );
         assert_eq!(io.read_u32(0x204).unwrap(), 0);
@@ -12890,7 +12890,7 @@ mod tests {
             arguments: vec![257, 0x200, 64],
         };
         assert_eq!(
-            registry.invoke(&error_string, error_target, &error_frame, &mut io).unwrap(),
+            registry.invoke_with_io(&error_string, error_target, &error_frame, &mut CrtState::default(), &mut io).unwrap(),
             ProviderReturn::U32(1)
         );
         assert_eq!(
