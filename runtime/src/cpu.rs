@@ -2291,6 +2291,42 @@ impl Cpu {
         let unsupported =
             |address: u32, opcode: u8| Ok(Some(StopReason::UnsupportedOpcode { address, opcode }));
         match opcode {
+            0x60 => {
+                // PUSHA/PUSHAD stores the original ESP between EBX and EBP.
+                let original_esp = self.state.esp;
+                for value in [
+                    self.state.eax,
+                    self.state.ecx,
+                    self.state.edx,
+                    self.state.ebx,
+                    original_esp,
+                    self.state.ebp,
+                    self.state.esi,
+                    self.state.edi,
+                ] {
+                    self.push(value)?;
+                }
+                self.state.eip = next;
+            }
+            0x61 => {
+                // POPA/POPAD consumes the saved ESP slot without restoring it.
+                self.state.edi = self.memory.read_u32(self.state.esp)?;
+                self.adjust_esp(4)?;
+                self.state.esi = self.memory.read_u32(self.state.esp)?;
+                self.adjust_esp(4)?;
+                self.state.ebp = self.memory.read_u32(self.state.esp)?;
+                self.adjust_esp(4)?;
+                self.adjust_esp(4)?;
+                self.state.ebx = self.memory.read_u32(self.state.esp)?;
+                self.adjust_esp(4)?;
+                self.state.edx = self.memory.read_u32(self.state.esp)?;
+                self.adjust_esp(4)?;
+                self.state.ecx = self.memory.read_u32(self.state.esp)?;
+                self.adjust_esp(4)?;
+                self.state.eax = self.memory.read_u32(self.state.esp)?;
+                self.adjust_esp(4)?;
+                self.state.eip = next;
+            }
             0x50..=0x57 => {
                 let value = self.read_reg32(opcode - 0x50);
                 self.push(value)?;
@@ -5205,6 +5241,38 @@ mod tests {
                 executable: true,
             }],
         }
+    }
+
+    #[test]
+    fn pushad_popad_preserve_registers_and_skip_saved_esp() {
+        let mut mapped = image(&[0x60, 0x61]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1111_1111;
+        cpu.state.ecx = 0x2222_2222;
+        cpu.state.edx = 0x3333_3333;
+        cpu.state.ebx = 0x4444_4444;
+        cpu.state.ebp = 0x5555_5555;
+        cpu.state.esi = 0x6666_6666;
+        cpu.state.edi = 0x7777_7777;
+        let original_esp = cpu.state.esp;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.esp, original_esp - 32);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0x7777_7777);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 12).unwrap(), original_esp);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 28).unwrap(), 0x1111_1111);
+
+        // Corrupt the saved ESP slot: POPAD must skip it, not load it into ESP.
+        cpu.memory.write_u32(cpu.state.esp + 12, 0xdead_beef).unwrap();
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.esp, original_esp);
+        assert_eq!(cpu.state.eax, 0x1111_1111);
+        assert_eq!(cpu.state.ecx, 0x2222_2222);
+        assert_eq!(cpu.state.edx, 0x3333_3333);
+        assert_eq!(cpu.state.ebx, 0x4444_4444);
+        assert_eq!(cpu.state.ebp, 0x5555_5555);
+        assert_eq!(cpu.state.esi, 0x6666_6666);
+        assert_eq!(cpu.state.edi, 0x7777_7777);
     }
 
     #[test]
