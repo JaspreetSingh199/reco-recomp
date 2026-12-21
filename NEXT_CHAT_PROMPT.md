@@ -3243,3 +3243,18 @@ Detailed evidence: `runtime/docs/RETAIL_RUNTIME_BUNDLE.md`. All extracted binari
 The first MFC42 AfxWinMain-style path's observed imports were checked against runtime provider registrations: MFC IAT 0x5f4cf2ac SetErrorMode is registered in KERNEL32; 0x5f4cf198 GetModuleFileNameA is registered in KERNEL32; 0x5f4cf0d8 _mbsrchr is registered in MSVCRT as CrtMbsRchr. Other MFC42 imports not currently registered include CreateSemaphoreA, WaitForMultipleObjects, GetPrivateProfileStringA, _beginthreadex, _except_handler3 and __dllonexit. These are fail-closed traps; their presence does not prove they are used during first startup. First game-specific vtable callback after AfxWinMain and its immediate imports are the next static audit target.
 
 See runtime/docs/RETAIL_RUNTIME_BUNDLE.md for retail extraction, MFC ordinal coverage, preferred bases, CRT-to-MFC call chain, and dependency audit. Keep no-CI restriction until Jan 1. No runtime execution claimed.
+
+
+## MFC startup path and callback instrumentation (2026-12-21)
+
+Retail MFC42 ordinal #1576 resolves to 0x5f408743. Its AfxWinMain-style path calls 0x5f40839d and then the current application's vtable slot +0x8c at 0x5f40876d; subsequent slots +0x58 and +0x5c are called conditionally. Slot +0x8c is CWinApp::InitInstance by MFC CWinApp vtable layout. The callback target is dynamic and must be read from the live guest object's vtable.
+
+The inspected MFC startup branch reaches KERNEL32!SetErrorMode, GetModuleFileNameA, lstrcatA, lstrcpyA, FindResourceA, GetCurrentThreadId; MSVCRT!_strdup and _mbsrchr; and USER32!SetWindowsHookExA. The current bootstrap registry contains explicit providers for each of these exact imports. This is provider registration evidence only, not execution or full compatibility proof. Other MFC imports remain fail-closed traps until reached.
+
+Commit f5e10d7049aa072d3fab9220e4d77b8bc55a681f adds RECOIL_MFC_TRACE=1 instrumentation in runtime/src/cpu.rs. It logs entry to ordinal #1576, the live app object/vtable and resolved +0x8c callback target, actual callback entry, and callback return. Example Fish command:
+
+```fish
+env RECOIL_MFC_TRACE=1 cargo run --release -- boot-probe /path/to/Recoil.exe --module MFC42.DLL=/path/to/retail/mfc42.dll --max-steps 1000000
+```
+
+Commit e8d66b3a178ccaeddf42464715f2f65073cdcdfc adds the expanded static call-path and provider audit to runtime/docs/RETAIL_RUNTIME_BUNDLE.md. The trace and loader changes are not compiled or executed here (no cargo/rustc). No CRT-to-MFC execution, first callback entry, or game boot is claimed. No CI; keep CI disabled until Jan 1.
