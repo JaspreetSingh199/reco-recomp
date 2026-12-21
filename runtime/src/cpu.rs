@@ -5252,11 +5252,16 @@ fn load_native_module(
                 loaded_module_bytes, loaded_module_bases, &mut std::collections::BTreeSet::new(), 0,
             )?;
             let address = rva;
+            let export_image = if module_mapped.read_va(address, 1).is_ok() {
+                &module_mapped
+            } else {
+                mapped
+            };
             register_native_export(
                 providers,
                 import_identity(&dll.name, symbol),
                 address,
-                &module_mapped,
+                export_image,
             )?;
         }
     }
