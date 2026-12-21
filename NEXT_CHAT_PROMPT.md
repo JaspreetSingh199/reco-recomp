@@ -3374,3 +3374,8 @@ Commit a63654bd641aac89a8c4a056ba38fdebc463f5ce records this in runtime/docs/RET
 ## Purecall IAT regression test (2026-12-21)
 
 Commit 80fde4e93f9fcf5154eb3a04946f7d5dbf9dd320 adds a CPU-level test for an indirect IAT call to MSVCRT!_purecall. It asserts the explicit PureVirtualCall error and guest return site 0x00401006, with EIP/ESP/instruction count unchanged. Commit c658efefbeccb1932546cd73509f141050cc6fc4 records this in the retail runtime audit. Tests not run (no cargo/rustc); no CI triggered.
+
+
+## Qualification: live AfxGetApp pointer still needs trace confirmation
+
+Static Recoil CWinApp constructor code writes its object into the current thread-state app slot, and its vtable contains Recoil InitInstance at +0x58. However, the definitive proof that MFC AfxWinMain's AfxGetApp lookup observes the Recoil object is the runtime trace's live object/vtable report. Keep the purecall finding conditional on that live pointer being the Recoil object; do not assert reachability from static vtable analysis alone.
