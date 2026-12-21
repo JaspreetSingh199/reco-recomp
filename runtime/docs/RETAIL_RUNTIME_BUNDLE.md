@@ -452,18 +452,18 @@ The runtime already has callback tracing and logs the `+0xb8` target before step
 
 The exact retail Recoil and MFC42 images now establish the app-object identity across the startup boundary:
 
-1. Recoil CRT initializer `0x0042de20` calls `0x0042de30`, which sets `ECX = 0x004f3ca8` and jumps to the CRecoilApp constructor at `0x00442dfa0).
+1. Recoil CRT initializer `0x0042de20` calls `0x0042de30`, which sets `ECX = 0x004f3ca8` and jumps to the CRecoilApp constructor at `0x00442dfa0`.
 2. The CRecoilApp constructor calls MFC42 ordinal 561 through thunk `0x004c5e64`. Ordinal 561 resolves to MFC VA `0x5f408201`, the CWinApp base constructor.
-3. The MFC base constructor obtains the current MFC thread-state wrapper through `0x5f401000` and stores the incoming `this` pointer at `[wrapper + 4]). It then returns to the Recoil constructor, which explicitly writes derived vtable `0x004d2020` to `[0x004f3ca8]`.
+3. The MFC base constructor obtains the current MFC thread-state wrapper through `0x5f401000` and stores the incoming `this` pointer at `[wrapper + 4]`. It then returns to the Recoil constructor, which explicitly writes derived vtable `0x004d2020` to `[0x004f3ca8]`.
 4. Recoil's WinMain wrapper `0x004c81c0` calls through IAT `0x004cc3e0`, MFC42 ordinal 1576. That export resolves to `0x5f408743` (AfxWinMain).
 5. AfxWinMain calls `0x5f401083` to obtain the current thread-state wrapper, loads the app pointer from `[wrapper + 4]`, then dispatches virtual slots `+0x8c` (InitApplication), `+0x58` (InitInstance), and `+0x5c` (Run), in that order.
 6. InitApplication dispatches through Recoil thunk `0x004c5cfc` to MFC42 ordinal 3922 / target `0x5f40882f`. The observed function does not replace the app object's vtable.
-7. InitInstance is Recoil function `0x004429d0`. Its initial MFC call `0x004c5e5e` resolves to MFC42 ordinal 2621 / target `0x5f408a67`; that path initializes MFC global/module state and does not write through the incoming app pointer or replace its vtable.
+7. InitInstance is Recoil function `0x004429d0`. Its initial MFC call `0x004c5e5e` resolves to MFC42 ordinal 2621 / target `0x5f408a67`; that path initializes MFC global/module state and attempts to load `CTL3D32.DLL` (then resolves its optional exports), but does not write through the incoming app pointer or replace its vtable.
 8. InitInstance then reads `[this]` and calls slot `+0xb8` at `0x004429dc`. Given the constructor-established vtable `0x004d2020`, that slot is `0x004c62f0`, a thunk through IAT `0x004cc498` imported as `MSVCRT!_purecall`.
 
 This removes the previous ambiguity about whether AfxWinMain might be using a different app object or whether the immediate MFC call in InitInstance replaces the vtable: the static constructor and AfxWinMain paths converge on the same `CRecoilApp` object, and neither of those MFC methods replaces its derived vtable in the inspected path.
 
-The resulting static prediction is that the first Recoil-owned callback reaches a purecall at `0x004429dc), assuming no runtime write/patch to the object or vtable occurs between construction and this instruction. This is a strong static prediction, **not a live execution finding**. The existing runtime trace must capture:
+The resulting static prediction is that the first Recoil-owned callback reaches a purecall at `0x004429dc`, assuming no runtime write/patch to the object or vtable occurs between construction and this instruction. This is a strong static prediction, **not a live execution finding**. The existing runtime trace must capture:
 - ECX at `0x004429dc` (expected `0x004f3ca8`).
 - `[ECX]` (expected `0x004d2020`).
 - `[[ECX] + 0xb8]` (expected `0x004c62f0`).
