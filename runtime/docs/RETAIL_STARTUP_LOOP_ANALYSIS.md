@@ -766,3 +766,13 @@ The existing `INITIAL_SCREEN_ANIMATION_GATE` diagnostic at `0x0042eae5) captures
 
 
 The runtime diagnostic formerly called `DEFAULT_SCREEN_CONFIG_CHECK` has been renamed `DEFAULT_SCREEN_INSTANCE_GUARD` to reflect the actual FindWindowA check. Its result is captured at `0x0042e535), immediately after `0x0042e990) returns. A zero result means an existing `RecoilClass` window was found and the initial-screen initializer intentionally returned early; it is not evidence of a failed graphics/configuration check.
+
+
+### Default-screen initialization has a second independent gate
+
+After the `RecoilClass` single-instance check succeeds, `0x0042e520` performs additional resource/subsystem setup and calls an internal helper at `0x004c5d44). The result is tested at `0x0042e5cb):
+
+- Zero branches to the initializer's early return at `0x0042e5cf); the embedded intro candidate is not installed into manager `+0xc4).
+- Nonzero reaches `0x0042e5da), sets global `0x004f3ed0), initializes manager state, and stores the embedded intro object `manager+0x1a0) into `manager+0xc4) at `0x0042e5fc).
+
+The runtime now emits `DEFAULT_SCREEN_RESOURCE_GATE` at `0x0042e5cb` with EAX, manager, candidate address, and candidate vtable. This separates the single-instance guard from the subsequent default-screen resource gate. Do not label the helper's semantics more specifically until its implementation is independently resolved.
