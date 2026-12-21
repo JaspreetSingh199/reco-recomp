@@ -3200,13 +3200,7 @@ fn ddraw_surface_descriptor(
         if height == 0 {
             height = display_height;
         }
-        if bpp == 0 {
-            bpp = display_bpp;
-        }
     } else {
-        if bpp == 0 {
-            bpp = display_bpp;
-        }
         if width == 0 || height == 0 {
             return Err(DispatchError::GuestIo(format!(
                 "CreateSurface offscreen description missing dimensions: {width}x{height}"
