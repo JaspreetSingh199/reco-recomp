@@ -687,3 +687,18 @@ The CPU trace now emits `GRAPHICS_MODE_INIT_ENTER` and `GRAPHICS_MODE_INIT_RETUR
 The GUID at retail VA `0x004d3048` is `IID_IDirect3D2`. Hardware-driver initialization at `0x004a9627` calls QueryInterface on the DirectDraw interface held at global `0x006333d8`, passing this IID and storing the returned interface at `0x006333ec`. A second attempt appears at `0x004a9d59). This path is associated with the selected driver record at `0x00632f98).
 
 The bootstrap provider returns E_NOINTERFACE for IDirect3D2. The retail graphics-mode selector at `0x00431730` falls back to Software - GameZ when the selected driver record is absent. This confirms the current mission-boot strategy: keep the Direct3D2 hardware path unsupported and validate the software renderer path first. The runtime trace must confirm the selected driver record remains zero and graphics-mode slot 0 is selected before this is considered runtime-verified.
+
+
+## DirectDraw surface GetDC/ReleaseDC completed
+
+The software renderer may use GDI on a DirectDraw surface. The surface vtable's `GetDC` (slot 17) was previously missing even though `ReleaseDC` (slot 26) existed. Both are now implemented:
+
+- `GetDC` creates/reuses a per-surface HDC and a 32-bit BGRA staging bitmap backed by guest memory.
+- Existing GDI providers draw directly into that staging bitmap.
+- `ReleaseDC` flushes the staging bitmap back into the DirectDraw surface, converting to the surface's pixel depth (8-bit palette, RGB565 16-bit, 24-bit BGR, or 32-bit BGRA).
+- Multiple GetDC references reuse the same HDC; the final ReleaseDC performs the conversion and frees the staging allocation.
+- Locked/lost surfaces are rejected with the appropriate DirectDraw status.
+
+A regression test verifies an RGB565 red surface pixel is exposed as BGRA through GetDC, a GDI-style blue pixel written into the staging buffer is converted back to RGB565 on ReleaseDC, and all temporary GDI/guest allocations are released.
+
+Source commits `5383848` and `f663696` implement and test this path. GitHub Actions run #158 (`50736478477`) passed: 91 tests, 0 failures; formatting and release build passed.
