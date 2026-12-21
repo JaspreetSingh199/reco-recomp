@@ -4880,3 +4880,20 @@ Microsoft TN058 describes the active module state as a per-thread context that c
 **Validation:** static disassembly and source comparison only. No repository code change, local Cargo validation, or new guest execution was performed during this investigation. The previously reported 100k probe remains the latest runtime evidence.
 
 **Research sources:** Microsoft MFC TN058; MFC 4.2 source mirror files `afxstat_.h`, `afxstate.cpp`, `appmodul.cpp`, and `appinit.cpp`; Ghidra Win32 `mfc42.exports`; retail `Recoil.exe` disassembly. These are research references, not vendored dependencies.
+
+
+## Correction: first AfxGetModuleState call is the global MFC initializer — 2026-12-21
+
+A follow-up search of the uploaded retail `Recoil.exe` corrected the earlier uncertainty about which callsite produces the current unresolved-import stop.
+
+- The PE section table maps file offset `0xD8204` to `.data` VA `0x004DA004`.
+- The DWORD at file offset `0xD8204` is `0x004C8214`, the first pointer in the initializer pointer array beginning at `0x004DA004`.
+- `0x004C8214` jumps to `0x004C8219`; that thunk sets `ECX=0x0056CC28` and jumps to `0x004C8201`.
+- `0x004C8201` calls `0x004C81D8` with arguments `FALSE` and `0x421`.
+- `0x004C81D8` calls the `AfxGetModuleState` import thunk at `0x004C5D50`, then writes `m_bDLL=FALSE` at `+0x14` and `m_dwVersion=0x421` at `+0x1040`.
+
+This is the MFC `AfxInitialize(FALSE, _MFC_VER)` initializer path, and it is invoked from the executable's global initializer array. Therefore the observed `EIP=0x004C5D50` failure is most likely the early global-initialization call from `0x004C81D8`, not yet the later `InitInstance` call at `0x0042E562`. The runtime output did not include the guest stack's top return address, so confirm it by reading `[ESP]` at the failure boundary; expected return address for this callsite is `0x004C81DD`.
+
+**State initialization consequence:** the provider must return a stable base MFC module-state object during global initialization. At this point the constructor-established defaults apply; do not pre-fill `m_hCurrentInstanceHandle` or `m_hCurrentResourceHandle` with the EXE base merely because the later `InitInstance` code reads them. MFC's later `AfxWinInit` path is responsible for setting those handles to `hInstance`. The first initializer then overwrites `m_bDLL` with FALSE and `m_dwVersion` with `0x421`.
+
+The earlier provider-design step that suggested initializing the instance/resource handles immediately from `crt.main_module_base` is superseded by this correction. Preserve zero-initialized handle fields until the actual `AfxWinInit` path writes them. The 100k probe remains the latest runtime execution evidence; no boot or InitInstance entry is established by it.
