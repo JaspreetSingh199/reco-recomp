@@ -3379,3 +3379,12 @@ Commit 80fde4e93f9fcf5154eb3a04946f7d5dbf9dd320 adds a CPU-level test for an ind
 ## Qualification: live AfxGetApp pointer still needs trace confirmation
 
 Static Recoil CWinApp constructor code writes its object into the current thread-state app slot, and its vtable contains Recoil InitInstance at +0x58. However, the definitive proof that MFC AfxWinMain's AfxGetApp lookup observes the Recoil object is the runtime trace's live object/vtable report. Keep the purecall finding conditional on that live pointer being the Recoil object; do not assert reachability from static vtable analysis alone.
+
+
+## Launcher/payload distinction and 3Dfx cross-check (2026-12-21)
+
+Westwood.tar.gz contains a 73,728-byte `Westwood/RECOIL/Recoil.exe` launcher, not the 1,254,912-byte MFC payload. `recoil.lcf` configures `RUN = . recoil.dat`; `recoil3dfx.lcf` configures `RUN = . recoil3dfx.dat`. The launcher imports LoadLibraryA/GetProcAddress, references Patchw32.dll/RTPatch and scans a patches directory before starting the payload. Registry InstallPath points to this small launcher. Uploaded `/mnt/data/Recoil.exe` hash matches the large cabinet payload, which is likely installed as recoil.dat. When the user's PC is available, compare the installed recoil.dat hash because launcher-applied patches may alter it. `boot-probe` should target the payload, not the launcher.
+
+Cabinet also contains 1,271,296-byte `recoil3dfx.exe` payload (1999 timestamp, SizeOfImage 0x004d0000). Its CRecoilApp vtable at 0x004d60c8 has +0x8c -> MFC thunk 0x004c946c, +0x58 -> InitInstance 0x00442a20, +0x5c -> Run 0x00442d50, +0xb8 -> 0x004c9a60 -> MSVCRT!_purecall. Its InitInstance calls +0xb8 at 0x00442a2c. Both software and 3Dfx payloads therefore share the static purecall pattern; this is not proof of runtime reachability. Commit 2d010f555e2e609eba77e05293158c5f104c7d48 adds the 3Dfx call-site trace.
+
+Commit 9a05ed77b7963dc022f567d1dd4b8decdf929bad documents this distinction. No build/test/guest execution or CI has run.
