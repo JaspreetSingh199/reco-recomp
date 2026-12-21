@@ -3020,9 +3020,9 @@ The DLL class descriptor row for F5 selects creator `0x1000d9a7`, which calls co
 
 Map the IChat methods from their inner implementations and wire-command strings, not from type-library string-pool order:
 
-- Slot `+0x10` / wrapper `0x10002749` is `RequestServerList`. It accepts five explicit arguments, allocates the `0x65c0)-byte inner object through constructor `0x10006358`, stores it at interface `this+0x0c`, then calls inner slot `+0x20` / target `0x10006a99` with four arguments. That target formats `verchk`, `lobcount`, and `whereto` protocol messages.
+- Slot `+0x10` / wrapper `0x10002749` is `RequestServerList`. It accepts five explicit arguments, allocates the `0x65c0`-byte inner object through constructor `0x10006358`, stores it at interface `this+0x0c`, then calls inner slot `+0x20` / target `0x10006a99` with four arguments. That target formats `verchk`, `lobcount`, and `whereto` protocol messages.
 - Slot `+0x14` / wrapper `0x10002837` is `RequestConnection`. It accepts three explicit arguments, initializes/replaces the inner object, and calls inner slot `+0x24` / target `0x100069a9`. That target formats `CVERS`, `PASS`, `NICK`, `USER`, `verchk`, and `SETOPT` handshake messages.
-- Slot `+0x18` / wrapper `0x100028a5` is `RequestChannelList`. It forwards to inner slot `+0x28` / target `0x10006ba9`, which formats and sends `LIST %d %d` / `LIST -1 %d`. Recoil calls it at `0x00440123), passing the value at `0x004f53c8` and `1`; it accepts two explicit arguments.
+- Slot `+0x18` / wrapper `0x100028a5` is `RequestChannelList`. It forwards to inner slot `+0x28` / target `0x10006ba9`, which formats and sends `LIST %d %d` / `LIST -1 %d`. Recoil calls it at `0x00440123`,  passing the value at `0x004f53c8` and `1`; it accepts two explicit arguments.
 - Slot `+0x58` / wrapper `0x10002ada` is `RequestUserIP`. It forwards to inner slot `+0x64` / target `0x100077bc`, which formats and sends `USERIP %s`. Recoil calls it at `0x004401b8`, passing the user-data pointer in EBP; it accepts one explicit argument.
 
 Constructor `0x10006358` installs inner vtable `0x1001b5a0`. The parameter types, pointer ownership, and exact cleanup behavior still need typelib descriptor confirmation.
@@ -3051,8 +3051,8 @@ The event sink is allocated by `0x0043f610) as a `0x20)-byte guest object whose 
 
 - Dialog constructor `0x0043d800` initializes control/string members and installs vtable `0x004d1bb8`. `0x0043db20` is DoDataExchange and binds the dialog's control IDs.
 - `0x0043dcc0` is GetMessageMap and returns structure `0x004d1918`; its entries begin at `0x004d1920`. The map includes WM_TIMER (`0x113`) -> `0x0043dfe0`, WM_DESTROY -> `0x0043e160`, and WM_COMMAND handlers for control IDs `0x47e`, `0x48e`, `0x48b`, `0x48a`, `0x489`, `0x478`, `0x477`, `0x479`, `0x488`, `0x41b`, `0x482`, `0x483`, `0x493`, `0x462`, `0x463`, `0x47f`, `0x490`, `0x491`, and `0x492`. These are the dialog's controls/notifications, not the top-level command that opens it.
-- `0x0043dcd0` is the dialog initialization override; it calls `0x0043d2e0` at `0x0043de60`. That wrapper calls Chat initializer `0x0043d130` at `0x0043d318), aborting its initialization if the result is zero. On success it continues into an MFC dialog helper at `0x0043d367` with resource ID `0x9d`; the helper signature is not yet confirmed.
-- `0x0043d130` performs COM initialization, activates Chat Class / IChat, advises IChatEvent, and invokes the WOL Name and Password modal dialog through `CDialog::DoModal` at `0x00441ce5`. The modal dialog is resource `0x9c); only modal result 1 continues. The top-level command that opens the outer WOL dialog remains unresolved.
+- `0x0043dcd0` is the dialog initialization override; it calls `0x0043d2e0` at `0x0043de60`. That wrapper calls Chat initializer `0x0043d130` at `0x0043d318`,  aborting its initialization if the result is zero. On success it continues into an MFC dialog helper at `0x0043d367` with resource ID `0x9d`; the helper signature is not yet confirmed.
+- `0x0043d130` performs COM initialization, activates Chat Class / IChat, advises IChatEvent, and invokes the WOL Name and Password modal dialog through `CDialog::DoModal` at `0x00441ce5`. The modal dialog is resource `0x9c`; only modal result 1 continues. The top-level command that opens the outer WOL dialog remains unresolved.
 - The default intro/attract route remains independently mapped through objects `0x004f3e48` and `0x004f3e70`. Do not conflate this Chat/Westwood Online UI path with the default single-player bootstrap.
 
 ### OLE32 bootstrap and other COM clients
@@ -3065,10 +3065,10 @@ The retail executable statically imports `CoInitialize`, `CoUninitialize`, and `
 
 The retail executable has four distinct CoCreateInstance identities; the fail-closed provider deliberately denies all of them until their contracts are implemented:
 
-- Chat Class F5 / IChat F4 at `0x0043d180), event IID F6. This is the Westwood Online dialog path.
-- Download Class `{BF6EA206-9E55-11D1-9DC6-006097C54321}` / IID `{0BF5FCEB-9F03-11D1-9DC7-006097C54321}` at `0x004422b3), event IID `{6869E99D-9FB4-11D1-9DC8-006097C54321}`. This is a separate download-dialog/window-message path.
+- Chat Class F5 / IChat F4 at `0x0043d180`,  event IID F6. This is the Westwood Online dialog path.
+- Download Class `{BF6EA206-9E55-11D1-9DC6-006097C54321}` / IID `{0BF5FCEB-9F03-11D1-9DC7-006097C54321}` at `0x004422b3`,  event IID `{6869E99D-9FB4-11D1-9DC8-006097C54321}`. This is a separate download-dialog/window-message path.
 - DirectPlay Class `{D1EB6D20-8923-11D0-9D97-00A0C90A43CB}` / IID IDirectPlay4A `{0AB1C531-4745-11D1-A7A1-0000F803ABFC}` at `0x0048b758`. The caller explicitly handles REGDB_E_CLASSNOTREG; this is the legacy multiplayer networking path. [DirectPlay header GUID definitions](https://github.com/ForNeVeR/warcraft-2000-nuclear-epidemic/blob/main/DPLAY.H)
-- Aureal A3D API Class `{92FA2C24-253C-11D2-90FB-006008A1F441}` / IA3d3 `{C398E560-D90B-11D1-90FB-006008A1F441}` at `0x004a1d34). The caller is in audio initialization and falls back when A3D activation fails. [A3D IA3d3 GUID definition](https://github.com/docbrown/3dml/blob/master/3dml/A3D/ia3dapi.h)
+- Aureal A3D API Class `{92FA2C24-253C-11D2-90FB-006008A1F441}` / IA3d3 `{C398E560-D90B-11D1-90FB-006008A1F441}` at `0x004a1d34`.  The caller is in audio initialization and falls back when A3D activation fails. [A3D IA3d3 GUID definition](https://github.com/docbrown/3dml/blob/master/3dml/A3D/ia3dapi.h)
 
 A generic REGDB_E_CLASSNOTREG is a defensible offline baseline: Chat, Download and DirectPlay remain unavailable, while A3D has an explicit fallback. It does not prove the whole game boots; a local trace is still required.
 
@@ -3081,4 +3081,4 @@ The diagnostic-only rename is committed as `93f76069fc9c6b6d866aa92c37e545d9304a
 3. Reconcile the 29 callback pointers in Recoil's IChatEvent sink against the 30 type-library method names and recover callback argument layouts.
 4. Keep unsupported COM activation fail-closed. The next local checkpoint is to run the registered OLE32 providers through `boot-probe`, confirm the IAT binding result, and verify that the default single-player path is not pulled into the WOL/DirectPlay dialogs.
 
-No local retail execution or visible-menu result is claimed. Latest code commit: `3414a106726d9b6e36ca6ce6b1d790e60819f8b0`; CI run #223 passed formatting, tests, and release build. Latest handoff commit: `3ae9e1df20dc846f4fd6133bc408d040431e56f0`. Preserve `main`, the separate `reco-recomp_` checkout, the retail executable, ISO, and Wine prefixes.
+No local retail execution or visible-menu result is claimed. Latest code commit: `3414a106726d9b6e36ca6ce6b1d790e60819f8b0`; CI run #223 passed formatting, tests, and release build. Latest handoff commit: `c20fb97035af9a3b44846221163dd38020ec4eda`. Preserve `main`, the separate `reco-recomp_` checkout, the retail executable, ISO, and Wine prefixes.
