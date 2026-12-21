@@ -3301,3 +3301,8 @@ Commit 92fc2e53581309380f52f5997bf8aff943cc3e70 changes callback trace labels to
 ## MFC startup resource fallback audit (2026-12-21)
 
 MFC helper 0x5f402b7d requests RT_STRING type 6, block 3585, for string ID 0xe000. Recoil.exe has only RT_STRING block 13 and lacks 3585. Exact retail MFC42 has 43 RT_STRING blocks and includes block 3585 (62 bytes); requested index 0 is empty. Helper first tries current app resource handle then traverses MFC resource-handle chain. Current KernelFindResourceA/UserLoadStringA providers parse resources from the passed mapped module base, so they can service either Recoil.exe or MFC42 once mapped. Exact live fallback-chain selection remains unexecuted. Details in runtime/docs/RETAIL_RUNTIME_BUNDLE.md.
+
+
+## Resource fallback caveat (2026-12-21)
+
+MFC42 RT_STRING block 3585 exists, but index 0 (string ID 0xe000) is empty. MFC helper tests LoadStringA's return value and continues its fallback chain when zero; therefore presence of the block does not prove a successful string load. Current UserLoadStringA returns zero for empty string, as Win32 does. Exact fallback traversal remains unexecuted. See runtime/docs/RETAIL_RUNTIME_BUNDLE.md.
