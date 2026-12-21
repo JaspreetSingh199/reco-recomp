@@ -2345,3 +2345,63 @@ The latest completed CI run before this route-flag instrumentation is run #125 (
 3. Trace `0x0041a6b1` and its caller to identify the later in-game route transition.
 4. Continue auditing game-screen acceptance at `0x0042eed0` and the exact prerequisites for `0x00417810`.
 5. Check CI for commit `2e17bea`. No retail runtime validation has occurred; the user's PC is still unavailable.
+
+
+## Follow-up: sequenced campaign command injection and resource bootstrap — 2026-12-21
+
+### Screen-gated command sequence
+
+Source commits `434c6a8`, `c1c1057`, `41043e7`, `02bb922`, and `430a573` add multi-step WM_COMMAND injection to the guest USER32 message pump.
+
+New environment variable syntax:
+
+```text
+RECOIL_INJECT_COMMAND_SEQUENCE=0x68,0x9c55@0x004f3e70
+```
+
+- First command `0x68) is injected after the initial synthetic window messages drain.
+- Second command `0x9c55) is held until the current top-of-stack screen object is exactly `0x004f3e70` (the fallback/main-menu candidate) and manager pending-event count at `0x004f3dec` is zero.
+- The sequence parser accepts up to 16 comma-separated command IDs. Append `@0xSCREEN_OBJECT` to gate a command on a screen. Decimal and `0x` hexadecimal values are accepted.
+- The existing single-command variable `RECOIL_INJECT_COMMAND` remains supported. Do not set it at the same time as `RECOIL_INJECT_COMMAND_SEQUENCE`.
+- `RECOIL_INJECT_COMMAND_HWND` remains available to target a specific guest window.
+
+The scheduler reads the actual screen index at `0x004f3d70`, resolves the top stack entry from `0x004f3d80 + index * 4`, and checks the pending-event count before injecting a gated command. It does not alter screen state or synthesize the campaign transition. Tests cover parsing, active stack resolution, waiting for the event queue to drain, waiting for the correct screen object, and then enqueueing the command.
+
+Suggested Fish command for the next local session:
+
+```fish
+set -e RECOIL_INJECT_COMMAND
+set -lx RECOIL_INJECT_COMMAND_SEQUENCE '0x68,0x9c55@0x004f3e70'
+set -lx RECOIL_EIP_TRACE 1
+set -lx RECOIL_API_TRACE 1
+cargo run --release -- boot-probe /home/jaspreet/Desktop/HW/Recoil_Game/Recoil.exe \
+  --max-steps 2000000 \
+  --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll" \
+  2>&1 | tee /tmp/recoil-single-player-sequence.log
+```
+
+This is a proposed probe command, not yet run locally. The user's PC remains unavailable.
+
+### Campaign resource bootstrap findings
+
+Static disassembly of `0x0042ef00` shows it calls `0x00417810` and, if successful, `0x00417a00`. The resource initializer `0x00417810`:
+
+- Formats `m%d.gs` or `m%d_zbd.gs` depending on mode flag `state + 0xe0), using campaign/mission selector `state + 0xdc` (defaulting zero to 1).
+- Formats `M%d` into global `0x004f0ca0`.
+- Resolves `world1`, `camera1`, `window1`, and `display`.
+- Loads further data through resource IDs `0x102`, `0x10e`, `0x103`, and `0x104`.
+- The following `0x00417a00` initializer loads `pickup.zrd`, `effects.zrd`, and `anim.zrd). The preceding campaign transition references `StartAnims.zrd`, `objectives.zrd`, and `LOAD_GAME_START`.
+
+The InstallShield cabinet's visible filename metadata includes `m1.zmap` through `m12.zmap`. `data1.cab` has InstallShield signature `ISc(`, not Microsoft CAB, so standard CAB extraction is not applicable. The exact relation between the runtime's `m%d.gs` names and the `.zmap` files remains unproven.
+
+### CI
+
+Run #132 (`50732664309`), commit `02bb922`, completed successfully: 89 passed, 0 failed; rustfmt, format check, and release build passed. The subsequent commit `430a573` strengthens the scheduler test to verify both the pending-event gate and screen-object identity gate; CI for this final test refinement still needs checking.
+
+### Next
+
+1. Check CI for `430a573`.
+2. Continue static analysis of `0x00417a00` and the asset/resource loading helpers to identify exact file-open and failure paths for campaign 1.
+3. Verify how the `.zmap` file is resolved relative to the `M1` resource group and the `m1.gs` script identifier.
+4. Keep the command sequence gated on the fallback screen object and drained queue. Do not inject campaign command early.
+5. Do not claim a playable mission until the local probe reaches and sustains the actual game loop.
