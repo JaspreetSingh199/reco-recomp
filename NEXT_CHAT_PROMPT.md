@@ -4787,3 +4787,14 @@ A final source-level consistency pass:
 - Confirmed the DirectInput provider method trace indexes its name table using `index as usize`.
 
 This is still not a compiler validation. The branch must be checked locally before any claim that the changes compile or tests pass. The immediate next action is to run formatting, unit tests, and a release build locally; only then use the DirectDraw trace on the retail probe.
+
+## 2026-12-21 — DirectDraw test validation and collaboration workflow
+
+- Local validation was run from the correct checkout at `~/Desktop/HW/reco-recomp/runtime`; the earlier `~/Development/reco-recomp/runtime` path does not exist on this machine.
+- `cargo fmt` and `cargo fmt --check` completed; `cargo test` compiled and ran 151 tests, with 150 passing and one failing:
+  - `cpu::tests::directdraw_create_surface_creates_guest_surface_object`
+  - Error: `GuestIo("DDPIXELFORMAT dwSize 0 is smaller than 32")`.
+- Root cause in the test fixture: the embedded `DDPIXELFORMAT` begins at `DDSURFACEDESC + 72`, but the fixture initialized its flags at `+76` and bit count at `+84` without initializing `dwSize` at `+72`. The production parser's minimum-size validation should remain strict.
+- Corrective fixture change: write `32` to `description + 72` before initializing the remaining pixel-format fields. Re-run the focused test, then `cargo test --all-targets` and `cargo build --release`. The reported command chain stopped at the failed test, so no successful release build or retail `boot-probe` result is established.
+- The run emitted 18 warnings, including duplicate/unreachable match arms in `cpu.rs` and `dispatch.rs`; track these separately rather than mixing warning cleanup into the pixel-format fixture fix.
+- **Working agreement:** for Recoil/reco-recomp tasks, the assistant should make the code and handoff-document changes directly in the active repository branch and commit/push them when repository tools permit. Do not merely give the user manual edit instructions. If direct repository modification is unavailable, state that limitation clearly. Keep `NEXT_CHAT_PROMPT.md` current with actionable handoff state. Never touch `main`; preserve branch safety and avoid force-push/reset/rebase or overwriting unreviewed local work.

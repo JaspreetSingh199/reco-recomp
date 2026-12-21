@@ -6206,6 +6206,7 @@ mod tests {
         cpu.memory
             .write_u32(description + 4, 0x0001 | 0x0002 | 0x0004 | 0x1000)
             .unwrap();
+        cpu.memory.write_u32(description + 72, 32).unwrap();
         cpu.memory.write_u32(description + 8, 480).unwrap();
         cpu.memory.write_u32(description + 12, 640).unwrap();
         cpu.memory.write_u32(description + 76, 0x40).unwrap();
