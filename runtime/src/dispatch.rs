@@ -7378,7 +7378,6 @@ impl GuestCallRegistry {
                                 crt.ddraw.display_height,
                                 crt.ddraw.display_bpp,
                             )?;
-                        let bpp = pixel_format.bit_count;
                         let is_primary = caps & DDSCAPS_PRIMARYSURFACE != 0;
                         if is_primary && crt.ddraw.primary != 0 {
                             return Ok(ProviderReturn::U32(DDERR_PRIMARYSURFACEALREADYEXISTS));
