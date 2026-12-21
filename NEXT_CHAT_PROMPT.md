@@ -2966,4 +2966,14 @@ Commit `6eefdcf2907a97d8c1204d94fa608b50e38bb25e` adds more precise trace bounda
 - `INITIAL_SCREEN_NEXT_STATE` at `0x0042eac0) now records the animation-controller pointer before the update call.
 - `INITIAL_SCREEN_ANIMATION_GATE` at `0x0042eae5) records the helper return plus controller pointer before and after the update. A nonzero-before / zero-after transition identifies controller completion; zero-before identifies no controller at the start of the update.
 
-CI run #183 (`50742279417`) passed: formatting, release build, and 99 tests (0 failures). CI run #184 (`50742341645`) passed after the instance-guard diagnostic rename, with the same 99-test result. The FindWindowA string-log change is commit `d09b9fecc4fda330f75e8e60a9f8be5d07a2f0ca`; its CI run is pending at the time of this handoff update.
+CI run #183 (`50742279417`) passed: formatting, release build, and 99 tests (0 failures). CI run #184 (`50742341645`) passed after the instance-guard diagnostic rename, with the same 99-test result. The FindWindowA string-log change is commit `d09b9fecc4fda330f75e8e60a9f8be5d07a2f0ca`; CI run #186 (`50742445242`) passed: formatting, release build, and 99 tests (0 failures).
+
+
+### Current remote checkpoint — 2026-12-21
+
+- Active branch: `runtime/v0-bootstrap`; `main) remains untouched.
+- Latest code commit: `d09b9fecc4fda330f75e8e60a9f8be5d07a2f0ca` (decoded FindWindowA logging).
+- Latest code CI: run #186 (`50742445242`) passed; 99 tests, 0 failures; formatting and release build passed.
+- Latest handoff update: this checkpoint's documentation commit follows the code commit. Local checkout status remains unknown because the PC has not been available.
+- The static default-route path is now mapped as initial intro object `0x004f3e48) -> FMV/animation gate -> fallback object `0x004f3e70) when route flag is zero, or campaign object `0x004f3e80) when nonzero. The manager's type-1/type-2/type-3 consumer and transition callbacks are fully mapped statically.
+- Next useful work is not another generic UI shim. It is to keep the local probe precise: confirm the `RecoilClass` FindWindow result, default-screen instance guard, intro resource/controller initialization, animation-gate return, type-3 candidate acceptance, and stack store. No retail execution or visible-menu result is claimed.
