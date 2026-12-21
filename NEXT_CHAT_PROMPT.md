@@ -3208,3 +3208,8 @@ The WOLAPI Chat/OnSquadInfo analysis is an optional Westwood Online path, not ev
 `0x10007808` parses incoming server numerics and dispatches `0x25a..0x262` via a nine-entry table at `0x10009d93`: 25a->10009d50, 25b->10009d82, 25c->10009d82, 25d->10009bef, 25e->100098b4, 25f->10009d50, 260->10009c2f, 261->10009c6f, 262->10009d26. The 0x262 handler parses a numeric from token `[esi+8]` and writes it to Chat parent offset +0x24 through `0x10003b2c`. This is a confirmed receive-side state update, but not yet proven to be the full Squad response or an OnSquadInfo dispatch. It constructs no Squad pointer. Do not label it OnSquadInfo yet.
 
 Handlers 0x10009c2f and 0x10009c6f allocate/populate 0xf8-byte records, not the 188-byte typelib Squad record. Next trace the Chat+0x24 state consumer, the 0x260/0x261 message semantics, and any cache insertion keyed by that state. Static only; no CI or local game execution.
+
+
+## Correction: WOL numeric dispatch table (2026-12-21)
+
+Byte-accurate dump of the nine DWORDs at 0x10009d93 corrects the previous mapping: 25a->10009d50, 25b->10009d82, 25c->10009d82, 25d->10009bef, 25e->100098b4, 25f->10009d50, 260->10009c2f, 261->10009c6f, 262->10009d26. The earlier table omitted a duplicate entry and shifted later handlers by one. Treat this corrected sequence as authoritative. The 0x262 handler stores a parsed numeric in Chat parent +0x24; semantic identity and connection to Squad callback remain unproven.
