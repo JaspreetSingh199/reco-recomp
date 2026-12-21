@@ -5068,6 +5068,61 @@ fn native_module_load_order(
         .collect())
 }
 
+fn resolve_native_export_rva(
+    pe: &Pe<'_>,
+    symbol: &super::Symbol,
+    module_name: &str,
+) -> Result<u32, String> {
+    match symbol {
+        super::Symbol::Ordinal(ordinal) => {
+            let entry = pe.export_entry(*ordinal).map_err(|error| {
+                format!("cannot resolve {module_name}!#{ordinal}: {error}")
+            })?;
+            if let super::ExportResolution::Forwarder(forwarder) = entry.resolution {
+                return Err(format!(
+                    "native module forwarder {module_name}!#{ordinal} -> {forwarder} is not supported yet"
+                ));
+            }
+            Ok(entry.rva)
+        }
+        super::Symbol::Name(name) => pe
+            .export_names()?
+            .into_iter()
+            .find_map(|(export_name, rva)| (export_name == *name).then_some(rva))
+            .ok_or_else(|| format!("native module {module_name} does not export {name}")),
+    }
+}
+
+fn register_native_export(
+    providers: &mut GuestCallRegistry,
+    identity: ImportIdentity,
+    address: u32,
+    image: &MappedImage,
+) -> Result<(), String> {
+    if let Some(existing) = providers.target_address(&identity) {
+        if existing == address {
+            return Ok(());
+        }
+        return Err(format!(
+            "native export {identity:?} already bound to {existing:#010x}, not {address:#010x}"
+        ));
+    }
+
+    if image.read_executable_va(address, 1).is_ok() {
+        providers.register_native_guest(
+            identity,
+            super::dispatch::GuestFunctionAddress(address),
+        )
+    } else {
+        image.read_va(address, 1).map_err(|error| {
+            format!(
+                "native export {identity:?} at {address:#010x} is neither executable nor readable: {error}"
+            )
+        })?;
+        providers.register_data(identity, address)
+    }
+}
+
 fn load_native_module(
     configured_name: &str,
     path: &str,
@@ -5076,15 +5131,47 @@ fn load_native_module(
     providers: &mut GuestCallRegistry,
     slot_map: &mut BTreeMap<u32, ImportIdentity>,
     module_exports: &mut BTreeMap<u32, BTreeMap<String, u32>>,
+    loaded_module_bytes: &mut BTreeMap<String, Vec<u8>>,
+    loaded_module_bases: &mut BTreeMap<String, u32>,
     process_attach_reserved: u32,
 ) -> Result<(String, u32, usize, u32, u32), String> {
     let bytes =
         fs::read(path).map_err(|error| format!("cannot read native module {path}: {error}"))?;
     let module_pe = Pe::parse(&bytes)?;
     let mut module_mapped = MappedImage::from_pe(&module_pe)?;
-    let module_name = configured_name.to_ascii_lowercase();
+    let module_name =
+        import_identity(configured_name, &super::Symbol::Name(String::new())).module;
     let module_imports = module_pe.imports()?;
     let mut module_symbol_count = 0usize;
+
+    // Resolve imports from native modules that were mapped earlier. The
+    // dependency sorter guarantees those images are available before this
+    // module is bound, so their exports can be registered by exact name or
+    // ordinal instead of leaving a permanent synthetic trap in the IAT.
+    for dll in &module_imports {
+        let dependency_name =
+            import_identity(&dll.name, &super::Symbol::Name(String::new())).module;
+        let (Some(dependency_bytes), Some(&dependency_base)) = (
+            loaded_module_bytes.get(&dependency_name),
+            loaded_module_bases.get(&dependency_name),
+        ) else {
+            continue;
+        };
+        let dependency_pe = Pe::parse(dependency_bytes)?;
+        for symbol in &dll.symbols {
+            let rva = resolve_native_export_rva(&dependency_pe, symbol, &dependency_name)?;
+            let address = dependency_base
+                .checked_add(rva)
+                .ok_or("native dependency export VA overflow")?;
+            register_native_export(
+                providers,
+                import_identity(&dll.name, symbol),
+                address,
+                mapped,
+            )?;
+        }
+    }
+
     for dll in &module_imports {
         for symbol in &dll.symbols {
             module_symbol_count += 1;
@@ -5103,54 +5190,25 @@ fn load_native_module(
             ));
         }
     }
-    // Resolve imports of the primary executable that are exported ordinals of
-    // this native PE32 module. The export address is the module's actual guest
-    // VA, never a host pointer.
+
+    let base = module_mapped.preferred_base;
+    // Register exactly the exports imported by the primary executable. The
+    // export address is the module's actual guest VA, never a host pointer.
     for dll in primary_pe.imports()? {
-        let normalized = dll.name.to_ascii_lowercase();
+        let normalized =
+            import_identity(&dll.name, &super::Symbol::Name(String::new())).module;
         if normalized != module_name {
             continue;
         }
         for symbol in &dll.symbols {
-            let super::Symbol::Ordinal(ordinal) = symbol else {
-                return Err(format!(
-                    "native module {module_name} currently supports ordinal imports only; saw {dll:?}"
-                ));
-            };
-            let entry = module_pe.export_entry(*ordinal).map_err(|error| {
-                format!("cannot resolve {module_name}!#{ordinal} for native module: {error}")
-            })?;
-            if let super::ExportResolution::Forwarder(forwarder) = &entry.resolution {
-                return Err(format!(
-                    "native module forwarder {module_name}!#{ordinal} -> {forwarder} is not supported yet"
-                ));
-            }
-            let address = module_mapped
-                .preferred_base
-                .checked_add(entry.rva)
-                .ok_or("native export VA overflow")?;
-            let is_executable = module_mapped.read_executable_va(address, 1).is_ok();
-            if !is_executable {
-                module_mapped.read_va(address, 1).map_err(|error| {
-                    format!(
-                        "native export {module_name}!#{ordinal} at {address:#010x} is neither executable nor readable: {error}"
-                    )
-                })?;
-            }
-            let identity = import_identity(&dll.name, symbol);
-            match providers.target_address(&identity) {
-                Some(existing) if existing == address => {}
-                Some(existing) => {
-                    return Err(format!(
-                        "native export {identity:?} already bound to {existing:#010x}, not {address:#010x}"
-                    ))
-                }
-                None if is_executable => providers.register_native_guest(
-                    identity,
-                    super::dispatch::GuestFunctionAddress(address),
-                )?,
-                None => providers.register_data(identity, address)?,
-            }
+            let rva = resolve_native_export_rva(&module_pe, symbol, &module_name)?;
+            let address = base.checked_add(rva).ok_or("native export VA overflow")?;
+            register_native_export(
+                providers,
+                import_identity(&dll.name, symbol),
+                address,
+                &module_mapped,
+            )?;
         }
     }
     let base = module_mapped.preferred_base;
@@ -5163,6 +5221,8 @@ fn load_native_module(
     module_exports.insert(base, exports);
     let entrypoint = module_mapped.entrypoint_va;
     mapped.add_module(module_mapped)?;
+    loaded_module_bytes.insert(module_name.clone(), bytes);
+    loaded_module_bases.insert(module_name.clone(), base);
     Ok((
         module_name,
         base,
@@ -5182,11 +5242,20 @@ pub fn probe_file(
     let pe = Pe::parse(&bytes)?;
     let mut mapped = MappedImage::from_pe(&pe)?;
     let mut providers = GuestCallRegistry::new();
-    super::dispatch::register_bootstrap_crt(&mut providers)?;
+    let has_native_module = |wanted: &str| {
+        native_modules.iter().any(|(name, _)| {
+            import_identity(name, &super::Symbol::Name(String::new())).module == wanted
+        })
+    };
+    if !has_native_module("msvcrt.dll") {
+        super::dispatch::register_bootstrap_crt(&mut providers)?;
+    }
     super::dispatch::register_bootstrap_kernel32(&mut providers)?;
     super::dispatch::register_bootstrap_gdi32(&mut providers)?;
     super::dispatch::register_bootstrap_user32(&mut providers)?;
-    super::dispatch::register_bootstrap_msvcp50(&mut providers)?;
+    if !has_native_module("msvcp50.dll") {
+        super::dispatch::register_bootstrap_msvcp50(&mut providers)?;
+    }
     super::dispatch::register_bootstrap_ddraw(&mut providers)?;
     super::dispatch::register_bootstrap_advapi32(&mut providers)?;
     super::dispatch::register_bootstrap_ole32(&mut providers)?;
@@ -5205,6 +5274,8 @@ pub fn probe_file(
         .collect();
     let mut loaded_native = Vec::new();
     let mut module_exports = BTreeMap::new();
+    let mut loaded_module_bytes = BTreeMap::new();
+    let mut loaded_module_bases = BTreeMap::new();
     let main_module_base = mapped.preferred_base;
     // A native module must be mapped and have its exports registered before
     // dependent modules bind their import tables. Derive the dependency order
@@ -5219,6 +5290,8 @@ pub fn probe_file(
             &mut providers,
             &mut slot_map,
             &mut module_exports,
+            &mut loaded_module_bytes,
+            &mut loaded_module_bases,
             main_module_base,
         )?);
     }
