@@ -4222,6 +4222,24 @@ fn initial_message_window(crt: &CrtState) -> Option<u32> {
     top_level.first().copied()
 }
 
+fn resolve_avi_asset(root: &Path, guest_path: &str) -> Option<PathBuf> {
+    let relative = guest_relative_path(guest_path)?;
+    let direct = resolve_case_insensitive_path(root, &relative);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    // fmv.zrd stores bare clip names (for example, zipperlogo.avi); the
+    // installed game keeps those files under the Video directory.
+    if relative.components().count() == 1 {
+        let video_relative = Path::new("Video").join(&relative);
+        let video_path = resolve_case_insensitive_path(root, &video_relative);
+        if video_path.is_file() {
+            return Some(video_path);
+        }
+    }
+    None
+}
+
 fn window_trace_enabled() -> bool {
     std::env::var_os("RECOIL_WINDOW_TRACE").is_some()
 }
@@ -10071,10 +10089,8 @@ impl GuestCallRegistry {
                 let exists = crt
                     .asset_root
                     .as_ref()
-                    .and_then(|root| guest_relative_path(&path).map(|relative| {
-                        resolve_case_insensitive_path(root, &relative).is_file()
-                    }))
-                    .unwrap_or(false);
+                    .and_then(|root| resolve_avi_asset(root, &path))
+                    .is_some();
                 let error = if exists { 0x8004_4065 } else { 0x8004_406f };
                 if std::env::var_os("RECOIL_AVI_TRACE").is_some() {
                     let fourcc = String::from_utf8_lossy(&stream_type.to_le_bytes());
@@ -12809,7 +12825,7 @@ mod tests {
         let mut state = CrtState::default();
         state.asset_root = Some(root.clone());
         let mut io = DdrawTestIo::new(0x1000);
-        io.write_bytes(0x100, b"D:\\video\\intro_01.avi\0").unwrap();
+        io.write_bytes(0x100, b"intro_01.avi\0").unwrap();
         io.write_u32(0x200, 0xdead_beef).unwrap();
         let frame = GuestCallFrame {
             return_address: 0x0040_1000,
