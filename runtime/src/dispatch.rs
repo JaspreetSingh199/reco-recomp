@@ -10431,13 +10431,23 @@ mod tests {
             allocations: BTreeMap::new(),
             next_allocation: 0x1000,
         };
-        let old_begin = io.allocate(8).unwrap();
-        io.write_u32(old_begin, 0x0040_1234).unwrap();
-        io.write_u32(old_begin + 4, 0x0040_5678).unwrap();
+        let old_begin = io.allocate(0x10).unwrap();
+        for (index, callback) in [
+            0x0040_1234,
+            0x0040_5678,
+            0x0040_9abc,
+            0x0040_def0,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            io.write_u32(old_begin + (index as u32 * 4), callback)
+                .unwrap();
+        }
         let begin_pointer = 0x40;
         let end_pointer = 0x44;
         io.write_u32(begin_pointer, old_begin).unwrap();
-        io.write_u32(end_pointer, old_begin + 8).unwrap();
+        io.write_u32(end_pointer, old_begin + 0x10).unwrap();
         let callback = 0x0040_7890;
         let frame = GuestCallFrame {
             return_address: 0x0040_1000,
@@ -10458,11 +10468,13 @@ mod tests {
         let new_begin = io.read_u32(begin_pointer).unwrap();
         let new_end = io.read_u32(end_pointer).unwrap();
         assert_ne!(new_begin, old_begin);
-        assert_eq!(new_end, new_begin + 12);
+        assert_eq!(new_end, new_begin + 0x14);
         assert_eq!(io.read_u32(new_begin).unwrap(), 0x0040_1234);
         assert_eq!(io.read_u32(new_begin + 4).unwrap(), 0x0040_5678);
-        assert_eq!(io.read_u32(new_begin + 8).unwrap(), callback);
-        assert_eq!(io.allocation_size(new_begin).unwrap(), 0x18);
+        assert_eq!(io.read_u32(new_begin + 8).unwrap(), 0x0040_9abc);
+        assert_eq!(io.read_u32(new_begin + 12).unwrap(), 0x0040_def0);
+        assert_eq!(io.read_u32(new_begin + 16).unwrap(), callback);
+        assert_eq!(io.allocation_size(new_begin).unwrap(), 0x20);
         assert!(io.allocation_size(old_begin).is_err());
     }
 
