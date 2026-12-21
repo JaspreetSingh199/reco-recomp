@@ -642,8 +642,6 @@ impl<'a> Pe<'a> {
             if ordinal_index >= function_count {
                 return Err("export name ordinal index exceeds function table".into());
             }
-            let (directory_rva, _) = self.dir(0);
-            let header = slice_at(self.bytes, directory_offset, 40, "export directory header")?;
             let base = u32le(header, 16)?;
             let ordinal = u16::try_from(base.checked_add(ordinal_index).ok_or("export ordinal overflow")?)
                 .map_err(|_| "export ordinal exceeds PE32 limit")?;
@@ -670,8 +668,10 @@ impl<'a> Pe<'a> {
         let mut entries = Vec::new();
         for index in 0..count {
             let ordinal = u16::try_from(base + index).map_err(|_| "export ordinal overflow")?;
-            if let Ok(entry) = self.export_entry(ordinal) {
-                entries.push((ordinal, entry));
+            match self.export_entry(ordinal) {
+                Ok(entry) => entries.push((ordinal, entry)),
+                Err(error) if error.contains("is an empty export slot") => {}
+                Err(error) => return Err(error),
             }
         }
         Ok(entries)
