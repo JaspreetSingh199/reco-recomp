@@ -182,7 +182,7 @@ Following the direct MFC helper calls and the nested resource helper 0x5f402b7d 
 | MSVCRT!_mbsrchr | 0x5f4cf0d8 | CrtMbsRchr |
 | MSVCRT!_strdup | 0x5f4cf084 | CrtStrdup |
 | KERNEL32!lstrcatA | 0x5f4cf244 | KernelLstrcatA |
-| KERNEL32!lstrcpyA | 0x5f4cf334 | KernelLstrcpyA |
+| KERNEL32!lstrcpyA | 0x5f4cf334 | CrtStrcpy (registered as KERNEL32!lstrcpyA) |
 | KERNEL32!FindResourceA | 0x5f4cf254 | KernelFindResourceA |
 | USER32!LoadStringA | 0x5f4cf800 | UserLoadStringA |
 | KERNEL32!GetCurrentThreadId | 0x5f4cf240 | KernelGetCurrentThreadId |
