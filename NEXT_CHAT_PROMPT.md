@@ -4436,3 +4436,47 @@ Therefore the initial empty-queue path is safe without DirectPlay: 0x0048ae70 ma
 This correction supersedes the earlier warning in the DirectPlay section about ECX=-1 reaching 0x00443140. The earlier analysis omitted the explicit ECX reload and misread the signed sentinel check.
 
 **Latest research-doc commit:** cca11bb2ca0d80e8b11f7251792a1f402a9f3129 — docs: correct DirectPlay empty-queue Run analysis [skip ci].
+
+
+## Continuation update — explicit WaitMessage headless stop (2026-12-21)
+
+**Runtime code commit:** `cc9e76e5da64c513461f63a5ae0c2ff46dc226f1` — `runtime: stop boot probe cleanly at WaitMessage [skip ci]`.  
+**README commit:** `9a7f797788ff63db656d1280f5aeaed1f065bdc9` — documents the headless idle boundary.  
+**Startup-loop research doc commit:** `9102fbed24931c2e8db6f0d6d523ee1180ce69b5` — maps the Run idle path.
+
+### What changed
+
+- Added `StopReason::WaitMessageIdle`.
+- `run_with_dispatch_until` now recognizes the exact headless `UserWaitMessage` provider error and returns `WaitMessageIdle`, with `WAIT_MESSAGE_IDLE` trace output when EIP tracing is enabled.
+- `probe_file` prints an explicit headless WaitMessage stop instead of reporting an unexpected provider error.
+- Added regression test `wait_message_stops_headless_probe_at_idle_boundary`, using the real registered USER32 `WaitMessage` provider through an IAT call.
+- This is a deliberate stop boundary, not a fake `WaitMessage` success, a spin loop, or an interactive event source.
+
+### Correct Run idle-path interpretation
+
+The full Run disassembly confirms:
+
+`0x00442d72: or ecx, -1` → `call 0x0048ae70` (optional DirectPlay poll) → `0x00442d7a: mov ecx, esi` → `call 0x00443140` (internal screen/queue check).
+
+The explicit `mov ecx, esi` means the no-DirectPlay branch does not pass ECX=-1 into the queue helper. `0x00443140` treats a negative screen-stack index as empty. Therefore DirectPlay COM activation is **not** required just to reach the first idle wait; do not implement a DirectPlay stub for bootstrap alone. DirectPlay remains a later network-feature dependency.
+
+When the internal screen/event work and USER32 queue are both empty, Run reaches USER32 `WaitMessage` at `0x00443010`. The runtime has no asynchronous host event source, so the new stop reason hands control back to the host cleanly.
+
+### Next local validation
+
+No local `cargo fmt`, `cargo test`, `cargo build`, CI, or retail guest execution was run for this change. When the user's PC is available, use Fish shell:
+
+```fish
+cd ~/Desktop/HW/reco-recomp/runtime
+cargo fmt --check
+cargo test --all-targets
+cargo build --release
+set -lx RECOIL_EIP_TRACE 1
+set -lx RECOIL_CF_TRACE 1
+set -lx RECOIL_INJECT_COMMAND 0x68
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe --max-steps 2000000 --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll" 2>&1 | tee /tmp/recoil-singleplayer-start-trace.log
+```
+
+Expected next evidence: actual WM_COMMAND `0x68` dispatch through the guest message map, then the genuine Game → Start handler, event enqueue, screen callback, and manager state mutation. The harness only inserts the command into the guest message queue; it must not directly call the handler. If no transition occurs, inspect the actual callback result and event queue fields. Do not force a screen or claim the menu is visible without framebuffer/runtime evidence.
+
+**CI remains disabled.** Keep `[skip ci]`, never touch `main`, and preserve all retail assets, Wine prefix, saves, registry exports, and local stashes.
