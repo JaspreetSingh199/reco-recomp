@@ -2919,3 +2919,16 @@ Commit `d4c4d60d17334dd0b4d695b8147ef540ea60997c` adds diagnostics to `runtime/s
 5. If the queue drains without a valid stack index, use the new replace-deactivate / candidate-accept / reject-resume logs to identify the exact branch.
 
 Do not inject a menu command as a substitute for the default intro route. The optional `RECOIL_INJECT_COMMAND=0x68` harness remains useful only as a separate controlled test of the explicit Game -> Start command path.
+
+
+### Intro animation gate decoded further — static refinement
+
+The fallback route's helper `0x004630e0` is not a generic Boolean or DirectPlay check:
+
+- `0x004630e0` calls the imported timer function at IAT slot `0x004cc6d8` (the retail helper previously identified as `timeGetTime`), converts milliseconds to seconds using the float constant `0.001` at `0x004d2580`, and calls `0x00463000` with the resulting time.
+- `0x00463000` checks its animation/controller pointer at object offset `+0x1c). If it is null, it returns zero immediately.
+- With an active controller, it advances the controller using elapsed time. Depending on controller callbacks/state it may finish and clear the pointer; otherwise it returns one while the animation remains active.
+- The intro screen's acceptance callback `0x0042ea20` loads `fmv.zrd:INTRO` and, when the route flag is clear, loads `fmv.zrd:ATTRACT` into its child animation state and initializes that animation controller.
+- The intro screen's update callback `0x0042eac0` calls `0x004630e0` on that child state. It queues fallback candidate `0x004f3e70` only when the helper returns zero (no active controller or the controller has completed).
+
+This explains the default-route gate as an FMV/animation lifecycle condition. It is distinct from the startup subsystem aggregator, the DirectPlay poll, and the explicit Game -> Start menu command. The existing `INITIAL_SCREEN_ANIMATION_GATE` log at `0x0042eae5` records the helper's actual return value before the branch. Runtime values are still needed to determine whether the resource/controller initializes and how long it remains active.
