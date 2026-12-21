@@ -2849,7 +2849,7 @@ Additional static analysis connects the `0x004f3ca8` singleton, the `+0xc4` cand
 
 ### Update and queue path
 
-- At `0x00430e6d`, the handler compares its local DWORD at `[ESP+0x10]` with `0xff`; `jbe 0x00430e9a` skips the candidate store for values 0–255. The store at `0x00430e83` therefore requires a value greater than 255, after the preceding `0x0048a520` call has returned nonzero. The function's exact high-level identity is not established here; do not label it a Windows `WM_COMMAND` handler without additional evidence.
+- At `0x00430e6d`, the handler compares its local DWORD at `[ESP+0x10]` with `0xff`; `jbe 0x00430e9a` skips the candidate store for values 0–255. The store at `0x00430e83` therefore requires a value greater than 255, after the preceding `0x0048a520` call has returned nonzero. The handler identity is established by the MFC message-map entry documented above: command ID `0x9c53` (Game → Multi Player Start). The semantic meaning of the local value at `[ESP+0x10]` is still unresolved; it is not the WM_COMMAND ID itself.
 - The update routine `0x0042e490` is called with ECX = `0x004f3ca8` from at least `0x00430740` and `0x00431012`.
 - More importantly, the same handler path containing the conditional store at `0x00430e77` later calls `0x0042e4d0` at `0x00430ede`, passing ECX = `0x004f3ca8`. The wrapper at `0x0042e4d0` immediately calls `0x0042e490` at `0x0042e4d3`, before it updates its other fields or returns.
 - `0x0042e490` calls `0x00442c10` with that same object in ECX. Thus, if execution takes the `0x00430e77` branch and continues to `0x00430ede`, the type-3 enqueue attempt is made synchronously in that handler path, not merely on some later unrelated frame.
