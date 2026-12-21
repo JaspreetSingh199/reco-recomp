@@ -8781,7 +8781,7 @@ impl GuestCallRegistry {
                 let result = if name_pointer < 0x1_0000 {
                     // Win32 encodes an ordinal MAKEINTRESOURCEA value directly
                     // in the low pointer word; it is not a guest string.
-                    let key = format!("\\0#{}", name_pointer as u16);
+                    let key = format!("\0#{}", name_pointer as u16);
                     crt.module_exports
                         .get(&module)
                         .and_then(|exports| exports.get(&key).copied())
