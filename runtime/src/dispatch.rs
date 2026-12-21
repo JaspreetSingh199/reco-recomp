@@ -4350,26 +4350,60 @@ impl GuestCallRegistry {
                     crt.file_handles.remove(&stream);
                     return Ok(ProviderReturn::U32(0));
                 }
+                let guest_path = read_guest_string_raw(io, filename)?;
+                let mode_text = if mode == 0 {
+                    "<null>".to_owned()
+                } else {
+                    read_guest_string_raw(io, mode)?
+                };
                 match open_guest_file(io, filename, mode, crt.asset_root.as_deref())? {
                     Some(file) => {
+                        if std::env::var_os("RECOIL_FILE_TRACE").is_some() {
+                            eprintln!(
+                                "CRT_FREOPEN path={guest_path:?} mode={mode_text:?} resolved={}",
+                                file.path.display()
+                            );
+                        }
                         crt.file_handles.insert(stream, file);
                         Ok(ProviderReturn::U32(stream))
                     }
-                    None => Ok(ProviderReturn::U32(0)),
+                    None => {
+                        if std::env::var_os("RECOIL_FILE_TRACE").is_some() {
+                            eprintln!("CRT_FREOPEN_MISSING path={guest_path:?} mode={mode_text:?}");
+                        }
+                        Ok(ProviderReturn::U32(0))
+                    }
                 }
             }
             InternalProvider::CrtFopen => {
                 let filename = frame.arguments[0];
                 let mode = frame.arguments[1];
+                let guest_path = read_guest_string_raw(io, filename)?;
+                let mode_text = if mode == 0 {
+                    "<null>".to_owned()
+                } else {
+                    read_guest_string_raw(io, mode)?
+                };
                 match open_guest_file(io, filename, mode, crt.asset_root.as_deref())? {
                     Some(file) => {
+                        if std::env::var_os("RECOIL_FILE_TRACE").is_some() {
+                            eprintln!(
+                                "CRT_FOPEN path={guest_path:?} mode={mode_text:?} resolved={}",
+                                file.path.display()
+                            );
+                        }
                         let stream = io.allocate(0x40).map_err(DispatchError::GuestIo)?;
                         io.write_bytes(stream, &[0u8; 0x40])
                             .map_err(DispatchError::GuestIo)?;
                         crt.file_handles.insert(stream, file);
                         Ok(ProviderReturn::U32(stream))
                     }
-                    None => Ok(ProviderReturn::U32(0)),
+                    None => {
+                        if std::env::var_os("RECOIL_FILE_TRACE").is_some() {
+                            eprintln!("CRT_FOPEN_MISSING path={guest_path:?} mode={mode_text:?}");
+                        }
+                        Ok(ProviderReturn::U32(0))
+                    }
                 }
             }
             InternalProvider::CrtFclose => {
@@ -6969,12 +7003,25 @@ impl GuestCallRegistry {
                 let path = read_guest_string_raw(io, path_pointer)?;
                 match open_create_file(&path, desired, disposition, crt.asset_root.as_deref())? {
                     Some(file) => {
+                        if std::env::var_os("RECOIL_FILE_TRACE").is_some() {
+                            eprintln!(
+                                "KERNEL_CREATE_FILE path={path:?} desired={desired:#010x} disposition={disposition} resolved={}",
+                                file.path.display()
+                            );
+                        }
                         let handle = crt.next_object_handle;
                         crt.next_object_handle = crt.next_object_handle.saturating_add(4);
                         crt.file_handles.insert(handle, file);
                         Ok(ProviderReturn::U32(handle))
                     }
-                    None => Ok(ProviderReturn::U32(u32::MAX)),
+                    None => {
+                        if std::env::var_os("RECOIL_FILE_TRACE").is_some() {
+                            eprintln!(
+                                "KERNEL_CREATE_FILE_MISSING path={path:?} desired={desired:#010x} disposition={disposition}"
+                            );
+                        }
+                        Ok(ProviderReturn::U32(u32::MAX))
+                    }
                 }
             }
             InternalProvider::KernelReadFile => {
