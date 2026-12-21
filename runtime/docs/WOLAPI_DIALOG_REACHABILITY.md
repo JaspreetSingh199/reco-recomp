@@ -78,3 +78,43 @@ The 30 post-IUnknown entries are:
 | 29 | `+0x80` | `0x00441a00` |
 
 The index is zero-based within the callback region only. This table records observed vtable targets; it does not yet assign method names or parameter signatures.
+
+
+### Provisional IChatEvent name-to-slot alignment
+
+The WOLAPI type-library string block places the heading `IChatEvent Interface` immediately before these 30 method names, in the same order, and then begins the next interface/class section at `Download Class`. Aligning that declaration order with the 30 observed post-IUnknown vtable entries yields:
+
+| IChatEvent method | Vtable offset | Target |
+|---|---:|---:|
+| `OnServerList` | `+0x0c` | `0x0043f6b0` |
+| `OnUpdateList` | `+0x10` | `0x0043f830` |
+| `OnServerError` | `+0x14` | `0x0043fa70` |
+| `OnConnection` | `+0x18` | `0x0043fa90` |
+| `OnMessageOfTheDay` | `+0x1c` | `0x0043fde0` |
+| `OnChannelList` | `+0x20` | `0x00441040` |
+| `OnChannelCreate` | `+0x24` | `0x0043fe50` |
+| `OnChannelJoin` | `+0x28` | `0x0043ff80` |
+| `OnChannelLeave` | `+0x2c` | `0x004401d0` |
+| `OnChannelTopic` | `+0x30` | `0x00441240` |
+| `OnPrivateAction` | `+0x34` | `0x004411c0` |
+| `OnPublicAction` | `+0x38` | `0x00441200` |
+| `OnUserList` | `+0x3c` | `0x004402c0` |
+| `OnPublicMessage` | `+0x40` | `0x00440c80` |
+| `OnPrivateMessage` | `+0x44` | `0x00440ce0` |
+| `OnSystemMessage` | `+0x48` | `0x00440ef0` |
+| `OnNetStatus` | `+0x4c` | `0x00440f40` |
+| `OnLogout` | `+0x50` | `0x0043f9d0` |
+| `OnPublicGameOptions` | `+0x54` | `0x00440a30` |
+| `OnPrivateGameOptions` | `+0x58` | `0x004407e0` |
+| `OnGameStart` | `+0x5c` | `0x004404c0` |
+| `OnUserKick` | `+0x60` | `0x00441480` |
+| `OnUserIP` | `+0x64` | `0x00441250` |
+| `OnFind` | `+0x68` | `0x00440e10` |
+| `OnPageSend` | `+0x6c` | `0x00440d90` |
+| `OnPaged` | `+0x70` | `0x00440d40` |
+| `OnServerBannedYou` | `+0x74` | `0x00441260` |
+| `OnUserFlags` | `+0x78` | `0x00441350` |
+| `OnChannelBan` | `+0x7c` | `0x004412c0` |
+| `OnSquadInfo` | `+0x80` | `0x00441a00` |
+
+This is a positional alignment from the type-library interface declaration order to the observed implementation vtable. It closes the slot-count/name-count discrepancy. It does **not** recover the Automation parameter types, pointer ownership, BSTR lifetime rules, or per-callback semantic behavior.
