@@ -3000,53 +3000,51 @@ Commit `f736c14cc8d29bf55bb019b40065c4e9d62c5db6` first added the result trace u
 
 ## WOLAPI Chat COM path — separate from default-screen startup
 
-The previous handoff incorrectly identified the object created by Recoil as the Download component. A fresh inspection of the actual retail PE and the bundled `Westwood/wolapi.dll` corrects this: Recoil activates **Chat Class / IChat**, not Download Class / IDownload. Do not implement or describe this call as Download COM.
+The previous handoff incorrectly identified Recoil's CoCreateInstance target as Download Class. Inspection of the supplied retail PE and bundled `Westwood/wolapi.dll` corrects this: Recoil activates **Chat Class / IChat**, not Download Class / IDownload. Do not implement this call as Download COM.
 
 ### Exact retail COM identity
 
-At `0x0043d180), Recoil calls `CoCreateInstance` with:
+At `0x0043d180`, Recoil calls `CoCreateInstance` with:
 
 - CLSID pointer `0x004d18d8`: `{4DD3BAF5-7579-11D1-B1C6-006097176556}`.
 - Requested IID pointer `0x004d1838`: `{4DD3BAF4-7579-11D1-B1C6-006097176556}`.
 - Event IID pointer `0x004d1848`: `{4DD3BAF6-7579-11D1-B1C6-006097176556}`.
 - Context `1`; output pointer `0x00538574`.
 
-The embedded registration script in the supplied DLL maps CLSID F5 to `Chat.Chat` / `Chat.Chat.1`, display name **Chat Class**, with `InprocServer32=%MODULE%`. The same DLL separately registers Download Class as CLSID `{BF6EA206-9E55-11D1-9DC6-006097C54321}`, and DownloadEvent Class as CLSID `{6869E99E-9FB4-11D1-9DC8-006097C54321}`. Those are distinct components and are not the object Recoil requests here.
+The DLL registration script maps CLSID F5 to `Chat.Chat` / `Chat.Chat.1`, display name **Chat Class**, with `InprocServer32=%MODULE%`. The same DLL separately registers Download Class as CLSID `{BF6EA206-9E55-11D1-9DC6-006097C54321}` and DownloadEvent Class as CLSID `{6869E99E-9FB4-11D1-9DC8-006097C54321}`. Those are distinct components and are not the object Recoil requests here.
 
 The embedded type library identifies IID F4 as `IChat Interface` and IID F6 as `IChatEvent Interface`. The DLL class descriptor row for CLSID F5 selects creator `0x1000d9a7`, which calls constructor `0x1000db6b`.
 
 ### Returned IChat interface and retail calls
 
-Constructor `0x1000db6b` installs primary vtable `0x1001ba34`, secondary vtable `0x1001ba14`, and the IChat interface subobject vtable `0x1001b960` at object offset `+0x10`. QueryInterface thunk `0x1000e169` uses interface map `0x1001bc48`: IID F4 maps to offset `+0x10); `IID_IConnectionPointContainer` maps to offset `+0). Thus Recoil receives the IChat subobject at `base+0x10`, with vtable `0x1001b960`.
+Constructor `0x1000db6b` installs primary vtable `0x1001ba34`, secondary vtable `0x1001ba14`, and the IChat interface subobject vtable `0x1001b960` at object offset `+0x10`. QueryInterface thunk `0x1000e169` uses interface map `0x1001bc48`: IID F4 maps to offset `+0x10`; `IID_IConnectionPointContainer` maps to offset `+0`. Recoil therefore receives the IChat subobject at `base+0x10`, with vtable `0x1001b960`.
 
-The relevant slots are mapped by following their inner implementations to the wire-command format strings, not by assuming the type-library string-pool order is vtable order:
+The relevant slots are mapped by tracing their inner implementations to wire-command format strings, not by assuming the type-library string-pool order is vtable order:
 
-- Vtable slot `+0x18` calls wrapper `0x100028a5`, which forwards to inner slot `+0x28` / target `0x10006ba9`. That target formats and sends the IRC `LIST %d %d` / `LIST -1 %d` command, identifying this as `IChat::RequestChannelList`. Recoil calls it at `0x00440123`, passing the value at `0x004f53c8` and `1`.
+- Vtable slot `+0x18` calls wrapper `0x100028a5`, which forwards to inner slot `+0x28` / target `0x10006ba9`. That target formats and sends IRC `LIST %d %d` / `LIST -1 %d`, identifying this as `IChat::RequestChannelList`. Recoil calls it at `0x00440123`, passing the value at `0x004f53c8` and `1`.
 - Vtable slot `+0x58` calls wrapper `0x10002ada`, which forwards to inner slot `+0x64` / target `0x100077bc`. That target formats and sends `USERIP %s`, identifying this as `IChat::RequestUserIP`. Recoil calls it at `0x004401b8`, passing the user-data pointer held in EBP.
 
-The type library's string pool lists `RequestChannelList`, `RequestUserIP`, and `GetGametypeInfo`, but string-pool ordering alone does not establish vtable order. The wire-command evidence above is the stronger slot-to-method mapping.
+The type library's string pool also contains `RequestChannelList`, `RequestUserIP`, and `GetGametypeInfo`, but string-pool ordering alone does not establish vtable order. The wire-command evidence above is the stronger slot-to-method mapping.
 
-The actual outer wrappers are `0x100028a5` and `0x10002ada`. They forward respectively to inner-object vtable slots `+0x28` and `+0x64`, after checking the inner pointer at interface `this+0x0c`. The corresponding internal targets are `0x10006ba9` (LIST command / RequestChannelList) and `0x100077bc` (USERIP command / RequestUserIP). These belong to Chat; do not interpret them as DownloadFile/Abort.
-
-IChat vtable slot `+0x10` is `0x10002749` (the type-library order identifies this as `RequestConnection`). It releases any prior inner object, allocates a `0x65c0)-byte object, constructs it through `0x10006358`, stores it at interface `this+0x0c`, then invokes the inner object's vtable slot `+0x20`. Constructor `0x10006358` installs inner vtable `0x1001b5a0`. The internal targets `0x10006ba9` and `0x100077bc` manipulate Chat state/UI fields; their full argument semantics still need to be decoded.
+IChat slot `+0x10` is `0x10002749`. It releases any prior inner object, allocates a `0x65c0)-byte object, constructs it through `0x10006358`, stores it at interface `this+0x0c`, then invokes inner vtable slot `+0x20`. This is the candidate RequestConnection/setup path, but its public method name and signature still need typelib descriptor confirmation. Constructor `0x10006358` installs inner vtable `0x1001b5a0`. Inner targets `0x10006ba9` and `0x100077bc` are Chat operations that send LIST and USERIP commands; their complete parameter types and side effects remain open.
 
 ### IChatEvent connection-point contract
 
-Recoil's helper `0x0042dc30` performs the actual COM event hookup:
+Recoil helper `0x0042dc30` performs the COM event hookup:
 
 1. Query the Chat object for `IID_IConnectionPointContainer` (`{B196B284-BAB4-101A-B69C-00AA00341D07}`).
 2. Call `FindConnectionPoint` at vtable `+0x10` using event IID F6.
 3. Call `Advise` at connection-point vtable `+0x14`, passing the guest event-sink object and cookie output.
 
-The event sink is allocated by `0x0043f610`; it is a `0x20)-byte guest object whose vtable pointer is `0x004d1c90`. That vtable contains the three IUnknown entries followed by 30 IChatEvent callbacks, matching the embedded type-library order:
+The event sink is allocated by `0x0043f610); it is a `0x20)-byte guest object whose vtable pointer is `0x004d1c90`. That vtable contains three IUnknown entries followed by 30 IChatEvent callbacks, matching the embedded type-library names:
 
 `OnServerList`, `OnUpdateList`, `OnServerError`, `OnConnection`, `OnMessageOfTheDay`, `OnChannelList`, `OnChannelCreate`, `OnChannelJoin`, `OnChannelLeave`, `OnChannelTopic`, `OnPrivateAction`, `OnPublicAction`, `OnUserList`, `OnPublicMessage`, `OnPrivateMessage`, `OnSystemMessage`, `OnNetStatus`, `OnLogout`, `OnPublicGameOptions`, `OnPrivateGameOptions`, `OnGameStart`, `OnUserKick`, `OnUserIP`, `OnFind`, `OnPageSend`, `OnPaged`, `OnServerBannedYou`, `OnUserFlags`, `OnChannelBan`, `OnSquadInfo`.
 
 ### Caller scope and login gate
 
-- The WOLAPI initializer is `0x0043d130). Its direct caller is `0x0043d2e0` at `0x0043d318); failure branches to the zero-return epilogue at `0x0043d626`.
-- `0x0043d2e0` is called at `0x0043de60), inside the larger UI/dialog method beginning at `0x0043dcd0`. The MFC message-map/command path invoking that method remains unresolved. Do not claim it is exclusively reachable from Game -> Multi Player Start command ID `0x9c53) until the message map is resolved.
-- The path creates dialog resource `0x9c`, titled **WOL Name and Password**, with Name, Password, Remember Password, OK, and Cancel controls. MFC42 ordinal 2514 (`CDialog::DoModal`) is called at `0x00441ce5); only modal result 1 continues.
+- The WOLAPI initializer is `0x0043d130`. Its direct caller is `0x0043d2e0` at `0x0043d318); failure branches to the zero-return epilogue at `0x0043d626`.
+- `0x0043d2e0` is called at `0x0043de60`, inside the larger UI/dialog method beginning at `0x0043dcd0`. The MFC message-map/command path invoking that method remains unresolved. Do not claim it is exclusively reachable from Game -> Multi Player Start command ID `0x9c53` until the message map is resolved.
+- The path creates dialog resource `0x9c`, titled **WOL Name and Password**, with Name, Password, Remember Password, OK, and Cancel controls. MFC42 ordinal 2514 (`CDialog::DoModal`) is called at `0x00441ce5`; only modal result 1 continues.
 - The default intro/attract route remains independently mapped through objects `0x004f3e48` and `0x004f3e70`. Do not conflate this Chat/Westwood Online path with the default single-player bootstrap.
 
 ### Runtime implications and diagnostics
@@ -3060,8 +3058,8 @@ The event sink is allocated by `0x0043f610`; it is a `0x20)-byte guest object wh
 ### Next exact tasks
 
 1. Resolve the MFC message-map entry and all callers of `0x0043dcd0`; determine the precise command/dialog relationship.
-2. Decode the typelib signatures for `RequestConnection`, `RequestChannelList`, and `RequestUserIP`; follow the inner targets `0x10006ba9` and `0x100077bc` to confirm parameter types, ownership, and side effects. Map the remaining IChat slots without assuming typelib string-pool order.
+2. Decode typelib signatures for `RequestConnection`, `RequestChannelList`, and `RequestUserIP`; confirm parameter types, ownership, and side effects. Map the remaining IChat slots without assuming typelib string-pool order.
 3. Map the IConnectionPoint implementation and the 30 guest IChatEvent callbacks, including callback argument layouts.
 4. Implement explicit ole32/Chat behavior only after those contracts are defined. Keep unsupported COM activation and online operations fail-closed; no fake S_OK path.
 
-No local retail execution or visible-menu result is claimed. The latest code commit is `93f76069fc9c6b6d866aa92c37e545d9304a00d4` (diagnostic-label cleanup only); GitHub Actions run #210 is pending. Preserve `main`, the separate `reco-recomp_` checkout, the retail executable, ISO, and Wine prefixes.
+No local retail execution or visible-menu result is claimed. The latest code commit is `93f76069fc9c6b6d866aa92c37e545d9304a00d4` (diagnostic-label cleanup only). GitHub Actions runs #209, #210, and #211 passed formatting, tests, and release build. Preserve `main`, the separate `reco-recomp_` checkout, the retail executable, ISO, and Wine prefixes.
