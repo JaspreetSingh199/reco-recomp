@@ -314,3 +314,12 @@ Commit 5eb58d02b66f764e6a28c8f8c0955a469bdb7eff also resolves the +0x8c InitAppl
 ## Guest module path now preserves payload filename (2026-12-21)
 
 Commit a4317c516d8a41dfcec837493ecb73145e009367 removes the hardcoded guest path `C:\\Recoil\\Recoil.exe`. `probe_file` now derives the filename from the supplied host payload path and reports a guest path under `C:\\Recoil\\`. Probing `recoil.dat` therefore exposes `C:\\Recoil\\recoil.dat` to GetModuleFileNameA rather than falsely reporting Recoil.exe. The directory remains a synthetic default; exact installed guest path can be made configurable if the startup path proves directory-sensitive.
+## Explicit guest module path option (2026-12-21)
+
+Commits a1fc2249e0106b1eb0309b1794350e57cebe2aac and 7f10a8f0bb8bbc59afb137f7342f67331fd8439c add `boot-probe --guest-path WINDOWS_PATH`. The default remains `C:\\Recoil\\<input basename>`, but the exact installed path can now be supplied so GetModuleFileNameA and related path-sensitive startup code see the intended Windows path. Example:
+
+```fish
+env RECOIL_MFC_TRACE=1 cargo run --release -- boot-probe /path/to/recoil.dat --guest-path 'Z:\\home\\user\\games\\Reco\\recoil.dat' --module MFC42.DLL=/path/to/mfc42.dll --max-steps 1000000
+```
+
+The example path is illustrative; use the actual installed payload path. Host file access still uses the input file path/asset root.
