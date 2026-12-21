@@ -101,3 +101,18 @@ The following PE headers were read from the extracted binaries. These are prefer
 | DSOUND.DLL | `0xbeaf0000` | `0x00024000` | `0xbeaf0000–0xbeb14000` |
 
 These preferred intervals are mutually non-overlapping in the sampled set and do not overlap Recoil.exe. This is encouraging for the current fixed-base native-module loader, which does not yet perform general base relocations. The complete module set and every additional dependency must still be checked before mapping. The interval endpoints above are exclusive.
+
+
+## Retail entrypoint to MFC application dispatcher
+
+Static disassembly of the exact extracted `Recoil.exe` identifies the first framework boundary:
+
+1. PE entrypoint is `0x004c6140`.
+2. It calls the Visual C++ CRT startup helpers through IAT slots including `__set_app_type` (`0x004cc57c`), `__p__fmode` (`0x004cc580`), `__p__commode` (`0x004cc584`), `_adjust_fdiv` (`0x004cc588`), and `__setusermatherr` (`0x004cc58c`). It initializes the two CRT mode globals at `0x00779ab8` and `0x00779abc` to `0xffffffff` before proceeding.
+3. The startup stub at `0x004c81c0` forwards four WinMain-style arguments to IAT slot `0x004cc3e0`. That slot is MFC42 ordinal `#1576`.
+4. In the retail MFC42 at preferred base `0x5f400000`, ordinal `#1576` resolves to RVA `0x8743`, VA `0x5f408743`, inside executable `.text`.
+5. That MFC function calls helper `0x5f40839d`, which records the WinMain parameters into the global `CWinApp` instance and runs MFC initialization. It then obtains the application object and calls its virtual methods at vtable offsets `+0x8c`, `+0x58`, and `+0x5c`, corresponding by behavior to the application initialization/instance/run sequence, before MFC cleanup.
+
+The call graph strongly identifies ordinal `#1576` as the MFC WinMain dispatcher (AfxWinMain-style path). This is an analysis of the exact retail binary, not an assumption based only on the ordinal number. It means the first important native-code execution after CRT setup is the real MFC framework, which in turn calls back into the guest `CWinApp` object through its vtable. Therefore, successfully mapping/binding MFC42 is necessary but not sufficient: the guest application object's vtable methods and all MFC APIs they reach must also be executable in the runtime.
+
+The current Rust `boot-probe` command has a native-module loading path that can bind primary executable ordinal imports to native guest export addresses. Its implementation is not compiled or executed in this container, so the call chain above is static-only.
