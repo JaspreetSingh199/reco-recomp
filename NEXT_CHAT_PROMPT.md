@@ -3600,7 +3600,7 @@ This is a static path audit only. No Rust formatting, compilation, tests, DllMai
 The exact target of the MFC call at the start of Recoil `CRecoilApp::InitInstance` is now resolved:
 - Recoil thunk `0x004c5e5e` jumps through IAT `0x004cc254`.
 - Recoil's MFC42 import descriptor identifies `0x004cc254` as ordinal 2621; adjacent `0x004cc258` is ordinal 561 (CWinApp base constructor).
-- MFC42 ordinal 2621 resolves to `0x5f408a67`. Its observed path initializes MFC global/module state and may load optional MFC support components; it does not write through the incoming ECX app object or replace the app vtable.
+- MFC42 ordinal 2621 resolves to `0x5f408a67`. Its observed path initializes MFC global/module state and attempts to load `CTL3D32.DLL` (then resolves its optional exports); it does not write through the incoming ECX app object or replace the app vtable.
 - CRecoilApp constructor `0x00442c70` calls MFC ordinal 561 via thunk `0x004c5e64`, then explicitly stores derived vtable `0x004d2020` at `[this]`.
 - MFC `InitApplication` (ordinal 3922, target `0x5f40882f`) does not replace the app vtable in the observed path.
 
@@ -3626,7 +3626,7 @@ Static analysis of the exact retail Recoil.exe and extracted MFC42.DLL establish
 4. Recoil WinMain wrapper `0x004c81c0` calls MFC ordinal 1576 through IAT `0x004cc3e0); ordinal 1576 resolves to `0x5f408743` (AfxWinMain).
 5. AfxWinMain calls `0x5f401083`, loads app pointer from `[wrapper+4]`, then dispatches virtual slots +0x8c (InitApplication), +0x58 (InitInstance), +0x5c (Run).
 6. InitApplication dispatches through `0x004c5cfc` to MFC ordinal 3922 / `0x5f40882f`, which does not replace the app vtable in the inspected path.
-7. InitInstance dispatches to Recoil `0x004429d0`. Its first MFC call `0x004c5e5e` resolves to ordinal 2621 / `0x5f408a67`; that function initializes MFC global/module state but does not write through the incoming app pointer or replace its vtable.
+7. InitInstance dispatches to Recoil `0x004429d0`. Its first MFC call `0x004c5e5e` resolves to ordinal 2621 / `0x5f408a67`; that function initializes MFC global/module state and attempts to load `CTL3D32.DLL` (then resolves its optional exports), but does not write through the incoming app pointer or replace its vtable.
 8. At `0x004429dc`, InitInstance reloads `[this]` and calls slot +0xb8. With constructor-established vtable `0x004d2020`, that slot is `0x004c62f0`, a thunk through IAT `0x004cc498` imported as `MSVCRT!_purecall`.
 
 This establishes the static object-identity chain: CRecoilApp at `0x004f3ca8) is stored in the MFC thread-state wrapper by the base constructor, and AfxWinMain retrieves that same pointer. The MFC InitApplication and ordinal-2621 calls inspected do not replace its derived vtable.
