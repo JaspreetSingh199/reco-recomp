@@ -1659,6 +1659,10 @@ pub fn ddraw_palette_method_provider_address(index: usize) -> u32 {
 }
 
 const DD_OK: u32 = 0;
+// Primary display advertises the software DirectDraw blit path only.
+// DDCAPS_3D is intentionally absent until a Direct3D interface exists.
+const DDRAW_PRIMARY_CAPS: u32 = 0x0000_017c;
+const DDCAPS_3D: u32 = 0x0000_2000;
 const DDERR_INVALIDOBJECT: u32 = 0x8876_0082;
 const DDERR_INVALIDPARAMS: u32 = 0x8007_0057;
 const DDERR_PRIMARYSURFACEALREADYEXISTS: u32 = 0x8876_0234;
@@ -4938,13 +4942,13 @@ impl GuestCallRegistry {
                         );
                     }
                     if driver_caps != 0 {
-                        io.write_u32(driver_caps, 0x17c)
+                        io.write_u32(driver_caps, DDRAW_PRIMARY_CAPS)
                             .map_err(DispatchError::GuestIo)?;
                         io.write_u32(driver_caps.checked_add(4).unwrap(), 0)
                             .map_err(DispatchError::GuestIo)?;
                     }
                     if hel_caps != 0 {
-                        io.write_u32(hel_caps, 0x17c)
+                        io.write_u32(hel_caps, DDRAW_PRIMARY_CAPS)
                             .map_err(DispatchError::GuestIo)?;
                         io.write_u32(hel_caps.checked_add(4).unwrap(), 0)
                             .map_err(DispatchError::GuestIo)?;
@@ -10006,4 +10010,9 @@ mod injected_command_tests {
         assert!(!crt.synthetic_command_sent);
         assert!(crt.message_queue.is_empty());
     }
+    #[test]
+    fn primary_directdraw_caps_do_not_advertise_hardware_3d() {
+        assert_eq!(DDRAW_PRIMARY_CAPS & DDCAPS_3D, 0);
+    }
+
 }
