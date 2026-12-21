@@ -4527,3 +4527,48 @@ The first helper in `0x00442a50` is `0x004a12c0`. It stores the selected subobje
 Correction to the previous screen-context note: `0x004a12c0` is not the first call in `0x00442a50`. The method first calls `0x0048c7d0`, `0x0048cc70`, and `0x00475c40`, followed by diagnostic `printf` calls via IAT `0x004cc4dc`. It later passes the selected subobject to `0x004a12c0` (stores it at global `0x0056b2a8`) and to `0x00471b50` (stores it at global `0x00561cb4` and initializes the associated graphics/screen subsystem). Both consume the current `app+0xc4` selection.
 
 **Latest startup-loop research doc commit:** `c69d8943543528f1ca68de753a54b9ab4d7d7578` — `docs: clarify screen context initializer order [skip ci]`.
+
+
+## DirectInput headless bootstrap — implementation handoff (2026-12-21)
+
+**Latest code commit:** `dfa4aae831389bc2f13afec14d224298bf39b365` — `runtime: add headless DirectInput keyboard and mouse providers [skip ci]`  
+**Follow-up test commit:** `c24db8fea1fa8b846036ecf56d013579eacc3367`  
+**README:** `8012f433fa76caa79cbccb95fae878cd50e2d6c1`  
+**Retail call-path analysis:** `c07858aa054d25fcde3258805606da1199a320db`  
+**Latest small safety follow-up:** `28e5b73ba09eb95d9609050210336d7a48a18108`  
+**Branch head at handoff:** `28e5b73ba09eb95d9609050210336d7a48a18108`.
+
+### Why DirectInput was next
+
+The Game → Start callback path reaches `0x00442a50`, which calls `0x00471b50`. That helper calls the retail `DINPUT.dll!DirectInputCreateA` thunk at `0x004c7498`. The previous provider deliberately stopped with “not implemented”, so the interpreter could not continue through this initialization boundary.
+
+The retail call shape was verified from the binary:
+- `DirectInputCreateA(hinst, 0x500, &0x00561cb0, NULL)`: **four stdcall arguments**. The previous provider registration incorrectly declared three; this is corrected.
+- `IDirectInputA::CreateDevice` at vtable `+0x0c` creates System Keyboard (GUID at `0x004d2830`) and System Mouse (GUID at `0x004d2820`). The call has four stack arguments including `this`: GUID, output pointer, outer pointer.
+- Keyboard setup uses `SetCooperativeLevel` (`+0x34`), `SetProperty(DIPROP_BUFFERSIZE)` (`+0x18`), `SetDataFormat` (`+0x2c`), `Acquire` (`+0x1c`), and buffered `GetDeviceData` (`+0x28`).
+- Mouse setup queries `IID_IDirectInputDevice2A` (GUID at `0x004d2740`), then uses `SetDataFormat`, `SetCooperativeLevel`, and `SetProperty`. The poll path calls `Poll` (`+0x64`) and `GetDeviceState` (`+0x24`).
+- The joystick path calls `IDirectInputA::EnumDevices` (`+0x10`). The callback at `0x00471f60` is not invoked by the headless provider, so no joystick is discovered. `0x00471b50` records that optional-device flag and continues; absence of a joystick is not fatal.
+
+### What is implemented
+
+- Synthetic `IDirectInputA` and `IDirectInputDeviceA/2A` guest COM objects and vtables.
+- Correct `DirectInputCreateA` and COM method stdcall arities.
+- System Keyboard and System Mouse GUIDs only.
+- `QueryInterface` for `IUnknown`, `IDirectInputDeviceA`, and the observed `IDirectInputDevice2A` IID.
+- Observed device setup methods, `Acquire`/`Unacquire`, `Poll`, `GetDeviceData` and `GetDeviceState`.
+- Empty headless input: buffered event count is set to zero and state buffers are zero-filled.
+- `RECOIL_DINPUT_TRACE=1` logs DirectInput interface/device creation.
+- Focused tests cover registration arity, keyboard/mouse creation, data format, buffer size, cooperative level, acquire, empty buffered data, Device2 QueryInterface, Poll, and zero state.
+
+### Explicit limitations
+
+This is a startup-oriented headless shim, **not full DirectInput 5 compatibility**. It does not forward host keyboard/mouse input, enumerate physical devices (including joysticks), implement force feedback/effects, or claim unobserved methods. Do not report real input support.
+
+### Next task
+
+1. Review the new provider implementation and test fixtures for compile/API issues. No local `cargo fmt`, `cargo test`, or `cargo build` has been run in this environment.
+2. On the user's machine, run `cargo fmt --check`, `cargo test`, and `cargo build --release` in `runtime/`.
+3. If they pass, run the controlled retail probe with `RECOIL_INJECT_COMMAND=0x68`, `RECOIL_DINPUT_TRACE=1`, and the existing EIP/control-flow/MFC traces. Capture the first instruction/provider boundary after the `0x00442a50` callback.
+4. If execution completes `0x00471b50`, inspect the subsequent state/event-queue path in `0x00442c10` and identify the next actual blocker from a trace. Do not infer successful startup from static calls alone.
+
+No CI was run. All commits in this section retain `[skip ci]`. Never touch `main`, the Wine prefix, registry exports, retail assets, or saves without explicit approval.
