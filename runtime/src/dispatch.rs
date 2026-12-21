@@ -11604,6 +11604,49 @@ mod tests {
     }
 
     #[test]
+    fn recoil_run_message_loop_imports_have_explicit_providers() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        register_bootstrap_user32(&mut registry).unwrap();
+
+        let expected = [
+            (
+                "KERNEL32.dll",
+                "SetThreadPriority",
+                InternalProvider::KernelSetThreadPriority,
+            ),
+            ("USER32.dll", "PeekMessageA", InternalProvider::UserPeekMessageA),
+            ("USER32.dll", "WaitMessage", InternalProvider::UserWaitMessage),
+            (
+                "USER32.dll",
+                "PostQuitMessage",
+                InternalProvider::UserPostQuitMessage,
+            ),
+            ("USER32.dll", "GetMessageA", InternalProvider::UserGetMessageA),
+            (
+                "USER32.dll",
+                "TranslateMessage",
+                InternalProvider::UserTranslateMessage,
+            ),
+            (
+                "USER32.dll",
+                "DispatchMessageA",
+                InternalProvider::UserDispatchMessageA,
+            ),
+        ];
+        for (module, symbol, implementation) in expected {
+            let identity = ImportIdentity::new(module, ImportSymbol::Name(symbol.into()));
+            let registration = registry.registration(&identity).unwrap_or_else(|| {
+                panic!("missing Recoil Run provider: {module}!{symbol}")
+            });
+            assert_eq!(
+                registration.implementation, implementation,
+                "wrong Recoil Run provider for {module}!{symbol}"
+            );
+        }
+    }
+
+    #[test]
     fn crt_stat_resolves_windows_asset_paths_case_insensitively() {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
