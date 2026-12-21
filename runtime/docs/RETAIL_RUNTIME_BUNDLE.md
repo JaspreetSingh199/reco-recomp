@@ -391,3 +391,37 @@ This resolves the previously open MFC42 per-DLL argument/global question. The em
 A targeted regression in `runtime/src/dispatch.rs` models the exact MFC sequence: invoke the guest `malloc(0x80)` provider, initialize begin/end globals to the returned base, invoke `__dllonexit(callback, &begin, &end)`, and assert the same base is retained, the callback is stored, and end advances by four. Commits: `c94d36ec23bb422169a27697abdac20262b905c1` and `3febcd4780404ed3d20a4f04f2271683024eba6f`.
 
 **Validation:** this is exact static analysis of the supplied retail cabinet member and MSVCRT import thunks. The new regression has not been compiled or run; no guest execution or CI was performed. This proves the static MFC CRT onexit contract, not that MFC42 DllMain completes in the emulator.
+
+
+## MFC42 DllMain post-CRT attach path and provider requirements (2026-12-21)
+
+Further disassembly of the extracted MFC42 image closes the next part of the pre-`AfxWinMain` audit.
+
+### DllMain ordering
+
+The PE entrypoint is `0x5f406c92`. For `DLL_PROCESS_ATTACH` (reason 1), the wrapper:
+1. Calls the optional callback stored at `0x5f4cbc50`, if non-null.
+2. Calls CRT attach helper `0x5f406f4b`. This allocates the 0x80-byte per-DLL onexit table, runs the 63-entry `_initterm` range `0x5f4c8000..0x5f4c8100`, and increments the attach count.
+3. Calls MFC module initializer `0x5f4070c0`.
+4. Returns success if those calls succeed.
+
+The CRT attach helper's process-detach branch is distinct: it walks the onexit callbacks in reverse, frees the table, and clears the begin global. Do not confuse this detach path with process attach.
+
+### MFC module initializer
+
+`0x5f4070c0` performs the following relevant setup:
+- Calls `0x5f406de8` / MFC state helpers and initializes the module/thread-state structures.
+- Initializes MFC TLS through `0x5f407603`: calls `KERNEL32!TlsAlloc` via IAT `0x5f4cf200`, stores the TLS index, then calls `InitializeCriticalSection` via `0x5f4cf1fc`.
+- Creates a thread-state allocation through `0x5f406e22`, which calls `KERNEL32!LocalAlloc(0x40, size)` via IAT `0x5f4cf1f8`; the first thread-state block requested by `0x5f408679` is `0x1090` bytes. Flag `0x40` is `LMEM_ZEROINIT`.
+- Uses `TlsGetValue` / `TlsSetValue` to obtain and populate thread state. `GetModuleFileNameA`, `_mbsrchr`, `_strdup`, critical-section helpers, `lstrcatA`, and `lstrcpyA` are used while constructing MFC state.
+- Calls `SetErrorMode(0)`, then `SetErrorMode(previous | 0x8001)`.
+- Builds `C:\\Windows\\System32\\MFC42LOC.DLL` using `GetSystemDirectoryA` and three `lstrcatA` calls (`\\MFC42`, `LOC`, `.DLL`), then calls `LoadLibraryA`. The returned handle is stored; there is no failure branch on a zero handle, so MFC42LOC remains optional.
+- Calls `SetWindowsHookExA(-1, 0x5f402d34, 0, GetCurrentThreadId())` through IAT `0x5f4cf55c`. The current provider returns a synthetic handle and records the hook but does not deliver hook callbacks. This is sufficient to model registration for the DllMain return path only; later message-driven hook behavior remains unsupported.
+
+The `0x5f408517` extension-module walk uses the thread-state linked-list head at `[thread_state+0x2c]`. The fresh thread-state constructor at `0x5f4086c5` zeros that field before the walk, so the first-attach list is empty unless some prior initialization populated it.
+
+### Provider coverage audit
+
+The existing explicit provider inventory covers the path's CRT, KERNEL32, and USER32 dependencies. The test `mfc_dll_attach_and_pre_initapplication_imports_have_explicit_providers` was expanded in commit `231d4ce2a63ac4182ae261a6e68c7a9fe7401b5e` to include `LocalAlloc`, `LocalFree`, `EnterCriticalSection`, and `DeleteCriticalSection` alongside the previously listed providers.
+
+Static audit only: no compile, tests, guest DllMain execution, MFC InitApplication, or Recoil callback was performed. The synthetic hook remains a known limitation and must not be represented as real callback delivery.
