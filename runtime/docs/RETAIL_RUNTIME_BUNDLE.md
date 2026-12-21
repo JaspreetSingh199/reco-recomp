@@ -203,3 +203,8 @@ Further instruction-level tracing distinguishes the MFC state accessor result fr
 The global initializer at 0x004c8214 passes ECX=0x0056cc28 through 0x004c8201 to 0x004c81d8. The latter calls the MFC state accessor and writes offsets +0x14 and +0x1040 on the returned state wrapper; it does not visibly dereference the passed ECX. Therefore 0x0056cc28 is only the initializer's `this` value, not yet proven to be the CWinApp object. Do not conflate it with the app object read from [state+4].
 
 Commit 5ff8d1957336576ccb575d7ed3f2b80da8b0544b adds the state-wrapper/app-object trace. This remains static instrumentation; no execution has yet confirmed the runtime values.
+## Distinguish framework callbacks from Recoil overrides (2026-12-21)
+
+An MFC virtual dispatch is not automatically a Recoil-owned callback. CWinApp::InitApplication (+0x8c) may resolve to the inherited MFC42 implementation if Recoil does not override it; InitInstance (+0x58) and Run (+0x5c) must be classified independently. Commit 92fc2e53581309380f52f5997bf8aff943cc3e70 changes the trace labels to MFC_APP_CALLBACK_* and classifies each resolved target by mapped image interval (Recoil.exe, MFC42.dll, or other). This avoids claiming that a framework-owned default method is a Recoil override.
+
+The state trace logs both the MFC state wrapper and the actual callback object pointer read from state+4. The callback dispatch trace then logs the object's vtable and the selected method address. The first Recoil-owned callback is the earliest phase whose resolved target falls in the Recoil.exe image interval; it may be InitApplication or a later phase.
