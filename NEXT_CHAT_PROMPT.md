@@ -3069,10 +3069,10 @@ The event sink is allocated by `0x0043f610); it is a `0x20)-byte guest object wh
 
 ### Runtime implications and diagnostics
 
-- Recoil statically imports `CoCreateInstance`, `CoInitialize`, and `CoUninitialize` from `ole32.dll`. The current runtime has no ole32 provider; the IAT binder requires every static import to resolve before entry-point execution.
+- Recoil statically imports `CoCreateInstance`, `CoInitialize`, and `CoUninitialize` from `ole32.dll`. Minimal fail-closed OLE32 providers are now implemented and registered in `probe_file`: `CoInitialize` tracks the main-thread apartment count (S_OK first call, S_FALSE for nested calls, E_INVALIDARG for non-null reserved); `CoUninitialize` decrements it; `CoCreateInstance` validates GUID pointers, clears `*ppv`, returns CO_E_NOTINITIALIZED outside an initialized apartment, and otherwise returns REGDB_E_CLASSNOTREG. It never fabricates a Chat object or returns S_OK from activation.
 - A faithful path needs COM activation for CLSID F5/IID F4, IConnectionPointContainer / IConnectionPoint, IChat methods used by Recoil, IChatEvent advising and callbacks, and explicit failure behavior for unsupported online operations.
 - The bundled DLL also contains Download, DownloadEvent, Chat2 and other classes. Do not accidentally instantiate those when implementing the F5/F4 Chat path.
-- The diagnostic-only rename is committed as `93f76069fc9c6b6d866aa92c37e545d9304a00d4`: `WOLAPI_DOWNLOAD_*` labels now say `WOLAPI_CHAT_*`, and `download_object` / `download_vtable` now say `chat_object` / `chat_vtable`; trace addresses and fields are unchanged.
+- The diagnostic-only rename is committed as `93f76069fc9c6b6d866aa92c37e545d9304a00d4`: `WOLAPI_DOWNLOAD_*` labels now say `WOLAPI_CHAT_*`, and `download_object` / `download_vtable` now say `chat_object` / `chat_vtable`; trace addresses and fields are unchanged. The fail-closed OLE32 implementation is in commits `d1099f139250b66464337f3dc62384ec51905df5` and `468d27cd73c535c8044ae01e32e95976eaddd404`; CI runs #215 and #216 passed.
 - The bundled DLL imports KERNEL32, USER32, ADVAPI32, OLE32, OLEAUT32, WSOCK32, and WINMM. Loading the real DLL as a guest module is a much larger dependency task than implementing a narrowly scoped, documented offline Chat compatibility object.
 
 ### Next exact tasks
@@ -3082,4 +3082,4 @@ The event sink is allocated by `0x0043f610); it is a `0x20)-byte guest object wh
 3. Map the IConnectionPoint implementation and the 30 guest IChatEvent callbacks, including callback argument layouts.
 4. Implement explicit ole32/Chat behavior only after those contracts are defined. Keep unsupported COM activation and online operations fail-closed; no fake S_OK path.
 
-No local retail execution or visible-menu result is claimed. The latest code commit is `93f76069fc9c6b6d866aa92c37e545d9304a00d4` (diagnostic-label cleanup only). GitHub Actions runs #209, #210, and #211 passed formatting, tests, and release build. Preserve `main`, the separate `reco-recomp_` checkout, the retail executable, ISO, and Wine prefixes.
+No local retail execution or visible-menu result is claimed. The latest code commit is `468d27cd73c535c8044ae01e32e95976eaddd404` (registers the fail-closed OLE32 providers). GitHub Actions runs #215 and #216 passed formatting, tests, and release build. Preserve `main`, the separate `reco-recomp_` checkout, the retail executable, ISO, and Wine prefixes.
