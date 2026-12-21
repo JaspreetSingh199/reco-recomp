@@ -3525,3 +3525,19 @@ Validation:
 - This narrows the CRT provider contract but does not prove MFC42 DLL_PROCESS_ATTACH completes or that Recoil's first application callback is reached.
 
 Next static task: correlate the MFC42 CRT helper's actual `__dllonexit` call arguments and begin/end global storage against this exact provider contract, then finish the pre-InitApplication call-path audit. Do not claim MFC attach, callback entry, or boot without an executed guest trace.
+
+
+## Retail MSVCRT onexit global storage cross-check (2026-12-21)
+
+A second disassembly pass over the exact redistributable `REDIST/DIRECTX6/DIRECTX/MSVCRT.DLL` confirms the null-table startup state for the CRT's own process-global onexit table:
+
+- `_onexit`: ordinal 386, RVA `0x3938`, VA `0x78003938`.
+- Its body reads begin from `0x78040618`, end from `0x78040614`, calls the allocation-size helper for the begin pointer, then writes the callback at end and advances the end global.
+- The PE `.data` section has VirtualSize `0x6760` and SizeOfRawData `0x4c00`. Both global addresses (RVAs `0x40614` and `0x40618`) are in the virtual zero-fill tail, so their initial mapped values are zero.
+- `atexit` at RVA `0x22220` calls `_onexit` and translates the returned pointer into its success/failure result.
+
+This independently corroborates that the exact retail CRT starts its process-global onexit table as a null begin/end pair. It supports the valid empty-pair handling in the `__dllonexit` provider, but does not identify MFC42's own per-DLL begin/end globals or prove which addresses its initializer wrappers pass.
+
+The evidence is recorded in `runtime/docs/RETAIL_RUNTIME_BUNDLE.md` (commit `28d2c501345d996ed070ad6adaa548ea427b9f6b`).
+
+Next static task remains: identify the MFC42 per-DLL onexit begin/end global addresses and verify the actual three stack arguments at each `__dllonexit` callsite. If the cabinet extraction metadata cannot be decoded safely in this environment, keep the exact MFC callsite question open rather than guessing. No Rust build/test, guest execution, or CI was run.
