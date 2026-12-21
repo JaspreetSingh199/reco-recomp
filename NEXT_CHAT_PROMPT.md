@@ -2556,3 +2556,24 @@ cargo run --release -- boot-probe /home/jaspreet/Desktop/HW/Recoil_Game/Recoil.e
 ```
 
 This is still a prepared command, not a runtime result. The user's PC remains unavailable.
+
+
+### Init-script lookup trace instrumentation and validation
+
+Commit `e67d921416a414a04e2b4fe40bcb2887b1eff681` adds three opt-in EIP trace records to distinguish the init-script path from cache hits:
+
+- `CAMPAIGN_INIT_SCRIPT_LOOKUP` at `0x00417883`: formatted path, path pointer, resource object, selector.
+- `CAMPAIGN_INIT_SCRIPT_RESOURCE_OPEN` at `0x004c1500`: path passed to the file/resource object.
+- `CAMPAIGN_INIT_SCRIPT_FOPEN_FALLBACK` at `0x004c1567`: path when the uncached path reaches `fopen("r")`.
+
+These diagnostics work with the existing `RECOIL_FILE_TRACE=1` output. A cache hit may bypass the fopen fallback, so absence of a `CRT_FOPEN` line alone is not proof that the path was not reached; use the new EIP records to distinguish lookup/cache from disk-open behavior.
+
+CI run #144 (`50735233184`) for `e67d921` completed successfully:
+- rustfmt: passed
+- format check: passed
+- tests: **89 passed, 0 failed**
+- release build: passed
+
+### Current next step
+
+The source work is ready for a local retail probe. The decisive next output is whether the run reaches `CAMPAIGN_INIT_SCRIPT_LOOKUP`, whether the path is `support\\initm1.gw`, whether the cache/file layer is entered, and what the first subsequent resource-open result is. Only after this can we tell whether the blocker is missing init data, ZBD group resolution, or later mission resource setup. No retail runtime validation has occurred yet.
