@@ -3777,14 +3777,17 @@ impl GuestCallRegistry {
                     DispatchError::GuestIo("__dllonexit table size overflow".into())
                 })?;
                 if required > capacity {
-                    let mut new_capacity = capacity.max(0x80);
-                    while new_capacity < required {
-                        new_capacity = new_capacity.checked_mul(2).ok_or_else(|| {
-                            DispatchError::GuestIo("__dllonexit table growth overflow".into())
-                        })?;
-                        if new_capacity > 0x0100_0000 {
-                            return Ok(ProviderReturn::U32(0));
-                        }
+                    // Retail MSVCRT grows this table by 0x10 bytes per
+                    // expansion: _msize(begin) + 0x10, followed by realloc.
+                    // GuestIo exposes allocate/copy/free rather than host
+                    // realloc, so preserve the guest-visible capacity policy
+                    // while keeping the old table intact until allocation and
+                    // copy have succeeded.
+                    let new_capacity = capacity.checked_add(0x10).ok_or_else(|| {
+                        DispatchError::GuestIo("__dllonexit table growth overflow".into())
+                    })?;
+                    if new_capacity < required || new_capacity > 0x0100_0000 {
+                        return Ok(ProviderReturn::U32(0));
                     }
                     let new_begin = io.allocate(new_capacity).map_err(DispatchError::GuestIo)?;
                     if new_begin == 0 {
@@ -10459,6 +10462,7 @@ mod tests {
         assert_eq!(io.read_u32(new_begin).unwrap(), 0x0040_1234);
         assert_eq!(io.read_u32(new_begin + 4).unwrap(), 0x0040_5678);
         assert_eq!(io.read_u32(new_begin + 8).unwrap(), callback);
+        assert_eq!(io.allocation_size(new_begin).unwrap(), 0x18);
         assert!(io.allocation_size(old_begin).is_err());
     }
 
@@ -10504,7 +10508,7 @@ mod tests {
         assert_ne!(begin, 0);
         assert_eq!(end, begin + 4);
         assert_eq!(io.read_u32(begin).unwrap(), callback);
-        assert_eq!(io.allocation_size(begin).unwrap(), 0x80);
+        assert_eq!(io.allocation_size(begin).unwrap(), 0x10);
     }
 
     #[test]
