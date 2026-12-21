@@ -2292,39 +2292,75 @@ impl Cpu {
             |address: u32, opcode: u8| Ok(Some(StopReason::UnsupportedOpcode { address, opcode }));
         match opcode {
             0x60 => {
-                // PUSHA/PUSHAD stores the original ESP between EBX and EBP.
-                let original_esp = self.state.esp;
-                for value in [
-                    self.state.eax,
-                    self.state.ecx,
-                    self.state.edx,
-                    self.state.ebx,
-                    original_esp,
-                    self.state.ebp,
-                    self.state.esi,
-                    self.state.edi,
-                ] {
-                    self.push(value)?;
+                // PUSHA/PUSHAD stores the original SP/ESP between BX/EBX and BP/EBP.
+                if operand_override {
+                    let original_sp = self.state.esp as u16;
+                    for value in [
+                        self.read_reg16(0),
+                        self.read_reg16(1),
+                        self.read_reg16(2),
+                        self.read_reg16(3),
+                        original_sp,
+                        self.read_reg16(5),
+                        self.read_reg16(6),
+                        self.read_reg16(7),
+                    ] {
+                        let address = self.state.esp.checked_sub(2).ok_or("guest stack underflow")?;
+                        self.memory.write_slice(address, &value.to_le_bytes())?;
+                        self.state.esp = address;
+                    }
+                } else {
+                    let original_esp = self.state.esp;
+                    for value in [
+                        self.state.eax,
+                        self.state.ecx,
+                        self.state.edx,
+                        self.state.ebx,
+                        original_esp,
+                        self.state.ebp,
+                        self.state.esi,
+                        self.state.edi,
+                    ] {
+                        self.push(value)?;
+                    }
                 }
                 self.state.eip = next;
             }
             0x61 => {
-                // POPA/POPAD consumes the saved ESP slot without restoring it.
-                self.state.edi = self.memory.read_u32(self.state.esp)?;
-                self.adjust_esp(4)?;
-                self.state.esi = self.memory.read_u32(self.state.esp)?;
-                self.adjust_esp(4)?;
-                self.state.ebp = self.memory.read_u32(self.state.esp)?;
-                self.adjust_esp(4)?;
-                self.adjust_esp(4)?;
-                self.state.ebx = self.memory.read_u32(self.state.esp)?;
-                self.adjust_esp(4)?;
-                self.state.edx = self.memory.read_u32(self.state.esp)?;
-                self.adjust_esp(4)?;
-                self.state.ecx = self.memory.read_u32(self.state.esp)?;
-                self.adjust_esp(4)?;
-                self.state.eax = self.memory.read_u32(self.state.esp)?;
-                self.adjust_esp(4)?;
+                // POPA/POPAD consumes the saved SP/ESP slot without restoring it.
+                if operand_override {
+                    for register in [7, 6, 5] {
+                        let value = u16::from_le_bytes(
+                            self.memory.read_slice(self.state.esp, 2)?.try_into().expect("two-byte stack read"),
+                        );
+                        self.adjust_esp(2)?;
+                        self.write_reg16(register, value);
+                    }
+                    self.adjust_esp(2)?;
+                    for register in [3, 2, 1, 0] {
+                        let value = u16::from_le_bytes(
+                            self.memory.read_slice(self.state.esp, 2)?.try_into().expect("two-byte stack read"),
+                        );
+                        self.adjust_esp(2)?;
+                        self.write_reg16(register, value);
+                    }
+                } else {
+                    self.state.edi = self.memory.read_u32(self.state.esp)?;
+                    self.adjust_esp(4)?;
+                    self.state.esi = self.memory.read_u32(self.state.esp)?;
+                    self.adjust_esp(4)?;
+                    self.state.ebp = self.memory.read_u32(self.state.esp)?;
+                    self.adjust_esp(4)?;
+                    self.adjust_esp(4)?;
+                    self.state.ebx = self.memory.read_u32(self.state.esp)?;
+                    self.adjust_esp(4)?;
+                    self.state.edx = self.memory.read_u32(self.state.esp)?;
+                    self.adjust_esp(4)?;
+                    self.state.ecx = self.memory.read_u32(self.state.esp)?;
+                    self.adjust_esp(4)?;
+                    self.state.eax = self.memory.read_u32(self.state.esp)?;
+                    self.adjust_esp(4)?;
+                }
                 self.state.eip = next;
             }
             0x50..=0x57 => {
@@ -5299,6 +5335,36 @@ mod tests {
         assert_eq!(cpu.state.ebp, 0x5555_5555);
         assert_eq!(cpu.state.esi, 0x6666_6666);
         assert_eq!(cpu.state.edi, 0x7777_7777);
+    }
+
+    #[test]
+    fn operand_override_selects_16_bit_pusha_popa() {
+        let mut mapped = image(&[0x66, 0x60, 0x66, 0x61]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0xaaaa_1111;
+        cpu.state.ecx = 0xbbbb_2222;
+        cpu.state.edx = 0xcccc_3333;
+        cpu.state.ebx = 0xdddd_4444;
+        cpu.state.ebp = 0xeeee_5555;
+        cpu.state.esi = 0xffff_6666;
+        cpu.state.edi = 0x9999_7777;
+        let original_esp = cpu.state.esp;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.esp, original_esp - 16);
+        assert_eq!(
+            u16::from_le_bytes(cpu.memory.read_slice(cpu.state.esp + 6, 2).unwrap().try_into().unwrap()),
+            original_esp as u16
+        );
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.esp, original_esp);
+        assert_eq!(cpu.state.eax, 0xaaaa_1111);
+        assert_eq!(cpu.state.ecx, 0xbbbb_2222);
+        assert_eq!(cpu.state.edx, 0xcccc_3333);
+        assert_eq!(cpu.state.ebx, 0xdddd_4444);
+        assert_eq!(cpu.state.ebp, 0xeeee_5555);
+        assert_eq!(cpu.state.esi, 0xffff_6666);
+        assert_eq!(cpu.state.edi, 0x9999_7777);
     }
 
     #[test]
