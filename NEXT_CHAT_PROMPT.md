@@ -3190,3 +3190,14 @@ The WOLAPI cache allocates 0xc4-byte nodes: 4-byte key + 188-byte record copied 
 The `+0x8c` call identity is resolved: inner constructor 0x10006358 passes parent `this-0x10` from the IChat wrapper 0x10002749, i.e. the Chat base object, to 0x1000d4f3, which stores it at inner+0x2014. Chat base vtable 0x1001ba34 has 0x10003468 at +0x8c. Thus 0x10006937 calls Chat's event fan-out, which invokes the advised external sink at +0x80. Different dispatch layers, same event path.
 
 For this cache-hit path, `Squad*` is a pointer to a stack-local copy valid only during callback execution. A correct sink copies needed fields and never frees/retains the pointer. The full server-response parser path still needs tracing. No local runtime execution or boot success claimed.
+
+
+## No-CI container boot-simulation attempt (2026-12-21)
+
+User explicitly requested a local simulation in this environment and prohibited CI until January 1. No CI/workflow was triggered. The current container has the uploaded retail Recoil.exe and InstallShield data1.cab, but no `cargo`, `rustc`, `wine`, `qemu-i386`, or `unshield`; an `apt-get update` attempt timed out, so no toolchain was installed. Consequently no Rust boot-probe or guest instruction execution occurred here.
+
+Independent Python PE audit of `/mnt/data/Recoil.exe` (SHA-256 `22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0`) confirms PE32/i386, 4 sections, image base `0x00400000`, SizeOfImage `0x003c9000`, entrypoint VA `0x004c6140`, 18 import descriptors / 436 imported symbols, and no base-relocation directory. This confirms structural parseability only, not runtime loadability or boot.
+
+The uploaded `data1.cab` is an InstallShield cabinet (magic `ISc(`). Its internal name table contains `MFC42.DLL`, `MSVCP50.DLL`, and `WS2_32.DLL`; they have not been extracted in this environment. The original retail MFC42 candidate should be extracted and audited before relying on the Wine-prefix MFC42 candidate for further execution. The `REDIST.tar.gz` contains DirectX 6 redistributables including DPLAYX.DLL and DSOUND.DLL.
+
+The WOLAPI Chat/OnSquadInfo analysis is an optional Westwood Online path, not evidence of a default single-player startup blocker. The default intro/attract/screen-manager route remains the relevant boot path. Keep all future work off CI until the user lifts the restriction. No local boot success is claimed.
