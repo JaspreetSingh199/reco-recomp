@@ -200,6 +200,7 @@ pub enum InternalProvider {
     DinputInterfaceMethod(u8),
     DinputDeviceMethod(u8),
     DsoundCreate,
+    WinmmTimeGetTime,
     UserLoadStringA,
     UserCreateWindowExA,
     UserDefWindowProcA,
@@ -581,6 +582,8 @@ pub struct CrtState {
     pub error_mode: u32,
     pub last_error: u32,
     pub perf_counter: u64,
+    /// Monotonic host-time origin used by the guest multimedia clock.
+    pub time_origin: std::time::Instant,
     pub resource_handles: BTreeMap<u32, ResourceHandle>,
     pub next_resource_handle: u32,
     pub hooks: BTreeMap<u32, (u32, u32, u32, u32)>,
@@ -701,6 +704,7 @@ impl Default for CrtState {
             error_mode: 0,
             last_error: 0,
             perf_counter: 0,
+            time_origin: std::time::Instant::now(),
             resource_handles: BTreeMap::new(),
             next_resource_handle: 0x7100_0000,
             hooks: BTreeMap::new(),
@@ -9871,6 +9875,9 @@ impl GuestCallRegistry {
                 Ok(ProviderReturn::Void)
             }
             InternalProvider::DsoundCreate => Ok(ProviderReturn::U32(0x8000_4005)),
+            InternalProvider::WinmmTimeGetTime => Ok(ProviderReturn::U32(
+                crt.time_origin.elapsed().as_millis() as u32,
+            )),
             InternalProvider::CrtSplitpath => {
                 let path_pointer = frame.arguments[0];
                 let drive_out = frame.arguments[1];
@@ -11273,6 +11280,17 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
         )?;
     }
     Ok(())
+}
+
+pub fn register_bootstrap_winmm(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    registry.register_internal(
+        ImportIdentity::new("WINMM.dll", ImportSymbol::Name("timeGetTime".into())),
+        ProviderRegistration {
+            address: GuestFunctionAddress(0x7ffe_0810),
+            convention: CallingConvention::Stdcall { argument_count: 0 },
+            implementation: InternalProvider::WinmmTimeGetTime,
+        },
+    )
 }
 
 pub fn register_bootstrap_dsound(registry: &mut GuestCallRegistry) -> Result<(), String> {
