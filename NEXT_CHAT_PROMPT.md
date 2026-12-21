@@ -3665,7 +3665,7 @@ Repository: JaspreetSingh199/reco-recomp, branch runtime/v0-bootstrap. Never tou
 
 ## Latest CPU correction — MFC42 operand-size decode and control-flow instrumentation (2026-12-21)
 
-**Current remote branch head:** `runtime/v0-bootstrap` at `dc4b8c991db9caa507fe90281abe835460ad3704` (short `dc4b8c9`). The user pushed this commit after the prior `bf2ace8` checkpoint. Commit message: `runtime: fix 16-bit C7 immediate decode [skip ci]`.
+**Runtime code checkpoint:** `dc4b8c991db9caa507fe90281abe835460ad3704` (short `dc4b8c9`), pushed after the prior `bf2ace8` checkpoint. The handoff update itself is commit `8ef85499a3c6f983b0b1acc4d75a0105d7bec43b` (short `8ef8549`), which is now the current remote branch head. Commit message: `runtime: fix 16-bit C7 immediate decode [skip ci]`.
 
 ### What the preceding live trace established
 
