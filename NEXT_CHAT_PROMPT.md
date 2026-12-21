@@ -3120,3 +3120,18 @@ Detailed evidence is in `runtime/docs/WOLAPI_DIALOG_REACHABILITY.md` (commit `47
 Do not infer that `0x00441a00` is a valid zero-argument IChatEvent method merely because it returns a constant. It is `mov eax,[0x004cc2b0]; ret`, with `[0x004cc2b0]=0x8000108a`, and performs no stack cleanup. The same sink's IUnknown entries demonstrate stack-based COM `__stdcall` cleanup: QueryInterface at `0x00441660` reads three stack args and `ret 0x0c`; AddRef/Release at `0x00442770` / `0x00441620` use `ret 0x04`. The final callback slot therefore has an unresolved calling-convention/slot-classification anomaly. It could be a custom callback ABI or a nonstandard thunk; do not assume either. Next trace how WOLAPI actually invokes the sink's final vtable slot and compare the type-library FUNCDESC. The 30-name positional alignment remains provisional.
 
 The caveat is recorded in `runtime/docs/WOLAPI_DIALOG_REACHABILITY.md` (commit `65e80c3fd287a169842590e12ff375e13152341c`).
+
+
+## Latest correction — IChatEvent sink table boundary (2026-12-21)
+
+**Supersedes every earlier statement that the sink has 30 callback pointers or that `OnSquadInfo` maps to `0x00441a00`.** The prior count accidentally included the first field of an adjacent MFC message-map structure.
+
+- Sink vtable base: `0x004d1c90`.
+- IUnknown entries: offsets `+0x00`, `+0x04`, `+0x08`.
+- Actual callback pointers: offsets `+0x0c` through `+0x7c` inclusive, **29 entries**. Last callback target: `0x004412c0`.
+- `0x004d1d10` begins an `AFX_MSGMAP` structure, not a 30th callback pointer. Its fields are base-map accessor `0x00441a00` and entries pointer `0x004d1d18`.
+- `0x00441a00` returns MFC42 IAT slot `0x004cc2b0`; that is ordinal 4234, `?messageMap@CDialog@@1UAFX_MSGMAP@@B` (`CDialog::messageMap`). `0x00441a10` returns the derived `AFX_MSGMAP` address `0x004d1d10`.
+- WOLAPI type-library string metadata still names 30 `IChatEvent` methods. One declared method is therefore not accounted for by the 29 observed sink callbacks. Name-to-slot mapping must remain provisional; specifically do not assign `OnSquadInfo` to `0x00441a00`.
+- Outer WOL dialog `0x0043efe0` calls MFC42 ordinal 2514 via vtable `+0xc0`, which is `CDialog::DoModal()`. The resource-`0x9d` object's role is still unresolved.
+
+Next: parse the embedded WOLAPI typelib FUNCDESC/TYPEATTR records; trace all IChatEvent invocation sites and Advise storage; then recover signatures/ownership for the 29 real callbacks. Keep local boot-probe separate. Static analysis only; no local game run claimed.
