@@ -2502,6 +2502,7 @@ fn gdi_draw_text(
     hdc: u32,
     raw: &[u8],
     mut bounds: (i32, i32, i32, i32),
+    rect_pointer: u32,
     flags: u32,
 ) -> Result<u32, DispatchError> {
     const DT_CENTER: u32 = 0x0000_0001;
