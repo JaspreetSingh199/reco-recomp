@@ -4374,12 +4374,14 @@ impl GuestCallRegistry {
             .targets
             .keys()
             .any(|address| address.0 == guest_address)
-            || self.data.values().any(|address| *address == guest_address)
         {
             return Err(format!(
-                "guest data address already assigned: {guest_address:#010x}"
+                "guest data address {guest_address:#010x} is already assigned to a callable provider"
             ));
         }
+        // PE export tables may publish multiple names/ordinals for the same
+        // data object. Data aliases are safe because IAT binding is keyed by
+        // ImportIdentity and data addresses are never reverse-dispatched.
         self.data.insert(identity, guest_address);
         Ok(())
     }
@@ -12223,6 +12225,19 @@ mod tests {
             registry.resolve_by_target(address).unwrap().1,
             first
         );
+    }
+
+    #[test]
+    fn native_guest_data_export_aliases_share_storage_address() {
+        let mut registry = GuestCallRegistry::new();
+        let first = ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("_fmode".into()));
+        let second = ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("__fmode".into()));
+
+        registry.register_data(first.clone(), 0x6200_2000).unwrap();
+        registry.register_data(second.clone(), 0x6200_2000).unwrap();
+
+        assert_eq!(registry.target_address(&first), Some(0x6200_2000));
+        assert_eq!(registry.target_address(&second), Some(0x6200_2000));
     }
 
     #[test]
