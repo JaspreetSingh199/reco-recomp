@@ -3052,7 +3052,7 @@ The event sink is allocated by `0x0043f610`; it is a `0x20)-byte guest object wh
 - Recoil statically imports `CoCreateInstance`, `CoInitialize`, and `CoUninitialize` from `ole32.dll`. The current runtime has no ole32 provider; the IAT binder requires every static import to resolve before entry-point execution.
 - A faithful path needs COM activation for CLSID F5/IID F4, IConnectionPointContainer / IConnectionPoint, IChat methods used by Recoil, IChatEvent advising and callbacks, and explicit failure behavior for unsupported online operations.
 - The bundled DLL also contains Download, DownloadEvent, Chat2 and other classes. Do not accidentally instantiate those when implementing the F5/F4 Chat path.
-- Existing trace labels still say `WOLAPI_DOWNLOAD_*` and `download_object`; they are legacy labels for the F5/F4 Chat object and should be renamed to `WOLAPI_CHAT_*` / `chat_object` in a code-only cleanup. Preserve the same trace addresses and fields.
+- The diagnostic-only rename is committed as `93f76069fc9c6b6d866aa92c37e545d9304a00d4`: `WOLAPI_DOWNLOAD_*` labels now say `WOLAPI_CHAT_*`, and `download_object` / `download_vtable` now say `chat_object` / `chat_vtable`; trace addresses and fields are unchanged.
 - The bundled DLL imports KERNEL32, USER32, ADVAPI32, OLE32, OLEAUT32, WSOCK32, and WINMM. Loading the real DLL as a guest module is a much larger dependency task than implementing a narrowly scoped, documented offline Chat compatibility object.
 
 ### Next exact tasks
@@ -3062,4 +3062,4 @@ The event sink is allocated by `0x0043f610`; it is a `0x20)-byte guest object wh
 3. Map the IConnectionPoint implementation and the 30 guest IChatEvent callbacks, including callback argument layouts.
 4. Implement explicit ole32/Chat behavior only after those contracts are defined. Keep unsupported COM activation and online operations fail-closed; no fake S_OK path.
 
-No local retail execution or visible-menu result is claimed. The latest code commit remains `c6b3f986d6c237ab17a915f24e9a4c84773e0de8`; later commits are documentation/handoff updates. Preserve `main`, the separate `reco-recomp_` checkout, the retail executable, ISO, and Wine prefixes.
+No local retail execution or visible-menu result is claimed. The latest code commit is `93f76069fc9c6b6d866aa92c37e545d9304a00d4` (diagnostic-label cleanup only); GitHub Actions run #210 is pending. Preserve `main`, the separate `reco-recomp_` checkout, the retail executable, ISO, and Wine prefixes.
