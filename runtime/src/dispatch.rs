@@ -72,6 +72,7 @@ pub enum CtypeKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InternalProvider {
+    CrtPurecall,
     CrtSetAppType,
     CrtGetFmode,
     CrtGetCommode,
@@ -3210,6 +3211,9 @@ pub enum DispatchError {
         argument: usize,
         value: u32,
     },
+    PureVirtualCall {
+        return_address: u32,
+    },
     GuestIo(String),
     UnimplementedProvider(ImportIdentity),
     UnknownProviderTarget(u32),
@@ -3420,6 +3424,9 @@ impl GuestCallRegistry {
         }
 
         match registration.implementation {
+            InternalProvider::CrtPurecall => Err(DispatchError::PureVirtualCall {
+                return_address: frame.return_address,
+            }),
             InternalProvider::OleCoInitialize => {
                 if frame.arguments[0] != 0 {
                     return Ok(ProviderReturn::U32(0x8007_0057)); // E_INVALIDARG
@@ -8413,6 +8420,16 @@ impl GuestCallRegistry {
 /// Registers the observed bootstrap CRT functions and one imported data symbol.
 /// Function addresses are synthetic guest trampolines; the data address is guest RAM.
 pub fn register_bootstrap_crt(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    // _purecall is deliberately fail-closed. Returning from it would turn a
+    // real pure-virtual dispatch failure into false application progress.
+    registry.register_internal(
+        ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("_purecall".into())),
+        ProviderRegistration {
+            address: GuestFunctionAddress(0x7ffe_040c),
+            convention: CallingConvention::Cdecl { argument_count: 0 },
+            implementation: InternalProvider::CrtPurecall,
+        },
+    )?;
     registry.register_internal(
         ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("__set_app_type".into())),
         ProviderRegistration {
@@ -10112,6 +10129,32 @@ mod tests {
 
     fn identity() -> ImportIdentity {
         ImportIdentity::new("MSVCRT.DLL", ImportSymbol::Name("__set_app_type".into()))
+    }
+
+    #[test]
+    fn purecall_fails_closed_with_the_guest_return_site() {
+        let registry = registry();
+        let identity = ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("_purecall".into()));
+        let frame = GuestCallFrame {
+            return_address: 0x0044_29e2,
+            ecx: 0,
+            argument_base: 0,
+            arguments: Vec::new(),
+        };
+        let error = registry
+            .invoke(
+                &identity,
+                0x7ffe_040c,
+                &frame,
+                &mut CrtState::default(),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            DispatchError::PureVirtualCall {
+                return_address: 0x0044_29e2,
+            }
+        );
     }
 
     #[test]
