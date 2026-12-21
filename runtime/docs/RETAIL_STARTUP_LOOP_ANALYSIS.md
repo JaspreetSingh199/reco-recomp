@@ -922,3 +922,8 @@ Consequently, the `0x00442c10` → `0x0042e220` → `0x00442a50` chain is static
 
 
 The first helper inside `0x00442a50` is `0x004a12c0`; it stores the selected subobject pointer (received in ECX) in global `0x0056b2a8` and initializes the associated screen/runtime state. This confirms that the `+0xc4` value is not merely checked: it selects the object/context used by the screen initialization path. The pointer remains either the initial `app+0x1a0` subobject or the conditional `app+0x220` subobject until a runtime trace proves which one is active.
+
+
+### Correction — selected screen context is consumed by multiple initializers
+
+The earlier wording that called `0x004a12c0` the *first* helper in `0x00442a50` was imprecise. The function first calls `0x0048c7d0`, `0x0048cc70`, and `0x00475c40`, then performs diagnostic `printf` calls through IAT `0x004cc4dc`. It later calls `0x004a12c0` with the selected subobject pointer; that helper stores it at global `0x0056b2a8`. It also calls `0x00471b50` with the same pointer in ECX and app field `[this+0x6c]` in EDX; `0x00471b50` stores the selected object at global `0x00561cb4` and initializes the associated graphics/screen subsystem. The selected `+0xc4` subobject therefore feeds at least these two global initialization paths.
