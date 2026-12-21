@@ -11604,6 +11604,34 @@ mod tests {
     }
 
     #[test]
+    fn open_guest_path_reads_case_insensitive_retail_asset() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("recoil-case-open-{unique}"));
+        let asset_root = root.join("assets");
+        let temp_root = root.join("runtime");
+        let video_dir = asset_root.join("Video");
+        std::fs::create_dir_all(&video_dir).unwrap();
+        std::fs::write(video_dir.join("intro_01.avi"), b"retail-video").unwrap();
+
+        let mut opened = open_guest_path_in_root(
+            "D:\\video\\intro_01.avi",
+            "rb",
+            Some(&asset_root),
+            &temp_root,
+        )
+        .unwrap()
+        .unwrap();
+        let mut contents = Vec::new();
+        std::io::Read::read_to_end(&mut opened.file, &mut contents).unwrap();
+        assert_eq!(contents, b"retail-video");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn unregister_class_a_refuses_live_windows_then_removes_class() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_user32(&mut registry).unwrap();
