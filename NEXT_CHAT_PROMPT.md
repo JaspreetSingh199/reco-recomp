@@ -4774,3 +4774,16 @@ Next local validation must run `cargo fmt --check`, `cargo test --all-targets`, 
 During manual type review of the new pixel-format parser, a stale fallback assignment to an immutable local `bpp` was identified and removed. The parser always initializes a nonzero `DdrawPixelFormat` from the display depth before optionally replacing it with a valid descriptor pixel format, so the old zero-depth fallback was redundant. This is a static source correction only; the Rust compiler has not been run.
 
 Before any further implementation, review the current `runtime/src/dispatch.rs` diff from the latest branch head as a whole. In particular, confirm all `DdrawSurface` constructors, `ddraw_surface_descriptor` tuple consumers, and `ddraw_write_desc_fields` callsites were updated consistently. Then run local `cargo fmt --check`, `cargo test --all-targets`, and `cargo build --release` when the user's PC is available. CI remains prohibited for this pass.
+
+
+## Post-handoff static consistency pass — 2026-12-21
+
+**Latest code commit after the previous handoff:** `2ce71f24f5ddea0e5688df1e81a90fd589b4cc2f`.
+
+A final source-level consistency pass:
+- Removed an unused `bpp` binding from the DirectDraw CreateSurface provider after the descriptor was upgraded to return a complete `DdrawPixelFormat`.
+- Added explicit trailing commas to the newly wrapped DirectDraw provider match arms.
+- Confirmed by source search that the DirectDraw descriptor writer callsites pass the actual structure size and a `DdrawPixelFormat`, and that the CreateSurface primary/backbuffer constructor calls pass the parsed pixel format.
+- Confirmed the DirectInput provider method trace indexes its name table using `index as usize`.
+
+This is still not a compiler validation. The branch must be checked locally before any claim that the changes compile or tests pass. The immediate next action is to run formatting, unit tests, and a release build locally; only then use the DirectDraw trace on the retail probe.
