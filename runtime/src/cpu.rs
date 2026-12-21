@@ -5262,9 +5262,7 @@ pub fn probe_file(
     super::dispatch::register_bootstrap_dsound(&mut providers)?;
     // Prefer an explicitly supplied native MFC42 image when present; otherwise
     // provide the narrow, evidence-backed AfxGetModuleState bootstrap export.
-    if !native_modules.iter().any(|(name, _)| {
-        name.eq_ignore_ascii_case("mfc42.dll") || name.eq_ignore_ascii_case("mfc42")
-    }) {
+    if !has_native_module("mfc42.dll") {
         super::dispatch::register_bootstrap_mfc42(&mut providers)?;
     }
     let all_slots = super::iat::all_import_slots(&pe, &mapped)?;
@@ -5311,6 +5309,8 @@ pub fn probe_file(
                 &mut providers,
                 &mut slot_map,
                 &mut module_exports,
+                &mut loaded_module_bytes,
+                &mut loaded_module_bases,
                 0,
             )?);
         }
