@@ -4,6 +4,10 @@ Date: 2026-12-21
 Evidence: uploaded retail `Recoil.exe` (PE32/i386, image base `0x00400000`, entry RVA `0x000c6140`).  
 Scope: static disassembly only. No retail process was launched and no runtime trace is claimed.
 
+Evidence hashes:
+- `Recoil.exe` (1,254,912 bytes): SHA-256 `22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0`.
+- `Westwood/wolapi.dll` (167,936 bytes): SHA-256 `de0b9658ffc6144e36b7958f5b0f425472fe64ffe68bfab739f239c2f5b79236`.
+
 ## Top-level MFC command path
 
 The previously unresolved outer WOL dialog entry path is now statically identified:
