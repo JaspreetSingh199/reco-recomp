@@ -2856,6 +2856,7 @@ Additional static analysis connects the `0x004f3ca8` singleton, the `+0xc4` cand
 - `0x00442c10` reads the object's `+0x20) member, then the nested object's `+0x20) member, and passes that nested value to the object's virtual method at vtable offset `+0xac`. The final vtable entry at `0x004d09e0 + 0xac` is a thunk to MFC42 ordinal 2648; its semantic identity is not resolved yet.
 - If that virtual call returns nonzero, `0x00442c10` reads `manager+0xc4`, sets `+0xd0 = 1` and `+0xd4 = 0`, then calls `0x00443160` with arguments `(manager+0xc4, 0)`.
 - `0x00443160` allocates a 0x10-byte event record, writes event type 3 at offset `+4`, and writes the two supplied arguments at `+8` and `+0xc`. It then links the record into the event queue and updates the queue bookkeeping.
+- Sibling insertion helpers at `0x00443310` and `0x004434b0` create event records with types 2 and 1 respectively. This confirms `0x00443160` is the type-3 variant of a shared event-queue insertion family, not an arbitrary allocation helper.
 - Consequently, when the earlier conditional store at `0x00430e77` has populated `manager+0xc4 = 0x004f3ec8`, and the later `0x00442c10` virtual-method predicate succeeds, the queue record carries `0x004f3ec8` as its first payload argument.
 
 ### What this proves — and what it does not
