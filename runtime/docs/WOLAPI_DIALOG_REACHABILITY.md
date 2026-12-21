@@ -352,3 +352,14 @@ The two adjacent handlers `0x10009c2f` and `0x10009c6f` allocate and populate `0
 ### Correction: receive jump-table indexing (2026-12-21)
 
 A second byte-accurate read of the nine DWORDs at `0x10009d93` corrects the table printed in the preceding section. The actual order is: `0x25a -> 0x10009d50`, `0x25b -> 0x10009d82`, `0x25c -> 0x10009d82`, `0x25d -> 0x10009bef`, `0x25e -> 0x100098b4`, `0x25f -> 0x10009d50`, `0x260 -> 0x10009c2f`, `0x261 -> 0x10009c6f`, `0x262 -> 0x10009d26`. The previous mapping omitted the duplicate second entry and shifted the later handlers by one; use this corrected mapping. The semantic caveat about 0x262 remains unchanged.
+
+
+## Confirmed server response path to OnSquadInfo (2026-12-21)
+
+The receive parser at `0x10007808` has a separate numeric branch for `0x166` (decimal 358). The branch at `0x100079c5` calls `0x1000883c`; it is not part of the `0x25a..0x262` table. This is the missing inbound Squad path.
+
+`0x1000883c` builds a 188-byte stack-local candidate at `[ebp-0xbc]`. It parses the squad ID into the first DWORD and copies a parsed string into `[ebp-0x2b]`, which is exactly record offset `+0x91` (the typelib `name[41]` field). It consults the Squad cache at inner-object `+0x6560`, then inserts the stack record through `0x10009e9e` (which copies 0x2f DWORDs / 188 bytes into a cache node). Finally it calls the parent Chat object's vtable `+0x8c` with `(result=0, id=[ebp-0xbc], Squad*=&[ebp-0xbc])`. Parent slot `+0x8c` is `0x10003468`, the event fan-out; that fan-out invokes each advised IChatEvent sink's slot `+0x80`. Thus numeric `0x166` is the concrete receive-side path that reaches the external `OnSquadInfo` callback slot.
+
+This also confirms callback lifetime on the response path: the pointer passed to Chat fan-out is the parser's stack-local record. The cache stores a by-value copy first; the callback receives the stack object synchronously. The sink must copy any fields it retains and must not free the pointer. The current Recoil sink's `+0x80 -> 0x00441a00` mismatch therefore is reachable if a `0x166` response arrives, not merely if the cache was pre-populated.
+
+Caution on record completeness: this routine visibly writes the ID and `name` field, and performs a cache lookup into a separate adjacent 188-byte temporary before inserting the candidate. The exact purpose of that lookup/output and the initialization of the other Squad fields are not yet fully explained. Do not claim every Squad field is populated or validated by this handler. The distinct numeric `0x262` handler only updates Chat parent offset `+0x24`; it is not the confirmed OnSquadInfo payload path.
