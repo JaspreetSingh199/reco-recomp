@@ -1,0 +1,77 @@
+# Retail main-menu boot path
+
+Status: implementation and static analysis are on `runtime/v0-bootstrap`. **The main menu has not yet been runtime-verified.** No compile, unit tests, release build, retail execution, screenshot, or CI has been run for the latest changes.
+
+## Recovered retail assets
+
+The separately uploaded `zrdr.zbd` is the Mission 1 archive at `zbd/m1/zrdr.zbd`. The shared root archive is a different file, recovered from InstallShield `data1.cab` entry 95:
+
+- Path: `zbd/zrdr.zbd`
+- Size: 794,432 bytes
+- SHA-256: `72affea4bdffde5e841d853d177d24ae0aa5baf8e541f9f73901b7872796ac68`
+- ZBD trailer: version DWORD 1, then member-count DWORD 127
+- Index: 127 records, each 0x94 bytes, beginning at EOF - (127 * 0x94 + 8)
+- Root members include `detail.zrd` (offset 0x8a48, 2,190 bytes) and `fmv.zrd` (offset 0x92d6, 1,791 bytes)
+
+The `fmv.zrd` INTRO script includes `PLAYAVI zipperlogo.avi` and `PLAYAVI intro_01.avi`. The uploaded Video archive contains both. ffprobe reports Cinepak and Indeo5 respectively, both 320x240 at 30 fps; intro_01 is approximately 71.7 seconds.
+
+The extracted Recoil.exe from `data1.cab` is byte-identical to the separately uploaded executable (SHA-256 `22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0`).
+
+A reconstructed asset tree is available in the analysis workspace at `/mnt/data/RecoilRetail`; it is not committed to this repository.
+
+InstallShield CAB format reference: [twogood/unshield](https://github.com/twogood/unshield), MIT license. Its published format implementation was consulted for the one-off extraction script; no Unshield source code was copied into the runtime or committed.
+
+## Evidence-backed AVI-to-menu fallback
+
+Disassembly of the uploaded retail Recoil.exe establishes this guest-controlled path:
+
+1. `0x463ef0` initializes the video player and calls `AVIFIL32!AVIStreamOpenFromFileA` for FOURCC `vids`, mode `0x10`.
+2. A nonzero return branches to `0x463f17`, reaches the retail error path at `0x463fb5`, calls `AVIFileExit` at `0x463fc7`, and returns at `0x463fd1`. The controller pointer at `this+0x1c` remains null.
+3. The shared update routine at `0x463000` checks `this+0x1c` and returns zero when the controller is null.
+4. The default-screen update callback at `0x42eac0` calls `0x4630e0`. When that returns zero, the guest calls the real event enqueue routine `0x443160` with candidate object `0x004f3e70`, the retail main-menu candidate.
+5. The error helper reached at `0x404e80` is a bare `ret`; this AVI-open failure path does not display a modal error dialog.
+
+This is a natural fallback through retail code. The runtime does not write the screen index, invoke the screen callback directly, or fabricate a manager event.
+
+## Runtime support added
+
+- WINMM: monotonic `timeGetTime`; MCI and AUX audio-device calls report unavailable/invalid-device results, allowing optional CD audio to be skipped.
+- AVIFIL32: `AVIFileInit`/`AVIFileExit` no-op lifecycle; `AVIStreamOpenFromFileA` clears the output stream and returns `AVIERR_UNSUPPORTED` (0x80044065) when the referenced AVI exists, or `AVIERR_FILEOPEN` (0x8004406f) when it does not. Remaining stream methods fail closed.
+- MSVFW32: codec lookup returns no codec; codec operations fail closed with `ICERR_UNSUPPORTED`.
+- Startup window messages now target the best top-level frame candidate (visible/menu ranking), not the first HWND in map order. The initial sequence includes `WM_ACTIVATEAPP`, `WM_NCACTIVATE`, `WM_ACTIVATE`, focus, size and paint.
+- `RECOIL_WINDOW_TRACE=1` logs the chosen HWND and each guest `DispatchMessageA`.
+- `RECOIL_AVI_TRACE=1` logs AVI open path, stream type, file existence and HRESULT.
+- `RECOIL_MCI_TRACE=1` logs optional MCI calls.
+- At `WAIT_MESSAGE_IDLE`, the existing EIP trace now reports manager screen index/current stack object, pending-event count, manager event pointer, route/init flags, selected context, and host-side window/menu/timer/message counts.
+- GDI text can rasterize into the primary DirectDraw surface; memory-DC blits to the window surface now respect the actual pixel masks and pitch.
+
+The runtime currently disables intro AVI playback; this is not video decoding support. The objective is to let the game's own null-controller fallback proceed to the main menu.
+
+## Next validation
+
+Use the reconstructed game root with the root archive at `zbd/zrdr.zbd`, Mission 1 assets under `zbd/m1/`, and the Video folder beside Recoil.exe. Ensure `messages.dll` is beside Recoil.exe; the probe auto-side-loads it. Supply the same known-good native MFC42/MSVCP50/MSVCRT module paths used by the prior retail probe.
+
+Fish-shell trace setup:
+
+```fish
+set -lx RECOIL_EIP_TRACE 1
+set -lx RECOIL_WINDOW_TRACE 1
+set -lx RECOIL_AVI_TRACE 1
+set -lx RECOIL_MCI_TRACE 1
+cargo run --release --manifest-path runtime/Cargo.toml -- boot-probe /path/to/Recoil.exe --max-steps 2000000 --guest-path 'C:\\Recoil\\Recoil.exe' --module MFC42.DLL=/path/to/mfc42.dll --module MSVCP50.DLL=/path/to/MSVCP50.DLL --module MSVCRT.DLL=/path/to/msvcrt.dll
+```
+
+Expected proof sequence:
+- AVI open fails cleanly with `AVIERR_UNSUPPORTED` for an existing clip.
+- `INITIAL_SCREEN_ANIMATION_GATE` reports zero with a null controller.
+- The guest enqueues candidate `0x004f3e70` through `0x443160`.
+- The manager drains/accepts that event and records a valid current-screen entry.
+- The framebuffer contains the actual retail main menu.
+
+If any step is absent, follow the trace to the next missing guest dependency. Do not force a screen index or call the menu callback directly. Do not claim menu boot until the visible menu is confirmed.
+
+## Validation and license boundary
+
+The code and tests are source-reviewed only. No cargo fmt, compilation, test execution, release build, runtime boot, screenshot, or CI was run. CI remains disabled until 2027-01-01.
+
+No external implementation code was copied into these runtime changes. Wine's public `vfw.h` and `mmsystem.h` definitions were consulted only to verify HRESULT/error constants; no Wine implementation code was copied.
