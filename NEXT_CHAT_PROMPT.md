@@ -2932,3 +2932,11 @@ The fallback route's helper `0x004630e0` is not a generic Boolean or DirectPlay 
 - The intro screen's update callback `0x0042eac0` calls `0x004630e0` on that child state. It queues fallback candidate `0x004f3e70` only when the helper returns zero (no active controller or the controller has completed).
 
 This explains the default-route gate as an FMV/animation lifecycle condition. It is distinct from the startup subsystem aggregator, the DirectPlay poll, and the explicit Game -> Start menu command. The existing `INITIAL_SCREEN_ANIMATION_GATE` log at `0x0042eae5` records the helper's actual return value before the branch. Runtime values are still needed to determine whether the resource/controller initializes and how long it remains active.
+
+
+### Validation update
+
+- Screen-transition lifecycle instrumentation commit: `d4c4d60d17334dd0b4d695b8147ef540ea60997c`.
+- CI run #180 (`50741916812`) completed successfully: formatting passed, release build passed, and 99 tests passed with 0 failures.
+- Follow-up documentation commits: `265fd1da`, `bdced883`, `e090ef40`, and `906c7f18`.
+- No local retail run was performed. The runtime facts remain static PE analysis plus CI-validated diagnostic code; callback execution and visible screen output still require the local probe.
