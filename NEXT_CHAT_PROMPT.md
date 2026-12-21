@@ -5379,3 +5379,5 @@ Commit:
 This does not manufacture a screen event or call a retail callback directly. It routes the existing startup window-message sequence to the most plausible real frame HWND, allowing the guest's actual MFC/WndProc path to decide what happens. If the main frame does not yet have a menu attached when initial messages are seeded, the visible top-level fallback is used.
 
 No local compilation, tests, release build, or retail execution was run. This is a high-priority validation target because the 2M-step splash capture previously proved paint dispatch but did not prove that activation/focus messages reached the actual frame. Inspect the trace for `WM_ACTIVATE` dispatch, entry into any activation callback, event enqueue, event drain, and screen selection; do not assume this change fixes the menu until the guest state/framebuffer confirms it.
+
+- `d5ee1ba0eedd0a2bfd08924c1c5721fb41212004` — add opt-in `RECOIL_WINDOW_TRACE=1` diagnostics for the selected startup HWND (WndProc/style/visibility/menu) and each guest `DispatchMessageA` delivery. This lets the next probe prove which actual window receives `WM_ACTIVATE` and subsequent startup messages.
