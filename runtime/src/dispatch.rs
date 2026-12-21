@@ -10876,7 +10876,7 @@ mod injected_command_tests {
         let height = gdi_draw_text(&mut io, &crt, hdc, b"HI", (0, 0, 40, 20), 0x100, 0x400).unwrap();
         assert_eq!(height, 18);
         assert_eq!(io.read_bytes(0x100, 16).unwrap(), [
-            0, 0, 0, 0, 13, 0, 0, 0, 18, 0, 0, 0, 0, 0, 0, 0
+            0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0, 0, 18, 0, 0, 0
         ]);
     }
 
