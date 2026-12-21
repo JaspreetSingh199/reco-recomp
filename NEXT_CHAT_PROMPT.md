@@ -3349,3 +3349,16 @@ Dedicated tests added for codepage/process-version providers, stable message/cli
 Provider semantics: GetOEMCP=437; GetCPInfo supports ANSI/OEM aliases, 437, 1252, UTF-8 sizing and writes 20-byte CPINFO; GetProcessVersion(0/current pseudo-ID 1)=0x00040000 matching Recoil PE subsystem 4.0; RegisterWindowMessageA and RegisterClipboardFormatA allocate stable separate IDs from 0xc000..0xffff; GetSysColor supplies classic MFC system palette; GetSysColorBrush caches synthetic brushes; GetDC(NULL) returns a synthetic desktop DC, GetDeviceCaps(LOGPIXELSX/Y)=96 and ReleaseDC frees it. Tests cover these behaviours and MFC import inventory.
 
 All imported APIs observed in the 63 MFC CRT initializer callbacks are now explicitly registered, including GetOEMCP, GetCPInfo, RegisterWindowMessageA, GetProcessVersion, GetDC/ReleaseDC, GetSysColor/GetSysColorBrush and RegisterClipboardFormatA. Unobserved APIs remain fail-closed. This is still static/provider coverage, not execution.
+
+
+## First Recoil-owned CWinApp callback / purecall hazard (2026-12-21)
+
+Retail static analysis now identifies the actual Recoil app object and first Recoil-owned CWinApp callback. The EXE CRT initializer table at 0x004da000 contains 0x0042de20, which constructs global object 0x004f3ca8 via 0x0042dfa0 -> 0x00442c70. That constructor calls MFC42 ordinal #561 through IAT 0x004cc258 (MFC VA 0x5f408201, CWinApp base constructor), then installs Recoil vtable 0x004d2020. The MFC base constructor stores this app object in MFC thread state.
+
+Recoil app vtable callbacks: +0x8c = 0x004c5cfc -> MFC42 ordinal #3922 -> 0x5f40882f (framework InitApplication); +0x58 = 0x004429d0 (Recoil-owned InitInstance); +0x5c = 0x00442d00 (Recoil-owned Run). The first Recoil-owned application callback is therefore InitInstance at 0x004429d0, not the earlier MFC InitApplication callback.
+
+Static hazard: Recoil InitInstance calls MFC ordinal #2621 via 0x004c5e5e, then at 0x004429dc reloads its vtable and calls slot +0xb8. The exact Recoil vtable 0x004d2020 + 0xb8 is 0x004c62f0, a thunk through IAT 0x004cc498 to MSVCRT!_purecall. This is an apparent pure-virtual call in the first Recoil callback. It is not yet claimed reachable: execution of the preceding MFC base call and live object state must confirm it. Do not fake _purecall as success or patch the vtable speculatively. If reached, exact retail MSVCRT routes _purecall through its runtime-error/termination path. Determine whether a later initialization step is expected to change the target or whether the retail image itself has a defect.
+
+Commit 04cee16e07188f0e7bebfb559cdc2f433534ad4c adds RECOIL_MFC_TRACE output at 0x004429dc for the live object/vtable/+0xb8 target. Commit eba237de1053268ec4a1fdc0808610fbbacda1bc documents the object-construction path and purecall hazard in runtime/docs/RETAIL_RUNTIME_BUNDLE.md.
+
+Keep the existing no-CI-until-Jan-1 restriction. No Rust compilation, guest execution, callback entry, purecall reachability, or boot success is claimed.
