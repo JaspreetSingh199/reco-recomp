@@ -790,18 +790,18 @@ Recoil activates **Chat Class / IChat**, not Download Class / IDownload. This co
 
 ### Retail identity and class factory
 
-At `0x0043d180), Recoil calls `CoCreateInstance` with CLSID F5 (`{4DD3BAF5-7579-11D1-B1C6-006097176556}`), IID F4 (`{4DD3BAF4-7579-11D1-B1C6-006097176556}`), and event IID F6 (`{4DD3BAF6-7579-11D1-B1C6-006097176556}`). The DLL registration script maps F5 to `Chat.Chat` / `Chat.Chat.1`, display name Chat Class. It separately registers Download Class as `{BF6EA206-9E55-11D1-9DC6-006097C54321}`; that is not this activation.
+At `0x0043d180`,  Recoil calls `CoCreateInstance` with CLSID F5 (`{4DD3BAF5-7579-11D1-B1C6-006097176556}`), IID F4 (`{4DD3BAF4-7579-11D1-B1C6-006097176556}`), and event IID F6 (`{4DD3BAF6-7579-11D1-B1C6-006097176556}`). The DLL registration script maps F5 to `Chat.Chat` / `Chat.Chat.1`, display name Chat Class. It separately registers Download Class as `{BF6EA206-9E55-11D1-9DC6-006097C54321}`; that is not this activation.
 
-The class descriptor row for F5 selects creator `0x1000d9a7), which calls constructor `0x1000db6b). It installs primary vtable `0x1001ba34`, connection-point subobject vtable `0x1001ba14) at object offset +4, and IChat subobject vtable `0x1001b960` at object offset +0x10. QueryInterface map `0x1001bc48` maps IID F4 to +0x10 and IID_IConnectionPointContainer to +0.
+The class descriptor row for F5 selects creator `0x1000d9a7`,  which calls constructor `0x1000db6b`.  It installs primary vtable `0x1001ba34`, connection-point subobject vtable `0x1001ba14` at object offset +4, and IChat subobject vtable `0x1001b960` at object offset +0x10. QueryInterface map `0x1001bc48` maps IID F4 to +0x10 and IID_IConnectionPointContainer to +0.
 
 ### IChat method mapping
 
 The relevant IChat vtable methods are mapped by tracing their inner implementations to wire-command strings, not by assuming type-library string-pool order:
 
 - Slot +0x10 / wrapper `0x10002749`: RequestServerList. It allocates the 0x65c0-byte inner object through `0x10006358), stores it at interface this+0x0c, and calls inner slot +0x20 / `0x10006a99), which formats verchk, lobcount, and whereto protocol messages. The wrapper accepts five explicit arguments and forwards four to the inner method.
-- Slot +0x14 / wrapper `0x10002837`: RequestConnection. It initializes/replaces the inner object and calls inner slot +0x24 / `0x100069a9), which formats CVERS, PASS, NICK, USER, verchk, and SETOPT handshake messages. The wrapper accepts three explicit arguments.
-- Slot +0x18 / wrapper `0x100028a5`: RequestChannelList. It forwards to inner slot +0x28 / `0x10006ba9), which formats LIST %d %d / LIST -1 %d. Retail call site: `0x00440123`; two explicit arguments.
-- Slot +0x58 / wrapper `0x10002ada`: RequestUserIP. It forwards to inner slot +0x64 / `0x100077bc), which formats USERIP %s. Retail call site: `0x004401b8`; one explicit argument.
+- Slot +0x14 / wrapper `0x10002837`: RequestConnection. It initializes/replaces the inner object and calls inner slot +0x24 / `0x100069a9`,  which formats CVERS, PASS, NICK, USER, verchk, and SETOPT handshake messages. The wrapper accepts three explicit arguments.
+- Slot +0x18 / wrapper `0x100028a5`: RequestChannelList. It forwards to inner slot +0x28 / `0x10006ba9`,  which formats LIST %d %d / LIST -1 %d. Retail call site: `0x00440123`; two explicit arguments.
+- Slot +0x58 / wrapper `0x10002ada`: RequestUserIP. It forwards to inner slot +0x64 / `0x100077bc`,  which formats USERIP %s. Retail call site: `0x004401b8`; one explicit argument.
 
 Constructor `0x10006358` installs inner vtable `0x1001b5a0`. Full typelib parameter types, pointer ownership, and cleanup behavior remain to be decoded.
 
@@ -823,7 +823,7 @@ Recoil creates the event sink at `0x0043f610`, a 0x20-byte guest object with vta
 
 - Dialog constructor `0x0043d800` installs vtable `0x004d1bb8`; `0x0043db20` is DoDataExchange.
 - `0x0043dcc0` returns message map `0x004d1918`; entries begin at `0x004d1920`. The map includes WM_TIMER -> `0x0043dfe0`, WM_DESTROY -> `0x0043e160`, and WM_COMMAND handlers for the dialog's control IDs.
-- Dialog initialization override `0x0043dcd0` calls `0x0043d2e0) at `0x0043de60`. That wrapper calls Chat initializer `0x0043d130` at `0x0043d318`. On success it continues to an MFC dialog helper at `0x0043d367` with resource ID 0x9d; helper signature remains unconfirmed.
+- Dialog initialization override `0x0043dcd0` calls `0x0043d2e0` at `0x0043de60`. That wrapper calls Chat initializer `0x0043d130` at `0x0043d318`. On success it continues to an MFC dialog helper at `0x0043d367` with resource ID 0x9d; helper signature remains unconfirmed.
 - `0x0043d130` initializes COM, activates Chat, advises IChatEvent, then invokes the WOL Name and Password modal (resource 0x9c) through CDialog::DoModal at `0x00441ce5`. Only modal result 1 continues.
 - The top-level command that creates the outer WOL dialog remains unresolved. This is a WOL UI subsystem, not evidence that the default intro/attract path requires Chat. The default intro route remains separately mapped through objects `0x004f3e48` and `0x004f3e70`.
 
@@ -835,12 +835,12 @@ The runtime now registers fail-closed OLE32 providers in `probe_file`:
 - CoCreateInstance validates CLSID/IID pointers, clears *ppv, returns CO_E_NOTINITIALIZED outside an initialized apartment, and otherwise returns REGDB_E_CLASSNOTREG. It never fabricates an object or returns activation S_OK.
 
 The retail executable has four distinct CoCreateInstance clients, all denied by this offline baseline:
-- Chat F5/F4/F6 at `0x0043d180).
-- Download Class `{BF6EA206-9E55-11D1-9DC6-006097C54321}` / IID `{0BF5FCEB-9F03-11D1-9DC7-006097C54321}` at `0x004422b3), event IID `{6869E99D-9FB4-11D1-9DC8-006097C54321}`.
+- Chat F5/F4/F6 at `0x0043d180`.
+- Download Class `{BF6EA206-9E55-11D1-9DC6-006097C54321}` / IID `{0BF5FCEB-9F03-11D1-9DC7-006097C54321}` at `0x004422b3`,  event IID `{6869E99D-9FB4-11D1-9DC8-006097C54321}`.
 - DirectPlay Class `{D1EB6D20-8923-11D0-9D97-00A0C90A43CB}` / IID IDirectPlay4A `{0AB1C531-4745-11D1-A7A1-0000F803ABFC}` at `0x0048b758`; the caller explicitly handles REGDB_E_CLASSNOTREG. [DirectPlay header GUID definitions](https://github.com/ForNeVeR/warcraft-2000-nuclear-epidemic/blob/main/DPLAY.H)
-- Aureal A3D API Class `{92FA2C24-253C-11D2-90FB-006008A1F441}` / IA3d3 `{C398E560-D90B-11D1-90FB-006008A1F441}` at `0x004a1d34); audio initialization has a fallback when activation fails. [A3D IA3d3 GUID definition](https://github.com/docbrown/3dml/blob/master/3dml/A3D/ia3dapi.h)
+- Aureal A3D API Class `{92FA2C24-253C-11D2-90FB-006008A1F441}` / IA3d3 `{C398E560-D90B-11D1-90FB-006008A1F441}` at `0x004a1d34`; audio initialization has a fallback when activation fails. [A3D IA3d3 GUID definition](https://github.com/docbrown/3dml/blob/master/3dml/A3D/ia3dapi.h)
 
-The diagnostic-only rename is commit `93f76069fc9c6b6d866aa92c37e545d9304a00d4`: WOLAPI_DOWNLOAD_* labels became WOLAPI_CHAT_* and download_object/download_vtable became chat_object/chat_vtable, with trace addresses and fields unchanged. The OLE32 provider implementation is in `d1099f139250b66464337f3dc62384ec51905df5`, registered by `468d27cd73c535c8044ae01e32e95976eaddd404), and its retail Chat GUID test is `3414a106726d9b6e36ca6ce6b1d790e60819f8b0`.
+The diagnostic-only rename is commit `93f76069fc9c6b6d866aa92c37e545d9304a00d4`: WOLAPI_DOWNLOAD_* labels became WOLAPI_CHAT_* and download_object/download_vtable became chat_object/chat_vtable, with trace addresses and fields unchanged. The OLE32 provider implementation is in `d1099f139250b66464337f3dc62384ec51905df5`, registered by `468d27cd73c535c8044ae01e32e95976eaddd404`,  and its retail Chat GUID test is `3414a106726d9b6e36ca6ce6b1d790e60819f8b0`.
 
 ### Next tasks
 
