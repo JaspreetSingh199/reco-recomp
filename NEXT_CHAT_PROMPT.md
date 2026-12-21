@@ -3442,3 +3442,16 @@ Commits:
 A regression test verifies the configured path bytes, trailing NUL, and _acmdln pointer. Existing Cpu::new callers retain the previous default for isolated fixtures.
 
 **Validation status:** source and regression test are committed but not compiled or run in this environment (no cargo/rustc). No CI was triggered, per the no-CI-until-Jan-1 restriction. This fixes the executable-path mismatch only; it does not claim full CRT argument parsing or runtime startup success.
+
+
+## Recovery: stale provider-address test accesses (2026-12-21)
+
+The two accidental push-triggered Actions runs from the guest CRT command-line commits were inspected read-only:
+- Run #314 / `970e42c31ef17355c35f5a367d61bd5df5684776` failed during `cargo test` compilation.
+- Run #315 / `c60c6ed7e7c8aa47eab149bc3af88fc8ebc01ca6` failed at the same stage.
+
+Both failures were caused by 12 stale `.0` field accesses in `runtime/src/dispatch.rs` tests. `GuestCallRegistry::target_address()` returns `Option<u32>`, not `Option<GuestFunctionAddress>`; `.unwrap()` already yields the `u32` expected by `invoke()`. No runtime/game failure was involved.
+
+Commit `8e73de314ee26b087798ca8206990dbd0707356b` removes those 12 invalid `.0` accesses. A source re-read confirms zero remaining `target_address(...).unwrap().0` occurrences. Its commit message includes `[skip ci]`; the push produced no workflow run. This fix is not compiled or test-validated here.
+
+**CI restriction remains active until 2027-01-01.** Do not trigger or retry Actions. The next allowed validation should run `cargo fmt --check`, `cargo test --all-targets`, and `cargo build --release` locally first, then use CI only after the restriction expires. Do not claim the guest CRT path fix or this compile repair is validated until then.
