@@ -653,3 +653,26 @@ Commit `e67d921` adds EIP diagnostics for the campaign init-script path:
 The first two distinguish reaching the lookup from reaching the file/resource object; the third distinguishes the actual disk fallback from a cache/resource hit. `RECOIL_FILE_TRACE=1` then reports whether the CRT open resolves or fails. No behavior is changed by these diagnostics.
 
 CI run #144 (`50735233184`), commit `e67d921`, passed: rustfmt, format check, release build, and **89 tests passed, 0 failed**.
+
+
+## Graphics-mode selection and DirectDraw capability boundary — static disassembly
+
+The frame's graphics-mode initialization method is `0x00431730`. It queries the selected 3D-driver record through helper `0x004a7480`, which returns global `0x00632f98). If no selected 3D driver record is available, the fallback path marks graphics-mode slot 0 as selected; the menu label for slot 0 is **Software - GameZ** (command `0x9c83`). The hardware choices are 3D Card 1 (`0x9c72`), 3D Card 2 (`0x9c75`), and 3D Card 3 (`0x9c76`).
+
+The current bootstrap DirectDraw provider:
+- Enumerates one `Primary Display Driver` adapter.
+- Supports `IUnknown`, `IDirectDraw`, and `IDirectDraw2` QueryInterface views.
+- Does not expose `IDirect3D` / `IDirect3D2` interfaces.
+- Returns `DDCAPS.dwCaps = 0x17c`, `dwCaps2 = 0`, with no `DDCAPS_3D) capability bit.
+
+Therefore the current runtime is expected to use the retail software renderer fallback, provided the game accepts the advertised 2D DirectDraw capabilities. Hardware 3D rendering is not implemented on this branch and must not be claimed. This is a static expectation; the actual selected menu mode will be visible in the next runtime trace.
+
+### Graphics diagnostics
+
+Set `RECOIL_DDRAW_TRACE=1` to emit:
+- `DDRAW_ENUMERATE`
+- `DDRAW_CREATE`
+- `DDRAW_QUERY_INTERFACE` and `DDRAW_QUERY_INTERFACE_RESULT` (including unsupported IID results)
+- `DDRAW_GETCAPS` (caps and absence of 3D caps)
+
+The CPU trace now emits `GRAPHICS_MODE_INIT_ENTER` and `GRAPHICS_MODE_INIT_RETURN`, including the selected 3D-driver record/interface globals and the frame's graphics-mode slots, plus `GRAPHICS_MODE_COMMAND` for menu mode selections. These diagnostics distinguish a successful software fallback from an unexpected hardware-mode selection without forcing either mode.
