@@ -3489,3 +3489,17 @@ Validation status:
 - No `cargo fmt`, Rust compilation, tests, release build, retail guest execution, or CI was run. The commit message contains `[skip ci]`; the no-CI-until-2027-01-01 rule remains active.
 - This is a narrow CRT provider correction, not proof that MFC42 DLL_PROCESS_ATTACH now completes. The next safe step is further static auditing of MFC42's exact onexit table globals/call arguments and the remaining pre-InitApplication path; local execution must wait until the user has the PC available.
 
+
+
+## Startup instruction budget now spans DLL attach and EXE entrypoint (2026-12-21)
+
+A source audit found that `boot-probe --max-steps N` was passed independently to each native DLL process-attach call and then passed again to the primary EXE execution loop. With one or more native modules, total guest instructions could therefore exceed the advertised probe budget.
+
+Commit `50f03f3dcbf80e5f558c64a66a7312492072f216` changes `runtime/src/cpu.rs`:
+- Adds `remaining_guest_steps(limit, executed)`, rejecting exhausted or exceeded budgets.
+- Each DLL_PROCESS_ATTACH call receives only the remaining instruction budget.
+- The primary EXE entrypoint receives only the budget remaining after all DLL attaches.
+- Adds two unit tests for remaining-budget arithmetic and exhaustion.
+
+This is a probe resource-boundary correction, not a guest startup result. Source re-read confirms the helper, both call sites, and tests. No Rust formatting, compilation, tests, release build, local guest execution, or CI was run. The commit uses `[skip ci]`; CI remains prohibited until 2027-01-01.
+
