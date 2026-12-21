@@ -2637,3 +2637,34 @@ Run #153 (`50735836357`), commit `3adbf8c3977b7aeaf8c0c88427ae444034261fee`, com
 - `cargo build --release`: passed.
 
 This run includes the explicit DirectDraw QueryInterface result diagnostics and the regression asserting the primary DirectDraw caps do not advertise DDCAPS_3D.
+
+
+## Continuation: startup call path versus multiplayer event object — 2026-12-21
+
+### Repository synchronization
+
+- Active branch: `runtime/v0-bootstrap`.
+- Upstream HEAD at this handoff: `3adbf8c3977b7aeaf8c0c88427ae444034261fee` (`Guard software DirectDraw caps from claiming 3D`).
+- The previously recorded local baseline `4ca2370c4da13e2d34b0ba78947f50acccb0d436` is an ancestor of upstream HEAD; GitHub compare reports 263 commits ahead and 0 behind. The local machine was unavailable, so this is a remote comparison, not a statement about the current local working tree.
+- Current remote branch list includes `runtime/v0-bootstrap`, `main`, three Linux/D7VK experiments, and two mod-support/rendering research branches. Do not switch or merge them as part of this runtime task.
+- CI run #153 for HEAD `3adbf8c` completed successfully. The change keeps the primary DirectDraw caps at `0x17c` and explicitly verifies that `DDCAPS_3D` is not advertised.
+
+### Static address verification from the supplied retail Recoil.exe
+
+The following is static disassembly evidence only. It does not establish that either address was reached in a retail runtime probe.
+
+- `0x00430e77` is inside the handler beginning at `0x00430d80`. The instruction immediately before it compares `DWORD PTR [esp+0x10]` with `0xff`; `JBE 0x00430e9a` skips the block when the value is at most 255. Therefore the block at `0x00430e77` executes only when that value is greater than 255.
+- If that branch is taken, the block stores `0x004f3ec8` directly to absolute address `0x004f3d6c`, then calls `0x0048c0a0`. The app/manager object base is `0x004f3ca8`, so `0x004f3d6c` is exactly manager `+0xc4`. Thus the assignment is statically proven, conditional on reaching the block; runtime execution remains unverified.
+- Prior command-map analysis identifies `0x00430d80` as the MFC `WM_COMMAND` handler for command ID `0x9c53` (Game → Multi Player Start). Consequently, `0x00430e77` is not evidence of the default startup screen producer. Treat `0x004f3ec8` as an embedded/event object until its role is independently established; do not label it the default menu.
+- Static xref scan of the supplied executable finds one direct caller of `0x00442a50`: `0x0042e231`, inside the startup routine beginning at `0x0042e220`. The callee performs a sequence of subsystem/resource initialization calls and returns to `0x0042e236`. This establishes the static caller, not that the runtime took that path.
+- Current `runtime/src/cpu.rs` EIP trace watchlist includes `0x00430e77`, `0x00430e83`, `0x00442a50`, the manager/event dispatcher addresses, and the screen callback addresses. Its trace reads mapped-image state through `self.read_mem(mapped, ...)`, not the old heap-only memory accessor. The per-step `SCREEN_MANAGER_STATE` logger watches the global at `0x004f3d6c`, so it can capture the manager `+0xc4` transition after the store.
+- Existing event diagnostics include `SCREEN_PUSH_CALLBACK_CALL/RETURN`, `SCREEN_ACCEPT_CALLBACK_CALL/RETURN`, `SCREEN_SELECTION_ACCEPTED`, `SCREEN_SELECTION_STORED`, and `SCREEN_EVENT_CONSUMED`. Use these to establish callback acceptance and actual stack installation; a queued event or non-null candidate alone is not proof of an active screen.
+
+### Next probe when the local machine is available
+
+1. Run the retail probe with `RECOIL_EIP_TRACE=1` and inspect whether `0x0042e220` and `0x00442a50` are reached; confirm the return to `0x0042e236`.
+2. Inspect the trace count for `0x00430e77`. If reached, verify the branch predicate ([ESP+0x10] > 0xff) and correlate the post-store `SCREEN_MANAGER_STATE` record showing `manager_event` / manager `+0xc4` transition to `0x004f3ec8`. If not reached, do not infer that the object should have been installed at startup.
+3. Identify the actual startup producer for the first screen by tracing writes to manager `+0xc8` / `+0xd8), event enqueue calls, and the type-3 event callback. Confirm callback return is nonzero before expecting the screen-stack write.
+4. Keep the prepared command sequence and screen-gating logic separate from startup initialization. Do not inject `0x9c53` as a substitute for a default-menu transition; it is the multiplayer-start command.
+5. Do not claim a main menu or playable mission without a real retail framebuffer/runtime result. No new retail runtime probe was possible in this session.
+
