@@ -168,3 +168,55 @@ Next static tasks:
 2. Trace the WOLAPI connection-point Advise storage and every invocation path to determine whether it calls all 30 named methods or only 29.
 3. Match the 29 actual sink methods to their argument stack layouts, pointer/BSTR ownership, and caller cleanup.
 4. Keep boot-probe validation separate; no retail runtime execution is claimed.
+
+
+## WOLAPI TYPEATTR/FUNCDESC recovered — authoritative callback layout (2026-12-21)
+
+The embedded `TYPELIB` resource was extracted from `Westwood/wolapi.dll` (resource ID 1, language 0x0409; MSFT typelib blob at resource RVA 0x23878, size 0x5a94). Parsing its TypeInfo table identifies `IChatEvent` as TypeInfo index 8:
+
+- `TYPEKIND = TKIND_INTERFACE`.
+- `cFuncs = 30`, `cVars = 0`.
+- `cbSizeVft = 132 (0x84)`, i.e. 33 DWORD entries: 3 IUnknown + 30 declared methods.
+- All 30 FUNCDESC records are `FUNC_PUREVIRTUAL`, `INVOKE_FUNC`, `CC_STDCALL`.
+- Every method returns the typelib's encoded HRESULT type. Exact parameter type descriptors still need full TYPEDESC decoding; parameter names and counts are available below.
+
+The typeinfo auxiliary arrays provide explicit MEMBERIDs, function-name offsets, and function-record offsets. The method names and `oVft` values below come from FUNCDESC records, not string-pool ordering. This also corrects the earlier swap: `OnPrivateGameOptions` precedes `OnPublicGameOptions`.
+
+| oVft | Method | Parameter names (count) | Observed sink target |
+|---:|---|---|---:|
+| `0x0c` | `OnServerList` | `res, servers` (2) | `0x0043f6b0` |
+| `0x10` | `OnUpdateList` | `res, updates` (2) | `0x0043f830` |
+| `0x14` | `OnServerError` | `res, ircmsg` (2) | `0x0043fa70` |
+| `0x18` | `OnConnection` | `res, motd` (2) | `0x0043fa90` |
+| `0x1c` | `OnMessageOfTheDay` | `res, motd` (2) | `0x0043fde0` |
+| `0x20` | `OnChannelList` | `res, channels` (2) | `0x00441040` |
+| `0x24` | `OnChannelCreate` | `res, Channel` (2) | `0x0043fe50` |
+| `0x28` | `OnChannelJoin` | `res, Channel, User` (3) | `0x0043ff80` |
+| `0x2c` | `OnChannelLeave` | `res, Channel, User` (3) | `0x004401d0` |
+| `0x30` | `OnChannelTopic` | `res, Channel, topic` (3) | `0x00441240` |
+| `0x34` | `OnPrivateAction` | `res, User, action` (3) | `0x004411c0` |
+| `0x38` | `OnPublicAction` | `res, Channel, User, action` (4) | `0x00441200` |
+| `0x3c` | `OnUserList` | `res, Channel, users` (3) | `0x004402c0` |
+| `0x40` | `OnPublicMessage` | `res, Channel, User, message` (4) | `0x00440c80` |
+| `0x44` | `OnPrivateMessage` | `res, User, message` (3) | `0x00440ce0` |
+| `0x48` | `OnSystemMessage` | `res, message` (2) | `0x00440ef0` |
+| `0x4c` | `OnNetStatus` | `res` (1) | `0x00440f40` |
+| `0x50` | `OnLogout` | `status, User` (2) | `0x0043f9d0` |
+| `0x54` | `OnPrivateGameOptions` | `res, User, options` (3) | `0x00440a30` |
+| `0x58` | `OnPublicGameOptions` | `res, Channel, User, options` (4) | `0x004407e0` |
+| `0x5c` | `OnGameStart` | `res, Channel, users, gameid` (4) | `0x004404c0` |
+| `0x60` | `OnUserKick` | `res, Channel, kicked, kicker` (4) | `0x00441480` |
+| `0x64` | `OnUserIP` | `res, User` (2) | `0x00441250` |
+| `0x68` | `OnFind` | `res, chan` (2) | `0x00440e10` |
+| `0x6c` | `OnPageSend` | `res` (1) | `0x00440d90` |
+| `0x70` | `OnPaged` | `res, User, message` (3) | `0x00440d40` |
+| `0x74` | `OnServerBannedYou` | `res, bannedTill` (2) | `0x00441260` |
+| `0x78` | `OnUserFlags` | `res, name, flags, mask` (4) | `0x00441350` |
+| `0x7c` | `OnChannelBan` | `res, name, banned` (3) | `0x004412c0` |
+| `0x80` | `OnSquadInfo` | `res, id, Squad` (3) | `0x00441a00`* |
+
+`*` The final sink target is **not a decoded callback handler**. It is `mov eax,[0x004cc2b0]; ret`; the IAT entry at `0x004cc2b0` is MFC42 ordinal 4234, `?messageMap@CDialog@@1UAFX_MSGMAP@@B` (the static `CDialog::messageMap` object). The same address `0x004d1d10` is the first field of an adjacent `AFX_MSGMAP` structure (`pBaseMap=0x00441a00`, `lpEntries=0x004d1d18`), and `0x00441a10` returns that structure address. The final vtable position expected for OnSquadInfo is therefore occupied/aliased by an MFC message-map accessor, not a normal callback implementation. The sink has 29 real callback handlers plus this anomalous final slot. Do not claim OnSquadInfo works or infer its calling convention from this target.
+
+This is the precise resolution of the count issue: the typelib declares 30 methods and a 0x84-byte vtable; Recoil's object has the expected 30 post-IUnknown pointer positions, but the final position resolves to MFC message-map machinery rather than a semantically valid OnSquadInfo handler. Earlier claims that the 0x80 entry was outside the vtable were too strong; it is at the declared slot address, but its target is the wrong kind of function.
+
+Next: decode the 30 parameter TYPEDESCs (including pointer/BSTR/SAFEARRAY and flags), inspect why the final slot aliases the MFC message map, and trace WOLAPI's callsite for DISPID/method 29. Keep boot-probe separate; no local execution is claimed.
