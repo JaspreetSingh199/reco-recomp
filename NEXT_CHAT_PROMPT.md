@@ -5006,3 +5006,15 @@ Keep `runtime/v0-bootstrap`; never touch `main`. Preserve user-local changes. Ke
 - Recoil's current DirectDraw provider is materially more complete than retrowin32's DirectDraw implementation in several areas: Recoil already tracks surfaces, palettes, locks, blits, pixel formats, DC staging and loss/busy status. Do not replace it wholesale.
 - retrowin32's DirectSound implementation is intentionally disabled by default and has only a narrow software-buffer subset. It is not a safe wholesale replacement for Recoil audio.
 - The useful upstream value currently is its instruction semantics and CPU design, plus selective API ideas—not blindly replacing more advanced Recoil subsystems with simpler stubs.
+
+
+### x86 instruction reuse — status/DF operations — 2026-12-21
+
+- Ported retrowin32's documented `SAHF`, `LAHF`, `CLD` and `STD` semantics into Recoil's interpreter:
+  - `SAHF` transfers SF/ZF/AF/PF/CF from AH while preserving unrelated EFLAGS.
+  - `LAHF` transfers those status flags into AH and sets reserved bit 1.
+  - `CLD` clears DF; `STD` sets DF.
+- Added a regression test covering status-flag transfer and direction-flag toggling.
+- Commit: `b497f187061b610879d7bc3b0c566447c8ee6a39` — `feat: implement x86 status flag instructions [skip ci]`.
+- Alongside the preceding PUSHA/POPA port, these are small instruction-family ports from retrowin32's `x86/src/ops/flags.rs` and `x86/src/ops/stack.rs`. They remain adapted to Recoil's EFLAGS representation and checked guest memory.
+- Still not locally compiled or tested; no CI was run.
