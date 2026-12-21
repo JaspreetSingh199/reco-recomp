@@ -4517,3 +4517,8 @@ Do not hardcode the pointer or force the branch to manufacture a screen transiti
 - Therefore `0x4f3ec8` is **not** the unconditional initial value. Static analysis proves the initial `0x4f3e48` and the conditional override to `0x4f3ec8`; only a runtime trace can prove which object reaches `0x442a50` in a particular run.
 
 **Latest research doc commit:** `ea497a98c2746f74d773b2f7a4936992b913a192` — `docs: resolve manager callback subobject identities [skip ci]`.
+
+
+The first helper in `0x00442a50` is `0x004a12c0`. It stores the selected subobject pointer in global `0x0056b2a8` and initializes its screen/runtime context. Thus the manager `+0xc4` field selects the actual context consumed by this path. Preserve the distinction between initial `app+0x1a0` and conditional `app+0x220`; no runtime trace has yet established which one is active for a real session.
+
+**Latest startup-loop research doc commit:** `b348524a857e2a0133a2d9c5e963046ada9d6b78` — `docs: identify screen context selected by manager callback [skip ci]`.
