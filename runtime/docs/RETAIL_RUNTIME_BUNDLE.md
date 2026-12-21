@@ -308,3 +308,6 @@ Commit 2d010f555e2e609eba77e05293158c5f104c7d48 extends the focused trace to the
 ## MFC callback trace resolves import thunks (2026-12-21)
 
 Commit fe143eaafd10cb1ea3f80d357ed751d13ff764c7 improves RECOIL_MFC_TRACE callback-entry reporting. If a vtable entry points to an x86 `FF 25 [IAT]` thunk, the trace now follows the one-hop IAT target and reports both the thunk and resolved guest address, so an MFC method reached through a Recoil import thunk is not mislabeled as Recoil-owned code. This matters for the +0x8c InitApplication slot; the +0x58 InitInstance slot can then be classified by its actual target.
+## InitApplication dispatch trace classification (2026-12-21)
+
+Commit 5eb58d02b66f764e6a28c8f8c0955a469bdb7eff also resolves the +0x8c InitApplication thunk at dispatch time, not only at callback entry. Its dispatch line now reports both raw callback thunk and resolved MFC42 target, avoiding the misleading `image=Recoil.exe` label for the import stub.
