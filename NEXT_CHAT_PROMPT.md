@@ -3035,3 +3035,15 @@ Static PE and supplied-registry evidence:
 ### Next engineering task
 
 Design a narrow, explicit COM activation boundary for the WOLAPI Download class. Do not add a fake CoCreateInstance success stub. Either load and activate the actual bundled WOLAPI DLL with the guest loader and enough COM/connection-point support for the observed startup calls, or implement a documented offline WOLAPI compatibility object whose supported vtable methods are justified by disassembly and whose unsupported online operations fail closed. First enumerate the exact interface methods reached by the startup path and the WOLAPI module's dependency imports.
+
+
+### WOLAPI COM interface and connection-point contract decoded
+
+The startup code uses the WOLAPI object as a real COM connection-point source, not just an opaque COM handle:
+
+- CoCreateInstance receives CLSID `{BF6EA206-9E55-11D1-9DC6-006097C54321}` and IID `{4DD3BAF4-7579-11D1-B1C6-006097176556}` (the WOLAPI Download interface).
+- The event IID passed later at `0x0043d249` is `{4DD3BAF6-7579-11D1-B1C6-006097176556}`, the matching Download event interface family.
+- Helper `0x0042dc30` queries `IID_IConnectionPointContainer` (`{B196B284-BAB4-101A-B69C-00AA00341D07}`) through IUnknown::QueryInterface, calls IConnectionPointContainer::FindConnectionPoint at vtable `+0x10) with the event IID, then calls IConnectionPoint::Advise at vtable `+0x14) with the guest event-sink object. It releases the temporary connection-point/container interfaces after advising.
+- The guest event sink is allocated in `0x0043f610`; its vtable begins at `0x004d1c90). The event-sink object pointer is passed through the WOLAPI connection-point registration path.
+- The later app path invokes WOLAPI object vtable slot `+0x18` at `0x00440123) with a callback pointer and flag, and slot `+0x58` at `0x004401b8) with one argument. The actual targets come from the COM object's runtime vtable and must be logged; do not substitute the Recoil manager's same-offset method.
+- Commit `1579a3d388fd226edfa41cce20304559b4ba271a` adds `WOLAPI_EVENT_SINK_ADVISE_CALL/RETURN`, `WOLAPI_CORE_INIT_RESULT`, and `WOLAPI_OBJECT_SLOT18_CALL/RETURN` diagnostics. These log object/vtable, event IID, sink pointer/vtable, connection-point output, HRESULTs, and the slot-`+0x18` target. The existing slot-`+0x58` trace remains.
