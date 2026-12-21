@@ -398,6 +398,8 @@ pub struct DdrawState {
     pub next_palette_handle: u32,
     pub primary: u32,
     pub views: BTreeMap<u32, u32>,
+    surface_clippers: BTreeMap<u32, u32>,
+    overlay_positions: BTreeMap<u32, (i32, i32)>,
     surface_dcs: BTreeMap<u32, DdrawSurfaceDc>,
 }
 
@@ -413,6 +415,8 @@ impl Default for DdrawState {
             next_palette_handle: 0x7300_0000,
             primary: 0,
             views: BTreeMap::new(),
+            surface_clippers: BTreeMap::new(),
+            overlay_positions: BTreeMap::new(),
             surface_dcs: BTreeMap::new(),
         }
     }
