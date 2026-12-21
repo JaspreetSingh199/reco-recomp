@@ -10827,7 +10827,7 @@ mod injected_command_tests {
         crt.gdi_objects.insert(
             font,
             GdiObject::Font(GdiFont {
-                height: 7,
+                height: 10,
                 weight: 400,
                 italic: false,
                 facename: "Arial".into(),
@@ -10849,7 +10849,7 @@ mod injected_command_tests {
         io.write_bytes(0x1000, &vec![0; 16 * 10 * 4]).unwrap();
 
         let height = gdi_draw_text(&mut io, &crt, hdc, b"A", (0, 0, 8, 8), 0x180, 0).unwrap();
-        assert_eq!(height, 10);
+        assert_eq!(height, 12);
         // The top row of the A has lit center columns; COLORREF red is BGRA [0,0,255,255].
         assert_eq!(io.read_bytes(0x1000 + 1 * 4, 4).unwrap(), [0, 0, 255, 255]);
         assert_eq!(io.read_bytes(0x1000, 4).unwrap(), [0, 0, 0, 0]);
