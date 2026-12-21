@@ -10215,8 +10215,28 @@ mod tests {
             ),
             (
                 "KERNEL32.dll",
+                "EnterCriticalSection",
+                InternalProvider::KernelEnterCriticalSection,
+            ),
+            (
+                "KERNEL32.dll",
                 "LeaveCriticalSection",
                 InternalProvider::KernelLeaveCriticalSection,
+            ),
+            (
+                "KERNEL32.dll",
+                "DeleteCriticalSection",
+                InternalProvider::KernelDeleteCriticalSection,
+            ),
+            (
+                "KERNEL32.dll",
+                "LocalAlloc",
+                InternalProvider::KernelLocalAlloc,
+            ),
+            (
+                "KERNEL32.dll",
+                "LocalFree",
+                InternalProvider::KernelLocalFree,
             ),
             ("KERNEL32.dll", "TlsAlloc", InternalProvider::KernelTlsAlloc),
             (
