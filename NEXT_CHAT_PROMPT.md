@@ -3026,7 +3026,12 @@ The relevant slots are mapped by tracing their inner implementations to wire-com
 
 The type library's string pool also contains `RequestChannelList`, `RequestUserIP`, and `GetGametypeInfo`, but string-pool ordering alone does not establish vtable order. The wire-command evidence above is the stronger slot-to-method mapping.
 
-IChat slot `+0x10` is `0x10002749`. It releases any prior inner object, allocates a `0x65c0`-byte object, constructs it through `0x10006358`, stores it at interface `this+0x0c`, then invokes inner vtable slot `+0x20`. This is the candidate RequestConnection/setup path, but its public method name and signature still need typelib descriptor confirmation. Constructor `0x10006358` installs inner vtable `0x1001b5a0`. Inner targets `0x10006ba9` and `0x100077bc` are Chat operations that send LIST and USERIP commands; their complete parameter types and side effects remain open.
+IChat slots `+0x10` and `+0x14` are the connection/bootstrap operations:
+
+- Slot `+0x10` is wrapper `0x10002749`; it allocates the `0x65c0`-byte inner object through constructor `0x10006358`, stores it at interface `this+0x0c`, then calls inner slot `+0x20` / target `0x10006a99`. That target formats the `verchk`, `lobcount`, and `whereto` protocol messages, matching the `RequestServerList` method name in the type library.
+- Slot `+0x14` is wrapper `0x10002837`; it initializes/replaces the inner object and calls inner slot `+0x24` / target `0x100069a9`. That target formats the `CVERS`, `PASS`, `NICK`, `USER`, `verchk`, and `SETOPT` handshake messages, matching `RequestConnection`.
+
+Constructor `0x10006358` installs inner vtable `0x1001b5a0`. The method signatures and exact ownership/cleanup behavior still need typelib descriptor confirmation. The other mapped inner targets are Chat operations: `0x10006ba9` sends LIST / RequestChannelList, and `0x100077bc` sends USERIP / RequestUserIP.
 
 ### IChatEvent connection-point contract
 
