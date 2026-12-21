@@ -11369,7 +11369,7 @@ pub fn register_bootstrap_mfc42(registry: &mut GuestCallRegistry) -> Result<(), 
     registry.register_internal(
         ImportIdentity::new("MFC42.dll", ImportSymbol::Ordinal(1168)),
         ProviderRegistration {
-            address: GuestFunctionAddress(0x7ffe_09a0),
+            address: GuestFunctionAddress(0x7ffe_09b0),
             convention: CallingConvention::Stdcall { argument_count: 0 },
             implementation: InternalProvider::MfcGetModuleState,
         },
