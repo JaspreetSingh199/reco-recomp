@@ -4856,6 +4856,13 @@ pub fn probe_file(
     super::dispatch::register_bootstrap_advapi32(&mut providers)?;
     super::dispatch::register_bootstrap_ole32(&mut providers)?;
     super::dispatch::register_bootstrap_dsound(&mut providers)?;
+    // Prefer an explicitly supplied native MFC42 image when present; otherwise
+    // provide the narrow, evidence-backed AfxGetModuleState bootstrap export.
+    if !native_modules.iter().any(|(name, _)| {
+        name.eq_ignore_ascii_case("mfc42.dll") || name.eq_ignore_ascii_case("mfc42")
+    }) {
+        super::dispatch::register_bootstrap_mfc42(&mut providers)?;
+    }
     let all_slots = super::iat::all_import_slots(&pe, &mapped)?;
     let mut slot_map: BTreeMap<u32, ImportIdentity> = all_slots
         .iter()
