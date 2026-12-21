@@ -9078,16 +9078,23 @@ mod tests {
         crt.window_text.insert(child, "Recoil".into());
         crt.window_parent.insert(child, main);
         crt.window_style.insert(child, 0x4000_0000); // WS_CHILD
+        let owned = 0x7000_0008;
+        crt.window_proc.insert(owned, 0x0040_3000);
+        crt.window_class.insert(owned, "recoilclass".into());
+        crt.window_text.insert(owned, "Owned".into());
+        crt.window_parent.insert(owned, main); // owner, not WS_CHILD
 
-        let mut bytes = vec![0u8; 0x1_0140];
+        let mut bytes = vec![0u8; 0x1_0150];
         bytes[0x1_0100..0x1_010c].copy_from_slice(b"RECOILCLASS\0");
         bytes[0x1_0120..0x1_0127].copy_from_slice(b"recoil\0");
         bytes[0x1_0130..0x1_0136].copy_from_slice(b"other\0");
+        bytes[0x1_0140..0x1_0146].copy_from_slice(b"owned\0");
         let io = MenuTestIo { bytes };
 
         assert_eq!(find_window_a(&crt, &io, 0x1_0100, 0x1_0120), Ok(main));
         assert_eq!(find_window_a(&crt, &io, 0x1_0100, 0x1_0130), Ok(0));
         assert_eq!(find_window_a(&crt, &io, 0, 0x1_0120), Ok(main));
+        assert_eq!(find_window_a(&crt, &io, 0x1_0100, 0x1_0140), Ok(owned));
     }
 
     #[test]
