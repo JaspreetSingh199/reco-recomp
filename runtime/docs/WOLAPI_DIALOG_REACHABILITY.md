@@ -147,3 +147,24 @@ ret
 ```
 
 The DWORD at `0x004cc2b0` is `0x8000108a`. The function does not dereference ECX or read stack arguments, and ends in a plain `ret` with no stack cleanup. That is an ABI anomaly if this slot is an ordinary COM `__stdcall` method: the same object's IUnknown entries show the expected stack-based `this` argument and callee cleanup (QueryInterface at `0x00441660` reads three stack arguments and returns with `ret 0x0c`; AddRef/Release targets `0x00442770` and `0x00441620` return with `ret 0x04`). It may be a custom callback calling convention, a nonstandard thunk, or evidence that the final slot is not a normal IChatEvent method; static evidence here does not choose among those explanations. Do not infer a zero-argument signature or confirm `OnSquadInfo` from this target alone. Keep the name-to-slot mapping explicitly provisional until the WOLAPI callback callsite and type-library FUNCDESC/ABI are reconciled.
+
+
+## Authoritative event-sink table boundary correction — 2026-12-21
+
+This section supersedes the earlier 30-callback interpretation above. The prior analysis treated the first dword of the adjacent MFC message-map structure as a vtable entry. Re-reading the boundary shows the actual layout:
+
+- Event-sink object is allocated as 0x20 bytes at `0x0043f610` and its interface vtable pointer is written as `0x004d1c90`.
+- IUnknown occupies vtable offsets `+0x00`, `+0x04`, and `+0x08` (targets `0x00441660`, `0x00442770`, `0x00441620`).
+- The actual callback pointer region is `0x004d1c9c` through `0x004d1d0c` inclusive: 29 pointers at offsets `+0x0c` through `+0x7c`. The final callback pointer in this region is `0x004412c0`.
+- Address `0x004d1d10` is not another vtable slot. It begins an `AFX_MSGMAP` structure: its first field is `0x00441a00` (base-map accessor) and its second field is `0x004d1d18` (message entries).
+- `0x00441a00` loads the MFC42 IAT entry at `0x004cc2b0` and returns it. That IAT slot is ordinal 4234, which the MFC42 ordinal map identifies as `?messageMap@CDialog@@1UAFX_MSGMAP@@B` — the static `CDialog::messageMap` object. `0x00441a10` returns `0x004d1d10`, the derived class's message-map structure. This pair is MFC message-map metadata, not an IChatEvent callback.
+
+Therefore the concrete implementation evidence is **3 IUnknown entries + 29 callback pointers**, not 3 + 30. The WOLAPI type-library string metadata still names 30 IChatEvent methods. The one-method discrepancy is real and unresolved; do not align `OnSquadInfo` to `0x00441a00`. The 29 callback targets listed above remain in order, but their name-to-slot mapping is only provisional until the typelib FUNCDESC and WOLAPI dispatch path establish it. In particular, the absent thirtieth callback could be omitted by this client, supplied through another dispatch mechanism, or reflect a mismatch in how the string metadata was grouped; do not choose among these without evidence.
+
+The resource-`0x9a` WOL modal call is independently resolved: `0x0043efe0` dispatches through vtable offset `+0xc0` to MFC42 ordinal 2514, `CDialog::DoModal()`. The secondary resource-`0x9d` object's role remains open.
+
+Next static tasks:
+1. Parse the embedded WOLAPI type-library resource and recover `IChatEvent` TYPEATTR/FUNCDESC counts, memids, invkind, parameter types, and flags; do not rely on strings alone.
+2. Trace the WOLAPI connection-point Advise storage and every invocation path to determine whether it calls all 30 named methods or only 29.
+3. Match the 29 actual sink methods to their argument stack layouts, pointer/BSTR ownership, and caller cleanup.
+4. Keep boot-probe validation separate; no retail runtime execution is claimed.
