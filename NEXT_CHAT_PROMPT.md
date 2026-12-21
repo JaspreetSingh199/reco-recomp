@@ -3036,3 +3036,24 @@ Commit `f736c14cc8d29bf55bb019b40065c4e9d62c5db6` first added the result trace u
 2. Identify the actual WOLAPI vtable targets at slots `+0x18` and `+0x58`, and determine whether slot `+0x58` is `DownloadFile` or another inherited interface method.
 3. Decide between loading the actual bundled WOLAPI DLL with COM support or a documented offline compatibility object. Do not add a fake CoCreateInstance success stub.
 4. Add explicit ole32 providers only with defined semantics; keep unsupported COM activation fail-closed.
+
+
+## WOLAPI caller + bundled interface dispatch — static follow-up, 2026-12-21
+
+New evidence from a fresh disassembly of the supplied retail `Recoil.exe` and supplied `Westwood/wolapi.dll`:
+
+- Retail WOLAPI initializer: `0x0043d130). Its direct caller is `0x0043d2e0) at `0x0043d318`; the result is tested at `0x0043d31d` and failure returns through `0x0043d626`.
+- `0x0043d2e0) is called at `0x0043de60), inside the larger UI/dialog method beginning at `0x0043dcd0), after that method initializes dialog/control strings and fields. This narrows the path to UI/dialog initialization. The MFC message-map/command path invoking `0x0043dcd0) is not yet resolved, so do not claim it is exclusively multiplayer or tied to command ID `0x9c53` yet.
+- In the supplied WOLAPI DLL, a COM object-construction helper at VA `0x1000db00) writes vtable pointer `0x1001b94c`. This is a candidate interface vtable; confirm the class-factory descriptor and requested IID before asserting it is exactly the pointer returned to Recoil.
+- Candidate vtable slot `+0x18) points to thunk `0x1000fced` -> `0x1000e169`. Recoil calls this slot at `0x00440123) with two explicit arguments after `this`. Do not label it `IDispatch::Invoke` without proving the interface signature.
+- Candidate slot `+0x58) points to `0x10002a4f). This wrapper reads an inner object at `this+0x0c), returns `0x800401f4` if absent, and otherwise calls the inner object's vtable slot `+0x54) with one explicit argument. The wrapper's inner implementation is not yet identified; do not call it `DownloadFile` based only on type-library strings.
+- WOLAPI type-library strings corroborate `IDownload` / `DownloadFile` and `IDownloadEvent` / `OnProgressUpdate` / `OnStatusUpdate`, but they do not alone establish the vtable slot mapping.
+
+Next:
+1. Resolve the MFC message-map entry and all callers of `0x0043dcd0`.
+2. Confirm the CLSID/IID -> class-factory creator -> returned interface pointer chain for `0x1000db00`.
+3. Trace the inner object behind slot `+0x58), its constructor and vtable slot `+0x54).
+4. Resolve `0x1000e169` and helper `0x10004071`.
+5. Keep COM activation fail-closed; no fake `CoCreateInstance` success stub.
+
+These are static findings only. No local retail run or visible-menu result is claimed. Preserve `main`, the separate `reco-recomp_` checkout, the retail executable, ISO and Wine prefixes.
