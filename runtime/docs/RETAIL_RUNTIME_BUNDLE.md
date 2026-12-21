@@ -215,3 +215,6 @@ The nested MFC resource helper at 0x5f402b7d requests RT_STRING (type 6), block 
 The helper first tries the current application resource handle, then traverses MFC's resource-handle chain. The MFC42 binary therefore contains the requested fallback block. The exact chain's live selection still needs execution confirmation, but the resource data itself is present and readable through the current mapped-module resource providers: KernelFindResourceA and UserLoadStringA accept a module base and use the PE resource directory of that mapped image.
 
 This is a concrete reason to map the exact retail MFC42, beyond its 193/193 ordinal export coverage. Static only; no claim that the runtime has executed the resource fallback.
+### Empty-string behavior caveat
+
+Although MFC42 contains block 3585, the requested index 0 (string ID 0xe000) is empty. The helper tests the LoadStringA return value and continues its fallback path when the result is zero. Therefore the resource block's presence proves the lookup is structurally possible, not that this first lookup succeeds or terminates the fallback. The current UserLoadStringA provider returns zero for this empty string, matching the Win32 API contract; the rest of the resource-chain traversal still needs runtime validation.
