@@ -3127,6 +3127,11 @@ impl Cpu {
                         self.state.edx = (self.tsc >> 32) as u32;
                         self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
                     }
+                    0xc8..=0xcf => {
+                        let register = second - 0xc8;
+                        self.write_reg32(register, self.read_reg32(register).swap_bytes());
+                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                    }
                     0xa2 => {
                         match self.state.eax {
                             0 => {
@@ -5824,6 +5829,19 @@ mod tests {
         assert_eq!(cpu.state.eax, u32::MAX);
         assert_eq!(cpu.state.eip, 0x0040_1006);
         assert_eq!(cpu.instructions_executed, 1);
+    }
+
+    #[test]
+    fn bswap_reverses_bytes_in_each_general_purpose_register() {
+        let mut mapped = image(&[0x0f, 0xc8, 0x0f, 0xcf]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5678;
+        cpu.state.edi = 0x89ab_cdef;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x7856_3412);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.edi, 0xefcd_ab89);
     }
 
     #[test]
