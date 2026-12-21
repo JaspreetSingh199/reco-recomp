@@ -439,3 +439,22 @@ This resolves the software-payload purecall hypothesis: it came from the interme
 Commit 3187a0d92fca79d05fbd00ffd8f96a4bfdf4705f extends RECOIL_MFC_TRACE at 0x004429dc and 0x00442a2c. It logs ECX, EAX, the independent [ECX] vtable value, slot +0xb8, and any decoded purecall IAT slot/target.
 
 Expected static values at helper callsite 0x004429dc: object 0x004f3ca8; EAX and [object] vtable 0x004d09e0; slot target 0x0042e110; no purecall IAT slot (iat_slot=0, iat_target=0). AfxWinMain's dynamic callback trace should report InitInstance at 0x0042e520. These are static expectations only; the trace has not been executed.
+
+
+## Recoil InitInstance direct import surface and exit-path providers (2026-12-21)
+
+The final software-payload InitInstance entry is 0x0042e520. Static disassembly of 0x0042e520..0x0042e990 identified these direct imported calls:
+- USER32 LoadIconA (IAT 0x004cc668), LoadCursorA (0x004cc60c), and UnregisterClassA (0x004cc638).
+- GDI32 CreateSolidBrush (0x004cc068).
+- MSVCRT sprintf (0x004cc5c4).
+- KERNEL32 OutputDebugStringA (0x004cc0b4), GetLastError (0x004cc0dc), FormatMessageA (0x004cc0f4), LocalFree (0x004cc0fc), and ExitProcess (0x004cc0ec).
+
+The successful InitInstance path branches around the ExitProcess call; it is a fatal initialization-error path. UnregisterClassA is used by the Recoil cleanup/ExitInstance path at 0x0042e930 after the app's main loop.
+
+Commit 51a41e4de40f894cf135cc4fd5c141a11c2025f adds explicit providers for the two previously missing imports:
+- KERNEL32 ExitProcess is fail-closed as DispatchError::GuestProcessExit { exit_code }, so guest termination never terminates the host process.
+- USER32 UnregisterClassA accepts either an ANSI class-name pointer or an atom, validates the HINSTANCE, refuses to unregister while a live guest window still references the class, and removes the class on success.
+
+Commit 57c793c22de9be85a0b8e15646ff7a219019152e fixes the NUL-terminated class-name fixture and keeps one CRT state in the ExitProcess test. New tests cover the Recoil InitInstance import inventory, class unregister semantics, and guest ExitProcess fail-closed behavior.
+
+Validation: source was re-fetched and the new provider branches/registrations/tests were inspected. No Rust compile, formatting, tests, guest execution, or CI was run. The first Recoil callback remains unexecuted.
