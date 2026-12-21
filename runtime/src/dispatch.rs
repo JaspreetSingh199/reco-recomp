@@ -12825,7 +12825,7 @@ mod tests {
         );
         assert_eq!(
             io.read_bytes(0x200, b"Invalid device ID.".len() + 1).unwrap(),
-            b"Invalid device ID.\\0"
+            b"Invalid device ID.\0"
         );
 
         let num_devs = ImportIdentity::new(
