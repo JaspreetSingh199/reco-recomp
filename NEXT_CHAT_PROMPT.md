@@ -3330,3 +3330,8 @@ Missing MFC attach imports identified and addressed: KERNEL32!GetSystemDirectory
 Before assuming attach works, audit actual MFC42 DllMain path: entrypoint 0x5f406c92; CRT helper 0x5f406f4b; 63 non-null `_initterm` callbacks in 0x5f4c8000..0x5f4c8100; MFC attach helper 0x5f4070c0; `GetSystemDirectoryA` + `lstrcatA` + `LoadLibraryA` attempt for optional MFC42LOC.DLL; `SetErrorMode`; `GetCurrentThreadId` + `SetWindowsHookExA` hook. MFC42LOC.DLL is absent and LoadLibraryA returns NULL; static path stores optional handle without failing. Hook remains a synthetic handle without callback delivery. No TLS directory/callbacks; fixed preferred base.
 
 These changes are uncompiled and unexecuted: container has no cargo/rustc. Do not claim MFC DllMain success, CRT initializer execution, first application callback, or boot. No CI until Jan 1. Detailed notes: runtime/docs/RETAIL_RUNTIME_BUNDLE.md.
+
+
+## MFC attach TLS/critical-section import audit (2026-12-21)
+
+Follow-up call-graph inspection of MFC helpers 0x5f401000, 0x5f401494 and 0x5f401624 found KERNEL32!TlsAlloc, TlsGetValue, TlsSetValue, TlsFree, InitializeCriticalSection and LeaveCriticalSection, plus MSVCRT!memcmp. All have existing bootstrap providers. Commit 5ee3daaa expands the MFC DLL attach provider regression test to assert these exact providers; commit e0d0dfd documents the call graph. No execution claim.
