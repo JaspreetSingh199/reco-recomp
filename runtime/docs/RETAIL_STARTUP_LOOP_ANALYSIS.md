@@ -881,3 +881,30 @@ The DirectPlay poll is optional for the initial idle boundary. Its activation is
 The USER32 `WaitMessage` provider deliberately refuses to block because the runtime has no asynchronous host event source. The CPU now converts that exact provider boundary into `StopReason::WaitMessageIdle`, with a trace marker `WAIT_MESSAGE_IDLE`, rather than surfacing it as an unexpected provider failure. This is distinct from `StopReason::MessageQueueEmpty`, which represents the `GetMessageA` empty-queue boundary.
 
 A regression test, `wait_message_stops_headless_probe_at_idle_boundary`, covers the stop classification. The code/doc change is static and has **not** been locally built or executed in this review. When a PC is available, rerun the controlled boot probe and confirm the observed stop EIP is the WaitMessage call site. With `RECOIL_INJECT_COMMAND=0x68`, the host test harness should enqueue the genuine Game → Start WM_COMMAND; the guest should process it through its real message map before reaching a later idle boundary. Do not claim a screen transition unless the actual callback and manager state mutation are observed.
+
+
+## Game Start and DirectPlay session callback handoff — 2026-12-21
+
+### Main-window command map
+
+The main-window message-map accessor at `0x004306e0` returns message-map metadata at `0x004d0c08`; its entries begin at `0x004d0c10`. Relevant `WM_COMMAND` entries include:
+- command `0x0068` → handler `0x00430740` (Game → Start)
+- command `0x9c53` → handler `0x00430d80` (separate DirectPlay/session path)
+
+The Game → Start handler `0x00430740` clears the two observed state flags and jumps to `0x0042e490`. That helper calls `0x00442c10` and then continues with screen/UI setup. `0x00442c10` loads `[manager+0xc4]`, invokes the manager vtable slot `+0xac`, and, when that virtual method reports success, queues the internal event through `0x00443160`.
+
+For the final Recoil app object at `0x004f3ca8`, vtable `0x004d09e0` slot `+0xac` resolves to `0x0042e220`. That method retrieves its incoming stack argument and calls `0x00442a50` with it. `0x00442a50` consumes the pointer as its screen/setup object and returns success. Thus the argument flow is statically established:
+
+`[0x004f3ca8 + 0xc4]` → `0x00442c10` → vtable `+0xac` / `0x0042e220` → `0x00442a50`.
+
+### Conditional manager+0xc4 assignment in the DirectPlay path
+
+The only absolute write found to the global field address `0x004f3d6c` (the app object `0x004f3ca8 + 0xc4`) is at `0x00430e83`:
+
+`mov dword ptr [0x004f3d6c], 0x004f3ec8`
+
+It is conditional. Immediately before it, `0x00430e6d` compares the local dword at `[esp+0x10]` against `0xff`; `jbe 0x00430e9a` skips the assignment. The value is not the WM_COMMAND ID. The DirectPlay helper `0x0048a520` fills the local two-dword result from the selected `DPSESSIONDESC2` fields at offsets `+0x48` and `+0x4c`. In the DirectPlay SDK layout, these are `dwUser3` and `dwUser4`; therefore the branch at `0x00430e77` executes iff the selected session's `dwUser3 > 0xff`. See the DirectPlay header's `DPSESSIONDESC2` definition: https://raw.githubusercontent.com/mingw-w64/mingw-w64/master/mingw-w64-headers/include/dplay.h (fields at lines 216–245).
+
+`0x0048a520` uses IDirectPlay4A::Open with `DPOPEN_JOIN`, then obtains/retains the session descriptor. The `0x00430e83` store is followed by a call to `0x0048c0a0` with event type `2` and handler `0x004344b0`. The actual `dwUser3` value depends on the selected DirectPlay session; static analysis proves the predicate and write, **not** that this branch executes in a particular run.
+
+The `0x9c53` DirectPlay command path and `0x68` Game → Start command path are distinct message-map entries. Do not assume one necessarily precedes the other. To prove the full runtime sequence, observe the selected session's `dwUser3`, the store at `0x430e83`, the `0x48c0a0` event, and then the `0x442c10` → `0x42e220` → `0x442a50` call chain. The `RECOIL_INJECT_COMMAND=0x68` harness only injects the genuine Game → Start command; it does not synthesize a DirectPlay session or force `dwUser3`.
