@@ -828,3 +828,34 @@ The executable imports `CoCreateInstance`, `CoInitialize`, and `CoUninitialize` 
 Runtime diagnostics include `WOLAPI_DOWNLOAD_COM_CREATE_CALL/RETURN`, `WOLAPI_DOWNLOAD_COM_SUCCESS/FALLBACK`, `WOLAPI_EVENT_SINK_ADVISE_CALL/RETURN`, `WOLAPI_CORE_INIT_RESULT`, `WOLAPI_OBJECT_SLOT18_CALL/RETURN`, `WOLAPI_DOWNLOAD_VCALL/RETURN`, `WOL_LOGIN_DIALOG_RESULT/ACCEPTED/REJECTED`, and `WOLAPI_INIT_GATE/CONTINUE/ABORT_RETURN`.
 
 Do not add a fake CoCreateInstance success stub. First resolve the caller of the WOLAPI initialization routine and identify the actual targets of Download vtable slots `+0x18` and `+0x58). Then choose between loading the actual WOLAPI DLL with COM support or a documented offline compatibility object whose methods are justified by the observed calls and whose unsupported online operations fail closed.
+
+
+## WOLAPI caller and bundled COM vtable follow-up — static PE analysis, 2026-12-21
+
+A fresh disassembly of the supplied retail `Recoil.exe` and the supplied `Westwood/wolapi.dll` narrows the previously open WOLAPI questions. This is static analysis only; it does not establish runtime reachability.
+
+### Retail caller chain
+
+- The WOLAPI initialization routine is `0x0043d130`. It calls `CoInitialize` and `CoCreateInstance` at `0x0043d13a`–`0x0043d180), using the Download CLSID/IID and output global `0x00538574`.
+- Its direct caller is `0x0043d2e0), at `0x0043d318`. The caller tests the returned EAX at `0x0043d31d`; zero branches to the failure epilogue at `0x0043d626`.
+- `0x0043d2e0` is called from `0x0043de60`. That call is inside the larger method beginning at `0x0043dcd0`, after the method has initialized a set of UI/control strings and fields. The immediate path is therefore a UI/dialog initialization path, not a direct call from the default screen-manager startup routine.
+- The current static pass has not yet resolved the MFC message-map/command path that causes the `0x0043dcd0` method to run. Do not yet claim it is exclusively reachable from the Game -> Multi Player Start command. The earlier separation from the default intro/attract route remains the safe interpretation.
+
+### Bundled WOLAPI interface dispatch
+
+The supplied `Westwood/wolapi.dll` is PE32/i386, image base `0x10000000`. Its export table contains `DllGetClassObject` at RVA `0x0000d8e1`, plus the registration exports. The DLL contains the Download and DownloadEvent COM/type-library names and the Download CLSID already recorded above.
+
+- One COM object-construction path in the DLL, helper `0x1000db00`, installs vtable pointer `0x1001b94c` at object offset `+0`. This is a concrete candidate vtable for correlating with the interface pointer returned to Recoil; the next pass should verify the class-factory/IID route and actual returned interface identity before treating it as definitive.
+- In that vtable, slot `+0x18` (index 6) points to thunk `0x1000fced`, which adjusts the interface pointer and tail-jumps to `0x1000e169`. The retail call at `0x00440123` supplies two explicit arguments after `this`; the target is therefore a real interface method, not a screen-manager callback. Do not label it `IDispatch::Invoke` without confirming the interface inheritance and signature.
+- Slot `+0x58` (index 22) points to `0x10002a4f`. This wrapper reads an inner object pointer from `this+0x0c`; if absent it returns `0x800401f4`. If present, it dispatches through that inner object's vtable slot `+0x54), forwarding one explicit argument. Thus the retail call at `0x004401b8` reaches a wrapper whose final implementation is delegated to an internal object. The inner object's construction and slot target still need to be resolved before calling this method `DownloadFile`.
+- The type-library strings identify an `IDownload` interface with a `DownloadFile` method and an `IDownloadEvent` interface with `OnProgressUpdate` / `OnStatusUpdate`. These names are useful corroboration, not enough on their own to map a vtable slot to a method.
+
+### Next exact static tasks
+
+1. Resolve the MFC message-map entry / dialog command path that invokes the `0x0043dcd0` method; establish whether the caller is the multiplayer flow and whether any other callers exist.
+2. Trace the class-factory descriptor for the Download CLSID and requested IID through `DllGetClassObject` to confirm whether helper `0x1000db00` supplies the exact interface pointer stored at `0x00538574`.
+3. Follow `0x10002a4f` through the inner object at `this+0x0c`; identify its constructor, vtable, slot `+0x54`, and argument semantics. Only then decide whether the retail call is `DownloadFile`.
+4. Map the `0x1000e169` method's semantics from its helper `0x10004071` and the interface/type-library metadata.
+5. Keep OLE32/COM activation fail-closed until the runtime object and connection-point contract are implemented. No fake `CoCreateInstance` success path.
+
+No local retail execution is claimed. CI status remains the documented run #200 for code commit `c6b3f986d6c237ab17a915f24e9a4c84773e0de8`; the commits after it on this branch are handoff/documentation updates.
