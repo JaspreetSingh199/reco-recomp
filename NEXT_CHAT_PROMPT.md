@@ -2821,3 +2821,16 @@ Static disassembly of the supplied retail executable establishes these details:
 - Latest code commit: `c5ea98237ad1f12c0a334e057698c53ae575700e`.
 - Latest validated CI: run #179 (`50740125890`), 99 passed, 0 failed, format check and release build passed.
 - Handoff document update follows this code commit. Local working-tree synchronization remains unverified; do not assume the PC's branch is clean or at this commit.
+
+
+## Static startup-call-path clarification — 2026-12-21
+
+Further disassembly of the supplied retail `Recoil.exe` clarifies the role of the previously requested `0x00442a50` call:
+
+- The function beginning at `0x0042e220` loads its caller-supplied object into EBX, pushes it, and calls `0x00442a50` at `0x0042e231`. The return address is `0x0042e236`.
+- `0x00442a50` is a subsystem initialization aggregator, not a screen-stack or event-dispatch routine. It invokes several initializers and logs their individual results against strings including `gModInit: %s`, `gClsInit: %s`, `zEffInit: %s`, `zRndrInit: %s`, `zSndInit: %s`, `zUtlInit: %s`, `zWepInit: %s`, `zImgInit: %s`, and `zInInit: %s`.
+- Each result selects either the `PASSED` or `FAILED` string for its log entry. The routine continues through the remaining initializers and ends by setting EAX to 1 before returning with `ret 4`. Thus, its own return value does not propagate the individual initializer failures.
+- After returning at `0x0042e236`, the caller invokes `0x00437aa0` and logs its result with the `turret: %s` format. It then calls `0x004a1420` with the object in ECX and the string `sounds.zrd` in EDX, followed by `0x004a12b0`, `0x004080a0`, and the startup predicate at `0x0042e330`.
+- If `0x0042e330` returns zero, the caller prepares message resources (IDs `0x901` and `0x1f`) and calls MessageBoxExA, then returns zero. If nonzero, it continues through a different startup path beginning at `0x0042e2d1`.
+
+This statically identifies the purpose and immediate continuation of the `0x00442a50` call. It does **not** establish that the caller ran in the current retail launch, nor does it identify the producer of the first screen. The outstanding runtime probe must still check EIP at `0x0042e231` / `0x0042e236`, the `0x00430e77` conditional store, and the manager/event callback path. Do not conflate subsystem initialization success with a screen being constructed or accepted.
