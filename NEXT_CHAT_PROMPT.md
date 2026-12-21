@@ -5471,3 +5471,5 @@ Do not claim menu boot until those runtime conditions and the visible menu are c
 - `f0ec9acd21cd89f625e91c8bba9832c26d81bccc` — include the resolved host path in `RECOIL_AVI_TRACE`, not just the guest path/existence flag.
 
 - `74d22b94f5b5dc5c4c06967c685348d1180f633f` — fix the new AVI/MCI provider tests to call `invoke_with_io` for providers that read/write guest memory. This was caught during source audit; tests remain unexecuted.
+
+- `e692e3bb52549ede4933f2434498308cb64cfa49` — correct the missing-AVI test fixture to use a real NUL terminator rather than a literal backslash-zero sequence.
