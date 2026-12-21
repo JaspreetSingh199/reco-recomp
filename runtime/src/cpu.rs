@@ -3185,15 +3185,19 @@ impl Cpu {
                         if second == 0xb0 {
                             let source = self.read_reg8(rm.reg_field);
                             let destination = self.read_rm8(mapped, &rm, fs_override)?;
-                            let (result, flags) =
-                                Self::compute_alu(7, u32::from(self.read_reg8(0)), u32::from(destination), 8, false);
+                            let (_, flags) = Self::compute_alu(
+                                7,
+                                u32::from(self.read_reg8(0)),
+                                u32::from(destination),
+                                8,
+                                false,
+                            );
                             self.apply_flags(flags);
                             if self.read_reg8(0) == destination {
                                 self.write_rm8(mapped, &rm, fs_override, source)?;
                             } else {
                                 self.write_reg8(0, destination);
                             }
-                            let _ = result;
                         } else if operand_override {
                             let source = self.read_reg16(rm.reg_field);
                             let destination = self.read_rm16(mapped, &rm, fs_override)?;
