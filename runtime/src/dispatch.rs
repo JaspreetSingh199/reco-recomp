@@ -11523,6 +11523,18 @@ mod tests {
                 InternalProvider::KernelGetProcAddress,
             ),
             (
+                "KERNEL32.dll",
+                "GetLogicalDriveStringsA",
+                InternalProvider::KernelGetLogicalDriveStringsA,
+            ),
+            (
+                "KERNEL32.dll",
+                "GetDriveTypeA",
+                InternalProvider::KernelGetDriveTypeA,
+            ),
+            ("MSVCRT.dll", "_stat", InternalProvider::CrtStat),
+            ("MSVCRT.dll", "strncpy", InternalProvider::CrtStrncpy),
+            (
                 "USER32.dll",
                 "MessageBeep",
                 InternalProvider::UserMessageBeep,
@@ -11543,6 +11555,52 @@ mod tests {
                 "wrong Recoil InitInstance provider for {module}!{symbol}"
             );
         }
+    }
+
+    #[test]
+    fn crt_stat_resolves_windows_asset_paths_case_insensitively() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let asset_root = std::env::temp_dir().join(format!("recoil-case-path-{unique}"));
+        let video_dir = asset_root.join("Video");
+        std::fs::create_dir_all(&video_dir).unwrap();
+        let video_path = video_dir.join("intro_01.avi");
+        std::fs::write(&video_path, b"retail-video").unwrap();
+
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("_stat".into()));
+        let target = registry.target_address(&identity).unwrap();
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x200],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        let guest_path = b"D:\\video\\intro_01.avi\\0";
+        io.write_bytes(0x40, guest_path).unwrap();
+        let frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![0x40, 0x80],
+        };
+        let mut crt = CrtState::default();
+        crt.asset_root = Some(asset_root.clone());
+
+        let result = registry
+            .invoke_with_io(&identity, target, &frame, &mut crt, &mut io)
+            .unwrap();
+        assert_eq!(result, ProviderReturn::U32(0));
+        let stat = io.read_bytes(0x80, 36).unwrap();
+        assert_eq!(u16::from_le_bytes([stat[6], stat[7]]), 0x8000);
+        assert_eq!(
+            u32::from_le_bytes([stat[20], stat[21], stat[22], stat[23]]),
+            b"retail-video".len() as u32
+        );
+
+        std::fs::remove_dir_all(asset_root).unwrap();
     }
 
     #[test]
