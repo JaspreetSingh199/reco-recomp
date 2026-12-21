@@ -3335,3 +3335,10 @@ These changes are uncompiled and unexecuted: container has no cargo/rustc. Do no
 ## MFC attach TLS/critical-section import audit (2026-12-21)
 
 Follow-up call-graph inspection of MFC helpers 0x5f401000, 0x5f401494 and 0x5f401624 found KERNEL32!TlsAlloc, TlsGetValue, TlsSetValue, TlsFree, InitializeCriticalSection and LeaveCriticalSection, plus MSVCRT!memcmp. All have existing bootstrap providers. Commit 5ee3daaa expands the MFC DLL attach provider regression test to assert these exact providers; commit e0d0dfd documents the call graph. No execution claim.
+
+
+## MFC global initializer API coverage (2026-12-21)
+
+Disassembled every non-null MFC `_initterm` target (63 callbacks, 0x5f40770f..0x5f4081ea). Additional APIs reached: KERNEL32 GetOEMCP/GetCPInfo/GetVersion/GetProcessVersion/GetCurrentThread/GetCurrentThreadId/InitializeCriticalSection/LeaveCriticalSection; USER32 RegisterWindowMessageA/GetSystemMetrics/GetDC/ReleaseDC/GetSysColor/GetSysColorBrush/RegisterClipboardFormatA/LoadCursorA; GDI32 GetDeviceCaps; MSVCRT memcmp. Existing providers already covered GetVersion/GetCurrentThread/GetSystemMetrics/GetDC/ReleaseDC/GetDeviceCaps/LoadCursorA/memcmp/critical sections/TLS. Newly implemented providers: GetOEMCP=437; GetCPInfo with CPINFO; GetProcessVersion=0x00040000 (Recoil.exe subsystem 4.0); RegisterWindowMessageA and RegisterClipboardFormatA stable IDs; GetSysColor and cached GetSysColorBrush. GetDC(NULL) now returns a synthetic desktop DC and ReleaseDC removes it.
+
+Dedicated tests added for codepage/process-version providers, stable message/clipboard IDs, system colors, desktop DC and GetDeviceCaps. The MFC provider inventory test now registers GDI32 too and asserts all initializer and AfxWinMain imports. `GetVersion` comment corrected: 0x08930005 is Windows 2000 5.0 build 2195, not NT4.0. Static initializer coverage is much stronger; still no interpreter execution.
