@@ -725,3 +725,14 @@ pub(crate) enum ExportResolution {
     Forwarder(String),
     OrdinalOnly { ordinal: u16, rva: u32 },
 }
+
+#[cfg(test)]
+mod export_key_tests {
+    use super::Pe;
+
+    #[test]
+    fn ordinal_export_key_is_nul_prefixed_and_stable() {
+        assert_eq!(Pe::export_ordinal_key(1576), "\\0#1576");
+        assert_ne!(Pe::export_ordinal_key(1576), "#1576");
+    }
+}
