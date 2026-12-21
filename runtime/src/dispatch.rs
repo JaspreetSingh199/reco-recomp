@@ -2539,9 +2539,12 @@ fn gdi_draw_text(
     if flags & DT_CALCRECT != 0 {
         bounds.2 = bounds.0.saturating_add(max_width);
         bounds.3 = bounds.1.saturating_add(total_height);
-        for (index, value) in [bounds.0, bounds.1, bounds.2, bounds.3].into_iter().enumerate() {
-            io.write_u32(0, value as u32).ok();
-            let _ = index;
+        for (offset, value) in [bounds.0, bounds.1, bounds.2, bounds.3]
+            .into_iter()
+            .enumerate()
+        {
+            io.write_u32(rect_pointer + offset as u32 * 4, value as u32)
+                .map_err(DispatchError::GuestIo)?;
         }
         return Ok(total_height as u32);
     }
@@ -4677,22 +4680,7 @@ impl GuestCallRegistry {
                 };
                 let bounds = ddraw_rect_bounds(io, rect_pointer)?
                     .ok_or_else(|| DispatchError::GuestIo("DrawTextA received a null RECT".into()))?;
-                let height = gdi_draw_text(io, crt, hdc, &raw, bounds, flags)?;
-                if flags & 0x0000_0400 != 0 {
-                    let measured = (
-                        bounds.0,
-                        bounds.1,
-                        bounds.0.saturating_add(raw.len() as i32 * gdi_font_metrics(crt, hdc).1),
-                        bounds.1.saturating_add(height as i32),
-                    );
-                    for (offset, value) in [measured.0, measured.1, measured.2, measured.3]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        io.write_u32(rect_pointer + offset as u32 * 4, value as u32)
-                            .map_err(DispatchError::GuestIo)?;
-                    }
-                }
+                let height = gdi_draw_text(io, crt, hdc, &raw, bounds, rect_pointer, flags)?;
                 Ok(ProviderReturn::U32(height))
             }
             InternalProvider::UserGetClassInfoA => Ok(ProviderReturn::U32(0)),
@@ -10859,10 +10847,10 @@ mod injected_command_tests {
         let mut io = DdrawTestIo::new(0x2000);
         io.write_bytes(0x1000, &vec![0; 16 * 10 * 4]).unwrap();
 
-        let height = gdi_draw_text(&mut io, &crt, hdc, b"A", (0, 0, 8, 8), 0).unwrap();
+        let height = gdi_draw_text(&mut io, &crt, hdc, b"A", (0, 0, 8, 8), 0x180, 0).unwrap();
         assert_eq!(height, 9);
         // The top row of the A has lit center columns; COLORREF red is BGRA [0,0,255,255].
-        assert_eq!(io.read_bytes(0x1000 + 3 * 4, 4).unwrap(), [0, 0, 255, 255]);
+        assert_eq!(io.read_bytes(0x1000 + 1 * 4, 4).unwrap(), [0, 0, 255, 255]);
         assert_eq!(io.read_bytes(0x1000, 4).unwrap(), [0, 0, 0, 0]);
     }
 
@@ -10884,10 +10872,10 @@ mod injected_command_tests {
         );
         let mut io = DdrawTestIo::new(0x2000);
         io.write_bytes(0x100, &[0, 0, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
-        let height = gdi_draw_text(&mut io, &crt, hdc, b"HI", (0, 0, 40, 20), 0x400).unwrap();
+        let height = gdi_draw_text(&mut io, &crt, hdc, b"HI", (0, 0, 40, 20), 0x100, 0x400).unwrap();
         assert_eq!(height, 18);
         assert_eq!(io.read_bytes(0x100, 16).unwrap(), [
-            0, 0, 0, 0, 8, 0, 0, 0, 18, 0, 0, 0, 0, 0, 0, 0
+            0, 0, 0, 0, 13, 0, 0, 0, 18, 0, 0, 0, 0, 0, 0, 0
         ]);
     }
 
