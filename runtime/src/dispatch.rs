@@ -7555,7 +7555,7 @@ impl GuestCallRegistry {
                         )))
                     }
                 }
-            }
+            },
             InternalProvider::CrtSprintf => {
                 let buffer = frame.arguments[0];
                 let format_pointer = frame.arguments[1];
@@ -9504,7 +9504,7 @@ impl GuestCallRegistry {
                         "unimplemented IDirectDrawSurface method #{index}"
                     ))),
                 }
-            }
+            },
             InternalProvider::DdrawPaletteMethod(index) => {
                 let this = frame.arguments[0];
                 match index {
