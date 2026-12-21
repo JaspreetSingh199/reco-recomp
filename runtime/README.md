@@ -89,6 +89,7 @@ The last recorded GitHub Actions validation predates the latest unverified loade
 - DirectDraw/GDI/USER32 are partial compatibility implementations.
 - OLE32/DirectPlay COM activation is not implemented; the existing startup trace has not yet established that this is the menu blocker.
 - Full guest threading, audio, video and input behaviour are incomplete.
+- AVIFile/MSVFW32 currently use a graceful unsupported-codec path: the retail intro AVI player is disabled, allowing the guest's null-controller fallback to enqueue the main-menu candidate. Actual AVI frame/audio playback is not implemented; WINMM MCI/CD-audio calls report no device.
 - The last recorded retail probe rendered splash artwork but still had no accepted screen on the manager stack; no main-menu boot has been confirmed.
 
 ## Bootstrap provider limitations
