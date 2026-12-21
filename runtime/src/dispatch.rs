@@ -708,7 +708,9 @@ fn find_window_a(
         .keys()
         .copied()
         .find(|hwnd| {
-            if crt.window_parent.get(hwnd).copied().unwrap_or(0) != 0 {
+            // FindWindow searches top-level windows. An owned top-level
+            // window may have an owner handle; only WS_CHILD excludes it.
+            if crt.window_style.get(hwnd).copied().unwrap_or(0) & 0x4000_0000 != 0 {
                 return false;
             }
             if let Some(expected) = &class_name {
@@ -8882,6 +8884,7 @@ mod tests {
         crt.window_text.insert(main, "Recoil".into());
         crt.window_text.insert(child, "Recoil".into());
         crt.window_parent.insert(child, main);
+        crt.window_style.insert(child, 0x4000_0000); // WS_CHILD
 
         let mut bytes = vec![0u8; 0x1_0140];
         bytes[0x1_0100..0x1_010c].copy_from_slice(b"RECOILCLASS\0");
