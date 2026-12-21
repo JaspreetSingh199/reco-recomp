@@ -2265,3 +2265,40 @@ For campaign command `0x9c55` (C1), expected evidence is campaign handler `0x004
 ### CI for main-frame command targeting
 
 Run #117 `50678102957` for commit `3da8bb91cc7d54a7e79a2c1dbc877733049310bc` completed successfully: formatting, release build, and **82 tests passed, 0 failed**. This includes the main-frame-with-menu preference test for WM_COMMAND injection.
+
+
+## Follow-up: USER32 single-instance guard implemented — 2026-12-21
+
+### Static finding
+
+Manager init method `0x0042e520` starts with `0x0042e990`, a single-instance guard. The helper calls imported `USER32!FindWindowA` at IAT VA `0x004cc628` with class string `RecoilClass` (pointer `0x004dcac0` -> string at `0x004dcac8`) and a null title. If a matching top-level window exists, it obtains its MFC wrapper, resolves the last active popup, restores it if iconic, foregrounds it, and returns zero to stop a second instance. If none exists, it returns one; `0x0042e535` tests that result and continues manager initialization.
+
+This is an early startup gate. It is independent of DirectPlay and event acceptance. The prior `FindWindowA` bootstrap implementation returned zero unconditionally, so it could not represent this guard correctly.
+
+### Implementation commits
+
+- `d1f854a` — first implementation of `FindWindowA` over guest window state.
+- `09eff89` — initial test-fixture corrections.
+- `c504d6e` — corrected guest string addresses/fixture sizes; CI passed.
+- `e179db3` — corrected top-level matching: `WS_CHILD` excludes child windows, but owned top-level windows remain searchable.
+- `c37a4e7` — added `FINDWINDOWA` trace log.
+- `80155c9` — model minimized state, restore behavior, and foreground HWND for the duplicate-instance activation path.
+- `65b623a` — add regression test for `IsIconic`, `ShowWindow(SW_RESTORE)`, and foreground tracking.
+
+Current guest USER32 model stores each created window's class and initial title, supports class atoms and optional title matching, excludes `WS_CHILD` windows, and removes class metadata on destroy. It tracks minimized state and foreground window. `GetLastActivePopup` currently returns the given live HWND; separate popup-owner tracking remains future work.
+
+### CI
+
+- Run #121 (`50731684874`), commit `c504d6e`: 85 passed, 0 failed; format check and release build passed.
+- Run #122 (`50731722412`), commit `e179db3`: 85 passed, 0 failed; format check and release build passed.
+- Run #123 (`50731758013`), commit `c37a4e7`: 85 passed, 0 failed; format check and release build passed.
+- Run #124 (`50731855547`), commit `80155c9`: 85 passed, 0 failed; format check and release build passed.
+- Run #125 (`50731893094`), commit `65b623a`: 86 passed, 0 failed; format check and release build passed.
+
+The two earlier failed runs (#119 and #120) were caused by test fixture pointer/length mistakes in the new tests; these were corrected before run #121. No production-code failure remained in those runs.
+
+### Next implementation target
+
+Continue along the real default-start path. The next important initialization segment in `0x0042e520) after the single-instance check includes MFC resource-handle setup, `LoadIconA`, `LoadCursorA`, `CreateSolidBrush`, and `AfxRegisterWndClass` (the internal MFC helper at `0x004c5d44`). The brush provider is currently a generic opaque-handle stub. Audit the exact arguments and downstream use before deciding whether to add a typed GDI brush object. Preserve the fail-closed rule: don't invent window creation or manager state to bypass a missing resource/class registration result.
+
+The user's PC remains unavailable; continue source/static work and CI. Do not claim retail runtime validation.
