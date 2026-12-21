@@ -597,3 +597,21 @@ The remaining success path from the retail disassembly is now mapped:
 - InitInstance then restores its saved registers, sets EAX=1 at 0x0042e915, and returns at 0x0042e921.
 
 No external IAT calls were observed in the inspected tail helpers (0x4086b0, 0x408720, 0x4308c0, 0x431730); these are internal object/configuration operations. This establishes the static success epilogue and its dependencies, not that the code has executed. AfxWinMain's next stage after a TRUE InitInstance return is the app's Run callback at 0x00442d00; that is the next static trace target.
+
+
+## Recoil Run callback and headless message-loop boundary (2026-12-21)
+
+AfxWinMain calls the Recoil Run method at 0x00442d00 after InitInstance returns TRUE. The first instructions in Run are:
+
+- SetThreadPriority (KERNEL32 IAT 0x004cc128) with priority 2 and the CWinThread object's m_hThread at [this+0x2c].
+- PeekMessageA (USER32 IAT 0x004cc64c) with hwnd=0, message range 0..0, and wRemoveMsg=0 (PM_NOREMOVE).
+
+When PeekMessageA reports no queued message, Run calls internal helper 0x0048ae70(-1), then 0x00443140 to process its internal work queue. If there is still no internal work, it peeks again; if the Win32 queue is still empty, it calls USER32!WaitMessage at 0x00443000 and loops.
+
+The runtime already registers SetThreadPriority, PeekMessageA, GetMessageA, TranslateMessage, DispatchMessageA, PostQuitMessage, and WaitMessage. The new recoil_run_message_loop_imports_have_explicit_providers regression guards those registrations.
+
+**Headless boundary:** the current WaitMessage provider intentionally returns a GuestIo error stating that it cannot block without an asynchronous event source. This is preferable to pretending the wait succeeded and spinning the guest in a tight loop. Therefore the next Run attempt will stop at WaitMessage if no message is queued. No message/event source is currently connected to the headless runtime.
+
+The Run method's message-present path calls the MFC virtual at vtable+0x64 and, when that reports unhandled, the Recoil virtual at vtable+0x70 (0x0042e930). The latter checks global 0x004f3ed0, which InitInstance sets to 1 at 0x0042e5dc, then invokes additional initialization helpers. This path is not reached on the initial empty-queue path. The Run error-reporting branch at 0x0044300b uses USER32!MessageBoxExA and MSVCRT!exit; those are not part of the empty-queue path and remain unimplemented until a trace proves they are required.
+
+**Next milestone:** connect a deliberate, bounded event/message source or define a safe headless stopping condition for Run. Do not make WaitMessage a no-op, synthesize WM_QUIT, or claim a successful interactive loop without a real event source and observed guest trace.
