@@ -274,6 +274,7 @@ pub enum InternalProvider {
     CrtEhProlog,
     CrtSetMbCp,
     CrtOnexit,
+    CrtDllonexit,
     GdiGetStockObject,
     GdiCreateCompatibleDC,
     GdiCreateCompatibleBitmap,
@@ -3721,6 +3722,65 @@ impl GuestCallRegistry {
                     return Ok(ProviderReturn::U32(0));
                 }
                 crt.onexit_callbacks.push(callback);
+                Ok(ProviderReturn::U32(callback))
+            }
+            InternalProvider::CrtDllonexit => {
+                let callback = frame.arguments[0];
+                let begin_pointer = frame.arguments[1];
+                let end_pointer = frame.arguments[2];
+                if callback == 0 || begin_pointer == 0 || end_pointer == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let begin = io.read_u32(begin_pointer).map_err(DispatchError::GuestIo)?;
+                let mut end = io.read_u32(end_pointer).map_err(DispatchError::GuestIo)?;
+                if begin == 0 || end < begin || (end - begin) % 4 != 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let used = end - begin;
+                let capacity = io
+                    .allocation_size(begin)
+                    .map_err(DispatchError::GuestIo)?;
+                if used > capacity {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let required = used.checked_add(4).ok_or_else(|| {
+                    DispatchError::GuestIo("__dllonexit table size overflow".into())
+                })?;
+                if required > capacity {
+                    let mut new_capacity = capacity.max(0x80);
+                    while new_capacity < required {
+                        new_capacity = new_capacity.checked_mul(2).ok_or_else(|| {
+                            DispatchError::GuestIo("__dllonexit table growth overflow".into())
+                        })?;
+                        if new_capacity > 0x0100_0000 {
+                            return Ok(ProviderReturn::U32(0));
+                        }
+                    }
+                    let new_begin = io.allocate(new_capacity).map_err(DispatchError::GuestIo)?;
+                    if new_begin == 0 {
+                        return Ok(ProviderReturn::U32(0));
+                    }
+                    let old_callbacks = io
+                        .read_bytes(begin, used as usize)
+                        .map_err(DispatchError::GuestIo)?;
+                    io.write_bytes(new_begin, &old_callbacks)
+                        .map_err(DispatchError::GuestIo)?;
+                    let new_end = new_begin.checked_add(used).ok_or_else(|| {
+                        DispatchError::GuestIo("__dllonexit end pointer overflow".into())
+                    })?;
+                    io.write_u32(begin_pointer, new_begin)
+                        .map_err(DispatchError::GuestIo)?;
+                    io.write_u32(end_pointer, new_end)
+                        .map_err(DispatchError::GuestIo)?;
+                    io.free(begin).map_err(DispatchError::GuestIo)?;
+                    end = new_end;
+                }
+                io.write_u32(end, callback).map_err(DispatchError::GuestIo)?;
+                let next_end = end.checked_add(4).ok_or_else(|| {
+                    DispatchError::GuestIo("__dllonexit end pointer overflow".into())
+                })?;
+                io.write_u32(end_pointer, next_end)
+                    .map_err(DispatchError::GuestIo)?;
                 Ok(ProviderReturn::U32(callback))
             }
             InternalProvider::KernelLocalAlloc => {
@@ -8349,6 +8409,12 @@ pub fn register_bootstrap_crt(registry: &mut GuestCallRegistry) -> Result<(), St
             InternalProvider::CrtOnexit,
         ),
         (
+            "__dllonexit",
+            0x7ffe_03a4u32,
+            3usize,
+            InternalProvider::CrtDllonexit,
+        ),
+        (
             "malloc",
             0x7ffe_00d4u32,
             1usize,
@@ -9905,6 +9971,10 @@ mod tests {
             ),
             ("MSVCRT.dll", "_mbsrchr", InternalProvider::CrtMbsRchr),
             ("MSVCRT.dll", "_strdup", InternalProvider::CrtStrdup),
+            ("MSVCRT.dll", "_initterm", InternalProvider::CrtInitTerm),
+            ("MSVCRT.dll", "__dllonexit", InternalProvider::CrtDllonexit),
+            ("MSVCRT.dll", "malloc", InternalProvider::CrtMalloc),
+            ("MSVCRT.dll", "free", InternalProvider::CrtFree),
             ("USER32.dll", "LoadStringA", InternalProvider::UserLoadStringA),
             (
                 "USER32.dll",
