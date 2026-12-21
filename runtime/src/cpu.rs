@@ -4382,6 +4382,7 @@ pub fn probe_file(
     path: &str,
     max_steps: usize,
     native_modules: &[(String, String)],
+    guest_module_path: Option<&str>,
 ) -> Result<(), String> {
     let bytes = fs::read(path).map_err(|error| format!("cannot read {path}: {error}"))?;
     let pe = Pe::parse(&bytes)?;
@@ -4447,11 +4448,13 @@ pub fn probe_file(
     crt.modules
         .insert("recoil.exe".into(), mapped.preferred_base);
     crt.main_module_base = mapped.preferred_base;
-    let guest_file_name = Path::new(path)
+    let default_guest_file_name = Path::new(path)
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("Recoil.exe");
-    let guest_module_path = format!("C:\\Recoil\\{guest_file_name}");
+    let guest_module_path = guest_module_path
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("C:\\Recoil\\{default_guest_file_name}"));
     crt.module_file_names
         .insert(mapped.preferred_base, guest_module_path.clone());
     for (name, base, _, _, _) in &loaded_native {
