@@ -5068,6 +5068,13 @@ fn native_module_load_order(
         .collect())
 }
 
+fn symbol_name(symbol: &super::Symbol) -> String {
+    match symbol {
+        super::Symbol::Name(name) => name.clone(),
+        super::Symbol::Ordinal(ordinal) => format!("#{ordinal}"),
+    }
+}
+
 fn parse_native_export_forwarder(
     forwarder: &str,
 ) -> Result<(String, super::Symbol), String> {
@@ -5283,23 +5290,41 @@ fn load_native_module(
     let mut resolver_bases = loaded_module_bases.clone();
     resolver_bases.insert(module_name.clone(), base);
     let mut exports = BTreeMap::new();
-    for (name, _entry) in module_pe.export_named_entries()? {
+    for (name, entry) in module_pe.export_named_entries()? {
         let symbol = super::Symbol::Name(name.clone());
-        let address = resolve_native_export_va(
+        match resolve_native_export_va(
             &module_pe, &module_name, base, &symbol,
             &resolver_bytes, &resolver_bases,
             &mut std::collections::BTreeSet::new(), 0,
-        )?;
-        exports.insert(name, address);
+        ) {
+            Ok(address) => {
+                exports.insert(name, address);
+            }
+            Err(error) if matches!(&entry.resolution, super::ExportResolution::Forwarder(_)) => {
+                // An unrequested forwarder may target an OS/API-set DLL that
+                // is intentionally not mapped as guest code. Keep loading the
+                // source DLL; GetProcAddress returns NULL for that unavailable
+                // forwarded export, while static imports still fail closed.
+                eprintln!("UNRESOLVED_GETPROC_FORWARDER {module_name}!{}: {error}", symbol_name(&symbol));
+            }
+            Err(error) => return Err(error),
+        }
     }
-    for (ordinal, _entry) in module_pe.export_all_ordinal_entries()? {
+    for (ordinal, entry) in module_pe.export_all_ordinal_entries()? {
         let symbol = super::Symbol::Ordinal(ordinal);
-        let address = resolve_native_export_va(
+        match resolve_native_export_va(
             &module_pe, &module_name, base, &symbol,
             &resolver_bytes, &resolver_bases,
             &mut std::collections::BTreeSet::new(), 0,
-        )?;
-        exports.insert(Pe::export_ordinal_key(ordinal), address);
+        ) {
+            Ok(address) => {
+                exports.insert(Pe::export_ordinal_key(ordinal), address);
+            }
+            Err(error) if matches!(&entry.resolution, super::ExportResolution::Forwarder(_)) => {
+                eprintln!("UNRESOLVED_GETPROC_FORWARDER {module_name}!#{ordinal}: {error}");
+            }
+            Err(error) => return Err(error),
+        }
     }
     module_exports.insert(base, exports);
     let entrypoint = module_mapped.entrypoint_va;
