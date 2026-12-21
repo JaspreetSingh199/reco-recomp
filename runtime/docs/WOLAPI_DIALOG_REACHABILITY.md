@@ -283,3 +283,18 @@ This is now a confirmed static ABI defect in the Recoil event sink's OnSquadInfo
 One separate WOLAPI path at `0x10006937` also calls offset `+0x8c` on an internal object pointer. Do not conflate that with the external advised-sink call at `0x100034ab`; the object identity and role of the +0x8c call remain unresolved.
 
 Next: trace the `SQUADINFO` response parser to `0x10003468`, verify the record construction/lifetime for `Squad*`, and inspect whether the Recoil event-sink class's vtable layout accidentally lets the MFC `GetMessageMap` virtual occupy the OnSquadInfo slot. No local runtime execution is claimed.
+
+
+## Sink vtable composition explains the OnSquadInfo slot collision (2026-12-21)
+
+The Recoil sink vtable bytes at 0x004d1c90 confirm the exact layout. The first three entries are IUnknown (0x00441660, 0x00442770, 0x00441620), followed by the 30 typelib-declared callback positions. Entries through +0x7c map to the 29 valid callback bodies. The pointer at +0x80 is 0x00441a00.
+
+The constructor at 0x0043f610 allocates a 0x20-byte object, calls 0x00441600 on this+4, then installs 0x004d1c90 at object offset zero. This is a compact MFC-derived event sink object, not the WOL dialog itself.
+
+The adjacent code establishes what the anomalous target is: 0x00441a00 loads the MFC42 imported CDialog::messageMap data pointer and returns; 0x00441a10 returns the AFX_MSGMAP structure at 0x004d1d10. The 0x004d1d10 address is exactly the vtable cell at +0x80 (the first DWORD stored there is 0x00441a00), while the message-map structure begins immediately after that cell at 0x004d1d14.
+
+This strongly supports a class-layout explanation: the sink implements only 29 of the 30 IChatEvent methods, and the next inherited/overridden MFC virtual (GetMessageMap) occupies the position where OnSquadInfo is required. This is more specific than saying a random function pointer was corrupted. The exact source-level class declaration is unavailable, so describe this as a static vtable-layout inference, not recovered source.
+
+The ABI consequence remains: WOLAPI invokes sink->vtable[0x80] as a stdcall callback with res, id, Squad*; 0x00441a00 is a plain ret and does not pop those 12 argument bytes. If the server delivers a squad-info event, the callback returns a message-map pointer in EAX and leaves the callback arguments on the stack. This is a concrete runtime hazard, but not evidence that ordinary startup triggers it.
+
+No change to the runtime implementation is justified yet: the current bootstrap rejects Chat activation with REGDB_E_CLASSNOTREG, so it cannot reach this callback path. Do not implement a fake Chat COM object just to exercise it. Next static target is the WOLAPI protocol receive/parser path and the Squad record allocation/ownership. No game execution or boot success is claimed.
