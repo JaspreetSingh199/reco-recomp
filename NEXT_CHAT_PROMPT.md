@@ -5018,3 +5018,12 @@ Keep `runtime/v0-bootstrap`; never touch `main`. Preserve user-local changes. Ke
 - Commit: `b497f187061b610879d7bc3b0c566447c8ee6a39` — `feat: implement x86 status flag instructions [skip ci]`.
 - Alongside the preceding PUSHA/POPA port, these are small instruction-family ports from retrowin32's `x86/src/ops/flags.rs` and `x86/src/ops/stack.rs`. They remain adapted to Recoil's EFLAGS representation and checked guest memory.
 - Still not locally compiled or tested; no CI was run.
+
+
+### x86 instruction reuse — BSWAP — 2026-12-21
+
+- Ported retrowin32's BSWAP semantics for `0F C8`–`0F CF` into Recoil, covering EAX through EDI.
+- Uses Rust's `u32::swap_bytes`; flags remain untouched as required.
+- Added a regression test for EAX and EDI byte reversal.
+- Commit: `2fb0ae9f5ee8290e972633216680a6da03cb30dc` — `feat: implement x86 BSWAP instruction [skip ci]`.
+- No local formatting, compilation, tests or CI have been run.
