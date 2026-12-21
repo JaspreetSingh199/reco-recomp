@@ -193,3 +193,6 @@ The resource helper looks up RT_STRING (type ID 6) and then calls LoadStringA; t
 The SetWindowsHookExA call is made by MFC helper 0x5f4087ab before InitApplication. It requests WH_MSGFILTER (-1), callback 0x5f402d34, no module handle, and the current thread ID. The current provider creates a synthetic nonzero handle and records the hook tuple; it does not deliver the hook callback. This is a known semantic gap for later message-pump behavior, not an unresolved import on the immediate pre-InitApplication path.
 
 All listed imports are registered in the bootstrap registry. This inventory establishes static provider coverage only; it does not establish that the provider implementations have been executed against retail MFC42 or that the first callback is reached.
+## Provider coverage regression guard (2026-12-21)
+
+Commit f5318196ecb9e2b3ba4886aa4a03c601f34f5b87 adds the unit test mfc_pre_initapplication_imports_have_explicit_bootstrap_providers. It asserts that all ten external imports identified on the static path before InitApplication resolve to their intended explicit bootstrap provider registrations, including the slightly non-obvious KERNEL32!lstrcpyA -> CrtStrcpy registration. This is a future compile/test guard; it has not been run because cargo/rustc are unavailable and CI remains disabled by request.
