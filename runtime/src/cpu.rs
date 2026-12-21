@@ -4149,6 +4149,9 @@ impl Cpu {
                 return Ok(reason);
             }
         }
+        if stop_at_eip == Some(self.state.eip) {
+            return Ok(StopReason::GuestCallReturned);
+        }
         if trace {
             eprintln!("TRACE_COUNTS {trace_counts:?}");
         }
