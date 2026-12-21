@@ -25,6 +25,17 @@ const HEAP_BASE: u32 = 0x6000_0000;
 const HEAP_INITIAL_CAPACITY: usize = 0x10_0000;
 const HEAP_MAX_CAPACITY: usize = 0x1000_0000;
 
+fn remaining_guest_steps(limit: usize, executed: usize) -> Result<usize, String> {
+    limit
+        .checked_sub(executed)
+        .filter(|remaining| *remaining > 0)
+        .ok_or_else(|| {
+            format!(
+                "guest instruction budget exhausted: limit {limit}, already executed {executed}"
+            )
+        })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
     StepLimit,
@@ -4492,11 +4503,12 @@ pub fn probe_file(
     // dependencies receive a non-null process-startup reserved marker; the
     // optional messages.dll side-load is treated as a dynamic load.
     for (name, base, _, entrypoint, reserved) in &loaded_native {
+        let remaining_steps = remaining_guest_steps(max_steps, cpu.instructions_executed)?;
         let result = cpu.call_guest_stdcall(
             &mut mapped,
             *entrypoint,
             &[*base, 1, *reserved],
-            max_steps,
+            remaining_steps,
             &providers,
             &slot_map,
             &mut crt,
@@ -4510,8 +4522,9 @@ pub fn probe_file(
             ));
         }
     }
+    let remaining_steps = remaining_guest_steps(max_steps, cpu.instructions_executed)?;
     let stop_result =
-        cpu.run_with_dispatch(&mut mapped, max_steps, &providers, &slot_map, &mut crt);
+        cpu.run_with_dispatch(&mut mapped, remaining_steps, &providers, &slot_map, &mut crt);
     println!("RECOIL GUEST EXECUTION PROBE");
     println!("Source: {}", Path::new(path).display());
     println!("Entry point: {:#010x}", mapped.entrypoint_va);
@@ -5022,6 +5035,18 @@ mod tests {
         assert_eq!(cpu.read_guest_u32(0x7fff_effc).unwrap(), 0);
         assert_eq!(cpu.read_guest_u32(0x7fff_eff8).unwrap(), u32::MAX);
         assert_eq!(cpu.read_guest_u32(0x7fff_eff4).unwrap(), 0x004d_4348);
+    }
+
+    #[test]
+    fn remaining_guest_steps_accounts_for_prior_native_execution() {
+        assert_eq!(remaining_guest_steps(100, 0).unwrap(), 100);
+        assert_eq!(remaining_guest_steps(100, 40).unwrap(), 60);
+    }
+
+    #[test]
+    fn remaining_guest_steps_rejects_exhausted_or_exceeded_budget() {
+        assert!(remaining_guest_steps(100, 100).is_err());
+        assert!(remaining_guest_steps(100, 101).is_err());
     }
 
     #[test]
