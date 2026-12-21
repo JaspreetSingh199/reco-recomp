@@ -3088,7 +3088,7 @@ No local retail execution or visible-menu result is claimed. Latest code commit:
 
 ## WOLAPI dialog reachability — static update, 2026-12-21
 
-New static analysis from the uploaded retail Recoil.exe is documented in `runtime/docs/WOLAPI_DIALOG_REACHABILITY.md` (commit `79dc2e778562067e6ff658e997a7fc5310e768fd`).
+New static analysis from the uploaded retail Recoil.exe is documented in `runtime/docs/WOLAPI_DIALOG_REACHABILITY.md` (latest doc commit `8fd01c7111bad2db54eaab077fd75ee991930177`); it includes the full 30-slot IChatEvent name-to-target alignment and evidence-file SHA-256 hashes.
 
 - The menu resource labels command ID `0x9c7e` **“Westwood Online…”**; the MFC command-map entry at `0x004d1008` routes it to handler `0x004319a0`. The separate `0x9c53` menu item is **“Multi Player Start”**.
 - Handler `0x004319a0` sets route globals `0x004f3df4` and `0x004f3ea8`, then calls `0x0043efe0`.
