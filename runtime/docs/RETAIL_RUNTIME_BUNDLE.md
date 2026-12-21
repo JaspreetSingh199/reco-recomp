@@ -208,3 +208,10 @@ Commit 5ff8d1957336576ccb575d7ed3f2b80da8b0544b adds the state-wrapper/app-objec
 An MFC virtual dispatch is not automatically a Recoil-owned callback. CWinApp::InitApplication (+0x8c) may resolve to the inherited MFC42 implementation if Recoil does not override it; InitInstance (+0x58) and Run (+0x5c) must be classified independently. Commit 92fc2e53581309380f52f5997bf8aff943cc3e70 changes the trace labels to MFC_APP_CALLBACK_* and classifies each resolved target by mapped image interval (Recoil.exe, MFC42.dll, or other). This avoids claiming that a framework-owned default method is a Recoil override.
 
 The state trace logs both the MFC state wrapper and the actual callback object pointer read from state+4. The callback dispatch trace then logs the object's vtable and the selected method address. The first Recoil-owned callback is the earliest phase whose resolved target falls in the Recoil.exe image interval; it may be InitApplication or a later phase.
+## MFC startup string-resource fallback (2026-12-21)
+
+The nested MFC resource helper at 0x5f402b7d requests RT_STRING (type 6), block ID 3585, for string ID 0xe000. The exact retail Recoil.exe resource tree has only one RT_STRING block, ID 13; it does not contain block 3585. The exact retail MFC42 resource tree has 43 RT_STRING blocks, including block 3585. That block is 62 bytes and contains an empty string at index 0 (the requested ID 0xe000), plus other MFC format strings.
+
+The helper first tries the current application resource handle, then traverses MFC's resource-handle chain. The MFC42 binary therefore contains the requested fallback block. The exact chain's live selection still needs execution confirmation, but the resource data itself is present and readable through the current mapped-module resource providers: KernelFindResourceA and UserLoadStringA accept a module base and use the PE resource directory of that mapped image.
+
+This is a concrete reason to map the exact retail MFC42, beyond its 193/193 ordinal export coverage. Static only; no claim that the runtime has executed the resource fallback.
