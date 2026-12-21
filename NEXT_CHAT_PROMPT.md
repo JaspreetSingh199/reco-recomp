@@ -4945,3 +4945,40 @@ The current runtime already registers `MSVCRT.dll!_setmbcp` as `InternalProvider
 3. Run `cargo build --release`.
 4. Re-run the 100k-step retail `boot-probe` without CI. At the prior boundary, expected stack return address for the first getter call is `0x004C81DD` (`[ESP]` at the unresolved thunk); verify that this is the callsite before treating the earlier callsite inference as runtime-confirmed.
 5. Confirm the global initializer continues through its `m_bDLL` / `m_dwVersion` writes and `_setmbcp(-3)`. Record the next exact unresolved import or CPU boundary. Do not claim `InitInstance` entry until the guest reaches `0x0042E520` and the callback trace confirms it.
+
+
+## Upstream reuse investigation — 2026-12-21
+
+The user has confirmed that upstream licensing review is complete and has directed an upstream-first implementation strategy. Do not spend time re-litigating licenses; preserve upstream notices/provenance as appropriate while adapting code to Recoil's runtime.
+
+### First upstream target: retrowin32
+
+Repository: https://github.com/evmar/retrowin32
+
+Inspected current upstream structure and source:
+- `x86/`: reusable 32-bit x86 interpreter, basic-block cache, register/FPU model; uses `iced-x86` 1.17.0.
+- `win32/src/machine_unicorn.rs`: an alternative Unicorn Engine x86-32 backend, including memory mapping, register access, FS/GDT setup, syscall hooks and guest callback handling.
+- `win32/src/machine_emu.rs`: interpreter backend and the guest-to-host syscall boundary.
+- `doc/shims.md`: documents synchronous and asynchronous guest callback bridging.
+- `win32/dll/ddraw/`, `dinput/`, `dsound/`, `winmm/`, `user32/`, `gdi32/`, `kernel32/`, and `ole32/`: concrete Windows subsystem implementations to compare and selectively port.
+
+Important architecture finding: retrowin32 already has both a custom interpreter and a Unicorn backend. Its Unicorn backend maps guest memory into Unicorn and traps at a synthetic syscall instruction; its shim layer supports guest callbacks through async futures. This is directly relevant to Recoil's current synthetic-provider dispatcher and pending-callback machinery, but it is not a drop-in replacement because Recoil has a separate `MappedImage`, `GuestMemory`, and `GuestCallRegistry` model.
+
+### First adopted component: iced-x86 instruction decoding
+
+- Added the upstream-used `iced-x86 = 1.17.0` dependency to `runtime/Cargo.toml`.
+- Added an Intel-syntax disassembly helper to `runtime/src/cpu.rs`.
+- Unsupported-opcode stop output now includes the decoded instruction text when bytes are available.
+- Added a focused decoder regression test for `PUSH EBP`.
+
+This is diagnostic reuse, not yet a replacement CPU execution backend. It should make the next unsupported retail instruction actionable instead of reporting only its first opcode byte.
+
+### Next implementation targets
+
+1. Validate the iced-x86 integration locally; update Cargo.lock through Cargo on the user's machine, then run `cargo fmt --check`, focused test, `cargo test --all-targets`, and `cargo build --release`. Do not run CI.
+2. Evaluate retrowin32's x86 interpreter as a source for expanding Recoil's current opcode semantics. Port individual instruction families with regression tests, or port the CPU core behind an adapter if the memory abstraction cost is acceptable.
+3. Prototype the retrowin32 Unicorn backend against Recoil's guest address regions and synthetic provider hooks. Do not replace the current interpreter until register/stack/FS state and API-dispatch parity are demonstrated.
+4. Compare retrowin32's DirectDraw COM/surface implementation with Recoil's existing DirectDraw providers; port only concrete missing or incorrect semantics, retaining Recoil's guest-memory and provider contracts.
+5. Revisit DirectInput, DirectSound and WinMM similarly when their call paths become relevant.
+
+Keep `runtime/v0-bootstrap`; never touch `main`. Preserve user-local changes. Keep CI disabled until Jan 1 and use `[skip ci]` on commits.
