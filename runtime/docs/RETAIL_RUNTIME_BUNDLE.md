@@ -290,3 +290,8 @@ This is a significant unresolved startup hazard. It is not yet claimed that the 
 Commit 04cee16e07188f0e7bebfb559cdc2f433534ad4c adds a focused RECOIL_MFC_TRACE diagnostic at 0x004429dc. It reports the live object, vtable, slot +0xb8 target and whether it is the MSVCRT!_purecall thunk. The existing trace separately identifies the Recoil-owned InitInstance callback entry and return.
 
 **Validation status:** static analysis only. No guest execution, callback entry, purecall reachability, or boot success is claimed. No CI was triggered.
+## Fail-closed MSVCRT purecall provider (2026-12-21)
+
+Commit e2d5e258a237530f71a5a13429900819f1f8d8d6 registers MSVCRT!_purecall as an explicit fail-closed provider at synthetic guest address 0x7ffe040c. It returns DispatchError::PureVirtualCall with the guest return site; it never returns a fake zero or pretends the callback succeeded. A unit test verifies the exact error and return address. This makes the suspected CRecoilApp InitInstance slot +0xb8 failure explicit if execution reaches it.
+
+The provider/test change is not compiled or executed in this environment. No claim that the purecall is reached or that the app callback completes.
