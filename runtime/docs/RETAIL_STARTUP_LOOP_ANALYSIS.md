@@ -768,11 +768,17 @@ The existing `INITIAL_SCREEN_ANIMATION_GATE` diagnostic at `0x0042eae5) captures
 The runtime diagnostic formerly called `DEFAULT_SCREEN_CONFIG_CHECK` has been renamed `DEFAULT_SCREEN_INSTANCE_GUARD` to reflect the actual FindWindowA check. Its result is captured at `0x0042e535), immediately after `0x0042e990) returns. A zero result means an existing `RecoilClass` window was found and the initial-screen initializer intentionally returned early; it is not evidence of a failed graphics/configuration check.
 
 
-### Default-screen initialization has a second independent gate
+### Default-screen class registration gate
 
-After the `RecoilClass` single-instance check succeeds, `0x0042e520` performs additional resource/subsystem setup and calls an internal helper at `0x004c5d44). The result is tested at `0x0042e5cb):
+After the `RecoilClass` single-instance check succeeds, `0x0042e520` builds a 40-byte `WNDCLASSA` and calls the MFC42 thunk at `0x004c5d44). MFC42 ordinal 1232 maps to `AfxRegisterClass(WNDCLASSA*)`; ordinal 1233 is the distinct `AfxRegisterWndClass`. The WNDCLASS fields are statically visible:
 
-- Zero branches to the initializer's early return at `0x0042e5cf); the embedded intro candidate is not installed into manager `+0xc4).
-- Nonzero reaches `0x0042e5da), sets global `0x004f3ed0), initializes manager state, and stores the embedded intro object `manager+0x1a0) into `manager+0xc4) at `0x0042e5fc).
+- style `0x0b) (CS_VREDRAW | CS_HREDRAW | CS_DBLCLKS);
+- `DefWindowProcA` as the window procedure;
+- the current module instance;
+- icon resource ID `0x97` and cursor resource ID `0x7f00`;
+- a black solid brush created by `CreateSolidBrush(0)`;
+- null menu name and class name `RecoilClass`.
 
-The runtime now emits `DEFAULT_SCREEN_RESOURCE_GATE` at `0x0042e5cb` with EAX, manager, candidate address, and candidate vtable. This separates the single-instance guard from the subsequent default-screen resource gate. Do not label the helper's semantics more specifically until its implementation is independently resolved.
+The BOOL return is tested at `0x0042e5cb). Zero exits at `0x0042e5cf); nonzero continues at `0x0042e5da), sets `0x004f3ed0), and eventually stores the embedded intro candidate at manager `+0xc4).
+
+The trace diagnostic is now `DEFAULT_SCREEN_CLASS_REGISTER` at `0x0042e5cb). It logs EAX plus the WNDCLASS address, style, WndProc, module instance, icon, cursor, background brush, class-name pointer, and candidate details. This separates the instance guard from actual class-registration failure. The ordinal mapping is sourced from the public MFC42 ordinal database: https://github.com/vivisect/vivisect/blob/master/PE/ordlookup/mfc42.py (ordinal 1232 = `AfxRegisterClass`).
