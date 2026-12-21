@@ -8775,19 +8775,29 @@ impl GuestCallRegistry {
             InternalProvider::KernelGetProcAddress => {
                 let module = frame.arguments[0];
                 let name_pointer = frame.arguments[1];
-                if module == 0 || name_pointer == 0 || name_pointer < 0x1_0000 {
+                if module == 0 || name_pointer == 0 {
                     return Ok(ProviderReturn::U32(0));
                 }
-                let name = read_guest_string_raw(io, name_pointer)?;
-                let result = if module == 0x7300_0000 && name == "DirectDrawCreate" {
-                    0x7ffe_0248
-                } else if module == 0x7300_1000 && name == "DirectInputCreateA" {
-                    0x7ffe_0380
-                } else {
+                let result = if name_pointer < 0x1_0000 {
+                    // Win32 encodes an ordinal MAKEINTRESOURCEA value directly
+                    // in the low pointer word; it is not a guest string.
+                    let key = format!("\\0#{}", name_pointer as u16);
                     crt.module_exports
                         .get(&module)
-                        .and_then(|exports| exports.get(&name).copied())
+                        .and_then(|exports| exports.get(&key).copied())
                         .unwrap_or(0)
+                } else {
+                    let name = read_guest_string_raw(io, name_pointer)?;
+                    if module == 0x7300_0000 && name == "DirectDrawCreate" {
+                        0x7ffe_0248
+                    } else if module == 0x7300_1000 && name == "DirectInputCreateA" {
+                        0x7ffe_0380
+                    } else {
+                        crt.module_exports
+                            .get(&module)
+                            .and_then(|exports| exports.get(&name).copied())
+                            .unwrap_or(0)
+                    }
                 };
                 Ok(ProviderReturn::U32(result))
             }
@@ -12238,6 +12248,42 @@ mod tests {
 
         assert_eq!(registry.target_address(&first), Some(0x6200_2000));
         assert_eq!(registry.target_address(&second), Some(0x6200_2000));
+    }
+
+    #[test]
+    fn get_proc_address_resolves_guest_export_ordinals_and_names() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "KERNEL32.dll",
+            ImportSymbol::Name("GetProcAddress".into()),
+        );
+        let target = registry.target_address(&identity).unwrap();
+        let module = 0x6200_0000;
+        let mut exports = BTreeMap::new();
+        exports.insert("\\0#1576".to_owned(), 0x6200_1234);
+        exports.insert("AfxGetModuleState".to_owned(), 0x6200_1234);
+        let mut crt = CrtState::default();
+        crt.module_exports.insert(module, exports);
+        let frame = |name_pointer| GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![module, name_pointer],
+        };
+
+        assert_eq!(
+            registry
+                .invoke(&identity, target, &frame(1576), &mut crt)
+                .unwrap(),
+            ProviderReturn::U32(0x6200_1234)
+        );
+        assert_eq!(
+            registry
+                .invoke(&identity, target, &frame(0x0001_0000), &mut crt)
+                .unwrap_err(),
+            DispatchError::GuestIo("unmapped guest memory".into())
+        );
     }
 
     #[test]
