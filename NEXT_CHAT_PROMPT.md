@@ -4186,3 +4186,50 @@ The implementation already had providers for LoadLibraryA, GetProcAddress, Messa
 - No boot or callback completion claim is supported.
 - Next: continue static inspection of the software payload's InitInstance internal helper calls, especially the success path after the MESSAGES.DLL load. Trace any indirect imports and identify any mandatory adjacent assets/modules before the first manager/screen initialization. Keep the provider inventory tests in sync with both direct and register-indirect IAT calls.
 - Preserve the no-CI restriction, never touch main, and do not modify the retail files, Wine prefix, saves, or registry state.
+
+
+## Continuation update — video path and ZBD archive bootstrap (2026-12-21)
+
+**Latest code commit:** e0abb8ac3cb8d3f02c4fade4e0f47da3872adf45 — test: cover InitInstance archive-loader imports [skip ci].  
+**Latest research document commit:** 831e4c998e6206ac756d963c417468c974d33da7 — docs: trace InitInstance archive bootstrap [skip ci].  
+**Additional path-resolution fix:** f81f17051f3b965231609fecad7919d87729c880 and a6e57c3404b128396a318c0c11b1688c03f85a3a.  
+**Regression tests:** baf5f5757a2adf4511f0d10749627411bbc82bd1, 1aa7ded9c6aec22257829fa5f63202a8ba86b798, 0bd867d03bee6d7652c2b0ec5054ce757c99f73d.
+
+### Case-insensitive guest filesystem fix
+
+The uploaded Video.tar.gz contains Video/intro_01.avi, while the retail Recoil.exe asks for D:\video\intro_01.avi. The old host-side path join preserved lowercase guest spelling and therefore missed the uppercase directory on case-sensitive Linux.
+
+The runtime now resolves existing host path components with ASCII case-insensitive matching (preferring exact-case matches) for:
+- map_guest_path;
+- CRT file opens and Win32 CreateFileA paths;
+- MSVCRT _stat and _access.
+
+Tests added:
+- crt_stat_resolves_windows_asset_paths_case_insensitively — creates Video/intro_01.avi and calls _stat with D:\video\intro_01.avi.
+- open_guest_path_reads_case_insensitive_retail_asset — opens the same asset through a lowercase guest path.
+
+This is a source-level compatibility fix; neither test has been run in this environment.
+
+### InitInstance call graph discoveries
+
+The uploaded retail Recoil.exe was disassembled read-only around InitInstance (0x0042e520..0x0042e921).
+
+1. **MESSAGES.DLL load:** At 0x0042e602, helper 0x004a5ad0 calls LoadLibraryA("MESSAGES.DLL"). If LoadLibraryA fails, InitInstance branches at 0x0042e613 to its error/ExitProcess path. GetProcAddress("DDERR_NODDROPSHW") is called and its result stored, but that lookup does not control this initial Boolean. The probe auto-side-loads messages.dll beside the payload with reserved=0. It is optional to probe setup but required for the base payload's successful InitInstance path.
+2. **Video presence check:** At 0x0042e749, helper 0x004a59e0 enumerates logical drives, filters for DRIVE_CDROM (5), and calls _stat on D:\video\intro_01.avi. If missing, InitInstance enters its diagnostic/ExitProcess path. Runtime synthetic drive mapping exposes D:\ as CD-ROM; _stat resolves beneath asset_root.
+3. **Resource/archive bootstrap:** At 0x0042e7ea, the code registers the zbd extension and relative search path ..\data\common\zrdr. It first asks for detail.zrd. If that lookup fails, at 0x0042e87a it calls 0x0048d210 with the literal path zbd\zrdr.zbd, opens it with CreateFileA, checks it with GetFileSize/SetFilePointer/ReadFile, and registers the archive. It then retries the detail.zrd lookup. If that still fails, it emits resource 0x901 and exits.
+4. **Nested helper imports:** The InitInstance regression inventory now covers register-indirect and nested imports that the direct IAT scan missed: LoadLibraryA, GetProcAddress, GetLogicalDriveStringsA, GetDriveTypeA, GetVersionExA, FreeLibrary, CreateFileA, ReadFile, CloseHandle, SetFilePointer, GetFileSize, MessageBeep, MessageBoxA, plus MSVCRT _stat, strncpy, _splitpath, _strdup, strtok, realloc, malloc, and free. These providers already existed; tests now guard their registration.
+
+### Required retail asset layout for the next probe
+
+With the runtime using the payload's parent directory as asset_root, place the files as:
+- payload directory / messages.dll
+- payload directory / Video / intro_01.avi
+- payload directory / zbd / zrdr.zbd
+
+The standalone uploaded zrdr.zbd file belongs under the zbd directory because that is the exact guest path. Do not put it only beside Recoil.exe and assume the loader will find it. The Video directory may retain its archive's uppercase spelling; the case-insensitive resolver handles that.
+
+### Next static work and validation boundary
+
+Continue inspecting the successful InitInstance path after archive registration and the second detail.zrd lookup. Determine whether the loaded archive is actually used to resolve detail.zrd and identify the next required manager/asset/API before the callback returns. Keep the provider inventory synchronized with the complete nested call graph.
+
+No local cargo fmt, cargo test, cargo build, CI, MFC attach, InitApplication, InitInstance, or retail guest execution has been run in this continuation. Do not claim a boot or successful callback. Never touch main, retail source files, Wine prefix, saves, or registry state.
