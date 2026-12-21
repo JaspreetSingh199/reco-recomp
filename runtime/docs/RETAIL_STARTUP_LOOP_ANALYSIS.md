@@ -523,7 +523,7 @@ The global route flag at `0x004f3df4` has five static write sites in the retail 
 | `0x00430747` | `0x0043074c` | command handler `0x68`; clears route flag and secondary flag `0x004f3ea8`, then calls manager processing at `0x0042e490` |
 | `0x00430760` | `0x00430769` | MFC command `0x9c51`; sets route flag and jumps into handler `0x00430770` |
 | `0x00430df4` | `0x00430dfb` | command `0x9c53` handler `0x00430d80`; DirectPlay/COM path, sets route and secondary flags |
-| `0x00431a38` | `0x00431a3f` | later UI/event path; sets route and secondary flags before calling `0x0043efe0` |
+| `0x00431a38` | `0x00431a3f` | Westwood Online command `0x9c7e`; sets route and secondary flags before calling `0x0043efe0` |
 | `0x0041a6b1` | `0x0041a6b8` | later in-game UI/event path; sets route flag before calling `0x00433710` |
 
 The MFC `WM_COMMAND` table around `0x004d0c10` maps command IDs to handlers:
