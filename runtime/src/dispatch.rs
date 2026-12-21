@@ -1457,7 +1457,12 @@ fn resolve_case_insensitive_path(root: &Path, relative: &Path) -> PathBuf {
         let matched = std::fs::read_dir(&resolved).ok().and_then(|entries| {
             entries
                 .filter_map(Result::ok)
-                .find(|entry| entry.file_name().to_string_lossy().eq_ignore_ascii_case(&wanted))
+                .find(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&wanted)
+                })
                 .map(|entry| entry.path())
         });
         resolved = matched.unwrap_or(exact);
@@ -1469,7 +1474,10 @@ fn map_guest_path(path: &str) -> Option<PathBuf> {
     let root = std::env::var("RECOIL_RUNTIME_FS")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/tmp/recoil-runtime-fs"));
-    Some(resolve_case_insensitive_path(&root, &guest_relative_path(path)?))
+    Some(resolve_case_insensitive_path(
+        &root,
+        &guest_relative_path(path)?,
+    ))
 }
 
 fn open_guest_path(
@@ -2002,23 +2010,51 @@ pub fn ddraw_method_provider_address(index: usize) -> u32 {
     DDRAW_METHOD_PROVIDER_BASE + (index as u32) * 4
 }
 
-
 pub const DINPUT_INTERFACE_METHOD_COUNT: usize = 10;
 pub const DINPUT_INTERFACE_METHOD_PROVIDER_BASE: u32 = 0x7ffe_0900;
 pub const DINPUT_INTERFACE_METHOD_NAMES: [&str; DINPUT_INTERFACE_METHOD_COUNT] = [
-    "QueryInterface", "AddRef", "Release", "CreateDevice", "EnumDevices",
-    "GetDeviceStatus", "RunControlPanel", "Initialize", "FindDevice", "CreateDeviceEx",
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "CreateDevice",
+    "EnumDevices",
+    "GetDeviceStatus",
+    "RunControlPanel",
+    "Initialize",
+    "FindDevice",
+    "CreateDeviceEx",
 ];
 
 pub const DINPUT_DEVICE_METHOD_COUNT: usize = 27;
 pub const DINPUT_DEVICE_METHOD_PROVIDER_BASE: u32 = 0x7ffe_0940;
 pub const DINPUT_DEVICE_METHOD_NAMES: [&str; DINPUT_DEVICE_METHOD_COUNT] = [
-    "QueryInterface", "AddRef", "Release", "GetCapabilities", "EnumObjects",
-    "GetProperty", "SetProperty", "Acquire", "Unacquire", "GetDeviceState",
-    "GetDeviceData", "SetDataFormat", "SetEventNotification", "SetCooperativeLevel",
-    "GetObjectInfo", "GetDeviceInfo", "RunControlPanel", "Initialize", "CreateEffect",
-    "EnumEffects", "GetEffectInfo", "GetForceFeedbackState", "SendForceFeedbackCommand",
-    "EnumCreatedEffectObjects", "Escape", "Poll", "SendDeviceData",
+    "QueryInterface",
+    "AddRef",
+    "Release",
+    "GetCapabilities",
+    "EnumObjects",
+    "GetProperty",
+    "SetProperty",
+    "Acquire",
+    "Unacquire",
+    "GetDeviceState",
+    "GetDeviceData",
+    "SetDataFormat",
+    "SetEventNotification",
+    "SetCooperativeLevel",
+    "GetObjectInfo",
+    "GetDeviceInfo",
+    "RunControlPanel",
+    "Initialize",
+    "CreateEffect",
+    "EnumEffects",
+    "GetEffectInfo",
+    "GetForceFeedbackState",
+    "SendForceFeedbackCommand",
+    "EnumCreatedEffectObjects",
+    "Escape",
+    "Poll",
+    "SendDeviceData",
 ];
 
 pub fn dinput_interface_method_provider_address(index: usize) -> u32 {
@@ -2030,7 +2066,10 @@ pub fn dinput_device_method_provider_address(index: usize) -> u32 {
 }
 
 fn dinput_interface_method_argument_count(index: usize) -> usize {
-    [3, 1, 1, 4, 5, 2, 3, 3, 4, 5].get(index).copied().unwrap_or(1)
+    [3, 1, 1, 4, 5, 2, 3, 3, 4, 5]
+        .get(index)
+        .copied()
+        .unwrap_or(1)
 }
 
 fn dinput_device_method_argument_count(index: usize) -> usize {
@@ -2049,8 +2088,7 @@ const DIERR_UNSUPPORTED: u32 = 0x8000_4001;
 const DIERR_NOINTERFACE: u32 = 0x8000_4002;
 const CLASS_E_NOAGGREGATION: u32 = 0x8004_0110;
 
-const IID_IUNKNOWN_BYTES: [u8; 16] =
-    [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+const IID_IUNKNOWN_BYTES: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
 const IID_IDIRECTINPUTA_BYTES: [u8; 16] = [
     0x60, 0x13, 0x52, 0x89, 0x8a, 0xaa, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0, 0,
 ];
@@ -2248,7 +2286,7 @@ fn ddraw_pack_channel(value: u8, mask: u32) -> u32 {
 }
 
 fn ddraw_surface_to_bgra(
-    io: &mut dyn GuestIo,
+    io: &dyn GuestIo,
     surface: &DdrawSurface,
     palette: Option<&DdrawPalette>,
 ) -> Result<Vec<u8>, DispatchError> {
@@ -2739,7 +2777,6 @@ fn ddraw_create_surface_object(
     ))
 }
 
-
 fn ensure_dinput_vtables(crt: &mut CrtState, io: &mut dyn GuestIo) -> Result<(), DispatchError> {
     if crt.dinput.interface_vtable == 0 {
         let vtable = io
@@ -2762,9 +2799,9 @@ fn ensure_dinput_vtables(crt: &mut CrtState, io: &mut dyn GuestIo) -> Result<(),
             .map_err(DispatchError::GuestIo)?;
         for index in 0..DINPUT_DEVICE_METHOD_COUNT {
             io.write_u32(
-                vtable
-                    .checked_add(index as u32 * 4)
-                    .ok_or_else(|| DispatchError::GuestIo("DirectInput device vtable overflow".into()))?,
+                vtable.checked_add(index as u32 * 4).ok_or_else(|| {
+                    DispatchError::GuestIo("DirectInput device vtable overflow".into())
+                })?,
                 dinput_device_method_provider_address(index),
             )
             .map_err(DispatchError::GuestIo)?;
@@ -2796,13 +2833,14 @@ fn dinput_create_a(
     io.write_u32(object, crt.dinput.interface_vtable)
         .map_err(DispatchError::GuestIo)?;
     io.write_u32(
-        object
-            .checked_add(4)
-            .ok_or_else(|| DispatchError::GuestIo("DirectInput refcount address overflow".into()))?,
+        object.checked_add(4).ok_or_else(|| {
+            DispatchError::GuestIo("DirectInput refcount address overflow".into())
+        })?,
         1,
     )
     .map_err(DispatchError::GuestIo)?;
-    io.write_u32(output, object).map_err(DispatchError::GuestIo)?;
+    io.write_u32(output, object)
+        .map_err(DispatchError::GuestIo)?;
     crt.dinput.interfaces.insert(object);
     if std::env::var_os("RECOIL_DINPUT_TRACE").is_some() {
         eprintln!(
@@ -2813,11 +2851,7 @@ fn dinput_create_a(
     Ok(ProviderReturn::U32(DI_OK))
 }
 
-fn dinput_refcount(
-    this: u32,
-    delta: i32,
-    io: &mut dyn GuestIo,
-) -> Result<u32, DispatchError> {
+fn dinput_refcount(this: u32, delta: i32, io: &mut dyn GuestIo) -> Result<u32, DispatchError> {
     let count_address = this
         .checked_add(4)
         .ok_or_else(|| DispatchError::GuestIo("DirectInput refcount address overflow".into()))?;
@@ -2849,8 +2883,11 @@ fn dinput_interface_method(
             if iid_pointer == 0 || output == 0 {
                 DIERR_INVALIDPARAM
             } else {
-                let iid = io.read_bytes(iid_pointer, 16).map_err(DispatchError::GuestIo)?;
-                if iid.as_slice() != IID_IUNKNOWN_BYTES && iid.as_slice() != IID_IDIRECTINPUTA_BYTES {
+                let iid = io
+                    .read_bytes(iid_pointer, 16)
+                    .map_err(DispatchError::GuestIo)?;
+                if iid.as_slice() != IID_IUNKNOWN_BYTES && iid.as_slice() != IID_IDIRECTINPUTA_BYTES
+                {
                     DIERR_NOINTERFACE
                 } else {
                     dinput_refcount(this, 1, io)?;
@@ -2877,7 +2914,9 @@ fn dinput_interface_method(
             } else if outer != 0 {
                 CLASS_E_NOAGGREGATION
             } else {
-                let guid_bytes = io.read_bytes(guid_pointer, 16).map_err(DispatchError::GuestIo)?;
+                let guid_bytes = io
+                    .read_bytes(guid_pointer, 16)
+                    .map_err(DispatchError::GuestIo)?;
                 let guid: [u8; 16] = guid_bytes
                     .try_into()
                     .map_err(|_| DispatchError::GuestIo("DirectInput GUID size mismatch".into()))?;
@@ -2895,7 +2934,8 @@ fn dinput_interface_method(
                         1,
                     )
                     .map_err(DispatchError::GuestIo)?;
-                    io.write_u32(output, device).map_err(DispatchError::GuestIo)?;
+                    io.write_u32(output, device)
+                        .map_err(DispatchError::GuestIo)?;
                     crt.dinput.devices.insert(
                         device,
                         DinputDevice {
@@ -2933,7 +2973,9 @@ fn dinput_device_method(
             if iid_pointer == 0 || output == 0 {
                 DIERR_INVALIDPARAM
             } else {
-                let iid = io.read_bytes(iid_pointer, 16).map_err(DispatchError::GuestIo)?;
+                let iid = io
+                    .read_bytes(iid_pointer, 16)
+                    .map_err(DispatchError::GuestIo)?;
                 if iid.as_slice() != IID_IUNKNOWN_BYTES
                     && iid.as_slice() != IID_IDIRECTINPUTDEVICEA_BYTES
                     && iid.as_slice() != IID_IDIRECTINPUTDEVICE2A_BYTES
@@ -2966,7 +3008,8 @@ fn dinput_device_method(
                 } else {
                     let mut bytes = vec![0; size.min(0x100) as usize];
                     bytes[..4].copy_from_slice(&size.to_le_bytes());
-                    io.write_bytes(output, &bytes).map_err(DispatchError::GuestIo)?;
+                    io.write_bytes(output, &bytes)
+                        .map_err(DispatchError::GuestIo)?;
                     DI_OK
                 }
             }
@@ -3011,7 +3054,12 @@ fn dinput_device_method(
             let output = frame.arguments.get(2).copied().unwrap_or(0);
             if size > 0x10000 || (size != 0 && output == 0) {
                 DIERR_INVALIDPARAM
-            } else if !crt.dinput.devices.get(&this).is_some_and(|device| device.acquired) {
+            } else if !crt
+                .dinput
+                .devices
+                .get(&this)
+                .is_some_and(|device| device.acquired)
+            {
                 DIERR_NOTACQUIRED
             } else if size != 0 {
                 io.write_bytes(output, &vec![0; size as usize])
@@ -3026,10 +3074,16 @@ fn dinput_device_method(
             let count_pointer = frame.arguments.get(3).copied().unwrap_or(0);
             if object_size < 16 || count_pointer == 0 {
                 DIERR_INVALIDPARAM
-            } else if !crt.dinput.devices.get(&this).is_some_and(|device| device.acquired) {
+            } else if !crt
+                .dinput
+                .devices
+                .get(&this)
+                .is_some_and(|device| device.acquired)
+            {
                 DIERR_NOTACQUIRED
             } else {
-                io.write_u32(count_pointer, 0).map_err(DispatchError::GuestIo)?;
+                io.write_u32(count_pointer, 0)
+                    .map_err(DispatchError::GuestIo)?;
                 DI_OK
             }
         }
@@ -3068,7 +3122,12 @@ fn dinput_device_method(
         }
         15 | 17 => DI_OK,
         25 => {
-            if crt.dinput.devices.get(&this).is_some_and(|device| device.acquired) {
+            if crt
+                .dinput
+                .devices
+                .get(&this)
+                .is_some_and(|device| device.acquired)
+            {
                 DI_OK
             } else {
                 DIERR_NOTACQUIRED
@@ -3184,9 +3243,21 @@ fn ddraw_surface_descriptor(
             pixel_format = DdrawPixelFormat {
                 flags: pf_flags,
                 bit_count,
-                red_mask: if use_default_rgb_masks { defaults.red_mask } else { red_mask },
-                green_mask: if use_default_rgb_masks { defaults.green_mask } else { green_mask },
-                blue_mask: if use_default_rgb_masks { defaults.blue_mask } else { blue_mask },
+                red_mask: if use_default_rgb_masks {
+                    defaults.red_mask
+                } else {
+                    red_mask
+                },
+                green_mask: if use_default_rgb_masks {
+                    defaults.green_mask
+                } else {
+                    green_mask
+                },
+                blue_mask: if use_default_rgb_masks {
+                    defaults.blue_mask
+                } else {
+                    blue_mask
+                },
                 alpha_mask,
             };
         }
@@ -4736,8 +4807,7 @@ impl GuestCallRegistry {
                         crt.last_error = 487;
                         return Ok(ProviderReturn::U32(0));
                     };
-                    let Some(base) =
-                        virtual_region_base_for_range(crt, range_start, range_size)
+                    let Some(base) = virtual_region_base_for_range(crt, range_start, range_size)
                     else {
                         crt.last_error = 487;
                         return Ok(ProviderReturn::U32(0));
@@ -7252,7 +7322,8 @@ impl GuestCallRegistry {
                                 .find(|(_, base)| **base == this)
                                 .map(|(view, _)| *view);
                             let view = if let Some(view) = existing {
-                                let count = io.read_u32(view + 4).map_err(DispatchError::GuestIo)?;
+                                let count =
+                                    io.read_u32(view + 4).map_err(DispatchError::GuestIo)?;
                                 io.write_u32(view + 4, count.saturating_add(1))
                                     .map_err(DispatchError::GuestIo)?;
                                 view
@@ -7346,7 +7417,9 @@ impl GuestCallRegistry {
                             .map_err(DispatchError::GuestIo)?;
                         let entries: Vec<u32> = raw
                             .chunks_exact(4)
-                            .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                            .map(|chunk| {
+                                u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
+                            })
                             .collect();
                         let addresses: Vec<u32> = (0..DDRAW_PALETTE_METHOD_COUNT)
                             .map(ddraw_palette_method_provider_address)
@@ -7399,7 +7472,13 @@ impl GuestCallRegistry {
                             let back_caps = DDSCAPS_BACKBUFFER | DDSCAPS_FLIP | DDSCAPS_COMPLEX;
                             for _ in 0..back_buffer_count {
                                 let (back_object, back_surface) = ddraw_create_surface_object(
-                                    io, width, height, pixel_format, back_caps, caps2, false,
+                                    io,
+                                    width,
+                                    height,
+                                    pixel_format,
+                                    back_caps,
+                                    caps2,
+                                    false,
                                 )?;
                                 crt.ddraw.surfaces.insert(back_object, back_surface);
                                 surface.attached.push(back_object);
@@ -7555,7 +7634,7 @@ impl GuestCallRegistry {
                         )))
                     }
                 }
-            },
+            }
             InternalProvider::CrtSprintf => {
                 let buffer = frame.arguments[0];
                 let format_pointer = frame.arguments[1];
@@ -8819,7 +8898,9 @@ impl GuestCallRegistry {
                 };
                 let mut found: Option<std::fs::Metadata> = None;
                 if let Some(root) = &crt.asset_root {
-                    if let Ok(metadata) = std::fs::metadata(resolve_case_insensitive_path(root, &relative)) {
+                    if let Ok(metadata) =
+                        std::fs::metadata(resolve_case_insensitive_path(root, &relative))
+                    {
                         found = Some(metadata);
                     }
                 }
@@ -8996,7 +9077,8 @@ impl GuestCallRegistry {
                             if fx_pointer == 0 {
                                 return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
                             }
-                            let fx_size = io.read_u32(fx_pointer).map_err(DispatchError::GuestIo)?;
+                            let fx_size =
+                                io.read_u32(fx_pointer).map_err(DispatchError::GuestIo)?;
                             if fx_size < 52 {
                                 return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
                             }
@@ -9118,7 +9200,8 @@ impl GuestCallRegistry {
                         });
                         match found {
                             Some(handle) => {
-                                let count = io.read_u32(handle + 4).map_err(DispatchError::GuestIo)?;
+                                let count =
+                                    io.read_u32(handle + 4).map_err(DispatchError::GuestIo)?;
                                 io.write_u32(handle + 4, count.saturating_add(1))
                                     .map_err(DispatchError::GuestIo)?;
                                 io.write_u32(output, handle)
@@ -9276,7 +9359,7 @@ impl GuestCallRegistry {
                         if size < 32 {
                             return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
                         }
-                        let format = ddraw_pixel_format(surface.bpp);
+                        let format = ddraw_pixel_format(surface.pixel_format);
                         for (index, value) in format.iter().enumerate() {
                             io.write_u32(format_pointer + 4 + index as u32 * 4, *value)
                                 .map_err(DispatchError::GuestIo)?;
@@ -9315,7 +9398,9 @@ impl GuestCallRegistry {
                         let this = frame.arguments[0];
                         match crt.ddraw.surfaces.get(&this) {
                             None => Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT)),
-                            Some(surface) if surface.lost => Ok(ProviderReturn::U32(DDERR_SURFACELOST)),
+                            Some(surface) if surface.lost => {
+                                Ok(ProviderReturn::U32(DDERR_SURFACELOST))
+                            }
                             Some(_) => Ok(ProviderReturn::U32(DD_OK)),
                         }
                     }
@@ -9504,7 +9589,7 @@ impl GuestCallRegistry {
                         "unimplemented IDirectDrawSurface method #{index}"
                     ))),
                 }
-            },
+            }
             InternalProvider::DdrawPaletteMethod(index) => {
                 let this = frame.arguments[0];
                 match index {
@@ -12141,11 +12226,7 @@ mod tests {
                 "CreateFileA",
                 InternalProvider::KernelCreateFileA,
             ),
-            (
-                "KERNEL32.dll",
-                "ReadFile",
-                InternalProvider::KernelReadFile,
-            ),
+            ("KERNEL32.dll", "ReadFile", InternalProvider::KernelReadFile),
             (
                 "KERNEL32.dll",
                 "CloseHandle",
@@ -12192,14 +12273,26 @@ mod tests {
                 "SetThreadPriority",
                 InternalProvider::KernelSetThreadPriority,
             ),
-            ("USER32.dll", "PeekMessageA", InternalProvider::UserPeekMessageA),
-            ("USER32.dll", "WaitMessage", InternalProvider::UserWaitMessage),
+            (
+                "USER32.dll",
+                "PeekMessageA",
+                InternalProvider::UserPeekMessageA,
+            ),
+            (
+                "USER32.dll",
+                "WaitMessage",
+                InternalProvider::UserWaitMessage,
+            ),
             (
                 "USER32.dll",
                 "PostQuitMessage",
                 InternalProvider::UserPostQuitMessage,
             ),
-            ("USER32.dll", "GetMessageA", InternalProvider::UserGetMessageA),
+            (
+                "USER32.dll",
+                "GetMessageA",
+                InternalProvider::UserGetMessageA,
+            ),
             (
                 "USER32.dll",
                 "TranslateMessage",
@@ -12213,9 +12306,9 @@ mod tests {
         ];
         for (module, symbol, implementation) in expected {
             let identity = ImportIdentity::new(module, ImportSymbol::Name(symbol.into()));
-            let registration = registry.registration(&identity).unwrap_or_else(|| {
-                panic!("missing Recoil Run provider: {module}!{symbol}")
-            });
+            let registration = registry
+                .registration(&identity)
+                .unwrap_or_else(|| panic!("missing Recoil Run provider: {module}!{symbol}"));
             assert_eq!(
                 registration.implementation, implementation,
                 "wrong Recoil Run provider for {module}!{symbol}"
@@ -12366,13 +12459,7 @@ mod tests {
         };
         assert_eq!(
             registry
-                .invoke_with_io(
-                    &size_identity,
-                    size_target,
-                    &size_frame,
-                    &mut crt,
-                    &mut io,
-                )
+                .invoke_with_io(&size_identity, size_target, &size_frame, &mut crt, &mut io,)
                 .unwrap(),
             ProviderReturn::U32(archive_bytes.len() as u32)
         );
@@ -12385,13 +12472,7 @@ mod tests {
         };
         assert_eq!(
             registry
-                .invoke_with_io(
-                    &seek_identity,
-                    seek_target,
-                    &seek_frame,
-                    &mut crt,
-                    &mut io,
-                )
+                .invoke_with_io(&seek_identity, seek_target, &seek_frame, &mut crt, &mut io,)
                 .unwrap(),
             ProviderReturn::U32((archive_bytes.len() - 8) as u32)
         );
@@ -12404,13 +12485,7 @@ mod tests {
         };
         assert_eq!(
             registry
-                .invoke_with_io(
-                    &read_identity,
-                    read_target,
-                    &read_frame,
-                    &mut crt,
-                    &mut io,
-                )
+                .invoke_with_io(&read_identity, read_target, &read_frame, &mut crt, &mut io,)
                 .unwrap(),
             ProviderReturn::U32(1)
         );
@@ -13427,9 +13502,12 @@ mod tests {
                 .unwrap(),
             ProviderReturn::U32(1)
         );
-        assert!(
-            crt.virtual_allocations.get(&base).unwrap().committed_pages.is_empty()
-        );
+        assert!(crt
+            .virtual_allocations
+            .get(&base)
+            .unwrap()
+            .committed_pages
+            .is_empty());
         assert_eq!(io.read_u32(base + 0x1000).unwrap(), 0);
         assert_eq!(io.read_u32(base + 0x2000).unwrap(), 0);
 
@@ -15640,8 +15718,7 @@ mod injected_command_tests {
 
             // Fully opaque red should decode as red regardless of the 16-bit
             // channel layout, then blue should encode back into that layout.
-            let red = pixel_format.alpha_mask
-                | pixel_format.red_mask;
+            let red = pixel_format.alpha_mask | pixel_format.red_mask;
             io.write_bytes(pixels, &(red as u16).to_le_bytes()).unwrap();
             assert_eq!(
                 ddraw_surface_to_bgra(&io, &surface, None).unwrap(),
@@ -15967,9 +16044,7 @@ mod injected_command_tests {
             "DINPUT.dll",
             ImportSymbol::Name("DirectInputCreateA".into()),
         );
-        let registration = registry
-            .resolve_iat_target(&identity, 0x7ffe_0380)
-            .unwrap();
+        let registration = registry.resolve_iat_target(&identity, 0x7ffe_0380).unwrap();
         assert!(matches!(
             registration.convention,
             CallingConvention::Stdcall { argument_count: 4 }
@@ -15989,9 +16064,9 @@ mod injected_command_tests {
         }
         for index in 0..DINPUT_DEVICE_METHOD_COUNT {
             let (registration, _) = registry
-                .resolve_by_target(GuestFunctionAddress(
-                    dinput_device_method_provider_address(index),
-                ))
+                .resolve_by_target(GuestFunctionAddress(dinput_device_method_provider_address(
+                    index,
+                )))
                 .unwrap();
             assert_eq!(
                 registration.convention,
@@ -16134,7 +16209,8 @@ mod injected_command_tests {
             ProviderReturn::U32(DI_OK)
         );
         let mouse = io.read_u32(0x704).unwrap();
-        io.write_bytes(0x720, &IID_IDIRECTINPUTDEVICE2A_BYTES).unwrap();
+        io.write_bytes(0x720, &IID_IDIRECTINPUTDEVICE2A_BYTES)
+            .unwrap();
         let query_device2 = GuestCallFrame {
             return_address: 0,
             ecx: mouse,
@@ -16200,5 +16276,4 @@ mod injected_command_tests {
             ProviderReturn::U32(DI_OK)
         );
     }
-
 }

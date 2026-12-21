@@ -5021,7 +5021,9 @@ pub fn probe_file(
             println!("Stop: guest message queue empty; returned at an idle message-pump boundary.")
         }
         Ok(StopReason::WaitMessageIdle) => {
-            println!("Stop: WaitMessage reached; headless runtime has no asynchronous event source.")
+            println!(
+                "Stop: WaitMessage reached; headless runtime has no asynchronous event source."
+            )
         }
         Ok(StopReason::UnsupportedOpcode { address, opcode }) => println!(
             "Stop: unsupported opcode {opcode:#04x} at {address:#010x}; guest state preserved."
