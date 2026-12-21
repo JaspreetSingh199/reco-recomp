@@ -3828,8 +3828,36 @@ impl GuestCallRegistry {
                 Ok(ProviderReturn::U32(size))
             }
             InternalProvider::KernelGetVersion => {
-                // Compatibility profile: Windows NT 4.0 (4.0, build 1381).
+                // Compatibility profile: Windows 2000 (5.0, build 2195).
                 Ok(ProviderReturn::U32(0x0893_0005))
+            }
+            InternalProvider::KernelGetOEMCP => Ok(ProviderReturn::U32(437)),
+            InternalProvider::KernelGetCPInfo => {
+                let code_page = frame.arguments[0];
+                let output = frame.arguments[1];
+                if output == 0 {
+                    crt.last_error = 87;
+                    return Ok(ProviderReturn::U32(0));
+                }
+                if !matches!(code_page, 0 | 1 | 3 | 437 | 1252 | 65001) {
+                    crt.last_error = 87;
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let max_char_size: u32 = if code_page == 65001 { 4 } else { 1 };
+                let mut info = [0u8; 20];
+                info[..4].copy_from_slice(&max_char_size.to_le_bytes());
+                info[4] = b'?';
+                io.write_bytes(output, &info)
+                    .map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::KernelGetProcessVersion => {
+                let process_id = frame.arguments[0];
+                Ok(ProviderReturn::U32(if process_id == 0 || process_id == 1 {
+                    0x0004_0000
+                } else {
+                    0
+                }))
             }
             InternalProvider::KernelGetCurrentProcessId
             | InternalProvider::KernelGetCurrentThreadId => Ok(ProviderReturn::U32(1)),
@@ -6611,7 +6639,7 @@ impl GuestCallRegistry {
             }
             InternalProvider::UserGetDC => {
                 let hwnd = frame.arguments[0];
-                if !crt.window_proc.contains_key(&hwnd) {
+                if hwnd != 0 && !crt.window_proc.contains_key(&hwnd) {
                     return Ok(ProviderReturn::U32(0));
                 }
                 let handle = gdi_next_handle(crt);
@@ -6620,7 +6648,7 @@ impl GuestCallRegistry {
                     GdiObject::Dc(GdiDc {
                         bitmap: 0,
                         hwnd,
-                        is_window_dc: true,
+                        is_window_dc: hwnd != 0,
                         font: 0,
                         text_color: 0,
                         bk_color: 0x00ff_ffff,
@@ -6634,6 +6662,95 @@ impl GuestCallRegistry {
                 crt.gdi_objects.remove(&hdc);
                 crt.gdi_dc_brushes.remove(&hdc);
                 Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::UserGetSysColor => {
+                let index = frame.arguments[0];
+                let color = match index {
+                    0 => 0x00c8_c8c8, // COLOR_SCROLLBAR
+                    1 => 0x0000_0080, // COLOR_BACKGROUND
+                    2 => 0x00a6_caf0, // COLOR_ACTIVECAPTION
+                    3 => 0x0080_8080, // COLOR_INACTIVECAPTION
+                    4 => 0x00c0_c0c0, // COLOR_MENU
+                    5 => 0x00ff_ffff, // COLOR_WINDOW
+                    6 | 7 | 8 | 19 | 23 => 0x0000_0000,
+                    9 | 20 | 28 => 0x00ff_ffff,
+                    10 | 11 | 14 | 15 | 26 | 29 | 31 => 0x00c0_c0c0,
+                    12 | 13 | 16 | 17 | 18 | 27 | 30 => 0x0080_8080,
+                    21 => 0x0040_4040,
+                    22 => 0x00e3_e3e3,
+                    24 => 0x00e1_ffff,
+                    _ => 0,
+                };
+                Ok(ProviderReturn::U32(color))
+            }
+            InternalProvider::UserGetSysColorBrush => {
+                let index = frame.arguments[0];
+                if index > 31 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let handle = if let Some(handle) = crt.system_color_brushes.get(&index).copied() {
+                    handle
+                } else {
+                    let color = match index {
+                        0 => 0x00c8_c8c8,
+                        1 => 0x0000_0080,
+                        2 => 0x00a6_caf0,
+                        3 => 0x0080_8080,
+                        4 | 10 | 11 | 14 | 15 | 26 | 29 | 31 => 0x00c0_c0c0,
+                        5 | 9 | 20 | 28 => 0x00ff_ffff,
+                        6 | 7 | 8 | 19 | 23 => 0x0000_0000,
+                        12 | 13 | 16 | 17 | 18 | 27 | 30 => 0x0080_8080,
+                        21 => 0x0040_4040,
+                        22 => 0x00e3_e3e3,
+                        24 => 0x00e1_ffff,
+                        _ => 0,
+                    };
+                    let handle = gdi_next_handle(crt);
+                    crt.gdi_objects.insert(handle, GdiObject::Brush(color));
+                    crt.system_color_brushes.insert(index, handle);
+                    handle
+                };
+                Ok(ProviderReturn::U32(handle))
+            }
+            InternalProvider::UserRegisterWindowMessageA => {
+                let name_pointer = frame.arguments[0];
+                if name_pointer == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let name = read_guest_ascii(io, name_pointer)?;
+                if name.is_empty() {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                if let Some(id) = crt.registered_messages.get(&name).copied() {
+                    return Ok(ProviderReturn::U32(id));
+                }
+                if crt.next_registered_message > 0xffff {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let id = crt.next_registered_message;
+                crt.next_registered_message += 1;
+                crt.registered_messages.insert(name, id);
+                Ok(ProviderReturn::U32(id))
+            }
+            InternalProvider::UserRegisterClipboardFormatA => {
+                let name_pointer = frame.arguments[0];
+                if name_pointer == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let name = read_guest_ascii(io, name_pointer)?;
+                if name.is_empty() {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                if let Some(id) = crt.registered_clipboard_formats.get(&name).copied() {
+                    return Ok(ProviderReturn::U32(id));
+                }
+                if crt.next_clipboard_format > 0xffff {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let id = crt.next_clipboard_format;
+                crt.next_clipboard_format += 1;
+                crt.registered_clipboard_formats.insert(name, id);
+                Ok(ProviderReturn::U32(id))
             }
             InternalProvider::UserClientToScreen | InternalProvider::UserScreenToClient => {
                 let hwnd = frame.arguments[0];
