@@ -3317,6 +3317,48 @@ impl Cpu {
                         rd(0x004f_3dec)
                     );
                 }
+                if eip == 0x0043_1730 {
+                    let frame = self.state.esi;
+                    eprintln!(
+                        "GRAPHICS_MODE_INIT_ENTER frame={frame:#010x} d3d_driver_record={:#010x} d3d_interface={:#010x} mode_state={:#010x} selected={:#010x} slots=[{:#010x},{:#010x},{:#010x},{:#010x}]",
+                        rd(0x0063_2f98),
+                        rd(0x0063_33d8),
+                        rd(frame.wrapping_add(0x1f0)),
+                        rd(frame.wrapping_add(0x1f4)),
+                        rd(frame.wrapping_add(0x1fc)),
+                        rd(frame.wrapping_add(0x200)),
+                        rd(frame.wrapping_add(0x204)),
+                        rd(frame.wrapping_add(0x208))
+                    );
+                }
+                if eip == 0x0043_178c {
+                    let frame = self.state.esi;
+                    eprintln!(
+                        "GRAPHICS_MODE_INIT_RETURN frame={frame:#010x} d3d_driver_record={:#010x} d3d_interface={:#010x} mode_state={:#010x} selected={:#010x} slots=[{:#010x},{:#010x},{:#010x},{:#010x}] mode_object={:#010x}",
+                        rd(0x0063_2f98),
+                        rd(0x0063_33d8),
+                        rd(frame.wrapping_add(0x1f0)),
+                        rd(frame.wrapping_add(0x1f4)),
+                        rd(frame.wrapping_add(0x1fc)),
+                        rd(frame.wrapping_add(0x200)),
+                        rd(frame.wrapping_add(0x204)),
+                        rd(frame.wrapping_add(0x208)),
+                        rd(frame.wrapping_add(0x220))
+                    );
+                }
+                if matches!(eip, 0x0043_1790 | 0x0043_17a0 | 0x0043_17b0 | 0x0043_17c0) {
+                    let requested = match eip {
+                        0x0043_1790 => 0,
+                        0x0043_17a0 => 1,
+                        0x0043_17b0 => 2,
+                        _ => 3,
+                    };
+                    eprintln!(
+                        "GRAPHICS_MODE_COMMAND eip={eip:#010x} requested_index={requested} d3d_driver_record={:#010x} d3d_interface={:#010x}",
+                        rd(0x0063_2f98),
+                        rd(0x0063_33d8)
+                    );
+                }
                 if eip == 0x0043_04eb {
                     eprintln!(
                         "ZBD_FILES_DEFAULT this={:#010x} mode={:#010x}",
@@ -3645,7 +3687,7 @@ impl Cpu {
                     eip,
                     0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e520 | 0x42e530 | 0x42e535 | 0x42e5da | 0x42e602 | 0x42e4ad | 0x42e4d0 | 0x42eac0 | 0x42eada | 0x42eadd | 0x42eae5 | 0x42eaf9 | 0x42eb20 | 0x42ec80 | 0x42ec88 | 0x42edb0 | 0x42ee70 | 0x42ee7f | 0x42ee8f | 0x42eed0 | 0x42f006 | 0x42f019 | 0x417810 | 0x4179fc | 0x417a00
                         | 0x42e490 | 0x42e4d8 | 0x42e4e2 | 0x42e4e8 | 0x42e4fe | 0x42e512 | 0x42e520 | 0x42e5da | 0x430250 | 0x430277 | 0x4302a0
-                        | 0x430740 | 0x430751 | 0x431270 | 0x431282 | 0x431290 | 0x4312a2 | 0x4312b0 | 0x4312c2 | 0x4312d0 | 0x4312e2 | 0x4312f0 | 0x431302 | 0x431310 | 0x431322 | 0x430e77 | 0x430e83 | 0x4304eb | 0x430532 | 0x430563 | 0x43074c | 0x430769 | 0x430dfb | 0x431a3f | 0x41a6b8
+                        | 0x430740 | 0x430751 | 0x431270 | 0x431282 | 0x431290 | 0x4312a2 | 0x4312b0 | 0x4312c2 | 0x4312d0 | 0x4312e2 | 0x4312f0 | 0x431302 | 0x431310 | 0x431322 | 0x430e77 | 0x430e83 | 0x431730 | 0x43178c | 0x431790 | 0x4317a0 | 0x4317b0 | 0x4317c0 | 0x4304eb | 0x430532 | 0x430563 | 0x43074c | 0x430769 | 0x430dfb | 0x431a3f | 0x41a6b8
                         | 0x4303d1 | 0x4303ef | 0x43045b | 0x430466 | 0x430478 | 0x43052b
                         | 0x430551 | 0x43055d | 0x4308c0 | 0x430d80 | 0x430da2 | 0x430dde
                         | 0x430ee3 | 0x431730 | 0x4429d0 | 0x4429dc | 0x4429e2 | 0x4429e7
