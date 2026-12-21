@@ -12840,6 +12840,20 @@ mod tests {
             ProviderReturn::U32(0x8004_4065)
         );
         assert_eq!(io.read_u32(0x200).unwrap(), 0);
+
+        io.write_bytes(0x300, b"missing.avi\\0").unwrap();
+        io.write_u32(0x204, 0xdead_beef).unwrap();
+        let missing_frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![0x204, 0x300, u32::from_le_bytes(*b"vids"), 0, 0x10, 0],
+        };
+        assert_eq!(
+            registry.invoke(&identity, target, &missing_frame, &mut state).unwrap(),
+            ProviderReturn::U32(0x8004_406f)
+        );
+        assert_eq!(io.read_u32(0x204).unwrap(), 0);
         std::fs::remove_dir_all(root).unwrap();
     }
 
