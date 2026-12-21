@@ -3897,6 +3897,14 @@ fn gdi_blit(
         } else {
             surface.pitch as usize
         };
+        let row_bytes = (surface.width as usize)
+            .checked_mul(bpp_bytes)
+            .ok_or_else(|| DispatchError::GuestIo("GDI blit row size overflow".into()))?;
+        if surface.pixels == 0 || pitch < row_bytes {
+            return Err(DispatchError::GuestIo(
+                "GDI blit destination surface has invalid backing storage".into(),
+            ));
+        }
         let palette = crt.ddraw.palettes.get(&surface.palette);
         let mut rows = Vec::new();
         for y in y0..y1 {
@@ -3949,7 +3957,11 @@ fn gdi_blit(
                 .checked_mul(pitch)
                 .and_then(|value| value.checked_add(x0 as usize * bpp_bytes))
                 .ok_or_else(|| DispatchError::GuestIo("GDI blit destination offset overflow".into()))?;
-            io.write_bytes(surface.pixels + offset as u32, &row)
+            let address = surface
+                .pixels
+                .checked_add(offset as u32)
+                .ok_or_else(|| DispatchError::GuestIo("GDI blit destination address overflow".into()))?;
+            io.write_bytes(address, &row)
                 .map_err(DispatchError::GuestIo)?;
         }
     }
