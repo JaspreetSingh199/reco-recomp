@@ -335,7 +335,7 @@ Handler `0x00430740` is deliberately small:
 
 The manager's vtable is `0x004d09e0`; its slot `+0x58` points to `0x0042e520`. That method:
 
-- Calls `0x0042e990` and returns early if the result is zero.
+- Calls `0x0042e990` and returns early if the result is zero. This is a single-instance window guard: it calls `FindWindowA("RecoilClass", NULL)`; if a matching window exists, it restores/foregrounds that window and returns zero. If no matching window exists, it returns one and allows initialization to continue.
 - Performs resource and subsystem initialization.
 - Sets global `0x004f3ed0 = 1`.
 - Calls `0x004429d0` on the manager.
@@ -357,7 +357,7 @@ The six campaign handlers at `0x00431270` through `0x00431310` each:
 
 Commit `95410d3` adds:
 - `SINGLE_PLAYER_START_COMMAND_ENTER/DISPATCH` at `0x00430740` and `0x00430751`.
-- `DEFAULT_SCREEN_INIT_ENTER/CONFIG_CHECK/READY/EVENT_SLOT_STORED` around `0x0042e520) and the embedded-child assignment.
+- `DEFAULT_SCREEN_INIT_ENTER/INSTANCE_GUARD/READY/EVENT_SLOT_STORED` around `0x0042e520) and the embedded-child assignment.
 - `CAMPAIGN_MENU_COMMAND_ENTER/DISPATCH` for all six campaign commands.
 - `SCREEN_EVENT_REQUEST` and `SCREEN_EVENT_MANAGER_REFRESH_RETURN` around `0x0042e4d0) and its return from `0x0042e490`.
 
@@ -763,3 +763,6 @@ The fallback-screen gate in `0x0042eac0) calls `0x004630e0), which is a timer-dr
 - Intro update callback `0x0042eac0` queues fallback candidate `0x004f3e70) only when the timer-driven update returns zero.
 
 The existing `INITIAL_SCREEN_ANIMATION_GATE` diagnostic at `0x0042eae5) captures the helper return before the branch. The next retail trace should correlate that value with file-open logs for `fmv.zrd`, the initial screen acceptance callback, and the fallback type-3 event. A zero result can mean no controller or a completed controller; distinguish those by observing the child `+0x1c) pointer and the FMV resource initialization path.
+
+
+The runtime diagnostic formerly called `DEFAULT_SCREEN_CONFIG_CHECK` has been renamed `DEFAULT_SCREEN_INSTANCE_GUARD` to reflect the actual FindWindowA check. Its result is captured at `0x0042e535), immediately after `0x0042e990) returns. A zero result means an existing `RecoilClass` window was found and the initial-screen initializer intentionally returned early; it is not evidence of a failed graphics/configuration check.
