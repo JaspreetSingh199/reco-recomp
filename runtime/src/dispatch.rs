@@ -4132,6 +4132,10 @@ fn initial_message_window(crt: &CrtState) -> Option<u32> {
     top_level.first().copied()
 }
 
+fn window_trace_enabled() -> bool {
+    std::env::var_os("RECOIL_WINDOW_TRACE").is_some()
+}
+
 fn seed_synthetic_messages(crt: &mut CrtState) {
     if crt.synthetic_messages_sent {
         return;
@@ -4140,6 +4144,16 @@ fn seed_synthetic_messages(crt: &mut CrtState) {
     let Some(hwnd) = initial_message_window(crt) else {
         return;
     };
+    if window_trace_enabled() {
+        let style = crt.window_style.get(&hwnd).copied().unwrap_or(0);
+        let menu = crt.window_menu.get(&hwnd).copied().unwrap_or(0);
+        let visible = crt.window_visible.get(&hwnd).copied().unwrap_or(false);
+        let proc = crt.window_proc.get(&hwnd).copied().unwrap_or(0);
+        eprintln!(
+            "STARTUP_WINDOW_TARGET hwnd={hwnd:#010x} wndproc={proc:#010x} style={style:#010x} visible={} menu={menu:#010x}",
+            visible as u8
+        );
+    }
     let visible = crt.window_visible.get(&hwnd).copied().unwrap_or(false);
     let (left, top, right, bottom) = crt
         .window_rect
@@ -10220,6 +10234,11 @@ impl GuestCallRegistry {
                 let Some(&proc_address) = crt.window_proc.get(&hwnd) else {
                     return Ok(ProviderReturn::U32(0));
                 };
+                if window_trace_enabled() {
+                    eprintln!(
+                        "WINDOW_DISPATCH hwnd={hwnd:#010x} msg={message:#06x} wparam={wparam:#010x} lparam={lparam:#010x} wndproc={proc_address:#010x}"
+                    );
+                }
                 if (0x7ffe_0000..0x7fff_0000).contains(&proc_address) {
                     return Err(DispatchError::GuestIo(format!(
                         "DispatchMessageA window procedure {proc_address:#010x} is synthetic"
