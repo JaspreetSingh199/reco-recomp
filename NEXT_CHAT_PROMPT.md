@@ -3028,10 +3028,11 @@ The type library's string pool also contains `RequestChannelList`, `RequestUserI
 
 IChat slots `+0x10` and `+0x14` are the connection/bootstrap operations:
 
-- Slot `+0x10` is wrapper `0x10002749`; it allocates the `0x65c0`-byte inner object through constructor `0x10006358`, stores it at interface `this+0x0c`, then calls inner slot `+0x20` / target `0x10006a99`. That target formats the `verchk`, `lobcount`, and `whereto` protocol messages, matching the `RequestServerList` method name in the type library.
-- Slot `+0x14` is wrapper `0x10002837`; it initializes/replaces the inner object and calls inner slot `+0x24` / target `0x100069a9`. That target formats the `CVERS`, `PASS`, `NICK`, `USER`, `verchk`, and `SETOPT` handshake messages, matching `RequestConnection`.
+- Slot `+0x10` is wrapper `0x10002749`; it accepts five explicit arguments, allocates the `0x65c0`-byte inner object through constructor `0x10006358`, stores it at interface `this+0x0c`, then calls inner slot `+0x20` / target `0x10006a99` with four arguments. That target formats the `verchk`, `lobcount`, and `whereto` protocol messages, matching `RequestServerList`.
+- Slot `+0x14` is wrapper `0x10002837`; it accepts three explicit arguments, initializes/replaces the inner object, and calls inner slot `+0x24` / target `0x100069a9`. That target formats the `CVERS`, `PASS`, `NICK`, `USER`, `verchk`, and `SETOPT` handshake messages, matching `RequestConnection`.
+- Slot `+0x18` / wrapper `0x100028a5` accepts two explicit arguments and sends LIST (`RequestChannelList`). Slot `+0x58` / wrapper `0x10002ada` accepts one explicit argument and sends USERIP (`RequestUserIP`).
 
-Constructor `0x10006358` installs inner vtable `0x1001b5a0`. The method signatures and exact ownership/cleanup behavior still need typelib descriptor confirmation. The other mapped inner targets are Chat operations: `0x10006ba9` sends LIST / RequestChannelList, and `0x100077bc` sends USERIP / RequestUserIP.
+Constructor `0x10006358` installs inner vtable `0x1001b5a0`. Parameter types, pointer ownership, and exact cleanup behavior still need typelib descriptor confirmation.
 
 ### IChatEvent connection-point contract
 
