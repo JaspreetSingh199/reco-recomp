@@ -347,11 +347,11 @@ The child object at `0x004f3e48` has vtable `0x004d0b18`; its slot `+0x0c` callb
 
 The six campaign handlers at `0x00431270` through `0x00431310` each:
 
-- Read the child object at window offset `+0x1d8` (manager child `0x004f3e80)).
-- Call `0x0042e4d0` with a campaign selector value 1 through 6.
-- Pass that child object as the event object argument.
+- Read the frame object's `+0x1d8` option field (the **Use ZBD Files** boolean).
+- Call `0x0042e4d0` with a campaign selector value 1 through 6 and that mode flag.
+- The campaign screen object `0x004f3e80` is a separate embedded child of the screen manager.
 
-`0x0042e4d0` first runs the manager update path at `0x0042e490`, then stores argument 3 in manager `+0x14c` and calls the campaign-state setter at `0x00417770` on global object `0x004f0cc0`. That setter writes the campaign selector (argument 1) to global `+0xdc` (`0x004f0d9c`) and the event object (argument 4) to global `+0xe0` (`0x004f0da0`). The precise downstream mission-load sequence still needs analysis.
+`0x0042e4d0` first runs the manager update path at `0x0042e490`, then stores argument 3 in manager `+0x14c` and calls the campaign-state setter at `0x00417770` on global object `0x004f0cc0`. That setter writes the campaign selector (argument 1) to global `+0xdc` (`0x004f0d9c`) and the ZBD-files mode flag (argument 2) to global `+0xe0` (`0x004f0da0`). The precise downstream mission-load sequence still needs analysis.
 
 ### New trace instrumentation
 
@@ -366,7 +366,7 @@ This trace can now distinguish the normal Start command, multiplayer command, an
 
 The post-call state fields for the campaign singleton are:
 - `0x004f0d9c` (`0x004f0cc0 + 0xdc`): campaign selector 1–6, written by `0x00417770` from its first stack argument.
-- `0x004f0da0` (`0x004f0cc0 + 0xe0`): campaign event object pointer, written by `0x00417770` from its second stack argument.
+- `0x004f0da0` (`0x004f0cc0 + 0xe0`): **Use ZBD Files** mode flag, written by `0x00417770` from its second stack argument. This is a boolean, not a pointer.
 
 Commit `4ffecd0` adds `CAMPAIGN_STATE_UPDATED` at `0x0042e512) to log both fields after the setter returns, along with the event object's vtable and manager screen/pending state. This is a post-call guest-memory observation; no state is synthesized.
 
@@ -385,7 +385,7 @@ The two candidate screens have distinct acceptance callbacks:
 - `0x004f3e70` (manager `+0x1c8`, vtable `0x004d0af0`) accepts through `0x0042eb20`.
 - `0x004f3e80` (manager `+0x1d8`, vtable `0x004d0b68`) accepts through `0x0042edb0`.
 
-The `0x0042edb0` callback for `0x004f3e80` reads the campaign selector from global `0x004f0d9c). If its local selector field at object `+4` is unset, it copies the global selector there. It then calls `0x0042ecb0`, which checks global event-object pointer `0x004f0da0` and builds additional campaign-specific resource/config state when present. Its normal path returns EAX=1.
+The `0x0042edb0` callback for `0x004f3e80` reads the campaign selector from global `0x004f0d9c). If its local selector field at object `+4` is unset, it copies the global selector there. It then calls `0x0042ecb0`, which checks the ZBD-files mode flag `0x004f0da0` and builds the corresponding campaign-specific resource/config state when enabled. Its normal path returns EAX=1.
 
 The campaign screen object's vtable slot `+0x10` is `0x0042ee70`. It checks object state at `+0x28), calls helper `0x004630e0` when appropriate, and on the eligible path queues manager child `+0x208 = 0x004f3eb0` through `0x00443160`.
 
@@ -576,3 +576,35 @@ The game-screen path contains several resource-manager layers before the actual 
 - `KERNEL_CREATE_FILE` / `KERNEL_CREATE_FILE_MISSING` for `CreateFileA`.
 
 Set `RECOIL_FILE_TRACE=1` to enable them. Successful records include the guest path, access/mode/disposition and resolved host path. This should expose whether the `M1` resource group, `m1.gs`/ `m1_zbd.gs`, `.zmap`, or the named ZRD resources are actually opened, and which first path fails. It is opt-in to avoid flooding normal startup logs.
+
+
+## MYMENU command IDs and default ZBD mode — resource analysis, 2026-12-21
+
+The retail PE's named `MYMENU` RT_MENU resource was parsed. Relevant entries:
+
+| Menu | Label | Command ID |
+|---|---|---:|
+| Game | Start | `0x0068` |
+| Game | Multi Player Start | `0x9c53` |
+| Game | Westwood Online... | `0x9c7e` |
+| Campaigns | C1: Island Storm | `0x9c55` |
+| Campaigns | C2: Dust and Metal | `0x9c56` |
+| Campaigns | C3: Thermal Meltdown | `0x9c57` |
+| Campaigns | C4: Poison Valley | `0x9c58` |
+| Campaigns | C5: Cold Kill Chaos | `0x9c59` |
+| Campaigns | C6: Network Showdown | `0x9c5a` |
+| Campaigns | Use ZBD Files | `0x9c6b` |
+| Campaigns | Use ZBD Textures | `0x9c7b` |
+
+The menu-owning frame constructor at `0x004303d0` initializes **Use ZBD Files = 1** at `0x004304e5` and copies it to game-state global `0x004f0da0` at `0x0043055d`. The texture-mode global `0x004e073c` is statically initialized to 1; the frame constructor reads it at `0x0043052b` and checks menu item `0x9c7b` accordingly. Both ZBD options are enabled by default.
+
+Do **not** inject `0x9c6b` or `0x9c7b` in the default test sequence: both are toggles, and issuing them from the default-on state would turn the ZBD modes off. The campaign handler passes the frame's `+0x1d8` ZBD-files boolean to `0x00417770`; `0x00417810` then selects `m%d_zbd.gs` when that flag is 1, otherwise `m%d.gs`.
+
+The route-flag stores are now better understood:
+- `0x00430747) belongs to Game → Start (`0x68`) and clears the route flag for the normal single-player path.
+- `0x00430df4) belongs to Multi Player Start (`0x9c53`) and sets the route flag for the network path.
+- `0x00431a38) belongs to Westwood Online... (`0x9c7e`) and sets the route flag for the online path.
+- `0x00430760) is command ID `0x9c51`, not present in the parsed `MYMENU`; its user-visible role remains unknown.
+- `0x0041a6b1) is a later in-game route transition.
+
+This confirms the first single-player probe sequence should remain `0x68`, then `0x9c55` after fallback menu object `0x004f3e70` becomes active. Leave both ZBD modes at their retail defaults.
