@@ -2977,3 +2977,13 @@ CI run #183 (`50742279417`) passed: formatting, release build, and 99 tests (0 f
 - Latest handoff update: this checkpoint's documentation commit follows the code commit. Local checkout status remains unknown because the PC has not been available.
 - The static default-route path is now mapped as initial intro object `0x004f3e48) -> FMV/animation gate -> fallback object `0x004f3e70) when route flag is zero, or campaign object `0x004f3e80) when nonzero. The manager's type-1/type-2/type-3 consumer and transition callbacks are fully mapped statically.
 - Next useful work is not another generic UI shim. It is to keep the local probe precise: confirm the `RecoilClass` FindWindow result, default-screen instance guard, intro resource/controller initialization, animation-gate return, type-3 candidate acceptance, and stack store. No retail execution or visible-menu result is claimed.
+
+
+### Second default-screen gate instrumented
+
+The retail method `0x0042e520) has two separate early gates:
+
+1. `0x0042e990) single-instance guard: `FindWindowA("RecoilClass", NULL)`. Existing window -> restore/foreground and return zero; no existing window -> return one.
+2. After resource/subsystem setup, helper `0x004c5d44` is called. Its return is tested at `0x0042e5cb). Zero exits at `0x0042e5cf`; nonzero continues at `0x0042e5da), sets `0x004f3ed0), and eventually stores the embedded intro candidate at manager `+0xc4).
+
+Commit `f736c14cc8d29bf55bb019b40065c4e9d62c5db6` adds `DEFAULT_SCREEN_RESOURCE_GATE` at `0x0042e5cb` so the local trace can distinguish a failed resource gate from an existing-instance short circuit. The helper at `0x004c5d44` is not yet semantically named; keep it as an observed gate until separately resolved.
