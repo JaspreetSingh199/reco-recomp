@@ -3500,12 +3500,20 @@ impl GuestCallRegistry {
                 let removed = crt.hooks.remove(&frame.arguments[0]).is_some();
                 Ok(ProviderReturn::U32(u32::from(removed)))
             }
-            InternalProvider::UserFindWindowA => Ok(ProviderReturn::U32(find_window_a(
-                crt,
-                io,
-                frame.arguments[0],
-                frame.arguments[1],
-            )?)),
+            InternalProvider::UserFindWindowA => {
+                let hwnd = find_window_a(
+                    crt,
+                    io,
+                    frame.arguments[0],
+                    frame.arguments[1],
+                )?;
+                eprintln!(
+                    "FINDWINDOWA class_ptr={:#010x} title_ptr={:#010x} result={hwnd:#010x}",
+                    frame.arguments[0],
+                    frame.arguments[1]
+                );
+                Ok(ProviderReturn::U32(hwnd))
+            }
             InternalProvider::UserLoadIconA | InternalProvider::UserLoadCursorA => {
                 let handle = crt.next_object_handle;
                 crt.next_object_handle = crt.next_object_handle.saturating_add(4);
