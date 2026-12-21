@@ -4113,7 +4113,7 @@ fn initial_message_window(crt: &CrtState) -> Option<u32> {
     let mut top_level = crt.window_proc.keys().copied().filter(|hwnd| {
         crt.window_style
             .get(hwnd)
-            .is_none_or(|style| style & 0x4000_0000 == 0)
+            .is_none_or(|style| *style & 0x4000_0000 == 0)
     }).collect::<Vec<_>>();
     if top_level.is_empty() {
         return crt.window_proc.keys().next().copied();
