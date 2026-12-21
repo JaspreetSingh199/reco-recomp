@@ -5473,3 +5473,5 @@ Do not claim menu boot until those runtime conditions and the visible menu are c
 - `74d22b94f5b5dc5c4c06967c685348d1180f633f` — fix the new AVI/MCI provider tests to call `invoke_with_io` for providers that read/write guest memory. This was caught during source audit; tests remain unexecuted.
 
 - `e692e3bb52549ede4933f2434498308cb64cfa49` — correct the missing-AVI test fixture to use a real NUL terminator rather than a literal backslash-zero sequence.
+
+- `c3426a5ee5a4787f94bd610968b2e84476d49bb8` — update the retail menu boot document with the extracted native DLL set. `MSVCRT.DLL` from `REDIST.tar.gz` matches the known retail SHA-256 `e11e3ede579dddca1f8b7507d51f4ec13bcb419b1ab9b6e993fb7acfe5200553`; MFC42 and MSVCP50 are extracted from data1.cab. The Fish probe command now points at the reconstructed `system32/` folder.
