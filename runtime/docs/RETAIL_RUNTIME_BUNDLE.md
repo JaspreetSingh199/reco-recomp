@@ -97,7 +97,7 @@ The following PE headers were read from the extracted binaries. These are prefer
 | MSVCP50.DLL | `0x780c0000` | `0x0008d000` | `0x780c0000–0x7814d000` |
 | WS2_32.DLL | `0x7a000000` | `0x00012000` | `0x7a000000–0x7a012000` |
 | A3DAPI.DLL | `0x10000000` | `0x00035000` | `0x10000000–0x10035000` |
-| DDRAW.DLL | `0xbaaa0000` | `0x00053000` | `0xbaaa0000–0xbaaa53000` |
-| DSOUND.DLL | `0xbeaf0000` | `0x00024000` | `0xbeaf0000–0xbeaf24000` |
+| DDRAW.DLL | `0xbaaa0000` | `0x00053000` | `0xbaaa0000–0xbaaf3000` |
+| DSOUND.DLL | `0xbeaf0000` | `0x00024000` | `0xbeaf0000–0xbeb14000` |
 
 These preferred intervals are mutually non-overlapping in the sampled set and do not overlap Recoil.exe. This is encouraging for the current fixed-base native-module loader, which does not yet perform general base relocations. The complete module set and every additional dependency must still be checked before mapping. The interval endpoints above are exclusive.
