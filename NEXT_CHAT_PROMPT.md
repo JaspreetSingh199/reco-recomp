@@ -2311,7 +2311,7 @@ Static scan of the retail PE found five writes to route flag `0x004f3df4`:
 - `0x00430747` (next EIP `0x0043074c`): command `0x68`, clears route flag and secondary flag `0x004f3ea8`, then calls manager processing.
 - `0x00430760` (next EIP `0x00430769`): MFC command `0x9c51`, sets route flag then jumps to handler `0x00430770`.
 - `0x00430df4` (next EIP `0x00430dfb`): command `0x9c53`, DirectPlay/COM handler, sets route and secondary flags.
-- `0x00431a38` (next EIP `0x00431a3f`): later UI/event path, sets route and secondary flags before `0x0043efe0`.
+- `0x00431a38` (next EIP `0x00431a3f`): Westwood Online command `0x9c7e`, sets route and secondary flags before `0x0043efe0`.
 - `0x0041a6b1` (next EIP `0x0041a6b8`): later UI/event path, sets route flag before `0x00433710`.
 
 MFC `WM_COMMAND` map around `0x004d0c10`:
