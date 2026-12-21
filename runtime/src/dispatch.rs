@@ -12477,10 +12477,17 @@ mod tests {
             argument_base: 0,
             arguments: Vec::new(),
         };
+        let mut state = CrtState::default();
         let first = registry
-            .invoke(&identity, registration.address.0, &frame, &mut CrtState::default())
+            .invoke(&identity, registration.address.0, &frame, &mut state)
             .unwrap();
-        assert!(matches!(first, ProviderReturn::U32(_)));
+        let second = registry
+            .invoke(&identity, registration.address.0, &frame, &mut state)
+            .unwrap();
+        let (ProviderReturn::U32(first), ProviderReturn::U32(second)) = (first, second) else {
+            panic!("timeGetTime must return DWORD values");
+        };
+        assert!(second >= first);
     }
 
     #[test]
