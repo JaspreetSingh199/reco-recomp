@@ -5218,6 +5218,11 @@ fn load_native_module(
             exports.insert(name, va);
         }
     }
+    for (ordinal, rva) in module_pe.export_ordinals()? {
+        if let Some(va) = base.checked_add(rva) {
+            exports.insert(Pe::export_ordinal_key(ordinal), va);
+        }
+    }
     module_exports.insert(base, exports);
     let entrypoint = module_mapped.entrypoint_va;
     mapped.add_module(module_mapped)?;
