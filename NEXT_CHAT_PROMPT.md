@@ -3098,3 +3098,18 @@ New static analysis from the uploaded retail Recoil.exe is documented in `runtim
 - The event sink vtable at `0x004d1c90` has 3 IUnknown entries plus 30 code pointers (`+0x0c` through `+0x80`). The prior 29-callback count was off by one. The 30 method names from the IChatEvent type-library declaration are now positionally aligned to those 30 slots in `runtime/docs/WOLAPI_DIALOG_REACHABILITY.md`; the final OnSquadInfo slot is `+0x80` / `0x00441a00`. Parameter types, pointer ownership, and callback semantics remain unverified.
 
 Static only: the menu resource label and command-map route are established, but this does not prove the item is enabled in a particular running state or that the runtime reaches it. Next investigate the command-map owner/state, the MFC virtual call inside `0x0043efe0`, and all 30 callback signatures.
+
+
+## WOL dialog virtual dispatch — static update, 2026-12-21
+
+The previously unresolved indirect call inside `0x0043efe0` is now identified as MFC `CDialog::DoModal()`:
+
+- `0x0043d740` constructs the first dialog with resource ID `0x9a` and vtable `0x004d1bb8`; its pointer is stored in global `0x00538568`.
+- At `0x0043f068`, Recoil calls vtable offset `+0xc0`. The slot at `0x004d1c78` points to thunk `0x004c5a6e`, which jumps through MFC42 IAT slot `0x004cc3f8` (import RVA `0x000cc3f8`), ordinal 2514.
+- MFC42 ordinal 2514 is `?DoModal@CDialog@@UAEHXZ`, i.e. `CDialog::DoModal()`. Reference: https://github.com/vivisect/vivisect/blob/master/PE/ordlookup/mfc42.py.
+- Therefore `0x0043efe0` constructs the resource-`0x9a` WOL dialog and invokes its modal loop through the virtual `CDialog::DoModal()` slot.
+- It also constructs a second object via `0x00442220`, resource ID `0x9d`, vtable `0x004d1ed0`; its exact semantic role remains unresolved.
+
+The final sink target `0x00441a00` is `mov eax,[0x004cc2b0]; ret`; the referenced DWORD is `0x8000108a`. It does not read ECX or stack arguments. Treat this as a no-argument status-returning stub candidate, not as independent proof of the `OnSquadInfo` semantic mapping. The 30-name positional alignment remains provisional pending type-library FUNCDESC/signature confirmation.
+
+Detailed evidence is in `runtime/docs/WOLAPI_DIALOG_REACHABILITY.md` (commit `47a470352ac38121ef62cce9f620dc34909e7250`). Static analysis only; no local runtime or visible-menu claim.
