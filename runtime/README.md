@@ -37,6 +37,7 @@ Enable focused diagnostics when investigating the retail startup path:
 ```fish
 set -lx RECOIL_API_TRACE 1
 set -lx RECOIL_EIP_TRACE 1
+set -lx RECOIL_DDRAW_METHOD_TRACE 1
 cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe \
   --max-steps 2000000 \
   --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll" \
@@ -118,5 +119,6 @@ The bootstrap runtime now provides a deliberately narrow DirectInput 5-compatibl
 - `CreateDevice` supports the retail System Keyboard and System Mouse GUIDs.
 - Device setup supports the observed `QueryInterface` upgrade to `IDirectInputDevice2A`, `SetCooperativeLevel`, `SetProperty(DIPROP_BUFFERSIZE)`, `SetDataFormat`, `Acquire`/`Unacquire`, `Poll`, `GetDeviceData`, and `GetDeviceState` calls.
 - Headless input is intentionally empty: buffered input reports zero events and device-state buffers are zeroed. No host keyboard/mouse forwarding is implemented.
+- `GetDeviceData`, `GetDeviceState`, and `Poll` return `DIERR_NOTACQUIRED` until the device has been acquired; rejected calls preserve the caller's output state/count.
 
-This is not full DirectInput compatibility. Device enumeration, force feedback/effects, arbitrary device GUIDs, host input delivery, and unobserved methods remain unsupported. Set `RECOIL_DINPUT_TRACE=1` to log DirectInput object and device creation.
+This is not full DirectInput compatibility. Device enumeration, force feedback/effects, arbitrary device GUIDs, host input delivery, and unobserved methods remain unsupported. Set `RECOIL_DINPUT_TRACE=1` to log DirectInput object and device creation. Set `RECOIL_DDRAW_METHOD_TRACE=1` to log DirectDraw interface/surface method indices and guest arguments during graphics initialization.
