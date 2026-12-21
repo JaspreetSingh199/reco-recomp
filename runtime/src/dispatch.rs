@@ -3757,13 +3757,19 @@ impl GuestCallRegistry {
                 }
                 let begin = io.read_u32(begin_pointer).map_err(DispatchError::GuestIo)?;
                 let mut end = io.read_u32(end_pointer).map_err(DispatchError::GuestIo)?;
-                if begin == 0 || end < begin || (end - begin) % 4 != 0 {
+                // The retail CRT accepts an initially empty DLL onexit table:
+                // both pointers are null until the first callback is registered.
+                // A half-initialized pair is malformed and must not be repaired
+                // by guessing which pointer the caller intended.
+                if (begin == 0) != (end == 0) || end < begin || (end - begin) % 4 != 0 {
                     return Ok(ProviderReturn::U32(0));
                 }
                 let used = end - begin;
-                let capacity = io
-                    .allocation_size(begin)
-                    .map_err(DispatchError::GuestIo)?;
+                let capacity = if begin == 0 {
+                    0
+                } else {
+                    io.allocation_size(begin).map_err(DispatchError::GuestIo)?
+                };
                 if used > capacity {
                     return Ok(ProviderReturn::U32(0));
                 }
@@ -3784,9 +3790,11 @@ impl GuestCallRegistry {
                     if new_begin == 0 {
                         return Ok(ProviderReturn::U32(0));
                     }
-                    let old_callbacks = io
-                        .read_bytes(begin, used as usize)
-                        .map_err(DispatchError::GuestIo)?;
+                    let old_callbacks = if used == 0 {
+                        Vec::new()
+                    } else {
+                        io.read_bytes(begin, used as usize).map_err(DispatchError::GuestIo)?
+                    };
                     io.write_bytes(new_begin, &old_callbacks)
                         .map_err(DispatchError::GuestIo)?;
                     let new_end = new_begin.checked_add(used).ok_or_else(|| {
@@ -3796,7 +3804,9 @@ impl GuestCallRegistry {
                         .map_err(DispatchError::GuestIo)?;
                     io.write_u32(end_pointer, new_end)
                         .map_err(DispatchError::GuestIo)?;
-                    io.free(begin).map_err(DispatchError::GuestIo)?;
+                    if begin != 0 {
+                        io.free(begin).map_err(DispatchError::GuestIo)?;
+                    }
                     end = new_end;
                 }
                 io.write_u32(end, callback).map_err(DispatchError::GuestIo)?;
@@ -10450,6 +10460,93 @@ mod tests {
         assert_eq!(io.read_u32(new_begin + 4).unwrap(), 0x0040_5678);
         assert_eq!(io.read_u32(new_begin + 8).unwrap(), callback);
         assert!(io.allocation_size(old_begin).is_err());
+    }
+
+    #[test]
+    fn dllonexit_initializes_null_table_before_appending_callback() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            ImportSymbol::Name("__dllonexit".into()),
+        );
+        let target = registry.target_address(&identity).unwrap();
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x200],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        let begin_pointer = 0x40;
+        let end_pointer = 0x44;
+        io.write_u32(begin_pointer, 0).unwrap();
+        io.write_u32(end_pointer, 0).unwrap();
+        let callback = 0x0040_7890;
+        let frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![callback, begin_pointer, end_pointer],
+        };
+
+        let result = registry
+            .invoke_with_io(
+                &identity,
+                target,
+                &frame,
+                &mut CrtState::default(),
+                &mut io,
+            )
+            .unwrap();
+
+        assert_eq!(result, ProviderReturn::U32(callback));
+        let begin = io.read_u32(begin_pointer).unwrap();
+        let end = io.read_u32(end_pointer).unwrap();
+        assert_ne!(begin, 0);
+        assert_eq!(end, begin + 4);
+        assert_eq!(io.read_u32(begin).unwrap(), callback);
+        assert_eq!(io.allocation_size(begin).unwrap(), 0x80);
+    }
+
+    #[test]
+    fn dllonexit_rejects_half_initialized_table_without_mutating_pointers() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            ImportSymbol::Name("__dllonexit".into()),
+        );
+        let target = registry.target_address(&identity).unwrap();
+
+        for (begin, end) in [(0, 0x1000), (0x1000, 0)] {
+            let mut io = WritableTestIo {
+                bytes: vec![0; 0x200],
+                allocations: BTreeMap::new(),
+                next_allocation: 0x1000,
+            };
+            io.write_u32(0x40, begin).unwrap();
+            io.write_u32(0x44, end).unwrap();
+            let frame = GuestCallFrame {
+                return_address: 0x0040_1000,
+                ecx: 0,
+                argument_base: 0,
+                arguments: vec![0x0040_7890, 0x40, 0x44],
+            };
+
+            let result = registry
+                .invoke_with_io(
+                    &identity,
+                    target,
+                    &frame,
+                    &mut CrtState::default(),
+                    &mut io,
+                )
+                .unwrap();
+
+            assert_eq!(result, ProviderReturn::U32(0));
+            assert_eq!(io.read_u32(0x40).unwrap(), begin);
+            assert_eq!(io.read_u32(0x44).unwrap(), end);
+            assert!(io.allocations.is_empty());
+        }
     }
 
     #[test]
