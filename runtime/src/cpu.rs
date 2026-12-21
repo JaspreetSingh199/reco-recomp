@@ -100,16 +100,16 @@ impl GuestMemory {
         let cmdline_end = cmdline_offset
             .checked_add(command_line_bytes.len())
             .ok_or("CRT command line length overflow")?;
-        if cmdline_end >= crt.len() {
-            return Err("guest command line does not fit in CRT data region".into());
+        let argv_offset = usize::try_from(CRT_ARGV_GUEST_ADDRESS - CRT_DATA_BASE)
+            .map_err(|_| "CRT argv offset overflow")?;
+        if cmdline_end >= argv_offset {
+            return Err("guest command line overlaps the CRT argv table".into());
         }
         crt[cmdline_offset..cmdline_end].copy_from_slice(command_line_bytes);
         let acmdln_offset = usize::try_from(CRT_ACMDLN_GUEST_ADDRESS - CRT_DATA_BASE)
             .map_err(|_| "CRT _acmdln offset overflow")?;
         crt[acmdln_offset..acmdln_offset + 4]
             .copy_from_slice(&CRT_CMDLINE_GUEST_ADDRESS.to_le_bytes());
-        let argv_offset = usize::try_from(CRT_ARGV_GUEST_ADDRESS - CRT_DATA_BASE)
-            .map_err(|_| "CRT argv offset overflow")?;
         crt[argv_offset..argv_offset + 4].copy_from_slice(&CRT_CMDLINE_GUEST_ADDRESS.to_le_bytes());
         let env_offset = usize::try_from(CRT_ENV_GUEST_ADDRESS - CRT_DATA_BASE)
             .map_err(|_| "CRT env offset overflow")?;
@@ -4740,6 +4740,24 @@ mod tests {
             cpu.read_guest_u32(CRT_ACMDLN_GUEST_ADDRESS).unwrap(),
             CRT_CMDLINE_GUEST_ADDRESS
         );
+        assert_eq!(
+            cpu.read_guest_u32(CRT_ARGV_GUEST_ADDRESS).unwrap(),
+            CRT_CMDLINE_GUEST_ADDRESS
+        );
+        assert_eq!(cpu.read_guest_u32(CRT_ARGV_GUEST_ADDRESS + 4).unwrap(), 0);
+        assert_eq!(cpu.read_guest_u32(CRT_ENV_GUEST_ADDRESS).unwrap(), 0);
+    }
+
+    #[test]
+    fn guest_command_line_cannot_overlap_the_crt_argv_table() {
+        let mapped = image(&[0x90]);
+        let too_long = "x".repeat(
+            usize::try_from(CRT_ARGV_GUEST_ADDRESS - CRT_CMDLINE_GUEST_ADDRESS).unwrap(),
+        );
+
+        let error = Cpu::new_with_command_line(&mapped, 0x7fff_f000, &too_long)
+            .unwrap_err();
+        assert!(error.contains("overlaps the CRT argv table"));
     }
 
     fn dispatch_image(iat_target: u32) -> MappedImage {
