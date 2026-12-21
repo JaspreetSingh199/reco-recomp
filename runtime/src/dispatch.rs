@@ -80,6 +80,7 @@ pub enum InternalProvider {
     CrtControlFp,
     CrtInitTerm,
     CrtGetMainArgs,
+    MfcGetModuleState,
     NativeGuest,
     UnimplementedTrap,
     KernelTlsAlloc,
@@ -543,6 +544,8 @@ pub struct VirtualRegion {
 pub struct CrtState {
     /// Main-thread COM apartment initialization reference count.
     pub com_init_count: u32,
+    /// Stable guest storage for MFC42's process-local base AFX_MODULE_STATE.
+    pub mfc_base_module_state: Option<u32>,
     pub app_type: Option<CrtAppType>,
     pub user_math_error_handler: Option<u32>,
     /// x87 control word used by the observed MSVCRT _controlfp path.
@@ -672,6 +675,7 @@ impl Default for CrtState {
     fn default() -> Self {
         Self {
             com_init_count: 0,
+            mfc_base_module_state: None,
             app_type: None,
             user_math_error_handler: None,
             fp_control_word: 0x0009_001f,
@@ -4468,6 +4472,35 @@ impl GuestCallRegistry {
                     return Ok(ProviderReturn::U32(0x8004_01f0)); // CO_E_NOTINITIALIZED
                 }
                 Ok(ProviderReturn::U32(0x8004_0154)) // REGDB_E_CLASSNOTREG
+            }
+            InternalProvider::MfcGetModuleState => {
+                // MFC42's AfxGetModuleState returns the active thread override,
+                // falling back to its process-local _afxBaseModuleState. The
+                // bootstrap currently models the single-thread base state.
+                // This is deliberately an overallocated guest backing store,
+                // not a claim about sizeof(AFX_MODULE_STATE).
+                const STORAGE_BYTES: u32 = 0x1100;
+                let state = match crt.mfc_base_module_state {
+                    Some(address) => address,
+                    None => {
+                        let address = io
+                            .allocate_aligned(STORAGE_BYTES, 4)
+                            .map_err(DispatchError::GuestIo)?;
+                        // MFC42's shared base-state constructor starts as a DLL
+                        // module, sets the linked MFC version, and enables user
+                        // control. The Recoil global initializer subsequently
+                        // writes m_bDLL=FALSE and m_dwVersion=0x421 itself.
+                        io.write_u32(address + 0x14, 1)
+                            .map_err(DispatchError::GuestIo)?;
+                        io.write_u32(address + 0x38, 1)
+                            .map_err(DispatchError::GuestIo)?;
+                        io.write_u32(address + 0x1040, 0x421)
+                            .map_err(DispatchError::GuestIo)?;
+                        crt.mfc_base_module_state = Some(address);
+                        address
+                    }
+                };
+                Ok(ProviderReturn::GuestPointer(state))
             }
             InternalProvider::CrtSetAppType => {
                 let value = *frame
@@ -11332,6 +11365,17 @@ pub fn register_bootstrap_ddraw(registry: &mut GuestCallRegistry) -> Result<(), 
     Ok(())
 }
 
+pub fn register_bootstrap_mfc42(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    registry.register_internal(
+        ImportIdentity::new("MFC42.dll", ImportSymbol::Ordinal(1168)),
+        ProviderRegistration {
+            address: GuestFunctionAddress(0x7ffe_09a0),
+            convention: CallingConvention::Stdcall { argument_count: 0 },
+            implementation: InternalProvider::MfcGetModuleState,
+        },
+    )
+}
+
 pub fn register_bootstrap_msvcp50(registry: &mut GuestCallRegistry) -> Result<(), String> {
     for (name, address, implementation) in [
         (
@@ -12099,6 +12143,7 @@ mod tests {
         register_bootstrap_advapi32(&mut registry).unwrap();
         register_bootstrap_ole32(&mut registry).unwrap();
         register_bootstrap_dsound(&mut registry).unwrap();
+        register_bootstrap_mfc42(&mut registry).unwrap();
         assert!(!registry.targets.is_empty());
     }
 
@@ -12852,6 +12897,46 @@ mod tests {
                 .copied()
                 .ok_or_else(|| "unknown test allocation".into())
         }
+    }
+
+    #[test]
+    fn mfc42_get_module_state_returns_stable_initialized_guest_storage() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_mfc42(&mut registry).unwrap();
+        let identity = ImportIdentity::new("MFC42.dll", ImportSymbol::Ordinal(1168));
+        let target = registry.target_address(&identity).unwrap();
+        let mut crt = CrtState::default();
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x200],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        let frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: Vec::new(),
+        };
+
+        let first = registry
+            .invoke_with_io(&identity, target, &frame, &mut crt, &mut io)
+            .unwrap();
+        let ProviderReturn::GuestPointer(state) = first else {
+            panic!("AfxGetModuleState must return a guest pointer");
+        };
+        assert_eq!(io.read_u32(state + 0x04).unwrap(), 0);
+        assert_eq!(io.read_u32(state + 0x08).unwrap(), 0);
+        assert_eq!(io.read_u32(state + 0x0c).unwrap(), 0);
+        assert_eq!(io.read_u32(state + 0x14).unwrap(), 1);
+        assert_eq!(io.read_u32(state + 0x38).unwrap(), 1);
+        assert_eq!(io.read_u32(state + 0x1040).unwrap(), 0x421);
+        assert_eq!(io.allocation_size(state).unwrap(), 0x1100);
+
+        let second = registry
+            .invoke_with_io(&identity, target, &frame, &mut crt, &mut io)
+            .unwrap();
+        assert_eq!(second, ProviderReturn::GuestPointer(state));
+        assert_eq!(crt.mfc_base_module_state, Some(state));
     }
 
     #[test]
