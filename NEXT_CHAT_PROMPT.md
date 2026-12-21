@@ -2668,3 +2668,14 @@ The following is static disassembly evidence only. It does not establish that ei
 4. Keep the prepared command sequence and screen-gating logic separate from startup initialization. Do not inject `0x9c53` as a substitute for a default-menu transition; it is the multiplayer-start command.
 5. Do not claim a main menu or playable mission without a real retail framebuffer/runtime result. No new retail runtime probe was possible in this session.
 
+### Latest DirectDraw/GDI surface integration — 2026-12-21
+
+After the startup/event investigation note above, the branch added a software GDI bridge for DirectDraw surfaces:
+
+- `ef779727786702bd9fa2e6e03461f16b5f5ae7ed` adds BGRA staging conversion between DirectDraw surface backing pixels and GDI bitmap/DC objects. It handles 8-bit palette-indexed, 16-bit RGB565, 24-bit BGR, and 32-bit BGRA surfaces, with checked size/pitch arithmetic and guest-memory allocation.
+- `5383848e1b1725e682b0c13f7d5fd638c7f143cc` implements DirectDraw surface vtable `GetDC` (slot 17) and `ReleaseDC` (slot 26). GetDC rejects null output pointers, invalid/lost/locked surfaces; ReleaseDC validates the surface and matching HDC, flushes the staging bitmap back on the final release, and releases the guest allocation.
+- CI run #155 for `ef779727` completed successfully. CI run #156 for `5383848e` was in progress when this note was written; check its result before treating GetDC/ReleaseDC as validated.
+- The current branch HEAD at this note is `5383848e1b1725e682b0c13f7d5fd638c7f143cc`. The immediately preceding handoff update is commit `47fe2a8584355ec0ad3742d26d57f2aee783fb69`.
+
+This improves the path needed for retail GDI drawing onto a DirectDraw surface. It does not implement glyph rasterization in DrawTextA, prove that the retail menu has been reached, or replace the outstanding local runtime probe. Keep the main-menu claim gated on actual framebuffer evidence.
+
