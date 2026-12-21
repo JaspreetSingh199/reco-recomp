@@ -10271,7 +10271,7 @@ mod tests {
             allocations: BTreeMap::new(),
             next_allocation: 0x1000,
         };
-        io.write_bytes(0x80, b"RecoilClass\\0").unwrap();
+        io.write_bytes(0x80, b"RecoilClass\0").unwrap();
         let mut crt = CrtState::default();
         crt.window_classes.insert(
             "RecoilClass".into(),
@@ -10326,12 +10326,13 @@ mod tests {
             arguments: vec![0x1234],
         };
 
+        let mut crt = CrtState::default();
         let error = registry
             .invoke_with_io(
                 &identity,
                 target,
                 &frame,
-                &mut CrtState::default(),
+                &mut crt,
                 &mut io,
             )
             .unwrap_err();
