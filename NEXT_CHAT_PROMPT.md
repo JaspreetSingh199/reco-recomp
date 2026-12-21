@@ -2372,6 +2372,8 @@ Suggested Fish command for the next local session:
 ```fish
 set -e RECOIL_INJECT_COMMAND
 set -lx RECOIL_INJECT_COMMAND_SEQUENCE '0x68,0x9c55@0x004f3e70'
+set -lx RECOIL_FILE_TRACE 1
+set -lx RECOIL_DDRAW_TRACE 1
 set -lx RECOIL_EIP_TRACE 1
 set -lx RECOIL_API_TRACE 1
 cargo run --release -- boot-probe /home/jaspreet/Desktop/HW/Recoil_Game/Recoil.exe \
@@ -2619,3 +2621,19 @@ Use it alongside `RECOIL_INJECT_COMMAND_SEQUENCE`, `RECOIL_FILE_TRACE`, `RECOIL_
 - Run #148 (`50735348962`), commit `ad93b59`: 89 passed, 0 failed; format check and release build passed.
 
 Commit `77f063f` adds explicit QueryInterface result logs; no workflow run was returned for that commit at the time of this handoff, so check CI before treating that final log-only change as validated.
+
+
+### Direct3D2 boundary confirmed from retail code
+
+The IID at retail VA `0x004d3048` is `IID_IDirect3D2`. The retail hardware-driver path at `0x004a9627` calls QueryInterface on the DirectDraw interface at global `0x006333d8`, passing that IID and writing the result to `0x006333ec`. A second QI attempt appears at `0x004a9d59`. This is the hardware-driver initialization path associated with the selected driver record at `0x00632f98`.
+
+The bootstrap DirectDraw provider intentionally returns E_NOINTERFACE for IDirect3D2. Since the graphics-mode selector at `0x00431730` checks for the selected driver record and falls back to Software - GameZ when absent, the first mission should be pursued through the software path. The local trace must confirm that `0x00632f98` stays zero and the frame selects slot 0. Do not implement D3D2 as a prerequisite unless that check fails or the user later wants the hardware renderer.
+
+### Latest CI
+
+Run #153 (`50735836357`), commit `3adbf8c3977b7aeaf8c0c88427ae444034261fee`, completed successfully:
+- rustfmt and `cargo fmt --check`: passed.
+- `cargo test --all-targets`: 90 passed, 0 failed.
+- `cargo build --release`: passed.
+
+This run includes the explicit DirectDraw QueryInterface result diagnostics and the regression asserting the primary DirectDraw caps do not advertise DDCAPS_3D.
