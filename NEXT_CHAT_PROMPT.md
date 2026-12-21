@@ -2405,3 +2405,37 @@ Run #132 (`50732664309`), commit `02bb922`, completed successfully: 89 passed, 0
 3. Verify how the `.zmap` file is resolved relative to the `M1` resource group and the `m1.gs` script identifier.
 4. Keep the command sequence gated on the fallback screen object and drained queue. Do not inject campaign command early.
 5. Do not claim a playable mission until the local probe reaches and sustains the actual game loop.
+
+
+### Opt-in file-open diagnostics
+
+Source commit `c9bd15e9a39a10f15cc36f41f47e3bf1f5fb5660` adds file path diagnostics behind `RECOIL_FILE_TRACE=1`:
+
+- `CRT_FOPEN` / `CRT_FOPEN_MISSING`
+- `CRT_FREOPEN` / `CRT_FREOPEN_MISSING`
+- `KERNEL_CREATE_FILE` / `KERNEL_CREATE_FILE_MISSING`
+
+Success logs include guest path and resolved host path; CreateFile also logs desired access and disposition. This is intended to identify the first missing resource in the campaign path without changing file-open behavior.
+
+### CI update
+
+- Run #133 (`50733081867`), commit `430a573`: 89 passed, 0 failed; format check and release build passed. The scheduler test now proves it waits for both pending-event drain and the expected screen object.
+- Run #135 (`50733212260`), commit `c9bd15e`: 89 passed, 0 failed; format check and release build passed. File-open diagnostics compile cleanly.
+
+### Updated local probe command
+
+When the PC is available, enable the sequenced command injection and file tracing together:
+
+```fish
+set -e RECOIL_INJECT_COMMAND
+set -lx RECOIL_INJECT_COMMAND_SEQUENCE '0x68,0x9c55@0x004f3e70'
+set -lx RECOIL_FILE_TRACE 1
+set -lx RECOIL_EIP_TRACE 1
+set -lx RECOIL_API_TRACE 1
+cargo run --release -- boot-probe /home/jaspreet/Desktop/HW/Recoil_Game/Recoil.exe \
+  --max-steps 2000000 \
+  --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll" \
+  2>&1 | tee /tmp/recoil-single-player-sequence.log
+```
+
+Do not run this until the local PC is available. It is only the prepared next probe, not an execution result.
