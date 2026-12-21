@@ -14,6 +14,7 @@ use super::{
 };
 use std::collections::BTreeMap;
 use std::{fs, path::Path};
+use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 
 const STACK_SIZE: usize = 0x1_0000;
 const TEB_BASE: u32 = 0x7ffd_e000;
@@ -39,6 +40,26 @@ fn remaining_guest_steps(limit: usize, executed: usize) -> Result<usize, String>
                 "guest instruction budget exhausted: limit {limit}, already executed {executed}"
             )
         })
+}
+
+fn describe_instruction(mapped: &MappedImage, address: u32) -> String {
+    let Some(bytes) = (1..=15)
+        .rev()
+        .find_map(|length| mapped.read_executable_va(address, length).ok())
+    else {
+        return "<instruction bytes unavailable>".into();
+    };
+
+    let mut decoder = Decoder::with_ip(32, bytes, u64::from(address), DecoderOptions::NONE);
+    let instruction = decoder.decode();
+    if instruction.is_invalid() {
+        return format!(".byte {:#04x}", bytes[0]);
+    }
+
+    let mut formatter = IntelFormatter::new();
+    let mut output = String::new();
+    formatter.format(&instruction, &mut output);
+    output
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5033,7 +5054,8 @@ pub fn probe_file(
             )
         }
         Ok(StopReason::UnsupportedOpcode { address, opcode }) => println!(
-            "Stop: unsupported opcode {opcode:#04x} at {address:#010x}; guest state preserved."
+            "Stop: unsupported opcode {opcode:#04x} at {address:#010x} ({}); guest state preserved.",
+            describe_instruction(&mapped, address)
         ),
         Ok(StopReason::GuestCallReturned) => {
             println!("Stop: unexpected guest-call return boundary in main execution.");
@@ -5694,6 +5716,12 @@ mod tests {
         assert_eq!(cpu.state.eax, u32::MAX);
         assert_eq!(cpu.state.eip, 0x0040_1006);
         assert_eq!(cpu.instructions_executed, 1);
+    }
+
+    #[test]
+    fn iced_x86_decoder_describes_guest_instruction() {
+        let mapped = image(&[0x55]);
+        assert_eq!(describe_instruction(&mapped, 0x0040_1000), "push ebp");
     }
 
     #[test]
