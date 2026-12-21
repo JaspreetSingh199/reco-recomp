@@ -5349,3 +5349,18 @@ Still unresolved:
 - A forwarder to an OS/API-set module without a configured guest image still fails closed.
 - The synthetic PE fixture exercises parser enumeration and named lookup, not a full multi-module loader integration test.
 - No compile, formatting, test execution, retail probe, or CI was run for these commits. Source review is not execution evidence. Do not claim the forwarder feature is runtime-validated or that Recoil boots.
+
+
+## WINMM monotonic clock for retail intro transition — 2026-12-21
+
+Static retail analysis already identified the intro/fallback screen gate at `0x004630e0` as a call to `WINMM!timeGetTime` through IAT `0x004cc6d8`. The helper converts milliseconds to seconds and updates the intro animation controller; the default route queues the fallback/main-menu candidate only after that gate reports completion (or the controller is absent). The runtime had no WINMM provider registration, so this was an unimplemented dependency on the natural intro transition path.
+
+Implementation commits:
+- `ae9930203ef74eb8fc6befd5f0705a361ca493d0` — add `WINMM!timeGetTime` as a zero-argument stdcall provider backed by a monotonic host `Instant` origin stored in `CrtState`. Return value naturally follows DWORD millisecond wrap semantics.
+- `80e47fb842420b228dbe1c435bc44dea53ded567` — register the provider during boot-probe provider setup.
+- `9f2b9f13d612f2e8f14455c3dc60269b452f1331` — add a registration/ABI and return-type regression test.
+- `2f9c5bf16f15824288da5f6446928da30733ced4` — strengthen the test to invoke twice and assert nondecreasing time.
+
+This is a host monotonic clock, not a fabricated animation-completion result. It does not force the intro controller to complete or synthesize a screen event. If the retail controller is active, its own guest code decides when to advance; if it is null, the retail helper's existing null-controller branch returns zero.
+
+Source audit confirms the enum, provider match arm, registration helper, CrtState clock origin/default, and probe_file registration are all present. **No Rust compilation, cargo test, release build, local retail execution, or CI was run.** Next runtime validation should trace the initial intro acceptance/update callbacks, the actual call through IAT `0x004cc6d8`, the animation controller state, fallback event enqueue, candidate acceptance, and manager screen-stack store. Do not claim a menu until the framebuffer shows the actual menu and the guest screen index is valid.
