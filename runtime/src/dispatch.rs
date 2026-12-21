@@ -15547,6 +15547,25 @@ mod injected_command_tests {
         )
         .unwrap();
         assert_eq!(io.read_u32(pointer + 104).unwrap(), DDSCAPS_PRIMARYSURFACE);
+
+        ddraw_write_desc_fields(
+            &mut io,
+            pointer,
+            108,
+            DDSD_PIXELFORMAT,
+            0,
+            0,
+            0,
+            descriptor.2,
+            None,
+            0,
+            0,
+        )
+        .unwrap();
+        assert_eq!(io.read_u32(pointer + 88).unwrap(), 0x7c00);
+        assert_eq!(io.read_u32(pointer + 92).unwrap(), 0x03e0);
+        assert_eq!(io.read_u32(pointer + 96).unwrap(), 0x001f);
+        assert_eq!(io.read_u32(pointer + 100).unwrap(), 0x8000);
     }
 
     #[test]
@@ -15561,6 +15580,22 @@ mod injected_command_tests {
         let descriptor = ddraw_surface_descriptor(&io, pointer, 1024, 768, 16).unwrap();
         assert_eq!(descriptor.3, DDSCAPS_PRIMARYSURFACE);
         assert_eq!(descriptor.4, 0x1234_5678);
+
+        ddraw_write_desc_fields(
+            &mut io,
+            pointer,
+            124,
+            DDSD_CAPS,
+            0,
+            0,
+            0,
+            descriptor.2,
+            None,
+            DDSCAPS_PRIMARYSURFACE,
+            0x8765_4321,
+        )
+        .unwrap();
+        assert_eq!(io.read_u32(pointer + 108).unwrap(), 0x8765_4321);
     }
 
     #[test]
