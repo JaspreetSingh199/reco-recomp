@@ -610,7 +610,7 @@ impl<'a> Pe<'a> {
     }
 
     pub(crate) fn export_ordinal_key(ordinal: u16) -> String {
-        format!("\\0#{ordinal}")
+        format!("\0#{ordinal}")
     }
 
     pub(crate) fn export_entry(&self, ordinal: u16) -> Result<ExportEntry, String> {
