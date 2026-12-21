@@ -15400,6 +15400,62 @@ mod injected_command_tests {
     }
 
     #[test]
+    fn legacy_ddsurface_desc_stays_within_108_byte_boundary() {
+        let pointer = 0x100;
+        let mut io = DdrawTestIo::new(pointer as usize + 108);
+        io.write_u32(pointer, 108).unwrap();
+        io.write_u32(
+            pointer + 4,
+            DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PIXELFORMAT,
+        )
+        .unwrap();
+        io.write_u32(pointer + 8, 480).unwrap();
+        io.write_u32(pointer + 12, 640).unwrap();
+        io.write_u32(pointer + 76, 0x40).unwrap();
+        io.write_u32(pointer + 84, 16).unwrap();
+        io.write_u32(pointer + 104, DDSCAPS_PRIMARYSURFACE).unwrap();
+
+        let descriptor = ddraw_surface_descriptor(&io, pointer, 1024, 768, 16).unwrap();
+        assert_eq!(
+            descriptor,
+            (640, 480, 16, DDSCAPS_PRIMARYSURFACE, 0, 0)
+        );
+
+        // GetSurfaceDesc may be given the same legacy-sized structure. Writing
+        // its DDSCAPS field must not touch the first byte beyond the 108-byte
+        // caller-owned buffer.
+        ddraw_write_desc_fields(
+            &mut io,
+            pointer,
+            108,
+            DDSD_CAPS,
+            0,
+            0,
+            0,
+            16,
+            None,
+            DDSCAPS_PRIMARYSURFACE,
+            0xfeed_beef,
+        )
+        .unwrap();
+        assert_eq!(io.read_u32(pointer + 104).unwrap(), DDSCAPS_PRIMARYSURFACE);
+    }
+
+    #[test]
+    fn extended_ddsurface_desc_reads_caps2_only_when_present() {
+        let pointer = 0x100;
+        let mut io = DdrawTestIo::new(pointer as usize + 124);
+        io.write_u32(pointer, 124).unwrap();
+        io.write_u32(pointer + 4, DDSD_CAPS).unwrap();
+        io.write_u32(pointer + 104, DDSCAPS_PRIMARYSURFACE).unwrap();
+        io.write_u32(pointer + 108, 0x1234_5678).unwrap();
+
+        let descriptor = ddraw_surface_descriptor(&io, pointer, 1024, 768, 16).unwrap();
+        assert_eq!(descriptor.3, DDSCAPS_PRIMARYSURFACE);
+        assert_eq!(descriptor.4, 0x1234_5678);
+    }
+
+    #[test]
     fn directdraw_surface_getdc_stages_rgb565_and_releases_back_to_surface() {
         let mut crt = CrtState::default();
         let surface_handle = 0x7100;
