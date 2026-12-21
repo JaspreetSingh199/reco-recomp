@@ -12862,6 +12862,11 @@ mod tests {
         let target = registry.target_address(&identity).unwrap();
         let mut state = CrtState::default();
         state.asset_root = Some(root.clone());
+        state.main_module_base = 0x0040_0000;
+        state.module_file_names.insert(
+            0x0040_0000,
+            "C:\\Recoil\\Recoil.exe".into(),
+        );
         let mut io = DdrawTestIo::new(0x1000);
         io.write_bytes(0x100, b"intro_01.avi\0").unwrap();
         io.write_u32(0x200, 0xdead_beef).unwrap();
@@ -12877,6 +12882,20 @@ mod tests {
             ProviderReturn::U32(0x8004_4065)
         );
         assert_eq!(io.read_u32(0x200).unwrap(), 0);
+
+        io.write_bytes(0x400, b"C:\\Recoil\\Video\\intro_01.avi\0").unwrap();
+        io.write_u32(0x208, 0xdead_beef).unwrap();
+        let absolute_frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![0x208, 0x400, u32::from_le_bytes(*b"vids"), 0, 0x10, 0],
+        };
+        assert_eq!(
+            registry.invoke_with_io(&identity, target, &absolute_frame, &mut state, &mut io).unwrap(),
+            ProviderReturn::U32(0x8004_4065)
+        );
+        assert_eq!(io.read_u32(0x208).unwrap(), 0);
 
         io.write_bytes(0x300, b"missing.avi\0").unwrap();
         io.write_u32(0x204, 0xdead_beef).unwrap();
