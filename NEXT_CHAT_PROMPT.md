@@ -5291,3 +5291,8 @@ The ordinal lookup key is an internal NUL-prefixed string of the form `\0#1576`.
 The pcrecomp self-test explicitly compares a named export's lookup with its ordinal lookup, which is the reference behaviour this change follows. No source was copied wholesale; the implementation was adapted to the current PE parser and guest module export map.
 
 Validation remains source-level only: no formatting, compilation, unit tests, release build, retail probe, or CI was run. Add a PE parser fixture test for ordinal enumeration during the next local validation pass; the current regression test covers the GetProcAddress provider's ordinal decoding and map lookup, not malformed/forwarded PE ordinal tables.
+
+Ordinal-key integration correction:
+- `fab7b89761df19745305e9c3c87215682ad839f1` — aligned the GetProcAddress provider's internal key with the PE loader's actual NUL-prefixed key. The two sides now use the same collision-free ordinal identity.
+
+The implementation was source-re-fetched after this correction. The PE export map writes keys via `Pe::export_ordinal_key`; GetProcAddress builds the matching key from the low-word ordinal. The focused provider test inserts the same key and verifies the returned guest VA. This is still not a parser-fixture test; malformed ordinal ranges and forwarder behavior need dedicated PE fixtures.
