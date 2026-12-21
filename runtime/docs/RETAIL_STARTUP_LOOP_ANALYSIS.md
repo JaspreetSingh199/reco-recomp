@@ -546,3 +546,22 @@ This establishes the static intended path from intro to main menu, then campaign
 Source commit `2e17bea` adds `SCREEN_ROUTE_FLAG_WRITE` diagnostics after all five stores. Each record includes route flag, secondary flag, campaign selector/object, manager event slot, current screen index and pending event count. The trace watch list now includes the post-store instruction boundaries `0x0041a6b8`, `0x0043074c`, `0x00430769`, `0x00430dfb`, and `0x00431a3f`.
 
 This should distinguish a default Start command from later campaign/UI or multiplayer routes in the eventual local trace, without forcing any state.
+
+
+## Campaign resource bootstrap and mission file naming — static disassembly, 2026-12-21
+
+The game-screen acceptance path at `0x0042eed0` performs common runtime setup and then reaches `0x0042ef00). That function calls the campaign resource initializer `0x00417810`; on a nonzero return it calls `0x00417a00` to initialize the larger game state.
+
+Static disassembly of `0x00417810` reveals the campaign-dependent resource names and setup sequence:
+
+- It formats either `m%d.gs` or `m%d_zbd.gs` into the resource-name object at `state + 0xe8), depending on the mode flag at `state + 0xe0). The campaign/mission selector is at `state + 0xdc`; zero is normalized to 1.
+- It loads resource/string IDs `0x102`, `0x10e`, `0x103`, and `0x104`.
+- It formats `M%d` into global buffer `0x004f0ca0` and initializes the resource group using that name.
+- It resolves named resources `world1`, `camera1`, `window1`, and `display`, storing handles in the state object at offsets `+0xf0) through `+0xfc).
+- It then performs the associated resource setup and sets state `+0xd8 = 1) before returning success.
+
+The following game-state initializer `0x00417a00` loads additional data including `pickup.zrd`, `effects.zrd`, and `anim.zrd`, and processes further resource IDs. The campaign-screen transition also references `StartAnims.zrd`, `objectives.zrd`, and the string/resource key `LOAD_GAME_START`.
+
+The InstallShield cabinet's visible file-name metadata includes mission map files `m1.zmap` through `m12.zmap`, in addition to the ZBD packs. The exact relationship between the formatted `m%d.gs`/ `m%d_zbd.gs` identifiers and the `.zmap` container has not yet been proven; do not conflate those names. The uploaded `data1.cab` is an InstallShield cabinet (`ISc(` signature), not a standard Microsoft CAB, so ordinary CAB extraction tools do not apply.
+
+This gives a concrete asset contract for the first campaign: the selected campaign number drives the `M1` resource group and the game-state script name, followed by world/camera/window/display and ZRD resource initialization. It remains static evidence; actual file-open results and the first failing resource still need the local trace.
