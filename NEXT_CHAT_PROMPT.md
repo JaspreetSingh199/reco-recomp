@@ -5469,3 +5469,5 @@ Do not claim menu boot until those runtime conditions and the visible menu are c
 - `58389b870c9e9555cdcd435920d7a37e51e47723` — resolve bare AVI clip names from fmv.zrd under the installed `Video/` directory when the direct game-root path misses. The AVIFIL32 regression test now uses the same bare `intro_01.avi` form as the script.
 
 - `f0ec9acd21cd89f625e91c8bba9832c26d81bccc` — include the resolved host path in `RECOIL_AVI_TRACE`, not just the guest path/existence flag.
+
+- `74d22b94f5b5dc5c4c06967c685348d1180f633f` — fix the new AVI/MCI provider tests to call `invoke_with_io` for providers that read/write guest memory. This was caught during source audit; tests remain unexecuted.
