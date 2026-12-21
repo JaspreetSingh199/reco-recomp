@@ -6834,6 +6834,29 @@ impl GuestCallRegistry {
                         .map_err(DispatchError::GuestIo)?;
                     Ok(ProviderReturn::U32(DD_OK))
                 }
+                15 => {
+                    let this = frame.arguments[0];
+                    let output = frame.arguments[1];
+                    if output == 0 {
+                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                    }
+                    if !crt.ddraw.surfaces.contains_key(&this) {
+                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                    }
+                    let clipper = crt
+                        .ddraw
+                        .surface_clippers
+                        .get(&this)
+                        .copied()
+                        .unwrap_or(0);
+                    io.write_u32(output, clipper).map_err(DispatchError::GuestIo)?;
+                    if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                        eprintln!(
+                            "DDRAW_SURFACE_GETCLIPPER surface={this:#010x} clipper={clipper:#010x}"
+                        );
+                    }
+                    Ok(ProviderReturn::U32(DD_OK))
+                }
                 16 => {
                     let this = frame.arguments[0];
                     let flags = frame.arguments[1];
@@ -6888,6 +6911,28 @@ impl GuestCallRegistry {
                             surface.dc_count
                         );
                     }
+                    Ok(ProviderReturn::U32(DD_OK))
+                }
+                19 => {
+                    let this = frame.arguments[0];
+                    let x_output = frame.arguments[1];
+                    let y_output = frame.arguments[2];
+                    if x_output == 0 || y_output == 0 {
+                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                    }
+                    if !crt.ddraw.surfaces.contains_key(&this) {
+                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                    }
+                    let (x, y) = crt
+                        .ddraw
+                        .overlay_positions
+                        .get(&this)
+                        .copied()
+                        .unwrap_or((0, 0));
+                    io.write_u32(x_output, x as u32)
+                        .map_err(DispatchError::GuestIo)?;
+                    io.write_u32(y_output, y as u32)
+                        .map_err(DispatchError::GuestIo)?;
                     Ok(ProviderReturn::U32(DD_OK))
                 }
                 20 => {
@@ -7057,6 +7102,19 @@ impl GuestCallRegistry {
                     crt.ddraw.surfaces.insert(this, surface);
                     Ok(ProviderReturn::U32(DD_OK))
                 }
+                28 => {
+                    let this = frame.arguments[0];
+                    let clipper = frame.arguments[1];
+                    if !crt.ddraw.surfaces.contains_key(&this) {
+                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                    }
+                    if clipper == 0 {
+                        crt.ddraw.surface_clippers.remove(&this);
+                    } else {
+                        crt.ddraw.surface_clippers.insert(this, clipper);
+                    }
+                    Ok(ProviderReturn::U32(DD_OK))
+                }
                 29 => {
                     let this = frame.arguments[0];
                     let flags = frame.arguments[1];
@@ -7090,6 +7148,16 @@ impl GuestCallRegistry {
                     crt.ddraw.surfaces.insert(this, surface);
                     Ok(ProviderReturn::U32(DD_OK))
                 }
+                30 => {
+                    let this = frame.arguments[0];
+                    let x = frame.arguments[1] as i32;
+                    let y = frame.arguments[2] as i32;
+                    if !crt.ddraw.surfaces.contains_key(&this) {
+                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                    }
+                    crt.ddraw.overlay_positions.insert(this, (x, y));
+                    Ok(ProviderReturn::U32(DD_OK))
+                }
                 31 => {
                     let this = frame.arguments[0];
                     let palette = frame.arguments[1];
@@ -7115,6 +7183,15 @@ impl GuestCallRegistry {
                     };
                     surface.locked = false;
                     crt.ddraw.surfaces.insert(this, surface);
+                    Ok(ProviderReturn::U32(DD_OK))
+                }
+                33 | 34 | 35 => {
+                    let this = frame.arguments[0];
+                    if !crt.ddraw.surfaces.contains_key(&this) {
+                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                    }
+                    // Overlay composition is not used by the software GameZ
+                    // path. Preserve a successful no-op for these legacy calls.
                     Ok(ProviderReturn::U32(DD_OK))
                 }
                 _ => Err(DispatchError::GuestIo(format!(
