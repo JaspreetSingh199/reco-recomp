@@ -10073,7 +10073,7 @@ impl GuestCallRegistry {
                         resolve_case_insensitive_path(root, &relative).is_file()
                     }))
                     .unwrap_or(false);
-                let error = if exists { 0x8000_4001 } else { 0x8004_401c };
+                let error = if exists { 0x8004_4065 } else { 0x8004_406f };
                 if std::env::var_os("RECOIL_AVI_TRACE").is_some() {
                     let fourcc = String::from_utf8_lossy(&stream_type.to_le_bytes());
                     eprintln!(
@@ -12817,7 +12817,7 @@ mod tests {
 
         assert_eq!(
             registry.invoke(&identity, target, &frame, &mut state).unwrap(),
-            ProviderReturn::U32(0x8000_4001)
+            ProviderReturn::U32(0x8004_4065)
         );
         assert_eq!(io.read_u32(0x200).unwrap(), 0);
         std::fs::remove_dir_all(root).unwrap();
