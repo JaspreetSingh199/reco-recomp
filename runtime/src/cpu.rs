@@ -4896,7 +4896,7 @@ mod tests {
             .run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
             .unwrap_err();
         assert!(error.contains("PureVirtualCall"));
-        assert!(error.contains("0x00401006"));
+        assert!(error.contains(&format!("return_address: {}", 0x0040_1006)));
         assert_eq!(cpu.state.eip, 0x0040_1000);
         assert_eq!(cpu.state.esp, original_esp);
         assert_eq!(cpu.instructions_executed, 0);
