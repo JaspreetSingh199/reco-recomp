@@ -3053,6 +3053,13 @@ The event sink is allocated by `0x0043f610); it is a `0x20)-byte guest object wh
 
 `OnServerList`, `OnUpdateList`, `OnServerError`, `OnConnection`, `OnMessageOfTheDay`, `OnChannelList`, `OnChannelCreate`, `OnChannelJoin`, `OnChannelLeave`, `OnChannelTopic`, `OnPrivateAction`, `OnPublicAction`, `OnUserList`, `OnPublicMessage`, `OnPrivateMessage`, `OnSystemMessage`, `OnNetStatus`, `OnLogout`, `OnPublicGameOptions`, `OnPrivateGameOptions`, `OnGameStart`, `OnUserKick`, `OnUserIP`, `OnFind`, `OnPageSend`, `OnPaged`, `OnServerBannedYou`, `OnUserFlags`, `OnChannelBan`, `OnSquadInfo`.
 
+### WOL dialog message map and call path
+
+- The dialog's `GetMessageMap` function is `0x0043dcc0`, returning message-map structure `0x004d1918`. Its base-map getter is `0x00441a00`; its entries begin at `0x004d1920`.
+- The message map contains `WM_TIMER` (`0x113`) -> `0x0043dfe0`, `WM_DESTROY` -> `0x0043e160), and a series of `WM_COMMAND` handlers for control IDs `0x47e`, `0x48e`, `0x48b`, `0x48a`, `0x489`, `0x478`, `0x477`, `0x479`, `0x488`, `0x41b`, `0x482`, `0x483`, `0x493`, `0x462`, `0x463`, `0x47f`, `0x490`, `0x491`, and `0x492`. These are the dialog's own controls/notifications, not yet the top-level menu command that opens the dialog.
+- Dialog initialization override `0x0043dcd0` calls wrapper `0x0043d2e0` at `0x0043de60`. The wrapper calls Chat initializer `0x0043d130` at `0x0043d318` and aborts its own initialization if the result is zero.
+- `0x0043d130` performs COM initialization, activates Chat Class / IChat, advises the IChatEvent sink, and invokes the WOL Name and Password modal dialog through `CDialog::DoModal` at `0x00441ce5`. The outer dialog's top-level creation/command path is still unresolved. The WOL path is therefore a dialog/UI subsystem, not evidence that the default intro/attract route requires Chat.
+
 ### Caller scope and login gate
 
 - The WOLAPI initializer is `0x0043d130`. Its direct caller is `0x0043d2e0` at `0x0043d318`; failure branches to the zero-return epilogue at `0x0043d626`.
