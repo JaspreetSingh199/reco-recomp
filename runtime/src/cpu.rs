@@ -5068,6 +5068,27 @@ fn native_module_load_order(
         .collect())
 }
 
+fn parse_native_export_forwarder(
+    forwarder: &str,
+) -> Result<(String, super::Symbol), String> {
+    let (target_module, target_symbol) = forwarder
+        .rsplit_once('.')
+        .ok_or_else(|| format!("malformed export forwarder {forwarder}"))?;
+    if target_module.is_empty() || target_symbol.is_empty() {
+        return Err(format!("malformed export forwarder {forwarder}"));
+    }
+    let symbol = if let Some(ordinal) = target_symbol.strip_prefix('#') {
+        super::Symbol::Ordinal(
+            ordinal
+                .parse::<u16>()
+                .map_err(|_| format!("invalid ordinal in export forwarder {forwarder}"))?,
+        )
+    } else {
+        super::Symbol::Name(target_symbol.to_owned())
+    };
+    Ok((target_module.to_owned(), symbol))
+}
+
 fn resolve_native_export_va(
     pe: &Pe<'_>,
     module_name: &str,
@@ -5099,13 +5120,9 @@ fn resolve_native_export_va(
     };
     let result = match entry.resolution {
         super::ExportResolution::Forwarder(forwarder) => {
-            let (target_module, target_symbol) = forwarder.rsplit_once('.').ok_or_else(|| {
-                format!("malformed export forwarder {module_name}!{symbol_key} -> {forwarder}")
-            })?;
-            if target_module.is_empty() || target_symbol.is_empty() {
-                return Err(format!("malformed export forwarder {module_name}!{symbol_key} -> {forwarder}"));
-            }
-            let target_name = import_identity(target_module, &super::Symbol::Name(String::new())).module;
+            let (target_module, target) = parse_native_export_forwarder(&forwarder)
+                .map_err(|error| format!("{module_name}!{symbol_key}: {error}"))?;
+            let target_name = import_identity(&target_module, &super::Symbol::Name(String::new())).module;
             let target_bytes = loaded_module_bytes.get(&target_name).ok_or_else(|| {
                 format!("forwarder {module_name}!{symbol_key} targets unloaded module {target_name}")
             })?;
@@ -5113,14 +5130,6 @@ fn resolve_native_export_va(
                 format!("forwarder target {target_name} has no mapped guest base")
             })?;
             let target_pe = Pe::parse(target_bytes)?;
-            let target = if let Some(ordinal) = target_symbol.strip_prefix('#') {
-                let ordinal = ordinal.parse::<u16>().map_err(|_| {
-                    format!("invalid ordinal in export forwarder {forwarder}")
-                })?;
-                super::Symbol::Ordinal(ordinal)
-            } else {
-                super::Symbol::Name(target_symbol.to_owned())
-            };
             resolve_native_export_va(
                 &target_pe,
                 &target_name,
@@ -5655,6 +5664,27 @@ mod tests {
                 executable: true,
             }],
         }
+    }
+
+    #[test]
+    fn native_export_forwarder_parser_accepts_named_and_ordinal_targets() {
+        assert_eq!(
+            parse_native_export_forwarder("KERNEL32.Sleep").unwrap(),
+            ("KERNEL32".into(), super::super::Symbol::Name("Sleep".into()))
+        );
+        assert_eq!(
+            parse_native_export_forwarder("NTDLL.#123").unwrap(),
+            ("NTDLL".into(), super::super::Symbol::Ordinal(123))
+        );
+    }
+
+    #[test]
+    fn native_export_forwarder_parser_rejects_malformed_targets() {
+        assert!(parse_native_export_forwarder("NoSeparator").is_err());
+        assert!(parse_native_export_forwarder(".Sleep").is_err());
+        assert!(parse_native_export_forwarder("KERNEL32.").is_err());
+        assert!(parse_native_export_forwarder("NTDLL.#not-an-ordinal").is_err());
+        assert!(parse_native_export_forwarder("NTDLL.#65536").is_err());
     }
 
     #[test]
