@@ -15504,13 +15504,29 @@ mod injected_command_tests {
         io.write_u32(pointer + 12, 640).unwrap();
         io.write_u32(pointer + 76, 0x40).unwrap();
         io.write_u32(pointer + 84, 16).unwrap();
+        io.write_u32(pointer + 88, 0x7c00).unwrap();
+        io.write_u32(pointer + 92, 0x03e0).unwrap();
+        io.write_u32(pointer + 96, 0x001f).unwrap();
+        io.write_u32(pointer + 100, 0x8000).unwrap();
         io.write_u32(pointer + 104, DDSCAPS_PRIMARYSURFACE).unwrap();
 
         let descriptor = ddraw_surface_descriptor(&io, pointer, 1024, 768, 16).unwrap();
+        assert_eq!(descriptor.0, 640);
+        assert_eq!(descriptor.1, 480);
         assert_eq!(
-            descriptor,
-            (640, 480, 16, DDSCAPS_PRIMARYSURFACE, 0, 0)
+            descriptor.2,
+            DdrawPixelFormat {
+                flags: 0x40,
+                bit_count: 16,
+                red_mask: 0x7c00,
+                green_mask: 0x03e0,
+                blue_mask: 0x001f,
+                alpha_mask: 0x8000,
+            }
         );
+        assert_eq!(descriptor.3, DDSCAPS_PRIMARYSURFACE);
+        assert_eq!(descriptor.4, 0);
+        assert_eq!(descriptor.5, 0);
 
         // GetSurfaceDesc may be given the same legacy-sized structure. Writing
         // its DDSCAPS field must not touch the first byte beyond the 108-byte
@@ -15544,6 +15560,65 @@ mod injected_command_tests {
         let descriptor = ddraw_surface_descriptor(&io, pointer, 1024, 768, 16).unwrap();
         assert_eq!(descriptor.3, DDSCAPS_PRIMARYSURFACE);
         assert_eq!(descriptor.4, 0x1234_5678);
+    }
+
+    #[test]
+    fn directdraw_16_bit_channel_masks_roundtrip_argb1555_and_argb4444() {
+        let mut io = DdrawTestIo::new(0x2000);
+        let formats = [
+            DdrawPixelFormat {
+                flags: 0x40,
+                bit_count: 16,
+                red_mask: 0x7c00,
+                green_mask: 0x03e0,
+                blue_mask: 0x001f,
+                alpha_mask: 0x8000,
+            },
+            DdrawPixelFormat {
+                flags: 0x40,
+                bit_count: 16,
+                red_mask: 0x0f00,
+                green_mask: 0x00f0,
+                blue_mask: 0x000f,
+                alpha_mask: 0xf000,
+            },
+        ];
+
+        for (index, pixel_format) in formats.into_iter().enumerate() {
+            let pixels = 0x1000 + index as u32 * 2;
+            let surface = DdrawSurface {
+                width: 1,
+                height: 1,
+                pitch: 2,
+                bpp: 16,
+                pixel_format,
+                caps: 0,
+                caps2: 0,
+                pixels,
+                locked: false,
+                lost: false,
+                attached: Vec::new(),
+                palette: 0,
+                src_color_key: None,
+                dest_color_key: None,
+                is_primary: false,
+                dc_count: 0,
+            };
+
+            // Fully opaque red should decode as red regardless of the 16-bit
+            // channel layout, then blue should encode back into that layout.
+            let red = pixel_format.alpha_mask
+                | pixel_format.red_mask;
+            io.write_bytes(pixels, &(red as u16).to_le_bytes()).unwrap();
+            assert_eq!(
+                ddraw_surface_to_bgra(&io, &surface, None).unwrap(),
+                [0, 0, 255, 255]
+            );
+
+            ddraw_bgra_to_surface(&mut io, &surface, &[255, 0, 0, 255], None).unwrap();
+            let expected = (pixel_format.alpha_mask | pixel_format.blue_mask) as u16;
+            assert_eq!(io.read_bytes(pixels, 2).unwrap(), expected.to_le_bytes());
+        }
     }
 
     #[test]
