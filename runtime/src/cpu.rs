@@ -25,6 +25,11 @@ const HEAP_BASE: u32 = 0x6000_0000;
 const HEAP_INITIAL_CAPACITY: usize = 0x10_0000;
 const HEAP_MAX_CAPACITY: usize = 0x1000_0000;
 
+fn control_flow_trace_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("RECOIL_CF_TRACE").is_some())
+}
+
 fn remaining_guest_steps(limit: usize, executed: usize) -> Result<usize, String> {
     limit
         .checked_sub(executed)
@@ -450,6 +455,27 @@ impl Cpu {
         Ok(())
     }
 
+    fn trace_control_transfer(
+        &self,
+        kind: &str,
+        instruction_address: u32,
+        new_eip: u32,
+        esp_before: u32,
+        esp_after: u32,
+        target: Option<u32>,
+        return_address: Option<u32>,
+    ) {
+        if !control_flow_trace_enabled() {
+            return;
+        }
+        let target = target.map_or_else(|| "none".to_string(), |value| format!("{value:#010x}"));
+        let return_address =
+            return_address.map_or_else(|| "none".to_string(), |value| format!("{value:#010x}"));
+        eprintln!(
+            "CF_TRANSFER kind={kind} instruction={instruction_address:#010x} old_eip={instruction_address:#010x} new_eip={new_eip:#010x} esp_before={esp_before:#010x} esp_after={esp_after:#010x} target={target} return_address={return_address}"
+        );
+    }
+
     fn collect_initterm_callbacks(
         mapped: &MappedImage,
         start: u32,
@@ -493,6 +519,8 @@ impl Cpu {
         arguments: &[u32],
     ) -> Result<(), String> {
         mapped.read_executable_va(target, 1)?;
+        let instruction_address = self.state.eip;
+        let esp_before = self.state.esp;
         let stack_needed = 4u32
             .checked_add(
                 u32::try_from(arguments.len())
@@ -523,6 +551,15 @@ impl Cpu {
         }
         self.push(GUEST_CALL_RETURN_SENTINEL)?;
         self.state.eip = target;
+        self.trace_control_transfer(
+            "pending_guest_call",
+            instruction_address,
+            target,
+            esp_before,
+            self.state.esp,
+            Some(target),
+            Some(GUEST_CALL_RETURN_SENTINEL),
+        );
         Ok(())
     }
 
@@ -532,6 +569,8 @@ impl Cpu {
         frame: PendingGuestCallbacks,
         final_eax: u32,
     ) -> Result<(), String> {
+        let instruction_address = self.state.eip;
+        let esp_before = self.state.esp;
         self.state.eax = final_eax;
         if frame.cleanup_bytes != 0 {
             let cleanup = i32::try_from(frame.cleanup_bytes)
@@ -540,6 +579,15 @@ impl Cpu {
         }
         mapped.read_executable_va(frame.return_address, 1)?;
         self.state.eip = frame.return_address;
+        self.trace_control_transfer(
+            "pending_guest_return",
+            instruction_address,
+            frame.return_address,
+            esp_before,
+            self.state.esp,
+            None,
+            Some(frame.return_address),
+        );
         Ok(())
     }
 
@@ -797,8 +845,19 @@ impl Cpu {
         } else {
             let slice = mapped.read_va(address, width).map_err(|error| {
                 format!(
-                    "guest data read failed: EIP={:#010x}, address={:#010x}, width={:#x}: {}",
-                    self.state.eip, address, width, error
+                    "guest data read failed: EIP={:#010x}, address={:#010x}, width={:#x}, ESP={:#010x}, EBP={:#010x}, EAX={:#010x}, EBX={:#010x}, ECX={:#010x}, EDX={:#010x}, ESI={:#010x}, EDI={:#010x}: {}",
+                    self.state.eip,
+                    address,
+                    width,
+                    self.state.esp,
+                    self.state.ebp,
+                    self.state.eax,
+                    self.state.ebx,
+                    self.state.ecx,
+                    self.state.edx,
+                    self.state.esi,
+                    self.state.edi,
+                    error
                 )
             })?;
             buf[..width].copy_from_slice(slice);
@@ -2370,9 +2429,15 @@ impl Cpu {
                     return unsupported(start, opcode);
                 }
                 let immediate_address = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
-                let immediate = self.fetch_u32(mapped, immediate_address)?;
-                self.write_rm32(mapped, &rm, fs_override, immediate)?;
-                self.state.eip = immediate_address.checked_add(4).ok_or("EIP overflow")?;
+                if operand_override {
+                    let immediate = self.fetch_u16(mapped, immediate_address)?;
+                    self.write_rm16(mapped, &rm, fs_override, immediate)?;
+                    self.state.eip = immediate_address.checked_add(2).ok_or("EIP overflow")?;
+                } else {
+                    let immediate = self.fetch_u32(mapped, immediate_address)?;
+                    self.write_rm32(mapped, &rm, fs_override, immediate)?;
+                    self.state.eip = immediate_address.checked_add(4).ok_or("EIP overflow")?;
+                }
             }
             0xc0 | 0xc1 | 0xd0 | 0xd1 | 0xd2 | 0xd3 => {
                 let rm = self.decode_modrm(mapped, next)?;
@@ -2803,15 +2868,35 @@ impl Cpu {
                     .map_err(|_| "relative CALL target outside PE32 address space")?;
                 mapped.read_executable_va(return_address, 1)?;
                 mapped.read_executable_va(target, 1)?;
+                let esp_before = self.state.esp;
                 self.push(return_address)?;
                 self.state.eip = target;
+                self.trace_control_transfer(
+                    "call_rel32",
+                    start,
+                    target,
+                    esp_before,
+                    self.state.esp,
+                    Some(target),
+                    Some(return_address),
+                );
             }
             0xe9 => {
                 let displacement = self.fetch_u32(mapped, next)? as i32;
                 let target = u32::try_from(i64::from(next) + 4_i64 + i64::from(displacement))
                     .map_err(|_| "relative JMP target outside PE32 address space")?;
                 mapped.read_executable_va(target, 1)?;
+                let esp = self.state.esp;
                 self.state.eip = target;
+                self.trace_control_transfer(
+                    "jmp_rel32",
+                    start,
+                    target,
+                    esp,
+                    esp,
+                    Some(target),
+                    None,
+                );
             }
             0xeb => {
                 let displacement = self.fetch_u8(mapped, next)? as i8 as i32;
@@ -2819,7 +2904,17 @@ impl Cpu {
                 let target = u32::try_from(i64::from(fallthrough) + i64::from(displacement))
                     .map_err(|_| "short JMP target outside PE32 address space")?;
                 mapped.read_executable_va(target, 1)?;
+                let esp = self.state.esp;
                 self.state.eip = target;
+                self.trace_control_transfer(
+                    "jmp_rel8",
+                    start,
+                    target,
+                    esp,
+                    esp,
+                    Some(target),
+                    None,
+                );
             }
             0xc9 => {
                 let old_ebp = self.state.ebp;
@@ -2837,6 +2932,7 @@ impl Cpu {
             }
             0xc3 => {
                 let return_address = self.memory.read_u32(self.state.esp)?;
+                let esp_before = self.state.esp;
                 if return_address == GUEST_CALL_RETURN_SENTINEL {
                     self.adjust_esp(4)?;
                     let result = match dispatch {
@@ -2846,15 +2942,34 @@ impl Cpu {
                         None => self.continue_pending_callbacks(mapped, None, None),
                     };
                     result?;
+                    self.trace_control_transfer(
+                        "ret_pending_call_sentinel",
+                        start,
+                        self.state.eip,
+                        esp_before,
+                        self.state.esp,
+                        None,
+                        Some(return_address),
+                    );
                 } else {
                     mapped.read_executable_va(return_address, 1)?;
                     self.adjust_esp(4)?;
                     self.state.eip = return_address;
+                    self.trace_control_transfer(
+                        "ret",
+                        start,
+                        return_address,
+                        esp_before,
+                        self.state.esp,
+                        None,
+                        Some(return_address),
+                    );
                 }
             }
             0xc2 => {
                 let pop_bytes = self.fetch_u16(mapped, next)?;
                 let return_address = self.memory.read_u32(self.state.esp)?;
+                let esp_before = self.state.esp;
                 if return_address == GUEST_CALL_RETURN_SENTINEL {
                     self.adjust_esp(4)?;
                     self.adjust_esp(i32::from(pop_bytes))?;
@@ -2865,11 +2980,29 @@ impl Cpu {
                         None => self.continue_pending_callbacks(mapped, None, None),
                     };
                     result?;
+                    self.trace_control_transfer(
+                        "ret_pending_call_sentinel",
+                        start,
+                        self.state.eip,
+                        esp_before,
+                        self.state.esp,
+                        None,
+                        Some(return_address),
+                    );
                 } else {
                     mapped.read_executable_va(return_address, 1)?;
                     self.adjust_esp(4)?;
                     self.adjust_esp(i32::from(pop_bytes))?;
                     self.state.eip = return_address;
+                    self.trace_control_transfer(
+                        "ret_imm16",
+                        start,
+                        return_address,
+                        esp_before,
+                        self.state.esp,
+                        None,
+                        Some(return_address),
+                    );
                 }
             }
             0x70..=0x7f => {
@@ -3050,10 +3183,28 @@ impl Cpu {
                                 )?;
                             } else {
                                 mapped.read_executable_va(target, 1)?;
+                                let esp_before = self.state.esp;
                                 if !is_tail_jump {
                                     self.push(instruction_end)?;
                                 }
                                 self.state.eip = target;
+                                self.trace_control_transfer(
+                                    if is_tail_jump {
+                                        "jmp_mem_ptr"
+                                    } else {
+                                        "call_mem_ptr"
+                                    },
+                                    start,
+                                    target,
+                                    esp_before,
+                                    self.state.esp,
+                                    Some(target),
+                                    if is_tail_jump {
+                                        None
+                                    } else {
+                                        Some(instruction_end)
+                                    },
+                                );
                             }
                         } else {
                             let target = self.read_rm32(mapped, &rm, fs_override)?;
@@ -3081,10 +3232,24 @@ impl Cpu {
                                 )?;
                             } else {
                                 mapped.read_executable_va(target, 1)?;
+                                let esp_before = self.state.esp;
                                 if !is_tail_jump {
                                     self.push(instruction_end)?;
                                 }
                                 self.state.eip = target;
+                                self.trace_control_transfer(
+                                    if is_tail_jump { "jmp_rm" } else { "call_rm" },
+                                    start,
+                                    target,
+                                    esp_before,
+                                    self.state.esp,
+                                    Some(target),
+                                    if is_tail_jump {
+                                        None
+                                    } else {
+                                        Some(instruction_end)
+                                    },
+                                );
                             }
                         }
                     }
@@ -5573,6 +5738,62 @@ mod tests {
         assert_eq!(cpu.state.eip, 0x0040_1000);
         assert_eq!(cpu.state.esp, args_esp);
         assert!(cpu.pending_callbacks.is_empty());
+    }
+
+    #[test]
+    fn executes_word_immediate_store_with_operand_override_and_two_byte_immediate() {
+        // 66 C7 05 <addr32> 0A 00: MOV word ptr [addr], 0x000A.
+        let target = 0x7fff_ee00u32;
+        let mut code = vec![0x66, 0xc7, 0x05];
+        code.extend_from_slice(&target.to_le_bytes());
+        code.extend_from_slice(&[0x0a, 0x00]);
+        let mut mapped = image(&code);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.write_u32(target, 0x1234_5678).unwrap();
+        let original_esp = cpu.state.esp;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.memory.read_u32(target).unwrap(), 0x1234_000a);
+        assert_eq!(cpu.state.eip, 0x0040_1000 + code.len() as u32);
+        assert_eq!(cpu.state.esp, original_esp);
+    }
+
+    #[test]
+    fn mfc_initterm_word_store_keeps_following_dword_store_aligned() {
+        // Retail MFC42 at 0x5f4081cc:
+        //   66 C7 05 <addr32> 0A 00           mov word ptr [addr], 0xA
+        //   C7 05 <addr32> 04 00 02 80        mov dword ptr [addr], 0x80020004
+        //   C3                                ret
+        // Redirect the absolute data targets into guest stack RAM.
+        let word_target = 0x7fff_ee00u32;
+        let dword_target = 0x7fff_ee10u32;
+        let mut code = vec![0x66, 0xc7, 0x05];
+        code.extend_from_slice(&word_target.to_le_bytes());
+        code.extend_from_slice(&[0x0a, 0x00]);
+        code.extend_from_slice(&[0xc7, 0x05]);
+        code.extend_from_slice(&dword_target.to_le_bytes());
+        code.extend_from_slice(&0x8002_0004u32.to_le_bytes());
+        code.push(0xc3);
+        let mut mapped = image(&code);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.write_u32(word_target, 0xaaaa_bbbb).unwrap();
+        cpu.memory.write_u32(dword_target, 0xcccc_dddd).unwrap();
+        let original_esp = cpu.state.esp;
+        assert_eq!(cpu.run(&mut mapped, 2).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.memory.read_u32(word_target).unwrap(), 0xaaaa_000a);
+        assert_eq!(cpu.memory.read_u32(dword_target).unwrap(), 0x8002_0004);
+        assert_eq!(cpu.state.eip, 0x0040_1000 + code.len() as u32 - 1);
+        assert_eq!(cpu.state.esp, original_esp);
+    }
+
+    #[test]
+    fn word_immediate_store_register_form_preserves_upper_half() {
+        // 66 C7 C0 34 12: MOV AX, 0x1234.
+        let mut mapped = image(&[0x66, 0xc7, 0xc0, 0x34, 0x12]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0xdead_beef;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xdead_1234);
+        assert_eq!(cpu.state.eip, 0x0040_1005);
     }
 
     #[test]
