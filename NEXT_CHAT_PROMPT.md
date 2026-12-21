@@ -3179,3 +3179,14 @@ The retail sink constructor at 0x0043f610 allocates a 0x20-byte object, calls 0x
 WOLAPI definitely invokes external sink +0x80 with three args. Recoil target is plain ret, so a delivered OnSquadInfo callback would leave 12 argument bytes on the stack and return a message-map pointer as HRESULT. This is a real conditional runtime hazard, not proof of a normal startup failure. The current bootstrap returns REGDB_E_CLASSNOTREG for Chat, so this path is not reached in the present offline baseline. Do not fake Chat activation to test it.
 
 Next: trace WOLAPI receive/parser dispatch for SQUADINFO and the Squad record construction/free path. Keep this static until an execution environment is available. No local game execution or boot success claimed.
+
+
+## Squad cache and callback ownership resolved (2026-12-21)
+
+WOLAPI typelib TypeInfo 10 declares `Squad` as a 188-byte TKIND_RECORD with six fields: `id` UINT32 @0, `SKU` INT32 @4, `members` INT32 @8, `next` Squad* @12, inline `URL char[129]` @16, and inline `name char[41]` @145. The last two are CARRAY-of-I1, not LPSTR pointers.
+
+The WOLAPI cache allocates 0xc4-byte nodes: 4-byte key + 188-byte record copied as 0x2f DWORDs at node+4 + 4-byte chain link at +0xc0. Lookup copies the record back to the caller's output; it does not expose the cache node. `RequestSquadInfo` inner method 0x100068f9 uses a 188-byte stack local at [ebp-0xbc]. On cache hit it dispatches that local record; on miss it formats/sends `SQUADINFO %d`.
+
+The `+0x8c` call identity is resolved: inner constructor 0x10006358 passes parent `this-0x10` from the IChat wrapper 0x10002749, i.e. the Chat base object, to 0x1000d4f3, which stores it at inner+0x2014. Chat base vtable 0x1001ba34 has 0x10003468 at +0x8c. Thus 0x10006937 calls Chat's event fan-out, which invokes the advised external sink at +0x80. Different dispatch layers, same event path.
+
+For this cache-hit path, `Squad*` is a pointer to a stack-local copy valid only during callback execution. A correct sink copies needed fields and never frees/retains the pointer. The full server-response parser path still needs tracing. No local runtime execution or boot success claimed.
