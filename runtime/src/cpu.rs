@@ -3115,6 +3115,13 @@ impl Cpu {
                     0x5f40_8743 => eprintln!(
                         "MFC_AFXWINMAIN_ENTER eip={before_eip:#010x} (retail MFC42 ordinal #1576)"
                     ),
+                    0x5f40_8751 => {
+                        let app_state = self.state.eax;
+                        let app_object = self.read_mem(mapped, app_state.wrapping_add(4), 4)?;
+                        eprintln!(
+                            "MFC_CURRENT_APP_STATE state={app_state:#010x} app_object={app_object:#010x}"
+                        );
+                    }
                     0x5f40_876d => {
                         let object = self.state.ecx;
                         let vtable = self.state.eax;
