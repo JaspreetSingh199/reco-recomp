@@ -3597,7 +3597,7 @@ fn gdi_draw_text(
         vec![raw
             .iter()
             .map(|byte| {
-                if matches!(*byte, b'\r' | b'\n') {
+                if matches!(*byte, b'\\r' | b'\\n') {
                     b' '
                 } else {
                     *byte
@@ -3605,9 +3605,9 @@ fn gdi_draw_text(
             })
             .collect()]
     } else {
-        raw.split(|byte| *byte == b'\n')
+        raw.split(|byte| *byte == b'\\n')
             .map(|line| {
-                let line = line.strip_suffix(b"\r").unwrap_or(line);
+                let line = line.strip_suffix(b"\\r").unwrap_or(line);
                 line.to_vec()
             })
             .collect()
@@ -3643,29 +3643,58 @@ fn gdi_draw_text(
     let Some(GdiObject::Dc(dc)) = crt.gdi_objects.get(&hdc) else {
         return Ok(total_height as u32);
     };
-    let Some(GdiObject::Bitmap(bitmap)) = crt.gdi_objects.get(&dc.bitmap) else {
-        // Window DCs have no software backing bitmap yet. Preserve layout and
-        // return semantics without pretending that pixels were presented.
-        return Ok(total_height as u32);
-    };
-    if bitmap.bpp != 32 || bitmap.width <= 0 || bitmap.height <= 0 {
-        return Err(DispatchError::GuestIo(
-            "DrawTextA requires a 32-bit GDI bitmap".into(),
-        ));
-    }
+    let dc = dc.clone();
+
+    // Memory DCs draw into their selected 32-bit bitmap. Window DCs use the
+    // guest's primary DirectDraw surface as their backing store, converted to
+    // BGRA for rasterization and packed back through the surface's real masks.
+    let (target_width, target_height, mut pixels, bitmap_pixels, primary_surface) =
+        if let Some(GdiObject::Bitmap(bitmap)) = crt.gdi_objects.get(&dc.bitmap) {
+            if bitmap.bpp != 32 || bitmap.width <= 0 || bitmap.height <= 0 {
+                return Err(DispatchError::GuestIo(
+                    "DrawTextA memory DC requires a 32-bit GDI bitmap".into(),
+                ));
+            }
+            let byte_len = (bitmap.width as usize)
+                .checked_mul(bitmap.height as usize)
+                .and_then(|value| value.checked_mul(4))
+                .ok_or_else(|| DispatchError::GuestIo("GDI bitmap size overflow".into()))?;
+            let pixels = io
+                .read_bytes(bitmap.pixels, byte_len)
+                .map_err(DispatchError::GuestIo)?;
+            (bitmap.width, bitmap.height, pixels, Some(bitmap.pixels), None)
+        } else if dc.is_window_dc {
+            let Some(surface) = crt.ddraw.surfaces.get(&crt.ddraw.primary).cloned() else {
+                return Ok(total_height as u32);
+            };
+            if surface.width == 0 || surface.height == 0 || surface.pixels == 0 {
+                return Ok(total_height as u32);
+            }
+            let palette = crt.ddraw.palettes.get(&surface.palette).cloned();
+            let pixels = ddraw_surface_to_bgra(io, &surface, palette.as_ref())?;
+            (
+                surface.width as i32,
+                surface.height as i32,
+                pixels,
+                None,
+                Some((surface, palette)),
+            )
+        } else {
+            return Ok(total_height as u32);
+        };
 
     let clip = flags & DT_NOCLIP == 0;
     let clip_left = if clip { bounds.0.max(0) } else { 0 };
     let clip_right = if clip {
-        bounds.2.min(bitmap.width)
+        bounds.2.min(target_width)
     } else {
-        bitmap.width
+        target_width
     };
     let clip_top = if clip { bounds.1.max(0) } else { 0 };
     let clip_bottom = if clip {
-        bounds.3.min(bitmap.height)
+        bounds.3.min(target_height)
     } else {
-        bitmap.height
+        target_height
     };
     if clip_right <= clip_left || clip_bottom <= clip_top {
         return Ok(total_height as u32);
@@ -3686,9 +3715,7 @@ fn gdi_draw_text(
     let opaque = dc.bk_mode == 2;
     let bold =
         matches!(crt.gdi_objects.get(&dc.font), Some(GdiObject::Font(font)) if font.weight >= 600);
-    let bitmap_row_bytes = (bitmap.width as u32)
-        .checked_mul(4)
-        .ok_or_else(|| DispatchError::GuestIo("GDI bitmap row size overflow".into()))?;
+    let target_width = target_width as usize;
 
     for (line_index, line) in lines.iter().enumerate() {
         let line_width = line_widths[line_index];
@@ -3706,26 +3733,16 @@ fn gdi_draw_text(
         let y1 = y
             .saturating_add(font_height)
             .min(clip_bottom)
-            .min(bitmap.height);
+            .min(target_height);
         if y1 <= y0 {
             continue;
         }
         for pixel_y in y0..y1 {
-            let row_start =
-                bitmap
-                    .pixels
-                    .checked_add((pixel_y as u32).checked_mul(bitmap_row_bytes).ok_or_else(
-                        || DispatchError::GuestIo("GDI bitmap row offset overflow".into()),
-                    )?)
-                    .and_then(|value| value.checked_add((clip_left as u32).checked_mul(4)?))
-                    .ok_or_else(|| {
-                        DispatchError::GuestIo("GDI bitmap row address overflow".into())
-                    })?;
-            let row_len = ((clip_right - clip_left) as usize) * 4;
-            let mut row = io
-                .read_bytes(row_start, row_len)
-                .map_err(DispatchError::GuestIo)?;
             let glyph_y = pixel_y - y;
+            let row_start = (pixel_y as usize)
+                .checked_mul(target_width)
+                .and_then(|value| value.checked_mul(4))
+                .ok_or_else(|| DispatchError::GuestIo("GDI row offset overflow".into()))?;
             for byte in line {
                 let char_width = gdi_character_width(*byte, nominal_width);
                 let cell_left = x;
@@ -3734,16 +3751,16 @@ fn gdi_draw_text(
                     let fill_left = cell_left.max(clip_left);
                     let fill_right = cell_right.min(clip_right);
                     for px in fill_left..fill_right {
-                        let offset = ((px - clip_left) as usize) * 4;
-                        row[offset..offset + 4].copy_from_slice(&background_color);
+                        let offset = row_start + (px as usize) * 4;
+                        pixels[offset..offset + 4].copy_from_slice(&background_color);
                     }
                 }
 
                 let glyph = gdi_glyph_rows(*byte);
                 for glyph_row in 0..7 {
-                    let glyph_top = y + (glyph_row as i32 * font_height) / 7;
-                    let glyph_bottom = y + ((glyph_row as i32 + 1) * font_height) / 7;
-                    if glyph_y < glyph_top - y || glyph_y >= glyph_bottom - y {
+                    let glyph_top = (glyph_row as i32 * font_height) / 7;
+                    let glyph_bottom = ((glyph_row as i32 + 1) * font_height) / 7;
+                    if glyph_y < glyph_top || glyph_y >= glyph_bottom {
                         continue;
                     }
                     for glyph_col in 0..5 {
@@ -3755,18 +3772,22 @@ fn gdi_draw_text(
                         let pixel_left = glyph_left.max(clip_left);
                         let pixel_right = (glyph_right + if bold { 1 } else { 0 }).min(clip_right);
                         for px in pixel_left..pixel_right {
-                            let offset = ((px - clip_left) as usize) * 4;
-                            row[offset..offset + 4].copy_from_slice(&text_color);
+                            let offset = row_start + (px as usize) * 4;
+                            pixels[offset..offset + 4].copy_from_slice(&text_color);
                         }
                     }
                 }
                 x = cell_right;
             }
-            io.write_bytes(row_start, &row)
-                .map_err(DispatchError::GuestIo)?;
         }
     }
 
+    if let Some(pixel_address) = bitmap_pixels {
+        io.write_bytes(pixel_address, &pixels)
+            .map_err(DispatchError::GuestIo)?;
+    } else if let Some((surface, palette)) = primary_surface {
+        ddraw_bgra_to_surface(io, &surface, &pixels, palette.as_ref())?;
+    }
     Ok(total_height as u32)
 }
 
