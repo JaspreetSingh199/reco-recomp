@@ -4237,7 +4237,7 @@ fn resolve_avi_asset(
     let mut relative = guest_relative_path(guest_path)?;
     if let Some(module_path) = guest_module_path {
         let components = module_path
-            .split(['\\', '/'])
+            .split(|character| character == '\\' || character == '/')
             .filter(|component| !component.is_empty())
             .collect::<Vec<_>>();
         let drive_prefix = if components
