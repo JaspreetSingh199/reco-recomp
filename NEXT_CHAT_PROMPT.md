@@ -3306,3 +3306,16 @@ MFC helper 0x5f402b7d requests RT_STRING type 6, block 3585, for string ID 0xe00
 ## Resource fallback caveat (2026-12-21)
 
 MFC42 RT_STRING block 3585 exists, but index 0 (string ID 0xe000) is empty. MFC helper tests LoadStringA's return value and continues its fallback chain when zero; therefore presence of the block does not prove a successful string load. Current UserLoadStringA returns zero for empty string, as Win32 does. Exact fallback traversal remains unexecuted. See runtime/docs/RETAIL_RUNTIME_BUNDLE.md.
+
+
+## MFC DLL process-attach implementation (2026-12-21)
+
+Critical loader correction: mapping MFC42 and binding its IAT is insufficient; its PE entrypoint is 0x5f406c92 and DLL_PROCESS_ATTACH must run before Recoil.exe entrypoint. Static path: 0x5f406c92 -> CRT helper 0x5f406f4b -> _initterm table 0x5f4c8000..0x5f4c8100 (63 non-null initializers) -> __dllonexit registrations; then MFC helper 0x5f4070c0 initializes module state, calls 0x5f40839d, resource-state helper 0x5f408517, GetSystemDirectoryA, lstrcatA and LoadLibraryA for optional MFC42LOC.DLL. The attach path also can install WH_MSGFILTER through GetCurrentThreadId/SetWindowsHookExA.
+
+Commit ef0e7aa implements KERNEL32!GetSystemDirectoryA as C:\\Windows\\System32; commit 1a0cb52 gives it an aligned unique provider trap. Commit e6aaf87 implements MSVCRT!__dllonexit against the guest begin/end callback table, including guest allocation/growth; commit 69dac11 adds a growth regression test. Commit 22dfcdb tests GetSystemDirectoryA. MFC CRT _initterm already schedules its initializer callbacks through the guest execution loop.
+
+Commit bdfb27f adds run_with_dispatch_until and a bounded stdcall guest call boundary. Commit a85c028 makes boot-probe invoke each mapped native module entrypoint with DLL_PROCESS_ATTACH before the main EXE entrypoint, passing module base/reason/reserved, checking nonzero result and stack cleanup, then restoring CPU registers. Explicit dependencies get a non-null process-startup marker (main image base); auto-side-loaded messages.dll gets null. Commit b66a20e handles the case where the return occurs on the final step.
+
+Known limits: MFC42LOC.DLL is absent; LoadLibraryA returns NULL for that optional localization module, and static code indicates the handle is stored without failing attach. SetWindowsHookExA remains a synthetic handle store without callback delivery. No TLS callbacks in MFC42 (TLS directory is zero); mapped at preferred base, so no relocations needed. Native module entrypoint invocation is not yet compiled or executed. No cargo/rustc available; no CI until Jan 1; no MFC attach success, first callback, or boot success claimed.
+
+Detailed static evidence and implementation notes: runtime/docs/RETAIL_RUNTIME_BUNDLE.md.
