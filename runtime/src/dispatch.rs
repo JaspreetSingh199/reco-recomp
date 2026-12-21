@@ -10423,7 +10423,7 @@ mod injected_command_tests {
         assert_eq!(crt.ddraw.surfaces[&surface_handle].dc_count, 0);
         assert!(!crt.ddraw.surface_dcs.contains_key(&surface_handle));
         assert!(!crt.gdi_objects.contains_key(&hdc));
-        assert!(crt.allocations.is_empty());
+        assert!(io.allocations.is_empty());
     }
 
 }
