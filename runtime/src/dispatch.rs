@@ -3067,13 +3067,50 @@ fn ddraw_create_vtable(io: &mut dyn GuestIo, entries: &[u32]) -> Result<u32, Dis
     Ok(vtable)
 }
 
+fn ddraw_default_pixel_format(bit_count: u32) -> DdrawPixelFormat {
+    match bit_count {
+        8 => DdrawPixelFormat {
+            flags: 0x20,
+            bit_count,
+            red_mask: 0,
+            green_mask: 0,
+            blue_mask: 0,
+            alpha_mask: 0,
+        },
+        16 => DdrawPixelFormat {
+            flags: 0x40,
+            bit_count,
+            red_mask: 0xf800,
+            green_mask: 0x07e0,
+            blue_mask: 0x001f,
+            alpha_mask: 0,
+        },
+        24 => DdrawPixelFormat {
+            flags: 0x40,
+            bit_count,
+            red_mask: 0x00ff_0000,
+            green_mask: 0x0000_ff00,
+            blue_mask: 0x0000_00ff,
+            alpha_mask: 0,
+        },
+        _ => DdrawPixelFormat {
+            flags: 0x40,
+            bit_count: 32,
+            red_mask: 0x00ff_0000,
+            green_mask: 0x0000_ff00,
+            blue_mask: 0x0000_00ff,
+            alpha_mask: 0,
+        },
+    }
+}
+
 fn ddraw_surface_descriptor(
     io: &dyn GuestIo,
     pointer: u32,
     display_width: u32,
     display_height: u32,
     display_bpp: u32,
-) -> Result<(u32, u32, u32, u32, u32, u32), DispatchError> {
+) -> Result<(u32, u32, DdrawPixelFormat, u32, u32, u32), DispatchError> {
     let size = io.read_u32(pointer).map_err(DispatchError::GuestIo)?;
     if size < 108 {
         return Err(DispatchError::GuestIo(format!(
@@ -3104,14 +3141,33 @@ fn ddraw_surface_descriptor(
     } else {
         0
     };
-    let mut bpp = 0u32;
+    let mut pixel_format = ddraw_default_pixel_format(display_bpp);
     if flags & DDSD_PIXELFORMAT != 0 {
+        let pf_size = io.read_u32(pointer + 72).map_err(DispatchError::GuestIo)?;
         let pf_flags = io.read_u32(pointer + 76).map_err(DispatchError::GuestIo)?;
         let bit_count = io.read_u32(pointer + 84).map_err(DispatchError::GuestIo)?;
+        if pf_size < 32 {
+            return Err(DispatchError::GuestIo(format!(
+                "DDPIXELFORMAT dwSize {pf_size} is smaller than 32"
+            )));
+        }
         if pf_flags & 0x60 != 0 && matches!(bit_count, 8 | 16 | 24 | 32) {
-            bpp = bit_count;
+            let defaults = ddraw_default_pixel_format(bit_count);
+            let red_mask = io.read_u32(pointer + 88).map_err(DispatchError::GuestIo)?;
+            let green_mask = io.read_u32(pointer + 92).map_err(DispatchError::GuestIo)?;
+            let blue_mask = io.read_u32(pointer + 96).map_err(DispatchError::GuestIo)?;
+            let alpha_mask = io.read_u32(pointer + 100).map_err(DispatchError::GuestIo)?;
+            pixel_format = DdrawPixelFormat {
+                flags: pf_flags,
+                bit_count,
+                red_mask: if red_mask == 0 { defaults.red_mask } else { red_mask },
+                green_mask: if green_mask == 0 { defaults.green_mask } else { green_mask },
+                blue_mask: if blue_mask == 0 { defaults.blue_mask } else { blue_mask },
+                alpha_mask,
+            };
         }
     }
+    let bpp = pixel_format.bit_count;
     let is_primary = caps & DDSCAPS_PRIMARYSURFACE != 0;
     if is_primary {
         if width == 0 {
@@ -3148,7 +3204,7 @@ fn ddraw_surface_descriptor(
             "CreateSurface back buffer count {back_buffer_count} exceeds limit"
         )));
     }
-    Ok((width, height, bpp, caps, caps2, back_buffer_count))
+    Ok((width, height, pixel_format, caps, caps2, back_buffer_count))
 }
 
 fn push_guest_message(crt: &mut CrtState, hwnd: u32, message: u32, wparam: u32, lparam: u32) {
