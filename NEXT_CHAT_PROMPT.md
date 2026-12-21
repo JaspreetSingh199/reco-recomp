@@ -2763,10 +2763,10 @@ Static PE import inspection of the supplied `Recoil.exe` confirms the GDI surfac
 
 ### Remaining GDI compatibility gaps
 
-- `CreateSolidBrush` currently routes through the generic opaque-object provider; it does not retain the COLORREF as brush state.
-- `SelectObject` only has semantic selection for bitmap and font objects; brush selection is not yet modeled.
-- `DeleteObject` / `DeleteDC` currently return success without removing owned GDI objects. This can leak synthetic objects over repeated paint cycles.
-- `GetTextMetricsA` currently emits a fixed 400 weight and does not fully reflect the selected font's weight/italic attributes.
+- `CreateSolidBrush` initially routed through the generic opaque-object provider; this was superseded by the brush-state implementation documented below. Solid brush COLORREF retention is now implemented.
+- `SelectObject` initially lacked brush selection; per-HDC selected-brush tracking is now implemented as documented below.
+- `DeleteObject` / `DeleteDC` initially returned success without cleanup; selected-object protection and owned bitmap cleanup are now implemented as documented below.
+- `GetTextMetricsA` initially emitted a fixed 400 weight; selected-font weight and italic reporting are now implemented as documented below.
 - Window DCs have no software backing bitmap; `DrawTextA` on a window DC preserves layout return semantics but does not present pixels. The known retail text path creates a compatible memory DC, so prioritize that route first.
 - The bitmap renderer supports a small ASCII glyph table and maps lowercase letters to uppercase. It is deterministic and testable, but typography fidelity is not established.
 
