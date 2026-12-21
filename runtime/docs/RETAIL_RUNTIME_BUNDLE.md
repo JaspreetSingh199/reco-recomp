@@ -654,3 +654,26 @@ DirectPlay's other observed methods are also mapped:
 - 0x0048ae70 calls Receive at vtable offset 0x64, then stores the post-call ECX value in global 0x0056add4 at 0x0048af30. The ownership and meaning of that ECX value, which is consumed by 0x00443140, remain unresolved.
 
 The 0x00430d80 path calls 0x00489d00 and 0x00489f90. The other 0x00489d00 call is at 0x0044052b inside 0x004404d0. No direct relative call to either 0x430d80 or 0x4404d0 was found; 0x430d80 appears as a function pointer in the data table at 0x004d0d44 (entry ID 0x9c53). The table's consumer and the path that invokes these DirectPlay setup routines before Run still need to be located.
+
+
+### Correction — DirectPlay is optional on the initial empty-queue Run path
+
+A closer instruction-by-instruction reread corrected the earlier concern about ECX after 0x0048ae70. Run explicitly reloads the app pointer before the queue lookup:
+
+```asm
+00442d72: or ecx, -1
+00442d75: call 0x0048ae70       ; DirectPlay Receive poll, if initialized
+00442d7a: mov ecx, esi          ; restore CWinThread/CWinApp this pointer
+00442d7c: call 0x00443140       ; inspect Recoil's internal queue
+```
+
+The queue lookup at 0x00443140 treats the head field as a signed index: negative values return NULL; values >= 16 also return NULL; otherwise it loads the node pointer from [this+0xd8+index*4]. The CWinThread base constructor at 0x00442c70 initializes:
+- [this+0xc8] = -1 (empty queue sentinel)
+- [this+0xd0] = 0 (queue count)
+- [this+0xc4] = 0
+- [this+0x144] = 0
+- the 16 queue slots from +0xd8 are zeroed.
+
+Therefore, if DirectPlay is not initialized, 0x0048ae70 returns early, but Run still restores ECX=ESI and the queue lookup safely returns NULL for the -1 sentinel. **A DirectPlay COM stub is not required merely to reach the initial empty-queue wait.** Keep DirectPlay as a later network-feature dependency, not a bootstrap blocker.
+
+This supersedes the earlier warning that the no-DirectPlay branch could pass ECX=-1 into 0x00443140. That warning omitted the explicit `mov ecx, esi` at 0x00442d7a and misread the queue sentinel check.
