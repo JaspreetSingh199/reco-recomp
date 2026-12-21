@@ -1556,7 +1556,7 @@ fn open_create_file_in_root(
     let Some(relative) = guest_relative_path(path) else {
         return Ok(None);
     };
-    let temp_path = temp_root.join(&relative);
+    let temp_path = resolve_case_insensitive_path(temp_root, &relative);
     let asset_path = asset_root.map(|root| resolve_case_insensitive_path(root, &relative));
     let temp_exists = temp_path.is_file();
     let asset_exists = asset_path
@@ -8293,7 +8293,9 @@ impl GuestCallRegistry {
                     let temp_root = std::env::var("RECOIL_RUNTIME_FS")
                         .map(PathBuf::from)
                         .unwrap_or_else(|_| PathBuf::from("/tmp/recoil-runtime-fs"));
-                    if let Ok(metadata) = std::fs::metadata(temp_root.join(&relative)) {
+                    if let Ok(metadata) =
+                        std::fs::metadata(resolve_case_insensitive_path(&temp_root, &relative))
+                    {
                         found = Some(metadata);
                     }
                 }
