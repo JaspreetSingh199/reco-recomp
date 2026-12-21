@@ -470,3 +470,10 @@ The resulting static prediction is that the first Recoil-owned callback reaches 
 - The resolved IAT target at `0x004cc498` (MSVCRT `_purecall`).
 
 If confirmed, do not fake success or patch the retail vtable. Investigate why the retail binary reaches a pure virtual slot and whether the selected retail payload/runtime pairing is correct. No compile, tests, guest execution, or CI was run.
+
+
+### Runtime trace now records the independent object-vtable and bound purecall target
+
+Commit `3187a0d92fca79d05fbd00ffd8f96a4bfdf4705f` extends the `RECOIL_MFC_TRACE` report at callsites `0x004429dc` and `0x00442a2c`. In addition to ECX and EAX, it now independently reads `[ECX]` as the object's live vtable pointer, reads slot `+0xb8` from that memory value, decodes the import-thunk IAT slot, and reads the currently bound IAT target. The log includes `eax_vtable`, `object_vtable`, `target`, `iat_slot`, and `iat_target`.
+
+For the static retail prediction, the expected trace values at `0x004429dc` are object `0x004f3ca8`, both vtable values `0x004d2020`, slot target `0x004c62f0`, IAT slot `0x004cc498`, and bound provider `0x7ffe040c`. These are expected values only; the instrumentation has not been run against the guest.
