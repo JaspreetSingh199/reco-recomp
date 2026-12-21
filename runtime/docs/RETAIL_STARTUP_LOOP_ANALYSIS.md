@@ -942,3 +942,10 @@ The runtime now has a minimal synthetic DirectInput provider for exactly this ob
 
 
 The optional joystick path is also mapped: `0x00471e40` calls `IDirectInputA::EnumDevices` at vtable `+0x10` for device type `4` with callback `0x00471f60`. The current headless provider returns success without invoking the callback, so the joystick-present flag remains false. `0x00471b50` stores keyboard, mouse, and joystick initialization flags separately and continues after these optional device results; only failure of `DirectInputCreateA` itself takes its immediate error return. This makes no-joystick behavior an intentional supported headless case, not an initialization failure.
+
+
+### Static completion shape of the 0x00442a50 initializer
+
+The function `0x00442a50` performs a sequence of startup helpers, including `0x0048c7d0`, `0x0048cc70`, `0x00475c40`, `0x004a12c0`, `0x004b1090`, `0x0046eb20`, `0x00471b50`, `0x004a5670`, and `0x004a59a0`, then returns `1`. It logs several helper results through the retail `printf` IAT, but does not branch away based on the DirectInput helper's returned status. The interpreter previously stopped because the DirectInput provider itself raised a dispatch error, not because the retail caller immediately rejected a failed optional keyboard/mouse/joystick setup.
+
+The remaining helpers are not all fully reverse-engineered. `0x004a5670` uses the imported CRT/file/environment surface (including `GetTempPathA`, `freopen`, `fprintf`, `fflush`, `GetLogicalDriveStringsA`, `GetDriveTypeA`, and `_stat`), which currently has explicit runtime providers. `0x004b1090` initializes several globals and conditionally calls the timer-manager wrapper `0x004bffe0` only if global `0x004e42ec` is nonzero; that condition's runtime value is not established statically. `0x004470670` is also conditional on `[0x0056bbe8] == 2` and is not part of the unconditional path. Static call mapping is not proof the function has executed; the next probe must confirm the actual return from `0x00442a50` and identify the first subsequent runtime stop.
