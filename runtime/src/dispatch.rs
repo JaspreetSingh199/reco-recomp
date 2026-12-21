@@ -255,6 +255,7 @@ pub enum InternalProvider {
     UserEqualRect,
     GdiLoadBitmapA,
     GdiCreateObject,
+    GdiCreateSolidBrush,
     GdiSelectObject,
     GdiDeleteObject,
     GdiDeleteDC,
@@ -454,6 +455,7 @@ pub enum GdiObject {
     Dc(GdiDc),
     Bitmap(GdiBitmap),
     Font(GdiFont),
+    Brush(u32),
     Other,
 }
 
@@ -501,6 +503,8 @@ pub struct CrtState {
     pub cursor_show_count: i32,
     pub paint_contexts: BTreeMap<u32, u32>,
     pub gdi_objects: BTreeMap<u32, GdiObject>,
+    /// Currently selected brush handles, keyed by HDC.
+    pub gdi_dc_brushes: BTreeMap<u32, u32>,
     pub defer_positions: BTreeMap<u32, Vec<(u32, i32, i32, i32, i32)>>,
     pub menus: BTreeMap<u32, Menu>,
     pub next_menu_handle: u32,
@@ -2419,7 +2423,7 @@ fn gdi_delete_object(
     if crt.gdi_objects.values().any(|object| match object {
         GdiObject::Dc(dc) => dc.bitmap == handle || dc.font == handle,
         _ => false,
-    }) {
+    }) || crt.gdi_dc_brushes.values().any(|brush| *brush == handle) {
         return Ok(false);
     }
     match crt.gdi_objects.get(&handle) {
@@ -2439,6 +2443,7 @@ fn gdi_delete_dc(crt: &mut CrtState, handle: u32) -> bool {
     match crt.gdi_objects.get(&handle) {
         Some(GdiObject::Dc(dc)) if !dc.is_window_dc => {
             crt.gdi_objects.remove(&handle);
+            crt.gdi_dc_brushes.remove(&handle);
             true
         }
         _ => false,
@@ -3681,11 +3686,29 @@ impl GuestCallRegistry {
             InternalProvider::KernelGetCurrentThread => Ok(ProviderReturn::U32(u32::MAX - 1)),
             InternalProvider::GdiGetStockObject => {
                 let index = frame.arguments[0] as i32;
-                let handle = *crt.stock_gdi_objects.entry(index).or_insert_with(|| {
-                    let handle = crt.next_object_handle;
-                    crt.next_object_handle = crt.next_object_handle.saturating_add(4);
+                let handle = if let Some(handle) = crt.stock_gdi_objects.get(&index).copied() {
                     handle
-                });
+                } else {
+                    let handle = gdi_next_handle(crt);
+                    crt.stock_gdi_objects.insert(index, handle);
+                    let object = match index {
+                        0 => GdiObject::Brush(0x00ff_ffff), // WHITE_BRUSH
+                        1 => GdiObject::Brush(0x00c0_c0c0), // LTGRAY_BRUSH
+                        2 => GdiObject::Brush(0x0080_8080), // GRAY_BRUSH
+                        3 => GdiObject::Brush(0x0040_4040), // DKGRAY_BRUSH
+                        4 => GdiObject::Brush(0x0000_0000), // BLACK_BRUSH
+                        5 => GdiObject::Brush(u32::MAX),   // NULL_BRUSH / HOLLOW_BRUSH
+                        _ => GdiObject::Other,
+                    };
+                    crt.gdi_objects.insert(handle, object);
+                    handle
+                };
+                Ok(ProviderReturn::U32(handle))
+            }
+            InternalProvider::GdiCreateSolidBrush => {
+                let color = frame.arguments[0] & 0x00ff_ffff;
+                let handle = gdi_next_handle(crt);
+                crt.gdi_objects.insert(handle, GdiObject::Brush(color));
                 Ok(ProviderReturn::U32(handle))
             }
             InternalProvider::CrtMalloc => {
@@ -4527,6 +4550,9 @@ impl GuestCallRegistry {
                         let previous = updated.font;
                         updated.font = object;
                         previous
+                    }
+                    Some(GdiObject::Brush(_)) => {
+                        crt.gdi_dc_brushes.insert(hdc, object).unwrap_or(0)
                     }
                     Some(GdiObject::Other) => 0,
                     _ => return Ok(ProviderReturn::U32(0)),
@@ -9143,7 +9169,7 @@ pub fn register_bootstrap_gdi32(registry: &mut GuestCallRegistry) -> Result<(), 
             "CreateSolidBrush",
             0x7ffe_01acu32,
             1usize,
-            InternalProvider::GdiCreateObject,
+            InternalProvider::GdiCreateSolidBrush,
         ),
         (
             "CreateHatchBrush",
@@ -10999,6 +11025,33 @@ mod injected_command_tests {
         assert!(!crt.gdi_objects.contains_key(&memory_dc));
         assert!(!gdi_delete_dc(&mut crt, window_dc));
         assert!(crt.gdi_objects.contains_key(&window_dc));
+    }
+
+
+    #[test]
+    fn gdi_solid_brush_retains_color_and_selected_brush_cannot_be_deleted() {
+        let mut crt = CrtState::default();
+        let brush = 0x7800;
+        let hdc = 0x7810;
+        crt.gdi_objects.insert(brush, GdiObject::Brush(0x0012_3456));
+        crt.gdi_objects.insert(
+            hdc,
+            GdiObject::Dc(GdiDc {
+                bitmap: 0,
+                hwnd: 0,
+                is_window_dc: false,
+                font: 0,
+                text_color: 0,
+                bk_color: 0x00ff_ffff,
+                bk_mode: 2,
+            }),
+        );
+        assert_eq!(crt.gdi_objects.get(&brush), Some(&GdiObject::Brush(0x0012_3456)));
+        crt.gdi_dc_brushes.insert(hdc, brush);
+        let mut io = DdrawTestIo::new(0x1000);
+        assert!(!gdi_delete_object(&mut io, &mut crt, brush).unwrap());
+        crt.gdi_dc_brushes.remove(&hdc);
+        assert!(gdi_delete_object(&mut io, &mut crt, brush).unwrap());
     }
 
 
