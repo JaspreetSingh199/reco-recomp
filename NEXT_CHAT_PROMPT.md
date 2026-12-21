@@ -2998,52 +2998,41 @@ Commit `f736c14cc8d29bf55bb019b40065c4e9d62c5db6` first added the result trace u
 - Latest code change is CI-validated. The subsequent handoff/doc commits are documentation-only.
 
 
-### CoCreateInstance / Download COM component path (keep distinct from screen manager until traced)
+## WOLAPI Download COM path — likely multiplayer-specific, not default-screen startup
 
-Static PE and supplied-registry evidence:
+### COM identity and bundled server
 
-- At `0x0043d17b), the executable calls `CoCreateInstance` with CLSID pointer `0x004d18d8), IID pointer `0x004d1838`, context `1`, and output pointer `0x00538574`.
-- The CLSID bytes at `0x004d18d8` decode to `{BF6EA206-9E55-11D1-9DC6-006097C54321}`. The supplied `recoil-hklm.reg` maps this CLSID through ProgID `Download.Download` / `Download.Download.1`. The extracted `Westwood/wolapi.dll` contains the matching embedded registration script: CLSID `{BF6EA206-9E55-11D1-9DC6-006097C54321}`, ProgID `Download.Download`, and `InprocServer32=%MODULE%`. It exports `DllGetClassObject`, `DllRegisterServer`, and `DllUnregisterServer`, and its type library contains `Download Class`, `IDownload Interface`, and `DownloadFile`. This ties the activation to the bundled Westwood Online API rather than an arbitrary system COM class. The supplied Recoil ReadMe says Westwood Online is installed from the Recoil CD and is used for the multiplayer option. However, the enclosing initialization routine at `0x0043d300` calls `0x0043d130`, tests its return at `0x0043d31d), and branches to a zero return at `0x0043d626` when WOLAPI initialization fails. Thus WOLAPI activation is a gate for this initialization routine, even though the documented feature is multiplayer. Do not assume offline startup can proceed without it; trace the caller above `0x0043d300` before classifying the failure as optional.
-- The supplied registry export shows the ProgID mapping but no matching CLSID server-registration key. If that export reflects the prefix at runtime, `wolapi.dll` may not have been registered there; this would make CoCreateInstance fail and take the explicit fallback path. Confirm with the logged HRESULT before changing registry state.
-- The IID pointer at `0x004d1838` is a separate interface GUID; do not infer its semantics from the ProgID.
-- If CoCreateInstance returns a non-null object, the later startup routine at `0x004401b8` invokes that object's virtual slot `+0x58`. The known Recoil manager vtable at `0x004d09e0` has `0x0042e520` at slot `+0x58`, but this is only relevant if the returned object's vtable actually matches that table.
-- If CoCreateInstance returns null, the code takes a distinct fallback path beginning at `0x0043d193`; it loads two message strings, displays a MessageBox, and returns zero. This is the WOLAPI activation failure path, not the default-screen class-registration gate.
-- If activation succeeds, the returned object is passed through WOLAPI setup and the later `0x004401b8` call invokes its virtual slot `+0x58`. The vtable target is runtime-dependent; it should resolve into the WOLAPI module, not be assumed to equal the Recoil screen manager's `0x0042e520`.
-- Commit `130a742ce662dc5d43fecddcc5029548619ca6a2` adds `WOLAPI_STARTUP_GATE`, `WOLAPI_STARTUP_CONTINUE`, and `WOLAPI_STARTUP_ABORT_RETURN` at `0x0043d31d`, `0x0043d325`, and `0x0043d626`, so the trace records whether WOLAPI initialization causes the enclosing startup routine to return zero.
-- Commit `2281be162930b00d8f5dfe164510b7a51906554f` adds the initial read-only CoCreateInstance and virtual-call logs. Commit `b6be75b713f91f4621ed1493eb8faf2c0316ce32` distinguishes success/fallback branches; commit `c6e2eed7f073c95324520c7039943ba9bb6cf6f0` renames the records to `WOLAPI_DOWNLOAD_COM_CREATE_CALL/RETURN`, `WOLAPI_DOWNLOAD_COM_SUCCESS/FALLBACK`, and `WOLAPI_DOWNLOAD_VCALL/RETURN`. The logs capture CLSID/IID pointers, HRESULT, returned object, vtable, whether it equals `0x004f3ca8`, and the actual slot-`+0x58` target.
-- These EIPs are in the trace watchlist. Use the returned pointer/vtable/target to determine whether this path touches the screen manager; until then, treat it as a separate Download COM activation path, not as proof of the default-screen initializer's caller.
+- At `0x0043d17b), Recoil calls `CoCreateInstance` with CLSID pointer `0x004d18d8`, IID pointer `0x004d1838`, context `1`, and output pointer `0x00538574`.
+- CLSID `{BF6EA206-9E55-11D1-9DC6-006097C54321}` maps in the supplied registry export to ProgID `Download.Download` / `Download.Download.1`.
+- The extracted `Westwood/wolapi.dll` contains the matching embedded registration script, including `InprocServer32=%MODULE%). It exports `DllGetClassObject`, `DllRegisterServer`, and `DllUnregisterServer`; its type library includes `Download Class`, `IDownload Interface`, `IDownloadEvent Interface`, `DownloadFile`, `OnProgressUpdate`, and `OnStatusUpdate`.
+- The supplied registry export shows the ProgID mapping but no matching CLSID server-registration key. If that export reflects the active prefix, WOLAPI may not have been registered. Confirm with the CoCreateInstance HRESULT before changing registry state.
 
+### Connection-point and event-sink contract
 
-## WOLAPI is a startup gate; COM support is a runtime blocker — 2026-12-21
+- CoCreateInstance requests IID `{4DD3BAF4-7579-11D1-B1C6-006097176556}` for the Download interface.
+- The event IID at `0x004d1848) is `{4DD3BAF6-7579-11D1-B1C6-006097176556}`.
+- Helper `0x0042dc30` queries `IID_IConnectionPointContainer` (`{B196B284-BAB4-101A-B69C-00AA00341D07}`), calls FindConnectionPoint at vtable `+0x10` with the event IID, then calls Advise at vtable `+0x14` with the guest event-sink object.
+- The guest event sink is allocated by `0x0043f610`; its vtable begins at `0x004d1c90`.
+- The later WOLAPI object path invokes vtable slot `+0x18` at `0x00440123` and slot `+0x58` at `0x004401b8`. Their actual targets depend on the runtime COM object's vtable; do not assume they are Recoil screen-manager methods.
 
-### Retail call-chain evidence
+### WOL login dialog and return gate
 
-- `Recoil.exe` statically imports `CoCreateInstance`, `CoInitialize`, and `CoUninitialize` from `ole32.dll` (IAT slots `0x004cc708`, `0x004cc70c`, `0x004cc710`).
-- `0x0043d130` calls CoCreateInstance for the WOLAPI Download class. If activation fails, it displays a MessageBox and returns zero. If activation succeeds, it creates/registers a WOLAPI event sink, then enters `0x00441cb0); failure in that setup also returns zero.
-- The enclosing routine at `0x0043d2e0) calls `0x0043d130` at `0x0043d318), tests EAX at `0x0043d31d), and branches to its zero-return epilogue at `0x0043d626) when WOLAPI initialization fails. A nonzero result continues through additional startup setup.
-- Therefore WOLAPI activation is a gate for this initialization routine. The ReadMe describes WOL as the multiplayer feature and says it is installed during Recoil installation, but the binary's startup control flow makes its initialization failure significant. Do not label it optional until the caller above `0x0043d2e0` is resolved.
-- Commit `130a742ce662dc5d43fecddcc5029548619ca6a2` adds `WOLAPI_STARTUP_GATE`, `WOLAPI_STARTUP_CONTINUE`, and `WOLAPI_STARTUP_ABORT_RETURN` diagnostics at `0x0043d31d`, `0x0043d325`, and `0x0043d626`.
+- The WOL path creates dialog resource `0x9c), whose embedded dialog template title is **WOL Name and Password** and whose controls include Name, Password, Remember Password, OK, and Cancel.
+- At `0x00441ce5), the code calls MFC42 ordinal 2514, `CDialog::DoModal`. Its return is checked at `0x00441cea); only result `1` continues. Other results take the rejection path and cause the helper to return zero.
+- The routine containing `0x0043d318` calls the WOLAPI initializer, tests its result at `0x0043d31d), and branches to a zero-return epilogue at `0x0043d626` on failure. This proves that WOLAPI activation/login failure aborts that routine.
+- The Recoil ReadMe describes Westwood Online as the multiplayer feature and says it is installed during Recoil installation. The WOLAPI path is therefore consistent with multiplayer startup. Its caller has not yet been statically tied to the Game -> Multi Player Start command ID `0x9c53`; do not claim it blocks the default intro/single-player route. The default intro route is independently mapped through objects `0x004f3e48` and `0x004f3e70).
 
-### Runtime implementation gap
+### Runtime blocker and diagnostics
 
-- `runtime/src/dispatch.rs` currently has no `ole32.dll` provider for these imports. `runtime/src/main.rs` classifies ole32 as COM activation/lifecycle.
-- The IAT binder is intentionally all-or-nothing: every static import must resolve before the PE entry point executes. Thus the retail executable remains unlaunchable through this runtime until the three ole32 imports (and any other unresolved static imports) have explicit providers.
-- A correct WOLAPI path is more than returning S_OK from CoInitialize. The executable expects CoCreateInstance to return a Download interface, queries/registers an event connection point through `0x0042dc30), and later invokes a virtual method on the returned object.
-- The bundled `wolapi.dll` is a PE32 DLL with `DllGetClassObject`, `DllRegisterServer`, and `DllUnregisterServer` exports. It imports KERNEL32, USER32, ADVAPI32, OLE32, OLEAUT32, WSOCK32, and WINMM. Its embedded registration script maps the Download CLSID to `InprocServer32=%MODULE%`; its typelib contains Download Class / IDownload Interface / DownloadFile.
-- The supplied registry snapshot contains the ProgID mapping but no matching CLSID server key. The exact CoCreateInstance HRESULT must be captured before deciding whether registration is missing or the runtime's COM loader is the failure point.
+- Recoil statically imports `CoCreateInstance`, `CoInitialize`, and `CoUninitialize` from `ole32.dll`. `runtime/src/dispatch.rs` currently has no ole32 provider, and the IAT binder requires every static import to resolve before entry-point execution.
+- A faithful WOLAPI path requires more than returning S_OK from CoInitialize: it needs Download COM activation, IConnectionPointContainer / IConnectionPoint, event advising, the Download interface methods used by Recoil, and the event-sink contract.
+- The bundled `wolapi.dll` imports KERNEL32, USER32, ADVAPI32, OLE32, OLEAUT32, WSOCK32, and WINMM. Loading it as a guest module would require a larger dependency surface.
+- Diagnostics now include `WOLAPI_DOWNLOAD_COM_CREATE_CALL/RETURN`, `WOLAPI_DOWNLOAD_COM_SUCCESS/FALLBACK`, `WOLAPI_EVENT_SINK_ADVISE_CALL/RETURN`, `WOLAPI_CORE_INIT_RESULT`, `WOLAPI_OBJECT_SLOT18_CALL/RETURN`, `WOLAPI_DOWNLOAD_VCALL/RETURN`, `WOL_LOGIN_DIALOG_RESULT/ACCEPTED/REJECTED`, and `WOLAPI_INIT_GATE/CONTINUE/ABORT_RETURN`.
+- Relevant commits: `2281be162930b00d8f5dfe164510b7a51906554f` (COM object trace), `b6be75b713f91f4621ed1493eb8faf2c0316ce32` (activation branch trace), `c6e2eed7f073c95324520c7039943ba9bb6cf6f0` (WOLAPI log names), `1579a3d388fd226edfa41cce20304559b4ba271a` (connection-point trace), `130a742ce662dc5d43fecddcc5029548619ca6a2` (WOLAPI init gate), `078eab5997ae9e17c58d22df33f7b882037b4313` (login dialog trace labels), and `c6b3f986d6c237ab17a915f24e9a4c84773e0de8` (trace format fix).
 
-### Next engineering task
+### Next work
 
-Design a narrow, explicit COM activation boundary for the WOLAPI Download class. Do not add a fake CoCreateInstance success stub. Either load and activate the actual bundled WOLAPI DLL with the guest loader and enough COM/connection-point support for the observed startup calls, or implement a documented offline WOLAPI compatibility object whose supported vtable methods are justified by disassembly and whose unsupported online operations fail closed. First enumerate the exact interface methods reached by the startup path and the WOLAPI module's dependency imports.
-
-
-### WOLAPI COM interface and connection-point contract decoded
-
-The startup code uses the WOLAPI object as a real COM connection-point source, not just an opaque COM handle:
-
-- CoCreateInstance receives CLSID `{BF6EA206-9E55-11D1-9DC6-006097C54321}` and IID `{4DD3BAF4-7579-11D1-B1C6-006097176556}` (the WOLAPI Download interface).
-- The event IID passed later at `0x0043d249` is `{4DD3BAF6-7579-11D1-B1C6-006097176556}`, the matching Download event interface family.
-- Helper `0x0042dc30` queries `IID_IConnectionPointContainer` (`{B196B284-BAB4-101A-B69C-00AA00341D07}`) through IUnknown::QueryInterface, calls IConnectionPointContainer::FindConnectionPoint at vtable `+0x10) with the event IID, then calls IConnectionPoint::Advise at vtable `+0x14) with the guest event-sink object. It releases the temporary connection-point/container interfaces after advising.
-- The guest event sink is allocated in `0x0043f610`; its vtable begins at `0x004d1c90). The event-sink object pointer is passed through the WOLAPI connection-point registration path.
-- The later app path invokes WOLAPI object vtable slot `+0x18` at `0x00440123) with a callback pointer and flag, and slot `+0x58` at `0x004401b8) with one argument. The actual targets come from the COM object's runtime vtable and must be logged; do not substitute the Recoil manager's same-offset method.
-- Commit `1579a3d388fd226edfa41cce20304559b4ba271a` adds `WOLAPI_EVENT_SINK_ADVISE_CALL/RETURN`, `WOLAPI_CORE_INIT_RESULT`, and `WOLAPI_OBJECT_SLOT18_CALL/RETURN` diagnostics. These log object/vtable, event IID, sink pointer/vtable, connection-point output, HRESULTs, and the slot-`+0x18` target. The existing slot-`+0x58` trace remains.
+1. Resolve the caller of the WOLAPI initialization routine and establish whether it is reached only from the multiplayer command/screen flow.
+2. Identify the actual WOLAPI vtable targets at slots `+0x18` and `+0x58`, and determine whether slot `+0x58` is `DownloadFile` or another inherited interface method.
+3. Decide between loading the actual bundled WOLAPI DLL with COM support or a documented offline compatibility object. Do not add a fake CoCreateInstance success stub.
+4. Add explicit ole32 providers only with defined semantics; keep unsupported COM activation fail-closed.
