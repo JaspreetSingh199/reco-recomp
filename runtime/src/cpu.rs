@@ -3173,7 +3173,7 @@ impl Cpu {
                         "guest virtual target"
                     };
                     eprintln!(
-                        "RECOIL_INITINSTANCE_VCALL call_site={before_eip:#010x} object={object:#010x} eax_vtable={eax_vtable:#010x} object_vtable={object_vtable:#010x} slot=+0xb8 target={target:#010x} iat_slot={iat_slot:#010x} iat_target={iat_target:#010x} kind={target_kind}"
+                        "RECOIL_APP_VCALL call_site={before_eip:#010x} object={object:#010x} eax_vtable={eax_vtable:#010x} object_vtable={object_vtable:#010x} slot=+0xb8 target={target:#010x} iat_slot={iat_slot:#010x} iat_target={iat_target:#010x} kind={target_kind}"
                     );
                 }
                 match before_eip {
