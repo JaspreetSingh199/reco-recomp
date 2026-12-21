@@ -4226,7 +4226,7 @@ With the runtime using the payload's parent directory as asset_root, place the f
 - payload directory / Video / intro_01.avi
 - payload directory / zbd / zrdr.zbd
 
-The standalone uploaded zrdr.zbd file belongs under the zbd directory because that is the exact guest path. Do not put it only beside Recoil.exe and assume the loader will find it. The Video directory may retain its archive's uppercase spelling; the case-insensitive resolver handles that.
+The uploaded standalone zrdr.zbd is the M1-specific archive and belongs at zbd/m1/zrdr.zbd, not the root path. The root zbd/zrdr.zbd is a separate larger archive in data1.cab file index 95; the uploaded file matches data1.cab file index 98 byte-for-byte. The Video directory may retain its archive's uppercase spelling; the case-insensitive resolver handles that.
 
 ### Next static work and validation boundary
 
@@ -4235,34 +4235,44 @@ Continue inspecting the successful InitInstance path after archive registration 
 No local cargo fmt, cargo test, cargo build, CI, MFC attach, InitApplication, InitInstance, or retail guest execution has been run in this continuation. Do not claim a boot or successful callback. Never touch main, retail source files, Wine prefix, saves, or registry state.
 
 
-## Continuation update — detail.zrd lookup remains unresolved (2026-12-21)
 
-**Latest code/test commit:** e0abb8ac3cb8d3f02c4fade4e0f47da3872adf45 — test: cover InitInstance archive-loader imports [skip ci].  
-**Latest research-doc commit:** 2e4df673acbba3693a9f4f2f1a62ba1898fe0df8 — docs: qualify unresolved detail zrd lookup [skip ci].
+## Continuation update — root zrdr.zbd and detail.zrd resolved from InstallShield CAB (2026-12-21)
 
-### Retail archive lookup path verified
+**Latest provider-test commit:** 6d1c1c931d4c3d984bb7cf9a755577486f655965 — test: cover InitInstance LocalAlloc dependency [skip ci].  
+**Latest archive-reader regression commit:** 77026d298ea0d7cf68d5df8ca987516c64ccb708 — test: cover retail archive file seek sequence [skip ci].  
+**Latest research-document commit:** 5857bdeba27d6f4412b343c54fd24bc1abfc202c — docs: resolve root zrdr archive and detail member [skip ci].
 
-The retail executable's archive search is now better understood:
+### Same basename, different archive — now resolved
 
-- InitInstance calls 0x00407700, which asks for detail.zrd.
-- 0x0048d1c0 iterates mounted archive objects and calls 0x004a6630 with the requested name.
-- 0x004a6630 calls 0x004a65d0, which scans 0x94-byte directory records and compares each entry name at +0x08 with the requested name using MSVCRT _stricmp.
-- If the first lookup fails, InitInstance loads zbd\zrdr.zbd via 0x0048d210, then retries detail.zrd. It exits through the resource-0x901 error path if the retry also fails.
+The previous unresolved note is superseded. InstallShield data1.cab contains multiple files named zrdr.zbd:
 
-### Uploaded zrdr.zbd does not itself contain detail.zrd
+- File index 95, directory zbd, expanded size 794,432 bytes, compressed size 106,832 bytes, data offset 6,207,694. This is the root archive the retail executable opens via zbd\zrdr.zbd.
+- File index 98, directory zbd\m1, expanded size 390,567 bytes, compressed size 54,274 bytes, data offset 7,142,422. This is byte-for-byte identical to uploaded /mnt/data/zrdr.zbd, SHA-256 a9c5224c85b96c2537246a30a13075522a723ecb9e09d8c1a61c82e649e7743c. It is the Mission 1 archive.
 
-The uploaded /mnt/data/zrdr.zbd is 390,567 bytes. Its final DWORD reports 149 members. The retail 0x94-byte entry stride gives a 22,052-byte directory table starting at file offset 368,507. Parsing all 149 entry names yields no detail.zrd member. The names include ai.zrd, anim.zrd, declient.zrd, location.zrd, movers.zrd, net.zrd, objectives.zrd, and mission-specific resources.
+The root archive was extracted from the InstallShield CAB's version-0 file table and 2-byte-length-prefixed raw-DEFLATE blocks. Expanded size matched exactly. Root archive SHA-256: 72affea4bdffde5e841d853d177d24ae0aa5baf8e541f9f73901b7872796ac68.
 
-Therefore do not claim that the uploaded archive satisfies the detail.zrd lookup. The file at the executable's literal zbd\zrdr.zbd install path may be a different archive, or another already-mounted source may provide detail.zrd. The exact source remains unresolved.
+The root archive footer reports version 1 and 127 members. Its 0x94-byte directory table begins at file offset 775,628. Member index 4 is detail.zrd at data offset 35,400, size 2,190 bytes. This is the exact member name the retail lookup requests. The uploaded M1 archive has 149 members and no detail.zrd, which explains the earlier mismatch.
 
-### Next required investigation
+Retail lookup:
+- 0x4a65d0 scans 0x94-byte directory records and compares the name at +0x08 using _stricmp.
+- 0x4a6630 returns the member size and seeks the archive handle to its data offset.
+- InitInstance loads the root zbd\zrdr.zbd archive, then retries the detail.zrd lookup. The member is present in the correct root archive.
 
-1. Map the duplicate zrdr.zbd payloads inside InstallShield data1.cab to their installed destination paths and hashes.
-2. Identify the exact file that is installed as zbd\zrdr.zbd; compare its hash and member table with the uploaded 390,567-byte archive.
-3. Determine whether a separate archive or directory source provides detail.zrd. Do not assume it is inside zrdr.zbd.
-4. If the retail install contains no detail.zrd source, trace why InitInstance expects it and inspect the resource-0x901 failure path. Do not invent a placeholder or change the guest code to force success.
-5. Only after the archive/member source is grounded should the runtime be advanced to the next manager callback.
+This resolves the static asset-source question. It does not prove the runtime's guest file providers successfully opened and parsed the archive or that InitInstance completed.
 
-The code-side case-insensitive path resolver and regression tests remain in place. The InitInstance provider inventory now covers the nested CreateFileA/ReadFile/GetFileSize/SetFilePointer/CloseHandle path plus the CRT helpers used by the archive manager.
+### Archive file-provider regression
 
-No local cargo fmt, cargo test, cargo build, CI, archive guest load, MFC attach, InitApplication, or InitInstance execution has been run. No boot claim. Continue with read-only CAB/asset mapping; do not touch main, retail files, Wine prefix, saves, or registry.
+The new test archive_file_reader_supports_case_insensitive_open_and_end_relative_seek exercises CreateFileA with a case-mismatched host directory, GetFileSize, SetFilePointer(-8, FILE_END), ReadFile, and CloseHandle. The InitInstance provider inventory also now includes LocalAlloc, used by the nested 0x4b2e80 settings-key builder alongside _strdup.
+
+### Required asset layout
+
+- payload directory / messages.dll
+- payload directory / Video / intro_01.avi
+- payload directory / zbd / zrdr.zbd (root archive, CAB file index 95)
+- payload directory / zbd / m1 / zrdr.zbd (M1 archive, CAB file index 98; matches uploaded standalone zrdr.zbd)
+
+### Next work
+
+Continue static inspection after the detail.zrd lookup and the settings-key initialization in 0x407700. Determine the next manager/asset/API needed before InitInstance returns. Keep the provider inventory synchronized with nested helpers and register-indirect imports.
+
+No local cargo fmt, cargo test, cargo build, CI, guest archive load, MFC attach, InitApplication, or InitInstance execution has been run. No boot claim. Preserve the no-CI restriction, never touch main, retail files, Wine prefix, saves, or registry state.
