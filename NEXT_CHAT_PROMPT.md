@@ -2713,3 +2713,10 @@ A second xref pass over the supplied retail executable found two additional type
 - Registration tables around `0x00431ca0` and `0x004321e0` register these callback functions under IDs `0x0d` and `0x0c`, respectively. This links the object to callback-driven state transitions, but does not yet establish the screen's user-visible identity or prove that either callback runs during startup.
 - The EIP watchlist already includes the enqueue call sites `0x004332fa` and `0x004334d5`. Correlate those records with the type-3 dispatcher, its vtable `+0x0c` acceptance callback, and the resulting screen-stack write. Keep the distinction between "candidate enqueued" and "screen accepted/installed".
 
+### Follow-up: DirectDraw surface status semantics — 2026-12-21
+
+- Commit `b38927f1be` implements DirectDraw surface `IsLost` / `GetBltStatus`-style readiness handling (vtable slots 13 and 18): invalid object returns `DDERR_INVALIDOBJECT`, lost returns `DDERR_SURFACELOST`, and locked or DC-acquired surfaces return `DDERR_SURFACEBUSY`.
+- A focused regression covers ready, locked, lost, and invalid-object states.
+- CI run #160 for `b38927f1` completed successfully. The GetDC test correction run #158 also completed successfully; run #157 is the earlier failed test revision and is superseded by #158.
+- This completes the current narrow DirectDraw surface GDI/status slice at the unit-test/CI level. Retail visual behavior is still unverified without the local probe.
+
