@@ -4109,12 +4109,35 @@ fn enqueue_injected_command(
     Ok(hwnd)
 }
 
+fn initial_message_window(crt: &CrtState) -> Option<u32> {
+    let mut top_level = crt.window_proc.keys().copied().filter(|hwnd| {
+        crt.window_style
+            .get(hwnd)
+            .is_none_or(|style| style & 0x4000_0000 == 0)
+    }).collect::<Vec<_>>();
+    if top_level.is_empty() {
+        return crt.window_proc.keys().next().copied();
+    }
+    let rank = |hwnd: &u32| {
+        let visible = crt.window_visible.get(hwnd).copied().unwrap_or(false);
+        let has_menu = crt.window_menu.get(hwnd).copied().unwrap_or(0) != 0;
+        match (visible, has_menu) {
+            (true, true) => 0,
+            (false, true) => 1,
+            (true, false) => 2,
+            (false, false) => 3,
+        }
+    };
+    top_level.sort_by_key(rank);
+    top_level.first().copied()
+}
+
 fn seed_synthetic_messages(crt: &mut CrtState) {
     if crt.synthetic_messages_sent {
         return;
     }
     crt.synthetic_messages_sent = true;
-    let Some(hwnd) = crt.window_proc.keys().next().copied() else {
+    let Some(hwnd) = initial_message_window(crt) else {
         return;
     };
     let visible = crt.window_visible.get(&hwnd).copied().unwrap_or(false);
@@ -12455,6 +12478,22 @@ mod tests {
                 "wrong Recoil InitInstance provider for {module}!{symbol}"
             );
         }
+    }
+
+    #[test]
+    fn initial_synthetic_messages_target_visible_top_level_menu_window() {
+        let mut state = CrtState::default();
+        let child = 0x1000;
+        let frame = 0x2000;
+        state.window_proc.insert(child, 0x0040_1000);
+        state.window_style.insert(child, 0x4000_0000);
+        state.window_parent.insert(child, frame);
+        state.window_proc.insert(frame, 0x0040_2000);
+        state.window_style.insert(frame, 0x00cf_0000);
+        state.window_visible.insert(frame, true);
+        state.window_menu.insert(frame, 0x7200_0001);
+
+        assert_eq!(initial_message_window(&state), Some(frame));
     }
 
     #[test]
