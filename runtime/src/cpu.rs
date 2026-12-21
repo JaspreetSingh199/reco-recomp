@@ -3556,6 +3556,32 @@ impl Cpu {
                         rd(0x004f_3ca8)
                     );
                 }
+                if eip == 0x0043_d24f {
+                    let object = self.state.edx;
+                    let event_sink = self.state.eax;
+                    eprintln!(
+                        "WOLAPI_EVENT_SINK_ADVISE_CALL object={object:#010x} object_vtable={:#010x} event_iid={:#010x} event_sink={event_sink:#010x} event_sink_vtable={:#010x} connection_point_out={:#010x}",
+                        rd(object),
+                        0x004d_1848,
+                        rd(event_sink),
+                        0x0053_8570
+                    );
+                }
+                if eip == 0x0043_d255 {
+                    eprintln!(
+                        "WOLAPI_EVENT_SINK_ADVISE_RETURN hresult={:#010x} connection_point={:#010x}",
+                        self.state.eax,
+                        rd(0x0053_8570)
+                    );
+                }
+                if eip == 0x0043_d25a {
+                    eprintln!(
+                        "WOLAPI_CORE_INIT_RESULT result={:#010x} download_object={:#010x} connection_point={:#010x}",
+                        self.state.eax,
+                        rd(0x0053_8574),
+                        rd(0x0053_8570)
+                    );
+                }
                 if eip == 0x0043_d193 {
                     eprintln!(
                         "WOLAPI_DOWNLOAD_COM_FALLBACK hresult={last_com_create_hresult:#010x} output_object={:#010x}",
@@ -3567,6 +3593,23 @@ impl Cpu {
                     eprintln!(
                         "WOLAPI_DOWNLOAD_COM_SUCCESS hresult={last_com_create_hresult:#010x} object={object:#010x} vtable={:#010x}",
                         rd(object)
+                    );
+                }
+                if eip == 0x0044_0123 {
+                    let object = self.state.eax;
+                    let vtable = self.state.ecx;
+                    eprintln!(
+                        "WOLAPI_OBJECT_SLOT18_CALL object={object:#010x} vtable={vtable:#010x} target={:#010x} callback={:#010x} flag={:#010x}",
+                        rd(vtable.wrapping_add(0x18)),
+                        self.state.edx,
+                        rd(self.state.esp.wrapping_add(4))
+                    );
+                }
+                if eip == 0x0044_0126 {
+                    eprintln!(
+                        "WOLAPI_OBJECT_SLOT18_RETURN eax={:#010x} object={:#010x}",
+                        self.state.eax,
+                        rd(0x0053_8574)
                     );
                 }
                 if eip == 0x0044_01b8 {
@@ -3878,7 +3921,7 @@ impl Cpu {
                 }
                 if matches!(
                     eip,
-                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e520 | 0x42e530 | 0x42e535 | 0x42e5cb | 0x43d180 | 0x43d186 | 0x43d193 | 0x43d21d | 0x43d31d | 0x43d325 | 0x43d626 | 0x4401b8 | 0x4401bb | 0x42e5da | 0x42e602 | 0x42e4ad | 0x42e4d0 | 0x42eaa5 | 0x42eaac | 0x42eab1 | 0x42eac0 | 0x42eada | 0x42eadd | 0x42eae5 | 0x42eaf9 | 0x42eb20 | 0x42ec80 | 0x42ec88 | 0x42edb0 | 0x42ee70 | 0x42ee7f | 0x42ee8f | 0x42eed0 | 0x42f006 | 0x42f019 | 0x417810 | 0x4179fc | 0x417a00
+                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e520 | 0x42e530 | 0x42e535 | 0x42e5cb | 0x43d180 | 0x43d186 | 0x43d193 | 0x43d21d | 0x43d24f | 0x43d255 | 0x43d25a | 0x43d31d | 0x43d325 | 0x43d626 | 0x440123 | 0x440126 | 0x4401b8 | 0x4401bb | 0x42e5da | 0x42e602 | 0x42e4ad | 0x42e4d0 | 0x42eaa5 | 0x42eaac | 0x42eab1 | 0x42eac0 | 0x42eada | 0x42eadd | 0x42eae5 | 0x42eaf9 | 0x42eb20 | 0x42ec80 | 0x42ec88 | 0x42edb0 | 0x42ee70 | 0x42ee7f | 0x42ee8f | 0x42eed0 | 0x42f006 | 0x42f019 | 0x417810 | 0x4179fc | 0x417a00
                         | 0x42e490 | 0x42e4d8 | 0x42e4e2 | 0x42e4e8 | 0x42e4fe | 0x42e512 | 0x42e520 | 0x42e5da | 0x430250 | 0x430277 | 0x4302a0
                         | 0x430740 | 0x430751 | 0x431270 | 0x431282 | 0x431290 | 0x4312a2 | 0x4312b0 | 0x4312c2 | 0x4312d0 | 0x4312e2 | 0x4312f0 | 0x431302 | 0x431310 | 0x431322 | 0x430e77 | 0x430e83 | 0x431730 | 0x43178b | 0x431790 | 0x4317a0 | 0x4317b0 | 0x4317c0 | 0x4304eb | 0x430532 | 0x430563 | 0x43074c | 0x430769 | 0x430dfb | 0x431a3f | 0x41a6b8
                         | 0x4303d1 | 0x4303ef | 0x43045b | 0x430466 | 0x430478 | 0x43052b
