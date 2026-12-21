@@ -4275,16 +4275,25 @@ impl GuestCallRegistry {
                 Ok(ProviderReturn::U32(u32::from(removed)))
             }
             InternalProvider::UserFindWindowA => {
-                let hwnd = find_window_a(
-                    crt,
-                    io,
-                    frame.arguments[0],
-                    frame.arguments[1],
-                )?;
+                let class_pointer = frame.arguments[0];
+                let title_pointer = frame.arguments[1];
+                let class_name = if class_pointer == 0 {
+                    "<null>".to_owned()
+                } else if class_pointer < 0x1_0000 {
+                    format!("#ATOM:{class_pointer:#06x}")
+                } else {
+                    read_guest_ascii(io, class_pointer)?
+                };
+                let title = if title_pointer == 0 {
+                    "<null>".to_owned()
+                } else if title_pointer < 0x1_0000 {
+                    format!("#ATOM:{title_pointer:#06x}")
+                } else {
+                    read_guest_ascii(io, title_pointer)?
+                };
+                let hwnd = find_window_a(crt, io, class_pointer, title_pointer)?;
                 eprintln!(
-                    "FINDWINDOWA class_ptr={:#010x} title_ptr={:#010x} result={hwnd:#010x}",
-                    frame.arguments[0],
-                    frame.arguments[1]
+                    "FINDWINDOWA class={class_name:?} title={title:?} class_ptr={class_pointer:#010x} title_ptr={title_pointer:#010x} result={hwnd:#010x}",
                 );
                 Ok(ProviderReturn::U32(hwnd))
             }
