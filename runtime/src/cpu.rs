@@ -3608,12 +3608,82 @@ impl Cpu {
                         rd(self.state.esi.wrapping_add(0x144))
                     );
                 }
+                if eip == 0x0044_2e58 {
+                    let manager = self.state.esi;
+                    let index = rd(manager.wrapping_add(0xc8));
+                    let current = rd(manager.wrapping_add(0xd8).wrapping_add(index.wrapping_mul(4)));
+                    let vtable = rd(current);
+                    eprintln!(
+                        "SCREEN_PUSH_CURRENT_PREPARE_CALL current={current:#010x} vtable={vtable:#010x} target={:#010x} candidate={:#010x} argument={:#010x} index={index:#010x}",
+                        rd(vtable.wrapping_add(0x1c)),
+                        rd(self.state.ebx.wrapping_add(8)),
+                        rd(self.state.ebx.wrapping_add(12))
+                    );
+                }
+                if eip == 0x0044_2e5b {
+                    eprintln!(
+                        "SCREEN_PUSH_CURRENT_PREPARE_RETURN eax={:#010x} candidate={:#010x} index={:#010x}",
+                        self.state.eax,
+                        rd(self.state.ebx.wrapping_add(8)),
+                        rd(self.state.esi.wrapping_add(0xc8))
+                    );
+                }
+                if eip == 0x0044_2df0 {
+                    let current = self.state.edi;
+                    let vtable = rd(current);
+                    eprintln!(
+                        "SCREEN_REPLACE_CURRENT_DEACTIVATE_CALL current={current:#010x} vtable={vtable:#010x} target={:#010x} candidate={:#010x} index={:#010x}",
+                        rd(vtable.wrapping_add(0x18)),
+                        rd(self.state.ebx.wrapping_add(8)),
+                        rd(self.state.esi.wrapping_add(0xc8))
+                    );
+                }
+                if eip == 0x0044_2df3 {
+                    eprintln!(
+                        "SCREEN_REPLACE_CURRENT_DEACTIVATE_RETURN eax={:#010x} current={:#010x} candidate={:#010x}",
+                        self.state.eax,
+                        self.state.edi,
+                        rd(self.state.ebx.wrapping_add(8))
+                    );
+                }
+                if eip == 0x0044_2e32 {
+                    let current = self.state.edi;
+                    let vtable = rd(current);
+                    eprintln!(
+                        "SCREEN_REPLACE_REJECT_RESUME_CALL current={current:#010x} vtable={vtable:#010x} target={:#010x} rejected_candidate={:#010x}",
+                        rd(vtable.wrapping_add(0x0c)),
+                        rd(self.state.ebx.wrapping_add(8))
+                    );
+                }
+                if eip == 0x0044_2e35 {
+                    eprintln!(
+                        "SCREEN_REPLACE_REJECT_RESUME_RETURN eax={:#010x} current={:#010x} rejected_candidate={:#010x}",
+                        self.state.eax,
+                        self.state.edi,
+                        rd(self.state.ebx.wrapping_add(8))
+                    );
+                }
                 if eip == 0x0044_2e97 {
                     eprintln!(
                         "SCREEN_POP_BEGIN current_index={:#010x} current_screen={:#010x} pending={:#010x}",
                         rd(self.state.esi.wrapping_add(0xc8)),
                         rd(self.state.esi.wrapping_add(0xd8).wrapping_add(rd(self.state.esi.wrapping_add(0xc8)).wrapping_mul(4))),
                         rd(self.state.esi.wrapping_add(0x144))
+                    );
+                }
+                if eip == 0x0044_2e9f {
+                    let current = self.state.edi;
+                    let vtable = rd(current);
+                    eprintln!(
+                        "SCREEN_POP_CURRENT_DEACTIVATE_CALL current={current:#010x} vtable={vtable:#010x} target={:#010x}",
+                        rd(vtable.wrapping_add(0x18))
+                    );
+                }
+                if eip == 0x0044_2ea2 {
+                    eprintln!(
+                        "SCREEN_POP_CURRENT_DEACTIVATE_RETURN eax={:#010x} current={:#010x}",
+                        self.state.eax,
+                        self.state.edi
                     );
                 }
                 if eip == 0x0044_2ebe {
@@ -3693,8 +3763,8 @@ impl Cpu {
                         | 0x430ee3 | 0x431730 | 0x4429d0 | 0x4429dc | 0x4429e2 | 0x4429e7
                         | 0x442a10 | 0x442a30 | 0x442a50 | 0x442c00 | 0x442c10 | 0x442c3f | 0x442c4a
                         | 0x442ce8 | 0x442d00 | 0x442d3d | 0x442d72 | 0x442d7c | 0x442d83
-                        | 0x442d91 | 0x442d9b | 0x442da6 | 0x442dc9 | 0x442ddd | 0x442de8 | 0x442df3
-                        | 0x442e1a | 0x442e1f | 0x442e22 | 0x442e60 | 0x442e63 | 0x442e85 | 0x442e8e | 0x442e95 | 0x442e97 | 0x442e9f | 0x442ebe | 0x442ec6 | 0x442ed9 | 0x442ef6 | 0x442efc | 0x442eb1 | 0x442edc
+                        | 0x442d91 | 0x442d9b | 0x442da6 | 0x442dc9 | 0x442ddd | 0x442de8 | 0x442df0 | 0x442df3
+                        | 0x442e1a | 0x442e1f | 0x442e22 | 0x442e32 | 0x442e35 | 0x442e58 | 0x442e5b | 0x442e60 | 0x442e63 | 0x442e85 | 0x442e8e | 0x442e95 | 0x442e97 | 0x442e9f | 0x442ea2 | 0x442ebe | 0x442ec6 | 0x442ed9 | 0x442ef6 | 0x442efc | 0x442eb1 | 0x442edc
                         | 0x415740 | 0x419010 | 0x419035 | 0x419740 | 0x4198d0 | 0x419800 | 0x419830 | 0x42ee70
                         | 0x42ee8f | 0x4332fa | 0x4334d5 | 0x434504 | 0x43451a | 0x435c32
                         | 0x435c59 | 0x442fbc | 0x442fea | 0x443140 | 0x443160 | 0x4432e8
