@@ -2988,3 +2988,11 @@ The retail method `0x0042e520` has two separate early gates:
 3. The BOOL result is tested at `0x0042e5cb`. Zero exits at `0x0042e5cf`; nonzero continues at `0x0042e5da`, sets `0x004f3ed0`, and eventually stores the embedded intro candidate at manager `+0xc4`.
 
 Commit `f736c14cc8d29bf55bb019b40065c4e9d62c5db6` first added the result trace under the provisional name `DEFAULT_SCREEN_RESOURCE_GATE`. Commit `bae629ba783e6eef5203830a5bd791f18719dd83` corrects this to `DEFAULT_SCREEN_CLASS_REGISTER` and logs the WNDCLASS fields, including style, WndProc, module instance, icon, cursor, background brush, and class-name pointer. The class registration helper is now semantically resolved; the local trace must still establish whether registration succeeds in the retail bootstrap run.
+
+
+### Validation update: class-registration trace
+
+- Commit `bae629ba783e6eef5203830a5bd791f18719dd83` renamed the provisional resource-gate diagnostic to `DEFAULT_SCREEN_CLASS_REGISTER` and records the actual WNDCLASS fields.
+- CI run #189 (`50742822447`) passed: formatting, release build, and 99 tests (0 failures).
+- MFC42 ordinal mapping: 1232 = `AfxRegisterClass(WNDCLASSA*)`; 1233 = `AfxRegisterWndClass`. Source mapping: `vivisect/PE/ordlookup/mfc42.py`.
+- Latest code change is CI-validated. The subsequent handoff/doc commits are documentation-only.
