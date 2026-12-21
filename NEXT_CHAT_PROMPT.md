@@ -5325,3 +5325,5 @@ Important scope limits:
 No external source code was copied into this implementation. The PE export/forwarder behavior was implemented against the PE32 structure and the project's existing parser/guest-module abstractions. No new third-party license or attribution requirement was introduced.
 
 Validation is source-review only. No cargo fmt, compile, tests, release build, retail probe, or CI was run. Before claiming the forwarder path works at runtime, add synthetic PE fixtures covering named forwarders, ordinal forwarders, malformed strings, missing target modules, cycles, and target-address ownership, then compile and run the tests locally after the CI freeze ends. Do not claim Recoil boot.
+
+- `1c889515f29c7b7b55a3d5313f0d9117c59ef99a` — extract forwarder-string parsing into a bounded helper and add focused named/ordinal/malformed/overflow parser tests. These tests are authored for this repository; they do not replace the still-needed synthetic PE export-directory fixtures or runtime validation.
