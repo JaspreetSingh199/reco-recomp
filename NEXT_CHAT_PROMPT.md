@@ -2834,3 +2834,31 @@ Further disassembly of the supplied retail `Recoil.exe` clarifies the role of th
 - If `0x0042e330` returns zero, the caller prepares message resources (IDs `0x901` and `0x1f`) and calls MessageBoxExA, then returns zero. If nonzero, it continues through a different startup path beginning at `0x0042e2d1`.
 
 This statically identifies the purpose and immediate continuation of the `0x00442a50` call. It does **not** establish that the caller ran in the current retail launch, nor does it identify the producer of the first screen. The outstanding runtime probe must still check EIP at `0x0042e231` / `0x0042e236`, the `0x00430e77` conditional store, and the manager/event callback path. Do not conflate subsystem initialization success with a screen being constructed or accepted.
+
+
+## Global manager construction and type-3 event queue linkage — 2026-12-21
+
+Additional static analysis connects the `0x004f3ca8` singleton, the `+0xc4` candidate field, and the type-3 event queue:
+
+### Global object construction
+
+- CRT initializer `0x0042de20` calls `0x0042de30`; that thunk loads ECX with `0x004f3ca8` and jumps to constructor `0x0042dfa0`.
+- Constructor `0x0042dfa0` calls `0x00442c70` on that exact global object.
+- `0x00442c70` initializes the base state, including `+0xc4 = 0`, `+0xc8 = 0xffffffff`, `+0xd0 = 0`, and `+0xd4 = 0`. The derived constructor subsequently installs its final vtable at `0x004d09e0`.
+- Therefore the manager's `+0xc4` field is initially zeroed during global construction; the later assignment of `0x004f3ec8` is a runtime state change, not its initial value.
+
+### Update and queue path
+
+- The update routine `0x0042e490` is called with ECX = `0x004f3ca8` from at least `0x00430740` and `0x00431012`.
+- `0x0042e490` calls `0x00442c10` with that same object in ECX.
+- `0x00442c10` reads the object's `+0x20) member, then the nested object's `+0x20) member, and passes that nested value to the object's virtual method at vtable offset `+0xac`. The final vtable entry at `0x004d09e0 + 0xac` is a thunk to MFC42 ordinal 2648; its semantic identity is not resolved yet.
+- If that virtual call returns nonzero, `0x00442c10` reads `manager+0xc4`, sets `+0xd0 = 1` and `+0xd4 = 0`, then calls `0x00443160` with arguments `(manager+0xc4, 0)`.
+- `0x00443160` allocates a 0x10-byte event record, writes event type 3 at offset `+4`, and writes the two supplied arguments at `+8` and `+0xc`. It then links the record into the event queue and updates the queue bookkeeping.
+- Consequently, when the earlier conditional store at `0x00430e77` has populated `manager+0xc4 = 0x004f3ec8`, and the later `0x00442c10` virtual-method predicate succeeds, the queue record carries `0x004f3ec8` as its first payload argument.
+
+### What this proves — and what it does not
+
+- Statically proven: the global object's constructor initializes `+0xc4`; the WM_COMMAND branch can assign `0x004f3ec8`; the update path passes the same global object to `0x00442c10`; and that function can enqueue `+0xc4` as a type-3 event payload.
+- Still unproven: whether `0x00430e77` executes during the launch being investigated; whether the virtual predicate at vtable `+0xac` returns nonzero; whether the event is subsequently accepted/consumed; and whether it installs a user-visible screen.
+- The MFC42 ordinal 2648 behind the final vtable entry remains unresolved. Do not infer its behavior from the call signature alone.
+- This is stronger static linkage than merely finding a write to `+0xc4`, but it is not a substitute for the pending EIP/event trace. The local probe must correlate the conditional store, the `0x0042e490` update, the type-3 enqueue, the acceptance callback, and the screen-stack write.
