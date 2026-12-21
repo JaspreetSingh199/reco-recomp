@@ -3179,6 +3179,84 @@ impl Cpu {
                         self.write_reg32(register, self.read_reg32(register).swap_bytes());
                         self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
                     }
+                    0xb0 | 0xb1 => {
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start)?;
+                        if second == 0xb0 {
+                            let source = self.read_reg8(rm.reg_field);
+                            let destination = self.read_rm8(mapped, &rm, fs_override)?;
+                            let (result, flags) =
+                                Self::compute_alu(7, u32::from(self.read_reg8(0)), u32::from(destination), 8, false);
+                            self.apply_flags(flags);
+                            if self.read_reg8(0) == destination {
+                                self.write_rm8(mapped, &rm, fs_override, source)?;
+                            } else {
+                                self.write_reg8(0, destination);
+                            }
+                            let _ = result;
+                        } else if operand_override {
+                            let source = self.read_reg16(rm.reg_field);
+                            let destination = self.read_rm16(mapped, &rm, fs_override)?;
+                            let accumulator = self.read_reg16(0);
+                            let (_, flags) = Self::compute_alu(
+                                7,
+                                u32::from(accumulator),
+                                u32::from(destination),
+                                16,
+                                false,
+                            );
+                            self.apply_flags(flags);
+                            if accumulator == destination {
+                                self.write_rm16(mapped, &rm, fs_override, source)?;
+                            } else {
+                                self.write_reg16(0, destination);
+                            }
+                        } else {
+                            let source = self.read_reg32(rm.reg_field);
+                            let destination = self.read_rm32(mapped, &rm, fs_override)?;
+                            let accumulator = self.state.eax;
+                            let (_, flags) =
+                                Self::compute_alu(7, accumulator, destination, 32, false);
+                            self.apply_flags(flags);
+                            if accumulator == destination {
+                                self.write_rm32(mapped, &rm, fs_override, source)?;
+                            } else {
+                                self.state.eax = destination;
+                            }
+                        }
+                        self.state.eip = operand_start
+                            .checked_add(rm.consumed)
+                            .ok_or("EIP overflow")?;
+                    }
+                    0xc1 => {
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start)?;
+                        if operand_override {
+                            let source = self.read_reg16(rm.reg_field);
+                            let destination = self.read_rm16(mapped, &rm, fs_override)?;
+                            let (result, flags) = Self::compute_alu(
+                                0,
+                                u32::from(destination),
+                                u32::from(source),
+                                16,
+                                false,
+                            );
+                            self.write_rm16(mapped, &rm, fs_override, result as u16)?;
+                            self.write_reg16(rm.reg_field, destination);
+                            self.apply_flags(flags);
+                        } else {
+                            let source = self.read_reg32(rm.reg_field);
+                            let destination = self.read_rm32(mapped, &rm, fs_override)?;
+                            let (result, flags) =
+                                Self::compute_alu(0, destination, source, 32, false);
+                            self.write_rm32(mapped, &rm, fs_override, result)?;
+                            self.write_reg32(rm.reg_field, destination);
+                            self.apply_flags(flags);
+                        }
+                        self.state.eip = operand_start
+                            .checked_add(rm.consumed)
+                            .ok_or("EIP overflow")?;
+                    }
                     0xa2 => {
                         match self.state.eax {
                             0 => {
@@ -5906,6 +5984,52 @@ mod tests {
         assert_eq!(cpu.state.eax, u32::MAX);
         assert_eq!(cpu.state.eip, 0x0040_1006);
         assert_eq!(cpu.instructions_executed, 1);
+    }
+
+    #[test]
+    fn cmpxchg_and_xadd_update_operands_and_arithmetic_flags() {
+        let mut mapped = image(&[
+            0x0f, 0xb1, 0xd9, // cmpxchg ecx, ebx
+            0x0f, 0xc1, 0xd8, // xadd eax, ebx
+            0x0f, 0xb0, 0xd8, // cmpxchg al, bl
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 5;
+        cpu.state.ecx = 7;
+        cpu.state.ebx = 9;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 7);
+        assert_eq!(cpu.state.ecx, 7);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 16);
+        assert_eq!(cpu.state.ebx, 7);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax & 0xff, 7);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+    }
+
+    #[test]
+    fn cmpxchg_success_writes_source_and_xadd_16_bit_preserves_upper_halves() {
+        let mut mapped = image(&[
+            0x0f, 0xb1, 0xd9, // cmpxchg ecx, ebx
+            0x66, 0x0f, 0xc1, 0xd8, // xadd ax, bx
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0xaaaa_0007;
+        cpu.state.ecx = 7;
+        cpu.state.ebx = 0xbbbb_0009;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.ecx, 0xbbbb_0009);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xaaaa_0010);
+        assert_eq!(cpu.state.ebx, 0xbbbb_0007);
     }
 
     #[test]
