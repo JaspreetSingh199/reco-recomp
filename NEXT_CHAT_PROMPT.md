@@ -2120,10 +2120,10 @@ User's PC is unavailable. Continue static analysis/source implementation remotel
 ### Campaign-state field mapping correction
 
 The setter at `0x00417770` writes:
-- `[0x004f0cc0 + 0xe0]` = second stack argument, the event object pointer.
+- `[0x004f0cc0 + 0xe0]` = second stack argument, the Use ZBD Files mode boolean.
 - `[0x004f0cc0 + 0xdc]` = first stack argument, the campaign selector 1–6.
 
-So campaign selector is at absolute `0x004f0d9c`; Use ZBD Files mode flag is at `0x004f0da0`. Source commit `4ffecd0f172298c84a694d11762b4af197d38623` adds `CAMPAIGN_STATE_UPDATED` after the setter returns to log those actual guest values, object vtable, and screen-manager state.
+So campaign selector is at absolute `0x004f0d9c`; Use ZBD Files mode flag is at `0x004f0da0`. Source commit `4ffecd0f172298c84a694d11762b4af197d38623` adds `CAMPAIGN_STATE_UPDATED` after the setter returns to log the selector, mode boolean, actual manager event pointer, and screen-manager state.
 
 
 ### Further screen routing and game-screen initialization path
