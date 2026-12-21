@@ -9957,6 +9957,11 @@ mod tests {
                 "GetSystemDirectoryA",
                 InternalProvider::KernelGetSystemDirectoryA,
             ),
+            (
+                "KERNEL32.dll",
+                "LoadLibraryA",
+                InternalProvider::KernelLoadLibraryA,
+            ),
             ("KERNEL32.dll", "lstrcatA", InternalProvider::KernelLstrcatA),
             ("KERNEL32.dll", "lstrcpyA", InternalProvider::CrtStrcpy),
             (
