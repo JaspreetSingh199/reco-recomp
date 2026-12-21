@@ -5459,3 +5459,5 @@ All changes remain source-reviewed. No cargo fmt, compile, unit test execution, 
 Do not claim menu boot until those runtime conditions and the visible menu are confirmed. If the natural fallback does not complete, implement the next missing guest dependency from the trace; do not force the manager's screen index or call the callback directly.
 
 - `97aea1112212224855ac4e7cfe765a1c30d0cb0f` — align AVIFIL32 failures with the actual Win32 VFW HRESULTs (`AVIERR_UNSUPPORTED=0x80044065`, `AVIERR_FILEOPEN=0x8004406f`) and MSVFW32 codec failures with `ICERR_UNSUPPORTED=-1`; correct the MCIERR_DEVICE_NOT_INSTALLED message ID to 306. Constants cross-checked against Wine's public `include/vfw.h` and `include/mmsystem.h` definitions; no Wine source implementation copied.
+
+- Added `runtime/docs/RETAIL_MENU_BOOT_PATH.md` (commit `262e232ac91c693301331afc8584b714b745dde1`, Fish path quoting correction `947eb895de7c37031c25db28d46671b040b4f4e9`). It records the recovered root archive, INTRO AVI script, exact guest fallback control flow, multimedia provider behavior, trace flags, and the validation boundary.
