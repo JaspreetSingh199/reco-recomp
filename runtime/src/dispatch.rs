@@ -11673,6 +11673,151 @@ mod tests {
     }
 
     #[test]
+    fn archive_file_reader_supports_case_insensitive_open_and_end_relative_seek() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let asset_root = std::env::temp_dir().join(format!("recoil-archive-read-{unique}"));
+        let archive_dir = asset_root.join("ZBD");
+        std::fs::create_dir_all(&archive_dir).unwrap();
+        let archive_path = archive_dir.join("zrdr.zbd");
+        let archive_bytes: Vec<u8> = (0..64).map(|value| value as u8).collect();
+        std::fs::write(&archive_path, &archive_bytes).unwrap();
+
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let create_identity =
+            ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name("CreateFileA".into()));
+        let size_identity =
+            ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name("GetFileSize".into()));
+        let seek_identity =
+            ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name("SetFilePointer".into()));
+        let read_identity =
+            ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name("ReadFile".into()));
+        let close_identity =
+            ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name("CloseHandle".into()));
+        let create_target = registry.target_address(&create_identity).unwrap();
+        let size_target = registry.target_address(&size_identity).unwrap();
+        let seek_target = registry.target_address(&seek_identity).unwrap();
+        let read_target = registry.target_address(&read_identity).unwrap();
+        let close_target = registry.target_address(&close_identity).unwrap();
+
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x200],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        io.write_bytes(0x40, b"C:\\zbd\\zrdr.zbd\0").unwrap();
+        let mut crt = CrtState::default();
+        crt.asset_root = Some(asset_root.clone());
+
+        let create_frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![0x40, 0x8000_0000, 1, 0, 3, 0x1000_0080, 0],
+        };
+        let handle = match registry
+            .invoke_with_io(
+                &create_identity,
+                create_target,
+                &create_frame,
+                &mut crt,
+                &mut io,
+            )
+            .unwrap()
+        {
+            ProviderReturn::U32(handle) => handle,
+            other => panic!("unexpected CreateFileA result: {other:?}"),
+        };
+        assert_ne!(handle, u32::MAX);
+
+        let size_frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![handle, 0],
+        };
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &size_identity,
+                    size_target,
+                    &size_frame,
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(archive_bytes.len() as u32)
+        );
+
+        let seek_frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![handle, (-8i32) as u32, 0, 2],
+        };
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &seek_identity,
+                    seek_target,
+                    &seek_frame,
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32((archive_bytes.len() - 8) as u32)
+        );
+
+        let read_frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![handle, 0x80, 8, 0x90, 0],
+        };
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &read_identity,
+                    read_target,
+                    &read_frame,
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(1)
+        );
+        assert_eq!(io.read_u32(0x90).unwrap(), 8);
+        assert_eq!(
+            io.read_bytes(0x80, 8).unwrap(),
+            archive_bytes[archive_bytes.len() - 8..]
+        );
+
+        let close_frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![handle],
+        };
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &close_identity,
+                    close_target,
+                    &close_frame,
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(1)
+        );
+
+        std::fs::remove_dir_all(asset_root).unwrap();
+    }
+
+    #[test]
     fn unregister_class_a_refuses_live_windows_then_removes_class() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_user32(&mut registry).unwrap();
