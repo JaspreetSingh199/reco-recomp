@@ -3732,6 +3732,24 @@ impl GuestCallRegistry {
                         3 => GdiObject::Brush(0x0040_4040), // DKGRAY_BRUSH
                         4 => GdiObject::Brush(0x0000_0000), // BLACK_BRUSH
                         5 => GdiObject::Brush(u32::MAX),   // NULL_BRUSH / HOLLOW_BRUSH
+                        10 => GdiObject::Font(GdiFont {
+                            height: 16,
+                            weight: 400,
+                            italic: false,
+                            facename: "Terminal".into(),
+                        }), // OEM_FIXED_FONT
+                        11 | 16 => GdiObject::Font(GdiFont {
+                            height: 16,
+                            weight: 400,
+                            italic: false,
+                            facename: "Courier New".into(),
+                        }), // ANSI_FIXED_FONT / SYSTEM_FIXED_FONT
+                        12 | 13 | 14 | 17 => GdiObject::Font(GdiFont {
+                            height: 16,
+                            weight: 400,
+                            italic: false,
+                            facename: "MS Sans Serif".into(),
+                        }), // ANSI_VAR_FONT / SYSTEM_FONT / DEVICE_DEFAULT_FONT / DEFAULT_GUI_FONT
                         _ => GdiObject::Other,
                     };
                     crt.gdi_objects.insert(handle, object);
