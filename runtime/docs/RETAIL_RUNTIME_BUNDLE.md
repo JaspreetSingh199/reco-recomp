@@ -632,3 +632,16 @@ This confirms the Run control flow: Run first uses PeekMessageA to check for que
 The 0x0042e930 method is a shutdown/cleanup path, not the initial idle path: it unregisters a window class, runs cleanup helpers, frees MESSAGES.DLL via FreeLibrary, and reaches ExitProcess(0) through 0x004a5980. The exact C++ virtual name is not asserted here, but its call position and teardown behavior are consistent with the app's exit callback.
 
 The initial empty-queue path does not call this cleanup method. It reaches WaitMessage, whose current headless provider intentionally errors because no asynchronous event source exists. The MFC message-pump providers are registered and covered by recoil_run_message_loop_imports_have_explicit_providers; the runtime still needs a bounded event source to progress beyond the empty queue.
+
+
+### DirectPlay polling dependency inside Run
+
+The redistributable contains DirectX 6 DirectPlay components: DPLAYX.DLL, DPLAY.DLL, and DPLAY.INF. DPLAY.INF registers CLSID_DirectPlay {D1EB6D20-8923-11D0-9D97-00A0C90A43CB} with InprocServer32=dplayx.dll. The retail executable's GUID data at 0x4d2bd8 is that CLSID; 0x4d2bc8 is IID_IDirectPlay4A {0AB1C531-4745-11D1-A7A1-0000F803ABFC}.
+
+The helper at 0x00489d00 initializes COM and calls CoCreateInstance(CLSID_DirectPlay, NULL, CLSCTX_INPROC_SERVER, IID_IDirectPlay4A, &object). On success it stores the interface pointer at 0x0056aaf0 and sets 0x0056aa28. The same initializer is called from 0x00430d80 and 0x004404d0; which of these paths runs before the first Run iteration remains to be proven.
+
+Run's no-message helper 0x0048ae70 checks 0x0056aa28. If initialized, it calls IDirectPlay4A::Receive through vtable offset 0x64. Per the IDirectPlay4A declaration, Receive takes LPDPID lpidFrom, LPDPID lpidTo, DWORD dwFlags, LPVOID lpData, and LPDWORD lpdwDataSize. The retail call supplies DPRECEIVE_ALL (1), a global receive buffer at 0x0056ab3c, and local output pointers. It handles DPERR_NOMESSAGES (0x8877001e) by resizing the buffer through realloc. This is a network-message poll, distinct from USER32's window-message queue.
+
+**Important unresolved precondition:** if 0x0056aa28 is zero, 0x48ae70 returns early without producing the ECX value used by the immediately following 0x00443140 call. That helper reads an object field at [ECX+0xc8]. Establish the actual ECX and queue-object ownership from the complete call path before implementing a stub; do not assume this is a simple no-op poll.
+
+The current OLE32 provider is deliberately fail-closed for unknown COM classes and does not instantiate DirectPlay. DPLAYX.DLL is present in the uploaded DirectX 6 redistributable, but no DirectPlay COM server or transport has been integrated into the guest runtime. If tracing proves this path is required before Run can proceed, implement only the narrow DirectPlay4A object/method surface needed by observed calls (starting with Receive and the empty-queue result), with explicit tests; do not claim full DirectPlay or network support.
