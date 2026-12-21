@@ -5208,3 +5208,47 @@ Inspected: project READMEs and stated scope.
 - No dedicated Recoil mod-loader framework was established by this search. recoil-patch is a narrow patch project, not evidence of a general mod API. Keep mod support research separate from loader boot work until the game’s asset lookup and override paths are mapped.
 
 No additional code was ported from these broader projects in this pass. The source review is recorded to guide later targeted comparisons.
+
+## Recoil asset/mod override research — 2026-12-21
+
+A targeted search for Recoil mod support found no general-purpose mod loader, but it did find a concrete, narrow file-override pattern in DustTheory/recoil-patch and a canonical game-directory layout in sp00nznet/recoil-recomp.
+
+### Existing file override precedent: recoil-patch
+
+Inspected:
+- https://github.com/DustTheory/recoil-patch/blob/master/include/patch.h
+- https://github.com/DustTheory/recoil-patch/blob/master/src/patch/patch.c
+- https://github.com/DustTheory/recoil-patch/blob/master/tools/patch-builder/widescreen_patch.py
+- https://github.com/DustTheory/recoil-patch/blob/master/scripts/build.sh
+
+The patch defines ImageOverrideEntry with a logical image name, target render width, and replacement file. Its loadImageOverride hook:
+- Matches the requested logical image name and current render width.
+- Builds a path under the game directory's patch-assets folder.
+- Opens the replacement through the game's own CRT fopen import.
+- Decodes it through the original game's image loader.
+- Falls back to the original loadImage(name) if the override is absent or cannot be decoded.
+
+The patch-builder scans the executable for calls to the original loadImage function and rewrites their relative call targets to loadImageOverride. Build scripts convert source PNGs into the game's expected binary image format under patch-assets.
+
+This is an actual file-based image override mechanism, but it is narrowly scoped to widescreen menu assets (topstrip/iconback). It is not a general ZBD archive override system and should not be described as one.
+
+### Canonical game data layout: sp00nznet/recoil-recomp
+
+Inspected:
+- https://github.com/sp00nznet/recoil-recomp/blob/main/tools/gamefiles.py
+- https://github.com/sp00nznet/recoil-recomp/blob/main/src/runtime/host.c
+
+The setup helper stages the player's own files into a game directory without running the installer or touching the registry. Its required-file list includes Recoil.exe, mfc42.dll, MSVCP50.DLL, Ir50_32.dll, zbd/image.zbd, zbd/m1/gamez.zbd, and video/intro_01.avi. Its extraction path uses pcrecomp's InstallShield/ISO tools, then copies video files beside the game.
+
+The runtime sets the process working directory to the game directory because Recoil opens zbd, maps and video relative to its own folder. This is important: a future mod layer must preserve the game's relative-path expectations, not merely point the asset decoder at an arbitrary absolute directory.
+
+### Proposed mod-support direction — research only, not implemented
+
+1. Keep the original game directory immutable as the base layer.
+2. Add a separate user-controlled mods/overlay directory with explicit priority and an allowlisted relative-path namespace (initial candidates: zbd/, maps/, video/, and selected standalone UI assets).
+3. Resolve an override first, then fall back to the original file path exactly as recoil-patch does for individual images.
+4. For ZBD archives, do not assume a loose-file override is equivalent to archive-member override. First map the game's actual archive open/member lookup path and confirm whether it supports replacement of individual members, whole archive replacement, or only fixed paths.
+5. Keep mod resolution deterministic and observable: log the winning source path, preserve the original file on misses, and reject path traversal/absolute paths from mod manifests.
+6. Treat executable/DLL replacement as a separate, explicitly trusted extension mechanism; ordinary asset mods should not be allowed to replace code modules.
+
+No generic mod framework was found in the searched projects. The current useful precedent is the patch-assets table and original-loader fallback, plus the separate game-directory staging model. Do not implement a mod loader until the asset path and ZBD member lookup call graph is mapped.
