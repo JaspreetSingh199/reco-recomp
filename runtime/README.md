@@ -108,3 +108,15 @@ The KERNEL32/CRT providers are intentionally scoped compatibility shims, not a c
 - Do not modify the retail executable, original ISO, game assets, saves, or Wine prefix.
 - Guest writes to retail assets must be redirected into `RECOIL_RUNTIME_FS` (default `/tmp/recoil-runtime-fs`). Writable opens copy existing retail assets into the runtime filesystem before modification.
 - Preserve user changes and diagnostic evidence. Do not reset, clean, or drop stashes without explicit approval.
+
+
+## DirectInput headless bootstrap provider
+
+The bootstrap runtime now provides a deliberately narrow DirectInput 5-compatible surface for the retail startup path:
+
+- `DINPUT.dll!DirectInputCreateA` creates a guest `IDirectInputA` COM object using the correct four-argument stdcall ABI.
+- `CreateDevice` supports the retail System Keyboard and System Mouse GUIDs.
+- Device setup supports the observed `QueryInterface` upgrade to `IDirectInputDevice2A`, `SetCooperativeLevel`, `SetProperty(DIPROP_BUFFERSIZE)`, `SetDataFormat`, `Acquire`/`Unacquire`, `Poll`, `GetDeviceData`, and `GetDeviceState` calls.
+- Headless input is intentionally empty: buffered input reports zero events and device-state buffers are zeroed. No host keyboard/mouse forwarding is implemented.
+
+This is not full DirectInput compatibility. Device enumeration, force feedback/effects, arbitrary device GUIDs, host input delivery, and unobserved methods remain unsupported. Set `RECOIL_DINPUT_TRACE=1` to log DirectInput object and device creation.
