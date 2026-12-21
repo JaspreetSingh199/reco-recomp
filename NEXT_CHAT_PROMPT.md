@@ -3613,3 +3613,20 @@ The previous software-payload purecall prediction is superseded. It inspected in
 Commit 3187a0d92fca79d05fbd00ffd8f96a4bfdf4705f extends RECOIL_MFC_TRACE at 0x004429dc and 0x00442a2c. It logs ECX, EAX, [ECX], slot +0xb8, and any purecall IAT slot/target.
 
 Expected static values at the software payload helper callsite 0x004429dc: object 0x004f3ca8; EAX and [object] vtable 0x004d09e0; slot target 0x0042e110; no purecall IAT slot (iat_slot=0, iat_target=0). AfxWinMain's dynamic callback trace should report InitInstance at 0x0042e520. These are static expectations only; the trace has not been executed.
+
+
+## Recoil InitInstance direct imports: ExitProcess and UnregisterClassA added (2026-12-21)
+
+Static disassembly of final software-payload InitInstance 0x0042e520 through 0x0042e990 found direct IAT calls:
+- USER32: LoadIconA 0x004cc668, LoadCursorA 0x004cc60c, UnregisterClassA 0x004cc638.
+- GDI32: CreateSolidBrush 0x004cc068.
+- MSVCRT: sprintf 0x004cc5c4.
+- KERNEL32: OutputDebugStringA 0x004cc0b4, GetLastError 0x004cc0dc, FormatMessageA 0x004cc0f4, LocalFree 0x004cc0fc, ExitProcess 0x004cc0ec.
+
+The successful InitInstance path branches around ExitProcess; it is a fatal initialization-error path. UnregisterClassA is used by Recoil cleanup/ExitInstance at 0x0042e930.
+
+Commits:
+- 51a41e4de40f894cf135cc4fd5c141a11c2025f adds KERNEL32 ExitProcess as a fail-closed GuestProcessExit error (never exits the host) and USER32 UnregisterClassA with string/atom lookup, HINSTANCE validation, live-window protection, and class removal.
+- 57c793c22de9be85a0b8e15646ff7a219019152e corrects the NUL-terminated class-name test fixture and keeps one CRT state in the ExitProcess test.
+
+Tests added: Recoil InitInstance provider inventory, UnregisterClassA live-window/refusal and removal behavior, and ExitProcess guest-code reporting. Source was re-fetched and inspected, but no Rust formatting, compilation, tests, guest execution, or CI was run.
