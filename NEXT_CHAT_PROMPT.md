@@ -3084,3 +3084,17 @@ The diagnostic-only rename is committed as `93f76069fc9c6b6d866aa92c37e545d9304a
 4. Keep unsupported COM activation fail-closed. The next local checkpoint is to run the registered OLE32 providers through `boot-probe`, confirm the IAT binding result, and verify that the default single-player path is not pulled into the WOL/DirectPlay dialogs.
 
 No local retail execution or visible-menu result is claimed. Latest code commit: `3414a106726d9b6e36ca6ce6b1d790e60819f8b0`; CI run #223 passed formatting, tests, and release build. The handoff and analysis documents are updated on this branch; use the current branch HEAD for their exact documentation revision. Preserve `main`, the separate `reco-recomp_` checkout, the retail executable, ISO, and Wine prefixes.
+
+
+## WOLAPI dialog reachability — static update, 2026-12-21
+
+New static analysis from the uploaded retail Recoil.exe is documented in `runtime/docs/WOLAPI_DIALOG_REACHABILITY.md` (commit `79dc2e778562067e6ff658e997a7fc5310e768fd`).
+
+- The MFC command-map entry at `0x004d1008` maps command/control ID `0x9c7e` to handler `0x004319a0`.
+- Handler `0x004319a0` sets route globals `0x004f3df4` and `0x004f3ea8`, then calls `0x0043efe0`.
+- `0x0043efe0` constructs the WOL dialog class through `0x0043d740`; the constructor uses CDialog resource `0x9a` and installs vtable `0x004d1bb8`.
+- The same routine constructs a second dialog class at `0x00442220`, based on resource `0x9d`; its exact role remains unresolved.
+- WOL dialog initialization continues through `0x0043dcd0 -> 0x0043d2e0 -> 0x0043d130`, where Chat Class F5/IChat F4 is activated and IChatEvent F6 is advised.
+- The event sink vtable at `0x004d1c90` has 3 IUnknown entries plus 30 code pointers (`+0x0c` through `+0x80`). The prior 29-callback count was off by one; the 30 slots match the 30 IChatEvent names. The final code pointer is `0x00441a00`. Name-to-slot mapping and callback signatures remain unverified.
+
+Static only: do not claim visible menu reachability or successful runtime execution. Next investigate the `0x9c7e` command-map owner/resource label, the MFC virtual call inside `0x0043efe0`, and all 30 event callback signatures.
