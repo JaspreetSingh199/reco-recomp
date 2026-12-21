@@ -10360,7 +10360,7 @@ mod tests {
             "KERNEL32.dll",
             ImportSymbol::Name("GetSystemDirectoryA".into()),
         );
-        let target = registry.target_address(&identity).unwrap().0;
+        let target = registry.target_address(&identity).unwrap();
         let buffer = 0x100u32;
         let mut io = WritableTestIo {
             bytes: vec![0; 0x200],
@@ -10412,7 +10412,7 @@ mod tests {
             "MSVCRT.dll",
             ImportSymbol::Name("__dllonexit".into()),
         );
-        let target = registry.target_address(&identity).unwrap().0;
+        let target = registry.target_address(&identity).unwrap();
         let mut io = WritableTestIo {
             bytes: vec![0; 0x200],
             allocations: BTreeMap::new(),
@@ -10460,7 +10460,7 @@ mod tests {
             "KERNEL32.dll",
             ImportSymbol::Name("GetCPInfo".into()),
         );
-        let cp_target = registry.target_address(&cp_info).unwrap().0;
+        let cp_target = registry.target_address(&cp_info).unwrap();
         let mut io = WritableTestIo {
             bytes: vec![0; 0x200],
             allocations: BTreeMap::new(),
@@ -10494,7 +10494,7 @@ mod tests {
         };
         assert_eq!(
             registry
-                .invoke(&oem, registry.target_address(&oem).unwrap().0, &oem_frame, &mut CrtState::default())
+                .invoke(&oem, registry.target_address(&oem).unwrap(), &oem_frame, &mut CrtState::default())
                 .unwrap(),
             ProviderReturn::U32(437)
         );
@@ -10511,7 +10511,7 @@ mod tests {
             registry
                 .invoke(
                     &process_version,
-                    registry.target_address(&process_version).unwrap().0,
+                    registry.target_address(&process_version).unwrap(),
                     &version_frame,
                     &mut CrtState::default(),
                 )
@@ -10532,8 +10532,8 @@ mod tests {
             "USER32.dll",
             ImportSymbol::Name("RegisterClipboardFormatA".into()),
         );
-        let message_target = registry.target_address(&message).unwrap().0;
-        let clipboard_target = registry.target_address(&clipboard).unwrap().0;
+        let message_target = registry.target_address(&message).unwrap();
+        let clipboard_target = registry.target_address(&clipboard).unwrap();
         let mut io = WritableTestIo {
             bytes: vec![0; 0x200],
             allocations: BTreeMap::new(),
@@ -10590,12 +10590,12 @@ mod tests {
         };
         assert_eq!(
             registry
-                .invoke(&color, registry.target_address(&color).unwrap().0, &frame(vec![15]), &mut crt)
+                .invoke(&color, registry.target_address(&color).unwrap(), &frame(vec![15]), &mut crt)
                 .unwrap(),
             ProviderReturn::U32(0x00c0_c0c0)
         );
         let brush_handle = match registry
-            .invoke(&brush, registry.target_address(&brush).unwrap().0, &frame(vec![15]), &mut crt)
+            .invoke(&brush, registry.target_address(&brush).unwrap(), &frame(vec![15]), &mut crt)
             .unwrap()
         {
             ProviderReturn::U32(handle) => handle,
@@ -10607,7 +10607,7 @@ mod tests {
         );
 
         let hdc = match registry
-            .invoke(&get_dc, registry.target_address(&get_dc).unwrap().0, &frame(vec![0]), &mut crt)
+            .invoke(&get_dc, registry.target_address(&get_dc).unwrap(), &frame(vec![0]), &mut crt)
             .unwrap()
         {
             ProviderReturn::U32(handle) => handle,
@@ -10620,13 +10620,13 @@ mod tests {
         ));
         assert_eq!(
             registry
-                .invoke(&get_caps, registry.target_address(&get_caps).unwrap().0, &frame(vec![hdc, 88]), &mut crt)
+                .invoke(&get_caps, registry.target_address(&get_caps).unwrap(), &frame(vec![hdc, 88]), &mut crt)
                 .unwrap(),
             ProviderReturn::U32(96)
         );
         assert_eq!(
             registry
-                .invoke(&release_dc, registry.target_address(&release_dc).unwrap().0, &frame(vec![0, hdc]), &mut crt)
+                .invoke(&release_dc, registry.target_address(&release_dc).unwrap(), &frame(vec![0, hdc]), &mut crt)
                 .unwrap(),
             ProviderReturn::U32(1)
         );
