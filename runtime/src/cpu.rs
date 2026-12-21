@@ -5068,29 +5068,74 @@ fn native_module_load_order(
         .collect())
 }
 
-fn resolve_native_export_rva(
+fn resolve_native_export_va(
     pe: &Pe<'_>,
-    symbol: &super::Symbol,
     module_name: &str,
+    module_base: u32,
+    symbol: &super::Symbol,
+    loaded_module_bytes: &BTreeMap<String, Vec<u8>>,
+    loaded_module_bases: &BTreeMap<String, u32>,
+    visited: &mut std::collections::BTreeSet<(String, String)>,
+    depth: usize,
 ) -> Result<u32, String> {
-    match symbol {
-        super::Symbol::Ordinal(ordinal) => {
-            let entry = pe.export_entry(*ordinal).map_err(|error| {
-                format!("cannot resolve {module_name}!#{ordinal}: {error}")
-            })?;
-            if let super::ExportResolution::Forwarder(forwarder) = entry.resolution {
-                return Err(format!(
-                    "native module forwarder {module_name}!#{ordinal} -> {forwarder} is not supported yet"
-                ));
-            }
-            Ok(entry.rva)
-        }
-        super::Symbol::Name(name) => pe
-            .export_names()?
-            .into_iter()
-            .find_map(|(export_name, rva)| (export_name == *name).then_some(rva))
-            .ok_or_else(|| format!("native module {module_name} does not export {name}")),
+    if depth >= 16 {
+        return Err(format!("native export forwarder depth exceeded while resolving {module_name}"));
     }
+    let symbol_key = match symbol {
+        super::Symbol::Name(name) => name.clone(),
+        super::Symbol::Ordinal(ordinal) => format!("#{ordinal}"),
+    };
+    let visit_key = (module_name.to_ascii_lowercase(), symbol_key.clone());
+    if !visited.insert(visit_key.clone()) {
+        return Err(format!("native export forwarder cycle at {module_name}!{symbol_key}"));
+    }
+    let entry = match symbol {
+        super::Symbol::Ordinal(ordinal) => pe.export_entry(*ordinal).map_err(|error| {
+            format!("cannot resolve {module_name}!#{ordinal}: {error}")
+        })?,
+        super::Symbol::Name(name) => pe.export_named_entry(name).map_err(|error| {
+            format!("cannot resolve {module_name}!{name}: {error}")
+        })?,
+    };
+    let result = match entry.resolution {
+        super::ExportResolution::Forwarder(forwarder) => {
+            let (target_module, target_symbol) = forwarder.rsplit_once('.').ok_or_else(|| {
+                format!("malformed export forwarder {module_name}!{symbol_key} -> {forwarder}")
+            })?;
+            if target_module.is_empty() || target_symbol.is_empty() {
+                return Err(format!("malformed export forwarder {module_name}!{symbol_key} -> {forwarder}"));
+            }
+            let target_name = import_identity(target_module, &super::Symbol::Name(String::new())).module;
+            let target_bytes = loaded_module_bytes.get(&target_name).ok_or_else(|| {
+                format!("forwarder {module_name}!{symbol_key} targets unloaded module {target_name}")
+            })?;
+            let target_base = *loaded_module_bases.get(&target_name).ok_or_else(|| {
+                format!("forwarder target {target_name} has no mapped guest base")
+            })?;
+            let target_pe = Pe::parse(target_bytes)?;
+            let target = if let Some(ordinal) = target_symbol.strip_prefix('#') {
+                let ordinal = ordinal.parse::<u16>().map_err(|_| {
+                    format!("invalid ordinal in export forwarder {forwarder}")
+                })?;
+                super::Symbol::Ordinal(ordinal)
+            } else {
+                super::Symbol::Name(target_symbol.to_owned())
+            };
+            resolve_native_export_va(
+                &target_pe,
+                &target_name,
+                target_base,
+                &target,
+                loaded_module_bytes,
+                loaded_module_bases,
+                visited,
+                depth + 1,
+            )?
+        }
+        _ => module_base.checked_add(entry.rva).ok_or("native export VA overflow")?,
+    };
+    visited.remove(&visit_key);
+    Ok(result)
 }
 
 fn register_native_export(
@@ -5159,10 +5204,11 @@ fn load_native_module(
         };
         let dependency_pe = Pe::parse(dependency_bytes)?;
         for symbol in &dll.symbols {
-            let rva = resolve_native_export_rva(&dependency_pe, symbol, &dependency_name)?;
-            let address = dependency_base
-                .checked_add(rva)
-                .ok_or("native dependency export VA overflow")?;
+            let rva = resolve_native_export_va(
+                &dependency_pe, &dependency_name, dependency_base, symbol,
+                loaded_module_bytes, loaded_module_bases, &mut std::collections::BTreeSet::new(), 0,
+            )?;
+            let address = rva;
             register_native_export(
                 providers,
                 import_identity(&dll.name, symbol),
@@ -5201,8 +5247,11 @@ fn load_native_module(
             continue;
         }
         for symbol in &dll.symbols {
-            let rva = resolve_native_export_rva(&module_pe, symbol, &module_name)?;
-            let address = base.checked_add(rva).ok_or("native export VA overflow")?;
+            let rva = resolve_native_export_va(
+                &module_pe, &module_name, base, symbol,
+                loaded_module_bytes, loaded_module_bases, &mut std::collections::BTreeSet::new(), 0,
+            )?;
+            let address = rva;
             register_native_export(
                 providers,
                 import_identity(&dll.name, symbol),
