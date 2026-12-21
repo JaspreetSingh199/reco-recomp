@@ -3026,7 +3026,7 @@ The relevant slots are mapped by tracing their inner implementations to wire-com
 
 The type library's string pool also contains `RequestChannelList`, `RequestUserIP`, and `GetGametypeInfo`, but string-pool ordering alone does not establish vtable order. The wire-command evidence above is the stronger slot-to-method mapping.
 
-IChat slot `+0x10` is `0x10002749`. It releases any prior inner object, allocates a `0x65c0)-byte object, constructs it through `0x10006358`, stores it at interface `this+0x0c`, then invokes inner vtable slot `+0x20`. This is the candidate RequestConnection/setup path, but its public method name and signature still need typelib descriptor confirmation. Constructor `0x10006358` installs inner vtable `0x1001b5a0`. Inner targets `0x10006ba9` and `0x100077bc` are Chat operations that send LIST and USERIP commands; their complete parameter types and side effects remain open.
+IChat slot `+0x10` is `0x10002749`. It releases any prior inner object, allocates a `0x65c0`-byte object, constructs it through `0x10006358`, stores it at interface `this+0x0c`, then invokes inner vtable slot `+0x20`. This is the candidate RequestConnection/setup path, but its public method name and signature still need typelib descriptor confirmation. Constructor `0x10006358` installs inner vtable `0x1001b5a0`. Inner targets `0x10006ba9` and `0x100077bc` are Chat operations that send LIST and USERIP commands; their complete parameter types and side effects remain open.
 
 ### IChatEvent connection-point contract
 
@@ -3042,7 +3042,7 @@ The event sink is allocated by `0x0043f610); it is a `0x20)-byte guest object wh
 
 ### Caller scope and login gate
 
-- The WOLAPI initializer is `0x0043d130`. Its direct caller is `0x0043d2e0` at `0x0043d318); failure branches to the zero-return epilogue at `0x0043d626`.
+- The WOLAPI initializer is `0x0043d130`. Its direct caller is `0x0043d2e0` at `0x0043d318`; failure branches to the zero-return epilogue at `0x0043d626`.
 - `0x0043d2e0` is called at `0x0043de60`, inside the larger UI/dialog method beginning at `0x0043dcd0`. The MFC message-map/command path invoking that method remains unresolved. Do not claim it is exclusively reachable from Game -> Multi Player Start command ID `0x9c53` until the message map is resolved.
 - The path creates dialog resource `0x9c`, titled **WOL Name and Password**, with Name, Password, Remember Password, OK, and Cancel controls. MFC42 ordinal 2514 (`CDialog::DoModal`) is called at `0x00441ce5`; only modal result 1 continues.
 - The default intro/attract route remains independently mapped through objects `0x004f3e48` and `0x004f3e70`. Do not conflate this Chat/Westwood Online path with the default single-player bootstrap.
