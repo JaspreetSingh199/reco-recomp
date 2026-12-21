@@ -2864,3 +2864,14 @@ Additional static analysis connects the `0x004f3ca8` singleton, the `+0xc4` cand
 - Still unproven: whether the handler reaches its value-greater-than-255 branch during the launch being investigated; whether the virtual predicate at vtable `+0xac` returns nonzero; whether the event is subsequently accepted/consumed; and whether it installs a user-visible screen.
 - The MFC42 ordinal 2648 behind the final vtable entry remains unresolved. Do not infer its behavior from the call signature alone.
 - This is stronger static linkage than merely finding a write to `+0xc4`, but it is not a substitute for the pending EIP/event trace. The local probe must correlate the conditional store, the `0x0042e490` update, the type-3 enqueue, the acceptance callback, and the screen-stack write.
+
+
+### Additional producers of the same event payload
+
+Static xrefs show that `0x004f3ec8` is not only assigned to `manager+0xc4` by the `0x00430d80` command handler:
+
+- At `0x004332ee`, another state-processing routine pushes zero and `0x004f3ec8`, loads ECX with `0x004f3ca8`, and calls `0x00443160` directly.
+- At `0x004334ce`, a second state-processing path pushes zero and the same `0x004f3ec8`, then calls `0x00443160` with ECX still set to `0x004f3ca8`.
+- Both calls therefore enqueue the same type-3 event record with payload `0x004f3ec8) and second argument zero, without going through the `+0xc4` staging field.
+- The first producer derives several state flags from a 16-bit value at `[EDX+0x0c]`; when bit 1 is set it writes `1` to global `0x004f3f38) and enqueues the shared payload. The second path checks that flag and bit 1 before setting it and enqueuing the same payload.
+- This strengthens the classification of `0x004f3ec8` as a shared type-3 event payload used by multiple state transitions. It does not identify the object's high-level class or prove that its consumer installs a particular screen.
