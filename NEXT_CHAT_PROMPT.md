@@ -2720,3 +2720,12 @@ A second xref pass over the supplied retail executable found two additional type
 - CI run #160 for `b38927f1` completed successfully. The GetDC test correction run #158 also completed successfully; run #157 is the earlier failed test revision and is superseded by #158.
 - This completes the current narrow DirectDraw surface GDI/status slice at the unit-test/CI level. Retail visual behavior is still unverified without the local probe.
 
+
+
+### DirectDraw status methods and static call-site confirmation
+
+Retail code has indirect surface-vtable calls at offsets `+0x44` (GetDC) and `+0x34` / `+0x48` (GetBltStatus / GetFlipStatus). The GetDC implementation is therefore not speculative: retail code calls it from several places, including `0x004a119d`, `0x004a1e3b`, `0x004a2ded`, `0x004a2ef7`, `0x004a86ca`, `0x004a9e91`, and `0x004bc642`.
+
+The status methods at slots 13 and 18 now return DD_OK for ready surfaces, SURFACELOST for lost surfaces, SURFACEBUSY for locked/DC-acquired surfaces, and INVALIDOBJECT for unknown handles. Test added for these states.
+
+CI run #160 (`50736606985`), commit `b38927f`: 92 passed, 0 failed; format check and release build passed.
