@@ -3170,3 +3170,12 @@ New WOLAPI disassembly proves the `IChatEvent` +0x80 slot is invoked by the DLL.
 Recoil's slot +0x80 target `0x00441a00` is the MFC `CDialog::messageMap` accessor, not an OnSquadInfo callback. It is a plain `mov eax,[0x004cc2b0]; ret`, so it does not perform the declared stdcall cleanup for three arguments. If WOLAPI delivers this callback, the result is an ABI mismatch and likely stack corruption. This is a confirmed static defect, though no evidence yet that ordinary WOL login/menu flow triggers squad info.
 
 Do not conflate WOLAPI's separate internal-object call at `0x10006937` to vtable `+0x8c` with the advised-sink callback at `0x100034ab` `+0x80`; +0x8c identity remains unresolved. Next trace SQUADINFO response parsing and the lifetime of its Squad record, then inspect the Recoil sink class's MFC vtable composition. No local execution claimed.
+
+
+## OnSquadInfo vtable composition follow-up (2026-12-21)
+
+The retail sink constructor at 0x0043f610 allocates a 0x20-byte object, calls 0x00441600 on this+4, and installs vtable 0x004d1c90 at offset zero. The table has three IUnknown entries, 29 valid IChatEvent callback bodies through +0x7c, then +0x80 -> 0x00441a00. 0x00441a00 returns MFC42 CDialog::messageMap; adjacent 0x00441a10 returns the AFX_MSGMAP structure at 0x004d1d10. The vtable cell at 0x004d1d10 aliases the first field immediately before that structure (0x00441a00). Strong static inference: the sink class omitted OnSquadInfo, so an MFC GetMessageMap virtual occupies the required callback slot. Exact source declaration is unavailable.
+
+WOLAPI definitely invokes external sink +0x80 with three args. Recoil target is plain ret, so a delivered OnSquadInfo callback would leave 12 argument bytes on the stack and return a message-map pointer as HRESULT. This is a real conditional runtime hazard, not proof of a normal startup failure. The current bootstrap returns REGDB_E_CLASSNOTREG for Chat, so this path is not reached in the present offline baseline. Do not fake Chat activation to test it.
+
+Next: trace WOLAPI receive/parser dispatch for SQUADINFO and the Squad record construction/free path. Keep this static until an execution environment is available. No local game execution or boot success claimed.
