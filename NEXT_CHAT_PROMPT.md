@@ -5381,3 +5381,19 @@ This does not manufacture a screen event or call a retail callback directly. It 
 No local compilation, tests, release build, or retail execution was run. This is a high-priority validation target because the 2M-step splash capture previously proved paint dispatch but did not prove that activation/focus messages reached the actual frame. Inspect the trace for `WM_ACTIVATE` dispatch, entry into any activation callback, event enqueue, event drain, and screen selection; do not assume this change fixes the menu until the guest state/framebuffer confirms it.
 
 - `d5ee1ba0eedd0a2bfd08924c1c5721fb41212004` — add opt-in `RECOIL_WINDOW_TRACE=1` diagnostics for the selected startup HWND (WndProc/style/visibility/menu) and each guest `DispatchMessageA` delivery. This lets the next probe prove which actual window receives `WM_ACTIVATE` and subsequent startup messages.
+
+
+## GDI DrawTextA reaches the primary window surface — 2026-12-21
+
+The GDI text path already had a small 5x7 ASCII glyph rasterizer for memory DCs, but window DCs (GdiDc.is_window_dc == true, bitmap == 0) returned after text measurement without drawing. This left a gap for menu/UI text rendered directly to the game window.
+
+Commits:
+- 4f79c543e1747e2a03a87484972b080fcaef300a — extend gdi_draw_text so memory DCs continue to draw into their selected 32-bit bitmap, while window DCs can rasterize through the current primary DirectDraw surface. The window surface is converted to BGRA using the existing DirectDraw pixel-format/palette conversion, modified by the glyph rasterizer, and packed back using its actual surface masks/pitch.
+- c63cb72b5a8f792f1506a45244b27820df6fe7d2 — add a window-DC regression test using a primary RGB565 surface.
+- e3f481d59811d58485e9abd731213a706acfef75 — assert that the surface receives red glyph pixels without assuming a particular glyph coordinate.
+
+Scope and caveats:
+- This uses the existing built-in 5x7 ASCII glyph set; it is not a full GDI font engine, does not provide real font rasterization/kerning/Unicode, and only draws a window DC when a primary DirectDraw surface exists.
+- It converts the full primary surface to BGRA and back for each DrawTextA call. This is correctness-first and may be expensive; optimize to dirty rectangles/row writes after visual validation.
+- The new test is authored but unexecuted. No cargo fmt, compile, tests, release build, screenshot, or CI was run.
+- The README's previous blanket statement that DrawTextA did not rasterize text was stale; it now records memory-bitmap and primary-window-surface support, plus the remaining limitations.
