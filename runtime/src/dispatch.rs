@@ -4230,10 +4230,12 @@ fn seed_synthetic_messages(crt: &mut CrtState) {
     if crt.synthetic_messages_sent {
         return;
     }
-    crt.synthetic_messages_sent = true;
     let Some(hwnd) = initial_message_window(crt) else {
+        // MFC may poll the queue before creating its main frame. Do not
+        // consume the one-shot startup sequence until an actual HWND exists.
         return;
     };
+    crt.synthetic_messages_sent = true;
     if window_trace_enabled() {
         let style = crt.window_style.get(&hwnd).copied().unwrap_or(0);
         let menu = crt.window_menu.get(&hwnd).copied().unwrap_or(0);
@@ -12896,6 +12898,24 @@ mod tests {
         state.window_menu.insert(frame, 0x7200_0001);
 
         assert_eq!(initial_message_window(&state), Some(frame));
+    }
+
+    #[test]
+    fn startup_messages_are_not_consumed_before_any_window_exists() {
+        let mut state = CrtState::default();
+        seed_synthetic_messages(&mut state);
+        assert!(!state.synthetic_messages_sent);
+        assert!(state.message_queue.is_empty());
+
+        let frame = 0x2000;
+        state.window_proc.insert(frame, 0x0040_2000);
+        state.window_style.insert(frame, 0x00cf_0000);
+        state.window_visible.insert(frame, true);
+        state.window_menu.insert(frame, 0x7200_0001);
+        seed_synthetic_messages(&mut state);
+
+        assert!(state.synthetic_messages_sent);
+        assert_eq!(state.message_queue.front().map(|message| message.message), Some(0x0018));
     }
 
     #[test]
