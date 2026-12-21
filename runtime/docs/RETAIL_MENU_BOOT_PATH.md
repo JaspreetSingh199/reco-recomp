@@ -21,6 +21,8 @@ A reconstructed asset tree is available in the analysis workspace at `/mnt/data/
 
 InstallShield CAB format reference: [twogood/unshield](https://github.com/twogood/unshield), MIT license. Its published format implementation was consulted for the one-off extraction script; no Unshield source code was copied into the runtime or committed.
 
+- Startup-message seeding now waits until at least one real HWND exists; an early PeekMessage before CreateWindowExA no longer consumes the one-shot activation sequence. The selected target is then ranked by top-level status, visibility and menu ownership.
+
 ## Evidence-backed AVI-to-menu fallback
 
 Disassembly of the uploaded retail Recoil.exe establishes this guest-controlled path:
