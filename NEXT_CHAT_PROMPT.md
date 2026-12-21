@@ -2739,3 +2739,45 @@ For generic surface compatibility, the current provider now stores GetClipper/Se
 
 Latest branch head: `16db234bf6353a77acb4e438014c8b7ee3ba842a`.
 CI run #164 (`50736944695`): 92 passed, 0 failed; formatting and release build passed.
+
+
+## GDI text measurement and rasterization follow-up — 2026-12-21
+
+### Implemented
+
+- Commit `e8f0e9b730` adds a deterministic 5x7 ASCII glyph rasterizer for `DrawTextA`, writing BGRA pixels into a selected 32-bit GDI bitmap. It respects the selected font height/weight, text and background colours, transparent/opaque background mode, horizontal alignment, clipping, single-line vertical alignment, and multiline text.
+- Commit `3bf838bb27` fixes the `DT_CALCRECT` implementation to update the caller's actual RECT rather than writing to address zero. The handler now passes the RECT pointer into the helper.
+- Commits `e203db8770`, `631916403b`, and `5cbf5afcbc` refine glyph width and the regression fixtures.
+- Commit `feeec988ac` corrects the RECT byte-order assertion. CI run #171 (`50739381322`) passed.
+- Commit `758d1f0164` centralizes glyph advance measurement in `gdi_measure_text` and makes `GetTextExtentPoint32A` use the same width rules as the rasterizer, including narrow I/i/l glyphs and saturating width accumulation.
+- Commit `37cf012b89` corrects the narrow-glyph regression expectation. CI run #173 (`50739642062`) passed; run #172 is the superseded failing test revision.
+
+### Retail executable import evidence
+
+Static PE import inspection of the supplied `Recoil.exe` confirms the GDI surface the retail binary actually imports:
+
+- `CreateSolidBrush`, `SelectObject`, `DeleteObject`, `GetTextExtentPoint32A`, `SetTextColor`, `SetBkMode`, `SetBkColor`, `GetTextMetricsA`, `CreateFontA`, `DeleteDC`, `GetObjectA`, `CreateFontIndirectA`, `GetStockObject`, `GetDeviceCaps`, `GetSystemPaletteEntries`, `CreateCompatibleDC`, `StretchBlt`, and `BitBlt`.
+- USER32 imports `DrawTextA`, `GetDC`, and `ReleaseDC` among the window APIs.
+- Disassembly around `0x004bb1c0` shows a compatible memory DC being created, a bitmap being selected into it, and subsequent `DrawTextA` / `GetTextExtentPoint32A` calls. This statically confirms the game uses the compatible-DC/bitmap text path. It does not prove the bootstrap currently produces the correct retail pixels.
+- Several `DrawTextA` call sites pass `DT_CALCRECT` (0x400); keep measurement and actual rasterization semantics distinct. The custom 5x7 glyph renderer is a bootstrap approximation, not a substitute for the original Windows font rasterizer.
+
+### Remaining GDI compatibility gaps
+
+- `CreateSolidBrush` currently routes through the generic opaque-object provider; it does not retain the COLORREF as brush state.
+- `SelectObject` only has semantic selection for bitmap and font objects; brush selection is not yet modeled.
+- `DeleteObject` / `DeleteDC` currently return success without removing owned GDI objects. This can leak synthetic objects over repeated paint cycles.
+- `GetTextMetricsA` currently emits a fixed 400 weight and does not fully reflect the selected font's weight/italic attributes.
+- Window DCs have no software backing bitmap; `DrawTextA` on a window DC preserves layout return semantics but does not present pixels. The known retail text path creates a compatible memory DC, so prioritize that route first.
+- The bitmap renderer supports a small ASCII glyph table and maps lowercase letters to uppercase. It is deterministic and testable, but typography fidelity is not established.
+
+### Validation boundary
+
+CI run #173 (`50739642062`) passed after the text-extent consistency fix. The current source has automated unit coverage for glyph rasterization, CALCRECT bounds, and consistent character advances. No local retail execution or framebuffer validation was performed because the PC was unavailable. Do not claim a rendered menu or visual parity until the retail executable is run locally and its framebuffer is inspected.
+
+### Next remote-only tasks
+
+1. Implement real GDI object lifetime semantics for `DeleteObject` and `DeleteDC`, including selected-object protection and cleanup of compatible bitmap allocations.
+2. Add brush objects carrying COLORREF; support `CreateSolidBrush`, `GetStockObject`, and brush selection without pretending to implement unimported drawing APIs.
+3. Make `GetTextMetricsA` reflect the selected font's metrics and attributes; keep `GetTextExtentPoint32A` and `DrawTextA(DT_CALCRECT)` width/height calculations consistent.
+4. Inspect the retail call path around `0x004bac60`–`0x004bb3c3` to establish which calls measure text, which rasterize, and how the compatible bitmap is eventually copied to the destination.
+5. Keep all retail pixel/presentation claims gated on the local runtime probe.
