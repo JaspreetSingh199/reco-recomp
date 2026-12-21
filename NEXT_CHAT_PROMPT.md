@@ -3146,3 +3146,18 @@ Mapping: the first 29 FUNCDESC methods map by their explicit `oVft` to the first
 Correction to previous count language: there are 30 declared callback slots after IUnknown and 30 pointer positions in the expected vtable; only 29 are valid callback handlers. The final pointer is anomalous. Do not say the +0x80 pointer is outside the vtable; it is at the declared `OnSquadInfo` offset but has the wrong target semantics.
 
 Next: decode the full TYPEDESC chain for all callback params (including BSTR, pointers, SAFEARRAY, custom user-defined types and PARAMFLAGs); trace WOLAPI invocation of the final slot; inspect whether OnSquadInfo is optional/never fired or a retail implementation defect. The 30 method names/counts/offsets and parameter names are now explicit from FUNCDESC, not string order. Static only; no local runtime test claimed.
+
+
+## IChatEvent callback parameter types recovered (2026-12-21)
+
+The embedded typelib's `IChatEvent` GUID is F6 (`{4DD3BAF6-7579-11D1-B1C6-006097176556}`). All 30 methods return HRESULT and use `CC_STDCALL`. TYPEDESC resolution shows:
+
+- `servers` is BSTR.
+- `ircmsg`, `motd`, `topic`, `action`, `message`, `options`, and `name` are LPSTR (NUL-terminated narrow strings).
+- `Channel*`, `User*`, `Update*`, and `Squad*` are pointers to TKIND_RECORD structures, not COM interface pointers.
+- `gameid` is INT; `bannedTill` and `banned` are INT; `id` is UINT; `flags` and `mask` are UINT.
+- The first result parameter is HRESULT (named `res`, except `OnLogout` calls it `status`).
+
+Complete 30 method signatures are in `runtime/docs/WOLAPI_DIALOG_REACHABILITY.md`. Do not infer ownership from the typelib alone: LPSTR/BSTR and record pointers may be borrowed only for the duration of the callback. Trace WOLAPI invocation sites and allocation/free paths before retaining or freeing anything. Preserve raw parameter flags; the later methods include zero-valued flags rather than a uniform `[in]` marker.
+
+Remaining: callback-side pointer/string lifetime, exact caller ABI/stack cleanup, and the OnSquadInfo +0x80 anomaly. The first 29 methods map to normal callback bodies; +0x80 points to MFC message-map machinery instead. No local runtime test claimed.
