@@ -3072,6 +3072,16 @@ The event sink is allocated by `0x0043f610); it is a `0x20)-byte guest object wh
 
 - Recoil statically imports `CoCreateInstance`, `CoInitialize`, and `CoUninitialize` from `ole32.dll`. Minimal fail-closed OLE32 providers are now implemented and registered in `probe_file`: `CoInitialize` tracks the main-thread apartment count (S_OK first call, S_FALSE for nested calls, E_INVALIDARG for non-null reserved); `CoUninitialize` decrements it; `CoCreateInstance` validates GUID pointers, clears `*ppv`, returns CO_E_NOTINITIALIZED outside an initialized apartment, and otherwise returns REGDB_E_CLASSNOTREG. It never fabricates a Chat object or returns S_OK from activation.
 - A faithful path needs COM activation for CLSID F5/IID F4, IConnectionPointContainer / IConnectionPoint, IChat methods used by Recoil, IChatEvent advising and callbacks, and explicit failure behavior for unsupported online operations.
+
+The retail executable has four distinct CoCreateInstance identities; the fail-closed provider deliberately denies all of them until their respective contracts are implemented:
+
+- Chat Class F5 / IChat F4 at `0x0043d180`, event IID F6. This is the Westwood Online dialog path described above.
+- Download Class `{BF6EA206-9E55-11D1-9DC6-006097C54321}` / IID `{0BF5FCEB-9F03-11D1-9DC7-006097C54321}` at `0x004422b3`, event IID `{6869E99D-9FB4-11D1-9DC8-006097C54321}`. Its call is in a separate download-dialog/window-message path.
+- DirectPlay Class `{D1EB6D20-8923-11D0-9D97-00A0C90A43CB}` / IID `IDirectPlay4A {0AB1C531-4745-11D1-A7A1-0000F803ABFC}` at `0x0048b758`. The caller explicitly handles `REGDB_E_CLASSNOTREG`; this is the legacy multiplayer networking path. The GUID identity is corroborated by the DirectPlay header definitions. <Cite refs={["turn884336search5","turn884336search9"]}/>
+- Aureal A3D API Class `{92FA2C24-253C-11D2-90FB-006008A1F441}` / `IA3d3 {C398E560-D90B-11D1-90FB-006008A1F441}` at `0x004a1d34`. The caller is in audio initialization and falls back when A3D activation fails; the GUID/interface identity is corroborated by A3D API references. <Cite refs={["turn884336search6","turn884336search7"]}/>
+
+This confirms why a generic `REGDB_E_CLASSNOTREG` is a useful honest baseline: Chat, Download, and DirectPlay remain unavailable; A3D has a visible fallback path. It does not prove the whole game boots, and it does not replace a local trace.
+
 - The bundled DLL also contains Download, DownloadEvent, Chat2 and other classes. Do not accidentally instantiate those when implementing the F5/F4 Chat path.
 - The diagnostic-only rename is committed as `93f76069fc9c6b6d866aa92c37e545d9304a00d4`: `WOLAPI_DOWNLOAD_*` labels now say `WOLAPI_CHAT_*`, and `download_object` / `download_vtable` now say `chat_object` / `chat_vtable`; trace addresses and fields are unchanged. The fail-closed OLE32 implementation is in commits `d1099f139250b66464337f3dc62384ec51905df5` and `468d27cd73c535c8044ae01e32e95976eaddd404`; CI runs #215 and #216 passed.
 - The bundled DLL imports KERNEL32, USER32, ADVAPI32, OLE32, OLEAUT32, WSOCK32, and WINMM. Loading the real DLL as a guest module is a much larger dependency task than implementing a narrowly scoped, documented offline Chat compatibility object.
