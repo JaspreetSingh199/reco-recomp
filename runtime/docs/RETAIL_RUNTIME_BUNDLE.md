@@ -347,3 +347,15 @@ Disassembly of `0x7800361a` establishes the table growth contract:
 The guest provider initially used a conservative 0x80-byte first allocation and geometric doubling. Commit `7579fea9c7db0af67f134d12f5902fa1047939ce` changes that policy to match the retail `+0x10` growth increments while preserving the runtime's guest-owned allocation/copy/free model (the provider does not pass host pointers into guest memory). The growth regression fills a 0x10-byte table with four callbacks, appends a fifth, and asserts the table grows to 0x20 bytes with all four old entries preserved; the null-table test asserts the first allocation is 0x10 bytes.
 
 This is a source-level correction based on exact retail MSVCRT disassembly. It has not been formatted, compiled, or tested locally; no CI or guest execution was run. It does not establish the MFC42 DLL attach path or Recoil callback reachability.
+
+
+### MSVCRT's own onexit globals confirm the null-table startup state
+
+The same retail MSVCRT image's `_onexit` export provides an independent cross-check:
+
+- `_onexit`: ordinal 386, RVA `0x3938`, VA `0x78003938`.
+- Its body reads the table begin pointer from `0x78040618` and the table end pointer from `0x78040614), calls the allocation-size helper on the begin pointer, and appends a callback by writing through end and advancing the end global.
+- The PE `.data` section has VirtualSize `0x6760` and SizeOfRawData `0x4c00`. Both globals (RVAs `0x40614` and `0x40618`) lie in its virtual zero-fill tail, so their initial mapped contents are zero.
+- The `atexit` export at RVA `0x22220` calls `_onexit` and converts its result to the standard success/failure result.
+
+This proves that the exact retail CRT's process-global onexit table begins as a null begin/end pair before first registration. It corroborates the empty-pair case already implemented for `__dllonexit`; it does not identify MFC42's separate per-DLL begin/end globals or replace the need to trace the exact addresses passed by MFC's initializer wrappers.
