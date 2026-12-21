@@ -12770,7 +12770,7 @@ mod tests {
         let mut state = CrtState::default();
         state.asset_root = Some(root.clone());
         let mut io = DdrawTestIo::new(0x1000);
-        io.write_bytes(0x100, b"D:\\video\\intro_01.avi\\0").unwrap();
+        io.write_bytes(0x100, b"D:\\video\\intro_01.avi\0").unwrap();
         io.write_u32(0x200, 0xdead_beef).unwrap();
         let frame = GuestCallFrame {
             return_address: 0x0040_1000,
