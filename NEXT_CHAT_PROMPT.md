@@ -5045,3 +5045,17 @@ Keep `runtime/v0-bootstrap`; never touch `main`. Preserve user-local changes. Ke
 - Added a regression test for the common five-byte `0F 1F 44 00 00` form, checking EIP, registers and EFLAGS.
 - Commit: `c2ec79538be2308a051d8a63981e5a0733307592` — `feat: support x86 multi-byte NOP [skip ci]`.
 - No local formatting, compilation or tests; no CI run.
+
+
+### x86 instruction reuse — CMPXCHG/XADD — 2026-12-21
+
+- Ported retrowin32's `CMPXCHG` and `XADD` semantics into Recoil:
+  - `0F B0`: byte CMPXCHG.
+  - `0F B1`: 16-/32-bit CMPXCHG, selected by operand-size override.
+  - `0F C1`: 16-/32-bit XADD, selected by operand-size override.
+- CMPXCHG computes subtraction flags from the accumulator and destination; on equality it stores the source, otherwise it loads the destination into AL/AX/EAX.
+- XADD computes addition flags, stores the sum in the destination and the old destination in the source register.
+- Added tests for byte and dword compare-failure, dword compare-success, dword XADD, and 16-bit XADD preserving upper register halves.
+- Commit: `4488d3d649a7c59b34ea7c803de14af31412f709` — `feat: implement x86 CMPXCHG and XADD [skip ci]`.
+- Follow-up cleanup commit: `3b14f76b8d3f2e926c2fd386b539a3b08e38265b` — `style: simplify byte CMPXCHG flags calculation [skip ci]`.
+- No local formatting, compilation or tests; no CI run. These instruction additions need the complete local validation pass before relying on them.
