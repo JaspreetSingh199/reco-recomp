@@ -48,7 +48,7 @@ The embedded GUID data in the retail image identifies:
 
 0x489e10 is the cleanup path; it clears the flag and releases the stored interface.
 
-The existing runtime import audit records OLE32 CoInitialize and CoCreateInstance as unimplemented/unbound. However, the captured two-million-instruction API trace does not show either call. Therefore we must not claim that failed COM initialization is the current main-menu blocker until the trace demonstrates that 0x430d80 / 0x430da2 is reached.
+The runtime now registers fail-closed OLE32 providers for CoInitialize, CoUninitialize, and CoCreateInstance, so these imports are no longer unbound. The captured two-million-instruction API trace predates this provider change and did not show the CoInitialize / CoCreateInstance call at 0x430d80 / 0x430da2. Therefore do not claim COM initialization is the current main-menu blocker until a fresh runtime trace demonstrates that path.
 
 ## Screen/event initialization path
 
@@ -843,7 +843,16 @@ The WOLAPI initializer is `0x0043d130`; direct caller `0x0043d2e0` calls it at `
 
 The flow creates dialog resource 0x9c, WOL Name and Password; MFC42 ordinal 2514 (CDialog::DoModal) is called at 0x00441ce5 and only result 1 continues. The default intro/attract route remains separate, through objects 0x004f3e48 and 0x004f3e70.
 
-Minimal fail-closed OLE32 providers are implemented and registered in `probe_file`: CoInitialize tracks the main-thread apartment count (S_OK first call, S_FALSE nested calls, E_INVALIDARG for non-null reserved); CoUninitialize decrements it; CoCreateInstance validates GUID pointers, clears `*ppv`, returns CO_E_NOTINITIALIZED outside an initialized apartment, and otherwise returns REGDB_E_CLASSNOTREG. This resolves the static ole32 imports without fabricating a Chat object or returning activation S_OK. A real Chat path still requires COM activation, IConnectionPointContainer/IConnectionPoint, IChat methods, and IChatEvent advising/callbacks. Do not load Download/DownloadEvent/Chat2 by mistake.
+Minimal fail-closed OLE32 providers are implemented and registered in `probe_file`: CoInitialize tracks the main-thread apartment count (S_OK first call, S_FALSE nested calls, E_INVALIDARG for non-null reserved); CoUninitialize decrements it; CoCreateInstance validates GUID pointers, clears `*ppv`, returns CO_E_NOTINITIALIZED outside an initialized apartment, and otherwise returns REGDB_E_CLASSNOTREG. This resolves the static ole32 imports without fabricating a Chat object or returning activation S_OK.
+
+The retail executable has four distinct CoCreateInstance identities, all currently denied by the generic fail-closed provider:
+- Chat Class F5 / IChat F4 at `0x0043d180`, event IID F6.
+- Download Class `{BF6EA206-9E55-11D1-9DC6-006097C54321}` / IID `{0BF5FCEB-9F03-11D1-9DC7-006097C54321}` at `0x004422b3`, event IID `{6869E99D-9FB4-11D1-9DC8-006097C54321}`; separate download-dialog/window-message path.
+- DirectPlay Class `{D1EB6D20-8923-11D0-9D97-00A0C90A43CB}` / IID IDirectPlay4A `{0AB1C531-4745-11D1-A7A1-0000F803ABFC}` at `0x0048b758`; its caller explicitly handles REGDB_E_CLASSNOTREG. The GUID identity is corroborated by DirectPlay headers. <Cite refs={["turn884336search5","turn884336search9"]}/>
+- Aureal A3D API Class `{92FA2C24-253C-11D2-90FB-006008A1F441}` / IA3d3 `{C398E560-D90B-11D1-90FB-006008A1F441}` at `0x004a1d34`; the call is in audio initialization and has a fallback when A3D activation fails. The GUID/interface identity is corroborated by A3D references. <Cite refs={["turn884336search6","turn884336search7"]}/>
+
+This is why REGDB_E_CLASSNOTREG is a defensible baseline: Chat, Download and DirectPlay remain unavailable, while A3D has an explicit fallback. It does not prove the whole game boots; a local trace is still required.
+ A real Chat path still requires COM activation, IConnectionPointContainer/IConnectionPoint, IChat methods, and IChatEvent advising/callbacks. Do not load Download/DownloadEvent/Chat2 by mistake.
 
 The diagnostic-only rename is committed as `93f76069fc9c6b6d866aa92c37e545d9304a00d4`; WOLAPI_DOWNLOAD_* trace labels were renamed to WOLAPI_CHAT_* and download_object/download_vtable to chat_object/chat_vtable without changing trace addresses or fields.
 
