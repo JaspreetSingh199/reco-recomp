@@ -9997,6 +9997,8 @@ mod tests {
 
     struct WritableTestIo {
         bytes: Vec<u8>,
+        allocations: BTreeMap<u32, u32>,
+        next_allocation: u32,
     }
 
     impl GuestIo for WritableTestIo {
@@ -10033,16 +10035,34 @@ mod tests {
                 .ok_or_else(|| "test read outside fixture".into())
         }
 
-        fn allocate(&mut self, _size: u32) -> Result<u32, String> {
-            Err("allocation not needed in system directory test".into())
+        fn allocate(&mut self, size: u32) -> Result<u32, String> {
+            let size = size.max(1);
+            let address = self.next_allocation;
+            let end = address
+                .checked_add(size)
+                .ok_or_else(|| "test allocation overflow".to_string())?;
+            if end as usize > self.bytes.len() {
+                self.bytes.resize(end as usize, 0);
+            }
+            self.allocations.insert(address, size);
+            self.next_allocation = end
+                .checked_add(0x10)
+                .ok_or_else(|| "test allocation cursor overflow".to_string())?;
+            Ok(address)
         }
 
-        fn free(&mut self, _address: u32) -> Result<(), String> {
-            Err("free not needed in system directory test".into())
+        fn free(&mut self, address: u32) -> Result<(), String> {
+            self.allocations
+                .remove(&address)
+                .map(|_| ())
+                .ok_or_else(|| "free of unknown test allocation".into())
         }
 
-        fn allocation_size(&self, _address: u32) -> Result<u32, String> {
-            Err("allocation size not needed in system directory test".into())
+        fn allocation_size(&self, address: u32) -> Result<u32, String> {
+            self.allocations
+                .get(&address)
+                .copied()
+                .ok_or_else(|| "unknown test allocation".into())
         }
     }
 
@@ -10058,6 +10078,8 @@ mod tests {
         let buffer = 0x100u32;
         let mut io = WritableTestIo {
             bytes: vec![0; 0x200],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
         };
         let frame = GuestCallFrame {
             return_address: 0x0040_1000,
@@ -10094,6 +10116,54 @@ mod tests {
             )
             .unwrap();
         assert_eq!(result, ProviderReturn::U32(20));
+    }
+
+    #[test]
+    fn dllonexit_appends_callback_and_grows_guest_table() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            ImportSymbol::Name("__dllonexit".into()),
+        );
+        let target = registry.target_address(&identity).unwrap().0;
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x200],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        let old_begin = io.allocate(8).unwrap();
+        io.write_u32(old_begin, 0x0040_1234).unwrap();
+        io.write_u32(old_begin + 4, 0x0040_5678).unwrap();
+        let begin_pointer = 0x40;
+        let end_pointer = 0x44;
+        io.write_u32(begin_pointer, old_begin).unwrap();
+        io.write_u32(end_pointer, old_begin + 8).unwrap();
+        let callback = 0x0040_7890;
+        let frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![callback, begin_pointer, end_pointer],
+        };
+        let result = registry
+            .invoke_with_io(
+                &identity,
+                target,
+                &frame,
+                &mut CrtState::default(),
+                &mut io,
+            )
+            .unwrap();
+        assert_eq!(result, ProviderReturn::U32(callback));
+        let new_begin = io.read_u32(begin_pointer).unwrap();
+        let new_end = io.read_u32(end_pointer).unwrap();
+        assert_ne!(new_begin, old_begin);
+        assert_eq!(new_end, new_begin + 12);
+        assert_eq!(io.read_u32(new_begin).unwrap(), 0x0040_1234);
+        assert_eq!(io.read_u32(new_begin + 4).unwrap(), 0x0040_5678);
+        assert_eq!(io.read_u32(new_begin + 8).unwrap(), callback);
+        assert!(io.allocation_size(old_begin).is_err());
     }
 
     struct MenuTestIo {
