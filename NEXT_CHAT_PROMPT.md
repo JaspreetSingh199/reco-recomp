@@ -5302,3 +5302,26 @@ Ordinal key regression coverage:
 - `404d009a1f69fd6471b3b9923659098b5c08bd32` — corrected the test literal to assert an actual NUL character rather than the two printable characters backslash and zero.
 
 The latest source audit confirms the PE loader and GetProcAddress provider both use the same NUL-prefixed ordinal key. The provider regression test exercises ordinal 1576; the PE helper test checks the key encoding. Full PE export-table fixture coverage is still pending.
+
+
+## Native PE export forwarder resolution — 2026-12-21
+
+Implemented a first bounded forwarder-resolution path for static imports from configured native DLLs.
+
+Commits on `runtime/v0-bootstrap`:
+- `200e05676666c4776b2905c9f45ea21087a86245` — add `Pe::export_named_entry`, resolving a named export through the export-name/ordinal tables and returning the full export entry, including a forwarder string when the function RVA points inside the export directory.
+- `11ac0ba11ae093fb9c634363774c63f4c3fc8f72` — resolve named and ordinal native export forwarders recursively to guest VAs, with a 16-hop bound and cycle detection. Forwarder targets must already be among the configured, previously loaded native modules.
+- `b26b03c90a8a30d2ebf381a64e5cd115f39f50e1` — validate a forwarded primary-executable import against the image that actually owns the target VA, rather than assuming it belongs to the source DLL.
+
+Resolution supports standard `MODULE.Symbol` and `MODULE.#Ordinal` forwarder strings. Module names are normalized through the same import-identity path as regular PE imports. The resolver fails closed on malformed strings, invalid ordinals, cycles, depth exhaustion, or a target module that was not loaded. A forwarded function/data address is registered under the original importing DLL identity, while the guest VA points to the final target export.
+
+Important scope limits:
+- This handles forwarders encountered while binding static imports from the primary EXE or a configured native DLL.
+- The GetProcAddress export map still contains only direct exports; dynamic GetProcAddress lookups of forwarded exports are not yet supported.
+- A forwarder target DLL must already be present in the configured dependency set and loaded before its consumer. The loader does not yet discover and load a forwarder-only dependency automatically.
+- No API-set schema resolution, Windows KnownDLL search, or system DLL discovery is implemented.
+- Forwarder resolution does not yet handle cyclic DLL dependency graphs; dependency cycles remain rejected by the earlier topological sorter.
+
+No external source code was copied into this implementation. The PE export/forwarder behavior was implemented against the PE32 structure and the project's existing parser/guest-module abstractions. No new third-party license or attribution requirement was introduced.
+
+Validation is source-review only. No cargo fmt, compile, tests, release build, retail probe, or CI was run. Before claiming the forwarder path works at runtime, add synthetic PE fixtures covering named forwarders, ordinal forwarders, malformed strings, missing target modules, cycles, and target-address ownership, then compile and run the tests locally after the CI freeze ends. Do not claim Recoil boot.
