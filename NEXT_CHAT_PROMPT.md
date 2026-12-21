@@ -1776,7 +1776,7 @@ Inspect these points in order:
 
 1. Does the branch at `0x00430e77` execute, and is manager `+0xc4` set to `0x004f3ec8` at `0x00430ee3`?
 2. Does `0x00442c10` execute? What exact vtable target is at manager vtable `+0xac`, and what EAX value returns at `0x00442c3f`?
-3. Does `0x00443160` execute? Is the event object pointer valid, does its vtable `+0x8` call succeed, and does `+0x144` increment?
+3. Does `0x00443160` execute? Is the ZBD-files mode flag valid, does its vtable `+0x8` call succeed, and does `+0x144` increment?
 4. Does the event dispatcher consume the type-3 event? Which event object's virtual `+0x0c` method runs, and does manager `+0xc8` change from `-1`?
 5. Is callback `0x00409180` reached naturally, and does it enqueue its separate `0x004f3e78` event?
 6. Only if the trace actually reaches `0x00430d80` / `0x00430da2`, investigate OLE32/DirectPlay. Do not blame DirectPlay based on the idle poller alone.
@@ -2123,7 +2123,7 @@ The setter at `0x00417770` writes:
 - `[0x004f0cc0 + 0xe0]` = second stack argument, the event object pointer.
 - `[0x004f0cc0 + 0xdc]` = first stack argument, the campaign selector 1–6.
 
-So campaign selector is at absolute `0x004f0d9c`; campaign event object is at `0x004f0da0`. Source commit `4ffecd0f172298c84a694d11762b4af197d38623` adds `CAMPAIGN_STATE_UPDATED` after the setter returns to log those actual guest values, object vtable, and screen-manager state.
+So campaign selector is at absolute `0x004f0d9c`; Use ZBD Files mode flag is at `0x004f0da0`. Source commit `4ffecd0f172298c84a694d11762b4af197d38623` adds `CAMPAIGN_STATE_UPDATED` after the setter returns to log those actual guest values, object vtable, and screen-manager state.
 
 
 ### Further screen routing and game-screen initialization path
@@ -2135,7 +2135,7 @@ Static vtable analysis reveals the next steps after the manager's embedded child
   - Zero: calls `0x004630e0`; if that returns zero, queues child `manager +0x1c8 = 0x004f3e70`.
 - Normal Game → Start handler `0x00430740` clears `0x004f3df4`, so it enters the zero-flag route (subject to helper result). The flag's general semantics remain unknown; trace label uses neutral `screen_route_flag`.
 - Child `0x004f3e70` accepts through `0x0042eb20`.
-- Child `0x004f3e80` accepts through `0x0042edb0). This callback reads campaign selector global `0x004f0d9c`, copies it to object `+4) if unset, calls `0x0042ecb0), and returns 1 on the normal path. `0x0042ecb0` checks campaign event-object global `0x004f0da0` and builds campaign-specific resource/config state when present.
+- Child `0x004f3e80` accepts through `0x0042edb0). This callback reads campaign selector global `0x004f0d9c`, copies it to object `+4) if unset, calls `0x0042ecb0), and returns 1 on the normal path. `0x0042ecb0` checks ZBD-files mode global `0x004f0da0` and builds campaign-specific resource/config state when present.
 - The `0x004f3e80` object's vtable slot `+0x10` is `0x0042ee70`. It conditionally queues manager child `+0x208 = 0x004f3eb0` via `0x00443160`.
 - Child `0x004f3eb0` has vtable `0x004d0b90), acceptance callback `0x0042eed0). That callback performs game setup and calls campaign resource initializer `0x00417810` at `0x0042f006), then `0x00417a00` on success. `0x00417810` reads selector global `0x004f0d9c`, defaults it to 1 if zero, loads campaign-indexed resources/configuration, and normally returns 1.
 
@@ -2259,7 +2259,7 @@ With `RECOIL_INJECT_COMMAND=0x68`, expected control-flow evidence (still unverif
 
 If step 4 has no candidate, inspect whether manager initialization method `0x0042e520` ran and assigned `manager +0xc4 = 0x004f3e48`. If step 6 returns 1, the transition is waiting on animation, not necessarily stuck.
 
-For campaign command `0x9c55` (C1), expected evidence is campaign handler `0x00431270`, selector/object write to globals `0x004f0d9c`/`0x004f0da0`, campaign screen acceptance `0x0042edb0), animation gate `0x0042ee70), enqueue of game screen `0x004f3eb0), and game-screen acceptance `0x0042eed0` calling resource initialization `0x00417810`. The trace labels for each step are in `cpu.rs`.
+For campaign command `0x9c55` (C1), expected evidence is campaign handler `0x00431270`, selector/ZBD-mode write to globals `0x004f0d9c`/`0x004f0da0`, campaign screen acceptance `0x0042edb0), animation gate `0x0042ee70), enqueue of game screen `0x004f3eb0), and game-screen acceptance `0x0042eed0` calling resource initialization `0x00417810`. The trace labels for each step are in `cpu.rs`.
 
 
 ### CI for main-frame command targeting
@@ -2439,3 +2439,36 @@ cargo run --release -- boot-probe /home/jaspreet/Desktop/HW/Recoil_Game/Recoil.e
 ```
 
 Do not run this until the local PC is available. It is only the prepared next probe, not an execution result.
+
+
+## Critical correction: campaign global +0xe0 is the ZBD-files mode, not an event pointer — 2026-12-21
+
+A closer look at the menu-owning frame constructor and the six campaign handlers corrects the earlier interpretation of `0x004f0da0`:
+
+- Global game-state object: `0x004f0cc0`.
+- `+0xdc` / `0x004f0d9c`: selected campaign index.
+- `+0xe0` / `0x004f0da0`: **Use ZBD Files** boolean. It is not a pointer.
+- The campaign command handlers `0x00431270`–`0x00431310` read the frame object's `+0x1d8` option flag and pass that as the second argument to `0x00417770). They do not pass the manager's campaign screen child as an event pointer.
+- `0x0042edb0` reads the campaign selector and passes the mode flag into `0x0042ecb0` to build campaign-specific resource/config state.
+
+The named `MYMENU` resource was parsed. Relevant labels:
+
+- Game → Start: `0x68`.
+- Game → Multi Player Start: `0x9c53`.
+- Game → Westwood Online...: `0x9c7e`.
+- Campaigns → C1: Island Storm: `0x9c55`.
+- Campaigns → C2: Dust and Metal: `0x9c56`.
+- Campaigns → C3: Thermal Meltdown: `0x9c57`.
+- Campaigns → C4: Poison Valley: `0x9c58`.
+- Campaigns → C5: Cold Kill Chaos: `0x9c59`.
+- Campaigns → C6: Network Showdown: `0x9c5a`.
+- Campaigns → Use ZBD Files: `0x9c6b`.
+- Campaigns → Use ZBD Textures: `0x9c7b`.
+
+The frame constructor `0x004303d0` sets its `+0x1d8` Use ZBD Files field to 1 at `0x004304e5` and copies it to `0x004f0da0` at `0x0043055d`. Texture mode global `0x004e073c` is also statically initialized to 1, and the constructor checks the Use ZBD Textures menu item accordingly. Both ZBD modes are on by default.
+
+Do not inject `0x9c6b` or `0x9c7b` in the first campaign test: these are toggles, so they would turn the default-on modes off. The sequence stays `0x68,0x9c55@0x004f3e70`; the campaign initializer should then choose `m1_zbd.gs` rather than `m1.gs`.
+
+The route-flag write at `0x00431a38` is inside the Westwood Online command handler (`0x9c7e`), not the single-player route. The write at `0x00430df4` is Multi Player Start (`0x9c53`). Game → Start (`0x68`) clears the flag. The `0x00430760` handler for `0x9c51` is not present in the parsed `MYMENU`; its UI role is still unknown.
+
+Source commits `685467b` and `d916173` correct the CPU trace labels and add explicit `ZBD_FILES_DEFAULT`, `ZBD_FILES_MODE_GLOBAL`, and `ZBD_TEXTURES_DEFAULT` diagnostics. `CAMPAIGN_STATE_UPDATED` now reports the manager event pointer separately from the ZBD-files mode flag.
