@@ -260,3 +260,14 @@ Providers added for GetOEMCP (437), GetCPInfo (single-byte OEM/ANSI code pages p
 The MFC import-provider regression test now covers these APIs along with the previously audited CRT, TLS, critical-section, hook and AfxWinMain startup imports. Dedicated tests cover CPINFO contents, stable registered IDs, system colors, desktop DC behavior and release. `GetVersion`'s provider comment was corrected: 0x08930005 encodes Windows 2000 5.0 build 2195, not NT 4.0. `GetProcessVersion(0)` returns 0x00040000, matching Recoil.exe's PE subsystem version 4.0.
 
 All of this remains static/provider-level validation. The MFC initializer callbacks have not executed under the guest interpreter.
+### Implemented MFC initializer APIs and provider semantics
+
+The additional provider implementations are deliberately bounded to the values used by the retail initializer path:
+
+- `GetOEMCP` returns 437; `GetCPInfo` supports the default ANSI/OEM aliases, 437, 1252 and UTF-8 sizing, writing a 20-byte CPINFO record.
+- `GetProcessVersion(0)` returns 0x00040000, matching Recoil.exe's PE subsystem major/minor version 4.0; the current process pseudo-ID 1 is also accepted.
+- `RegisterWindowMessageA` and `RegisterClipboardFormatA` allocate stable IDs from 0xC000 through 0xFFFF in separate per-process namespaces.
+- `GetSysColor` supplies the classic system palette used by MFC's initializer; `GetSysColorBrush` caches synthetic brush handles for those colors.
+- `GetDC(NULL)` now returns a synthetic desktop DC; `GetDeviceCaps` supplies 96 DPI for LOGPIXELSX/Y, and `ReleaseDC` releases that handle.
+
+Regression tests now cover these provider behaviors and the complete set of imported APIs observed in the MFC CRT initializer table. The providers are not a complete implementation of USER32/KERNEL32/GDI32; unobserved APIs remain fail-closed.
