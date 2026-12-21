@@ -2487,6 +2487,12 @@ fn gdi_character_width(byte: u8, nominal_width: i32) -> i32 {
     }
 }
 
+fn gdi_measure_text(raw: &[u8], nominal_width: i32) -> i32 {
+    raw.iter().fold(0i32, |width, byte| {
+        width.saturating_add(gdi_character_width(*byte, nominal_width))
+    })
+}
+
 fn gdi_color_bgra(color: u32) -> [u8; 4] {
     [
         ((color >> 16) & 0xff) as u8,
@@ -4623,25 +4629,21 @@ impl GuestCallRegistry {
             InternalProvider::GdiGetTextExtentPoint32A => {
                 let hdc = frame.arguments[0];
                 let text = frame.arguments[1];
-                let count = frame.arguments[2] as usize;
+                let count = frame.arguments[2] as i32;
                 let size_pointer = frame.arguments[3];
-                if size_pointer == 0 {
+                if size_pointer == 0
+                    || count < 0
+                    || (count > 0 && text == 0)
+                    || !matches!(crt.gdi_objects.get(&hdc), Some(GdiObject::Dc(_)))
+                {
                     return Ok(ProviderReturn::U32(0));
                 }
-                let raw = io.read_bytes(text, count).map_err(DispatchError::GuestIo)?;
-                let (height, width) = gdi_font_metrics(crt, hdc);
-                let total_width = raw
-                    .iter()
-                    .map(|byte| {
-                        if *byte == b' ' {
-                            width / 2
-                        } else if *byte == b'i' || *byte == b'l' {
-                            (width * 2) / 3
-                        } else {
-                            width
-                        }
-                    })
-                    .sum::<i32>();
+                size_pointer.checked_add(8).ok_or_else(|| {
+                    DispatchError::GuestIo("GetTextExtentPoint32A SIZE address overflow".into())
+                })?;
+                let raw = io.read_bytes(text, count as usize).map_err(DispatchError::GuestIo)?;
+                let (height, nominal_width) = gdi_font_metrics(crt, hdc);
+                let total_width = gdi_measure_text(&raw, nominal_width);
                 io.write_u32(size_pointer, total_width as u32)
                     .map_err(DispatchError::GuestIo)?;
                 io.write_u32(size_pointer + 4, height as u32)
@@ -10879,5 +10881,15 @@ mod injected_command_tests {
             0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0, 0, 18, 0, 0, 0
         ]);
     }
+
+    #[test]
+    fn gdi_text_extent_uses_same_advance_widths_as_text_rasterizer() {
+        let nominal_width = 8;
+        assert_eq!(gdi_measure_text(b"Il i", nominal_width), 22);
+        assert_eq!(gdi_measure_text(b"AAAA", nominal_width), 32);
+        assert_eq!(gdi_measure_text(b"", nominal_width), 0);
+        assert_eq!(gdi_measure_text(b"AAAA", i32::MAX), i32::MAX);
+    }
+
 
 }
