@@ -1,0 +1,83 @@
+# Retail runtime dependency extraction
+
+Date: 2026-12-21
+Branch: runtime/v0-bootstrap
+Scope: static extraction and dependency audit only. No CI and no game execution.
+
+## Source media
+
+The uploaded `data1.cab` is an InstallShield cabinet with signature `ISc(` and common-header version `0x01000004`. Its cabinet descriptor is at file offset `0x200`. The file table has 19 directory entries and 228 file entries.
+
+A small independent extractor was implemented against the InstallShield v0/5 descriptor layout and chunk format documented by the open-source unshield implementation:
+- File descriptors: name offset, directory index, flags, expanded/compressed sizes, data offset.
+- Compressed file data is a sequence of little-endian 16-bit chunk lengths followed by raw DEFLATE streams.
+- Each chunk was decoded with raw DEFLATE (window bits `-15`).
+- Every selected file's expanded byte count exactly matched its descriptor.
+
+The extracted retail `Recoil.exe` is byte-identical to the separately uploaded executable:
+- Size: 1,254,912 bytes.
+- SHA-256: `22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0`.
+
+## Original retail runtime files
+
+Extracted from `data1.cab` into the temporary analysis directory `/tmp/recoil-retail-runtime`:
+
+| File | Expanded bytes | SHA-256 |
+|---|---:|---|
+| `mfc42.dll` | 940,304 | `f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1` |
+| `MSVCP50.DLL` | 565,760 | `91cd76f9fa3b25008decb12c005c194bdf66c8d6526a954de7051bec9aae462a` |
+| `MSVCRT.DLL` | 277,776 | `e390b0529fb9ee1214bb68302a4658b578134d92ab76bc5eb48f3badd843d210` |
+| `MSVCRT20.DLL` | 253,952 | `4b3b86420b99341d00b2e55c6273f54e40595978c0c671c8d2f9430a075634ee` |
+| `MSVCIRT.DLL` | 70,656 | `9717c95654d34a8e78d712f9c5a3aa82351ec04c6318e7b4aca9e6a4ad701a34` |
+| `MSVFW32.DLL` | 129,536 | `4cbdbf180f4619916e181c7d62bcdd38e46845c56a9699e23bace922ec0635c5` |
+| `WS2_32.DLL` | 55,808 | `a3f2a139587f8f1f69028ebc30ab3fd3a833bb87c6fc3e2a133b3e917953add0` |
+| `WS2HELP.DLL` | 5,120 | `6844f59273a8cbb0c89476cf5c6c16aaa01ca28bfcac29b23e36d0c241ab86cb` |
+| `a3dapi.dll` | 201,216 | `ca101adcea647aa7753dce6e736dfa1fc468ef8f1ab383be8dc0fc58f0fc4162` |
+| `messages.dll` | 75,776 | `1a58760503771208b16cb46c4872746e8fc61252cb6c80629af14d9fffcd8993` |
+
+Also extracted installer utilities `Uninst.dll`, `regsvr32.exe`, and `recoil3dfx.exe`. The complete table is available in the analysis-session extraction output; temporary files are not committed to this repository.
+
+## MFC42 import compatibility
+
+The retail executable imports 193 MFC42 ordinal symbols. The extracted retail MFC42 export table contains every one of those required ordinals: **193/193 present, zero missing**.
+
+Retail MFC42 metadata:
+- PE timestamp: 1997-06-09 23:45:41 UTC (from PE COFF timestamp).
+- Optional-header image version: 4.21.
+- Imports: MSVCRT, KERNEL32, GDI32, USER32.
+
+This removes a major uncertainty: the exact MFC42 binary shipped with the game is available and satisfies the executable's static ordinal-import requirements. It does not prove that all MFC calls can execute under the current runtime, nor that its dependencies are fully emulated.
+
+## DirectX 6 redistributable
+
+The uploaded `REDIST.tar.gz` includes the DirectX 6 redistributable. Extracted to `/tmp/recoil-retail-runtime/directx6`:
+- `DPLAYX.DLL` (215,824 bytes)
+- `DDRAW.DLL` (310,544 bytes)
+- `DSOUND.DLL` (134,928 bytes)
+- `DINPUT.DLL` (175,616 bytes)
+- `D3DRM.DLL` (437,008 bytes)
+
+These are retail-era DirectX DLLs, not modern host replacements. Their own imports were enumerated; they depend on Windows system modules such as NTDLL, KERNEL32, USER32, ADVAPI32, WINMM, GDI32, VERSION, and RPC runtime. They have not been loaded or executed by the Rust runtime.
+
+## Relevance to the runtime loader
+
+The current `boot-probe` implementation can map explicitly supplied native PE32 modules at their preferred image bases and bind primary-executable ordinal imports to native guest export addresses. It also binds each native module's imports to already-registered providers or explicit unimplemented traps. It currently supports ordinal imports for native-module resolution; forwarders are rejected.
+
+The retail MFC42 is a strong first candidate for `--module MFC42.DLL=/path/to/mfc42.dll`, because the primary executable's 193 ordinal imports all exist in this exact DLL. Before a future boot-probe run, the runtime should still validate:
+1. Native MFC42 preferred base and section ranges do not collide with the main image or other mapped modules.
+2. MFC42's own imports bind to real bootstrap providers where required; unimplemented traps must not be mistaken for usable APIs.
+3. MFC42's required data exports and code exports are correctly classified.
+4. Any import of `MSVCP50.DLL` is serviced by a compatible provider; the existing bootstrap provider should be checked against the exact retail DLL before assuming compatibility.
+5. The full primary executable IAT is bound before entrypoint execution.
+
+## Status
+
+- Static cabinet extraction: PASS for selected files; exact expanded sizes.
+- Retail Recoil.exe hash match: PASS.
+- Retail MFC42 ordinal coverage: PASS, 193/193.
+- DirectX 6 runtime candidates found: PASS.
+- Rust runtime compilation in this container: unavailable (no cargo/rustc).
+- Guest execution: NOT RUN.
+- CI: NOT RUN, per user instruction.
+
+No boot success is claimed.
