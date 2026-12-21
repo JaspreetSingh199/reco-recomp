@@ -3127,6 +3127,19 @@ impl Cpu {
             }
             let before_eip = self.state.eip;
             if mfc_trace {
+                if before_eip == 0x0044_29dc {
+                    let object = self.state.ecx;
+                    let vtable = self.state.eax;
+                    let target = self.read_mem(mapped, vtable.wrapping_add(0xb8), 4)?;
+                    let target_kind = if target == 0x004c_62f0 {
+                        "MSVCRT!_purecall import thunk"
+                    } else {
+                        "guest virtual target"
+                    };
+                    eprintln!(
+                        "RECOIL_INITINSTANCE_VCALL object={object:#010x} vtable={vtable:#010x} slot=+0xb8 target={target:#010x} kind={target_kind}"
+                    );
+                }
                 match before_eip {
                     0x5f40_8743 => eprintln!(
                         "MFC_AFXWINMAIN_ENTER eip={before_eip:#010x} (retail MFC42 ordinal #1576)"
