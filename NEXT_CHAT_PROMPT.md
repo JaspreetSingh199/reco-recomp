@@ -2577,3 +2577,31 @@ CI run #144 (`50735233184`) for `e67d921` completed successfully:
 ### Current next step
 
 The source work is ready for a local retail probe. The decisive next output is whether the run reaches `CAMPAIGN_INIT_SCRIPT_LOOKUP`, whether the path is `support\\initm1.gw`, whether the cache/file layer is entered, and what the first subsequent resource-open result is. Only after this can we tell whether the blocker is missing init data, ZBD group resolution, or later mission resource setup. No retail runtime validation has occurred yet.
+
+
+## Follow-up: software renderer fallback and DirectDraw trace — 2026-12-21
+
+Static analysis of the retail graphics-mode selector:
+
+- Frame graphics-mode initialization is `0x00431730).
+- It checks the selected 3D-driver record at global `0x00632f98` through `0x004a7480`.
+- If no 3D driver record is available, it selects graphics-mode slot 0, menu label **Software - GameZ**, command `0x9c83`.
+- Hardware options are 3D Card 1 (`0x9c72`), 3D Card 2 (`0x9c75`), and 3D Card 3 (`0x9c76`).
+
+Current bootstrap DirectDraw provider advertises one Primary Display Driver, supports IUnknown/IDirectDraw/IDirectDraw2 only, does not expose IDirect3D/IDirect3D2, and returns `DDCAPS.dwCaps=0x17c), `dwCaps2=0` (no DDCAPS_3D). Thus the intended first playable path is the software GameZ renderer. Do not start implementing Direct3D hardware support as a prerequisite unless the local trace disproves the fallback path; hardware 3D remains a separate future milestone.
+
+Source commits `e69c4ba`, `7e2d85c`, `ad93b59`, and `77f063f` add diagnostics:
+- CPU: `GRAPHICS_MODE_INIT_ENTER/RETURN`, `GRAPHICS_MODE_COMMAND`.
+- Dispatch, enabled by `RECOIL_DDRAW_TRACE=1`: `DDRAW_ENUMERATE`, `DDRAW_CREATE`, `DDRAW_QUERY_INTERFACE`, `DDRAW_QUERY_INTERFACE_RESULT`, and `DDRAW_GETCAPS`.
+
+These logs should reveal if the game falls back to Software - GameZ or attempts to query an unsupported Direct3D IID. No rendering mode is forced.
+
+### Updated local probe environment
+
+Add this Fish variable to the prepared command sequence:
+
+```fish
+set -lx RECOIL_DDRAW_TRACE 1
+```
+
+Use it alongside `RECOIL_INJECT_COMMAND_SEQUENCE`, `RECOIL_FILE_TRACE`, `RECOIL_EIP_TRACE), and `RECOIL_API_TRACE`. The next local trace will show selected graphics mode and actual resource opens.
