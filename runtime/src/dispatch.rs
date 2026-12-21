@@ -4186,6 +4186,10 @@ fn seed_synthetic_messages(crt: &mut CrtState) {
     if visible {
         push_guest_message(crt, hwnd, 0x0018, 1, 0); // WM_SHOWWINDOW
     }
+    // Windows notifies the process before activating the frame, then sends
+    // nonclient and client activation messages to the selected top-level HWND.
+    push_guest_message(crt, hwnd, 0x001c, 1, 0); // WM_ACTIVATEAPP(TRUE)
+    push_guest_message(crt, hwnd, 0x0086, 1, 0); // WM_NCACTIVATE(TRUE)
     push_guest_message(crt, hwnd, 0x0006, 1, 0); // WM_ACTIVATE (WA_ACTIVE)
     crt.focused_window = hwnd;
     push_guest_message(crt, hwnd, 0x0007, 0, 0); // WM_SETFOCUS
@@ -12534,6 +12538,27 @@ mod tests {
         state.window_menu.insert(frame, 0x7200_0001);
 
         assert_eq!(initial_message_window(&state), Some(frame));
+    }
+
+    #[test]
+    fn startup_messages_include_process_and_nonclient_activation_before_focus() {
+        let mut state = CrtState::default();
+        let frame = 0x2000;
+        state.window_proc.insert(frame, 0x0040_2000);
+        state.window_style.insert(frame, 0x00cf_0000);
+        state.window_visible.insert(frame, true);
+        state.window_menu.insert(frame, 0x7200_0001);
+
+        seed_synthetic_messages(&mut state);
+        let messages = state
+            .message_queue
+            .iter()
+            .map(|message| message.message)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            messages,
+            [0x0018, 0x001c, 0x0086, 0x0006, 0x0007, 0x0005, 0x000f]
+        );
     }
 
     #[test]
