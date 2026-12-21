@@ -266,3 +266,20 @@ Important limits: these are the typelib's declared native Automation/TYPEDESC ty
 The parameter flags are stored per parameter in the FUNCDESC data; the typelib has several trailing callback records with zero parameter flags rather than the usual `PARAMFLAG_FIN` bit. Preserve those raw flags when implementing the eventual callback ABI instead of normalizing every parameter to `[in]`.
 
 Next: inspect WOLAPI's actual callback invocation sites and the lifetime of its Channel/User/Update/Squad records and LPSTR/BSTR buffers; verify the final OnSquadInfo slot anomaly; only then implement the callback sink. No local game execution is claimed.
+
+
+## WOLAPI OnSquadInfo call path confirms the bad +0x80 sink slot is live — 2026-12-21
+
+Static disassembly of `Westwood/wolapi.dll` confirms that the declared `OnSquadInfo` slot is actively called through the advised sink pointer; it is not merely an unused vtable tail:
+
+- The IChat typelib has `RequestSquadInfo` at IChat vtable offset `+0xb0`, with one `UINT id` parameter. The corresponding DLL IChat vtable entry at `0x1001ba10` points to wrapper `0x10003b0b`.
+- Wrapper `0x10003b0b` forwards the ID to its inner object's vtable offset `+0x80`, target `0x100068f9`.
+- The inner method uses the format string at `0x1001d574`, `SQUADINFO %d`, confirming the request command.
+- Separately, WOLAPI's event fan-out routine at `0x10003468` iterates its advised-sink array and invokes the sink vtable at offset `+0x80` with three explicit arguments (`res`, `id`, `Squad*` shape), matching the IChatEvent FUNCDESC for `OnSquadInfo` (three parameters). The indirect call is at `0x100034ab`: `call DWORD PTR [ecx+0x80]`. The fan-out routine returns with `ret 0x10`, consistent with a this pointer plus three stdcall arguments being its own input frame.
+- Recoil's sink vtable slot `+0x80` points to `0x00441a00`, which is the MFC `CDialog::messageMap` accessor, not an OnSquadInfo body. That function is a plain `mov eax,[0x004cc2b0]; ret`; it does not consume the three callback arguments. If WOLAPI reaches this callback, the declared stdcall contract and actual target disagree, so the callback can corrupt the caller's stack and return a message-map pointer as HRESULT.
+
+This is now a confirmed static ABI defect in the Recoil event sink's OnSquadInfo slot, not just a missing method-name count. It is reachable through the explicit IChat `RequestSquadInfo` API and the WOLAPI `SQUADINFO %d` protocol path. It does not establish that normal WOL login/menu flow requests squad info or that the retail game currently hits the defect.
+
+One separate WOLAPI path at `0x10006937` also calls offset `+0x8c` on an internal object pointer. Do not conflate that with the external advised-sink call at `0x100034ab`; the object identity and role of the +0x8c call remain unresolved.
+
+Next: trace the `SQUADINFO` response parser to `0x10003468`, verify the record construction/lifetime for `Squad*`, and inspect whether the Recoil event-sink class's vtable layout accidentally lets the MFC `GetMessageMap` virtual occupy the OnSquadInfo slot. No local runtime execution is claimed.
