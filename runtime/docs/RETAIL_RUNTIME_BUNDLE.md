@@ -359,3 +359,35 @@ The same retail MSVCRT image's `_onexit` export provides an independent cross-ch
 - The `atexit` export at RVA `0x22220` calls `_onexit` and converts its result to the standard success/failure result.
 
 This proves that the exact retail CRT's process-global onexit table begins as a null begin/end pair before first registration. It corroborates the empty-pair case already implemented for `__dllonexit`; it does not identify MFC42's separate per-DLL begin/end globals or replace the need to trace the exact addresses passed by MFC's initializer wrappers.
+
+
+## Exact MFC42 per-DLL onexit table and __dllonexit callsite (2026-12-21)
+
+The supplied InstallShield `data1.cab` was parsed using its version-0 file descriptors and 16-bit-length chunked raw-DEFLATE streams. The exact cabinet member is `mfc42.dll` (file descriptor index 160):
+- Expanded size: `0x000e5910` (940,304 bytes).
+- Compressed size: `0x00075d17` (482,583 bytes).
+- Data offset: `0x0266a10e`.
+- 92 compressed chunks; extracted SHA-256: `f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1`.
+- PE image base `0x5f400000`, entrypoint RVA `0x6c92` / VA `0x5f406c92`, SizeOfImage `0x000ed000`.
+
+Static disassembly establishes the exact MFC42 per-DLL onexit storage and argument order:
+
+1. MFC's CRT attach helper is `0x5f406f4b`. On process attach, branch `0x5f406f8b` pushes `0x80` and calls IAT slot `0x5f4cf148`, which is imported `MSVCRT.dll!malloc`.
+2. It stores the returned table base at `0x5f4cefd8`, writes a null first entry at `[base]`, then copies the same base into `0x5f4cefd4`. Thus:
+   - `0x5f4cefd8` is the per-DLL table-begin pointer global.
+   - `0x5f4cefd4` is the per-DLL table-end/next-free pointer global.
+   - Both initially contain the same `malloc(0x80)` result.
+3. It then pushes end `0x5f4c8100` and begin `0x5f4c8000` and calls `0x5f407709`, the MFC `_initterm` wrapper.
+4. The registration wrapper at `0x5f407738` loads the callback from `[esp+4]`, then pushes `0x5f4cefd4`, `0x5f4cefd8`, and the callback, in that order. It calls `0x5f40775d`, a tail jump through IAT `0x5f4cf018` to `MSVCRT.dll!__dllonexit`.
+5. Under cdecl right-to-left argument passing, the actual `__dllonexit` arguments are therefore:
+   - arg1: callback pointer
+   - arg2: address `0x5f4cefd8` (begin-pointer global)
+   - arg3: address `0x5f4cefd4` (end-pointer global)
+
+Both globals are inside MFC42's writable `.data` section's virtual zero-fill tail: section VA `0xc8000`, VirtualSize `0x6fdc`, SizeOfRawData `0x3e00`; their RVAs are `0x8efd4` and `0x8efd8`. They are written before the initializer table runs, so the first MFC `__dllonexit` call sees a preallocated 0x80-byte table with begin == end, not a null pair.
+
+This resolves the previously open MFC42 per-DLL argument/global question. The empty-pair provider case remains useful for other CRT users and is independently confirmed by MSVCRT's own zero-filled `_onexit` globals. The MFC-specific hot path is the preallocated 0x80-byte case; retail MSVCRT grows a full table by `capacity + 0x10`, now matched by the provider.
+
+A targeted regression in `runtime/src/dispatch.rs` models the exact MFC sequence: invoke the guest `malloc(0x80)` provider, initialize begin/end globals to the returned base, invoke `__dllonexit(callback, &begin, &end)`, and assert the same base is retained, the callback is stored, and end advances by four. Commits: `c94d36ec23bb422169a27697abdac20262b905c1` and `3febcd4780404ed3d20a4f04f2271683024eba6f`.
+
+**Validation:** this is exact static analysis of the supplied retail cabinet member and MSVCRT import thunks. The new regression has not been compiled or run; no guest execution or CI was performed. This proves the static MFC CRT onexit contract, not that MFC42 DllMain completes in the emulator.
