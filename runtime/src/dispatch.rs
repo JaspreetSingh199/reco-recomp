@@ -7113,7 +7113,15 @@ impl GuestCallRegistry {
                 }
                 Ok(ProviderReturn::U32(0))
             }
-            InternalProvider::DdrawMethod(index) => match index {
+            InternalProvider::DdrawMethod(index) => {
+                if std::env::var_os("RECOIL_DDRAW_METHOD_TRACE").is_some() {
+                    let name = DDRAW_METHOD_NAMES.get(index).copied().unwrap_or("<invalid>");
+                    eprintln!(
+                        "DDRAW_METHOD_ENTER index={index} name={name} args={:?}",
+                        frame.arguments
+                    );
+                }
+                match index {
                 0 => {
                     let this = frame.arguments[0];
                     let riid_pointer = frame.arguments[1];
@@ -7448,7 +7456,8 @@ impl GuestCallRegistry {
                         "unimplemented IDirectDraw method #{index} ({name})"
                     )))
                 }
-            },
+                }
+            }
             InternalProvider::CrtSprintf => {
                 let buffer = frame.arguments[0];
                 let format_pointer = frame.arguments[1];
@@ -8763,7 +8772,14 @@ impl GuestCallRegistry {
             InternalProvider::DinputDeviceMethod(index) => {
                 dinput_device_method(index as usize, frame, crt, io)
             }
-            InternalProvider::DdrawSurfaceMethod(index) => match index {
+            InternalProvider::DdrawSurfaceMethod(index) => {
+                if std::env::var_os("RECOIL_DDRAW_METHOD_TRACE").is_some() {
+                    eprintln!(
+                        "DDRAW_SURFACE_METHOD_ENTER index={index} args={:?}",
+                        frame.arguments
+                    );
+                }
+                match index {
                 0 => {
                     let this = frame.arguments[0];
                     let riid_pointer = frame.arguments[1];
@@ -9388,7 +9404,8 @@ impl GuestCallRegistry {
                 _ => Err(DispatchError::GuestIo(format!(
                     "unimplemented IDirectDrawSurface method #{index}"
                 ))),
-            },
+                }
+            }
             InternalProvider::DdrawPaletteMethod(index) => {
                 let this = frame.arguments[0];
                 match index {
