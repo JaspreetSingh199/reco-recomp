@@ -434,7 +434,7 @@ The prior question was whether the MFC call at Recoil `CRecoilApp::InitInstance`
 - Recoil thunk `0x004c5e5e` jumps through IAT `0x004cc254`.
 - The Recoil import table identifies `0x004cc254` as MFC42 ordinal `2621` (adjacent `0x004cc258` is ordinal `561`, the CWinApp base constructor).
 - MFC42 ordinal 2621 resolves to VA `0x5f408a67`.
-- Its path initializes MFC global/module state and may load optional MFC support components; it does not write through the incoming ECX app object or replace its vtable.
+- Its path initializes MFC global/module state and attempts to load `CTL3D32.DLL` (then resolves its optional exports); it does not write through the incoming ECX app object or replace its vtable.
 
 The CRecoilApp constructor at `0x00442c70` calls the MFC base constructor thunk `0x004c5e64` (ordinal 561), then explicitly stores its derived vtable address `0x004d2020` at `[this]`. The MFC `InitApplication` call (ordinal 3922, target `0x5f40882f`) also does not replace that vtable in the observed path.
 
