@@ -5479,3 +5479,5 @@ Do not claim menu boot until those runtime conditions and the visible menu are c
 - `fb8d326111d67fa9aa07934a7a670cb3446736f3` and `c0aa72bc710d23a10c0afa0c273b6e60e75d9600` — replace multimedia error-code magic numbers with named constants for MMSYSERR, MCIERR, AVIERR and ICERR values.
 
 - `2d88b2a1d9a0e04dde86e82cb174a1f12881892e`, `af1e97d54de66fa56e0a364fd1a3661b02b7216b`, `8b35213daadd8c2c1699d17d37a4fd33b74a370c`, and `09e3d9f4fd7d04b9200b6bbf89a3e86ce5a29911` — normalize absolute AVI paths against the guest executable's install directory and add a regression case for `C:\\Recoil\\Video\\intro_01.avi`; fix the Windows separator literal and use an explicit drive-prefix count.
+
+- `db3ca4d182a9aebf838029ae70b4212604faa6f3` — use an explicit slash/backslash predicate when splitting guest Windows module paths, avoiding reliance on array-pattern support.
