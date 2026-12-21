@@ -2763,7 +2763,28 @@ impl Cpu {
                 self.state.eflags = value | 0x2;
                 self.state.eip = next;
             }
+            0x9e => {
+                // SAHF copies SF, ZF, AF, PF and CF from AH.
+                const STATUS_MASK: u32 = FLAG_SF | FLAG_ZF | FLAG_AF | FLAG_PF | FLAG_CF;
+                self.state.eflags =
+                    (self.state.eflags & !STATUS_MASK) | (self.state.eax >> 8 & 0xd5);
+                self.state.eip = next;
+            }
+            0x9f => {
+                // LAHF copies SF, ZF, AF, PF and CF into AH; bit 1 is always set.
+                let status = (self.state.eflags as u8 & 0xd5) | 0x02;
+                self.state.eax = (self.state.eax & !0xff00) | (u32::from(status) << 8);
+                self.state.eip = next;
+            }
             0x9b => {
+                self.state.eip = next;
+            }
+            0xfc => {
+                self.state.eflags &= !(1 << 10);
+                self.state.eip = next;
+            }
+            0xfd => {
+                self.state.eflags |= 1 << 10;
                 self.state.eip = next;
             }
             0xd8..=0xdf => {
@@ -5273,6 +5294,25 @@ mod tests {
         assert_eq!(cpu.state.ebp, 0x5555_5555);
         assert_eq!(cpu.state.esi, 0x6666_6666);
         assert_eq!(cpu.state.edi, 0x7777_7777);
+    }
+
+    #[test]
+    fn sahf_lahf_and_direction_flag_instructions_match_x86_semantics() {
+        let mut mapped = image(&[0x9e, 0x9f, 0xfc, 0xfd]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x0000_d500;
+        cpu.state.eflags = 0x0000_0802;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eflags & 0xd5, 0xd5);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!((cpu.state.eax >> 8) & 0xff, 0xd7);
+
+        cpu.state.eflags |= 1 << 10;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eflags & (1 << 10), 0);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_ne!(cpu.state.eflags & (1 << 10), 0);
     }
 
     #[test]
