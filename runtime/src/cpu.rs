@@ -3514,7 +3514,7 @@ impl Cpu {
                 }
                 if eip == 0x0043_d180 {
                     eprintln!(
-                        "RECOIL_COM_CREATE_CALL clsid_ptr={:#010x} clsid_first_dword={:#010x} iid_ptr={:#010x} iid_first_dword={:#010x} context={:#010x} output_ptr={:#010x}",
+                        "WOLAPI_DOWNLOAD_COM_CREATE_CALL clsid_ptr={:#010x} clsid_first_dword={:#010x} iid_ptr={:#010x} iid_first_dword={:#010x} context={:#010x} output_ptr={:#010x}",
                         rd(self.state.esp),
                         rd(rd(self.state.esp)),
                         rd(self.state.esp.wrapping_add(12)),
@@ -3528,7 +3528,7 @@ impl Cpu {
                     let object = rd(0x0053_8574);
                     let vtable = rd(object);
                     eprintln!(
-                        "RECOIL_COM_CREATE_RETURN hresult={last_com_create_hresult:#010x} object={object:#010x} vtable={vtable:#010x} is_manager_global={} manager_global={:#010x} manager_vtable={:#010x}",
+                        "WOLAPI_DOWNLOAD_COM_CREATE_RETURN hresult={last_com_create_hresult:#010x} object={object:#010x} vtable={vtable:#010x} is_manager_global={} manager_global={:#010x} manager_vtable={:#010x}",
                         object == 0x004f_3ca8,
                         0x004f_3ca8,
                         rd(0x004f_3ca8)
@@ -3536,14 +3536,14 @@ impl Cpu {
                 }
                 if eip == 0x0043_d193 {
                     eprintln!(
-                        "RECOIL_COM_ACTIVATION_FALLBACK hresult={last_com_create_hresult:#010x} output_object={:#010x}",
+                        "WOLAPI_DOWNLOAD_COM_FALLBACK hresult={last_com_create_hresult:#010x} output_object={:#010x}",
                         rd(0x0053_8574)
                     );
                 }
                 if eip == 0x0043_d21d {
                     let object = rd(0x0053_8574);
                     eprintln!(
-                        "RECOIL_COM_ACTIVATION_SUCCESS hresult={last_com_create_hresult:#010x} object={object:#010x} vtable={:#010x}",
+                        "WOLAPI_DOWNLOAD_COM_SUCCESS hresult={last_com_create_hresult:#010x} object={object:#010x} vtable={:#010x}",
                         rd(object)
                     );
                 }
@@ -3551,7 +3551,7 @@ impl Cpu {
                     let object = self.state.eax;
                     let vtable = self.state.ecx;
                     eprintln!(
-                        "RECOIL_APP_INIT_VCALL object={object:#010x} vtable={vtable:#010x} slot_58_target={:#010x} is_manager_global={} manager_global={:#010x}",
+                        "WOLAPI_DOWNLOAD_VCALL object={object:#010x} vtable={vtable:#010x} slot_58_target={:#010x} is_manager_global={} manager_global={:#010x}",
                         rd(vtable.wrapping_add(0x58)),
                         object == 0x004f_3ca8,
                         0x004f_3ca8
@@ -3559,7 +3559,7 @@ impl Cpu {
                 }
                 if eip == 0x0044_01bb {
                     eprintln!(
-                        "RECOIL_APP_INIT_VCALL_RETURN eax={:#010x} object={:#010x}",
+                        "WOLAPI_DOWNLOAD_VCALL_RETURN eax={:#010x} object={:#010x}",
                         self.state.eax,
                         rd(0x0053_8574)
                     );
