@@ -2683,6 +2683,6 @@ This improves the path needed for retail GDI drawing onto a DirectDraw surface. 
 
 - Commit `eed5c94ea3` adds a focused guest-I/O fixture and an RGB565 DirectDraw surface round-trip test for GetDC/staging/ReleaseDC, including DC count and object cleanup assertions.
 - Commit `f663696bcc` fixes the test to assert the allocation map owned by the test I/O fixture (`io.allocations`), not the unrelated runtime allocation map.
-- CI run #156 for `5383848e` completed successfully. Run #157 for `eed5c94e` was in progress and run #158 for `f663696b` was queued at the time of this update.
-- Branch HEAD at this update: `f663696bcc`. The latest implementation now has an automated RGB565 GetDC/ReleaseDC round-trip regression, but runtime visual validation on the retail executable remains outstanding.
+- CI run #156 for `5383848e` completed successfully. Run #157 for `eed5c94e` failed because the new test asserted against the wrong allocation map; commit `f663696b` corrected the assertion to use the fixture's `io.allocations`. CI run #158 for `f663696b` then completed successfully.
+- Branch HEAD at this update: `f663696bcc` (the subsequent handoff-only commit is `cbaa44658a`). The latest implementation has an automated RGB565 GetDC/ReleaseDC round-trip regression, but runtime visual validation on the retail executable remains outstanding.
 
