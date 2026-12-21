@@ -372,7 +372,7 @@ pub struct Cpu {
 
 impl Cpu {
     pub fn new(mapped: &MappedImage, stack_top: u32) -> Result<Self, String> {
-        Self::new_with_command_line(mapped, stack_top, r"C:\\Recoil\\Recoil.exe")
+        Self::new_with_command_line(mapped, stack_top, r"C:\Recoil\Recoil.exe")
     }
 
     pub fn new_with_command_line(
