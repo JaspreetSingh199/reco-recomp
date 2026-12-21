@@ -4585,7 +4585,7 @@ impl GuestCallRegistry {
                 let context = frame.arguments[1];
                 if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
                     eprintln!(
-                        "DDRAW_ENUMERATE callback={callback:#010x} context={context:#010x} description=Primary\\ Display\\ Driver name=display"
+                        "DDRAW_ENUMERATE callback={callback:#010x} context={context:#010x} description=Primary Display Driver name=display"
                     );
                 }
                 if callback == 0 {
@@ -4786,6 +4786,11 @@ impl GuestCallRegistry {
                             view
                         };
                         io.write_u32(output, view).map_err(DispatchError::GuestIo)?;
+                        if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                            eprintln!(
+                                "DDRAW_QUERY_INTERFACE_RESULT iid={riid:02x?} supported=IDirectDraw2 view={view:#010x} result=DD_OK"
+                            );
+                        }
                         Ok(ProviderReturn::U32(DD_OK))
                     } else if riid.as_slice() == iid_unknown.as_slice()
                         || riid.as_slice() == iid_ddraw1.as_slice()
@@ -4794,8 +4799,18 @@ impl GuestCallRegistry {
                         io.write_u32(this + 4, count.saturating_add(1))
                             .map_err(DispatchError::GuestIo)?;
                         io.write_u32(output, this).map_err(DispatchError::GuestIo)?;
+                        if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                            eprintln!(
+                                "DDRAW_QUERY_INTERFACE_RESULT iid={riid:02x?} supported=IUnknown-or-IDirectDraw view={this:#010x} result=DD_OK"
+                            );
+                        }
                         Ok(ProviderReturn::U32(DD_OK))
                     } else {
+                        if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                            eprintln!(
+                                "DDRAW_QUERY_INTERFACE_RESULT iid={riid:02x?} supported=false result=E_NOINTERFACE"
+                            );
+                        }
                         Ok(ProviderReturn::U32(0x8000_4002))
                     }
                 }
