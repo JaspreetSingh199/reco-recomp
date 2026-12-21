@@ -836,30 +836,30 @@ A fresh disassembly of the supplied retail `Recoil.exe` and bundled `Westwood/wo
 
 ### Retail caller chain
 
-- Recoil calls `CoCreateInstance` at `0x0043d180). CLSID pointer `0x004d18d8` contains `{4DD3BAF5-7579-11D1-B1C6-006097176556}`; requested IID pointer `0x004d1838` contains `{4DD3BAF4-7579-11D1-B1C6-006097176556}); event IID at `0x004d1848` contains `{4DD3BAF6-7579-11D1-B1C6-006097176556}`. Output pointer is `0x00538574`.
-- The WOLAPI initializer is `0x0043d130), directly called by `0x0043d2e0` at `0x0043d318). The return is tested at `0x0043d31d); failure branches to the zero-return epilogue at `0x0043d626`.
+- Recoil calls `CoCreateInstance` at `0x0043d180`. CLSID pointer `0x004d18d8` contains `{4DD3BAF5-7579-11D1-B1C6-006097176556}`; requested IID pointer `0x004d1838` contains `{4DD3BAF4-7579-11D1-B1C6-006097176556}`; event IID at `0x004d1848` contains `{4DD3BAF6-7579-11D1-B1C6-006097176556}`. Output pointer is `0x00538574`.
+- The WOLAPI initializer is `0x0043d130`, directly called by `0x0043d2e0` at `0x0043d318`. The return is tested at `0x0043d31d`; failure branches to the zero-return epilogue at `0x0043d626`.
 - `0x0043d2e0` is called at `0x0043de60`, inside the larger UI/dialog method beginning at `0x0043dcd0`, after it initializes dialog/control strings and fields. This narrows the path to UI/dialog initialization. The MFC message-map/command path invoking `0x0043dcd0` is still unresolved; do not claim exclusive multiplayer reachability or tie it to command ID `0x9c53` yet.
 
 ### Class factory and returned IDownload interface
 
-- The DLL class descriptor array begins at `0x1001dc50). The row with CLSID pointer `0x1001b898` contains `{4DD3BAF5-7579-11D1-B1C6-006097176556}` and selects creator `0x1000d9a7), which calls constructor `0x1000db6b`.
-- `0x1000db6b` installs primary vtable `0x1001ba34), secondary interface vtable `0x1001ba14), and an interface subobject vtable `0x1001b960` at object offset `+0x10).
-- QueryInterface thunk `0x1000e169` uses interface map `0x1001bc48`. The first entry is IID F4 with offset `+0x10) and direct-offset flag `1); the second is `IID_IConnectionPointContainer` at offset `+0). Thus Recoil's requested F4 interface is returned as `base+0x10), with vtable `0x1001b960`. This confirms the interface pointer shape.
+- The DLL class descriptor array begins at `0x1001dc50`. The row with CLSID pointer `0x1001b898` contains `{4DD3BAF5-7579-11D1-B1C6-006097176556}` and selects creator `0x1000d9a7`, which calls constructor `0x1000db6b`.
+- `0x1000db6b` installs primary vtable `0x1001ba34`, secondary interface vtable `0x1001ba14`, and an interface subobject vtable `0x1001b960` at object offset `+0x10`.
+- QueryInterface thunk `0x1000e169` uses interface map `0x1001bc48`. The first entry is IID F4 with offset `+0x10` and direct-offset flag `1`; the second is `IID_IConnectionPointContainer` at offset `+0`. Thus Recoil's requested F4 interface is returned as `base+0x10`, with vtable `0x1001b960`. This confirms the interface pointer shape.
 - Correction to the preliminary pass: `0x1001b94c` and `0x1001bafc` are not the F4 interface returned for this F5/F4 activation pair. Their slots must not be used to interpret Recoil's calls.
 
 ### Outer interface slots called by Recoil
 
 For returned interface vtable `0x1001b960`:
 
-- Slot `+0x18) points to `0x100028a5`. The wrapper checks inner object pointer `this+0x0c); null returns `0x800401f4). Otherwise it forwards two arguments to the inner object's vtable slot `+0x28). Retail call site `0x00440123` passes `1` and the value at `0x004f53c8`.
-- Slot `+0x58) points to `0x10002ada). It checks the same inner pointer and forwards one argument to the inner object's vtable slot `+0x64). Retail call site `0x004401b8` passes the value held in EBP.
+- Slot `+0x18` points to `0x100028a5`. The wrapper checks inner object pointer `this+0x0c`; null returns `0x800401f4`. Otherwise it forwards two arguments to the inner object's vtable slot `+0x28`. Retail call site `0x00440123` passes `1` and the value at `0x004f53c8`.
+- Slot `+0x58` points to `0x10002ada`. It checks the same inner pointer and forwards one argument to the inner object's vtable slot `+0x64`. Retail call site `0x004401b8` passes the value held in EBP.
 - The exact outer targets and inner slot offsets are now known. The inner object's constructor/vtable and the semantics of `+0x28` / `+0x64` remain open. Do not map these to `DownloadFile` or `Abort` from names alone.
 - Type-library strings corroborate `IDownload` methods `DownloadFile` and `Abort`, plus `IDownloadEvent` methods `OnEnd`, `OnError`, `OnProgressUpdate`, `OnQueryResume`, and `OnStatusUpdate`. They do not yet prove slot names.
 
 ### Next exact static tasks
 
-1. Resolve the MFC message-map entry and all callers of `0x0043dcd0).
-2. Find where the inner object at `this+0x0c` is assigned; identify its constructor/vtable and map slots `+0x28) / `+0x64).
+1. Resolve the MFC message-map entry and all callers of `0x0043dcd0`.
+2. Find where the inner object at `this+0x0c` is assigned; identify its constructor/vtable and map slots `+0x28` / `+0x64`.
 3. Decode the event-sink IID F6 and connection-point path against the actual DownloadEvent class/inner object.
 4. Keep COM activation fail-closed until the actual interface and connection-point contract is implemented. No fake `CoCreateInstance` success path.
 
