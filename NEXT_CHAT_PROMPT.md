@@ -3161,3 +3161,12 @@ The embedded typelib's `IChatEvent` GUID is F6 (`{4DD3BAF6-7579-11D1-B1C6-006097
 Complete 30 method signatures are in `runtime/docs/WOLAPI_DIALOG_REACHABILITY.md`. Do not infer ownership from the typelib alone: LPSTR/BSTR and record pointers may be borrowed only for the duration of the callback. Trace WOLAPI invocation sites and allocation/free paths before retaining or freeing anything. Preserve raw parameter flags; the later methods include zero-valued flags rather than a uniform `[in]` marker.
 
 Remaining: callback-side pointer/string lifetime, exact caller ABI/stack cleanup, and the OnSquadInfo +0x80 anomaly. The first 29 methods map to normal callback bodies; +0x80 points to MFC message-map machinery instead. No local runtime test claimed.
+
+
+## OnSquadInfo is a live callback slot with a bad Recoil target (2026-12-21)
+
+New WOLAPI disassembly proves the `IChatEvent` +0x80 slot is invoked by the DLL. `IChat.RequestSquadInfo` is at IChat vtable `+0xb0` (one `UINT id`); its DLL wrapper is `0x10003b0b`, forwarding to inner target `0x100068f9`. That target uses `SQUADINFO %d` at `0x1001d574`. WOLAPI's advised-sink fan-out at `0x10003468` calls sink vtable `+0x80` at `0x100034ab` with three arguments, matching `OnSquadInfo(res, id, Squad*)` from FUNCDESC.
+
+Recoil's slot +0x80 target `0x00441a00` is the MFC `CDialog::messageMap` accessor, not an OnSquadInfo callback. It is a plain `mov eax,[0x004cc2b0]; ret`, so it does not perform the declared stdcall cleanup for three arguments. If WOLAPI delivers this callback, the result is an ABI mismatch and likely stack corruption. This is a confirmed static defect, though no evidence yet that ordinary WOL login/menu flow triggers squad info.
+
+Do not conflate WOLAPI's separate internal-object call at `0x10006937` to vtable `+0x8c` with the advised-sink callback at `0x100034ab` `+0x80`; +0x8c identity remains unresolved. Next trace SQUADINFO response parsing and the lifetime of its Squad record, then inspect the Recoil sink class's MFC vtable composition. No local execution claimed.
