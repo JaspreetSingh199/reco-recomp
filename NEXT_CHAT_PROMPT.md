@@ -4639,3 +4639,52 @@ The caller `0x0042e220` then continues through:
 6. Keep all changes on `runtime/v0-bootstrap`, preserve `[skip ci]`, and do not run CI. No boot claim until a local retail probe shows the callback's real return and subsequent guest execution.
 
 **Evidence status at this update:** DirectInput acquired-state behavior is implemented in commit `de82b69`. Static retail disassembly was performed against the supplied `Recoil.exe`. No formatting, compilation, unit tests, CI, or live guest execution was run in this environment.
+
+
+## DirectDraw graphics-path audit and trace handoff — 2026-12-21
+
+**Latest code commit:** `ffed29d5b351339aba4d5af24f4d7f119ff7ee46` (formats the opt-in DirectDraw method trace added in `c6338009330c961f79a54984587bdcbd012507ab`).  
+**DirectInput acquired-state commit:** `de82b69ccbc82c884014ef788168f31a9ff6dc6a`.  
+**README trace documentation commit:** `1d144de77cf7e4ea3480da35e45f2fa2257bc802`.
+
+### Static retail DirectDraw call mapping
+
+The supplied retail `Recoil.exe` was statically disassembled around the next graphics boundary:
+
+- `0x0042e330` calls `0x004a75f0` as the next graphics initialization gate.
+- `0x004a75f0` calls `0x004a77a0`, which installs the internal graphics backend function-pointer table, then calls `0x004a7af0` for display-mode/resolution setup.
+- `0x004a7d20` enters the DirectDraw object creation path through `0x004a8800`.
+- `0x004a8800` calls the retail `DirectDrawCreate` thunk at `0x004c63de`, queries the resulting COM object for the IID at `0x004d2f98`, stores the queried interface at `0x006333d8`, and releases the original interface reference.
+- `0x004aa0f0` is a subsequent display surface/palette setup routine. The observed vtable calls include:
+  - IDirectDraw `CreatePalette` at vtable byte offset `+0x14` (method index 5);
+  - IDirectDraw `CreateSurface` at `+0x18` (method index 6);
+  - IDirectDrawSurface `Blt` at `+0x14` (method index 5);
+  - IDirectDrawSurface `Lock` at `+0x64` (method index 25);
+  - IDirectDrawSurface `SetPalette` at `+0x7c` (method index 31);
+  - IDirectDrawSurface `Unlock` at `+0x80` (method index 32).
+- The current provider inventory contains implementations for these methods. This is a static coverage check, not proof that their guest call arguments/HRESULTs are correct at runtime. Continue auditing descriptors, flags, surface ownership, and pixel format against the exact retail arguments.
+
+### New opt-in method trace
+
+The runtime now supports `RECOIL_DDRAW_METHOD_TRACE=1`. It logs DirectDraw interface and surface method indices plus guest arguments. This is separate from the existing `RECOIL_DDRAW_TRACE` diagnostics. Pair it with `RECOIL_EIP_TRACE=1` and `RECOIL_API_TRACE=1` to correlate guest call sites, method indices, and import calls.
+
+Fish example (run from `runtime` after a local build):
+
+```fish
+set -lx RECOIL_API_TRACE 1
+set -lx RECOIL_EIP_TRACE 1
+set -lx RECOIL_DDRAW_TRACE 1
+set -lx RECOIL_DDRAW_METHOD_TRACE 1
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe --max-steps 2000000 --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll" 2>&1 | tee /tmp/recoil-startup-trace.log
+```
+
+### Next task
+
+1. Continue static review of `0x004a75f0 -> 0x004a77a0 / 0x004a7af0 -> 0x004aa0f0`.
+2. Verify the IDirectDraw method argument counts and DDSURFACEDESC fields/flags at every observed CreatePalette/CreateSurface call.
+3. Verify the surface Lock/Unlock, Blt, and SetPalette contracts against the actual callsite arguments; check for unsupported flags or incorrect success values.
+4. Inspect the return values/branch conditions in `0x004a75f0` and `0x0042e330` to distinguish renderer setup failure from missing runtime behavior.
+5. Use the new method trace on the next local probe. Do not infer execution from static call graphs.
+6. Keep the branch isolated, preserve `[skip ci]`, and do not run CI.
+
+**Validation status:** DirectInput acquired-state semantics and DirectDraw method-entry tracing are committed. The new trace has not been exercised locally. No `cargo fmt`, build, unit test, CI run, or retail guest execution was performed in this review.
