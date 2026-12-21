@@ -3163,6 +3163,17 @@ impl Cpu {
                         self.state.edx = (self.tsc >> 32) as u32;
                         self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
                     }
+                    0x1f => {
+                        // Multi-byte NOP uses a ModRM/SIB/displacement encoding but has no side effects.
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start)?;
+                        if rm.reg_field != 0 {
+                            return unsupported(start, opcode);
+                        }
+                        self.state.eip = operand_start
+                            .checked_add(rm.consumed)
+                            .ok_or("EIP overflow")?;
+                    }
                     0xc8..=0xcf => {
                         let register = second - 0xc8;
                         self.write_reg32(register, self.read_reg32(register).swap_bytes());
@@ -5895,6 +5906,19 @@ mod tests {
         assert_eq!(cpu.state.eax, u32::MAX);
         assert_eq!(cpu.state.eip, 0x0040_1006);
         assert_eq!(cpu.instructions_executed, 1);
+    }
+
+    #[test]
+    fn multi_byte_nop_consumes_modrm_sib_and_displacement_without_side_effects() {
+        let mut mapped = image(&[0x0f, 0x1f, 0x44, 0x00, 0x00, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5678;
+        cpu.state.eflags = 0x8d7;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eip, 0x0040_1005);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.state.eflags, 0x8d7);
     }
 
     #[test]
