@@ -15502,6 +15502,7 @@ mod injected_command_tests {
         .unwrap();
         io.write_u32(pointer + 8, 480).unwrap();
         io.write_u32(pointer + 12, 640).unwrap();
+        io.write_u32(pointer + 72, 32).unwrap();
         io.write_u32(pointer + 76, 0x40).unwrap();
         io.write_u32(pointer + 84, 16).unwrap();
         io.write_u32(pointer + 88, 0x7c00).unwrap();
