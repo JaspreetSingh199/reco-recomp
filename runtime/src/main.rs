@@ -135,8 +135,9 @@ fn main() -> Result<(), String> {
     let path = if first == "boot-probe" {
         let pe_path = a
             .next()
-            .ok_or("usage: recoil-runtime boot-probe <exe> [--max-steps N]")?;
+            .ok_or("usage: recoil-runtime boot-probe <exe> [--max-steps N] [--guest-path WINDOWS_PATH]")?;
         let mut max_steps = 64usize;
+        let mut guest_module_path: Option<String> = None;
         let mut native_modules = Vec::new();
         while let Some(arg) = a.next() {
             match arg.as_str() {
@@ -150,6 +151,13 @@ fn main() -> Result<(), String> {
                         return Err("--max-steps must be greater than zero".into());
                     }
                 }
+                "--guest-path" => {
+                    let value = a.next().ok_or("--guest-path requires a Windows path")?;
+                    if value.is_empty() {
+                        return Err("--guest-path must not be empty".into());
+                    }
+                    guest_module_path = Some(value);
+                }
                 "--module" => {
                     let value = a.next().ok_or("--module requires DLL=path")?;
                     let (name, path) =
@@ -162,7 +170,12 @@ fn main() -> Result<(), String> {
                 _ => return Err(format!("unknown boot-probe argument: {arg}")),
             }
         }
-        cpu::probe_file(&pe_path, max_steps, &native_modules)?;
+        cpu::probe_file(
+            &pe_path,
+            max_steps,
+            &native_modules,
+            guest_module_path.as_deref(),
+        )?;
         return Ok(());
     } else if first == "plan-iat" {
         let pe_path = a.next().ok_or("usage: recoil-runtime plan-iat <exe>")?;
