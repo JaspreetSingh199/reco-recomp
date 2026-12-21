@@ -43,7 +43,7 @@ cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.
   2>&1 | tee /tmp/recoil-startup-trace.log
 ```
 
-The probe writes a primary-surface framebuffer dump to `/tmp/recoil-frame.ppm`.
+The probe writes a primary-surface framebuffer dump to `/tmp/recoil-frame.ppm`. When the guest reaches USER32 `WaitMessage` with no asynchronous host event source, the probe reports the explicit `WaitMessageIdle` stop boundary instead of blocking or spinning. This is a headless observation boundary, not a completed interactive game session.
 
 ## Current implementation
 
