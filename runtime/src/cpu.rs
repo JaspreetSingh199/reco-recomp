@@ -4165,6 +4165,8 @@ impl Cpu {
         slots: &BTreeMap<u32, ImportIdentity>,
         crt: &mut CrtState,
     ) -> Result<u32, String> {
+        let original_state = self.state;
+        let original_stack_words_len = self.stack_words.len();
         let return_address = self.state.eip;
         mapped
             .read_executable_va(target, 1)
@@ -4198,7 +4200,16 @@ impl Cpu {
                 self.state.esp
             ));
         }
-        Ok(self.state.eax)
+        if !self.pending_callbacks.is_empty() {
+            return Err(format!(
+                "guest DLL entrypoint {target:#010x} returned with {} pending guest callback frame(s)",
+                self.pending_callbacks.len()
+            ));
+        }
+        let result = self.state.eax;
+        self.state = original_state;
+        self.stack_words.truncate(original_stack_words_len);
+        Ok(result)
     }
 
     pub fn read_guest_u32(&self, address: u32) -> Result<u32, String> {
@@ -4222,7 +4233,8 @@ fn load_native_module(
     providers: &mut GuestCallRegistry,
     slot_map: &mut BTreeMap<u32, ImportIdentity>,
     module_exports: &mut BTreeMap<u32, BTreeMap<String, u32>>,
-) -> Result<(String, u32, usize), String> {
+    process_attach_reserved: u32,
+) -> Result<(String, u32, usize, u32, u32), String> {
     let bytes =
         fs::read(path).map_err(|error| format!("cannot read native module {path}: {error}"))?;
     let module_pe = Pe::parse(&bytes)?;
@@ -4306,8 +4318,15 @@ fn load_native_module(
         }
     }
     module_exports.insert(base, exports);
+    let entrypoint = module_mapped.entrypoint_va;
     mapped.add_module(module_mapped)?;
-    Ok((module_name, base, module_symbol_count))
+    Ok((
+        module_name,
+        base,
+        module_symbol_count,
+        entrypoint,
+        process_attach_reserved,
+    ))
 }
 
 pub fn probe_file(
@@ -4335,6 +4354,7 @@ pub fn probe_file(
         .collect();
     let mut loaded_native = Vec::new();
     let mut module_exports = BTreeMap::new();
+    let main_module_base = mapped.preferred_base;
     for (name, module_path) in native_modules {
         loaded_native.push(load_native_module(
             name,
@@ -4344,6 +4364,7 @@ pub fn probe_file(
             &mut providers,
             &mut slot_map,
             &mut module_exports,
+            main_module_base,
         )?);
     }
     if let Some(directory) = Path::new(path).parent() {
@@ -4362,6 +4383,7 @@ pub fn probe_file(
                 &mut providers,
                 &mut slot_map,
                 &mut module_exports,
+                0,
             )?);
         }
     }
@@ -4378,7 +4400,7 @@ pub fn probe_file(
     crt.main_module_base = mapped.preferred_base;
     crt.module_file_names
         .insert(mapped.preferred_base, "C:\\Recoil\\Recoil.exe".into());
-    for (name, base, _) in &loaded_native {
+    for (name, base, _, _, _) in &loaded_native {
         crt.modules.insert(name.to_ascii_lowercase(), *base);
         crt.module_file_names.insert(
             *base,
@@ -4391,13 +4413,38 @@ pub fn probe_file(
         }
     }
     let mut cpu = Cpu::new(&mapped, 0x7fff_f000)?;
+    // Native PE32 modules receive DLL_PROCESS_ATTACH before the primary
+    // executable entrypoint, in the same order they were loaded. Explicit
+    // dependencies receive a non-null process-startup reserved marker; the
+    // optional messages.dll side-load is treated as a dynamic load.
+    for (name, base, _, entrypoint, reserved) in &loaded_native {
+        let result = cpu.call_guest_stdcall(
+            &mut mapped,
+            *entrypoint,
+            &[*base, 1, *reserved],
+            max_steps,
+            &providers,
+            &slot_map,
+            &mut crt,
+        )?;
+        println!(
+            "Native DLL process attach: {name} entrypoint={entrypoint:#010x} reserved={reserved:#010x} result={result:#010x}"
+        );
+        if result == 0 {
+            return Err(format!(
+                "native DLL {name} rejected DLL_PROCESS_ATTACH at {entrypoint:#010x}"
+            ));
+        }
+    }
     let stop_result =
         cpu.run_with_dispatch(&mut mapped, max_steps, &providers, &slot_map, &mut crt);
     println!("RECOIL GUEST EXECUTION PROBE");
     println!("Source: {}", Path::new(path).display());
     println!("Entry point: {:#010x}", mapped.entrypoint_va);
-    for (name, base, count) in &loaded_native {
-        println!("Native module: {name} base={base:#010x} imports={count}");
+    for (name, base, count, entrypoint, _) in &loaded_native {
+        println!(
+            "Native module: {name} base={base:#010x} entrypoint={entrypoint:#010x} imports={count}"
+        );
     }
     println!("Instructions executed: {}", cpu.instructions_executed);
     println!("EIP: {:#010x}", cpu.state.eip);
@@ -4452,6 +4499,9 @@ pub fn probe_file(
         Ok(StopReason::UnsupportedOpcode { address, opcode }) => println!(
             "Stop: unsupported opcode {opcode:#04x} at {address:#010x}; guest state preserved."
         ),
+        Ok(StopReason::GuestCallReturned) => {
+            println!("Stop: unexpected guest-call return boundary in main execution.");
+        }
         Err(error) => {
             println!("Stop: error: {error}");
             println!(
