@@ -9925,6 +9925,107 @@ mod tests {
         }
     }
 
+    struct WritableTestIo {
+        bytes: Vec<u8>,
+    }
+
+    impl GuestIo for WritableTestIo {
+        fn read_u32(&self, address: u32) -> Result<u32, String> {
+            let bytes = self.read_bytes(address, 4)?;
+            Ok(u32::from_le_bytes(bytes.try_into().expect("four-byte read")))
+        }
+
+        fn write_u32(&mut self, address: u32, value: u32) -> Result<(), String> {
+            self.write_bytes(address, &value.to_le_bytes())
+        }
+
+        fn write_bytes(&mut self, address: u32, bytes: &[u8]) -> Result<(), String> {
+            let start = address as usize;
+            let end = start
+                .checked_add(bytes.len())
+                .ok_or_else(|| "test write overflow".to_string())?;
+            let destination = self
+                .bytes
+                .get_mut(start..end)
+                .ok_or_else(|| "test write outside fixture".to_string())?;
+            destination.copy_from_slice(bytes);
+            Ok(())
+        }
+
+        fn read_bytes(&self, address: u32, length: usize) -> Result<Vec<u8>, String> {
+            let start = address as usize;
+            let end = start
+                .checked_add(length)
+                .ok_or_else(|| "test read overflow".to_string())?;
+            self.bytes
+                .get(start..end)
+                .map(|bytes| bytes.to_vec())
+                .ok_or_else(|| "test read outside fixture".into())
+        }
+
+        fn allocate(&mut self, _size: u32) -> Result<u32, String> {
+            Err("allocation not needed in system directory test".into())
+        }
+
+        fn free(&mut self, _address: u32) -> Result<(), String> {
+            Err("free not needed in system directory test".into())
+        }
+
+        fn allocation_size(&self, _address: u32) -> Result<u32, String> {
+            Err("allocation size not needed in system directory test".into())
+        }
+    }
+
+    #[test]
+    fn get_system_directory_a_writes_windows_system_path_and_reports_required_size() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "KERNEL32.dll",
+            ImportSymbol::Name("GetSystemDirectoryA".into()),
+        );
+        let target = registry.target_address(&identity).unwrap().0;
+        let buffer = 0x100u32;
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x200],
+        };
+        let frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![buffer, 64],
+        };
+        let result = registry
+            .invoke_with_io(
+                &identity,
+                target,
+                &frame,
+                &mut CrtState::default(),
+                &mut io,
+            )
+            .unwrap();
+        assert_eq!(result, ProviderReturn::U32(19));
+        assert_eq!(
+            io.read_bytes(buffer, 20).unwrap(),
+            b"C:\\Windows\\System32\0"
+        );
+
+        let short_frame = GuestCallFrame {
+            arguments: vec![buffer, 4],
+            ..frame
+        };
+        let result = registry
+            .invoke_with_io(
+                &identity,
+                target,
+                &short_frame,
+                &mut CrtState::default(),
+                &mut io,
+            )
+            .unwrap();
+        assert_eq!(result, ProviderReturn::U32(20));
+    }
+
     struct MenuTestIo {
         bytes: Vec<u8>,
     }
