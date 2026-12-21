@@ -640,3 +640,16 @@ The runtime's opt-in `RECOIL_FILE_TRACE=1` already instruments `fopen`, so the n
 - `CRT_FOPEN_MISSING path="support\\initm1.gw" mode="r"`.
 
 If it is missing, first establish whether the retail installation contains `support/initm1.gw` and whether the probe's asset root/current-directory mapping exposes the installed `support` directory. Do not synthesize the file or bypass the loader. The resource-group and ZRD lookups happen later in this same initializer.
+
+
+### Script-lookup trace points
+
+Commit `e67d921` adds EIP diagnostics for the campaign init-script path:
+
+- `CAMPAIGN_INIT_SCRIPT_LOOKUP` at `0x00417883` logs the formatted guest path, pointer, resource object and campaign selector.
+- `CAMPAIGN_INIT_SCRIPT_RESOURCE_OPEN` at `0x004c1500` logs the path passed into the resource/file object.
+- `CAMPAIGN_INIT_SCRIPT_FOPEN_FALLBACK` at `0x004c1567` logs the path when the uncached path reaches the CRT `fopen("r")` fallback.
+
+The first two distinguish reaching the lookup from reaching the file/resource object; the third distinguishes the actual disk fallback from a cache/resource hit. `RECOIL_FILE_TRACE=1` then reports whether the CRT open resolves or fails. No behavior is changed by these diagnostics.
+
+CI run #144 (`50735233184`), commit `e67d921`, passed: rustfmt, format check, release build, and **89 tests passed, 0 failed**.
