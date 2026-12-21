@@ -595,6 +595,10 @@ The retail PE's named `MYMENU` RT_MENU resource was parsed. Relevant entries:
 | Campaigns | C6: Network Showdown | `0x9c5a` |
 | Campaigns | Use ZBD Files | `0x9c6b` |
 | Campaigns | Use ZBD Textures | `0x9c7b` |
+| Options | Software - GameZ | `0x9c83` |
+| Options | 3D Card 1 | `0x9c72` |
+| Options | 3D Card 2 | `0x9c75` |
+| Options | 3D Card 3 | `0x9c76` |
 
 The menu-owning frame constructor at `0x004303d0` initializes **Use ZBD Files = 1** at `0x004304e5` and copies it to game-state global `0x004f0da0` at `0x0043055d`. The texture-mode global `0x004e073c` is statically initialized to 1; the frame constructor reads it at `0x0043052b` and checks menu item `0x9c7b` accordingly. Both ZBD options are enabled by default.
 
