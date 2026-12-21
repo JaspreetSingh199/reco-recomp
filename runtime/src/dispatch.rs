@@ -2495,6 +2495,7 @@ fn ddraw_pixel_format(bpp: u32) -> [u32; 7] {
 fn ddraw_write_desc_fields(
     io: &mut dyn GuestIo,
     pointer: u32,
+    size: u32,
     flags: u32,
     height: u32,
     width: u32,
@@ -2530,8 +2531,10 @@ fn ddraw_write_desc_fields(
     if flags & DDSD_CAPS != 0 {
         io.write_u32(pointer + 104, caps)
             .map_err(DispatchError::GuestIo)?;
-        io.write_u32(pointer + 108, caps2)
-            .map_err(DispatchError::GuestIo)?;
+        if size >= 124 {
+            io.write_u32(pointer + 108, caps2)
+                .map_err(DispatchError::GuestIo)?;
+        }
     }
     Ok(())
 }
@@ -3068,7 +3071,13 @@ fn ddraw_surface_descriptor(
     }
     let flags = io.read_u32(pointer + 4).map_err(DispatchError::GuestIo)?;
     let caps = io.read_u32(pointer + 104).map_err(DispatchError::GuestIo)?;
-    let caps2 = io.read_u32(pointer + 108).map_err(DispatchError::GuestIo)?;
+    // DDSURFACEDESC is 108 bytes and ends after the legacy DDSCAPS field.
+    // DDSURFACEDESC2 is 124 bytes and extends the capability structure.
+    let caps2 = if size >= 124 {
+        io.read_u32(pointer + 108).map_err(DispatchError::GuestIo)?
+    } else {
+        0
+    };
     let back_buffer_count = if flags & DDSD_BACKBUFFERCOUNT != 0 {
         io.read_u32(pointer + 20).map_err(DispatchError::GuestIo)?
     } else {
@@ -7368,6 +7377,7 @@ impl GuestCallRegistry {
                         ddraw_write_desc_fields(
                             io,
                             description,
+                            size,
                             DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT,
                             height,
                             width,
@@ -9201,6 +9211,7 @@ impl GuestCallRegistry {
                         ddraw_write_desc_fields(
                             io,
                             description,
+                            size,
                             DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PITCH | DDSD_PIXELFORMAT,
                             surface.height,
                             surface.width,
