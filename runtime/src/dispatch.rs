@@ -10121,7 +10121,7 @@ impl GuestCallRegistry {
             | InternalProvider::AvifilAviStreamReadFormat
             | InternalProvider::AvifilAviStreamRead => Ok(ProviderReturn::U32(AVIERR_UNSUPPORTED)),
             InternalProvider::MsvfwICSendMessage | InternalProvider::MsvfwICDecompress => {
-                Ok(ProviderReturn::U32(u32::MAX))
+                Ok(ProviderReturn::U32(ICERR_UNSUPPORTED))
             }
             InternalProvider::AvifilAviStreamLength => Ok(ProviderReturn::U32(u32::MAX)),
             InternalProvider::MsvfwICLocate => Ok(ProviderReturn::U32(0)),
