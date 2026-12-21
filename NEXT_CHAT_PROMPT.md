@@ -5296,3 +5296,9 @@ Ordinal-key integration correction:
 - `fab7b89761df19745305e9c3c87215682ad839f1` — aligned the GetProcAddress provider's internal key with the PE loader's actual NUL-prefixed key. The two sides now use the same collision-free ordinal identity.
 
 The implementation was source-re-fetched after this correction. The PE export map writes keys via `Pe::export_ordinal_key`; GetProcAddress builds the matching key from the low-word ordinal. The focused provider test inserts the same key and verifies the returned guest VA. This is still not a parser-fixture test; malformed ordinal ranges and forwarder behavior need dedicated PE fixtures.
+
+Ordinal key regression coverage:
+- `4eb2d866fe265513c73c073dafe35460dc198fec` — added a focused test for the internal NUL-prefixed export key helper.
+- `404d009a1f69fd6471b3b9923659098b5c08bd32` — corrected the test literal to assert an actual NUL character rather than the two printable characters backslash and zero.
+
+The latest source audit confirms the PE loader and GetProcAddress provider both use the same NUL-prefixed ordinal key. The provider regression test exercises ordinal 1576; the PE helper test checks the key encoding. Full PE export-table fixture coverage is still pending.
