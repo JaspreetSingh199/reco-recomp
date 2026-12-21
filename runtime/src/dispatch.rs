@@ -301,6 +301,9 @@ pub enum InternalProvider {
     CrtStrRchr,
     CrtStrChr,
     CrtMbsInc,
+    OleCoInitialize,
+    OleCoUninitialize,
+    OleCoCreateInstanceUnregistered,
 }
 
 /// Guest-owned CRT data slots returned by the pointer accessors.
@@ -460,6 +463,8 @@ pub enum GdiObject {
 }
 
 pub struct CrtState {
+    /// Main-thread COM apartment initialization reference count.
+    pub com_init_count: u32,
     pub app_type: Option<CrtAppType>,
     pub user_math_error_handler: Option<u32>,
     /// x87 control word used by the observed MSVCRT _controlfp path.
@@ -573,6 +578,7 @@ pub struct ResourceHandle {
 impl Default for CrtState {
     fn default() -> Self {
         Self {
+            com_init_count: 0,
             app_type: None,
             user_math_error_handler: None,
             fp_control_word: 0x0009_001f,
@@ -3395,6 +3401,39 @@ impl GuestCallRegistry {
         }
 
         match registration.implementation {
+            InternalProvider::OleCoInitialize => {
+                if frame.arguments[0] != 0 {
+                    return Ok(ProviderReturn::U32(0x8007_0057)); // E_INVALIDARG
+                }
+                let was_initialized = crt.com_init_count != 0;
+                crt.com_init_count = crt.com_init_count.saturating_add(1);
+                Ok(ProviderReturn::U32(if was_initialized { 1 } else { 0 })) // S_FALSE / S_OK
+            }
+            InternalProvider::OleCoUninitialize => {
+                crt.com_init_count = crt.com_init_count.saturating_sub(1);
+                Ok(ProviderReturn::Void)
+            }
+            InternalProvider::OleCoCreateInstanceUnregistered => {
+                let clsid = frame.arguments[0];
+                let output = frame.arguments[4];
+                if output == 0 {
+                    return Ok(ProviderReturn::U32(0x8000_4003)); // E_POINTER
+                }
+                io.write_u32(output, 0).map_err(DispatchError::GuestIo)?;
+                if clsid == 0 || frame.arguments[3] == 0 {
+                    return Ok(ProviderReturn::U32(0x8000_4003)); // E_POINTER
+                }
+                // Validate both GUID references before reporting that no COM
+                // class server is registered. This provider deliberately does
+                // not fabricate an IChat object or return S_OK.
+                io.read_bytes(clsid, 16).map_err(DispatchError::GuestIo)?;
+                io.read_bytes(frame.arguments[3], 16)
+                    .map_err(DispatchError::GuestIo)?;
+                if crt.com_init_count == 0 {
+                    return Ok(ProviderReturn::U32(0x8004_01f0)); // CO_E_NOTINITIALIZED
+                }
+                Ok(ProviderReturn::U32(0x8004_0154)) // REGDB_E_CLASSNOTREG
+            }
             InternalProvider::CrtSetAppType => {
                 let value = *frame
                     .arguments
@@ -9084,6 +9123,35 @@ pub fn register_bootstrap_dsound(registry: &mut GuestCallRegistry) -> Result<(),
     )
 }
 
+/// Minimal OLE32 apartment lifecycle plus an explicit fail-closed
+/// CoCreateInstance provider. No COM class is fabricated or activated.
+pub fn register_bootstrap_ole32(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    registry.register_internal(
+        ImportIdentity::new("OLE32.dll", ImportSymbol::Name("CoInitialize".into())),
+        ProviderRegistration {
+            address: GuestFunctionAddress(0x7ffe_0400),
+            convention: CallingConvention::Stdcall { argument_count: 1 },
+            implementation: InternalProvider::OleCoInitialize,
+        },
+    )?;
+    registry.register_internal(
+        ImportIdentity::new("OLE32.dll", ImportSymbol::Name("CoUninitialize".into())),
+        ProviderRegistration {
+            address: GuestFunctionAddress(0x7ffe_0404),
+            convention: CallingConvention::Stdcall { argument_count: 0 },
+            implementation: InternalProvider::OleCoUninitialize,
+        },
+    )?;
+    registry.register_internal(
+        ImportIdentity::new("OLE32.dll", ImportSymbol::Name("CoCreateInstance".into())),
+        ProviderRegistration {
+            address: GuestFunctionAddress(0x7ffe_0408),
+            convention: CallingConvention::Stdcall { argument_count: 5 },
+            implementation: InternalProvider::OleCoCreateInstanceUnregistered,
+        },
+    )
+}
+
 pub fn register_bootstrap_advapi32(registry: &mut GuestCallRegistry) -> Result<(), String> {
     registry.register_internal(
         ImportIdentity::new("ADVAPI32.dll", ImportSymbol::Name("RegOpenKeyExA".into())),
@@ -10198,6 +10266,154 @@ mod tests {
         assert_eq!(
             registry.invoke(&identity, 0x7ffe_0010, &denormal, &mut crt),
             Ok(ProviderReturn::U32(0x0009_001f))
+        );
+    }
+
+    struct ComTestIo {
+        bytes: Vec<u8>,
+    }
+
+    impl ComTestIo {
+        fn new() -> Self {
+            Self { bytes: vec![0; 0x400] }
+        }
+
+        fn put_guid(&mut self, address: u32) {
+            self.bytes[address as usize..address as usize + 16]
+                .copy_from_slice(&[0x55; 16]);
+        }
+    }
+
+    impl GuestIo for ComTestIo {
+        fn read_u32(&self, address: u32) -> Result<u32, String> {
+            let bytes = self.read_bytes(address, 4)?;
+            Ok(u32::from_le_bytes(bytes.try_into().expect("four bytes")))
+        }
+
+        fn write_u32(&mut self, address: u32, value: u32) -> Result<(), String> {
+            self.write_bytes(address, &value.to_le_bytes())
+        }
+
+        fn write_bytes(&mut self, address: u32, bytes: &[u8]) -> Result<(), String> {
+            let start = address as usize;
+            let end = start.checked_add(bytes.len()).ok_or("write overflow")?;
+            let target = self.bytes.get_mut(start..end).ok_or("write out of range")?;
+            target.copy_from_slice(bytes);
+            Ok(())
+        }
+
+        fn read_bytes(&self, address: u32, length: usize) -> Result<Vec<u8>, String> {
+            let start = address as usize;
+            let end = start.checked_add(length).ok_or("read overflow")?;
+            self.bytes
+                .get(start..end)
+                .map(|slice| slice.to_vec())
+                .ok_or_else(|| "read out of range".into())
+        }
+
+        fn allocate(&mut self, _size: u32) -> Result<u32, String> {
+            Err("allocation is not supported by this fixture".into())
+        }
+
+        fn free(&mut self, _address: u32) -> Result<(), String> {
+            Err("free is not supported by this fixture".into())
+        }
+
+        fn allocation_size(&self, _address: u32) -> Result<u32, String> {
+            Err("allocation size is not supported by this fixture".into())
+        }
+    }
+
+    fn com_frame(arguments: Vec<u32>) -> GuestCallFrame {
+        GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments,
+        }
+    }
+
+    #[test]
+    fn ole32_initialization_tracks_s_ok_s_false_and_uninitialize() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_ole32(&mut registry).unwrap();
+        let mut state = CrtState::default();
+        let mut io = ComTestIo::new();
+        let init = ImportIdentity::new("OLE32.dll", ImportSymbol::Name("CoInitialize".into()));
+        let uninit = ImportIdentity::new("OLE32.dll", ImportSymbol::Name("CoUninitialize".into()));
+
+        assert_eq!(
+            registry.invoke_with_io(&init, 0x7ffe_0400, &com_frame(vec![0]), &mut state, &mut io),
+            Ok(ProviderReturn::U32(0))
+        );
+        assert_eq!(state.com_init_count, 1);
+        assert_eq!(
+            registry.invoke_with_io(&init, 0x7ffe_0400, &com_frame(vec![0]), &mut state, &mut io),
+            Ok(ProviderReturn::U32(1))
+        );
+        assert_eq!(state.com_init_count, 2);
+        assert_eq!(
+            registry.invoke_with_io(&uninit, 0x7ffe_0404, &com_frame(vec![]), &mut state, &mut io),
+            Ok(ProviderReturn::Void)
+        );
+        assert_eq!(state.com_init_count, 1);
+        assert_eq!(
+            registry.invoke_with_io(&uninit, 0x7ffe_0404, &com_frame(vec![]), &mut state, &mut io),
+            Ok(ProviderReturn::Void)
+        );
+        assert_eq!(state.com_init_count, 0);
+        assert_eq!(
+            registry.invoke_with_io(&uninit, 0x7ffe_0404, &com_frame(vec![]), &mut state, &mut io),
+            Ok(ProviderReturn::Void)
+        );
+        assert_eq!(state.com_init_count, 0);
+    }
+
+    #[test]
+    fn ole32_cocreateinstance_fails_closed_and_clears_output() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_ole32(&mut registry).unwrap();
+        let mut state = CrtState::default();
+        let mut io = ComTestIo::new();
+        io.put_guid(0x100);
+        io.put_guid(0x120);
+        io.write_u32(0x140, 0xdead_beef).unwrap();
+        let create = ImportIdentity::new("OLE32.dll", ImportSymbol::Name("CoCreateInstance".into()));
+        let args = vec![0x100, 0, 1, 0x120, 0x140];
+
+        assert_eq!(
+            registry.invoke_with_io(&create, 0x7ffe_0408, &com_frame(args.clone()), &mut state, &mut io),
+            Ok(ProviderReturn::U32(0x8004_01f0))
+        );
+        assert_eq!(io.read_u32(0x140).unwrap(), 0);
+
+        let init = ImportIdentity::new("OLE32.dll", ImportSymbol::Name("CoInitialize".into()));
+        registry.invoke_with_io(&init, 0x7ffe_0400, &com_frame(vec![0]), &mut state, &mut io).unwrap();
+        io.write_u32(0x140, 0xdead_beef).unwrap();
+        assert_eq!(
+            registry.invoke_with_io(&create, 0x7ffe_0408, &com_frame(args), &mut state, &mut io),
+            Ok(ProviderReturn::U32(0x8004_0154))
+        );
+        assert_eq!(io.read_u32(0x140).unwrap(), 0);
+    }
+
+    #[test]
+    fn ole32_rejects_invalid_reserved_pointer_and_null_output() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_ole32(&mut registry).unwrap();
+        let mut state = CrtState::default();
+        let mut io = ComTestIo::new();
+        let init = ImportIdentity::new("OLE32.dll", ImportSymbol::Name("CoInitialize".into()));
+        let create = ImportIdentity::new("OLE32.dll", ImportSymbol::Name("CoCreateInstance".into()));
+
+        assert_eq!(
+            registry.invoke_with_io(&init, 0x7ffe_0400, &com_frame(vec![1]), &mut state, &mut io),
+            Ok(ProviderReturn::U32(0x8007_0057))
+        );
+        assert_eq!(state.com_init_count, 0);
+        assert_eq!(
+            registry.invoke_with_io(&create, 0x7ffe_0408, &com_frame(vec![0x100, 0, 1, 0x120, 0]), &mut state, &mut io),
+            Ok(ProviderReturn::U32(0x8000_4003))
         );
     }
 
