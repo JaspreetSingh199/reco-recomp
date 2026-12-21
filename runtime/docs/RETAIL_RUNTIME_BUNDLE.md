@@ -275,10 +275,10 @@ Regression tests now cover these provider behaviors and the complete set of impo
 
 The Recoil application object is not the MFC default object. Recoil's CRT initializer table at 0x004da000 includes initializer 0x0042de20. That initializer passes global object 0x004f3ca8 to constructor 0x0042dfa0, which calls 0x00442c70. The latter calls MFC42 ordinal #561 through IAT 0x004cc258; exact MFC42 resolves this to 0x5f408201, the CWinApp base constructor. The Recoil constructor then installs vtable 0x004d2020 (also reinstalled by 0x004428b0). The MFC base constructor records the object in its thread-state app slot.
 
-The resulting Recoil vtable resolves the AfxWinMain callbacks as follows:
+The resulting Recoil vtable has the following callback entries. The MFC base constructor writes the object into its current thread-state app slot; the live AfxWinMain trace is still the definitive check that its AfxGetApp lookup observes this object:
 
 - slot +0x8c: 0x004c5cfc, an import thunk to MFC42 ordinal #3922, RVA 0x882f / VA 0x5f40882f. This is the MFC-owned InitApplication path.
-- slot +0x58: 0x004429d0, Recoil-owned InitInstance. This is the first Recoil-owned CWinApp callback.
+- slot +0x58: 0x004429d0, Recoil-owned InitInstance. This is the expected first Recoil-owned CWinApp callback if AfxWinMain observes the registered Recoil object; the live trace must confirm the object pointer and vtable.
 - slot +0x5c: 0x00442d00, Recoil-owned Run override.
 
 ### Static hazard inside InitInstance
