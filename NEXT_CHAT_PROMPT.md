@@ -4506,3 +4506,14 @@ Expected next evidence: actual WM_COMMAND `0x68` dispatch through the guest mess
 When the PC is available, use the trace harness to observe the actual `WM_COMMAND 0x68` path and the manager callback. If investigating the separate `0x9c53` path, capture the selected `DPSESSIONDESC2.dwUser3` before `0x430e6d`; do not assume the predicate is true. Record whether the `0x430e83` store happens, whether `0x48c0a0` enqueues its type-2 event, and whether the later `0x442c10` → `0x42e220` → `0x442a50` chain receives `0x4f3ec8`.
 
 Do not hardcode the pointer or force the branch to manufacture a screen transition. No runtime execution, cargo tests, or CI has been performed for this static finding.
+
+
+### Manager callback object identity resolved
+
+- App constructor `0x0042dfa0` initializes embedded subobject `this+0x1a0` (global address `0x004f3e48`) with vtable `0x004d0b18`, and embedded subobject `this+0x220` (global address `0x004f3ec8`) with vtable `0x004d0aa0`.
+- `InitInstance` at `0x0042e5fc` initially sets `[app+0xc4] = app+0x1a0` (`0x004f3e48`).
+- The `0x00430e83` branch conditionally switches `[app+0xc4]` to `app+0x220` (`0x004f3ec8`) only when selected DirectPlay session `DPSESSIONDESC2.dwUser3 > 0xff`.
+- This is a polymorphic subobject pointer, not a pointer-to-pointer. The Game → Start chain `0x00430740` → `0x0042e490` → `0x00442c10` → vtable `+0xac` / `0x0042e220` → `0x00442a50` forwards whichever object currently occupies `[app+0xc4]`.
+- Therefore `0x4f3ec8` is **not** the unconditional initial value. Static analysis proves the initial `0x4f3e48` and the conditional override to `0x4f3ec8`; only a runtime trace can prove which object reaches `0x442a50` in a particular run.
+
+**Latest research doc commit:** `ea497a98c2746f74d773b2f7a4936992b913a192` — `docs: resolve manager callback subobject identities [skip ci]`.
