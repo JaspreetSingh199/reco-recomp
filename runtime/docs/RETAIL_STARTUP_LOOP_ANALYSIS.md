@@ -832,8 +832,11 @@ The event sink is created by `0x0043f610` as a 0x20-byte guest object with vtabl
 
 ### WOL dialog message map and call path
 
-- `0x0043dcc0` is the dialog's GetMessageMap function and returns message-map structure `0x004d1918`; base-map getter is `0x00441a00), entries start at `0x004d1920`.
-- The entries include WM_TIMER (`0x113`) -> `0x0043dfe0`, WM_DESTROY -> `0x0043e160), and WM_COMMAND handlers for control IDs `0x47e`, `0x48e`, `0x48b`, `0x48a`, `0x489`, `0x478`, `0x477`, `0x479`, `0x488`, `0x41b`, `0x482`, `0x483`, `0x493`, `0x462`, `0x463`, `0x47f`, `0x490`, `0x491`, and `0x492`. These are the dialog's controls/notifications, not the top-level menu command that opens it.
+- `0x0043dcc0` is the dialog's GetMessageMap function and returns message-map structure `0x004d1918`; base-map getter is `0x00441a00, entries start at `0x004d1920`.
+- Dialog constructor `0x0043d800` initializes control/string members and installs vtable `0x004d1bb8`. `0x0043db20` is DoDataExchange and binds the dialog controls. `0x0043dcd0` is the dialog initialization override; it calls `0x0043d2e0` at `0x0043de60`.
+- `0x0043d2e0` calls Chat initializer `0x0043d130` at `0x0043d318`. On success it continues into an MFC dialog helper at `0x0043d367` with resource ID `0x9d`; the exact helper signature is not yet confirmed. On Chat initialization failure it aborts dialog initialization.
+
+- The entries include WM_TIMER (`0x113`) -> `0x0043dfe0`, WM_DESTROY -> `0x0043e160`, and WM_COMMAND handlers for control IDs `0x47e`, `0x48e`, `0x48b`, `0x48a`, `0x489`, `0x478`, `0x477`, `0x479`, `0x488`, `0x41b`, `0x482`, `0x483`, `0x493`, `0x462`, `0x463`, `0x47f`, `0x490`, `0x491`, and `0x492`. These are the dialog's controls/notifications, not the top-level menu command that opens it.
 - Dialog initialization override `0x0043dcd0` calls `0x0043d2e0` at `0x0043de60`. The wrapper calls Chat initializer `0x0043d130` at `0x0043d318` and returns failure if that initializer returns zero.
 - `0x0043d130` performs COM initialization, activates Chat Class / IChat, advises IChatEvent, then invokes the WOL Name and Password modal through CDialog::DoModal at `0x00441ce5`. The outer dialog's top-level creation/command path remains unresolved. This is a dialog/UI subsystem, not evidence that default intro/attract requires Chat.
 
