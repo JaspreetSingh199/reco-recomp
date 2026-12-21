@@ -16220,6 +16220,57 @@ mod injected_command_tests {
     }
 
     #[test]
+    fn draw_text_a_rasterizes_window_dc_into_primary_rgb565_surface() {
+        let mut crt = CrtState::default();
+        let surface_handle = 0x7000;
+        let hdc = 0x7010;
+        let pixel_format = ddraw_default_pixel_format(16);
+        crt.ddraw.primary = surface_handle;
+        crt.ddraw.surfaces.insert(
+            surface_handle,
+            DdrawSurface {
+                width: 8,
+                height: 8,
+                pitch: 16,
+                bpp: 16,
+                pixel_format,
+                caps: 0,
+                caps2: 0,
+                pixels: 0x1000,
+                locked: false,
+                lost: false,
+                attached: Vec::new(),
+                palette: 0,
+                src_color_key: None,
+                dest_color_key: None,
+                is_primary: true,
+                dc_count: 0,
+            },
+        );
+        crt.gdi_objects.insert(
+            hdc,
+            GdiObject::Dc(GdiDc {
+                bitmap: 0,
+                hwnd: 0x1234,
+                is_window_dc: true,
+                font: 0,
+                text_color: 0x0000_00ff,
+                bk_color: 0x00ff_ffff,
+                bk_mode: 1,
+            }),
+        );
+        let mut io = DdrawTestIo::new(0x2000);
+        io.write_bytes(0x1000, &vec![0; 8 * 8 * 2]).unwrap();
+
+        assert_eq!(
+            gdi_draw_text(&mut io, &crt, hdc, b"A", (0, 0, 8, 8), 0x180, 0).unwrap(),
+            12
+        );
+        let red_pixel = u16::from_le_bytes(io.read_bytes(0x1000 + (1 * 8 + 1) * 2, 2).unwrap().try_into().unwrap());
+        assert_eq!(red_pixel & pixel_format.red_mask as u16, pixel_format.red_mask as u16);
+    }
+
+    #[test]
     fn draw_text_a_calcrect_updates_bounds_without_drawing() {
         let mut crt = CrtState::default();
         let hdc = 0x7500;
