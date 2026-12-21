@@ -4177,6 +4177,7 @@ pub fn probe_file(
     super::dispatch::register_bootstrap_msvcp50(&mut providers)?;
     super::dispatch::register_bootstrap_ddraw(&mut providers)?;
     super::dispatch::register_bootstrap_advapi32(&mut providers)?;
+    super::dispatch::register_bootstrap_ole32(&mut providers)?;
     super::dispatch::register_bootstrap_dsound(&mut providers)?;
     let all_slots = super::iat::all_import_slots(&pe, &mapped)?;
     let mut slot_map: BTreeMap<u32, ImportIdentity> = all_slots
