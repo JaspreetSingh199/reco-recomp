@@ -11578,7 +11578,7 @@ mod tests {
             allocations: BTreeMap::new(),
             next_allocation: 0x1000,
         };
-        let guest_path = b"D:\\video\\intro_01.avi\\0";
+        let guest_path = b"D:\\video\\intro_01.avi\0";
         io.write_bytes(0x40, guest_path).unwrap();
         let frame = GuestCallFrame {
             return_address: 0x0040_1000,
