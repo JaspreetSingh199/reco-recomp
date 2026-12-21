@@ -8410,7 +8410,7 @@ pub fn register_bootstrap_crt(registry: &mut GuestCallRegistry) -> Result<(), St
         ),
         (
             "__dllonexit",
-            0x7ffe_03a4u32,
+            0x7ffe_03f4u32,
             3usize,
             InternalProvider::CrtDllonexit,
         ),
