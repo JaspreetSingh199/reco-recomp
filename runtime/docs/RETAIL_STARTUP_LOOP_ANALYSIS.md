@@ -795,3 +795,19 @@ The exported registry snapshot contains the ProgID mapping but no matching CLSID
 If activation succeeds, the returned WOLAPI object is later called through vtable slot `+0x58` at `0x004401b8`. This call is on the WOLAPI object pointer stored at `0x00538574); it is not automatically the Recoil screen manager. The manager's own vtable slot `+0x58` happens to point to `0x0042e520), but only a matching runtime vtable/target would connect the two.
 
 The runtime trace names are `WOLAPI_DOWNLOAD_COM_CREATE_CALL/RETURN`, `WOLAPI_DOWNLOAD_COM_SUCCESS/FALLBACK`, and `WOLAPI_DOWNLOAD_VCALL/RETURN`. These record activation HRESULT, object pointer, vtable, manager-global equality, and the actual virtual target.
+
+
+## WOLAPI activation is a startup gate
+
+The retail executable's WOLAPI initialization path is not just a later multiplayer UI call:
+
+- `Recoil.exe` imports `CoCreateInstance`, `CoInitialize`, and `CoUninitialize` from `ole32.dll`.
+- `0x0043d130` activates the WOLAPI `Download.Download` class. On activation failure it displays a MessageBox and returns zero. On success it creates/registers an event sink and enters `0x00441cb0); failure in that setup also returns zero.
+- The enclosing routine beginning at `0x0043d2e0` calls `0x0043d130` at `0x0043d318), tests the result at `0x0043d31d), and returns zero through `0x0043d626` when WOLAPI setup fails. The nonzero path continues initialization.
+- The supplied ReadMe describes Westwood Online as the multiplayer option and says it is installed during Recoil installation. That product-level description does not override the executable's observed startup control flow: this particular initialization stage treats WOLAPI failure as fatal.
+
+The runtime now traces `WOLAPI_STARTUP_GATE`, `WOLAPI_STARTUP_CONTINUE`, and `WOLAPI_STARTUP_ABORT_RETURN` at the caller branch boundaries. Capture the actual CoCreateInstance HRESULT and these caller records before deciding whether the problem is missing DLL registration, COM activation, or a later WOLAPI callback.
+
+### Recomp runtime dependency
+
+The current runtime has no ole32 provider for `CoCreateInstance`, `CoInitialize`, or `CoUninitialize`. Its IAT binder is all-or-nothing, so these unresolved imports prevent the retail PE from reaching its entry point. A correct implementation needs a real WOLAPI activation path or a narrow, documented compatibility object that supports the exact startup vtable/connection-point calls; a fake success return is not acceptable.
