@@ -458,3 +458,38 @@ Commit 51a41e4de40f894cf135cc4fd5c141a11c2025f adds explicit providers for the t
 Commit 57c793c22de9be85a0b8e15646ff7a219019152e fixes the NUL-terminated class-name fixture and keeps one CRT state in the ExitProcess test. New tests cover the Recoil InitInstance import inventory, class unregister semantics, and guest ExitProcess fail-closed behavior.
 
 Validation: source was re-fetched and the new provider branches/registrations/tests were inspected. No Rust compile, formatting, tests, guest execution, or CI was run. The first Recoil callback remains unexecuted.
+
+
+## Recoil InitInstance indirect imports and MESSAGES.DLL dependency (2026-12-21)
+
+A fresh read-only disassembly of the uploaded retail software payload (/mnt/data/Recoil.exe, PE32 image base 0x00400000) extends the earlier direct-IAT audit of InitInstance at 0x0042e520.
+
+### Indirect import calls found
+
+The earlier list of direct FF 15 [IAT] calls was incomplete because two USER32 functions are loaded from the IAT into registers and invoked indirectly:
+
+- 0x0042e607: loads IAT slot 0x004cc660 into EBX. The executable import table identifies it as USER32!MessageBeep.
+- 0x0042e60d: loads IAT slot 0x004cc664 into EBP. The executable import table identifies it as USER32!MessageBoxA.
+- Error branches at 0x0042e700 and 0x0042e715 call those registers respectively. The path then calls KERNEL32!ExitProcess at 0x0042e71f / 0x0042e8e0. These are failure-reporting paths; they are not on the successful initialization branch.
+
+The runtime already has UserMessageBeep and UserMessageBoxA providers. The regression recoil_initinstance_imports_have_explicit_providers previously covered only the direct calls and ExitProcess. Commit 94d4117b5aec48794956102065e19304e69baca0 adds inventory assertions for both USER32 functions and for the dynamic loader calls below. This is a test-coverage change only; no new provider implementation was required.
+
+### MESSAGES.DLL is required by the base payload's successful InitInstance path
+
+The same function contains a dynamic-load helper call that the earlier direct-import inventory did not classify:
+
+1. At 0x0042e5fc, Recoil sets up its message-module initialization state.
+2. At 0x0042e602, it loads the address of the NUL-terminated string MESSAGES.DLL (0x004dcbc0) into ECX and calls helper 0x004a5ad0.
+3. The helper calls KERNEL32!LoadLibraryA through IAT slot 0x004cc0b8.
+4. If loading succeeds, it calls KERNEL32!GetProcAddress through IAT slot 0x004cc0bc with the export-name string DDERR_NODDROPSHW at 0x004e2ff8. It stores the returned address, but the helper's Boolean return is determined by whether LoadLibraryA succeeded; it does not reject a missing export at this point.
+5. Back in InitInstance, test eax,eax at 0x0042e613 branches to the error/report/ExitProcess path at 0x0042e61b if the DLL could not be loaded. The success path continues at 0x0042e727.
+
+The cabinet-extracted messages.dll is 75,776 bytes with SHA-256 1a58760503771208b16cb46c4872746e8fc61252cb6c80629af14d9fffcd8993. The runtime's probe_file already auto-side-loads a lowercase messages.dll found beside the payload, maps its exports, and invokes its DLL_PROCESS_ATTACH with a null reserved argument (dynamic-load model). The LoadLibraryA provider normalizes the guest DLL name and resolves it from the loaded module map; GetProcAddress looks up the named export in that module's export map.
+
+**Correction to earlier wording:** messages.dll is optional to the probe's loader setup, but it is not optional for the base software payload's successful InitInstance path. If the sidecar is absent beside the payload, the guest takes its own error path and calls ExitProcess. Keep the payload and messages.dll together in the same host directory for the automatic side-load. Do not pass it as an ordinary --module dependency unless the loader's reserved-argument semantics are deliberately changed: the automatic side-load correctly uses reserved=0.
+
+### Current provider and validation status
+
+- LoadLibraryA and GetProcAddress were already implemented and registered; the InitInstance inventory test now guards them.
+- MessageBeep and MessageBoxA were already implemented and registered; the InitInstance inventory test now guards them.
+- This is static disassembly and source review. The new test has not been compiled or run; no Rust format/build/test, CI, MFC attach, InitApplication, or InitInstance execution is claimed.
