@@ -861,3 +861,23 @@ The previously unresolved outer-dialog command path is now identified statically
 The event sink vtable at `0x004d1c90` contains 3 IUnknown entries and 30 code pointers through offset `+0x80`. This corrects the earlier 29-callback count and matches the 30 IChatEvent names in WOLAPI metadata. The last slot points to `0x00441a00`; the 30 method names are now positionally aligned to the observed slots using the IChatEvent type-library declaration order; Automation parameter types, pointer ownership, and per-callback semantics remain to be decoded.
 
 All findings are static. They do not establish visible menu state, successful COM activation, or a runtime trace.
+
+
+## MFC Run idle path and explicit headless WaitMessage boundary — 2026-12-21
+
+The `CWinApp::Run` implementation at `0x00442d00` now has a statically mapped idle path:
+
+1. It calls USER32 `PeekMessageA` for the thread/window message queue.
+2. When no message is available, it calls `0x0048ae70(-1)` to poll DirectPlay if its COM object has been initialized.
+3. It explicitly restores `ECX = ESI` at `0x00442d7a` before calling `0x00443140`; the latter inspects the app's internal screen/queue state. This is important: the optional DirectPlay poll's no-object return does **not** pass `ECX=-1` into the next helper.
+4. If there is no internal work and no Win32 message, the loop reaches USER32 `WaitMessage` at `0x00443010`, then loops back to the message check.
+
+The app object's constructor initializes its screen-stack sentinel to `-1`; `0x00443140` uses a signed check and returns NULL for negative indices. The separate pending event count/manager queue is covered in the screen-manager sections above. Do not conflate the internal screen/event queue with USER32's message queue.
+
+The DirectPlay poll is optional for the initial idle boundary. Its activation is a separate network path: `0x00489d00` creates CLSID_DirectPlay / IID_IDirectPlay4A; `0x0048ae70` calls `IDirectPlay4A::Receive` only when the DirectPlay flag is set. The no-object path returns, after which Run reloads its app pointer before checking internal state. No DirectPlay COM stub is needed solely to reach the first idle wait.
+
+### Headless probe behavior
+
+The USER32 `WaitMessage` provider deliberately refuses to block because the runtime has no asynchronous host event source. The CPU now converts that exact provider boundary into `StopReason::WaitMessageIdle`, with a trace marker `WAIT_MESSAGE_IDLE`, rather than surfacing it as an unexpected provider failure. This is distinct from `StopReason::MessageQueueEmpty`, which represents the `GetMessageA` empty-queue boundary.
+
+A regression test, `wait_message_stops_headless_probe_at_idle_boundary`, covers the stop classification. The code/doc change is static and has **not** been locally built or executed in this review. When a PC is available, rerun the controlled boot probe and confirm the observed stop EIP is the WaitMessage call site. With `RECOIL_INJECT_COMMAND=0x68`, the host test harness should enqueue the genuine Game → Start WM_COMMAND; the guest should process it through its real message map before reaching a later idle boundary. Do not claim a screen transition unless the actual callback and manager state mutation are observed.
