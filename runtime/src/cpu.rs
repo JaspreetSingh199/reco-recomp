@@ -3104,6 +3104,19 @@ impl Cpu {
             if trace {
                 let eip = before_eip;
                 let rd = |a: u32| self.read_mem(mapped, a, 4).unwrap_or(0);
+                let guest_c_string = |address: u32| {
+                    let mut bytes = Vec::new();
+                    for offset in 0..128u32 {
+                        let byte = self
+                            .read_mem(mapped, address.wrapping_add(offset), 1)
+                            .unwrap_or(0) as u8;
+                        if byte == 0 {
+                            break;
+                        }
+                        bytes.push(byte);
+                    }
+                    String::from_utf8_lossy(&bytes).into_owned()
+                };
                 let event_object = self.state.ecx;
                 let callback_match = if [
                     0x004f_3e48,
@@ -3340,6 +3353,31 @@ impl Cpu {
                         rd(0x004f_0da0),
                         rd(self.state.ecx.wrapping_add(0xe0)),
                         rd(0x004e_073c)
+                    );
+                }
+                if eip == 0x0041_7883 {
+                    let path = guest_c_string(self.state.edx);
+                    eprintln!(
+                        "CAMPAIGN_INIT_SCRIPT_LOOKUP path={path:?} path_ptr={:#010x} resource_object={:#010x} selector={:#010x}",
+                        self.state.edx,
+                        self.state.ecx,
+                        rd(0x004f_0d9c)
+                    );
+                }
+                if eip == 0x004c_1500 {
+                    let path_pointer = rd(self.state.esp.wrapping_add(4));
+                    let path = guest_c_string(path_pointer);
+                    eprintln!(
+                        "CAMPAIGN_INIT_SCRIPT_RESOURCE_OPEN path={path:?} path_ptr={path_pointer:#010x} resource_object={:#010x}",
+                        self.state.ecx
+                    );
+                }
+                if eip == 0x004c_1567 {
+                    let path = guest_c_string(self.state.ebp);
+                    eprintln!(
+                        "CAMPAIGN_INIT_SCRIPT_FOPEN_FALLBACK path={path:?} path_ptr={:#010x} mode_ptr={:#010x}",
+                        self.state.ebp,
+                        0x004d_f81c
                     );
                 }
                 if eip == 0x0041_79fc {
@@ -3619,6 +3657,7 @@ impl Cpu {
                         | 0x42ee8f | 0x4332fa | 0x4334d5 | 0x434504 | 0x43451a | 0x435c32
                         | 0x435c59 | 0x442fbc | 0x442fea | 0x443140 | 0x443160 | 0x4432e8
                         | 0x4432f7 | 0x4432fa | 0x443300 | 0x443303 | 0x4434b0 | 0x4437d0 | 0x4437dc | 0x443900 | 0x443ae0 | 0x443b50
+                        | 0x417883 | 0x4c1500 | 0x4c1567
                         | 0x489d00 | 0x489d32 | 0x489d3f | 0x489e10 | 0x48ae70 | 0x48b730
                 ) {
                     let count = trace_counts.entry(eip).or_insert(0);
