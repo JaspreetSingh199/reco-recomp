@@ -171,3 +171,25 @@ The executable's C++ initializer table spans 0x004da000..0x004da0b4. Its first n
 Before the first application callback, MFC's helper at 0x5f4087ab installs a thread-specific WH_MSGFILTER hook using USER32!SetWindowsHookExA with callback 0x5f402d34 and the current thread ID. The runtime provider currently returns a synthetic nonzero hook handle and stores the hook tuple; it does not implement Windows hook delivery. That is enough to model the immediate handle-registration result, but it is not a complete hook implementation and may become relevant once the message loop runs.
 
 **Validation status:** the corrected trace and initializer/hook analysis are static-only. No callback has been entered by execution. No CRT/MFC execution or boot success is claimed; no CI was triggered.
+## Complete imported-API inventory before InitApplication (2026-12-21)
+
+Following the direct MFC helper calls and the nested resource helper 0x5f402b7d gives the following external imports before MFC dispatches the first application callback:
+
+| API | MFC IAT VA | Runtime provider |
+|---|---:|---|
+| KERNEL32!SetErrorMode | 0x5f4cf2ac | KernelSetErrorMode |
+| KERNEL32!GetModuleFileNameA | 0x5f4cf198 | KernelGetModuleFileNameA |
+| MSVCRT!_mbsrchr | 0x5f4cf0d8 | CrtMbsRchr |
+| MSVCRT!_strdup | 0x5f4cf084 | CrtStrdup |
+| KERNEL32!lstrcatA | 0x5f4cf244 | KernelLstrcatA |
+| KERNEL32!lstrcpyA | 0x5f4cf334 | KernelLstrcpyA |
+| KERNEL32!FindResourceA | 0x5f4cf254 | KernelFindResourceA |
+| USER32!LoadStringA | 0x5f4cf800 | UserLoadStringA |
+| KERNEL32!GetCurrentThreadId | 0x5f4cf240 | KernelGetCurrentThreadId |
+| USER32!SetWindowsHookExA | 0x5f4cf55c | UserSetWindowsHookExA |
+
+The resource helper looks up RT_STRING (type ID 6) and then calls LoadStringA; the existing provider parses the executable's PE string-table resources. The app's WinMain instance handle is recorded by MFC and the runtime's module-path table maps the main image base to C:\\Recoil\\Recoil.exe.
+
+The SetWindowsHookExA call is made by MFC helper 0x5f4087ab before InitApplication. It requests WH_MSGFILTER (-1), callback 0x5f402d34, no module handle, and the current thread ID. The current provider creates a synthetic nonzero handle and records the hook tuple; it does not deliver the hook callback. This is a known semantic gap for later message-pump behavior, not an unresolved import on the immediate pre-InitApplication path.
+
+All listed imports are registered in the bootstrap registry. This inventory establishes static provider coverage only; it does not establish that the provider implementations have been executed against retail MFC42 or that the first callback is reached.
