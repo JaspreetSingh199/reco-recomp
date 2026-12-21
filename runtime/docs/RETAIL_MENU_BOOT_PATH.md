@@ -58,7 +58,7 @@ set -lx RECOIL_EIP_TRACE 1
 set -lx RECOIL_WINDOW_TRACE 1
 set -lx RECOIL_AVI_TRACE 1
 set -lx RECOIL_MCI_TRACE 1
-cargo run --release --manifest-path runtime/Cargo.toml -- boot-probe /path/to/Recoil.exe --max-steps 2000000 --guest-path 'C:\\Recoil\\Recoil.exe' --module MFC42.DLL=/path/to/mfc42.dll --module MSVCP50.DLL=/path/to/MSVCP50.DLL --module MSVCRT.DLL=/path/to/msvcrt.dll
+cargo run --release --manifest-path runtime/Cargo.toml -- boot-probe /path/to/Recoil.exe --max-steps 2000000 --guest-path 'C:\Recoil\Recoil.exe' --module MFC42.DLL=/path/to/mfc42.dll --module MSVCP50.DLL=/path/to/MSVCP50.DLL --module MSVCRT.DLL=/path/to/msvcrt.dll
 ```
 
 Expected proof sequence:
