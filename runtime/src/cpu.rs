@@ -4945,6 +4945,78 @@ fn import_identity(module: &str, symbol: &super::Symbol) -> ImportIdentity {
     ImportIdentity::new(module, symbol)
 }
 
+fn native_module_order_from_dependencies(
+    names: &[String],
+    dependencies: &[Vec<usize>],
+) -> Result<Vec<usize>, String> {
+    if names.len() != dependencies.len() {
+        return Err("native module dependency table length mismatch".into());
+    }
+    if names.len() > 256 {
+        return Err(format!(
+            "native module count {} exceeds safety limit 256",
+            names.len()
+        ));
+    }
+
+    fn visit(
+        index: usize,
+        names: &[String],
+        dependencies: &[Vec<usize>],
+        states: &mut [u8],
+        stack: &mut Vec<usize>,
+        order: &mut Vec<usize>,
+    ) -> Result<(), String> {
+        match states[index] {
+            2 => return Ok(()),
+            1 => {
+                let cycle_start = stack.iter().position(|item| *item == index).unwrap_or(0);
+                let mut cycle: Vec<&str> = stack[cycle_start..]
+                    .iter()
+                    .map(|item| names[*item].as_str())
+                    .collect();
+                cycle.push(names[index].as_str());
+                return Err(format!(
+                    "native module dependency cycle: {}",
+                    cycle.join(" -> ")
+                ));
+            }
+            _ => {}
+        }
+
+        states[index] = 1;
+        stack.push(index);
+        for &dependency in &dependencies[index] {
+            if dependency >= names.len() {
+                return Err(format!(
+                    "native module {} has out-of-range dependency index {dependency}",
+                    names[index]
+                ));
+            }
+            visit(dependency, names, dependencies, states, stack, order)?;
+        }
+        stack.pop();
+        states[index] = 2;
+        order.push(index);
+        Ok(())
+    }
+
+    let mut states = vec![0; names.len()];
+    let mut stack = Vec::new();
+    let mut order = Vec::with_capacity(names.len());
+    for index in 0..names.len() {
+        visit(
+            index,
+            names,
+            dependencies,
+            &mut states,
+            &mut stack,
+            &mut order,
+        )?;
+    }
+    Ok(order)
+}
+
 fn native_module_load_order(
     native_modules: &[(String, String)],
 ) -> Result<Vec<(String, String)>, String> {
@@ -4989,56 +5061,7 @@ fn native_module_load_order(
         }
     }
 
-    fn visit(
-        index: usize,
-        names: &[String],
-        dependencies: &[Vec<usize>],
-        states: &mut [u8],
-        stack: &mut Vec<usize>,
-        order: &mut Vec<usize>,
-    ) -> Result<(), String> {
-        match states[index] {
-            2 => return Ok(()),
-            1 => {
-                let cycle_start = stack.iter().position(|item| *item == index).unwrap_or(0);
-                let mut cycle: Vec<&str> = stack[cycle_start..]
-                    .iter()
-                    .map(|item| names[*item].as_str())
-                    .collect();
-                cycle.push(names[index].as_str());
-                return Err(format!(
-                    "native module dependency cycle: {}",
-                    cycle.join(" -> ")
-                ));
-            }
-            _ => {}
-        }
-
-        states[index] = 1;
-        stack.push(index);
-        for &dependency in &dependencies[index] {
-            visit(dependency, names, dependencies, states, stack, order)?;
-        }
-        stack.pop();
-        states[index] = 2;
-        order.push(index);
-        Ok(())
-    }
-
-    let mut states = vec![0; native_modules.len()];
-    let mut stack = Vec::new();
-    let mut order = Vec::with_capacity(native_modules.len());
-    for index in 0..native_modules.len() {
-        visit(
-            index,
-            &names,
-            &dependencies,
-            &mut states,
-            &mut stack,
-            &mut order,
-        )?;
-    }
-
+    let order = native_module_order_from_dependencies(&names, &dependencies)?;
     Ok(order
         .into_iter()
         .map(|index| native_modules[index].clone())
@@ -5909,37 +5932,33 @@ mod tests {
             "msvcrt.dll".to_owned(),
         ];
         let dependencies = vec![vec![2], vec![2], vec![]];
-        let mut states = vec![0; names.len()];
-        let mut stack = Vec::new();
-        let mut order = Vec::new();
 
-        fn visit_test(
-            index: usize,
-            dependencies: &[Vec<usize>],
-            states: &mut [u8],
-            stack: &mut Vec<usize>,
-            order: &mut Vec<usize>,
-        ) {
-            if states[index] == 2 {
-                return;
-            }
-            assert_ne!(states[index], 1, "fixture must not contain a cycle");
-            states[index] = 1;
-            stack.push(index);
-            for &dependency in &dependencies[index] {
-                visit_test(dependency, dependencies, states, stack, order);
-            }
-            stack.pop();
-            states[index] = 2;
-            order.push(index);
-        }
-
-        for index in 0..names.len() {
-            visit_test(index, &dependencies, &mut states, &mut stack, &mut order);
-        }
+        let order = native_module_order_from_dependencies(&names, &dependencies).unwrap();
 
         assert_eq!(order, vec![2, 0, 1]);
         assert_eq!(names[order[0]], "msvcrt.dll");
+    }
+
+    #[test]
+    fn native_module_dependency_order_rejects_cycles() {
+        let names = vec!["a.dll".to_owned(), "b.dll".to_owned()];
+        let dependencies = vec![vec![1], vec![0]];
+
+        let error = native_module_order_from_dependencies(&names, &dependencies).unwrap_err();
+
+        assert!(error.contains("native module dependency cycle"));
+        assert!(error.contains("a.dll"));
+        assert!(error.contains("b.dll"));
+    }
+
+    #[test]
+    fn native_module_dependency_order_rejects_invalid_dependency_indices() {
+        let names = vec!["a.dll".to_owned()];
+        let dependencies = vec![vec![1]];
+
+        let error = native_module_order_from_dependencies(&names, &dependencies).unwrap_err();
+
+        assert!(error.contains("out-of-range dependency index 1"));
     }
 
     #[test]
