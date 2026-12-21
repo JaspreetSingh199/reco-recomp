@@ -3235,3 +3235,11 @@ Static disassembly maps the first framework boundary: Recoil entrypoint `0x004c6
 Native module preferred bases/SizeOfImage were audited and do not overlap in the sampled set: MFC42 `5f400000/ed000`, DPLAYX `5e080000/37000`, DINPUT `70000000/2e000`, MSVCRT `78000000/48000`, MSVCP50 `780c0000/8d000`, WS2_32 `7a000000/12000`, A3DAPI `10000000/35000`, DDRAW `baaa0000/53000`, DSOUND `beaf0000/24000`; Recoil.exe `00400000/3c9000`. All interval ends are exclusive. These are preferred-base static values only.
 
 Detailed evidence: `runtime/docs/RETAIL_RUNTIME_BUNDLE.md`. All extracted binaries are temporary analysis files under `/tmp/recoil-retail-runtime`, not committed. No Rust toolchain/Wine/QEMU exists in the container, so no guest execution occurred. No CI triggered; user forbids CI until Jan 1. Next step: inspect MFC42 ordinal #1576's guest callback sequence and current runtime provider coverage, then define a no-CI boot-probe command using exact retail MFC42. Do not claim boot.
+
+
+
+## MFC dispatcher import audit (2026-12-21)
+
+The first MFC42 AfxWinMain-style path's observed imports were checked against runtime provider registrations: MFC IAT 0x5f4cf2ac SetErrorMode is registered in KERNEL32; 0x5f4cf198 GetModuleFileNameA is registered in KERNEL32; 0x5f4cf0d8 _mbsrchr is registered in MSVCRT as CrtMbsRchr. Other MFC42 imports not currently registered include CreateSemaphoreA, WaitForMultipleObjects, GetPrivateProfileStringA, _beginthreadex, _except_handler3 and __dllonexit. These are fail-closed traps; their presence does not prove they are used during first startup. First game-specific vtable callback after AfxWinMain and its immediate imports are the next static audit target.
+
+See runtime/docs/RETAIL_RUNTIME_BUNDLE.md for retail extraction, MFC ordinal coverage, preferred bases, CRT-to-MFC call chain, and dependency audit. Keep no-CI restriction until Jan 1. No runtime execution claimed.
