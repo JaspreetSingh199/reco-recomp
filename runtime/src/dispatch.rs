@@ -196,6 +196,8 @@ pub enum InternalProvider {
     DdrawMethod(u8),
     DdrawSurfaceMethod(u8),
     DinputCreateA,
+    DinputInterfaceMethod(u8),
+    DinputDeviceMethod(u8),
     DsoundCreate,
     UserLoadStringA,
     UserCreateWindowExA,
@@ -459,6 +461,24 @@ impl Default for DdrawState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DinputDevice {
+    pub guid: [u8; 16],
+    pub data_size: u32,
+    pub buffer_size: u32,
+    pub acquired: bool,
+    pub cooperative_window: u32,
+    pub cooperative_flags: u32,
+}
+
+#[derive(Debug, Default)]
+pub struct DinputState {
+    interface_vtable: u32,
+    device_vtable: u32,
+    interfaces: BTreeSet<u32>,
+    pub devices: BTreeMap<u32, DinputDevice>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GdiDc {
     pub bitmap: u32,
@@ -589,6 +609,7 @@ pub struct CrtState {
     pub timers: BTreeMap<u32, u32>,
     pub timer_message_count: u32,
     pub ddraw: DdrawState,
+    pub dinput: DinputState,
     pub current_cursor: u32,
     pub window_visible: BTreeMap<u32, bool>,
     pub asset_root: Option<PathBuf>,
@@ -705,6 +726,7 @@ impl Default for CrtState {
             timers: BTreeMap::new(),
             timer_message_count: 0,
             ddraw: DdrawState::default(),
+            dinput: DinputState::default(),
             current_cursor: 0,
             window_visible: BTreeMap::new(),
             asset_root: None,
@@ -1969,6 +1991,70 @@ pub fn ddraw_method_provider_address(index: usize) -> u32 {
     DDRAW_METHOD_PROVIDER_BASE + (index as u32) * 4
 }
 
+
+pub const DINPUT_INTERFACE_METHOD_COUNT: usize = 10;
+pub const DINPUT_INTERFACE_METHOD_PROVIDER_BASE: u32 = 0x7ffe_0900;
+pub const DINPUT_INTERFACE_METHOD_NAMES: [&str; DINPUT_INTERFACE_METHOD_COUNT] = [
+    "QueryInterface", "AddRef", "Release", "CreateDevice", "EnumDevices",
+    "GetDeviceStatus", "RunControlPanel", "Initialize", "FindDevice", "CreateDeviceEx",
+];
+
+pub const DINPUT_DEVICE_METHOD_COUNT: usize = 27;
+pub const DINPUT_DEVICE_METHOD_PROVIDER_BASE: u32 = 0x7ffe_0940;
+pub const DINPUT_DEVICE_METHOD_NAMES: [&str; DINPUT_DEVICE_METHOD_COUNT] = [
+    "QueryInterface", "AddRef", "Release", "GetCapabilities", "EnumObjects",
+    "GetProperty", "SetProperty", "Acquire", "Unacquire", "GetDeviceState",
+    "GetDeviceData", "SetDataFormat", "SetEventNotification", "SetCooperativeLevel",
+    "GetObjectInfo", "GetDeviceInfo", "RunControlPanel", "Initialize", "CreateEffect",
+    "EnumEffects", "GetEffectInfo", "GetForceFeedbackState", "SendForceFeedbackCommand",
+    "EnumCreatedEffectObjects", "Escape", "Poll", "SendDeviceData",
+];
+
+pub fn dinput_interface_method_provider_address(index: usize) -> u32 {
+    DINPUT_INTERFACE_METHOD_PROVIDER_BASE + index as u32 * 4
+}
+
+pub fn dinput_device_method_provider_address(index: usize) -> u32 {
+    DINPUT_DEVICE_METHOD_PROVIDER_BASE + index as u32 * 4
+}
+
+fn dinput_interface_method_argument_count(index: usize) -> usize {
+    [3, 1, 1, 4, 5, 2, 3, 3, 4, 5].get(index).copied().unwrap_or(1)
+}
+
+fn dinput_device_method_argument_count(index: usize) -> usize {
+    [
+        3, 1, 1, 2, 4, 3, 3, 1, 1, 3, 5, 2, 2, 3, 4, 2, 3, 4, 5, 4, 3, 2, 2, 4, 2, 1, 5,
+    ]
+    .get(index)
+    .copied()
+    .unwrap_or(1)
+}
+
+const DI_OK: u32 = 0;
+const DIERR_INVALIDPARAM: u32 = 0x8007_0057;
+const DIERR_UNSUPPORTED: u32 = 0x8000_4001;
+const DIERR_NOINTERFACE: u32 = 0x8000_4002;
+const CLASS_E_NOAGGREGATION: u32 = 0x8004_0110;
+
+const IID_IUNKNOWN_BYTES: [u8; 16] =
+    [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+const IID_IDIRECTINPUTA_BYTES: [u8; 16] = [
+    0x60, 0x13, 0x52, 0x89, 0x8a, 0xaa, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0, 0,
+];
+const IID_IDIRECTINPUTDEVICEA_BYTES: [u8; 16] = [
+    0x80, 0xe6, 0x44, 0x59, 0x2e, 0xc9, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0, 0,
+];
+const IID_IDIRECTINPUTDEVICE2A_BYTES: [u8; 16] = [
+    0x82, 0xe6, 0x44, 0x59, 0x2e, 0xc9, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0, 0,
+];
+const GUID_SYS_MOUSE_BYTES: [u8; 16] = [
+    0x60, 0x2b, 0x1d, 0x6f, 0xa0, 0xd5, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0, 0,
+];
+const GUID_SYS_KEYBOARD_BYTES: [u8; 16] = [
+    0x61, 0x2b, 0x1d, 0x6f, 0xa0, 0xd5, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0, 0,
+];
+
 pub const DDRAW_SURFACE_METHOD_COUNT: usize = 64;
 const DESKTOP_WINDOW_HANDLE: u32 = 0x7ffe_1000;
 pub const DDRAW_SURFACE_PROVIDER_BASE: u32 = 0x7ffe_0700;
@@ -2613,6 +2699,327 @@ fn ddraw_create_surface_object(
             dc_count: 0,
         },
     ))
+}
+
+
+fn ensure_dinput_vtables(crt: &mut CrtState, io: &mut dyn GuestIo) -> Result<(), DispatchError> {
+    if crt.dinput.interface_vtable == 0 {
+        let vtable = io
+            .allocate((DINPUT_INTERFACE_METHOD_COUNT * 4) as u32)
+            .map_err(DispatchError::GuestIo)?;
+        for index in 0..DINPUT_INTERFACE_METHOD_COUNT {
+            io.write_u32(
+                vtable
+                    .checked_add(index as u32 * 4)
+                    .ok_or_else(|| DispatchError::GuestIo("DirectInput vtable overflow".into()))?,
+                dinput_interface_method_provider_address(index),
+            )
+            .map_err(DispatchError::GuestIo)?;
+        }
+        crt.dinput.interface_vtable = vtable;
+    }
+    if crt.dinput.device_vtable == 0 {
+        let vtable = io
+            .allocate((DINPUT_DEVICE_METHOD_COUNT * 4) as u32)
+            .map_err(DispatchError::GuestIo)?;
+        for index in 0..DINPUT_DEVICE_METHOD_COUNT {
+            io.write_u32(
+                vtable
+                    .checked_add(index as u32 * 4)
+                    .ok_or_else(|| DispatchError::GuestIo("DirectInput device vtable overflow".into()))?,
+                dinput_device_method_provider_address(index),
+            )
+            .map_err(DispatchError::GuestIo)?;
+        }
+        crt.dinput.device_vtable = vtable;
+    }
+    Ok(())
+}
+
+fn dinput_create_a(
+    frame: &GuestCallFrame,
+    crt: &mut CrtState,
+    io: &mut dyn GuestIo,
+) -> Result<ProviderReturn, DispatchError> {
+    let output = frame.arguments.get(2).copied().unwrap_or(0);
+    let version = frame.arguments.get(1).copied().unwrap_or(0);
+    let outer = frame.arguments.get(3).copied().unwrap_or(0);
+    if output == 0 {
+        return Ok(ProviderReturn::U32(DIERR_INVALIDPARAM));
+    }
+    if outer != 0 {
+        return Ok(ProviderReturn::U32(CLASS_E_NOAGGREGATION));
+    }
+    if !(0x0300..=0x0700).contains(&version) {
+        return Ok(ProviderReturn::U32(DIERR_INVALIDPARAM));
+    }
+    ensure_dinput_vtables(crt, io)?;
+    let object = io.allocate(8).map_err(DispatchError::GuestIo)?;
+    io.write_u32(object, crt.dinput.interface_vtable)
+        .map_err(DispatchError::GuestIo)?;
+    io.write_u32(
+        object
+            .checked_add(4)
+            .ok_or_else(|| DispatchError::GuestIo("DirectInput refcount address overflow".into()))?,
+        1,
+    )
+    .map_err(DispatchError::GuestIo)?;
+    io.write_u32(output, object).map_err(DispatchError::GuestIo)?;
+    crt.dinput.interfaces.insert(object);
+    if std::env::var_os("RECOIL_DINPUT_TRACE").is_some() {
+        eprintln!(
+            "DINPUT_CREATEA hinst={:#010x} version={version:#x} object={object:#010x}",
+            frame.arguments.first().copied().unwrap_or(0)
+        );
+    }
+    Ok(ProviderReturn::U32(DI_OK))
+}
+
+fn dinput_refcount(
+    this: u32,
+    delta: i32,
+    io: &mut dyn GuestIo,
+) -> Result<u32, DispatchError> {
+    let count_address = this
+        .checked_add(4)
+        .ok_or_else(|| DispatchError::GuestIo("DirectInput refcount address overflow".into()))?;
+    let count = io.read_u32(count_address).map_err(DispatchError::GuestIo)?;
+    let next = if delta >= 0 {
+        count.saturating_add(delta as u32)
+    } else {
+        count.saturating_sub(delta.unsigned_abs())
+    };
+    io.write_u32(count_address, next)
+        .map_err(DispatchError::GuestIo)?;
+    Ok(next)
+}
+
+fn dinput_interface_method(
+    index: usize,
+    frame: &GuestCallFrame,
+    crt: &mut CrtState,
+    io: &mut dyn GuestIo,
+) -> Result<ProviderReturn, DispatchError> {
+    let this = frame.arguments.first().copied().unwrap_or(0);
+    if !crt.dinput.interfaces.contains(&this) {
+        return Ok(ProviderReturn::U32(DIERR_INVALIDPARAM));
+    }
+    let result = match index {
+        0 => {
+            let iid_pointer = frame.arguments.get(1).copied().unwrap_or(0);
+            let output = frame.arguments.get(2).copied().unwrap_or(0);
+            if iid_pointer == 0 || output == 0 {
+                DIERR_INVALIDPARAM
+            } else {
+                let iid = io.read_bytes(iid_pointer, 16).map_err(DispatchError::GuestIo)?;
+                if iid.as_slice() != IID_IUNKNOWN_BYTES && iid.as_slice() != IID_IDIRECTINPUTA_BYTES {
+                    DIERR_NOINTERFACE
+                } else {
+                    dinput_refcount(this, 1, io)?;
+                    io.write_u32(output, this).map_err(DispatchError::GuestIo)?;
+                    DI_OK
+                }
+            }
+        }
+        1 => return Ok(ProviderReturn::U32(dinput_refcount(this, 1, io)?)),
+        2 => {
+            let count = dinput_refcount(this, -1, io)?;
+            if count == 0 {
+                crt.dinput.interfaces.remove(&this);
+                io.free(this).map_err(DispatchError::GuestIo)?;
+            }
+            return Ok(ProviderReturn::U32(count));
+        }
+        3 => {
+            let guid_pointer = frame.arguments.get(1).copied().unwrap_or(0);
+            let output = frame.arguments.get(2).copied().unwrap_or(0);
+            let outer = frame.arguments.get(3).copied().unwrap_or(0);
+            if guid_pointer == 0 || output == 0 {
+                DIERR_INVALIDPARAM
+            } else if outer != 0 {
+                CLASS_E_NOAGGREGATION
+            } else {
+                let guid_bytes = io.read_bytes(guid_pointer, 16).map_err(DispatchError::GuestIo)?;
+                let guid: [u8; 16] = guid_bytes
+                    .try_into()
+                    .map_err(|_| DispatchError::GuestIo("DirectInput GUID size mismatch".into()))?;
+                if guid != GUID_SYS_KEYBOARD_BYTES && guid != GUID_SYS_MOUSE_BYTES {
+                    DIERR_UNSUPPORTED
+                } else {
+                    ensure_dinput_vtables(crt, io)?;
+                    let device = io.allocate(8).map_err(DispatchError::GuestIo)?;
+                    io.write_u32(device, crt.dinput.device_vtable)
+                        .map_err(DispatchError::GuestIo)?;
+                    io.write_u32(
+                        device.checked_add(4).ok_or_else(|| {
+                            DispatchError::GuestIo("DirectInput device refcount overflow".into())
+                        })?,
+                        1,
+                    )
+                    .map_err(DispatchError::GuestIo)?;
+                    io.write_u32(output, device).map_err(DispatchError::GuestIo)?;
+                    crt.dinput.devices.insert(
+                        device,
+                        DinputDevice {
+                            guid,
+                            ..DinputDevice::default()
+                        },
+                    );
+                    if std::env::var_os("RECOIL_DINPUT_TRACE").is_some() {
+                        eprintln!("DINPUT_CREATE_DEVICE guid={guid:02x?} device={device:#010x}");
+                    }
+                    DI_OK
+                }
+            }
+        }
+        4 | 5 | 7 => DI_OK,
+        _ => DIERR_UNSUPPORTED,
+    };
+    Ok(ProviderReturn::U32(result))
+}
+
+fn dinput_device_method(
+    index: usize,
+    frame: &GuestCallFrame,
+    crt: &mut CrtState,
+    io: &mut dyn GuestIo,
+) -> Result<ProviderReturn, DispatchError> {
+    let this = frame.arguments.first().copied().unwrap_or(0);
+    if !crt.dinput.devices.contains_key(&this) {
+        return Ok(ProviderReturn::U32(DIERR_INVALIDPARAM));
+    }
+    let result = match index {
+        0 => {
+            let iid_pointer = frame.arguments.get(1).copied().unwrap_or(0);
+            let output = frame.arguments.get(2).copied().unwrap_or(0);
+            if iid_pointer == 0 || output == 0 {
+                DIERR_INVALIDPARAM
+            } else {
+                let iid = io.read_bytes(iid_pointer, 16).map_err(DispatchError::GuestIo)?;
+                if iid.as_slice() != IID_IUNKNOWN_BYTES
+                    && iid.as_slice() != IID_IDIRECTINPUTDEVICEA_BYTES
+                    && iid.as_slice() != IID_IDIRECTINPUTDEVICE2A_BYTES
+                {
+                    DIERR_NOINTERFACE
+                } else {
+                    dinput_refcount(this, 1, io)?;
+                    io.write_u32(output, this).map_err(DispatchError::GuestIo)?;
+                    DI_OK
+                }
+            }
+        }
+        1 => return Ok(ProviderReturn::U32(dinput_refcount(this, 1, io)?)),
+        2 => {
+            let count = dinput_refcount(this, -1, io)?;
+            if count == 0 {
+                crt.dinput.devices.remove(&this);
+                io.free(this).map_err(DispatchError::GuestIo)?;
+            }
+            return Ok(ProviderReturn::U32(count));
+        }
+        3 => {
+            let output = frame.arguments.get(1).copied().unwrap_or(0);
+            if output == 0 {
+                DIERR_INVALIDPARAM
+            } else {
+                let size = io.read_u32(output).map_err(DispatchError::GuestIo)?;
+                if size < 4 {
+                    DIERR_INVALIDPARAM
+                } else {
+                    let mut bytes = vec![0; size.min(0x100) as usize];
+                    bytes[..4].copy_from_slice(&size.to_le_bytes());
+                    io.write_bytes(output, &bytes).map_err(DispatchError::GuestIo)?;
+                    DI_OK
+                }
+            }
+        }
+        6 => {
+            let property = frame.arguments.get(1).copied().unwrap_or(0);
+            let header = frame.arguments.get(2).copied().unwrap_or(0);
+            if property != 1 || header == 0 {
+                DIERR_UNSUPPORTED
+            } else {
+                let size = io.read_u32(header).map_err(DispatchError::GuestIo)?;
+                let header_size = io.read_u32(header + 4).map_err(DispatchError::GuestIo)?;
+                if size < 20 || header_size < 16 {
+                    DIERR_INVALIDPARAM
+                } else {
+                    let buffer_size = io.read_u32(header + 16).map_err(DispatchError::GuestIo)?;
+                    if let Some(device) = crt.dinput.devices.get_mut(&this) {
+                        device.buffer_size = buffer_size;
+                    }
+                    DI_OK
+                }
+            }
+        }
+        7 => {
+            crt.dinput.devices.get_mut(&this).unwrap().acquired = true;
+            DI_OK
+        }
+        8 => {
+            crt.dinput.devices.get_mut(&this).unwrap().acquired = false;
+            DI_OK
+        }
+        9 => {
+            let size = frame.arguments.get(1).copied().unwrap_or(0);
+            let output = frame.arguments.get(2).copied().unwrap_or(0);
+            if size > 0x10000 || (size != 0 && output == 0) {
+                DIERR_INVALIDPARAM
+            } else if size != 0 {
+                io.write_bytes(output, &vec![0; size as usize])
+                    .map_err(DispatchError::GuestIo)?;
+                DI_OK
+            } else {
+                DI_OK
+            }
+        }
+        10 => {
+            let object_size = frame.arguments.get(1).copied().unwrap_or(0);
+            let count_pointer = frame.arguments.get(3).copied().unwrap_or(0);
+            if object_size < 16 || count_pointer == 0 {
+                DIERR_INVALIDPARAM
+            } else {
+                io.write_u32(count_pointer, 0).map_err(DispatchError::GuestIo)?;
+                DI_OK
+            }
+        }
+        11 => {
+            let format = frame.arguments.get(1).copied().unwrap_or(0);
+            if format == 0 {
+                DIERR_INVALIDPARAM
+            } else {
+                let header = io.read_bytes(format, 24).map_err(DispatchError::GuestIo)?;
+                let size = u32::from_le_bytes(header[0..4].try_into().unwrap());
+                let object_size = u32::from_le_bytes(header[4..8].try_into().unwrap());
+                let data_size = u32::from_le_bytes(header[12..16].try_into().unwrap());
+                let object_count = u32::from_le_bytes(header[16..20].try_into().unwrap());
+                let object_array = u32::from_le_bytes(header[20..24].try_into().unwrap());
+                if size < 24
+                    || object_size < 16
+                    || data_size > 0x10000
+                    || object_count > 0x1000
+                    || (object_count != 0 && object_array == 0)
+                {
+                    DIERR_INVALIDPARAM
+                } else {
+                    crt.dinput.devices.get_mut(&this).unwrap().data_size = data_size;
+                    DI_OK
+                }
+            }
+        }
+        12 => DI_OK,
+        13 => {
+            let hwnd = frame.arguments.get(1).copied().unwrap_or(0);
+            let flags = frame.arguments.get(2).copied().unwrap_or(0);
+            let device = crt.dinput.devices.get_mut(&this).unwrap();
+            device.cooperative_window = hwnd;
+            device.cooperative_flags = flags;
+            DI_OK
+        }
+        15 | 17 | 25 => DI_OK,
+        _ => DIERR_UNSUPPORTED,
+    };
+    Ok(ProviderReturn::U32(result))
 }
 
 fn ddraw_create_vtable(io: &mut dyn GuestIo, entries: &[u32]) -> Result<u32, DispatchError> {
@@ -8329,9 +8736,13 @@ impl GuestCallRegistry {
                 Ok(ProviderReturn::U32(1))
             }
             InternalProvider::KernelFreeLibrary => Ok(ProviderReturn::U32(1)),
-            InternalProvider::DinputCreateA => Err(DispatchError::GuestIo(
-                "DirectInputCreateA COM object is not implemented yet".into(),
-            )),
+            InternalProvider::DinputCreateA => dinput_create_a(frame, crt, io),
+            InternalProvider::DinputInterfaceMethod(index) => {
+                dinput_interface_method(index as usize, frame, crt, io)
+            }
+            InternalProvider::DinputDeviceMethod(index) => {
+                dinput_device_method(index as usize, frame, crt, io)
+            }
             InternalProvider::DdrawSurfaceMethod(index) => match index {
                 0 => {
                     let this = frame.arguments[0];
@@ -10515,10 +10926,40 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
         ),
         ProviderRegistration {
             address: GuestFunctionAddress(0x7ffe_0380),
-            convention: CallingConvention::Stdcall { argument_count: 3 },
+            convention: CallingConvention::Stdcall { argument_count: 4 },
             implementation: InternalProvider::DinputCreateA,
         },
     )?;
+    for (index, name) in DINPUT_INTERFACE_METHOD_NAMES.iter().enumerate() {
+        registry.register_internal(
+            ImportIdentity::new(
+                "DINPUT.dll",
+                ImportSymbol::Name(format!("__com_IDirectInputA_{name}")),
+            ),
+            ProviderRegistration {
+                address: GuestFunctionAddress(dinput_interface_method_provider_address(index)),
+                convention: CallingConvention::Stdcall {
+                    argument_count: dinput_interface_method_argument_count(index),
+                },
+                implementation: InternalProvider::DinputInterfaceMethod(index as u8),
+            },
+        )?;
+    }
+    for (index, name) in DINPUT_DEVICE_METHOD_NAMES.iter().enumerate() {
+        registry.register_internal(
+            ImportIdentity::new(
+                "DINPUT.dll",
+                ImportSymbol::Name(format!("__com_IDirectInputDeviceA_{name}")),
+            ),
+            ProviderRegistration {
+                address: GuestFunctionAddress(dinput_device_method_provider_address(index)),
+                convention: CallingConvention::Stdcall {
+                    argument_count: dinput_device_method_argument_count(index),
+                },
+                implementation: InternalProvider::DinputDeviceMethod(index as u8),
+            },
+        )?;
+    }
     Ok(())
 }
 
@@ -15213,4 +15654,108 @@ mod injected_command_tests {
         assert_eq!(metrics[48], 1);
         assert!(gdi_text_metrics(&crt, 0xdead).is_none());
     }
+    #[test]
+    fn directinput_headless_keyboard_mouse_and_empty_poll_are_supported() {
+        let mut io = DdrawTestIo::new(0x1000);
+        let mut crt = CrtState::default();
+        let create_frame = GuestCallFrame {
+            return_address: 0,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![0x0040_0000, 0x0500, 0x100, 0],
+        };
+        assert_eq!(
+            dinput_create_a(&create_frame, &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(DI_OK)
+        );
+        let interface = io.read_u32(0x100).unwrap();
+        assert!(crt.dinput.interfaces.contains(&interface));
+
+        io.write_bytes(0x200, &GUID_SYS_KEYBOARD_BYTES).unwrap();
+        let keyboard_create = GuestCallFrame {
+            return_address: 0,
+            ecx: interface,
+            argument_base: 0,
+            arguments: vec![interface, 0x200, 0x104, 0],
+        };
+        assert_eq!(
+            dinput_interface_method(3, &keyboard_create, &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(DI_OK)
+        );
+        let keyboard = io.read_u32(0x104).unwrap();
+        assert_eq!(io.read_u32(keyboard).unwrap(), crt.dinput.device_vtable);
+
+        let format = 0x300;
+        let mut format_bytes = [0u8; 24];
+        format_bytes[0..4].copy_from_slice(&24u32.to_le_bytes());
+        format_bytes[4..8].copy_from_slice(&16u32.to_le_bytes());
+        format_bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
+        format_bytes[12..16].copy_from_slice(&0x100u32.to_le_bytes());
+        format_bytes[16..20].copy_from_slice(&0x100u32.to_le_bytes());
+        format_bytes[20..24].copy_from_slice(&0x400u32.to_le_bytes());
+        io.write_bytes(format, &format_bytes).unwrap();
+        let set_format = GuestCallFrame {
+            return_address: 0,
+            ecx: keyboard,
+            argument_base: 0,
+            arguments: vec![keyboard, format],
+        };
+        assert_eq!(
+            dinput_device_method(11, &set_format, &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(DI_OK)
+        );
+        assert_eq!(crt.dinput.devices[&keyboard].data_size, 0x100);
+
+        let count_pointer = 0x500;
+        io.write_u32(count_pointer, 12).unwrap();
+        let get_data = GuestCallFrame {
+            return_address: 0,
+            ecx: keyboard,
+            argument_base: 0,
+            arguments: vec![keyboard, 16, 0x600, count_pointer, 0],
+        };
+        assert_eq!(
+            dinput_device_method(10, &get_data, &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(DI_OK)
+        );
+        assert_eq!(io.read_u32(count_pointer).unwrap(), 0);
+
+        io.write_bytes(0x700, &GUID_SYS_MOUSE_BYTES).unwrap();
+        let mouse_create = GuestCallFrame {
+            return_address: 0,
+            ecx: interface,
+            argument_base: 0,
+            arguments: vec![interface, 0x700, 0x704, 0],
+        };
+        assert_eq!(
+            dinput_interface_method(3, &mouse_create, &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(DI_OK)
+        );
+        let mouse = io.read_u32(0x704).unwrap();
+        io.write_bytes(0x720, &IID_IDIRECTINPUTDEVICE2A_BYTES).unwrap();
+        let query_device2 = GuestCallFrame {
+            return_address: 0,
+            ecx: mouse,
+            argument_base: 0,
+            arguments: vec![mouse, 0x720, 0x724],
+        };
+        assert_eq!(
+            dinput_device_method(0, &query_device2, &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(DI_OK)
+        );
+        assert_eq!(io.read_u32(0x724).unwrap(), mouse);
+        assert_eq!(io.read_u32(mouse + 4).unwrap(), 2);
+
+        let poll = GuestCallFrame {
+            return_address: 0,
+            ecx: mouse,
+            argument_base: 0,
+            arguments: vec![mouse],
+        };
+        assert_eq!(
+            dinput_device_method(25, &poll, &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(DI_OK)
+        );
+    }
+
 }
