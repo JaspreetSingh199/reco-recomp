@@ -3012,3 +3012,26 @@ Static PE and supplied-registry evidence:
 - Commit `130a742ce662dc5d43fecddcc5029548619ca6a2` adds `WOLAPI_STARTUP_GATE`, `WOLAPI_STARTUP_CONTINUE`, and `WOLAPI_STARTUP_ABORT_RETURN` at `0x0043d31d`, `0x0043d325`, and `0x0043d626`, so the trace records whether WOLAPI initialization causes the enclosing startup routine to return zero.
 - Commit `2281be162930b00d8f5dfe164510b7a51906554f` adds the initial read-only CoCreateInstance and virtual-call logs. Commit `b6be75b713f91f4621ed1493eb8faf2c0316ce32` distinguishes success/fallback branches; commit `c6e2eed7f073c95324520c7039943ba9bb6cf6f0` renames the records to `WOLAPI_DOWNLOAD_COM_CREATE_CALL/RETURN`, `WOLAPI_DOWNLOAD_COM_SUCCESS/FALLBACK`, and `WOLAPI_DOWNLOAD_VCALL/RETURN`. The logs capture CLSID/IID pointers, HRESULT, returned object, vtable, whether it equals `0x004f3ca8`, and the actual slot-`+0x58` target.
 - These EIPs are in the trace watchlist. Use the returned pointer/vtable/target to determine whether this path touches the screen manager; until then, treat it as a separate Download COM activation path, not as proof of the default-screen initializer's caller.
+
+
+## WOLAPI is a startup gate; COM support is a runtime blocker — 2026-12-21
+
+### Retail call-chain evidence
+
+- `Recoil.exe` statically imports `CoCreateInstance`, `CoInitialize`, and `CoUninitialize` from `ole32.dll` (IAT slots `0x004cc708`, `0x004cc70c`, `0x004cc710`).
+- `0x0043d130` calls CoCreateInstance for the WOLAPI Download class. If activation fails, it displays a MessageBox and returns zero. If activation succeeds, it creates/registers a WOLAPI event sink, then enters `0x00441cb0); failure in that setup also returns zero.
+- The enclosing routine at `0x0043d2e0) calls `0x0043d130` at `0x0043d318), tests EAX at `0x0043d31d), and branches to its zero-return epilogue at `0x0043d626) when WOLAPI initialization fails. A nonzero result continues through additional startup setup.
+- Therefore WOLAPI activation is a gate for this initialization routine. The ReadMe describes WOL as the multiplayer feature and says it is installed during Recoil installation, but the binary's startup control flow makes its initialization failure significant. Do not label it optional until the caller above `0x0043d2e0` is resolved.
+- Commit `130a742ce662dc5d43fecddcc5029548619ca6a2` adds `WOLAPI_STARTUP_GATE`, `WOLAPI_STARTUP_CONTINUE`, and `WOLAPI_STARTUP_ABORT_RETURN` diagnostics at `0x0043d31d`, `0x0043d325`, and `0x0043d626`.
+
+### Runtime implementation gap
+
+- `runtime/src/dispatch.rs` currently has no `ole32.dll` provider for these imports. `runtime/src/main.rs` classifies ole32 as COM activation/lifecycle.
+- The IAT binder is intentionally all-or-nothing: every static import must resolve before the PE entry point executes. Thus the retail executable remains unlaunchable through this runtime until the three ole32 imports (and any other unresolved static imports) have explicit providers.
+- A correct WOLAPI path is more than returning S_OK from CoInitialize. The executable expects CoCreateInstance to return a Download interface, queries/registers an event connection point through `0x0042dc30), and later invokes a virtual method on the returned object.
+- The bundled `wolapi.dll` is a PE32 DLL with `DllGetClassObject`, `DllRegisterServer`, and `DllUnregisterServer` exports. It imports KERNEL32, USER32, ADVAPI32, OLE32, OLEAUT32, WSOCK32, and WINMM. Its embedded registration script maps the Download CLSID to `InprocServer32=%MODULE%`; its typelib contains Download Class / IDownload Interface / DownloadFile.
+- The supplied registry snapshot contains the ProgID mapping but no matching CLSID server key. The exact CoCreateInstance HRESULT must be captured before deciding whether registration is missing or the runtime's COM loader is the failure point.
+
+### Next engineering task
+
+Design a narrow, explicit COM activation boundary for the WOLAPI Download class. Do not add a fake CoCreateInstance success stub. Either load and activate the actual bundled WOLAPI DLL with the guest loader and enough COM/connection-point support for the observed startup calls, or implement a documented offline WOLAPI compatibility object whose supported vtable methods are justified by disassembly and whose unsupported online operations fail closed. First enumerate the exact interface methods reached by the startup path and the WOLAPI module's dependency imports.
