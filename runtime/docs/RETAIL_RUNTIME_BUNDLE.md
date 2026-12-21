@@ -524,3 +524,28 @@ The InitInstance provider inventory was also expanded to cover the call graph re
 **Asset layout requirement:** place the extracted Video/ directory alongside the payload (the runtime uses the payload's parent directory as asset_root), and keep messages.dll beside the payload as documented above. This establishes the file-presence prerequisites only; it does not claim video decoding/playback or a successful InitInstance execution.
 
 **Validation status:** the source and regression changes are remote commits. cargo fmt, cargo test, cargo build, CI, and guest execution have not been run in this continuation.
+
+
+## InitInstance archive bootstrap: detail.zrd and zbd\zrdr.zbd (2026-12-21)
+
+Static disassembly of the path after the video-media probe shows the next archive bootstrap dependency:
+
+- At 0x0042e7ea, InitInstance enters its resource/bootstrap sequence. It calls the OS-version helper at 0x0040c370, initializes internal containers, registers the zbd extension, and registers the relative search path ..\data\common\zrdr.
+- At 0x0042e871, it calls 0x00407700. That helper first asks the archive/resource manager for detail.zrd.
+- If that lookup fails, InitInstance calls 0x0048d210 at 0x0042e87a with EDX=1 and ECX pointing to the NUL-terminated path zbd\zrdr.zbd (0x004dcb4c).
+- 0x0048d210 creates an archive object and calls 0x004a61d0 to open the supplied path. The file helper uses KERNEL32!CreateFileA (IAT 0x004cc130), GetFileSize (0x004cc14c), SetFilePointer (0x004cc144), ReadFile (0x004cc134), and CloseHandle (0x004cc0e4) to validate/read the archive header and contents.
+- On successful archive registration, InitInstance calls 0x00407700 again. The manager can then resolve detail.zrd from its registered archive set. If this second lookup still fails, the guest builds the resource-0x901 diagnostic and exits through its error path.
+
+The runtime already implements the required file and CRT providers. The regression recoil_initinstance_imports_have_explicit_providers now also guards the nested archive-loader dependencies: GetVersionExA, FreeLibrary, CreateFileA, ReadFile, CloseHandle, SetFilePointer, GetFileSize, _splitpath, _strdup, strtok, realloc, malloc, and free. These were provider-inventory additions; they do not claim those paths have executed successfully.
+
+### Asset layout expected by the retail code
+
+The retail path literal is zbd\zrdr.zbd, so with the current asset_root mapping the archive should be available at:
+
+- payload directory / zbd / zrdr.zbd
+- payload directory / Video / intro_01.avi
+- payload directory / messages.dll
+
+The uploaded standalone zrdr.zbd file should be placed under the zbd directory in the game asset tree; merely placing it beside the executable does not satisfy the literal guest path. The case-insensitive host resolver now allows the uppercase Video directory from Video.tar.gz to satisfy the lowercase guest video path. The archive file itself is opened through the same case-insensitive asset path resolver.
+
+**Evidence boundary:** this is static disassembly and source inspection only. The archive open/read provider path has not been executed in the guest. No claim is made that detail.zrd was found, that zrdr.zbd was accepted, or that InitInstance returned TRUE.
