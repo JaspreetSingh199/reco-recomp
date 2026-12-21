@@ -81,3 +81,23 @@ The retail MFC42 is a strong first candidate for `--module MFC42.DLL=/path/to/mf
 - CI: NOT RUN, per user instruction.
 
 No boot success is claimed.
+
+
+## Preferred image bases and mapping geometry
+
+The following PE headers were read from the extracted binaries. These are preferred image bases and SizeOfImage values, not proof that the current runtime successfully maps or initializes these modules:
+
+| Image | Preferred base | SizeOfImage | Preferred VA interval |
+|---|---:|---:|---:|
+| Recoil.exe | `0x00400000` | `0x003c9000` | `0x00400000–0x007c9000` |
+| MFC42.DLL | `0x5f400000` | `0x000ed000` | `0x5f400000–0x5f4ed000` |
+| DPLAYX.DLL | `0x5e080000` | `0x00037000` | `0x5e080000–0x5e0b7000` |
+| DINPUT.DLL | `0x70000000` | `0x0002e000` | `0x70000000–0x7002e000` |
+| MSVCRT.DLL | `0x78000000` | `0x00048000` | `0x78000000–0x78048000` |
+| MSVCP50.DLL | `0x780c0000` | `0x0008d000` | `0x780c0000–0x7814d000` |
+| WS2_32.DLL | `0x7a000000` | `0x00012000` | `0x7a000000–0x7a012000` |
+| A3DAPI.DLL | `0x10000000` | `0x00035000` | `0x10000000–0x10035000` |
+| DDRAW.DLL | `0xbaaa0000` | `0x00053000` | `0xbaaa0000–0xbaaa53000` |
+| DSOUND.DLL | `0xbeaf0000` | `0x00024000` | `0xbeaf0000–0xbeaf24000` |
+
+These preferred intervals are mutually non-overlapping in the sampled set and do not overlap Recoil.exe. This is encouraging for the current fixed-base native-module loader, which does not yet perform general base relocations. The complete module set and every additional dependency must still be checked before mapping. The interval endpoints above are exclusive.
