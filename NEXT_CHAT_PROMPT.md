@@ -3296,3 +3296,8 @@ Commit 5ff8d1957336576ccb575d7ed3f2b80da8b0544b adds a `MFC_CURRENT_APP_STATE` t
 ## Callback target ownership classification (2026-12-21)
 
 Commit 92fc2e53581309380f52f5997bf8aff943cc3e70 changes callback trace labels to MFC_APP_CALLBACK_* and classifies each target as Recoil.exe, MFC42.dll, or other using mapped image intervals. Do not assume +0x8c is a Recoil override: it may be inherited MFC CWinApp::InitApplication. The first Recoil-owned application callback is the earliest phase whose target resolves inside Recoil.exe; inspect InitApplication, InitInstance and Run independently. Commit e386af3c44d2c79236254205e0ecea15e2b74fb3 documents this distinction.
+
+
+## MFC startup resource fallback audit (2026-12-21)
+
+MFC helper 0x5f402b7d requests RT_STRING type 6, block 3585, for string ID 0xe000. Recoil.exe has only RT_STRING block 13 and lacks 3585. Exact retail MFC42 has 43 RT_STRING blocks and includes block 3585 (62 bytes); requested index 0 is empty. Helper first tries current app resource handle then traverses MFC resource-handle chain. Current KernelFindResourceA/UserLoadStringA providers parse resources from the passed mapped module base, so they can service either Recoil.exe or MFC42 once mapped. Exact live fallback-chain selection remains unexecuted. Details in runtime/docs/RETAIL_RUNTIME_BUNDLE.md.
