@@ -3126,30 +3126,45 @@ impl Cpu {
                         let object = self.state.ecx;
                         let vtable = self.state.eax;
                         let callback = self.read_mem(mapped, vtable.wrapping_add(0x8c), 4)?;
+                        let callback_image = match callback {
+                            0x0040_0000..=0x007c_8fff => "Recoil.exe",
+                            0x5f40_0000..=0x5f4e_cfff => "MFC42.dll",
+                            _ => "other",
+                        };
                         mfc_app_callback = Some((object, callback, 0x5f40_8773, "InitApplication"));
                         mfc_app_callback_entered = false;
                         eprintln!(
-                            "RECOIL_APP_CALLBACK_DISPATCH name=InitApplication object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} slot=+0x8c"
+                            "MFC_APP_CALLBACK_DISPATCH name=InitApplication image={callback_image} object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} slot=+0x8c"
                         );
                     }
                     0x5f40_877b => {
                         let object = self.state.ecx;
                         let vtable = self.state.eax;
                         let callback = self.read_mem(mapped, vtable.wrapping_add(0x58), 4)?;
+                        let callback_image = match callback {
+                            0x0040_0000..=0x007c_8fff => "Recoil.exe",
+                            0x5f40_0000..=0x5f4e_cfff => "MFC42.dll",
+                            _ => "other",
+                        };
                         mfc_app_callback = Some((object, callback, 0x5f40_877e, "InitInstance"));
                         mfc_app_callback_entered = false;
                         eprintln!(
-                            "RECOIL_APP_CALLBACK_DISPATCH name=InitInstance object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} slot=+0x58"
+                            "MFC_APP_CALLBACK_DISPATCH name=InitInstance image={callback_image} object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} slot=+0x58"
                         );
                     }
                     0x5f40_8786 => {
                         let object = self.state.ecx;
                         let vtable = self.state.eax;
                         let callback = self.read_mem(mapped, vtable.wrapping_add(0x5c), 4)?;
+                        let callback_image = match callback {
+                            0x0040_0000..=0x007c_8fff => "Recoil.exe",
+                            0x5f40_0000..=0x5f4e_cfff => "MFC42.dll",
+                            _ => "other",
+                        };
                         mfc_app_callback = Some((object, callback, 0x5f40_8789, "Run"));
                         mfc_app_callback_entered = false;
                         eprintln!(
-                            "RECOIL_APP_CALLBACK_DISPATCH name=Run object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} slot=+0x5c"
+                            "MFC_APP_CALLBACK_DISPATCH name=Run image={callback_image} object={object:#010x} vtable={vtable:#010x} callback={callback:#010x} slot=+0x5c"
                         );
                     }
                     _ => {}
@@ -3158,12 +3173,17 @@ impl Cpu {
                     if !mfc_app_callback_entered && callback != 0 && before_eip == callback {
                         mfc_app_callback_entered = true;
                         let vtable = self.read_mem(mapped, object, 4).unwrap_or(0);
+                        let callback_image = match callback {
+                            0x0040_0000..=0x007c_8fff => "Recoil.exe",
+                            0x5f40_0000..=0x5f4e_cfff => "MFC42.dll",
+                            _ => "other",
+                        };
                         eprintln!(
-                            "RECOIL_APP_{phase}_ENTER object={object:#010x} vtable={vtable:#010x} callback={callback:#010x}"
+                            "MFC_APP_CALLBACK_ENTER name={phase} image={callback_image} object={object:#010x} vtable={vtable:#010x} callback={callback:#010x}"
                         );
                     } else if mfc_app_callback_entered && before_eip == return_eip {
                         eprintln!(
-                            "RECOIL_APP_{phase}_RETURN object={object:#010x} callback={callback:#010x} eax={:#010x}",
+                            "MFC_APP_CALLBACK_RETURN name={phase} object={object:#010x} callback={callback:#010x} eax={:#010x}",
                             self.state.eax
                         );
                         mfc_app_callback = None;
