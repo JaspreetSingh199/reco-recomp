@@ -4579,3 +4579,14 @@ No CI was run. All commits in this section retain `[skip ci]`. Never touch `main
 - Startup-loop doc commit: `1f9c3fe1c45bfabf5887577ae5a251e21fa626ef` — documented the optional joystick `EnumDevices` callback path at `0x00471e40`. The headless provider deliberately reports no joystick; `0x00471b50` records that optional flag and continues.
 - The current branch head before this handoff refresh was `1f9c3fe1c45bfabf5887577ae5a251e21fa626ef`. Refresh the branch head before further work.
 - The DirectInput implementation and tests are remote commits only. No formatting, compilation, unit tests, CI, or retail execution have been run by this assistant.
+
+
+### Game Start initializer static call-order follow-up
+
+- Startup-loop doc commit `1fd9f053c51c28b33e81d187053547a5f60130fd` maps the static helper sequence inside `0x00442a50` and notes it ends with `EAX=1` / `ret 4`. This is static disassembly only, not an observed execution.
+- Correction commit `8c2db08e05112076bcc5abf980996f4cbd8cdece` fixes the conditional helper address: it is `0x00470670`, guarded by `[0x0056bbe8] == 2`.
+- `0x004a5670` is a file/environment/log setup helper. Its observed imports include GetTempPathA, freopen, fprintf, fflush, GetLogicalDriveStringsA, GetDriveTypeA and _stat; these have registered runtime providers. The caller logs the result but does not branch on it.
+- `0x004b1090` conditionally calls timer-manager wrapper `0x004bffe0` only if global `0x004e42ec` is nonzero. Its runtime value and timer delivery remain unverified.
+- The next meaningful validation remains a local run with injected Game Start command `0x68`, DirectInput trace enabled, and EIP/control-flow traces. Do not claim the callback returned merely because the static body ends in `return 1`.
+
+**Current branch head before this handoff refresh:** `8c2db08e05112076bcc5abf980996f4cbd8cdece`.
