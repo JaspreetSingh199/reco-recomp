@@ -3541,3 +3541,30 @@ This independently corroborates that the exact retail CRT starts its process-glo
 The evidence is recorded in `runtime/docs/RETAIL_RUNTIME_BUNDLE.md` (commit `28d2c501345d996ed070ad6adaa548ea427b9f6b`).
 
 Next static task remains: identify the MFC42 per-DLL onexit begin/end global addresses and verify the actual three stack arguments at each `__dllonexit` callsite. If the cabinet extraction metadata cannot be decoded safely in this environment, keep the exact MFC callsite question open rather than guessing. No Rust build/test, guest execution, or CI was run.
+
+
+## Exact retail MFC42 __dllonexit arguments and preallocated table resolved (2026-12-21)
+
+The MFC42 member was extracted from the supplied InstallShield `data1.cab` using the cabinet's version-0 descriptor layout and chunked raw-DEFLATE format. Exact member identity:
+- File descriptor index 160; expanded size `0xe5910`; compressed size `0x75d17`; data offset `0x266a10e`; 92 chunks.
+- SHA-256 `f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1`.
+- PE image base `0x5f400000`; entrypoint `0x5f406c92`; SizeOfImage `0xed000`.
+
+Exact MFC42 disassembly findings:
+1. CRT attach helper `0x5f406f4b`, process-attach branch at `0x5f406f8b), calls the MSVCRT `malloc` IAT slot `0x5f4cf148` with size `0x80`.
+2. It stores the returned table base at `0x5f4cefd8`, writes a zero first slot, then stores the same base at `0x5f4cefd4`. Therefore `0x5f4cefd8` is the begin-pointer global and `0x5f4cefd4` is the end/next-free pointer global; initially both point to the 0x80-byte allocation.
+3. It calls MFC's `_initterm` wrapper `0x5f407709` with range `0x5f4c8000..0x5f4c8100`.
+4. Registration wrapper `0x5f407738` reads callback from `[esp+4]`, pushes `0x5f4cefd4`, then `0x5f4cefd8`, then callback, and calls `0x5f40775d`, a thunk to IAT slot `0x5f4cf018` (`MSVCRT.dll!__dllonexit`).
+5. Cdecl argument order is exactly: arg1 callback, arg2 `&0x5f4cefd8` (begin pointer), arg3 `&0x5f4cefd4` (end pointer).
+6. Both globals are inside MFC42's writable `.data` virtual zero-fill tail (section VA `0xc8000`, VirtualSize `0x6fdc`, raw size `0x3e00`; global RVAs `0x8efd8` and `0x8efd4`).
+
+Important correction to the prior hypothesis: **MFC42's actual process-attach path does not begin with a null onexit pair.** It explicitly allocates 0x80 bytes and sets begin=end before running the 63-entry initializer table. The empty-pair provider case remains correct and useful for other CRT users; MSVCRT's own process-global `_onexit` begin/end globals are confirmed zero-filled. MFC's normal registration path uses the preallocated 0x80-byte table, then the retail +0x10 growth rule if full.
+
+A targeted regression models the exact MFC sequence through the providers: `malloc(0x80)`, set begin/end to the returned base, call `__dllonexit(callback, &begin, &end)`, and assert no reallocation, callback storage, and end advancement. Source commits:
+- `c94d36ec23bb422169a27697abdac20262b905c1` — add the MFC-style provider regression.
+- `3febcd4780404ed3d20a4f04f2271683024eba6f` — keep one `CrtState` across malloc and registration in the regression.
+- `95aecdb57b2af2ddbe4440f5169fc3f472f2b036` — record exact MFC onexit evidence in `runtime/docs/RETAIL_RUNTIME_BUNDLE.md`.
+
+This resolves the static MFC per-DLL onexit globals and call argument order. It does not prove the actual DllMain path executes or that all 63 initializer callbacks complete. No Rust formatting, compilation, tests, guest execution, or CI was run. CI remains stopped.
+
+Next: continue static audit of the MFC DllMain/CRT attach path before AfxWinMain, including the exact post-`_initterm` return path and all required providers. Then, when local machine access is available, run the controlled guest trace with `RECOIL_API_TRACE=1` and `RECOIL_MFC_TRACE=1`; no first Recoil callback or boot claim until observed.
