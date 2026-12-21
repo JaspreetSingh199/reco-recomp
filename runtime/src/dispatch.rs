@@ -114,6 +114,7 @@ pub enum InternalProvider {
     KernelGetStartupInfoA,
     KernelGetModuleHandleA,
     KernelSetErrorMode,
+    KernelExitProcess,
     KernelGetModuleFileNameA,
     KernelGetSystemDirectoryA,
     KernelGetCommandLineA,
@@ -256,6 +257,7 @@ pub enum InternalProvider {
     UserGetSystemMetrics,
     UserGetClassInfoA,
     UserRegisterClassA,
+    UserUnregisterClassA,
     UserSetRectEmpty,
     UserSetRect,
     UserCopyRect,
@@ -3214,6 +3216,9 @@ pub enum DispatchError {
     PureVirtualCall {
         return_address: u32,
     },
+    GuestProcessExit {
+        exit_code: u32,
+    },
     GuestIo(String),
     UnimplementedProvider(ImportIdentity),
     UnknownProviderTarget(u32),
@@ -4153,6 +4158,9 @@ impl GuestCallRegistry {
                 crt.error_mode = frame.arguments[0];
                 Ok(ProviderReturn::U32(previous))
             }
+            InternalProvider::KernelExitProcess => Err(DispatchError::GuestProcessExit {
+                exit_code: frame.arguments[0],
+            }),
             InternalProvider::KernelGetModuleFileNameA => {
                 let module = frame.arguments[0];
                 let buffer = frame.arguments[1];
@@ -5032,6 +5040,43 @@ impl GuestCallRegistry {
                     atom
                 };
                 Ok(ProviderReturn::U32(atom))
+            }
+            InternalProvider::UserUnregisterClassA => {
+                let class_pointer = frame.arguments[0];
+                let instance = frame.arguments[1];
+                if class_pointer == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let class_name = if class_pointer <= 0xffff {
+                    crt.window_classes
+                        .iter()
+                        .find_map(|(name, class)| {
+                            (class.atom == class_pointer && class.instance == instance)
+                                .then(|| name.clone())
+                        })
+                } else {
+                    let requested = read_guest_ascii(io, class_pointer)?;
+                    crt.window_classes
+                        .keys()
+                        .find(|name| name.eq_ignore_ascii_case(&requested))
+                        .cloned()
+                };
+                let Some(class_name) = class_name else {
+                    return Ok(ProviderReturn::U32(0));
+                };
+                let Some(class) = crt.window_classes.get(&class_name) else {
+                    return Ok(ProviderReturn::U32(0));
+                };
+                if class.instance != instance
+                    || crt
+                        .window_class
+                        .values()
+                        .any(|active| active.eq_ignore_ascii_case(&class_name))
+                {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                crt.window_classes.remove(&class_name);
+                Ok(ProviderReturn::U32(1))
             }
             InternalProvider::KernelLoadLibraryA => {
                 let pointer = frame.arguments[0];
@@ -9095,6 +9140,12 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
             InternalProvider::UserRegisterClassA,
         ),
         (
+            "UnregisterClassA",
+            0x7ffe_0428u32,
+            2usize,
+            InternalProvider::UserUnregisterClassA,
+        ),
+        (
             "SetRectEmpty",
             0x7ffe_01f4u32,
             1usize,
@@ -9917,6 +9968,12 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
             InternalProvider::KernelSetErrorMode,
         ),
         (
+            "ExitProcess",
+            0x7ffe_0424u32,
+            1usize,
+            InternalProvider::KernelExitProcess,
+        ),
+        (
             "GetModuleFileNameA",
             0x7ffe_0154u32,
             3usize,
@@ -10168,6 +10225,117 @@ mod tests {
                 return_address: 0x0044_29e2,
             }
         );
+    }
+
+    #[test]
+    fn recoil_initinstance_imports_have_explicit_providers() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_crt(&mut registry).unwrap();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        register_bootstrap_user32(&mut registry).unwrap();
+        register_bootstrap_gdi32(&mut registry).unwrap();
+
+        let expected = [
+            ("USER32.dll", "LoadIconA", InternalProvider::UserLoadIconA),
+            ("USER32.dll", "LoadCursorA", InternalProvider::UserLoadCursorA),
+            ("USER32.dll", "UnregisterClassA", InternalProvider::UserUnregisterClassA),
+            ("GDI32.dll", "CreateSolidBrush", InternalProvider::GdiCreateSolidBrush),
+            ("MSVCRT.dll", "sprintf", InternalProvider::CrtSprintf),
+            ("KERNEL32.dll", "OutputDebugStringA", InternalProvider::KernelOutputDebugStringA),
+            ("KERNEL32.dll", "GetLastError", InternalProvider::KernelGetLastError),
+            ("KERNEL32.dll", "FormatMessageA", InternalProvider::KernelFormatMessageA),
+            ("KERNEL32.dll", "LocalFree", InternalProvider::KernelLocalFree),
+            ("KERNEL32.dll", "ExitProcess", InternalProvider::KernelExitProcess),
+        ];
+        for (module, symbol, implementation) in expected {
+            let identity = ImportIdentity::new(module, ImportSymbol::Name(symbol.into()));
+            let registration = registry
+                .registration(&identity)
+                .unwrap_or_else(|| panic!("missing Recoil InitInstance provider: {module}!{symbol}"));
+            assert_eq!(
+                registration.implementation, implementation,
+                "wrong Recoil InitInstance provider for {module}!{symbol}"
+            );
+        }
+    }
+
+    #[test]
+    fn unregister_class_a_refuses_live_windows_then_removes_class() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let identity =
+            ImportIdentity::new("USER32.dll", ImportSymbol::Name("UnregisterClassA".into()));
+        let target = registry.target_address(&identity).unwrap();
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x200],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        io.write_bytes(0x80, b"RecoilClass\\0").unwrap();
+        let mut crt = CrtState::default();
+        crt.window_classes.insert(
+            "RecoilClass".into(),
+            WindowClass {
+                atom: 0xc001,
+                wnd_proc: 0x0040_1000,
+                instance: 0x0040_0000,
+                cursor: 0,
+                icon: 0,
+                background: 0,
+                style: 0,
+            },
+        );
+        crt.window_class.insert(0x7000_0000, "RecoilClass".into());
+        let frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![0x80, 0x0040_0000],
+        };
+
+        let live_result = registry
+            .invoke_with_io(&identity, target, &frame, &mut crt, &mut io)
+            .unwrap();
+        assert_eq!(live_result, ProviderReturn::U32(0));
+        assert!(crt.window_classes.contains_key("RecoilClass"));
+
+        crt.window_class.remove(&0x7000_0000);
+        let result = registry
+            .invoke_with_io(&identity, target, &frame, &mut crt, &mut io)
+            .unwrap();
+        assert_eq!(result, ProviderReturn::U32(1));
+        assert!(!crt.window_classes.contains_key("RecoilClass"));
+    }
+
+    #[test]
+    fn exit_process_reports_guest_exit_code_without_exiting_host() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity =
+            ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name("ExitProcess".into()));
+        let target = registry.target_address(&identity).unwrap();
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x100],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        let frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![0x1234],
+        };
+
+        let error = registry
+            .invoke_with_io(
+                &identity,
+                target,
+                &frame,
+                &mut CrtState::default(),
+                &mut io,
+            )
+            .unwrap_err();
+        assert_eq!(error, DispatchError::GuestProcessExit { exit_code: 0x1234 });
     }
 
     #[test]
