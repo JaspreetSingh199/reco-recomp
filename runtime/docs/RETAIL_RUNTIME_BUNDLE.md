@@ -116,3 +116,19 @@ Static disassembly of the exact extracted `Recoil.exe` identifies the first fram
 The call graph strongly identifies ordinal `#1576` as the MFC WinMain dispatcher (AfxWinMain-style path). This is an analysis of the exact retail binary, not an assumption based only on the ordinal number. It means the first important native-code execution after CRT setup is the real MFC framework, which in turn calls back into the guest `CWinApp` object through its vtable. Therefore, successfully mapping/binding MFC42 is necessary but not sufficient: the guest application object's vtable methods and all MFC APIs they reach must also be executable in the runtime.
 
 The current Rust `boot-probe` command has a native-module loading path that can bind primary executable ordinal imports to native guest export addresses. Its implementation is not compiled or executed in this container, so the call chain above is static-only.
+
+
+
+## First MFC dispatcher dependency cross-check
+
+The MFC42 import slots reached in the first dispatcher path were cross-checked against current bootstrap registrations:
+
+| Retail MFC42 import | Role in inspected path | Current runtime provider |
+|---|---|---|
+| SetErrorMode at MFC IAT 0x5f4cf2ac | MFC startup helper | Registered in bootstrap KERNEL32 |
+| GetModuleFileNameA at 0x5f4cf198 | Reads module path during MFC startup | Registered in bootstrap KERNEL32 |
+| _mbsrchr at 0x5f4cf0d8 | MFC path/string helper | Registered in bootstrap MSVCRT as CrtMbsRchr |
+
+The broader retail MFC42 import table contains functions that are not currently registered and will therefore be represented by the runtime's unimplemented-import traps. Examples include CreateSemaphoreA, WaitForMultipleObjects, GetPrivateProfileStringA, _beginthreadex, _except_handler3, and __dllonexit. This is not yet proof that the first AfxWinMain path calls them; it identifies likely later compatibility work. The current design is appropriately fail-closed: a missing provider must stop visibly rather than silently pretending to implement the API.
+
+The MFC42 dispatcher at ordinal #1576 uses the SetErrorMode import, calls internal MFC startup, and then dispatches through the guest application vtable. The first game-specific vtable method and its imports should be audited before treating the native MFC mapping as sufficient.
