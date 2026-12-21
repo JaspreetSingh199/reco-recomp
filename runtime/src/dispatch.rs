@@ -15655,6 +15655,49 @@ mod injected_command_tests {
         assert!(gdi_text_metrics(&crt, 0xdead).is_none());
     }
     #[test]
+    fn directinput_provider_registration_uses_retail_stack_arity() {
+        let mut registry = GuestCallRegistry::default();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DINPUT.dll",
+            ImportSymbol::Name("DirectInputCreateA".into()),
+        );
+        let registration = registry
+            .resolve_iat_target(&identity, 0x7ffe_0380)
+            .unwrap();
+        assert!(matches!(
+            registration.convention,
+            CallingConvention::Stdcall { argument_count: 4 }
+        ));
+        for index in 0..DINPUT_INTERFACE_METHOD_COUNT {
+            let (registration, _) = registry
+                .resolve_by_target(GuestFunctionAddress(
+                    dinput_interface_method_provider_address(index),
+                ))
+                .unwrap();
+            assert_eq!(
+                registration.convention,
+                CallingConvention::Stdcall {
+                    argument_count: dinput_interface_method_argument_count(index)
+                }
+            );
+        }
+        for index in 0..DINPUT_DEVICE_METHOD_COUNT {
+            let (registration, _) = registry
+                .resolve_by_target(GuestFunctionAddress(
+                    dinput_device_method_provider_address(index),
+                ))
+                .unwrap();
+            assert_eq!(
+                registration.convention,
+                CallingConvention::Stdcall {
+                    argument_count: dinput_device_method_argument_count(index)
+                }
+            );
+        }
+    }
+
+    #[test]
     fn directinput_headless_keyboard_mouse_and_empty_poll_are_supported() {
         let mut io = DdrawTestIo::new(0x1000);
         let mut crt = CrtState::default();
@@ -15706,6 +15749,48 @@ mod injected_command_tests {
         );
         assert_eq!(crt.dinput.devices[&keyboard].data_size, 0x100);
 
+        let mut property_bytes = [0u8; 20];
+        property_bytes[0..4].copy_from_slice(&20u32.to_le_bytes());
+        property_bytes[4..8].copy_from_slice(&16u32.to_le_bytes());
+        property_bytes[16..20].copy_from_slice(&16u32.to_le_bytes());
+        io.write_bytes(0x480, &property_bytes).unwrap();
+        let set_buffer_size = GuestCallFrame {
+            return_address: 0,
+            ecx: keyboard,
+            argument_base: 0,
+            arguments: vec![keyboard, 1, 0x480],
+        };
+        assert_eq!(
+            dinput_device_method(6, &set_buffer_size, &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(DI_OK)
+        );
+        assert_eq!(crt.dinput.devices[&keyboard].buffer_size, 16);
+
+        let set_cooperative = GuestCallFrame {
+            return_address: 0,
+            ecx: keyboard,
+            argument_base: 0,
+            arguments: vec![keyboard, 0x1234, 0x0a],
+        };
+        assert_eq!(
+            dinput_device_method(13, &set_cooperative, &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(DI_OK)
+        );
+        assert_eq!(crt.dinput.devices[&keyboard].cooperative_window, 0x1234);
+        assert_eq!(crt.dinput.devices[&keyboard].cooperative_flags, 0x0a);
+
+        let acquire = GuestCallFrame {
+            return_address: 0,
+            ecx: keyboard,
+            argument_base: 0,
+            arguments: vec![keyboard],
+        };
+        assert_eq!(
+            dinput_device_method(7, &acquire, &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(DI_OK)
+        );
+        assert!(crt.dinput.devices[&keyboard].acquired);
+
         let count_pointer = 0x500;
         io.write_u32(count_pointer, 12).unwrap();
         let get_data = GuestCallFrame {
@@ -15745,6 +15830,19 @@ mod injected_command_tests {
         );
         assert_eq!(io.read_u32(0x724).unwrap(), mouse);
         assert_eq!(io.read_u32(mouse + 4).unwrap(), 2);
+
+        io.write_bytes(0x740, &[0xaa; 16]).unwrap();
+        let get_state = GuestCallFrame {
+            return_address: 0,
+            ecx: mouse,
+            argument_base: 0,
+            arguments: vec![mouse, 16, 0x740],
+        };
+        assert_eq!(
+            dinput_device_method(9, &get_state, &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(DI_OK)
+        );
+        assert_eq!(io.read_bytes(0x740, 16).unwrap(), vec![0; 16]);
 
         let poll = GuestCallFrame {
             return_address: 0,
