@@ -4765,3 +4765,12 @@ The opt-in DirectDraw method trace also had its method-name lookup corrected to 
 - Raw Blt copies should be checked for source/destination format compatibility when the retail path creates multiple surfaces.
 
 Next local validation must run `cargo fmt --check`, `cargo test --all-targets`, and `cargo build --release` before using the opt-in DirectDraw trace. Do not run CI; keep `[skip ci]`.
+
+
+## Latest static review correction — 2026-12-21
+
+**Latest code commit:** `b2eec2bbb6b605e9833ebf41856571c5463aec5f`.
+
+During manual type review of the new pixel-format parser, a stale fallback assignment to an immutable local `bpp` was identified and removed. The parser always initializes a nonzero `DdrawPixelFormat` from the display depth before optionally replacing it with a valid descriptor pixel format, so the old zero-depth fallback was redundant. This is a static source correction only; the Rust compiler has not been run.
+
+Before any further implementation, review the current `runtime/src/dispatch.rs` diff from the latest branch head as a whole. In particular, confirm all `DdrawSurface` constructors, `ddraw_surface_descriptor` tuple consumers, and `ddraw_write_desc_fields` callsites were updated consistently. Then run local `cargo fmt --check`, `cargo test --all-targets`, and `cargo build --release` when the user's PC is available. CI remains prohibited for this pass.
