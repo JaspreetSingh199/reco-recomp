@@ -2480,3 +2480,17 @@ Source commits `685467b` and `d916173` correct the CPU trace labels and add expl
 - Run #138 (`50733876604`), commit `d916173`: 89 passed, 0 failed; format check and release build passed.
 
 The source trace now distinguishes the manager's actual event pointer from the game-state ZBD-files boolean. Do not interpret `0x004f0da0` as a pointer.
+
+
+### Mission 1 resources found in the supplied archives
+
+A static raw-string inspection of the actual uploaded packs confirms the expected Mission 1 resources are present:
+
+- `gamez.zbd`: `M1`, `world1`, `window1`, `camera1`, `display`.
+- `anim.zbd`: `..\\data\\m1\\zrdr\\anim.zrd`, `start_single_m1.zrd`, plus many M1 animation/model paths.
+- `zrdr.zbd`: `anim.zrd`, `pickup.zrd`, `StartAnims.zrd`, `objectives.zrd`, and objective/message IDs such as `MSG_M1_O1_SUMMARY), `MSG_M1_O1_OBJ), and `MSG_M1_O1_COMP).
+- All five supplied texture packs contain the `M1` group marker at directory offset `0x2026), consistent with the known shared texture-name directory.
+
+The exact offsets in `gamez.zbd`: `M1=0x104`, `world1=0x1b3d54`, `window1=0x1b3e18`, `camera1=0x1b3edc), `display=0x1b3fa0`.
+
+The archive strings confirm that the expected Mission 1 resources exist in the supplied packs, but actual guest path resolution and resource-open success remain unverified until the local run with `RECOIL_FILE_TRACE=1`.
