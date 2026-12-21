@@ -7122,340 +7122,340 @@ impl GuestCallRegistry {
                     );
                 }
                 match index {
-                0 => {
-                    let this = frame.arguments[0];
-                    let riid_pointer = frame.arguments[1];
-                    let output = frame.arguments[2];
-                    if riid_pointer == 0 || output == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    let riid = io
-                        .read_bytes(riid_pointer, 16)
-                        .map_err(DispatchError::GuestIo)?;
-                    if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
-                        eprintln!(
-                            "DDRAW_QUERY_INTERFACE this={this:#010x} iid={riid:02x?} output={output:#010x}"
-                        );
-                    }
-                    let iid_unknown: [u8; 16] =
-                        [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
-                    let iid_ddraw1: [u8; 16] = [
-                        0x80, 0xdb, 0x14, 0x6c, 0x33, 0xa7, 0xce, 0x11, 0xa5, 0x21, 0x00, 0x20,
-                        0xaf, 0x0b, 0xe5, 0x60,
-                    ];
-                    let iid_ddraw2: [u8; 16] = [
-                        0xe0, 0xf3, 0xa6, 0xb3, 0x43, 0x2b, 0xcf, 0x11, 0xa2, 0xde, 0x00, 0xaa,
-                        0x00, 0xb9, 0x33, 0x56,
-                    ];
-                    if riid.as_slice() == iid_ddraw2.as_slice() {
-                        let existing = crt
-                            .ddraw
-                            .views
-                            .iter()
-                            .find(|(_, base)| **base == this)
-                            .map(|(view, _)| *view);
-                        let view = if let Some(view) = existing {
-                            let count = io.read_u32(view + 4).map_err(DispatchError::GuestIo)?;
-                            io.write_u32(view + 4, count.saturating_add(1))
-                                .map_err(DispatchError::GuestIo)?;
-                            view
-                        } else {
-                            let entries: Vec<u32> = (0..DDRAW_METHOD_COUNT)
-                                .map(ddraw2_method_provider_address)
-                                .collect();
-                            let vtable = ddraw_create_vtable(io, &entries)?;
-                            let view = io.allocate(8).map_err(DispatchError::GuestIo)?;
-                            io.write_u32(view, vtable).map_err(DispatchError::GuestIo)?;
-                            io.write_u32(view + 4, 1).map_err(DispatchError::GuestIo)?;
-                            let base_count =
-                                io.read_u32(this + 4).map_err(DispatchError::GuestIo)?;
-                            io.write_u32(this + 4, base_count.saturating_add(1))
-                                .map_err(DispatchError::GuestIo)?;
-                            crt.ddraw.views.insert(view, this);
-                            view
-                        };
-                        io.write_u32(output, view).map_err(DispatchError::GuestIo)?;
-                        if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
-                            eprintln!(
-                                "DDRAW_QUERY_INTERFACE_RESULT iid={riid:02x?} supported=IDirectDraw2 view={view:#010x} result=DD_OK"
-                            );
+                    0 => {
+                        let this = frame.arguments[0];
+                        let riid_pointer = frame.arguments[1];
+                        let output = frame.arguments[2];
+                        if riid_pointer == 0 || output == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
                         }
-                        Ok(ProviderReturn::U32(DD_OK))
-                    } else if riid.as_slice() == iid_unknown.as_slice()
-                        || riid.as_slice() == iid_ddraw1.as_slice()
-                    {
-                        let count = io.read_u32(this + 4).map_err(DispatchError::GuestIo)?;
-                        io.write_u32(this + 4, count.saturating_add(1))
+                        let riid = io
+                            .read_bytes(riid_pointer, 16)
                             .map_err(DispatchError::GuestIo)?;
-                        io.write_u32(output, this).map_err(DispatchError::GuestIo)?;
                         if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
                             eprintln!(
-                                "DDRAW_QUERY_INTERFACE_RESULT iid={riid:02x?} supported=IUnknown-or-IDirectDraw view={this:#010x} result=DD_OK"
+                                "DDRAW_QUERY_INTERFACE this={this:#010x} iid={riid:02x?} output={output:#010x}"
                             );
+                        }
+                        let iid_unknown: [u8; 16] =
+                            [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+                        let iid_ddraw1: [u8; 16] = [
+                            0x80, 0xdb, 0x14, 0x6c, 0x33, 0xa7, 0xce, 0x11, 0xa5, 0x21, 0x00, 0x20,
+                            0xaf, 0x0b, 0xe5, 0x60,
+                        ];
+                        let iid_ddraw2: [u8; 16] = [
+                            0xe0, 0xf3, 0xa6, 0xb3, 0x43, 0x2b, 0xcf, 0x11, 0xa2, 0xde, 0x00, 0xaa,
+                            0x00, 0xb9, 0x33, 0x56,
+                        ];
+                        if riid.as_slice() == iid_ddraw2.as_slice() {
+                            let existing = crt
+                                .ddraw
+                                .views
+                                .iter()
+                                .find(|(_, base)| **base == this)
+                                .map(|(view, _)| *view);
+                            let view = if let Some(view) = existing {
+                                let count = io.read_u32(view + 4).map_err(DispatchError::GuestIo)?;
+                                io.write_u32(view + 4, count.saturating_add(1))
+                                    .map_err(DispatchError::GuestIo)?;
+                                view
+                            } else {
+                                let entries: Vec<u32> = (0..DDRAW_METHOD_COUNT)
+                                    .map(ddraw2_method_provider_address)
+                                    .collect();
+                                let vtable = ddraw_create_vtable(io, &entries)?;
+                                let view = io.allocate(8).map_err(DispatchError::GuestIo)?;
+                                io.write_u32(view, vtable).map_err(DispatchError::GuestIo)?;
+                                io.write_u32(view + 4, 1).map_err(DispatchError::GuestIo)?;
+                                let base_count =
+                                    io.read_u32(this + 4).map_err(DispatchError::GuestIo)?;
+                                io.write_u32(this + 4, base_count.saturating_add(1))
+                                    .map_err(DispatchError::GuestIo)?;
+                                crt.ddraw.views.insert(view, this);
+                                view
+                            };
+                            io.write_u32(output, view).map_err(DispatchError::GuestIo)?;
+                            if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                                eprintln!(
+                                    "DDRAW_QUERY_INTERFACE_RESULT iid={riid:02x?} supported=IDirectDraw2 view={view:#010x} result=DD_OK"
+                                );
+                            }
+                            Ok(ProviderReturn::U32(DD_OK))
+                        } else if riid.as_slice() == iid_unknown.as_slice()
+                            || riid.as_slice() == iid_ddraw1.as_slice()
+                        {
+                            let count = io.read_u32(this + 4).map_err(DispatchError::GuestIo)?;
+                            io.write_u32(this + 4, count.saturating_add(1))
+                                .map_err(DispatchError::GuestIo)?;
+                            io.write_u32(output, this).map_err(DispatchError::GuestIo)?;
+                            if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                                eprintln!(
+                                    "DDRAW_QUERY_INTERFACE_RESULT iid={riid:02x?} supported=IUnknown-or-IDirectDraw view={this:#010x} result=DD_OK"
+                                );
+                            }
+                            Ok(ProviderReturn::U32(DD_OK))
+                        } else {
+                            if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                                eprintln!(
+                                    "DDRAW_QUERY_INTERFACE_RESULT iid={riid:02x?} supported=false result=E_NOINTERFACE"
+                                );
+                            }
+                            Ok(ProviderReturn::U32(0x8000_4002))
+                        }
+                    }
+                    1 => {
+                        let this = frame.arguments[0];
+                        let count = io.read_u32(this + 4).map_err(DispatchError::GuestIo)?;
+                        let next = count.saturating_add(1);
+                        io.write_u32(this + 4, next)
+                            .map_err(DispatchError::GuestIo)?;
+                        Ok(ProviderReturn::U32(next))
+                    }
+                    2 => {
+                        let this = frame.arguments[0];
+                        let base = crt.ddraw.views.get(&this).copied();
+                        let count = io.read_u32(this + 4).map_err(DispatchError::GuestIo)?;
+                        let next = count.saturating_sub(1);
+                        io.write_u32(this + 4, next)
+                            .map_err(DispatchError::GuestIo)?;
+                        if next == 0 {
+                            if let Some(base) = base {
+                                crt.ddraw.views.remove(&this);
+                                let _ = io.free(this);
+                                let base_count =
+                                    io.read_u32(base + 4).map_err(DispatchError::GuestIo)?;
+                                let base_next = base_count.saturating_sub(1);
+                                io.write_u32(base + 4, base_next)
+                                    .map_err(DispatchError::GuestIo)?;
+                                if base_next == 0 {
+                                    let _ = io.free(base);
+                                }
+                            } else {
+                                let _ = io.free(this);
+                            }
+                        }
+                        Ok(ProviderReturn::U32(next))
+                    }
+                    3 => Ok(ProviderReturn::U32(DD_OK)),
+                    5 => {
+                        let flags = frame.arguments[1];
+                        let entries_pointer = frame.arguments[2];
+                        let palette_out = frame.arguments[3];
+                        if entries_pointer == 0 || palette_out == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let raw = io
+                            .read_bytes(entries_pointer, 256 * 4)
+                            .map_err(DispatchError::GuestIo)?;
+                        let entries: Vec<u32> = raw
+                            .chunks_exact(4)
+                            .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                            .collect();
+                        let addresses: Vec<u32> = (0..DDRAW_PALETTE_METHOD_COUNT)
+                            .map(ddraw_palette_method_provider_address)
+                            .collect();
+                        let vtable = ddraw_create_vtable(io, &addresses)?;
+                        let object = io.allocate(8).map_err(DispatchError::GuestIo)?;
+                        io.write_u32(object, vtable)
+                            .map_err(DispatchError::GuestIo)?;
+                        io.write_u32(object + 4, 1)
+                            .map_err(DispatchError::GuestIo)?;
+                        crt.ddraw
+                            .palettes
+                            .insert(object, DdrawPalette { entries, flags });
+                        io.write_u32(palette_out, object)
+                            .map_err(DispatchError::GuestIo)?;
+                        Ok(ProviderReturn::U32(DD_OK))
+                    }
+                    6 => {
+                        let description = frame.arguments[1];
+                        let surface_out = frame.arguments[2];
+                        if description == 0 || surface_out == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let (width, height, bpp, caps, caps2, back_buffer_count) =
+                            ddraw_surface_descriptor(
+                                io,
+                                description,
+                                crt.ddraw.display_width,
+                                crt.ddraw.display_height,
+                                crt.ddraw.display_bpp,
+                            )?;
+                        let is_primary = caps & DDSCAPS_PRIMARYSURFACE != 0;
+                        if is_primary && crt.ddraw.primary != 0 {
+                            return Ok(ProviderReturn::U32(DDERR_PRIMARYSURFACEALREADYEXISTS));
+                        }
+                        let mut surface_caps = caps;
+                        if is_primary && back_buffer_count > 0 {
+                            surface_caps |= DDSCAPS_COMPLEX | DDSCAPS_FLIP;
+                        }
+                        let (object, mut surface) = ddraw_create_surface_object(
+                            io,
+                            width,
+                            height,
+                            bpp,
+                            surface_caps,
+                            caps2,
+                            is_primary,
+                        )?;
+                        if is_primary && back_buffer_count > 0 {
+                            let back_caps = DDSCAPS_BACKBUFFER | DDSCAPS_FLIP | DDSCAPS_COMPLEX;
+                            for _ in 0..back_buffer_count {
+                                let (back_object, back_surface) = ddraw_create_surface_object(
+                                    io, width, height, bpp, back_caps, caps2, false,
+                                )?;
+                                crt.ddraw.surfaces.insert(back_object, back_surface);
+                                surface.attached.push(back_object);
+                            }
+                        }
+                        crt.ddraw.surfaces.insert(object, surface);
+                        if is_primary {
+                            crt.ddraw.primary = object;
+                        }
+                        io.write_u32(surface_out, object)
+                            .map_err(DispatchError::GuestIo)?;
+                        Ok(ProviderReturn::U32(DD_OK))
+                    }
+                    10 => Ok(ProviderReturn::U32(DD_OK)),
+                    11 => {
+                        let driver_caps = frame.arguments[1];
+                        let hel_caps = frame.arguments[2];
+                        if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                            eprintln!(
+                                "DDRAW_GETCAPS this={:#010x} driver_caps={driver_caps:#010x} hel_caps={hel_caps:#010x} caps=0x17c caps2=0 (no DDCAPS_3D)",
+                                frame.arguments[0]
+                            );
+                        }
+                        if driver_caps != 0 {
+                            io.write_u32(driver_caps, DDRAW_PRIMARY_CAPS)
+                                .map_err(DispatchError::GuestIo)?;
+                            io.write_u32(driver_caps.checked_add(4).unwrap(), 0)
+                                .map_err(DispatchError::GuestIo)?;
+                        }
+                        if hel_caps != 0 {
+                            io.write_u32(hel_caps, DDRAW_PRIMARY_CAPS)
+                                .map_err(DispatchError::GuestIo)?;
+                            io.write_u32(hel_caps.checked_add(4).unwrap(), 0)
+                                .map_err(DispatchError::GuestIo)?;
                         }
                         Ok(ProviderReturn::U32(DD_OK))
-                    } else {
+                    }
+                    13 | 18 => {
+                        let this = frame.arguments[0];
+                        let result = ddraw_surface_ready_status(crt, this);
                         if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
                             eprintln!(
-                                "DDRAW_QUERY_INTERFACE_RESULT iid={riid:02x?} supported=false result=E_NOINTERFACE"
+                                "DDRAW_SURFACE_STATUS method={index} surface={this:#010x} result={result:#010x}"
                             );
                         }
-                        Ok(ProviderReturn::U32(0x8000_4002))
+                        Ok(ProviderReturn::U32(result))
                     }
-                }
-                1 => {
-                    let this = frame.arguments[0];
-                    let count = io.read_u32(this + 4).map_err(DispatchError::GuestIo)?;
-                    let next = count.saturating_add(1);
-                    io.write_u32(this + 4, next)
-                        .map_err(DispatchError::GuestIo)?;
-                    Ok(ProviderReturn::U32(next))
-                }
-                2 => {
-                    let this = frame.arguments[0];
-                    let base = crt.ddraw.views.get(&this).copied();
-                    let count = io.read_u32(this + 4).map_err(DispatchError::GuestIo)?;
-                    let next = count.saturating_sub(1);
-                    io.write_u32(this + 4, next)
-                        .map_err(DispatchError::GuestIo)?;
-                    if next == 0 {
-                        if let Some(base) = base {
-                            crt.ddraw.views.remove(&this);
-                            let _ = io.free(this);
-                            let base_count =
-                                io.read_u32(base + 4).map_err(DispatchError::GuestIo)?;
-                            let base_next = base_count.saturating_sub(1);
-                            io.write_u32(base + 4, base_next)
-                                .map_err(DispatchError::GuestIo)?;
-                            if base_next == 0 {
-                                let _ = io.free(base);
-                            }
-                        } else {
-                            let _ = io.free(this);
+                    12 => {
+                        let description = frame.arguments[1];
+                        if description == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
                         }
-                    }
-                    Ok(ProviderReturn::U32(next))
-                }
-                3 => Ok(ProviderReturn::U32(DD_OK)),
-                5 => {
-                    let flags = frame.arguments[1];
-                    let entries_pointer = frame.arguments[2];
-                    let palette_out = frame.arguments[3];
-                    if entries_pointer == 0 || palette_out == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    let raw = io
-                        .read_bytes(entries_pointer, 256 * 4)
-                        .map_err(DispatchError::GuestIo)?;
-                    let entries: Vec<u32> = raw
-                        .chunks_exact(4)
-                        .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-                        .collect();
-                    let addresses: Vec<u32> = (0..DDRAW_PALETTE_METHOD_COUNT)
-                        .map(ddraw_palette_method_provider_address)
-                        .collect();
-                    let vtable = ddraw_create_vtable(io, &addresses)?;
-                    let object = io.allocate(8).map_err(DispatchError::GuestIo)?;
-                    io.write_u32(object, vtable)
-                        .map_err(DispatchError::GuestIo)?;
-                    io.write_u32(object + 4, 1)
-                        .map_err(DispatchError::GuestIo)?;
-                    crt.ddraw
-                        .palettes
-                        .insert(object, DdrawPalette { entries, flags });
-                    io.write_u32(palette_out, object)
-                        .map_err(DispatchError::GuestIo)?;
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                6 => {
-                    let description = frame.arguments[1];
-                    let surface_out = frame.arguments[2];
-                    if description == 0 || surface_out == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    let (width, height, bpp, caps, caps2, back_buffer_count) =
-                        ddraw_surface_descriptor(
-                            io,
-                            description,
+                        let size = io.read_u32(description).map_err(DispatchError::GuestIo)?;
+                        if size < 108 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let (width, height, bpp) = (
                             crt.ddraw.display_width,
                             crt.ddraw.display_height,
                             crt.ddraw.display_bpp,
+                        );
+                        let pitch = ddraw_pitch(width, bpp)?;
+                        ddraw_write_desc_fields(
+                            io,
+                            description,
+                            DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT,
+                            height,
+                            width,
+                            pitch,
+                            bpp,
+                            None,
+                            0,
+                            0,
                         )?;
-                    let is_primary = caps & DDSCAPS_PRIMARYSURFACE != 0;
-                    if is_primary && crt.ddraw.primary != 0 {
-                        return Ok(ProviderReturn::U32(DDERR_PRIMARYSURFACEALREADYEXISTS));
+                        Ok(ProviderReturn::U32(DD_OK))
                     }
-                    let mut surface_caps = caps;
-                    if is_primary && back_buffer_count > 0 {
-                        surface_caps |= DDSCAPS_COMPLEX | DDSCAPS_FLIP;
-                    }
-                    let (object, mut surface) = ddraw_create_surface_object(
-                        io,
-                        width,
-                        height,
-                        bpp,
-                        surface_caps,
-                        caps2,
-                        is_primary,
-                    )?;
-                    if is_primary && back_buffer_count > 0 {
-                        let back_caps = DDSCAPS_BACKBUFFER | DDSCAPS_FLIP | DDSCAPS_COMPLEX;
-                        for _ in 0..back_buffer_count {
-                            let (back_object, back_surface) = ddraw_create_surface_object(
-                                io, width, height, bpp, back_caps, caps2, false,
-                            )?;
-                            crt.ddraw.surfaces.insert(back_object, back_surface);
-                            surface.attached.push(back_object);
+                    13 => {
+                        let number = frame.arguments[1];
+                        if number != 0 {
+                            io.write_u32(number, 0).map_err(DispatchError::GuestIo)?;
                         }
+                        Ok(ProviderReturn::U32(DD_OK))
                     }
-                    crt.ddraw.surfaces.insert(object, surface);
-                    if is_primary {
-                        crt.ddraw.primary = object;
+                    15 => {
+                        let output = frame.arguments[1];
+                        if output != 0 {
+                            io.write_u32(output, 60).map_err(DispatchError::GuestIo)?;
+                        }
+                        Ok(ProviderReturn::U32(DD_OK))
                     }
-                    io.write_u32(surface_out, object)
-                        .map_err(DispatchError::GuestIo)?;
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                10 => Ok(ProviderReturn::U32(DD_OK)),
-                11 => {
-                    let driver_caps = frame.arguments[1];
-                    let hel_caps = frame.arguments[2];
-                    if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
-                        eprintln!(
-                            "DDRAW_GETCAPS this={:#010x} driver_caps={driver_caps:#010x} hel_caps={hel_caps:#010x} caps=0x17c caps2=0 (no DDCAPS_3D)",
-                            frame.arguments[0]
-                        );
+                    16 => {
+                        let output = frame.arguments[1];
+                        if output != 0 {
+                            io.write_u32(output, 0).map_err(DispatchError::GuestIo)?;
+                        }
+                        Ok(ProviderReturn::U32(DD_OK))
                     }
-                    if driver_caps != 0 {
-                        io.write_u32(driver_caps, DDRAW_PRIMARY_CAPS)
-                            .map_err(DispatchError::GuestIo)?;
-                        io.write_u32(driver_caps.checked_add(4).unwrap(), 0)
-                            .map_err(DispatchError::GuestIo)?;
+                    17 => {
+                        let output = frame.arguments[1];
+                        if output != 0 {
+                            io.write_u32(output, 1).map_err(DispatchError::GuestIo)?;
+                        }
+                        Ok(ProviderReturn::U32(DD_OK))
                     }
-                    if hel_caps != 0 {
-                        io.write_u32(hel_caps, DDRAW_PRIMARY_CAPS)
-                            .map_err(DispatchError::GuestIo)?;
-                        io.write_u32(hel_caps.checked_add(4).unwrap(), 0)
-                            .map_err(DispatchError::GuestIo)?;
+                    19 => {
+                        crt.ddraw.display_width = 1024;
+                        crt.ddraw.display_height = 768;
+                        crt.ddraw.display_bpp = 16;
+                        Ok(ProviderReturn::U32(DD_OK))
                     }
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                13 | 18 => {
-                    let this = frame.arguments[0];
-                    let result = ddraw_surface_ready_status(crt, this);
-                    if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
-                        eprintln!(
-                            "DDRAW_SURFACE_STATUS method={index} surface={this:#010x} result={result:#010x}"
-                        );
+                    20 => {
+                        crt.ddraw.cooperative_level = frame.arguments[2];
+                        Ok(ProviderReturn::U32(DD_OK))
                     }
-                    Ok(ProviderReturn::U32(result))
-                }
-                12 => {
-                    let description = frame.arguments[1];
-                    if description == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                    21 => {
+                        let (width, height, bpp) =
+                            (frame.arguments[1], frame.arguments[2], frame.arguments[3]);
+                        if width == 0
+                            || height == 0
+                            || width > 4096
+                            || height > 4096
+                            || !matches!(bpp, 8 | 16 | 24 | 32)
+                        {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        crt.ddraw.display_width = width;
+                        crt.ddraw.display_height = height;
+                        crt.ddraw.display_bpp = bpp;
+                        Ok(ProviderReturn::U32(DD_OK))
                     }
-                    let size = io.read_u32(description).map_err(DispatchError::GuestIo)?;
-                    if size < 108 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                    22 => Ok(ProviderReturn::U32(DD_OK)),
+                    23 => {
+                        let total = frame.arguments[2];
+                        let free = frame.arguments[3];
+                        let memory = 16 * 1024 * 1024u32;
+                        if total != 0 {
+                            io.write_u32(total, memory)
+                                .map_err(DispatchError::GuestIo)?;
+                        }
+                        if free != 0 {
+                            io.write_u32(free, memory).map_err(DispatchError::GuestIo)?;
+                        }
+                        Ok(ProviderReturn::U32(DD_OK))
                     }
-                    let (width, height, bpp) = (
-                        crt.ddraw.display_width,
-                        crt.ddraw.display_height,
-                        crt.ddraw.display_bpp,
-                    );
-                    let pitch = ddraw_pitch(width, bpp)?;
-                    ddraw_write_desc_fields(
-                        io,
-                        description,
-                        DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT,
-                        height,
-                        width,
-                        pitch,
-                        bpp,
-                        None,
-                        0,
-                        0,
-                    )?;
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                13 => {
-                    let number = frame.arguments[1];
-                    if number != 0 {
-                        io.write_u32(number, 0).map_err(DispatchError::GuestIo)?;
+                    _ => {
+                        let name = DDRAW_METHOD_NAMES
+                            .get(index as usize)
+                            .copied()
+                            .unwrap_or("<invalid>");
+                        Err(DispatchError::GuestIo(format!(
+                            "unimplemented IDirectDraw method #{index} ({name})"
+                        )))
                     }
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                15 => {
-                    let output = frame.arguments[1];
-                    if output != 0 {
-                        io.write_u32(output, 60).map_err(DispatchError::GuestIo)?;
-                    }
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                16 => {
-                    let output = frame.arguments[1];
-                    if output != 0 {
-                        io.write_u32(output, 0).map_err(DispatchError::GuestIo)?;
-                    }
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                17 => {
-                    let output = frame.arguments[1];
-                    if output != 0 {
-                        io.write_u32(output, 1).map_err(DispatchError::GuestIo)?;
-                    }
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                19 => {
-                    crt.ddraw.display_width = 1024;
-                    crt.ddraw.display_height = 768;
-                    crt.ddraw.display_bpp = 16;
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                20 => {
-                    crt.ddraw.cooperative_level = frame.arguments[2];
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                21 => {
-                    let (width, height, bpp) =
-                        (frame.arguments[1], frame.arguments[2], frame.arguments[3]);
-                    if width == 0
-                        || height == 0
-                        || width > 4096
-                        || height > 4096
-                        || !matches!(bpp, 8 | 16 | 24 | 32)
-                    {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    crt.ddraw.display_width = width;
-                    crt.ddraw.display_height = height;
-                    crt.ddraw.display_bpp = bpp;
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                22 => Ok(ProviderReturn::U32(DD_OK)),
-                23 => {
-                    let total = frame.arguments[2];
-                    let free = frame.arguments[3];
-                    let memory = 16 * 1024 * 1024u32;
-                    if total != 0 {
-                        io.write_u32(total, memory)
-                            .map_err(DispatchError::GuestIo)?;
-                    }
-                    if free != 0 {
-                        io.write_u32(free, memory).map_err(DispatchError::GuestIo)?;
-                    }
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                _ => {
-                    let name = DDRAW_METHOD_NAMES
-                        .get(index as usize)
-                        .copied()
-                        .unwrap_or("<invalid>");
-                    Err(DispatchError::GuestIo(format!(
-                        "unimplemented IDirectDraw method #{index} ({name})"
-                    )))
-                }
                 }
             }
             InternalProvider::CrtSprintf => {
@@ -8780,630 +8780,630 @@ impl GuestCallRegistry {
                     );
                 }
                 match index {
-                0 => {
-                    let this = frame.arguments[0];
-                    let riid_pointer = frame.arguments[1];
-                    let output = frame.arguments[2];
-                    if riid_pointer == 0 || output == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                    0 => {
+                        let this = frame.arguments[0];
+                        let riid_pointer = frame.arguments[1];
+                        let output = frame.arguments[2];
+                        if riid_pointer == 0 || output == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let riid = io
+                            .read_bytes(riid_pointer, 16)
+                            .map_err(DispatchError::GuestIo)?;
+                        let iid_unknown: [u8; 16] =
+                            [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+                        let iid_surface1: [u8; 16] = [
+                            0x81, 0xdb, 0x14, 0x6c, 0x33, 0xa7, 0xce, 0x11, 0xa5, 0x21, 0x00, 0x20,
+                            0xaf, 0x0b, 0xe5, 0x60,
+                        ];
+                        let iid_surface2: [u8; 16] = [
+                            0x85, 0x58, 0x80, 0x57, 0xec, 0x6e, 0xcf, 0x11, 0x94, 0x41, 0xa8, 0x23,
+                            0x03, 0xc1, 0x0e, 0x27,
+                        ];
+                        let iid_surface3: [u8; 16] = [
+                            0x00, 0x4e, 0x04, 0xda, 0xb2, 0x69, 0xd0, 0x11, 0xa1, 0xd5, 0x00, 0xaa,
+                            0x00, 0xb8, 0xdf, 0xbb,
+                        ];
+                        let iid_surface4: [u8; 16] = [
+                            0x30, 0x86, 0x2b, 0x0b, 0x35, 0xad, 0xd0, 0x11, 0x8e, 0xa6, 0x00, 0x60,
+                            0x97, 0x97, 0xea, 0x5b,
+                        ];
+                        if !crt.ddraw.surfaces.contains_key(&this) {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        }
+                        if riid.as_slice() == iid_unknown.as_slice()
+                            || riid.as_slice() == iid_surface1.as_slice()
+                            || riid.as_slice() == iid_surface2.as_slice()
+                            || riid.as_slice() == iid_surface3.as_slice()
+                            || riid.as_slice() == iid_surface4.as_slice()
+                        {
+                            let count = io.read_u32(this + 4).map_err(DispatchError::GuestIo)?;
+                            io.write_u32(this + 4, count.saturating_add(1))
+                                .map_err(DispatchError::GuestIo)?;
+                            io.write_u32(output, this).map_err(DispatchError::GuestIo)?;
+                            Ok(ProviderReturn::U32(DD_OK))
+                        } else {
+                            Ok(ProviderReturn::U32(0x8000_4002))
+                        }
                     }
-                    let riid = io
-                        .read_bytes(riid_pointer, 16)
-                        .map_err(DispatchError::GuestIo)?;
-                    let iid_unknown: [u8; 16] =
-                        [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
-                    let iid_surface1: [u8; 16] = [
-                        0x81, 0xdb, 0x14, 0x6c, 0x33, 0xa7, 0xce, 0x11, 0xa5, 0x21, 0x00, 0x20,
-                        0xaf, 0x0b, 0xe5, 0x60,
-                    ];
-                    let iid_surface2: [u8; 16] = [
-                        0x85, 0x58, 0x80, 0x57, 0xec, 0x6e, 0xcf, 0x11, 0x94, 0x41, 0xa8, 0x23,
-                        0x03, 0xc1, 0x0e, 0x27,
-                    ];
-                    let iid_surface3: [u8; 16] = [
-                        0x00, 0x4e, 0x04, 0xda, 0xb2, 0x69, 0xd0, 0x11, 0xa1, 0xd5, 0x00, 0xaa,
-                        0x00, 0xb8, 0xdf, 0xbb,
-                    ];
-                    let iid_surface4: [u8; 16] = [
-                        0x30, 0x86, 0x2b, 0x0b, 0x35, 0xad, 0xd0, 0x11, 0x8e, 0xa6, 0x00, 0x60,
-                        0x97, 0x97, 0xea, 0x5b,
-                    ];
-                    if !crt.ddraw.surfaces.contains_key(&this) {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    }
-                    if riid.as_slice() == iid_unknown.as_slice()
-                        || riid.as_slice() == iid_surface1.as_slice()
-                        || riid.as_slice() == iid_surface2.as_slice()
-                        || riid.as_slice() == iid_surface3.as_slice()
-                        || riid.as_slice() == iid_surface4.as_slice()
-                    {
+                    1 => {
+                        let this = frame.arguments[0];
                         let count = io.read_u32(this + 4).map_err(DispatchError::GuestIo)?;
-                        io.write_u32(this + 4, count.saturating_add(1))
+                        let next = count.saturating_add(1);
+                        io.write_u32(this + 4, next)
                             .map_err(DispatchError::GuestIo)?;
-                        io.write_u32(output, this).map_err(DispatchError::GuestIo)?;
+                        Ok(ProviderReturn::U32(next))
+                    }
+                    2 => {
+                        let this = frame.arguments[0];
+                        let count = io.read_u32(this + 4).map_err(DispatchError::GuestIo)?;
+                        let next = count.saturating_sub(1);
+                        io.write_u32(this + 4, next)
+                            .map_err(DispatchError::GuestIo)?;
+                        if next == 0 {
+                            crt.ddraw.surfaces.remove(&this);
+                            if crt.ddraw.primary == this {
+                                crt.ddraw.primary = 0;
+                            }
+                            let _ = io.free(this);
+                        }
+                        Ok(ProviderReturn::U32(next))
+                    }
+                    3 => {
+                        let this = frame.arguments[0];
+                        let attachment = frame.arguments[1];
+                        if !crt.ddraw.surfaces.contains_key(&this)
+                            || !crt.ddraw.surfaces.contains_key(&attachment)
+                        {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        }
+                        if let Some(surface) = crt.ddraw.surfaces.get_mut(&this) {
+                            if !surface.attached.contains(&attachment) {
+                                surface.attached.push(attachment);
+                            }
+                        }
+                        let count = io
+                            .read_u32(attachment + 4)
+                            .map_err(DispatchError::GuestIo)?;
+                        io.write_u32(attachment + 4, count.saturating_add(1))
+                            .map_err(DispatchError::GuestIo)?;
                         Ok(ProviderReturn::U32(DD_OK))
-                    } else {
-                        Ok(ProviderReturn::U32(0x8000_4002))
                     }
-                }
-                1 => {
-                    let this = frame.arguments[0];
-                    let count = io.read_u32(this + 4).map_err(DispatchError::GuestIo)?;
-                    let next = count.saturating_add(1);
-                    io.write_u32(this + 4, next)
-                        .map_err(DispatchError::GuestIo)?;
-                    Ok(ProviderReturn::U32(next))
-                }
-                2 => {
-                    let this = frame.arguments[0];
-                    let count = io.read_u32(this + 4).map_err(DispatchError::GuestIo)?;
-                    let next = count.saturating_sub(1);
-                    io.write_u32(this + 4, next)
-                        .map_err(DispatchError::GuestIo)?;
-                    if next == 0 {
-                        crt.ddraw.surfaces.remove(&this);
-                        if crt.ddraw.primary == this {
-                            crt.ddraw.primary = 0;
+                    5 => {
+                        let this = frame.arguments[0];
+                        let dest_rect_pointer = frame.arguments[1];
+                        let src_handle = frame.arguments[2];
+                        let src_rect_pointer = frame.arguments[3];
+                        let flags = frame.arguments[4];
+                        let fx_pointer = frame.arguments[5];
+                        let Some(dest) = crt.ddraw.surfaces.get(&this).cloned() else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        let allowed_flags =
+                            DDBLT_WAIT | DDBLT_DONOTWAIT | DDBLT_ASYNC | DDBLT_COLORFILL;
+                        if flags & !allowed_flags != 0 {
+                            return Err(DispatchError::GuestIo(format!(
+                                "unimplemented DDBLT flags {flags:#010x}"
+                            )));
                         }
-                        let _ = io.free(this);
-                    }
-                    Ok(ProviderReturn::U32(next))
-                }
-                3 => {
-                    let this = frame.arguments[0];
-                    let attachment = frame.arguments[1];
-                    if !crt.ddraw.surfaces.contains_key(&this)
-                        || !crt.ddraw.surfaces.contains_key(&attachment)
-                    {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    }
-                    if let Some(surface) = crt.ddraw.surfaces.get_mut(&this) {
-                        if !surface.attached.contains(&attachment) {
-                            surface.attached.push(attachment);
-                        }
-                    }
-                    let count = io
-                        .read_u32(attachment + 4)
-                        .map_err(DispatchError::GuestIo)?;
-                    io.write_u32(attachment + 4, count.saturating_add(1))
-                        .map_err(DispatchError::GuestIo)?;
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                5 => {
-                    let this = frame.arguments[0];
-                    let dest_rect_pointer = frame.arguments[1];
-                    let src_handle = frame.arguments[2];
-                    let src_rect_pointer = frame.arguments[3];
-                    let flags = frame.arguments[4];
-                    let fx_pointer = frame.arguments[5];
-                    let Some(dest) = crt.ddraw.surfaces.get(&this).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    let allowed_flags =
-                        DDBLT_WAIT | DDBLT_DONOTWAIT | DDBLT_ASYNC | DDBLT_COLORFILL;
-                    if flags & !allowed_flags != 0 {
-                        return Err(DispatchError::GuestIo(format!(
-                            "unimplemented DDBLT flags {flags:#010x}"
-                        )));
-                    }
-                    let raw_dest = ddraw_rect_bounds(io, dest_rect_pointer)?;
-                    let dest_rect = ddraw_clamp_rect(
-                        raw_dest.unwrap_or((0, 0, dest.width as i32, dest.height as i32)),
-                        &dest,
-                    );
-                    if dest_rect.2 <= dest_rect.0 || dest_rect.3 <= dest_rect.1 {
-                        return Ok(ProviderReturn::U32(DD_OK));
-                    }
-                    if flags & DDBLT_COLORFILL != 0 {
-                        if fx_pointer == 0 {
-                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                        }
-                        let fx_size = io.read_u32(fx_pointer).map_err(DispatchError::GuestIo)?;
-                        if fx_size < 52 {
-                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                        }
-                        let color = io
-                            .read_u32(fx_pointer + 48)
-                            .map_err(DispatchError::GuestIo)?;
-                        ddraw_fill_rect(io, &dest, dest_rect, color)?;
-                        return Ok(ProviderReturn::U32(DD_OK));
-                    }
-                    if src_handle == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    let Some(src) = crt.ddraw.surfaces.get(&src_handle).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    let raw_src = ddraw_rect_bounds(io, src_rect_pointer)?;
-                    let src_rect = ddraw_clamp_rect(
-                        raw_src.unwrap_or((0, 0, src.width as i32, src.height as i32)),
-                        &src,
-                    );
-                    if src_rect.2 <= src_rect.0 || src_rect.3 <= src_rect.1 {
-                        return Ok(ProviderReturn::U32(DD_OK));
-                    }
-                    ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect)?;
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                7 => {
-                    let this = frame.arguments[0];
-                    let x = frame.arguments[1] as i32;
-                    let y = frame.arguments[2] as i32;
-                    let src_handle = frame.arguments[3];
-                    let src_rect_pointer = frame.arguments[4];
-                    let flags = frame.arguments[5];
-                    let Some(dest) = crt.ddraw.surfaces.get(&this).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    if flags & (DDBLTFAST_SRCCOLORKEY | DDBLTFAST_DESTCOLORKEY) != 0 {
-                        return Err(DispatchError::GuestIo(
-                            "BltFast color-key blits are not implemented".into(),
-                        ));
-                    }
-                    if flags & !(DDBLTFAST_WAIT | DDBLTFAST_DONOTWAIT) != 0 {
-                        return Err(DispatchError::GuestIo(format!(
-                            "unimplemented BltFast flags {flags:#010x}"
-                        )));
-                    }
-                    if src_handle == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    let Some(src) = crt.ddraw.surfaces.get(&src_handle).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    let raw_src = ddraw_rect_bounds(io, src_rect_pointer)?;
-                    let mut src_rect = ddraw_clamp_rect(
-                        raw_src.unwrap_or((0, 0, src.width as i32, src.height as i32)),
-                        &src,
-                    );
-                    if src_rect.2 <= src_rect.0 || src_rect.3 <= src_rect.1 {
-                        return Ok(ProviderReturn::U32(DD_OK));
-                    }
-                    let width = src_rect.2 - src_rect.0;
-                    let height = src_rect.3 - src_rect.1;
-                    let dest_rect = ddraw_clamp_rect((x, y, x + width, y + height), &dest);
-                    if dest_rect.2 <= dest_rect.0 || dest_rect.3 <= dest_rect.1 {
-                        return Ok(ProviderReturn::U32(DD_OK));
-                    }
-                    if dest_rect.0 > x {
-                        src_rect.0 += dest_rect.0 - x;
-                    }
-                    if dest_rect.1 > y {
-                        src_rect.1 += dest_rect.1 - y;
-                    }
-                    ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect)?;
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                11 => {
-                    let this = frame.arguments[0];
-                    let target = frame.arguments[1];
-                    let Some(dest) = crt.ddraw.surfaces.get(&this).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    let source_handle = if target != 0 {
-                        if target == this {
+                        let raw_dest = ddraw_rect_bounds(io, dest_rect_pointer)?;
+                        let dest_rect = ddraw_clamp_rect(
+                            raw_dest.unwrap_or((0, 0, dest.width as i32, dest.height as i32)),
+                            &dest,
+                        );
+                        if dest_rect.2 <= dest_rect.0 || dest_rect.3 <= dest_rect.1 {
                             return Ok(ProviderReturn::U32(DD_OK));
                         }
-                        if !dest.attached.contains(&target) {
-                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                        }
-                        target
-                    } else if let Some(&first) = dest.attached.first() {
-                        first
-                    } else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    };
-                    let Some(source) = crt.ddraw.surfaces.get(&source_handle).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    let dest_rect = (0, 0, dest.width as i32, dest.height as i32);
-                    let src_rect = (0, 0, source.width as i32, source.height as i32);
-                    ddraw_copy_rect(io, &dest, dest_rect, &source, src_rect)?;
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                12 => {
-                    let this = frame.arguments[0];
-                    let caps_pointer = frame.arguments[1];
-                    let output = frame.arguments[2];
-                    if caps_pointer == 0 || output == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    let required = io.read_u32(caps_pointer).map_err(DispatchError::GuestIo)?;
-                    let Some(surface) = crt.ddraw.surfaces.get(&this).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    let found = surface.attached.iter().copied().find(|handle| {
-                        crt.ddraw
-                            .surfaces
-                            .get(handle)
-                            .is_some_and(|candidate| (candidate.caps & required) == required)
-                    });
-                    match found {
-                        Some(handle) => {
-                            let count = io.read_u32(handle + 4).map_err(DispatchError::GuestIo)?;
-                            io.write_u32(handle + 4, count.saturating_add(1))
-                                .map_err(DispatchError::GuestIo)?;
-                            io.write_u32(output, handle)
-                                .map_err(DispatchError::GuestIo)?;
-                            Ok(ProviderReturn::U32(DD_OK))
-                        }
-                        None => Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS)),
-                    }
-                }
-                14 => {
-                    let this = frame.arguments[0];
-                    let caps_pointer = frame.arguments[1];
-                    if caps_pointer == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    let Some(surface) = crt.ddraw.surfaces.get(&this).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    io.write_u32(caps_pointer, surface.caps)
-                        .map_err(DispatchError::GuestIo)?;
-                    io.write_u32(caps_pointer + 4, surface.caps2)
-                        .map_err(DispatchError::GuestIo)?;
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                15 => {
-                    let this = frame.arguments[0];
-                    let output = frame.arguments[1];
-                    if output == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    if !crt.ddraw.surfaces.contains_key(&this) {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    }
-                    let clipper = crt.ddraw.surface_clippers.get(&this).copied().unwrap_or(0);
-                    io.write_u32(output, clipper)
-                        .map_err(DispatchError::GuestIo)?;
-                    if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
-                        eprintln!(
-                            "DDRAW_SURFACE_GETCLIPPER surface={this:#010x} clipper={clipper:#010x}"
-                        );
-                    }
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                16 => {
-                    let this = frame.arguments[0];
-                    let flags = frame.arguments[1];
-                    let key_pointer = frame.arguments[2];
-                    if key_pointer == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    let Some(surface) = crt.ddraw.surfaces.get(&this).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    let key = if flags & (DDCKEY_SRCBLT | DDCKEY_SRCOVERLAY) != 0 {
-                        surface.src_color_key
-                    } else if flags & (DDCKEY_DESTBLT | DDCKEY_DESTOVERLAY) != 0 {
-                        surface.dest_color_key
-                    } else {
-                        None
-                    };
-                    let Some(key) = key else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    };
-                    io.write_u32(key_pointer, key)
-                        .map_err(DispatchError::GuestIo)?;
-                    io.write_u32(key_pointer + 4, key)
-                        .map_err(DispatchError::GuestIo)?;
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                17 => {
-                    let this = frame.arguments[0];
-                    let output = frame.arguments[1];
-                    if output == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    let Some(surface) = crt.ddraw.surfaces.get(&this) else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    if surface.lost {
-                        return Ok(ProviderReturn::U32(DDERR_SURFACELOST));
-                    }
-                    if surface.locked {
-                        return Ok(ProviderReturn::U32(DDERR_SURFACEBUSY));
-                    }
-                    let hdc = ddraw_surface_get_dc(crt, io, this)?;
-                    io.write_u32(output, hdc).map_err(DispatchError::GuestIo)?;
-                    if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
-                        let surface = &crt.ddraw.surfaces[&this];
-                        eprintln!(
-                            "DDRAW_SURFACE_GETDC surface={this:#010x} hdc={hdc:#010x} width={} height={} bpp={} pitch={} refs={}",
-                            surface.width,
-                            surface.height,
-                            surface.bpp,
-                            surface.pitch,
-                            surface.dc_count
-                        );
-                    }
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                19 => {
-                    let this = frame.arguments[0];
-                    let x_output = frame.arguments[1];
-                    let y_output = frame.arguments[2];
-                    if x_output == 0 || y_output == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    if !crt.ddraw.surfaces.contains_key(&this) {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    }
-                    let (x, y) = crt
-                        .ddraw
-                        .overlay_positions
-                        .get(&this)
-                        .copied()
-                        .unwrap_or((0, 0));
-                    io.write_u32(x_output, x as u32)
-                        .map_err(DispatchError::GuestIo)?;
-                    io.write_u32(y_output, y as u32)
-                        .map_err(DispatchError::GuestIo)?;
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                20 => {
-                    let this = frame.arguments[0];
-                    let output = frame.arguments[1];
-                    if output == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    let Some(surface) = crt.ddraw.surfaces.get(&this).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    if surface.palette == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_NOPALETTEATTACHED));
-                    }
-                    let count = io
-                        .read_u32(surface.palette + 4)
-                        .map_err(DispatchError::GuestIo)?;
-                    io.write_u32(surface.palette + 4, count.saturating_add(1))
-                        .map_err(DispatchError::GuestIo)?;
-                    io.write_u32(output, surface.palette)
-                        .map_err(DispatchError::GuestIo)?;
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                21 => {
-                    let this = frame.arguments[0];
-                    let format_pointer = frame.arguments[1];
-                    if format_pointer == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    let Some(surface) = crt.ddraw.surfaces.get(&this).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    let size = io
-                        .read_u32(format_pointer)
-                        .map_err(DispatchError::GuestIo)?;
-                    if size < 32 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    let format = ddraw_pixel_format(surface.bpp);
-                    for (index, value) in format.iter().enumerate() {
-                        io.write_u32(format_pointer + 4 + index as u32 * 4, *value)
-                            .map_err(DispatchError::GuestIo)?;
-                    }
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                22 => {
-                    let this = frame.arguments[0];
-                    let description = frame.arguments[1];
-                    if description == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    let Some(surface) = crt.ddraw.surfaces.get(&this).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    let size = io.read_u32(description).map_err(DispatchError::GuestIo)?;
-                    if size < 108 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    ddraw_write_desc_fields(
-                        io,
-                        description,
-                        DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PITCH | DDSD_PIXELFORMAT,
-                        surface.height,
-                        surface.width,
-                        surface.pitch,
-                        surface.bpp,
-                        None,
-                        surface.caps,
-                        surface.caps2,
-                    )?;
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                24 => {
-                    let this = frame.arguments[0];
-                    match crt.ddraw.surfaces.get(&this) {
-                        None => Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT)),
-                        Some(surface) if surface.lost => Ok(ProviderReturn::U32(DDERR_SURFACELOST)),
-                        Some(_) => Ok(ProviderReturn::U32(DD_OK)),
-                    }
-                }
-                25 => {
-                    let this = frame.arguments[0];
-                    let rect_pointer = frame.arguments[1];
-                    let description = frame.arguments[2];
-                    if description == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    let Some(mut surface) = crt.ddraw.surfaces.get(&this).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    if surface.locked {
-                        return Ok(ProviderReturn::U32(DDERR_SURFACEBUSY));
-                    }
-                    let size = io.read_u32(description).map_err(DispatchError::GuestIo)?;
-                    if size < 40 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    let bytes_per_pixel = ddraw_bpp_bytes(surface.bpp)?;
-                    let (left, top) = match ddraw_rect_bounds(io, rect_pointer)? {
-                        Some((l, t, r, b)) => {
-                            if l < 0
-                                || t < 0
-                                || r > surface.width as i32
-                                || b > surface.height as i32
-                                || r <= l
-                                || b <= t
-                            {
+                        if flags & DDBLT_COLORFILL != 0 {
+                            if fx_pointer == 0 {
                                 return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
                             }
-                            (l as u32, t as u32)
+                            let fx_size = io.read_u32(fx_pointer).map_err(DispatchError::GuestIo)?;
+                            if fx_size < 52 {
+                                return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                            }
+                            let color = io
+                                .read_u32(fx_pointer + 48)
+                                .map_err(DispatchError::GuestIo)?;
+                            ddraw_fill_rect(io, &dest, dest_rect, color)?;
+                            return Ok(ProviderReturn::U32(DD_OK));
                         }
-                        None => (0, 0),
-                    };
-                    let offset = top
-                        .checked_mul(surface.pitch)
-                        .and_then(|value| value.checked_add(left.checked_mul(bytes_per_pixel)?))
-                        .ok_or_else(|| {
-                            DispatchError::GuestIo("Lock surface offset overflow".into())
-                        })?;
-                    let pixels = surface.pixels.checked_add(offset).ok_or_else(|| {
-                        DispatchError::GuestIo("Lock surface address overflow".into())
-                    })?;
-                    let flags = io
-                        .read_u32(description + 4)
-                        .map_err(DispatchError::GuestIo)?
-                        | DDSD_PITCH
-                        | DDSD_LPSURFACE
-                        | DDSD_HEIGHT
-                        | DDSD_WIDTH;
-                    io.write_u32(description + 4, flags)
-                        .map_err(DispatchError::GuestIo)?;
-                    io.write_u32(description + 8, surface.height)
-                        .map_err(DispatchError::GuestIo)?;
-                    io.write_u32(description + 12, surface.width)
-                        .map_err(DispatchError::GuestIo)?;
-                    io.write_u32(description + 16, surface.pitch)
-                        .map_err(DispatchError::GuestIo)?;
-                    io.write_u32(description + 36, pixels)
-                        .map_err(DispatchError::GuestIo)?;
-                    surface.locked = true;
-                    crt.ddraw.surfaces.insert(this, surface);
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                26 => {
-                    let this = frame.arguments[0];
-                    let hdc = frame.arguments[1];
-                    let result = ddraw_surface_release_dc(crt, io, this, hdc)?;
-                    if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
-                        let refs = crt
-                            .ddraw
-                            .surfaces
-                            .get(&this)
-                            .map(|surface| surface.dc_count)
-                            .unwrap_or(0);
-                        eprintln!(
-                            "DDRAW_SURFACE_RELEASEDC surface={this:#010x} hdc={hdc:#010x} result={result:#010x} refs={refs}"
+                        if src_handle == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let Some(src) = crt.ddraw.surfaces.get(&src_handle).cloned() else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        let raw_src = ddraw_rect_bounds(io, src_rect_pointer)?;
+                        let src_rect = ddraw_clamp_rect(
+                            raw_src.unwrap_or((0, 0, src.width as i32, src.height as i32)),
+                            &src,
                         );
+                        if src_rect.2 <= src_rect.0 || src_rect.3 <= src_rect.1 {
+                            return Ok(ProviderReturn::U32(DD_OK));
+                        }
+                        ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect)?;
+                        Ok(ProviderReturn::U32(DD_OK))
                     }
-                    Ok(ProviderReturn::U32(result))
-                }
-                27 => {
-                    let this = frame.arguments[0];
-                    let Some(mut surface) = crt.ddraw.surfaces.get(&this).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    surface.lost = false;
-                    crt.ddraw.surfaces.insert(this, surface);
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                28 => {
-                    let this = frame.arguments[0];
-                    let clipper = frame.arguments[1];
-                    if !crt.ddraw.surfaces.contains_key(&this) {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                    7 => {
+                        let this = frame.arguments[0];
+                        let x = frame.arguments[1] as i32;
+                        let y = frame.arguments[2] as i32;
+                        let src_handle = frame.arguments[3];
+                        let src_rect_pointer = frame.arguments[4];
+                        let flags = frame.arguments[5];
+                        let Some(dest) = crt.ddraw.surfaces.get(&this).cloned() else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        if flags & (DDBLTFAST_SRCCOLORKEY | DDBLTFAST_DESTCOLORKEY) != 0 {
+                            return Err(DispatchError::GuestIo(
+                                "BltFast color-key blits are not implemented".into(),
+                            ));
+                        }
+                        if flags & !(DDBLTFAST_WAIT | DDBLTFAST_DONOTWAIT) != 0 {
+                            return Err(DispatchError::GuestIo(format!(
+                                "unimplemented BltFast flags {flags:#010x}"
+                            )));
+                        }
+                        if src_handle == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let Some(src) = crt.ddraw.surfaces.get(&src_handle).cloned() else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        let raw_src = ddraw_rect_bounds(io, src_rect_pointer)?;
+                        let mut src_rect = ddraw_clamp_rect(
+                            raw_src.unwrap_or((0, 0, src.width as i32, src.height as i32)),
+                            &src,
+                        );
+                        if src_rect.2 <= src_rect.0 || src_rect.3 <= src_rect.1 {
+                            return Ok(ProviderReturn::U32(DD_OK));
+                        }
+                        let width = src_rect.2 - src_rect.0;
+                        let height = src_rect.3 - src_rect.1;
+                        let dest_rect = ddraw_clamp_rect((x, y, x + width, y + height), &dest);
+                        if dest_rect.2 <= dest_rect.0 || dest_rect.3 <= dest_rect.1 {
+                            return Ok(ProviderReturn::U32(DD_OK));
+                        }
+                        if dest_rect.0 > x {
+                            src_rect.0 += dest_rect.0 - x;
+                        }
+                        if dest_rect.1 > y {
+                            src_rect.1 += dest_rect.1 - y;
+                        }
+                        ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect)?;
+                        Ok(ProviderReturn::U32(DD_OK))
                     }
-                    if clipper == 0 {
-                        crt.ddraw.surface_clippers.remove(&this);
-                    } else {
-                        crt.ddraw.surface_clippers.insert(this, clipper);
+                    11 => {
+                        let this = frame.arguments[0];
+                        let target = frame.arguments[1];
+                        let Some(dest) = crt.ddraw.surfaces.get(&this).cloned() else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        let source_handle = if target != 0 {
+                            if target == this {
+                                return Ok(ProviderReturn::U32(DD_OK));
+                            }
+                            if !dest.attached.contains(&target) {
+                                return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                            }
+                            target
+                        } else if let Some(&first) = dest.attached.first() {
+                            first
+                        } else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        };
+                        let Some(source) = crt.ddraw.surfaces.get(&source_handle).cloned() else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        let dest_rect = (0, 0, dest.width as i32, dest.height as i32);
+                        let src_rect = (0, 0, source.width as i32, source.height as i32);
+                        ddraw_copy_rect(io, &dest, dest_rect, &source, src_rect)?;
+                        Ok(ProviderReturn::U32(DD_OK))
                     }
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                29 => {
-                    let this = frame.arguments[0];
-                    let flags = frame.arguments[1];
-                    let key_pointer = frame.arguments[2];
-                    if key_pointer == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                    12 => {
+                        let this = frame.arguments[0];
+                        let caps_pointer = frame.arguments[1];
+                        let output = frame.arguments[2];
+                        if caps_pointer == 0 || output == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let required = io.read_u32(caps_pointer).map_err(DispatchError::GuestIo)?;
+                        let Some(surface) = crt.ddraw.surfaces.get(&this).cloned() else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        let found = surface.attached.iter().copied().find(|handle| {
+                            crt.ddraw
+                                .surfaces
+                                .get(handle)
+                                .is_some_and(|candidate| (candidate.caps & required) == required)
+                        });
+                        match found {
+                            Some(handle) => {
+                                let count = io.read_u32(handle + 4).map_err(DispatchError::GuestIo)?;
+                                io.write_u32(handle + 4, count.saturating_add(1))
+                                    .map_err(DispatchError::GuestIo)?;
+                                io.write_u32(output, handle)
+                                    .map_err(DispatchError::GuestIo)?;
+                                Ok(ProviderReturn::U32(DD_OK))
+                            }
+                            None => Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS)),
+                        }
                     }
-                    let low = io.read_u32(key_pointer).map_err(DispatchError::GuestIo)?;
-                    let high = io
-                        .read_u32(key_pointer + 4)
-                        .map_err(DispatchError::GuestIo)?;
-                    if low != high {
-                        return Err(DispatchError::GuestIo(format!(
-                            "SetColorKey color ranges are not supported (low={low:#x}, high={high:#x})"
-                        )));
-                    }
-                    let key_flags =
-                        DDCKEY_SRCBLT | DDCKEY_SRCOVERLAY | DDCKEY_DESTBLT | DDCKEY_DESTOVERLAY;
-                    if flags & key_flags == 0 {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
-                    }
-                    let Some(mut surface) = crt.ddraw.surfaces.get(&this).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    if flags & (DDCKEY_SRCBLT | DDCKEY_SRCOVERLAY) != 0 {
-                        surface.src_color_key = Some(low);
-                    }
-                    if flags & (DDCKEY_DESTBLT | DDCKEY_DESTOVERLAY) != 0 {
-                        surface.dest_color_key = Some(low);
-                    }
-                    crt.ddraw.surfaces.insert(this, surface);
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                30 => {
-                    let this = frame.arguments[0];
-                    let x = frame.arguments[1] as i32;
-                    let y = frame.arguments[2] as i32;
-                    if !crt.ddraw.surfaces.contains_key(&this) {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    }
-                    crt.ddraw.overlay_positions.insert(this, (x, y));
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                31 => {
-                    let this = frame.arguments[0];
-                    let palette = frame.arguments[1];
-                    if palette != 0 && !crt.ddraw.palettes.contains_key(&palette) {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    }
-                    let Some(mut surface) = crt.ddraw.surfaces.get(&this).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    if palette != 0 {
-                        let count = io.read_u32(palette + 4).map_err(DispatchError::GuestIo)?;
-                        io.write_u32(palette + 4, count.saturating_add(1))
+                    14 => {
+                        let this = frame.arguments[0];
+                        let caps_pointer = frame.arguments[1];
+                        if caps_pointer == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let Some(surface) = crt.ddraw.surfaces.get(&this).cloned() else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        io.write_u32(caps_pointer, surface.caps)
                             .map_err(DispatchError::GuestIo)?;
+                        io.write_u32(caps_pointer + 4, surface.caps2)
+                            .map_err(DispatchError::GuestIo)?;
+                        Ok(ProviderReturn::U32(DD_OK))
                     }
-                    surface.palette = palette;
-                    crt.ddraw.surfaces.insert(this, surface);
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                32 => {
-                    let this = frame.arguments[0];
-                    let Some(mut surface) = crt.ddraw.surfaces.get(&this).cloned() else {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
-                    };
-                    surface.locked = false;
-                    crt.ddraw.surfaces.insert(this, surface);
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                33 | 34 | 35 => {
-                    let this = frame.arguments[0];
-                    if !crt.ddraw.surfaces.contains_key(&this) {
-                        return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                    15 => {
+                        let this = frame.arguments[0];
+                        let output = frame.arguments[1];
+                        if output == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        if !crt.ddraw.surfaces.contains_key(&this) {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        }
+                        let clipper = crt.ddraw.surface_clippers.get(&this).copied().unwrap_or(0);
+                        io.write_u32(output, clipper)
+                            .map_err(DispatchError::GuestIo)?;
+                        if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                            eprintln!(
+                                "DDRAW_SURFACE_GETCLIPPER surface={this:#010x} clipper={clipper:#010x}"
+                            );
+                        }
+                        Ok(ProviderReturn::U32(DD_OK))
                     }
-                    // Overlay composition is not used by the software GameZ
-                    // path. Preserve a successful no-op for these legacy calls.
-                    Ok(ProviderReturn::U32(DD_OK))
-                }
-                _ => Err(DispatchError::GuestIo(format!(
-                    "unimplemented IDirectDrawSurface method #{index}"
-                ))),
+                    16 => {
+                        let this = frame.arguments[0];
+                        let flags = frame.arguments[1];
+                        let key_pointer = frame.arguments[2];
+                        if key_pointer == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let Some(surface) = crt.ddraw.surfaces.get(&this).cloned() else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        let key = if flags & (DDCKEY_SRCBLT | DDCKEY_SRCOVERLAY) != 0 {
+                            surface.src_color_key
+                        } else if flags & (DDCKEY_DESTBLT | DDCKEY_DESTOVERLAY) != 0 {
+                            surface.dest_color_key
+                        } else {
+                            None
+                        };
+                        let Some(key) = key else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        };
+                        io.write_u32(key_pointer, key)
+                            .map_err(DispatchError::GuestIo)?;
+                        io.write_u32(key_pointer + 4, key)
+                            .map_err(DispatchError::GuestIo)?;
+                        Ok(ProviderReturn::U32(DD_OK))
+                    }
+                    17 => {
+                        let this = frame.arguments[0];
+                        let output = frame.arguments[1];
+                        if output == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let Some(surface) = crt.ddraw.surfaces.get(&this) else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        if surface.lost {
+                            return Ok(ProviderReturn::U32(DDERR_SURFACELOST));
+                        }
+                        if surface.locked {
+                            return Ok(ProviderReturn::U32(DDERR_SURFACEBUSY));
+                        }
+                        let hdc = ddraw_surface_get_dc(crt, io, this)?;
+                        io.write_u32(output, hdc).map_err(DispatchError::GuestIo)?;
+                        if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                            let surface = &crt.ddraw.surfaces[&this];
+                            eprintln!(
+                                "DDRAW_SURFACE_GETDC surface={this:#010x} hdc={hdc:#010x} width={} height={} bpp={} pitch={} refs={}",
+                                surface.width,
+                                surface.height,
+                                surface.bpp,
+                                surface.pitch,
+                                surface.dc_count
+                            );
+                        }
+                        Ok(ProviderReturn::U32(DD_OK))
+                    }
+                    19 => {
+                        let this = frame.arguments[0];
+                        let x_output = frame.arguments[1];
+                        let y_output = frame.arguments[2];
+                        if x_output == 0 || y_output == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        if !crt.ddraw.surfaces.contains_key(&this) {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        }
+                        let (x, y) = crt
+                            .ddraw
+                            .overlay_positions
+                            .get(&this)
+                            .copied()
+                            .unwrap_or((0, 0));
+                        io.write_u32(x_output, x as u32)
+                            .map_err(DispatchError::GuestIo)?;
+                        io.write_u32(y_output, y as u32)
+                            .map_err(DispatchError::GuestIo)?;
+                        Ok(ProviderReturn::U32(DD_OK))
+                    }
+                    20 => {
+                        let this = frame.arguments[0];
+                        let output = frame.arguments[1];
+                        if output == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let Some(surface) = crt.ddraw.surfaces.get(&this).cloned() else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        if surface.palette == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_NOPALETTEATTACHED));
+                        }
+                        let count = io
+                            .read_u32(surface.palette + 4)
+                            .map_err(DispatchError::GuestIo)?;
+                        io.write_u32(surface.palette + 4, count.saturating_add(1))
+                            .map_err(DispatchError::GuestIo)?;
+                        io.write_u32(output, surface.palette)
+                            .map_err(DispatchError::GuestIo)?;
+                        Ok(ProviderReturn::U32(DD_OK))
+                    }
+                    21 => {
+                        let this = frame.arguments[0];
+                        let format_pointer = frame.arguments[1];
+                        if format_pointer == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let Some(surface) = crt.ddraw.surfaces.get(&this).cloned() else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        let size = io
+                            .read_u32(format_pointer)
+                            .map_err(DispatchError::GuestIo)?;
+                        if size < 32 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let format = ddraw_pixel_format(surface.bpp);
+                        for (index, value) in format.iter().enumerate() {
+                            io.write_u32(format_pointer + 4 + index as u32 * 4, *value)
+                                .map_err(DispatchError::GuestIo)?;
+                        }
+                        Ok(ProviderReturn::U32(DD_OK))
+                    }
+                    22 => {
+                        let this = frame.arguments[0];
+                        let description = frame.arguments[1];
+                        if description == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let Some(surface) = crt.ddraw.surfaces.get(&this).cloned() else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        let size = io.read_u32(description).map_err(DispatchError::GuestIo)?;
+                        if size < 108 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        ddraw_write_desc_fields(
+                            io,
+                            description,
+                            DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PITCH | DDSD_PIXELFORMAT,
+                            surface.height,
+                            surface.width,
+                            surface.pitch,
+                            surface.bpp,
+                            None,
+                            surface.caps,
+                            surface.caps2,
+                        )?;
+                        Ok(ProviderReturn::U32(DD_OK))
+                    }
+                    24 => {
+                        let this = frame.arguments[0];
+                        match crt.ddraw.surfaces.get(&this) {
+                            None => Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT)),
+                            Some(surface) if surface.lost => Ok(ProviderReturn::U32(DDERR_SURFACELOST)),
+                            Some(_) => Ok(ProviderReturn::U32(DD_OK)),
+                        }
+                    }
+                    25 => {
+                        let this = frame.arguments[0];
+                        let rect_pointer = frame.arguments[1];
+                        let description = frame.arguments[2];
+                        if description == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let Some(mut surface) = crt.ddraw.surfaces.get(&this).cloned() else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        if surface.locked {
+                            return Ok(ProviderReturn::U32(DDERR_SURFACEBUSY));
+                        }
+                        let size = io.read_u32(description).map_err(DispatchError::GuestIo)?;
+                        if size < 40 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let bytes_per_pixel = ddraw_bpp_bytes(surface.bpp)?;
+                        let (left, top) = match ddraw_rect_bounds(io, rect_pointer)? {
+                            Some((l, t, r, b)) => {
+                                if l < 0
+                                    || t < 0
+                                    || r > surface.width as i32
+                                    || b > surface.height as i32
+                                    || r <= l
+                                    || b <= t
+                                {
+                                    return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                                }
+                                (l as u32, t as u32)
+                            }
+                            None => (0, 0),
+                        };
+                        let offset = top
+                            .checked_mul(surface.pitch)
+                            .and_then(|value| value.checked_add(left.checked_mul(bytes_per_pixel)?))
+                            .ok_or_else(|| {
+                                DispatchError::GuestIo("Lock surface offset overflow".into())
+                            })?;
+                        let pixels = surface.pixels.checked_add(offset).ok_or_else(|| {
+                            DispatchError::GuestIo("Lock surface address overflow".into())
+                        })?;
+                        let flags = io
+                            .read_u32(description + 4)
+                            .map_err(DispatchError::GuestIo)?
+                            | DDSD_PITCH
+                            | DDSD_LPSURFACE
+                            | DDSD_HEIGHT
+                            | DDSD_WIDTH;
+                        io.write_u32(description + 4, flags)
+                            .map_err(DispatchError::GuestIo)?;
+                        io.write_u32(description + 8, surface.height)
+                            .map_err(DispatchError::GuestIo)?;
+                        io.write_u32(description + 12, surface.width)
+                            .map_err(DispatchError::GuestIo)?;
+                        io.write_u32(description + 16, surface.pitch)
+                            .map_err(DispatchError::GuestIo)?;
+                        io.write_u32(description + 36, pixels)
+                            .map_err(DispatchError::GuestIo)?;
+                        surface.locked = true;
+                        crt.ddraw.surfaces.insert(this, surface);
+                        Ok(ProviderReturn::U32(DD_OK))
+                    }
+                    26 => {
+                        let this = frame.arguments[0];
+                        let hdc = frame.arguments[1];
+                        let result = ddraw_surface_release_dc(crt, io, this, hdc)?;
+                        if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                            let refs = crt
+                                .ddraw
+                                .surfaces
+                                .get(&this)
+                                .map(|surface| surface.dc_count)
+                                .unwrap_or(0);
+                            eprintln!(
+                                "DDRAW_SURFACE_RELEASEDC surface={this:#010x} hdc={hdc:#010x} result={result:#010x} refs={refs}"
+                            );
+                        }
+                        Ok(ProviderReturn::U32(result))
+                    }
+                    27 => {
+                        let this = frame.arguments[0];
+                        let Some(mut surface) = crt.ddraw.surfaces.get(&this).cloned() else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        surface.lost = false;
+                        crt.ddraw.surfaces.insert(this, surface);
+                        Ok(ProviderReturn::U32(DD_OK))
+                    }
+                    28 => {
+                        let this = frame.arguments[0];
+                        let clipper = frame.arguments[1];
+                        if !crt.ddraw.surfaces.contains_key(&this) {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        }
+                        if clipper == 0 {
+                            crt.ddraw.surface_clippers.remove(&this);
+                        } else {
+                            crt.ddraw.surface_clippers.insert(this, clipper);
+                        }
+                        Ok(ProviderReturn::U32(DD_OK))
+                    }
+                    29 => {
+                        let this = frame.arguments[0];
+                        let flags = frame.arguments[1];
+                        let key_pointer = frame.arguments[2];
+                        if key_pointer == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let low = io.read_u32(key_pointer).map_err(DispatchError::GuestIo)?;
+                        let high = io
+                            .read_u32(key_pointer + 4)
+                            .map_err(DispatchError::GuestIo)?;
+                        if low != high {
+                            return Err(DispatchError::GuestIo(format!(
+                                "SetColorKey color ranges are not supported (low={low:#x}, high={high:#x})"
+                            )));
+                        }
+                        let key_flags =
+                            DDCKEY_SRCBLT | DDCKEY_SRCOVERLAY | DDCKEY_DESTBLT | DDCKEY_DESTOVERLAY;
+                        if flags & key_flags == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let Some(mut surface) = crt.ddraw.surfaces.get(&this).cloned() else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        if flags & (DDCKEY_SRCBLT | DDCKEY_SRCOVERLAY) != 0 {
+                            surface.src_color_key = Some(low);
+                        }
+                        if flags & (DDCKEY_DESTBLT | DDCKEY_DESTOVERLAY) != 0 {
+                            surface.dest_color_key = Some(low);
+                        }
+                        crt.ddraw.surfaces.insert(this, surface);
+                        Ok(ProviderReturn::U32(DD_OK))
+                    }
+                    30 => {
+                        let this = frame.arguments[0];
+                        let x = frame.arguments[1] as i32;
+                        let y = frame.arguments[2] as i32;
+                        if !crt.ddraw.surfaces.contains_key(&this) {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        }
+                        crt.ddraw.overlay_positions.insert(this, (x, y));
+                        Ok(ProviderReturn::U32(DD_OK))
+                    }
+                    31 => {
+                        let this = frame.arguments[0];
+                        let palette = frame.arguments[1];
+                        if palette != 0 && !crt.ddraw.palettes.contains_key(&palette) {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        }
+                        let Some(mut surface) = crt.ddraw.surfaces.get(&this).cloned() else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        if palette != 0 {
+                            let count = io.read_u32(palette + 4).map_err(DispatchError::GuestIo)?;
+                            io.write_u32(palette + 4, count.saturating_add(1))
+                                .map_err(DispatchError::GuestIo)?;
+                        }
+                        surface.palette = palette;
+                        crt.ddraw.surfaces.insert(this, surface);
+                        Ok(ProviderReturn::U32(DD_OK))
+                    }
+                    32 => {
+                        let this = frame.arguments[0];
+                        let Some(mut surface) = crt.ddraw.surfaces.get(&this).cloned() else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        surface.locked = false;
+                        crt.ddraw.surfaces.insert(this, surface);
+                        Ok(ProviderReturn::U32(DD_OK))
+                    }
+                    33 | 34 | 35 => {
+                        let this = frame.arguments[0];
+                        if !crt.ddraw.surfaces.contains_key(&this) {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        }
+                        // Overlay composition is not used by the software GameZ
+                        // path. Preserve a successful no-op for these legacy calls.
+                        Ok(ProviderReturn::U32(DD_OK))
+                    }
+                    _ => Err(DispatchError::GuestIo(format!(
+                        "unimplemented IDirectDrawSurface method #{index}"
+                    ))),
                 }
             }
             InternalProvider::DdrawPaletteMethod(index) => {
