@@ -196,3 +196,10 @@ All listed imports are registered in the bootstrap registry. This inventory esta
 ## Provider coverage regression guard (2026-12-21)
 
 Commit f5318196ecb9e2b3ba4886aa4a03c601f34f5b87 adds the unit test mfc_pre_initapplication_imports_have_explicit_bootstrap_providers. It asserts that all ten external imports identified on the static path before InitApplication resolve to their intended explicit bootstrap provider registrations, including the slightly non-obvious KERNEL32!lstrcpyA -> CrtStrcpy registration. This is a future compile/test guard; it has not been run because cargo/rustc are unavailable and CI remains disabled by request.
+## Clarification: MFC state wrapper versus CWinApp object (2026-12-21)
+
+Further instruction-level tracing distinguishes the MFC state accessor result from the actual application object. At 0x5f408751, AfxWinMain uses EAX+4 as the CWinApp object pointer (ESI); the virtual calls later use ESI as `this`. The MFC accessor at 0x5f401083 returns a state wrapper whose +4 field is the application object, rather than the CWinApp object directly. The corrected RECOIL_MFC_TRACE=1 now logs both values at 0x5f408751 (`MFC_CURRENT_APP_STATE state=... app_object=...`) and then logs the same live app object/vtable at each callback dispatch.
+
+The global initializer at 0x004c8214 passes ECX=0x0056cc28 through 0x004c8201 to 0x004c81d8. The latter calls the MFC state accessor and writes offsets +0x14 and +0x1040 on the returned state wrapper; it does not visibly dereference the passed ECX. Therefore 0x0056cc28 is only the initializer's `this` value, not yet proven to be the CWinApp object. Do not conflate it with the app object read from [state+4].
+
+Commit 5ff8d1957336576ccb575d7ed3f2b80da8b0544b adds the state-wrapper/app-object trace. This remains static instrumentation; no execution has yet confirmed the runtime values.
