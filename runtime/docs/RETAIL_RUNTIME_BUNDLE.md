@@ -218,3 +218,24 @@ This is a concrete reason to map the exact retail MFC42, beyond its 193/193 ordi
 ### Empty-string behavior caveat
 
 Although MFC42 contains block 3585, the requested index 0 (string ID 0xe000) is empty. The helper tests the LoadStringA return value and continues its fallback path when the result is zero. Therefore the resource block's presence proves the lookup is structurally possible, not that this first lookup succeeds or terminates the fallback. The current UserLoadStringA provider returns zero for this empty string, matching the Win32 API contract; the rest of the resource-chain traversal still needs runtime validation.
+## Native MFC42 DLL process-attach path (2026-12-21)
+
+The native-module loader previously mapped MFC42 and bound its imports but did not execute the module entrypoint. That was insufficient: the exact MFC42 PE entrypoint is RVA 0x6c92, VA 0x5f406c92, and its DLL_PROCESS_ATTACH path performs CRT initialization and MFC module initialization before Recoil.exe reaches AfxWinMain.
+
+Static process-attach call path:
+
+- MFC42 entrypoint 0x5f406c92 receives DLL_PROCESS_ATTACH (reason 1).
+- CRT attach helper 0x5f406f4b allocates the DLL on-exit table, calls MSVCRT!_initterm over 0x5f4c8000..0x5f4c8100, and the MFC initializer callbacks register cleanup functions through MSVCRT!__dllonexit.
+- MFC attach helper 0x5f4070c0 initializes MFC module state, invokes helper 0x5f40839d, traverses MFC resource state, obtains the system directory, constructs the optional MFC42LOC.DLL path, and attempts LoadLibraryA.
+- The MFC initialization helper can install a thread-specific WH_MSGFILTER hook through GetCurrentThreadId and SetWindowsHookExA. The current hook provider returns a synthetic handle and records the hook; it does not deliver callbacks.
+- MFC42 has no TLS data directory/callbacks. It is mapped at its preferred base, so its relocation directory is not applied.
+
+The MFC CRT initializer table has 63 non-null entries. Its first initializer wrappers reach __dllonexit. A fail-closed trap here would prevent MFC DLL attach, so the runtime now has an explicit MSVCRT!__dllonexit provider. It appends callback pointers to the DLL-owned guest table, grows the table using guest allocation when full, updates the guest begin/end pointers, and frees the old allocation after a successful growth. Unit test dllonexit_appends_callback_and_grows_guest_table covers the growth path.
+
+GetSystemDirectoryA was also missing from the bootstrap registry and is now implemented with the compatibility path C:\\Windows\\System32, including Win32 required-size behavior for a short buffer. MFC then attempts to load MFC42LOC.DLL from that directory; the current LoadLibraryA provider returns NULL because that optional localization DLL is not in the mapped module set. The inspected MFC attach path stores this optional handle and continues.
+
+Implementation commits: ef0e7aa adds GetSystemDirectoryA; 1a0cb52 assigns its aligned provider address; e6aaf87 implements __dllonexit; 22dfcdb adds the GetSystemDirectoryA provider test; 69dac11 adds the __dllonexit table-growth test; bdfb27f adds a bounded guest stdcall call boundary; a85c028 invokes native module DLL_PROCESS_ATTACH before the primary EXE entrypoint; b66a20e handles a DLL return at the final allowed instruction.
+
+The loader invokes each explicitly supplied native module entrypoint with (module_base, DLL_PROCESS_ATTACH, non-null process-startup marker) before the primary executable entrypoint. The auto-side-loaded messages.dll is passed a null reserved argument. It checks the DLL entrypoint's nonzero return and stdcall stack cleanup, then restores the pre-call CPU register state while preserving guest memory and CRT changes. This is a controlled guest call boundary, not a full Windows loader implementation.
+
+**Validation status:** code and regression tests are committed but not compiled or run (no cargo/rustc in this container). No MFC DLL attach execution, no CRT initializer execution, no first application callback, and no boot success are claimed. No CI was triggered.
