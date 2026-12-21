@@ -2781,3 +2781,43 @@ CI run #173 (`50739642062`) passed after the text-extent consistency fix. The cu
 3. Make `GetTextMetricsA` reflect the selected font's metrics and attributes; keep `GetTextExtentPoint32A` and `DrawTextA(DT_CALCRECT)` width/height calculations consistent.
 4. Inspect the retail call path around `0x004bac60`–`0x004bb3c3` to establish which calls measure text, which rasterize, and how the compatible bitmap is eventually copied to the destination.
 5. Keep all retail pixel/presentation claims gated on the local runtime probe.
+
+
+### GDI lifecycle, brushes, and stock-font follow-up — 2026-12-21
+
+#### Implemented and validated
+
+- Commit `02376c76bf` implements real `DeleteObject` / `DeleteDC` behavior:
+  - DeleteObject rejects null handles, stock objects, DC handles, and objects still selected into a DC.
+  - Deleting an owned bitmap frees its guest pixel allocation before removing the object.
+  - DeleteDC removes compatible memory DCs but refuses window DCs; selected brush bookkeeping is removed with the DC.
+  - CI run #174 (`50739830872`) passed.
+- Commit `9e1dce32d9` adds solid brush objects carrying COLORREF, stock brush colours, and per-HDC selected-brush tracking. A selected brush cannot be deleted. CI run #175 was a compile failure caused by an omitted CrtState default field and a non-exhaustive object match; it was corrected in `8b10827474`.
+- Commit `8b10827474` completed brush-state initialization and exhaustive deletion matching. CI run #178 (`50740064219`) passed: 99 tests, 0 failures; formatting and release build passed.
+- Commit `fa4aed4f1a` makes GetTextMetricsA report the selected font's weight and italic attribute, rejects invalid HDCs, and removes selected-brush bookkeeping when ReleaseDC runs. Its first CI run exposed the same missing-field / exhaustive-match issues from the earlier brush commit; the subsequent correction is included in #178.
+- Commit `8cd1814984` preserves LOGFONT italic state through CreateFontA/CreateFontIndirectA and GetObjectA serialization.
+- Commit `c5ea98237a` models stock font objects, including OEM_FIXED_FONT (index 10), ANSI_FIXED_FONT, SYSTEM_FIXED_FONT, and common system/GUI font handles. CI run #179 (`50740125890`) passed: 99 tests, 0 failures; formatting and release build passed.
+
+#### Additional retail GDI call-path evidence
+
+Static disassembly of the supplied retail executable establishes these details:
+
+- At `0x004ba77c`, retail pushes stock object index 10, then calls GetStockObject at `0x004ba7a4`. This is OEM_FIXED_FONT.
+- The returned object is passed to GetObjectA at `0x004ba8b2`; the resulting LOGFONT buffer is passed to CreateFontIndirectA at `0x004ba8c1`. The bootstrap now models this exact stock-font round trip instead of returning an untyped empty object.
+- At `0x004bb1cf`, retail creates a compatible memory DC; at `0x004bb1e9`, it selects the bitmap. GetTextExtentPoint32A is called at `0x004bb316`.
+- The text layout/drawing routine contains DrawTextA calls around `0x004bacd9`, `0x004baf0b`, `0x004baf7a`, and `0x004bb227`. The `0x400` flags at some call sites are DT_CALCRECT; do not conflate those measurement calls with the calls that actually rasterize.
+- These are static call-path findings from the supplied PE, not proof of runtime execution or visual output.
+
+#### Remaining limits
+
+- Brush creation, stock brush lookup, selection, and lifetime are modeled; brush-based fill/raster operations are not added because the retail import table does not show FillRect or PatBlt.
+- Stock fonts are coarse bootstrap descriptions, not actual Windows font resources. The custom 5x7 glyph renderer still uppercases lowercase ASCII and is not typography-compatible with GDI.
+- Window DCs still have no software backing surface. The evidenced retail text route uses compatible memory DCs and selected bitmaps.
+- No retail process or framebuffer was available during this work. Do not claim a visible menu or pixel parity.
+
+#### Current remote state
+
+- Active branch: `runtime/v0-bootstrap`.
+- Latest code commit: `c5ea98237ad1f12c0a334e057698c53ae575700e`.
+- Latest validated CI: run #179 (`50740125890`), 99 passed, 0 failed, format check and release build passed.
+- Handoff document update follows this code commit. Local working-tree synchronization remains unverified; do not assume the PC's branch is clean or at this commit.
