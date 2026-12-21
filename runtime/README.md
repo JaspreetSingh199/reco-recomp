@@ -85,6 +85,14 @@ The GitHub Actions workflow **Recoil runtime** passed on the current implementat
 - OLE32/DirectPlay COM activation is not implemented; the existing startup trace has not yet established that this is the menu blocker.
 - Full guest threading, audio, video and input behaviour are incomplete.
 
+## Bootstrap provider limitations
+
+The KERNEL32/CRT providers are intentionally scoped compatibility shims, not a claim of full Win32/NLS/SEH support:
+
+- **VirtualAlloc/VirtualFree:** Reservations come from the synthetic guest heap with a 64 KiB-aligned base and 4 KiB page-rounded sizes. Explicit region state tracks reserved pages and committed pages; `MEM_COMMIT` adds pages, `MEM_DECOMMIT` removes commitment and zeroes those pages, and `MEM_RELEASE` frees the whole reservation. Only `MEM_COMMIT`, `MEM_RESERVE`, `MEM_DECOMMIT`, and `MEM_RELEASE` are supported. Fixed-address reservations outside the synthetic heap, protection changes, guard/no-access faults, shared memory, and page-protection enforcement are not implemented; reserved-but-uncommitted pages remain backed by guest heap RAM and are not access-faulted.
+- **Code pages:** `GetACP()` reports 1252 and `GetOEMCP()` reports 437. `WideCharToMultiByte`/`MultiByteToWideChar` implement CP1252, CP437, and UTF-8 (65001); CP1252/CP437 use fixed single-byte tables (undefined CP1252 bytes map one-to-one to their C1 code points). Other code pages fail with `ERROR_INVALID_PARAMETER`. Conversion flags and best-fit mappings are ignored, and UTF-8 decoding replaces malformed byte sequences instead of implementing strict `MB_ERR_INVALID_CHARS` handling. `GetCPInfo` reports a basic `MaxCharSize`/`?` default and zero lead-byte table.
+- **Environment:** `GetEnvironmentStrings[A/W]` returns a fresh empty double-NUL block because the bootstrap has no inherited process environment. `FreeEnvironmentStrings[A/W]` accepts a returned block once and rejects unknown/double-freed pointers with `ERROR_INVALID_HANDLE`. Module/attach callbacks and CRT startup continue to use explicit guest memory and synthetic state; this is not evidence of a complete Windows loader or MFC application initialization.
+
 ## Important research documents
 
 - `../NEXT_CHAT_PROMPT.md` — chronological handoff and current next steps.

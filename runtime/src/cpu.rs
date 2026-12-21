@@ -202,11 +202,25 @@ impl GuestMemory {
     }
 
     fn allocate(&mut self, size: u32) -> Result<u32, String> {
+        self.allocate_aligned(size, 8)
+    }
+
+    fn allocate_aligned(&mut self, size: u32, alignment: u32) -> Result<u32, String> {
+        if alignment == 0 || !alignment.is_power_of_two() {
+            return Err(format!("invalid guest heap alignment {alignment:#x}"));
+        }
+        if self.heap_base & (alignment - 1) != 0 {
+            return Err(format!(
+                "guest heap base {:#010x} is not aligned to {alignment:#x}",
+                self.heap_base
+            ));
+        }
         let size = size.max(1);
+        let mask = alignment - 1;
         let aligned = self
             .heap_cursor
-            .checked_add(7)
-            .map(|value| value & !7)
+            .checked_add(mask)
+            .map(|value| value & !mask)
             .ok_or("heap alignment overflow")?;
         let end = aligned
             .checked_add(size)
@@ -1070,6 +1084,9 @@ impl GuestIo for CpuGuestIo<'_> {
     fn allocate(&mut self, size: u32) -> Result<u32, String> {
         self.cpu.memory.allocate(size)
     }
+    fn allocate_aligned(&mut self, size: u32, alignment: u32) -> Result<u32, String> {
+        self.cpu.memory.allocate_aligned(size, alignment)
+    }
     fn free(&mut self, address: u32) -> Result<(), String> {
         self.cpu.memory.free(address)
     }
@@ -1469,13 +1486,18 @@ impl Cpu {
         if !is_tail_jump {
             self.memory.write_u32(s0, return_address)?;
         }
+        let handler = self.state.eax;
         self.memory.write_u32(s0.wrapping_sub(4), u32::MAX)?;
-        self.memory.write_u32(s0.wrapping_sub(8), self.state.eax)?;
+        self.memory.write_u32(s0.wrapping_sub(8), handler)?;
         self.memory.write_u32(s0.wrapping_sub(12), old_fs0)?;
         self.memory.write_u32(s0, self.state.ebp)?;
         self.memory.write_u32(self.state.fs_base, new_frame)?;
         self.state.ebp = s0;
         self.state.esp = new_frame;
+        // The retail MSVCRT helper loads the CALL return address into EAX
+        // before pushing it again for its final RET. The handler address is
+        // preserved only in the SEH registration record at [EBP-8].
+        self.state.eax = return_address;
         self.state.eip = return_address;
         let _ = start;
         Ok(())
@@ -6171,5 +6193,206 @@ mod tests {
         assert_eq!((created.width, created.height, created.bpp), (640, 480, 16));
         assert_eq!(created.pitch, 1280);
         assert_ne!(created.pixels, 0);
+    }
+
+    fn eh_prolog_dispatch() -> (
+        MappedImage,
+        GuestCallRegistry,
+        BTreeMap<u32, ImportIdentity>,
+        CrtState,
+    ) {
+        let mapped = dispatch_image(0x7ffe_007c);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            super::super::compat::ImportSymbol::Name("_EH_prolog".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        (mapped, registry, slots, CrtState::default())
+    }
+
+    #[test]
+    fn eh_prolog_call_builds_retail_seh_frame_and_returns_to_callsite() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 16;
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ebp, entry_esp - 4);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+        assert_eq!(cpu.read_guest_u32(entry_esp).unwrap(), outer_return);
+    }
+
+    #[test]
+    fn eh_prolog_tail_jump_builds_same_seh_frame_and_returns_to_thunk_caller() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        mapped.bytes[0x1001] = 0x25; // FF 25 disp32: import thunk tail jump.
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let return_address = 0x0040_1060u32;
+        cpu.push(return_address).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x2233_4455u32;
+        let old_fs0 = 0x6677_8899u32;
+        let handler = 0x0040_1070u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 12;
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, return_address);
+        assert_eq!(cpu.state.ebp, entry_esp);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+    }
+
+    #[test]
+    fn eh_prolog_rejects_guest_stack_boundary_without_mutation() {
+        for tail_jump in [false, true] {
+            let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+            if tail_jump {
+                mapped.bytes[0x1001] = 0x25;
+            }
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let stack_base = cpu.memory.stack_base;
+            if tail_jump {
+                cpu.memory.write_u32(stack_base + 8, 0x0040_1060).unwrap();
+                cpu.state.esp = stack_base + 8;
+            } else {
+                cpu.state.esp = stack_base + 12;
+            }
+            let old_ebp = 0x1234_5678u32;
+            let old_fs0 = 0x9abc_def0u32;
+            let handler = 0x0040_1040u32;
+            let start_eip = cpu.state.eip;
+            cpu.state.ebp = old_ebp;
+            cpu.state.eax = handler;
+            cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+            let stack_before = cpu.memory.read_slice(stack_base, 32).unwrap().to_vec();
+
+            let error = cpu
+                .run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap_err();
+            assert!(
+                error.contains("leaves guest stack"),
+                "tail={tail_jump}: {error}"
+            );
+            assert_eq!(cpu.state.eip, start_eip);
+            assert_eq!(cpu.state.eax, handler);
+            assert_eq!(cpu.state.ebp, old_ebp);
+            assert_eq!(
+                cpu.state.esp,
+                if tail_jump {
+                    stack_base + 8
+                } else {
+                    stack_base + 12
+                }
+            );
+            assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+            assert_eq!(cpu.memory.read_slice(stack_base, 32).unwrap(), stack_before);
+            assert_eq!(cpu.instructions_executed, 0);
+        }
+    }
+
+    #[test]
+    fn eh_prolog_epilogue_restores_fs0_ebp_and_esp() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let epilogue = [
+            0x8b, 0x4d, 0xf4, // mov ecx, [ebp-0xc]
+            0x64, 0x89, 0x0d, 0x00, 0x00, 0x00, 0x00, // mov fs:[0], ecx
+            0x8b, 0xe5, // mov esp, ebp
+            0x5d, // pop ebp
+            0xc3, // ret
+        ];
+        mapped.bytes[0x1006..0x1006 + epilogue.len()].copy_from_slice(&epilogue);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 6, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        assert_eq!(cpu.instructions_executed, 6);
+        assert_eq!(cpu.state.eip, outer_return);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ecx, old_fs0);
+        assert_eq!(cpu.state.ebp, old_ebp);
+        assert_eq!(cpu.state.esp, entry_esp + 4);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+    }
+
+    #[test]
+    fn guest_heap_aligned_allocations_honor_64k_granularity() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let first = cpu.memory.allocate(0x18).unwrap();
+        assert_eq!(first, 0x6000_0000);
+        assert_eq!(cpu.memory.allocation_size(first).unwrap(), 0x18);
+
+        let aligned = cpu.memory.allocate_aligned(0x2001, 0x10000).unwrap();
+        assert_eq!(aligned, 0x6001_0000);
+        assert_eq!(aligned & 0xffff, 0);
+        assert_eq!(cpu.memory.allocation_size(aligned).unwrap(), 0x2001);
+        cpu.memory.write_u32(aligned + 0x1ffd, 0xdead_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(aligned + 0x1ffd).unwrap(), 0xdead_beef);
+
+        let second = cpu.memory.allocate_aligned(0x1000, 0x10000).unwrap();
+        assert_eq!(second, 0x6002_0000);
+        assert!(second >= aligned + 0x2001);
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 0).unwrap_err(),
+            "invalid guest heap alignment 0x0"
+        );
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 3).unwrap_err(),
+            "invalid guest heap alignment 0x3"
+        );
+        cpu.memory.free(aligned).unwrap();
+        assert_eq!(
+            cpu.memory.allocation_size(aligned).unwrap_err(),
+            format!("unknown guest heap allocation at {aligned:#010x}")
+        );
     }
 }

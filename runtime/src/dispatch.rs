@@ -4,7 +4,7 @@
 //! pointers. A call is dispatched only when the exact import identity, IAT
 //! value, provider registration, calling convention, and argument frame agree.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -500,6 +500,15 @@ pub struct GuestHeap {
     pub allocations: BTreeMap<u32, u32>,
 }
 
+/// Explicit state for one VirtualAlloc reservation. `committed_pages` holds
+/// the page-aligned guest addresses currently committed inside the reserved
+/// range; pages absent from the set are reserved-but-uncommitted.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct VirtualRegion {
+    pub reserved_size: u32,
+    pub committed_pages: BTreeSet<u32>,
+}
+
 pub struct CrtState {
     /// Main-thread COM apartment initialization reference count.
     pub com_init_count: u32,
@@ -512,8 +521,8 @@ pub struct CrtState {
     /// Synthetic KERNEL32 heap handles and the guest pointers allocated from each heap.
     pub heaps: BTreeMap<u32, GuestHeap>,
     pub next_heap_handle: u32,
-    /// Reserved VirtualAlloc ranges keyed by base address, with their rounded byte size.
-    pub virtual_allocations: BTreeMap<u32, u32>,
+    /// Reserved VirtualAlloc regions keyed by 64 KiB-aligned base address.
+    pub virtual_allocations: BTreeMap<u32, VirtualRegion>,
     /// Guest environment blocks returned by GetEnvironmentStrings{A,W}.
     pub environment_blocks: BTreeMap<u32, u32>,
     /// Synthetic handles for STD_INPUT(-10), STD_OUTPUT(-11), STD_ERROR(-12).
@@ -749,6 +758,24 @@ fn standard_handle_index(identifier: u32) -> Option<usize> {
         -12 => Some(2),
         _ => None,
     }
+}
+
+const VIRTUAL_PAGE_SIZE: u32 = 0x1000;
+const VIRTUAL_ALLOCATION_GRANULARITY: u32 = 0x10000;
+
+fn round_up_u32(value: u32, alignment: u32) -> Option<u32> {
+    debug_assert!(alignment.is_power_of_two());
+    value
+        .checked_add(alignment.checked_sub(1)?)
+        .map(|rounded| rounded & !(alignment - 1))
+}
+
+fn virtual_region_base_for_range(crt: &CrtState, address: u32, size: u32) -> Option<u32> {
+    let end = address.checked_add(size)?;
+    crt.virtual_allocations.iter().find_map(|(base, region)| {
+        let reserved_end = base.checked_add(region.reserved_size)?;
+        (address >= *base && end <= reserved_end).then_some(*base)
+    })
 }
 
 fn io_u16(io: &dyn GuestIo, address: u32) -> Result<u16, DispatchError> {
@@ -1051,6 +1078,7 @@ pub trait GuestIo {
     fn write_bytes(&mut self, address: u32, bytes: &[u8]) -> Result<(), String>;
     fn read_bytes(&self, address: u32, length: usize) -> Result<Vec<u8>, String>;
     fn allocate(&mut self, size: u32) -> Result<u32, String>;
+    fn allocate_aligned(&mut self, size: u32, alignment: u32) -> Result<u32, String>;
     fn free(&mut self, address: u32) -> Result<(), String>;
     fn allocation_size(&self, address: u32) -> Result<u32, String>;
 }
@@ -1269,16 +1297,85 @@ fn ctype1_bits(ch: Option<char>) -> u16 {
     bits
 }
 
+/// Deliberately narrow bootstrap NLS subset: CP_ACP/CP_THREAD_ACP map to
+/// Windows-1252, CP_OEMCP maps to CP437, and UTF-8 (65001) is accepted. Other
+/// code pages fail closed instead of pretending to convert.
+fn resolve_bootstrap_code_page(code_page: u32) -> Option<u32> {
+    match code_page {
+        0 | 3 | 1252 => Some(1252),
+        1 | 437 => Some(437),
+        65001 => Some(65001),
+        _ => None,
+    }
+}
+
+// CP1252 high-byte mapping (0x80..=0x9f). The five undefined bytes retain
+// their C1 code point so byte<->UTF-16 round trips stay one-to-one.
+const CP1252_HIGH: [u16; 32] = [
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039,
+    0x0152, 0x008D, 0x017D, 0x008F, 0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+];
+
+// CP437 high-byte mapping (0x80..=0xff).
+const CP437_HIGH: [u16; 128] = [
+    0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7, 0x00EA, 0x00EB, 0x00E8, 0x00EF,
+    0x00EE, 0x00EC, 0x00C4, 0x00C5, 0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9,
+    0x00FF, 0x00D6, 0x00DC, 0x00A2, 0x00A3, 0x00A5, 0x20A7, 0x0192, 0x00E1, 0x00ED, 0x00F3, 0x00FA,
+    0x00F1, 0x00D1, 0x00AA, 0x00BA, 0x00BF, 0x2310, 0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB,
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556, 0x2555, 0x2563, 0x2551, 0x2557,
+    0x255D, 0x255C, 0x255B, 0x2510, 0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C, 0x255E, 0x255F,
+    0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x2567, 0x2568, 0x2564, 0x2565, 0x2559,
+    0x2558, 0x2552, 0x2553, 0x256B, 0x256A, 0x2518, 0x250C, 0x2588, 0x2584, 0x258C, 0x2590, 0x2580,
+    0x03B1, 0x00DF, 0x0393, 0x03C0, 0x03A3, 0x03C3, 0x00B5, 0x03C4, 0x03A6, 0x0398, 0x03A9, 0x03B4,
+    0x221E, 0x03C6, 0x03B5, 0x2229, 0x2261, 0x00B1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00F7, 0x2248,
+    0x00B0, 0x2219, 0x00B7, 0x221A, 0x207F, 0x00B2, 0x25A0, 0x00A0,
+];
+
+fn decode_bootstrap_ansi(byte: u8, code_page: u32) -> Option<char> {
+    let scalar = match code_page {
+        1252 => match byte {
+            0x80..=0x9f => u32::from(CP1252_HIGH[usize::from(byte - 0x80)]),
+            _ => u32::from(byte),
+        },
+        437 => match byte {
+            0x80..=0xff => u32::from(CP437_HIGH[usize::from(byte - 0x80)]),
+            _ => u32::from(byte),
+        },
+        _ => return None,
+    };
+    char::from_u32(scalar)
+}
+
 fn encode_scalar_to_ansi(scalar: u32, code_page: u32) -> Option<Vec<u8>> {
-    if code_page == 65001 {
-        let ch = char::from_u32(scalar)?;
-        let mut buf = [0u8; 4];
-        let encoded = ch.encode_utf8(&mut buf);
-        Some(encoded.as_bytes().to_vec())
-    } else if scalar <= 0xff {
-        Some(vec![scalar as u8])
-    } else {
-        None
+    match code_page {
+        65001 => {
+            let ch = char::from_u32(scalar)?;
+            let mut buf = [0u8; 4];
+            let encoded = ch.encode_utf8(&mut buf);
+            Some(encoded.as_bytes().to_vec())
+        }
+        1252 => {
+            if scalar <= 0x7f || (0xa0..=0xff).contains(&scalar) {
+                return Some(vec![scalar as u8]);
+            }
+            let scalar = u16::try_from(scalar).ok()?;
+            CP1252_HIGH
+                .iter()
+                .position(|mapped| *mapped == scalar)
+                .map(|index| vec![0x80 + index as u8])
+        }
+        437 => {
+            if scalar <= 0x7f {
+                return Some(vec![scalar as u8]);
+            }
+            let scalar = u16::try_from(scalar).ok()?;
+            CP437_HIGH
+                .iter()
+                .position(|mapped| *mapped == scalar)
+                .map(|index| vec![0x80 + index as u8])
+        }
+        _ => None,
     }
 }
 
@@ -3476,6 +3573,9 @@ impl GuestIo for NoGuestIo {
     fn allocate(&mut self, _size: u32) -> Result<u32, String> {
         Err("provider requires guest memory access".into())
     }
+    fn allocate_aligned(&mut self, _size: u32, _alignment: u32) -> Result<u32, String> {
+        Err("provider requires guest memory access".into())
+    }
     fn free(&mut self, _address: u32) -> Result<(), String> {
         Err("provider requires guest memory access".into())
     }
@@ -3957,49 +4057,87 @@ impl GuestCallRegistry {
                     crt.last_error = 87; // ERROR_INVALID_PARAMETER
                     return Ok(ProviderReturn::U32(0));
                 }
-                let Some(size) = requested_size
-                    .checked_add(0xfff)
-                    .map(|value| value & !0xfff)
-                else {
+                if requested_address == 0 {
+                    // A new VirtualAlloc region has a 64 KiB allocation-granularity
+                    // aligned base while its byte size is rounded to 4 KiB pages.
+                    let Some(reserved_size) = round_up_u32(requested_size, VIRTUAL_PAGE_SIZE)
+                    else {
+                        crt.last_error = 87;
+                        return Ok(ProviderReturn::U32(0));
+                    };
+                    let pointer =
+                        match io.allocate_aligned(reserved_size, VIRTUAL_ALLOCATION_GRANULARITY) {
+                            Ok(pointer) => pointer,
+                            Err(_) => {
+                                crt.last_error = 8; // ERROR_NOT_ENOUGH_MEMORY
+                                return Ok(ProviderReturn::U32(0));
+                            }
+                        };
+                    let mut committed_pages = BTreeSet::new();
+                    if allocation_type & MEM_COMMIT != 0 {
+                        let Some(end) = pointer.checked_add(reserved_size) else {
+                            let _ = io.free(pointer);
+                            crt.last_error = 87;
+                            return Ok(ProviderReturn::U32(0));
+                        };
+                        let mut page = pointer;
+                        while page < end {
+                            committed_pages.insert(page);
+                            let Some(next) = page.checked_add(VIRTUAL_PAGE_SIZE) else {
+                                break;
+                            };
+                            page = next;
+                        }
+                    }
+                    crt.virtual_allocations.insert(
+                        pointer,
+                        VirtualRegion {
+                            reserved_size,
+                            committed_pages,
+                        },
+                    );
+                    return Ok(ProviderReturn::U32(pointer));
+                }
+                if allocation_type & MEM_RESERVE != 0 {
+                    // Reserving a specific address outside the synthetic heap is
+                    // not supported; fail closed instead of aliasing memory.
+                    crt.last_error = 487; // ERROR_INVALID_ADDRESS
+                    return Ok(ProviderReturn::U32(0));
+                }
+                // MEM_COMMIT on an existing reservation: the address is rounded
+                // down to the page boundary and the extent rounded up to pages,
+                // matching VirtualAlloc's commit-range contract.
+                let page_offset = requested_address & (VIRTUAL_PAGE_SIZE - 1);
+                let aligned_address = requested_address - page_offset;
+                let Some(span) = page_offset.checked_add(requested_size) else {
                     crt.last_error = 87;
                     return Ok(ProviderReturn::U32(0));
                 };
-                let in_reservation = |crt: &CrtState, address: u32, size: u32| {
-                    let Some(end) = address.checked_add(size) else {
-                        return false;
-                    };
-                    crt.virtual_allocations.iter().any(|(base, reserved_size)| {
-                        let reserved_end = base.saturating_add(*reserved_size);
-                        address >= *base && end <= reserved_end
-                    })
+                let Some(commit_size) = round_up_u32(span, VIRTUAL_PAGE_SIZE) else {
+                    crt.last_error = 87;
+                    return Ok(ProviderReturn::U32(0));
                 };
-                if requested_address == 0 {
-                    let pointer = match io.allocate(size) {
-                        Ok(pointer) => pointer,
-                        Err(_) => {
-                            crt.last_error = 8; // ERROR_NOT_ENOUGH_MEMORY
-                            return Ok(ProviderReturn::U32(0));
-                        }
-                    };
-                    if allocation_type & MEM_RESERVE != 0 {
-                        crt.virtual_allocations.insert(pointer, size);
-                    }
-                    return Ok(ProviderReturn::U32(pointer));
-                }
-                if allocation_type & MEM_RESERVE != 0
-                    && (allocation_type & MEM_COMMIT == 0
-                        || !in_reservation(crt, requested_address, size))
-                {
+                let Some(base) = virtual_region_base_for_range(crt, aligned_address, commit_size)
+                else {
                     crt.last_error = 487; // ERROR_INVALID_ADDRESS
                     return Ok(ProviderReturn::U32(0));
-                }
-                if allocation_type & MEM_COMMIT != 0
-                    && !in_reservation(crt, requested_address, size)
-                {
-                    crt.last_error = 487; // ERROR_INVALID_ADDRESS
+                };
+                let Some(end) = aligned_address.checked_add(commit_size) else {
+                    crt.last_error = 487;
                     return Ok(ProviderReturn::U32(0));
+                };
+                let region = crt
+                    .virtual_allocations
+                    .get_mut(&base)
+                    .expect("validated virtual region");
+                let mut page = aligned_address;
+                while page < end {
+                    region.committed_pages.insert(page);
+                    page = page
+                        .checked_add(VIRTUAL_PAGE_SIZE)
+                        .expect("page address overflow after validated range");
                 }
-                Ok(ProviderReturn::U32(requested_address))
+                Ok(ProviderReturn::U32(aligned_address))
             }
             InternalProvider::KernelVirtualFree => {
                 const MEM_DECOMMIT: u32 = 0x4000;
@@ -4012,32 +4150,69 @@ impl GuestCallRegistry {
                         crt.last_error = 87; // ERROR_INVALID_PARAMETER
                         return Ok(ProviderReturn::U32(0));
                     }
-                    if crt.virtual_allocations.remove(&address).is_none() {
+                    if !crt.virtual_allocations.contains_key(&address) {
                         crt.last_error = 487; // ERROR_INVALID_ADDRESS
                         return Ok(ProviderReturn::U32(0));
                     }
                     io.free(address).map_err(DispatchError::GuestIo)?;
+                    crt.virtual_allocations.remove(&address);
                     return Ok(ProviderReturn::U32(1));
                 }
                 if free_type == MEM_DECOMMIT {
+                    if address == 0
+                        || size == 0
+                        || address & (VIRTUAL_PAGE_SIZE - 1) != 0
+                        || size & (VIRTUAL_PAGE_SIZE - 1) != 0
+                    {
+                        crt.last_error = 487; // ERROR_INVALID_ADDRESS
+                        return Ok(ProviderReturn::U32(0));
+                    }
+                    let Some(base) = virtual_region_base_for_range(crt, address, size) else {
+                        crt.last_error = 487;
+                        return Ok(ProviderReturn::U32(0));
+                    };
                     let Some(end) = address.checked_add(size) else {
                         crt.last_error = 487;
                         return Ok(ProviderReturn::U32(0));
                     };
-                    if address == 0
-                        || size == 0
-                        || !crt.virtual_allocations.iter().any(|(base, reserved_size)| {
-                            address >= *base && end <= base.saturating_add(*reserved_size)
-                        })
+                    let mut committed_pages = Vec::new();
                     {
-                        crt.last_error = 487;
-                        return Ok(ProviderReturn::U32(0));
+                        let region = crt
+                            .virtual_allocations
+                            .get(&base)
+                            .expect("validated virtual region");
+                        let mut page = address;
+                        while page < end {
+                            if region.committed_pages.contains(&page) {
+                                committed_pages.push(page);
+                            }
+                            let Some(next) = page.checked_add(VIRTUAL_PAGE_SIZE) else {
+                                break;
+                            };
+                            page = next;
+                        }
+                    }
+                    // Decommitted pages lose their contents; a later commit sees
+                    // zero-filled memory, matching fresh Windows pages.
+                    for page in &committed_pages {
+                        io.write_bytes(*page, &[0u8; VIRTUAL_PAGE_SIZE as usize])
+                            .map_err(DispatchError::GuestIo)?;
+                    }
+                    let region = crt
+                        .virtual_allocations
+                        .get_mut(&base)
+                        .expect("validated virtual region");
+                    for page in &committed_pages {
+                        region.committed_pages.remove(page);
                     }
                     return Ok(ProviderReturn::U32(1));
                 }
                 crt.last_error = 87; // ERROR_INVALID_PARAMETER
                 Ok(ProviderReturn::U32(0))
             }
+            // Bootstrap process environment is intentionally empty. Each call
+            // returns a separate writable double-NUL block, and Free consumes a
+            // returned pointer at most once.
             InternalProvider::KernelGetEnvironmentStrings => {
                 let bytes = vec![0u8; 2];
                 let pointer = io
@@ -4061,20 +4236,21 @@ impl GuestCallRegistry {
             InternalProvider::KernelFreeEnvironmentStringsA
             | InternalProvider::KernelFreeEnvironmentStringsW => {
                 let pointer = frame.arguments[0];
-                if crt.environment_blocks.remove(&pointer).is_none() {
+                if !crt.environment_blocks.contains_key(&pointer) {
                     crt.last_error = 6; // ERROR_INVALID_HANDLE
                     return Ok(ProviderReturn::U32(0));
                 }
                 io.free(pointer).map_err(DispatchError::GuestIo)?;
+                crt.environment_blocks.remove(&pointer);
                 Ok(ProviderReturn::U32(1))
             }
             InternalProvider::KernelGetACP => Ok(ProviderReturn::U32(1252)),
             InternalProvider::KernelWideCharToMultiByte => {
                 let code_page = frame.arguments[0];
-                if code_page != 0 && !matches!(code_page, 1 | 3 | 437 | 1252 | 65001) {
+                let Some(used_code_page) = resolve_bootstrap_code_page(code_page) else {
                     crt.last_error = 87; // ERROR_INVALID_PARAMETER
                     return Ok(ProviderReturn::U32(0));
-                }
+                };
                 let source = frame.arguments[2];
                 let wide_count = frame.arguments[3] as i32;
                 if source == 0 || wide_count < -1 || wide_count == 0 {
@@ -4089,7 +4265,6 @@ impl GuestCallRegistry {
                 }
                 let default_pointer = frame.arguments[6];
                 let used_default_pointer = frame.arguments[7];
-                let used_code_page = if code_page == 0 { 1252 } else { code_page };
                 let default_byte = if default_pointer != 0 {
                     io.read_bytes(default_pointer, 1)
                         .map_err(DispatchError::GuestIo)?[0]
@@ -4131,10 +4306,10 @@ impl GuestCallRegistry {
             }
             InternalProvider::KernelMultiByteToWideChar => {
                 let code_page = frame.arguments[0];
-                if code_page != 0 && !matches!(code_page, 1 | 3 | 437 | 1252 | 65001) {
+                let Some(used_code_page) = resolve_bootstrap_code_page(code_page) else {
                     crt.last_error = 87; // ERROR_INVALID_PARAMETER
                     return Ok(ProviderReturn::U32(0));
-                }
+                };
                 let source = frame.arguments[2];
                 let byte_count = frame.arguments[3] as i32;
                 if source == 0 || byte_count < -1 || byte_count == 0 {
@@ -4147,7 +4322,6 @@ impl GuestCallRegistry {
                     crt.last_error = 87;
                     return Ok(ProviderReturn::U32(0));
                 }
-                let used_code_page = if code_page == 0 { 1252 } else { code_page };
                 let bytes = if byte_count == -1 {
                     let mut bytes = Vec::new();
                     let mut cursor = source;
@@ -4182,8 +4356,10 @@ impl GuestCallRegistry {
                     }
                 } else {
                     for byte in bytes {
+                        let ch = decode_bootstrap_ansi(byte, used_code_page).ok_or_else(|| {
+                            DispatchError::GuestIo("unsupported code page".into())
+                        })?;
                         let mut buffer = [0u16; 2];
-                        let ch = char::from(byte);
                         units.extend_from_slice(ch.encode_utf16(&mut buffer));
                     }
                 }
@@ -4736,11 +4912,11 @@ impl GuestCallRegistry {
                     crt.last_error = 87;
                     return Ok(ProviderReturn::U32(0));
                 }
-                if !matches!(code_page, 0 | 1 | 3 | 437 | 1252 | 65001) {
+                let Some(resolved_code_page) = resolve_bootstrap_code_page(code_page) else {
                     crt.last_error = 87;
                     return Ok(ProviderReturn::U32(0));
-                }
-                let max_char_size: u32 = if code_page == 65001 { 4 } else { 1 };
+                };
+                let max_char_size: u32 = if resolved_code_page == 65001 { 4 } else { 1 };
                 let mut info = [0u8; 20];
                 info[..4].copy_from_slice(&max_char_size.to_le_bytes());
                 info[4] = b'?';
@@ -11479,6 +11655,7 @@ mod tests {
                 "GetCurrentThreadId",
                 InternalProvider::KernelGetCurrentThreadId,
             ),
+            ("MSVCRT.dll", "_EH_prolog", InternalProvider::CrtEhProlog),
             ("MSVCRT.dll", "_mbsrchr", InternalProvider::CrtMbsRchr),
             ("MSVCRT.dll", "_strdup", InternalProvider::CrtStrdup),
             ("MSVCRT.dll", "_initterm", InternalProvider::CrtInitTerm),
@@ -11527,6 +11704,11 @@ mod tests {
                 "USER32.dll",
                 "LoadCursorA",
                 InternalProvider::UserLoadCursorA,
+            ),
+            (
+                "USER32.dll",
+                "GetCursorPos",
+                InternalProvider::UserGetCursorPos,
             ),
             (
                 "USER32.dll",
@@ -11590,8 +11772,20 @@ mod tests {
         }
 
         fn allocate(&mut self, size: u32) -> Result<u32, String> {
+            self.allocate_aligned(size, 8)
+        }
+
+        fn allocate_aligned(&mut self, size: u32, alignment: u32) -> Result<u32, String> {
+            if alignment == 0 || !alignment.is_power_of_two() {
+                return Err(format!("invalid test allocation alignment {alignment:#x}"));
+            }
             let size = size.max(1);
-            let address = self.next_allocation;
+            let mask = alignment - 1;
+            let address = self
+                .next_allocation
+                .checked_add(mask)
+                .map(|value| value & !mask)
+                .ok_or_else(|| "test allocation alignment overflow".to_string())?;
             let end = address
                 .checked_add(size)
                 .ok_or_else(|| "test allocation overflow".to_string())?;
@@ -12055,8 +12249,16 @@ mod tests {
             ProviderReturn::U32(base) if base != 0 => base,
             other => panic!("unexpected VirtualAlloc reserve result: {other:?}"),
         };
-        assert_eq!(base & 0xfff, 0);
+        assert_eq!(base & 0xffff, 0);
+        assert_eq!(base, 0x10000);
         assert_eq!(io.allocation_size(base).unwrap(), 0x3000);
+        assert_eq!(
+            crt.virtual_allocations.get(&base),
+            Some(&VirtualRegion {
+                reserved_size: 0x3000,
+                committed_pages: BTreeSet::new(),
+            })
+        );
         assert_eq!(
             registry
                 .invoke_with_io(
@@ -12068,6 +12270,10 @@ mod tests {
                 )
                 .unwrap(),
             ProviderReturn::U32(base + 0x1000)
+        );
+        assert_eq!(
+            crt.virtual_allocations.get(&base).unwrap().committed_pages,
+            BTreeSet::from([base + 0x1000])
         );
         assert_eq!(
             registry
@@ -12083,6 +12289,11 @@ mod tests {
         );
         assert_eq!(crt.last_error, 487);
         assert_eq!(
+            crt.virtual_allocations.get(&base).unwrap().committed_pages,
+            BTreeSet::from([base + 0x1000])
+        );
+        io.write_u32(base + 0x1000, 0xdead_beef).unwrap();
+        assert_eq!(
             registry
                 .invoke_with_io(
                     &virtual_free,
@@ -12094,6 +12305,11 @@ mod tests {
                 .unwrap(),
             ProviderReturn::U32(1)
         );
+        assert_eq!(
+            crt.virtual_allocations.get(&base).unwrap().committed_pages,
+            BTreeSet::new()
+        );
+        assert_eq!(io.read_u32(base + 0x1000).unwrap(), 0);
         assert_eq!(
             registry
                 .invoke_with_io(
@@ -12123,6 +12339,196 @@ mod tests {
             io.allocation_size(base).unwrap_err(),
             "unknown test allocation"
         );
+    }
+
+    #[test]
+    fn virtual_alloc_aligns_reservations_and_tracks_commit_and_decommit_pages() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity =
+            |name: &str| ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name(name.into()));
+        let virtual_alloc = identity("VirtualAlloc");
+        let virtual_free = identity("VirtualFree");
+        let virtual_alloc_target = registry.target_address(&virtual_alloc).unwrap();
+        let virtual_free_target = registry.target_address(&virtual_free).unwrap();
+        let mut crt = CrtState::default();
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x50000],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x10010,
+        };
+        let frame = |arguments| GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments,
+        };
+
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &virtual_alloc,
+                    virtual_alloc_target,
+                    &frame(vec![0, 0x2001, 0x2000, 4]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(0x20000)
+        );
+        let base = 0x20000u32;
+        assert_eq!(base & 0xffff, 0);
+        assert_eq!(io.allocation_size(base).unwrap(), 0x3000);
+        assert_eq!(
+            crt.virtual_allocations.get(&base).unwrap().committed_pages,
+            BTreeSet::new()
+        );
+        for offset in [0x1000, 0x2000] {
+            assert_eq!(
+                registry
+                    .invoke_with_io(
+                        &virtual_alloc,
+                        virtual_alloc_target,
+                        &frame(vec![base + offset, 0x1000, 0x1000, 4]),
+                        &mut crt,
+                        &mut io,
+                    )
+                    .unwrap(),
+                ProviderReturn::U32(base + offset)
+            );
+        }
+        let both = BTreeSet::from([base + 0x1000, base + 0x2000]);
+        assert_eq!(
+            crt.virtual_allocations.get(&base).unwrap().committed_pages,
+            both
+        );
+        io.write_u32(base + 0x1000, 0x1122_3344).unwrap();
+        io.write_u32(base + 0x2000, 0x5566_7788).unwrap();
+
+        // Decommit alignment is strict; rejection leaves state and memory unchanged.
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &virtual_free,
+                    virtual_free_target,
+                    &frame(vec![base + 0x1001, 0x1000, 0x4000]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(crt.last_error, 487);
+        assert_eq!(
+            crt.virtual_allocations.get(&base).unwrap().committed_pages,
+            both
+        );
+        assert_eq!(io.read_u32(base + 0x1000).unwrap(), 0x1122_3344);
+
+        // Decommit drops commitment and zeroes only the decommitted page.
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &virtual_free,
+                    virtual_free_target,
+                    &frame(vec![base + 0x1000, 0x1000, 0x4000]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(1)
+        );
+        assert_eq!(
+            crt.virtual_allocations.get(&base).unwrap().committed_pages,
+            BTreeSet::from([base + 0x2000])
+        );
+        assert_eq!(io.read_u32(base + 0x1000).unwrap(), 0);
+        assert_eq!(io.read_u32(base + 0x2000).unwrap(), 0x5566_7788);
+
+        // Recommitting a page does not restore decommitted contents.
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &virtual_alloc,
+                    virtual_alloc_target,
+                    &frame(vec![base + 0x1000, 0x1000, 0x1000, 4]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(base + 0x1000)
+        );
+        assert_eq!(
+            crt.virtual_allocations.get(&base).unwrap().committed_pages,
+            both
+        );
+        assert_eq!(io.read_u32(base + 0x1000).unwrap(), 0);
+
+        // A reserve+commit allocation also receives a 64 KiB aligned base and commits each page.
+        let second = match registry
+            .invoke_with_io(
+                &virtual_alloc,
+                virtual_alloc_target,
+                &frame(vec![0, 0x100, 0x3000, 4]),
+                &mut crt,
+                &mut io,
+            )
+            .unwrap()
+        {
+            ProviderReturn::U32(pointer) => pointer,
+            other => panic!("unexpected reserve+commit result: {other:?}"),
+        };
+        assert_eq!(second, 0x30000);
+        assert_eq!(second & 0xffff, 0);
+        assert_eq!(io.allocation_size(second).unwrap(), 0x1000);
+        assert_eq!(
+            crt.virtual_allocations
+                .get(&second)
+                .unwrap()
+                .committed_pages,
+            BTreeSet::from([second])
+        );
+
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &virtual_free,
+                    virtual_free_target,
+                    &frame(vec![second, 0x1000, 0x8000]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(crt.last_error, 87);
+        assert!(crt.virtual_allocations.contains_key(&second));
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &virtual_free,
+                    virtual_free_target,
+                    &frame(vec![second, 0, 0x8000]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(1)
+        );
+        assert!(!crt.virtual_allocations.contains_key(&second));
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &virtual_free,
+                    virtual_free_target,
+                    &frame(vec![base, 0, 0x8000]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(1)
+        );
+        assert!(crt.virtual_allocations.is_empty());
     }
 
     #[test]
@@ -12290,6 +12696,146 @@ mod tests {
             io.read_bytes(0x180, 6).unwrap(),
             vec![b'A', 0, b'b', 0, 0, 0]
         );
+    }
+
+    #[test]
+    fn codepage_conversion_uses_cp1252_and_cp437_tables_and_reports_defaults() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity =
+            |name: &str| ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name(name.into()));
+        let wide_to_ansi = identity("WideCharToMultiByte");
+        let ansi_to_wide = identity("MultiByteToWideChar");
+        let wide_target = registry.target_address(&wide_to_ansi).unwrap();
+        let ansi_target = registry.target_address(&ansi_to_wide).unwrap();
+        let mut crt = CrtState::default();
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x400],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        let frame = |arguments| GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments,
+        };
+
+        // UTF-16: Euro, U+00E9, unrepresentable U+0100, NUL.
+        let wide_source = [0x20acu16, 0x00e9, 0x0100, 0x0000];
+        let mut wide_bytes = Vec::new();
+        for unit in wide_source {
+            wide_bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        io.write_bytes(0x80, &wide_bytes).unwrap();
+        io.write_bytes(0x60, b"!").unwrap();
+        io.write_u32(0x200, 0).unwrap();
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &wide_to_ansi,
+                    wide_target,
+                    &frame(vec![1252, 0, 0x80, 4, 0x100, 8, 0x60, 0x200]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(4)
+        );
+        assert_eq!(io.read_bytes(0x100, 4).unwrap(), vec![0x80, 0xe9, b'!', 0]);
+        assert_eq!(io.read_u32(0x200).unwrap(), 1);
+
+        // CP1252 undefined byte 0x81 round-trips through the private-use C1 value.
+        io.write_bytes(0x120, &[0x80, 0xe9, 0x81, 0x00]).unwrap();
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &ansi_to_wide,
+                    ansi_target,
+                    &frame(vec![1252, 0, 0x120, 4, 0x180, 4]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(4)
+        );
+        assert_eq!(
+            io.read_bytes(0x180, 8).unwrap(),
+            [0xac, 0x20, 0xe9, 0x00, 0x81, 0x00, 0x00, 0x00].to_vec()
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &wide_to_ansi,
+                    wide_target,
+                    &frame(vec![1252, 0, 0x180, 4, 0x1c0, 8, 0, 0]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(4)
+        );
+        assert_eq!(io.read_bytes(0x1c0, 4).unwrap(), vec![0x80, 0xe9, 0x81, 0]);
+
+        // CP437: 0x82 -> U+00E9, 0xA0 -> U+00E1, 0xFF -> U+00A0.
+        io.write_bytes(0x140, &[0x82, 0xa0, 0xff, 0x00]).unwrap();
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &ansi_to_wide,
+                    ansi_target,
+                    &frame(vec![1, 0, 0x140, 4, 0x1e0, 4]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(4)
+        );
+        assert_eq!(
+            io.read_bytes(0x1e0, 8).unwrap(),
+            [0xe9, 0x00, 0xe1, 0x00, 0xa0, 0x00, 0x00, 0x00].to_vec()
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &wide_to_ansi,
+                    wide_target,
+                    &frame(vec![437, 0, 0x1e0, 4, 0x220, 8, 0, 0]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(4)
+        );
+        assert_eq!(io.read_bytes(0x220, 4).unwrap(), vec![0x82, 0xa0, 0xff, 0]);
+
+        // Unsupported legacy code pages fail closed.
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &wide_to_ansi,
+                    wide_target,
+                    &frame(vec![932, 0, 0x80, 4, 0x100, 8, 0, 0]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(crt.last_error, 87);
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &ansi_to_wide,
+                    ansi_target,
+                    &frame(vec![932, 0, 0x120, 4, 0x180, 4]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(crt.last_error, 87);
     }
 
     #[test]
@@ -12726,6 +13272,10 @@ mod tests {
             Err("menu test memory is read-only".into())
         }
 
+        fn allocate_aligned(&mut self, _size: u32, _alignment: u32) -> Result<u32, String> {
+            Err("menu test memory is read-only".into())
+        }
+
         fn free(&mut self, _address: u32) -> Result<(), String> {
             Err("menu test memory is read-only".into())
         }
@@ -13159,6 +13709,10 @@ mod tests {
         }
 
         fn allocate(&mut self, _size: u32) -> Result<u32, String> {
+            Err("allocation is not supported by this fixture".into())
+        }
+
+        fn allocate_aligned(&mut self, _size: u32, _alignment: u32) -> Result<u32, String> {
             Err("allocation is not supported by this fixture".into())
         }
 
@@ -13926,7 +14480,20 @@ mod injected_command_tests {
         }
 
         fn allocate(&mut self, size: u32) -> Result<u32, String> {
-            let address = self.next_allocation;
+            self.allocate_aligned(size, 8)
+        }
+
+        fn allocate_aligned(&mut self, size: u32, alignment: u32) -> Result<u32, String> {
+            if alignment == 0 || !alignment.is_power_of_two() {
+                return Err(format!("invalid test allocation alignment {alignment:#x}"));
+            }
+            let size = size.max(1);
+            let mask = alignment - 1;
+            let address = self
+                .next_allocation
+                .checked_add(mask)
+                .map(|value| value & !mask)
+                .ok_or_else(|| "test allocation alignment overflow".to_owned())?;
             let end = address
                 .checked_add(size)
                 .ok_or_else(|| "test allocation overflow".to_owned())?;
