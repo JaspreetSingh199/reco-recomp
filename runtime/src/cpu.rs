@@ -3099,6 +3099,8 @@ impl Cpu {
         let mut last_screen = self.read_mem(mapped, 0x004f_3d70, 4).unwrap_or(0);
         let mut last_pending = self.read_mem(mapped, 0x004f_3dec, 4).unwrap_or(0);
         let mut last_manager_event = self.read_mem(mapped, 0x004f_3d6c, 4).unwrap_or(0);
+        let mut initial_screen_object = 0u32;
+        let mut initial_animation_controller_before = 0u32;
         for _ in 0..max_steps {
             let before_eip = self.state.eip;
             if trace {
@@ -3226,9 +3228,36 @@ impl Cpu {
                         rd(esp.wrapping_add(20))
                     );
                 }
-                if eip == 0x0042_eac0 {
+                if eip == 0x0042_eaa5 {
                     eprintln!(
-                        "INITIAL_SCREEN_NEXT_STATE object={:#010x} screen_route_flag={:#010x} campaign_screen={:#010x} fallback_screen={:#010x} manager_screen={:#010x} pending={:#010x}",
+                        "INITIAL_SCREEN_ATTRACT_RESOURCE_LOOKUP result={:#010x} child_state={:#010x} resource_object={:#010x}",
+                        self.state.eax,
+                        self.state.esi,
+                        rd(self.state.esi)
+                    );
+                }
+                if eip == 0x0042_eaac {
+                    eprintln!(
+                        "INITIAL_SCREEN_ANIMATION_INIT_CALL child_state={:#010x} resource_object={:#010x} controller_before={:#010x}",
+                        self.state.esi,
+                        rd(self.state.esi),
+                        rd(self.state.esi.wrapping_add(0x1c))
+                    );
+                }
+                if eip == 0x0042_eab1 {
+                    eprintln!(
+                        "INITIAL_SCREEN_ANIMATION_INIT_RETURN child_state={:#010x} controller={:#010x} controller_state={:#010x}",
+                        self.state.esi,
+                        rd(self.state.esi.wrapping_add(0x1c)),
+                        rd(rd(self.state.esi.wrapping_add(0x1c)).wrapping_add(4))
+                    );
+                }
+                if eip == 0x0042_eac0 {
+                    initial_screen_object = self.state.ecx;
+                    initial_animation_controller_before =
+                        rd(initial_screen_object.wrapping_add(0x24));
+                    eprintln!(
+                        "INITIAL_SCREEN_NEXT_STATE object={:#010x} screen_route_flag={:#010x} campaign_screen={:#010x} fallback_screen={:#010x} manager_screen={:#010x} pending={:#010x} animation_controller={initial_animation_controller_before:#010x}",
                         self.state.ecx,
                         rd(0x004f_3df4),
                         0x004f_3e80,
@@ -3238,8 +3267,9 @@ impl Cpu {
                     );
                 }
                 if eip == 0x0042_eae5 {
+                    let controller_after = rd(initial_screen_object.wrapping_add(0x24));
                     eprintln!(
-                        "INITIAL_SCREEN_ANIMATION_GATE result={:#010x} route_flag={:#010x} next_campaign_screen={:#010x} fallback_screen={:#010x}",
+                        "INITIAL_SCREEN_ANIMATION_GATE result={:#010x} route_flag={:#010x} next_campaign_screen={:#010x} fallback_screen={:#010x} object={initial_screen_object:#010x} controller_before={initial_animation_controller_before:#010x} controller_after={controller_after:#010x}",
                         self.state.eax,
                         rd(0x004f_3df4),
                         0x004f_3e80,
@@ -3755,7 +3785,7 @@ impl Cpu {
                 }
                 if matches!(
                     eip,
-                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e520 | 0x42e530 | 0x42e535 | 0x42e5da | 0x42e602 | 0x42e4ad | 0x42e4d0 | 0x42eac0 | 0x42eada | 0x42eadd | 0x42eae5 | 0x42eaf9 | 0x42eb20 | 0x42ec80 | 0x42ec88 | 0x42edb0 | 0x42ee70 | 0x42ee7f | 0x42ee8f | 0x42eed0 | 0x42f006 | 0x42f019 | 0x417810 | 0x4179fc | 0x417a00
+                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e520 | 0x42e530 | 0x42e535 | 0x42e5da | 0x42e602 | 0x42e4ad | 0x42e4d0 | 0x42eaa5 | 0x42eaac | 0x42eab1 | 0x42eac0 | 0x42eada | 0x42eadd | 0x42eae5 | 0x42eaf9 | 0x42eb20 | 0x42ec80 | 0x42ec88 | 0x42edb0 | 0x42ee70 | 0x42ee7f | 0x42ee8f | 0x42eed0 | 0x42f006 | 0x42f019 | 0x417810 | 0x4179fc | 0x417a00
                         | 0x42e490 | 0x42e4d8 | 0x42e4e2 | 0x42e4e8 | 0x42e4fe | 0x42e512 | 0x42e520 | 0x42e5da | 0x430250 | 0x430277 | 0x4302a0
                         | 0x430740 | 0x430751 | 0x431270 | 0x431282 | 0x431290 | 0x4312a2 | 0x4312b0 | 0x4312c2 | 0x4312d0 | 0x4312e2 | 0x4312f0 | 0x431302 | 0x431310 | 0x431322 | 0x430e77 | 0x430e83 | 0x431730 | 0x43178b | 0x431790 | 0x4317a0 | 0x4317b0 | 0x4317c0 | 0x4304eb | 0x430532 | 0x430563 | 0x43074c | 0x430769 | 0x430dfb | 0x431a3f | 0x41a6b8
                         | 0x4303d1 | 0x4303ef | 0x43045b | 0x430466 | 0x430478 | 0x43052b
