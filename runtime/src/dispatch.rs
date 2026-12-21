@@ -1686,7 +1686,7 @@ pub fn ddraw_method_provider_address(index: usize) -> u32 {
 
 pub const DDRAW_SURFACE_METHOD_COUNT: usize = 64;
 const DESKTOP_WINDOW_HANDLE: u32 = 0x7ffe_1000;
-pub const DDRAW_SURFACE_PROVIDER_BASE: u32 = 0x7ffe_0400;
+pub const DDRAW_SURFACE_PROVIDER_BASE: u32 = 0x7ffe_0700;
 
 pub fn ddraw_surface_method_provider_address(index: usize) -> u32 {
     DDRAW_SURFACE_PROVIDER_BASE + (index as u32) * 4
@@ -9410,21 +9410,6 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
             },
         )?;
     }
-    for index in 0..DDRAW_SURFACE_METHOD_COUNT {
-        registry.register_internal(
-            ImportIdentity::new(
-                "DDRAW.dll",
-                ImportSymbol::Name(format!("__com_IDirectDrawSurface_{index}")),
-            ),
-            ProviderRegistration {
-                address: GuestFunctionAddress(ddraw_surface_method_provider_address(index)),
-                convention: CallingConvention::Stdcall {
-                    argument_count: ddraw_surface_argument_count(index),
-                },
-                implementation: InternalProvider::DdrawSurfaceMethod(index as u8),
-            },
-        )?;
-    }
     registry.register_internal(
         ImportIdentity::new(
             "DINPUT.dll",
@@ -9566,6 +9551,21 @@ pub fn register_bootstrap_ddraw(registry: &mut GuestCallRegistry) -> Result<(), 
                     argument_count: ddraw_palette_argument_count(index),
                 },
                 implementation: InternalProvider::DdrawPaletteMethod(index as u8),
+            },
+        )?;
+    }
+    for index in 0..DDRAW_SURFACE_METHOD_COUNT {
+        registry.register_internal(
+            ImportIdentity::new(
+                "DDRAW.dll",
+                ImportSymbol::Name(format!("__com_IDirectDrawSurface_{index}")),
+            ),
+            ProviderRegistration {
+                address: GuestFunctionAddress(ddraw_surface_method_provider_address(index)),
+                convention: CallingConvention::Stdcall {
+                    argument_count: ddraw_surface_argument_count(index),
+                },
+                implementation: InternalProvider::DdrawSurfaceMethod(index as u8),
             },
         )?;
     }
@@ -10199,6 +10199,21 @@ mod tests {
 
     fn identity() -> ImportIdentity {
         ImportIdentity::new("MSVCRT.DLL", ImportSymbol::Name("__set_app_type".into()))
+    }
+
+    #[test]
+    fn bootstrap_provider_registries_have_disjoint_addresses() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_crt(&mut registry).unwrap();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        register_bootstrap_gdi32(&mut registry).unwrap();
+        register_bootstrap_user32(&mut registry).unwrap();
+        register_bootstrap_msvcp50(&mut registry).unwrap();
+        register_bootstrap_ddraw(&mut registry).unwrap();
+        register_bootstrap_advapi32(&mut registry).unwrap();
+        register_bootstrap_ole32(&mut registry).unwrap();
+        register_bootstrap_dsound(&mut registry).unwrap();
+        assert!(!registry.targets.is_empty());
     }
 
     #[test]
@@ -10854,7 +10869,7 @@ mod tests {
         assert_eq!(result, ProviderReturn::U32(1));
         let info = io.read_bytes(0x80, 20).unwrap();
         assert_eq!(u32::from_le_bytes(info[..4].try_into().unwrap()), 1);
-        assert_eq!(&info[4..6], b"?\\0");
+        assert_eq!(&info[4..6], &[b'?', 0]);
         assert!(info[6..].iter().all(|byte| *byte == 0));
 
         let oem = ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name("GetOEMCP".into()));
