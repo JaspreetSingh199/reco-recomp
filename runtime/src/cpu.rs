@@ -3125,6 +3125,29 @@ impl Cpu {
                     _ => return unsupported(start, opcode),
                 }
             }
+            0xfe => {
+                let rm = self.decode_modrm(mapped, next)?;
+                let instruction_end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                match rm.reg_field {
+                    0 | 1 => {
+                        let value = u32::from(self.read_rm8(mapped, &rm, fs_override)?);
+                        let old_cf = self.state.eflags & FLAG_CF;
+                        let carry = self.state.eflags & FLAG_CF != 0;
+                        let (result, mut flags) = Self::compute_alu(
+                            if rm.reg_field == 0 { 0 } else { 5 },
+                            value,
+                            1,
+                            8,
+                            carry,
+                        );
+                        flags = (flags & !FLAG_CF) | old_cf;
+                        self.write_rm8(mapped, &rm, fs_override, result as u8)?;
+                        self.apply_flags(flags);
+                        self.state.eip = instruction_end;
+                    }
+                    _ => return unsupported(start, opcode),
+                }
+            }
             0xff => {
                 let rm = self.decode_modrm(mapped, next)?;
                 let instruction_end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
@@ -5738,6 +5761,43 @@ mod tests {
         assert_eq!(cpu.state.eip, 0x0040_1000);
         assert_eq!(cpu.state.esp, args_esp);
         assert!(cpu.pending_callbacks.is_empty());
+    }
+
+    #[test]
+    fn executes_mfc_inc_byte_with_carry_preserved() {
+        // Retail MFC42 at 0x5f4085c0: FE 46 46 = INC byte ptr [esi+0x46].
+        let mut mapped = image(&[0xfe, 0x46, 0x46]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let object = 0x7fff_ee00u32;
+        cpu.state.esi = object;
+        cpu.memory.write_slice(object + 0x46, &[0x7f]).unwrap();
+        cpu.state.eflags = FLAG_CF;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.memory.read_slice(object + 0x46, 1).unwrap(), &[0x80]);
+        assert_eq!(cpu.state.eip, 0x0040_1003);
+        assert_eq!(cpu.state.eflags & FLAG_CF, FLAG_CF);
+        assert_ne!(cpu.state.eflags & FLAG_OF, 0);
+        assert_ne!(cpu.state.eflags & FLAG_SF, 0);
+        assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
+    }
+
+    #[test]
+    fn executes_fe_dec_byte_memory_and_register_forms() {
+        // FE 4e 10 = DEC byte ptr [esi+0x10]; FE C8 = DEC AL.
+        let mut mapped = image(&[0xfe, 0x4e, 0x10, 0xfe, 0xc8]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let object = 0x7fff_ee00u32;
+        cpu.state.esi = object;
+        cpu.state.eax = 0xdead_be00;
+        cpu.memory.write_slice(object + 0x10, &[0x00]).unwrap();
+        cpu.state.eflags = 0;
+        assert_eq!(cpu.run(&mut mapped, 2).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.memory.read_slice(object + 0x10, 1).unwrap(), &[0xff]);
+        assert_eq!(cpu.state.eax, 0xdead_beff);
+        assert_eq!(cpu.state.eip, 0x0040_1005);
+        assert_eq!(cpu.state.eflags & FLAG_CF, 0);
+        assert_ne!(cpu.state.eflags & FLAG_SF, 0);
+        assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
     }
 
     #[test]

@@ -95,6 +95,27 @@ pub enum InternalProvider {
     KernelGlobalLock,
     KernelGlobalUnlock,
     KernelGlobalSize,
+    KernelHeapCreate,
+    KernelHeapDestroy,
+    KernelHeapAlloc,
+    KernelHeapFree,
+    KernelVirtualAlloc,
+    KernelVirtualFree,
+    KernelGetEnvironmentStrings,
+    KernelGetEnvironmentStringsW,
+    KernelFreeEnvironmentStringsA,
+    KernelFreeEnvironmentStringsW,
+    KernelGetACP,
+    KernelWideCharToMultiByte,
+    KernelMultiByteToWideChar,
+    KernelGetStdHandle,
+    KernelSetStdHandle,
+    KernelGetFileType,
+    KernelSetHandleCount,
+    KernelGetStringTypeA,
+    KernelGetStringTypeW,
+    KernelLCMapStringA,
+    KernelLCMapStringW,
     KernelLocalAlloc,
     KernelLocalFree,
     KernelLocalLock,
@@ -474,6 +495,11 @@ pub enum GdiObject {
     Other,
 }
 
+#[derive(Debug, Default)]
+pub struct GuestHeap {
+    pub allocations: BTreeMap<u32, u32>,
+}
+
 pub struct CrtState {
     /// Main-thread COM apartment initialization reference count.
     pub com_init_count: u32,
@@ -483,6 +509,15 @@ pub struct CrtState {
     pub fp_control_word: u32,
     /// Main-thread dynamic TLS slots. None means the index is free.
     pub tls_slots: Vec<Option<u32>>,
+    /// Synthetic KERNEL32 heap handles and the guest pointers allocated from each heap.
+    pub heaps: BTreeMap<u32, GuestHeap>,
+    pub next_heap_handle: u32,
+    /// Reserved VirtualAlloc ranges keyed by base address, with their rounded byte size.
+    pub virtual_allocations: BTreeMap<u32, u32>,
+    /// Guest environment blocks returned by GetEnvironmentStrings{A,W}.
+    pub environment_blocks: BTreeMap<u32, u32>,
+    /// Synthetic handles for STD_INPUT(-10), STD_OUTPUT(-11), STD_ERROR(-12).
+    pub std_handles: [u32; 3],
     /// Multibyte code page selected by _setmbcp.
     pub mb_codepage: i32,
     /// Cleanup callbacks registered through _onexit.
@@ -600,6 +635,11 @@ impl Default for CrtState {
             user_math_error_handler: None,
             fp_control_word: 0x0009_001f,
             tls_slots: Vec::new(),
+            heaps: BTreeMap::new(),
+            next_heap_handle: 0x7400_0000,
+            virtual_allocations: BTreeMap::new(),
+            environment_blocks: BTreeMap::new(),
+            std_handles: [0x7f00_0010, 0x7f00_0014, 0x7f00_0018],
             mb_codepage: 0,
             onexit_callbacks: Vec::new(),
             registered_messages: BTreeMap::new(),
@@ -700,6 +740,15 @@ pub enum ProviderReturn {
         final_eax: Option<u32>,
     },
     WindowCreation(WindowCreation),
+}
+
+fn standard_handle_index(identifier: u32) -> Option<usize> {
+    match identifier as i32 {
+        -10 => Some(0),
+        -11 => Some(1),
+        -12 => Some(2),
+        _ => None,
+    }
 }
 
 fn io_u16(io: &dyn GuestIo, address: u32) -> Result<u16, DispatchError> {
@@ -1118,6 +1167,119 @@ fn read_guest_string_raw(io: &dyn GuestIo, address: u32) -> Result<String, Dispa
         }
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn utf16_units_to_scalars(units: &[u16]) -> Vec<Option<u32>> {
+    let mut scalars = Vec::with_capacity(units.len());
+    let mut index = 0;
+    while index < units.len() {
+        let unit = units[index];
+        if (0xd800..=0xdbff).contains(&unit)
+            && index + 1 < units.len()
+            && (0xdc00..=0xdfff).contains(&units[index + 1])
+        {
+            let high = u32::from(unit - 0xd800);
+            let low = u32::from(units[index + 1] - 0xdc00);
+            scalars.push(Some(0x1_0000 + (high << 10) + low));
+            index += 2;
+        } else if (0xd800..=0xdfff).contains(&unit) {
+            scalars.push(None);
+            index += 1;
+        } else {
+            scalars.push(Some(u32::from(unit)));
+            index += 1;
+        }
+    }
+    scalars
+}
+
+fn read_wide_input(io: &dyn GuestIo, address: u32, count: i32) -> Result<Vec<u16>, DispatchError> {
+    let bytes = if count == -1 {
+        let mut bytes = Vec::new();
+        let mut cursor = address;
+        loop {
+            let unit = io.read_bytes(cursor, 2).map_err(DispatchError::GuestIo)?;
+            bytes.extend_from_slice(&unit);
+            cursor = cursor
+                .checked_add(2)
+                .ok_or_else(|| DispatchError::GuestIo("wide string overflow".into()))?;
+            if unit == [0, 0] {
+                break;
+            }
+            if bytes.len() > 8 * 1024 * 1024 {
+                return Err(DispatchError::GuestIo("wide string too long".into()));
+            }
+        }
+        bytes
+    } else {
+        let count = usize::try_from(count)
+            .map_err(|_| DispatchError::GuestIo("invalid wide character count".into()))?;
+        let length = count
+            .checked_mul(2)
+            .ok_or_else(|| DispatchError::GuestIo("wide string size overflow".into()))?;
+        if length > 8 * 1024 * 1024 {
+            return Err(DispatchError::GuestIo("wide string too long".into()));
+        }
+        io.read_bytes(address, length)
+            .map_err(DispatchError::GuestIo)?
+    };
+    if bytes.len() % 2 != 0 {
+        return Err(DispatchError::GuestIo(
+            "wide character buffer has odd length".into(),
+        ));
+    }
+    Ok(bytes
+        .chunks_exact(2)
+        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+        .collect())
+}
+
+fn ctype1_bits(ch: Option<char>) -> u16 {
+    let Some(ch) = ch else {
+        return 0;
+    };
+    let mut bits = 0x0200u16; // C1_DEFINED
+    if ch.is_uppercase() {
+        bits |= 0x0001; // C1_UPPER
+    }
+    if ch.is_lowercase() {
+        bits |= 0x0002; // C1_LOWER
+    }
+    if ch.is_numeric() {
+        bits |= 0x0004; // C1_DIGIT
+    }
+    if ch.is_whitespace() {
+        bits |= 0x0008; // C1_SPACE
+    }
+    if !ch.is_control() && !ch.is_whitespace() && !ch.is_alphanumeric() {
+        bits |= 0x0010; // C1_PUNCT
+    }
+    if ch.is_control() {
+        bits |= 0x0020; // C1_CNTRL
+    }
+    if matches!(ch, ' ' | '\t') {
+        bits |= 0x0040; // C1_BLANK
+    }
+    if ch.is_ascii_hexdigit() {
+        bits |= 0x0080; // C1_XDIGIT
+    }
+    if ch.is_alphabetic() {
+        bits |= 0x0100; // C1_ALPHA
+    }
+    bits
+}
+
+fn encode_scalar_to_ansi(scalar: u32, code_page: u32) -> Option<Vec<u8>> {
+    if code_page == 65001 {
+        let ch = char::from_u32(scalar)?;
+        let mut buf = [0u8; 4];
+        let encoded = ch.encode_utf8(&mut buf);
+        Some(encoded.as_bytes().to_vec())
+    } else if scalar <= 0xff {
+        Some(vec![scalar as u8])
+    } else {
+        None
+    }
 }
 
 fn guest_relative_path(path: &str) -> Option<PathBuf> {
@@ -3715,6 +3877,587 @@ impl GuestCallRegistry {
                 }
                 io.read_u32(pointer).map_err(DispatchError::GuestIo)?;
                 Ok(ProviderReturn::Void)
+            }
+            InternalProvider::KernelHeapCreate => {
+                let handle = crt.next_heap_handle;
+                let Some(next_handle) = handle.checked_add(4) else {
+                    crt.last_error = 8; // ERROR_NOT_ENOUGH_MEMORY
+                    return Ok(ProviderReturn::U32(0));
+                };
+                crt.next_heap_handle = next_handle;
+                crt.heaps.insert(handle, GuestHeap::default());
+                Ok(ProviderReturn::U32(handle))
+            }
+            InternalProvider::KernelHeapDestroy => {
+                let handle = frame.arguments[0];
+                let Some(heap) = crt.heaps.remove(&handle) else {
+                    crt.last_error = 6; // ERROR_INVALID_HANDLE
+                    return Ok(ProviderReturn::U32(0));
+                };
+                for pointer in heap.allocations.into_keys() {
+                    io.free(pointer).map_err(DispatchError::GuestIo)?;
+                }
+                Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::KernelHeapAlloc => {
+                let handle = frame.arguments[0];
+                let flags = frame.arguments[1];
+                let size = frame.arguments[2];
+                if !crt.heaps.contains_key(&handle) {
+                    crt.last_error = 6; // ERROR_INVALID_HANDLE
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let pointer = match io.allocate(size) {
+                    Ok(pointer) => pointer,
+                    Err(_) => {
+                        crt.last_error = 8; // ERROR_NOT_ENOUGH_MEMORY
+                        return Ok(ProviderReturn::U32(0));
+                    }
+                };
+                if flags & 0x8 != 0 {
+                    // HEAP_ZERO_MEMORY; fresh guest heap allocations are zero-filled.
+                    let bytes = vec![0u8; size as usize];
+                    io.write_bytes(pointer, &bytes)
+                        .map_err(DispatchError::GuestIo)?;
+                }
+                crt.heaps
+                    .get_mut(&handle)
+                    .expect("validated heap handle")
+                    .allocations
+                    .insert(pointer, size);
+                Ok(ProviderReturn::U32(pointer))
+            }
+            InternalProvider::KernelHeapFree => {
+                let handle = frame.arguments[0];
+                let pointer = frame.arguments[2];
+                let Some(heap) = crt.heaps.get_mut(&handle) else {
+                    crt.last_error = 6; // ERROR_INVALID_HANDLE
+                    return Ok(ProviderReturn::U32(0));
+                };
+                if pointer == 0 {
+                    return Ok(ProviderReturn::U32(1));
+                }
+                if heap.allocations.remove(&pointer).is_none() {
+                    crt.last_error = 6; // ERROR_INVALID_HANDLE
+                    return Ok(ProviderReturn::U32(0));
+                }
+                io.free(pointer).map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::KernelVirtualAlloc => {
+                const MEM_COMMIT: u32 = 0x1000;
+                const MEM_RESERVE: u32 = 0x2000;
+                let requested_address = frame.arguments[0];
+                let requested_size = frame.arguments[1];
+                let allocation_type = frame.arguments[2];
+                if requested_size == 0
+                    || allocation_type & (MEM_COMMIT | MEM_RESERVE) == 0
+                    || allocation_type & !(MEM_COMMIT | MEM_RESERVE) != 0
+                {
+                    crt.last_error = 87; // ERROR_INVALID_PARAMETER
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let Some(size) = requested_size
+                    .checked_add(0xfff)
+                    .map(|value| value & !0xfff)
+                else {
+                    crt.last_error = 87;
+                    return Ok(ProviderReturn::U32(0));
+                };
+                let in_reservation = |crt: &CrtState, address: u32, size: u32| {
+                    let Some(end) = address.checked_add(size) else {
+                        return false;
+                    };
+                    crt.virtual_allocations.iter().any(|(base, reserved_size)| {
+                        let reserved_end = base.saturating_add(*reserved_size);
+                        address >= *base && end <= reserved_end
+                    })
+                };
+                if requested_address == 0 {
+                    let pointer = match io.allocate(size) {
+                        Ok(pointer) => pointer,
+                        Err(_) => {
+                            crt.last_error = 8; // ERROR_NOT_ENOUGH_MEMORY
+                            return Ok(ProviderReturn::U32(0));
+                        }
+                    };
+                    if allocation_type & MEM_RESERVE != 0 {
+                        crt.virtual_allocations.insert(pointer, size);
+                    }
+                    return Ok(ProviderReturn::U32(pointer));
+                }
+                if allocation_type & MEM_RESERVE != 0
+                    && (allocation_type & MEM_COMMIT == 0
+                        || !in_reservation(crt, requested_address, size))
+                {
+                    crt.last_error = 487; // ERROR_INVALID_ADDRESS
+                    return Ok(ProviderReturn::U32(0));
+                }
+                if allocation_type & MEM_COMMIT != 0
+                    && !in_reservation(crt, requested_address, size)
+                {
+                    crt.last_error = 487; // ERROR_INVALID_ADDRESS
+                    return Ok(ProviderReturn::U32(0));
+                }
+                Ok(ProviderReturn::U32(requested_address))
+            }
+            InternalProvider::KernelVirtualFree => {
+                const MEM_DECOMMIT: u32 = 0x4000;
+                const MEM_RELEASE: u32 = 0x8000;
+                let address = frame.arguments[0];
+                let size = frame.arguments[1];
+                let free_type = frame.arguments[2];
+                if free_type == MEM_RELEASE {
+                    if size != 0 {
+                        crt.last_error = 87; // ERROR_INVALID_PARAMETER
+                        return Ok(ProviderReturn::U32(0));
+                    }
+                    if crt.virtual_allocations.remove(&address).is_none() {
+                        crt.last_error = 487; // ERROR_INVALID_ADDRESS
+                        return Ok(ProviderReturn::U32(0));
+                    }
+                    io.free(address).map_err(DispatchError::GuestIo)?;
+                    return Ok(ProviderReturn::U32(1));
+                }
+                if free_type == MEM_DECOMMIT {
+                    let Some(end) = address.checked_add(size) else {
+                        crt.last_error = 487;
+                        return Ok(ProviderReturn::U32(0));
+                    };
+                    if address == 0
+                        || size == 0
+                        || !crt.virtual_allocations.iter().any(|(base, reserved_size)| {
+                            address >= *base && end <= base.saturating_add(*reserved_size)
+                        })
+                    {
+                        crt.last_error = 487;
+                        return Ok(ProviderReturn::U32(0));
+                    }
+                    return Ok(ProviderReturn::U32(1));
+                }
+                crt.last_error = 87; // ERROR_INVALID_PARAMETER
+                Ok(ProviderReturn::U32(0))
+            }
+            InternalProvider::KernelGetEnvironmentStrings => {
+                let bytes = vec![0u8; 2];
+                let pointer = io
+                    .allocate(bytes.len() as u32)
+                    .map_err(DispatchError::GuestIo)?;
+                io.write_bytes(pointer, &bytes)
+                    .map_err(DispatchError::GuestIo)?;
+                crt.environment_blocks.insert(pointer, bytes.len() as u32);
+                Ok(ProviderReturn::U32(pointer))
+            }
+            InternalProvider::KernelGetEnvironmentStringsW => {
+                let bytes = vec![0u8; 4];
+                let pointer = io
+                    .allocate(bytes.len() as u32)
+                    .map_err(DispatchError::GuestIo)?;
+                io.write_bytes(pointer, &bytes)
+                    .map_err(DispatchError::GuestIo)?;
+                crt.environment_blocks.insert(pointer, bytes.len() as u32);
+                Ok(ProviderReturn::U32(pointer))
+            }
+            InternalProvider::KernelFreeEnvironmentStringsA
+            | InternalProvider::KernelFreeEnvironmentStringsW => {
+                let pointer = frame.arguments[0];
+                if crt.environment_blocks.remove(&pointer).is_none() {
+                    crt.last_error = 6; // ERROR_INVALID_HANDLE
+                    return Ok(ProviderReturn::U32(0));
+                }
+                io.free(pointer).map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::KernelGetACP => Ok(ProviderReturn::U32(1252)),
+            InternalProvider::KernelWideCharToMultiByte => {
+                let code_page = frame.arguments[0];
+                if code_page != 0 && !matches!(code_page, 1 | 3 | 437 | 1252 | 65001) {
+                    crt.last_error = 87; // ERROR_INVALID_PARAMETER
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let source = frame.arguments[2];
+                let wide_count = frame.arguments[3] as i32;
+                if source == 0 || wide_count < -1 || wide_count == 0 {
+                    crt.last_error = 87;
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let destination = frame.arguments[4];
+                let destination_capacity = frame.arguments[5] as i32;
+                if destination_capacity < 0 {
+                    crt.last_error = 87;
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let default_pointer = frame.arguments[6];
+                let used_default_pointer = frame.arguments[7];
+                let used_code_page = if code_page == 0 { 1252 } else { code_page };
+                let default_byte = if default_pointer != 0 {
+                    io.read_bytes(default_pointer, 1)
+                        .map_err(DispatchError::GuestIo)?[0]
+                } else {
+                    b'?'
+                };
+                let units = read_wide_input(io, source, wide_count)?;
+                let mut converted = Vec::new();
+                let mut used_default = false;
+                for scalar in utf16_units_to_scalars(&units) {
+                    match scalar.and_then(|value| encode_scalar_to_ansi(value, used_code_page)) {
+                        Some(bytes) => converted.extend_from_slice(&bytes),
+                        None => {
+                            used_default = true;
+                            converted.push(default_byte);
+                        }
+                    }
+                }
+                let required = u32::try_from(converted.len())
+                    .map_err(|_| DispatchError::GuestIo("converted string size overflow".into()))?;
+                if destination_capacity == 0 {
+                    return Ok(ProviderReturn::U32(required));
+                }
+                if destination == 0 {
+                    crt.last_error = 87;
+                    return Ok(ProviderReturn::U32(0));
+                }
+                if required > destination_capacity as u32 {
+                    crt.last_error = 122; // ERROR_INSUFFICIENT_BUFFER
+                    return Ok(ProviderReturn::U32(0));
+                }
+                io.write_bytes(destination, &converted)
+                    .map_err(DispatchError::GuestIo)?;
+                if used_default_pointer != 0 {
+                    io.write_u32(used_default_pointer, u32::from(used_default))
+                        .map_err(DispatchError::GuestIo)?;
+                }
+                Ok(ProviderReturn::U32(required))
+            }
+            InternalProvider::KernelMultiByteToWideChar => {
+                let code_page = frame.arguments[0];
+                if code_page != 0 && !matches!(code_page, 1 | 3 | 437 | 1252 | 65001) {
+                    crt.last_error = 87; // ERROR_INVALID_PARAMETER
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let source = frame.arguments[2];
+                let byte_count = frame.arguments[3] as i32;
+                if source == 0 || byte_count < -1 || byte_count == 0 {
+                    crt.last_error = 87;
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let destination = frame.arguments[4];
+                let destination_capacity = frame.arguments[5] as i32;
+                if destination_capacity < 0 {
+                    crt.last_error = 87;
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let used_code_page = if code_page == 0 { 1252 } else { code_page };
+                let bytes = if byte_count == -1 {
+                    let mut bytes = Vec::new();
+                    let mut cursor = source;
+                    loop {
+                        let byte = io.read_bytes(cursor, 1).map_err(DispatchError::GuestIo)?[0];
+                        bytes.push(byte);
+                        cursor = cursor
+                            .checked_add(1)
+                            .ok_or_else(|| DispatchError::GuestIo("string overflow".into()))?;
+                        if byte == 0 {
+                            break;
+                        }
+                        if bytes.len() > 8 * 1024 * 1024 {
+                            return Err(DispatchError::GuestIo("string too long".into()));
+                        }
+                    }
+                    bytes
+                } else {
+                    let count = usize::try_from(byte_count)
+                        .map_err(|_| DispatchError::GuestIo("invalid byte count".into()))?;
+                    if count > 8 * 1024 * 1024 {
+                        return Err(DispatchError::GuestIo("string too long".into()));
+                    }
+                    io.read_bytes(source, count)
+                        .map_err(DispatchError::GuestIo)?
+                };
+                let mut units = Vec::new();
+                if used_code_page == 65001 {
+                    for ch in String::from_utf8_lossy(&bytes).chars() {
+                        let mut buffer = [0u16; 2];
+                        units.extend_from_slice(ch.encode_utf16(&mut buffer));
+                    }
+                } else {
+                    for byte in bytes {
+                        let mut buffer = [0u16; 2];
+                        let ch = char::from(byte);
+                        units.extend_from_slice(ch.encode_utf16(&mut buffer));
+                    }
+                }
+                let required = u32::try_from(units.len())
+                    .map_err(|_| DispatchError::GuestIo("wide string size overflow".into()))?;
+                if destination_capacity == 0 {
+                    return Ok(ProviderReturn::U32(required));
+                }
+                if destination == 0 {
+                    crt.last_error = 87;
+                    return Ok(ProviderReturn::U32(0));
+                }
+                if units.len() > destination_capacity as usize {
+                    crt.last_error = 122; // ERROR_INSUFFICIENT_BUFFER
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let mut wide = Vec::with_capacity(units.len() * 2);
+                for unit in units {
+                    wide.extend_from_slice(&unit.to_le_bytes());
+                }
+                io.write_bytes(destination, &wide)
+                    .map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(required))
+            }
+            InternalProvider::KernelGetStdHandle => {
+                let identifier = frame.arguments[0];
+                match standard_handle_index(identifier) {
+                    Some(index) => Ok(ProviderReturn::U32(crt.std_handles[index])),
+                    None => {
+                        crt.last_error = 6; // ERROR_INVALID_HANDLE
+                        Ok(ProviderReturn::U32(u32::MAX))
+                    }
+                }
+            }
+            InternalProvider::KernelSetStdHandle => {
+                let identifier = frame.arguments[0];
+                let handle = frame.arguments[1];
+                match standard_handle_index(identifier) {
+                    Some(index) => {
+                        crt.std_handles[index] = handle;
+                        Ok(ProviderReturn::U32(1))
+                    }
+                    None => {
+                        crt.last_error = 6; // ERROR_INVALID_HANDLE
+                        Ok(ProviderReturn::U32(0))
+                    }
+                }
+            }
+            InternalProvider::KernelGetFileType => {
+                let handle = frame.arguments[0];
+                if crt.std_handles.contains(&handle) {
+                    Ok(ProviderReturn::U32(2)) // FILE_TYPE_CHAR
+                } else if crt.file_handles.contains_key(&handle) {
+                    Ok(ProviderReturn::U32(1)) // FILE_TYPE_DISK
+                } else {
+                    Ok(ProviderReturn::U32(0)) // FILE_TYPE_UNKNOWN
+                }
+            }
+            InternalProvider::KernelSetHandleCount => Ok(ProviderReturn::U32(frame.arguments[0])),
+            InternalProvider::KernelGetStringTypeA | InternalProvider::KernelGetStringTypeW => {
+                let is_wide = frame.arguments.len() == 4;
+                let (info_type, source, source_count, output) = if is_wide {
+                    (
+                        frame.arguments[0],
+                        frame.arguments[1],
+                        frame.arguments[2] as i32,
+                        frame.arguments[3],
+                    )
+                } else {
+                    (
+                        frame.arguments[1],
+                        frame.arguments[2],
+                        frame.arguments[3] as i32,
+                        frame.arguments[4],
+                    )
+                };
+                if info_type != 1
+                    || source == 0
+                    || output == 0
+                    || source_count == 0
+                    || source_count < -1
+                {
+                    crt.last_error = 87; // ERROR_INVALID_PARAMETER
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let code_points: Vec<Option<u32>> = if is_wide {
+                    let units = read_wide_input(io, source, source_count)?;
+                    units
+                        .into_iter()
+                        .map(|unit| {
+                            if (0xd800..=0xdfff).contains(&unit) {
+                                None
+                            } else {
+                                Some(u32::from(unit))
+                            }
+                        })
+                        .collect()
+                } else {
+                    let bytes = if source_count == -1 {
+                        let mut bytes = Vec::new();
+                        let mut cursor = source;
+                        loop {
+                            let byte = io.read_bytes(cursor, 1).map_err(DispatchError::GuestIo)?[0];
+                            bytes.push(byte);
+                            cursor = cursor
+                                .checked_add(1)
+                                .ok_or_else(|| DispatchError::GuestIo("string overflow".into()))?;
+                            if byte == 0 {
+                                break;
+                            }
+                            if bytes.len() > 8 * 1024 * 1024 {
+                                return Err(DispatchError::GuestIo("string too long".into()));
+                            }
+                        }
+                        bytes
+                    } else {
+                        let count = usize::try_from(source_count)
+                            .map_err(|_| DispatchError::GuestIo("invalid byte count".into()))?;
+                        if count > 8 * 1024 * 1024 {
+                            return Err(DispatchError::GuestIo("string too long".into()));
+                        }
+                        io.read_bytes(source, count)
+                            .map_err(DispatchError::GuestIo)?
+                    };
+                    bytes
+                        .into_iter()
+                        .map(|byte| Some(u32::from(byte)))
+                        .collect()
+                };
+                let mut output_bytes = Vec::with_capacity(code_points.len() * 2);
+                for code_point in code_points {
+                    let bits = ctype1_bits(code_point.and_then(char::from_u32));
+                    output_bytes.extend_from_slice(&bits.to_le_bytes());
+                }
+                io.write_bytes(output, &output_bytes)
+                    .map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::KernelLCMapStringA | InternalProvider::KernelLCMapStringW => {
+                let is_wide = matches!(
+                    registration.implementation,
+                    InternalProvider::KernelLCMapStringW
+                );
+                let flags = frame.arguments[1];
+                let source = frame.arguments[2];
+                let source_count = frame.arguments[3] as i32;
+                let destination = frame.arguments[4];
+                let destination_count = frame.arguments[5] as i32;
+                const LCMAP_LOWERCASE: u32 = 0x0000_0100;
+                const LCMAP_UPPERCASE: u32 = 0x0000_0200;
+                const LCMAP_LINGUISTIC_CASING: u32 = 0x0100_0000;
+                let casing = flags & (LCMAP_LOWERCASE | LCMAP_UPPERCASE);
+                if source == 0
+                    || source_count == 0
+                    || source_count < -1
+                    || destination_count < 0
+                    || (destination_count > 0 && destination == 0)
+                    || casing == 0
+                    || casing == (LCMAP_LOWERCASE | LCMAP_UPPERCASE)
+                    || flags & !(LCMAP_LOWERCASE | LCMAP_UPPERCASE | LCMAP_LINGUISTIC_CASING) != 0
+                {
+                    crt.last_error = 87; // ERROR_INVALID_PARAMETER
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let lowercase = casing == LCMAP_LOWERCASE;
+                let (encoded, required) = if is_wide {
+                    let units = read_wide_input(io, source, source_count)?;
+                    let mut mapped = Vec::with_capacity(units.len());
+                    let mut index = 0usize;
+                    while index < units.len() {
+                        let unit = units[index];
+                        if (0xd800..=0xdbff).contains(&unit)
+                            && index + 1 < units.len()
+                            && (0xdc00..=0xdfff).contains(&units[index + 1])
+                        {
+                            let high = u32::from(unit - 0xd800);
+                            let low = u32::from(units[index + 1] - 0xdc00);
+                            if let Some(ch) = char::from_u32(0x1_0000 + (high << 10) + low) {
+                                if lowercase {
+                                    for mapped_ch in ch.to_lowercase() {
+                                        let mut buffer = [0u16; 2];
+                                        mapped
+                                            .extend_from_slice(mapped_ch.encode_utf16(&mut buffer));
+                                    }
+                                } else {
+                                    for mapped_ch in ch.to_uppercase() {
+                                        let mut buffer = [0u16; 2];
+                                        mapped
+                                            .extend_from_slice(mapped_ch.encode_utf16(&mut buffer));
+                                    }
+                                }
+                                index += 2;
+                                continue;
+                            }
+                        }
+                        if unit == 0 || (0xd800..=0xdfff).contains(&unit) {
+                            mapped.push(unit);
+                        } else if let Some(ch) = char::from_u32(u32::from(unit)) {
+                            if lowercase {
+                                for mapped_ch in ch.to_lowercase() {
+                                    let mut buffer = [0u16; 2];
+                                    mapped.extend_from_slice(mapped_ch.encode_utf16(&mut buffer));
+                                }
+                            } else {
+                                for mapped_ch in ch.to_uppercase() {
+                                    let mut buffer = [0u16; 2];
+                                    mapped.extend_from_slice(mapped_ch.encode_utf16(&mut buffer));
+                                }
+                            }
+                        } else {
+                            mapped.push(unit);
+                        }
+                        index += 1;
+                    }
+                    let required = u32::try_from(mapped.len())
+                        .map_err(|_| DispatchError::GuestIo("mapped string too long".into()))?;
+                    let mut encoded = Vec::with_capacity(mapped.len() * 2);
+                    for unit in mapped {
+                        encoded.extend_from_slice(&unit.to_le_bytes());
+                    }
+                    (encoded, required)
+                } else {
+                    let bytes = if source_count == -1 {
+                        let mut bytes = Vec::new();
+                        let mut cursor = source;
+                        loop {
+                            let byte = io.read_bytes(cursor, 1).map_err(DispatchError::GuestIo)?[0];
+                            bytes.push(byte);
+                            cursor = cursor
+                                .checked_add(1)
+                                .ok_or_else(|| DispatchError::GuestIo("string overflow".into()))?;
+                            if byte == 0 {
+                                break;
+                            }
+                            if bytes.len() > 8 * 1024 * 1024 {
+                                return Err(DispatchError::GuestIo("string too long".into()));
+                            }
+                        }
+                        bytes
+                    } else {
+                        let count = usize::try_from(source_count)
+                            .map_err(|_| DispatchError::GuestIo("invalid byte count".into()))?;
+                        if count > 8 * 1024 * 1024 {
+                            return Err(DispatchError::GuestIo("string too long".into()));
+                        }
+                        io.read_bytes(source, count)
+                            .map_err(DispatchError::GuestIo)?
+                    };
+                    let mapped: Vec<u8> = bytes
+                        .into_iter()
+                        .map(|byte| {
+                            if byte == 0 {
+                                0
+                            } else if lowercase {
+                                byte.to_ascii_lowercase()
+                            } else {
+                                byte.to_ascii_uppercase()
+                            }
+                        })
+                        .collect();
+                    let required = u32::try_from(mapped.len())
+                        .map_err(|_| DispatchError::GuestIo("mapped string too long".into()))?;
+                    (mapped, required)
+                };
+                if destination_count == 0 {
+                    return Ok(ProviderReturn::U32(required));
+                }
+                if required > destination_count as u32 {
+                    crt.last_error = 122; // ERROR_INSUFFICIENT_BUFFER
+                    return Ok(ProviderReturn::U32(0));
+                }
+                io.write_bytes(destination, &encoded)
+                    .map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(required))
             }
             InternalProvider::KernelGlobalAlloc => {
                 let size = frame.arguments[1];
@@ -9973,6 +10716,132 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
             InternalProvider::KernelGlobalSize,
         ),
         (
+            "HeapCreate",
+            0x7ffe_0688u32,
+            3usize,
+            InternalProvider::KernelHeapCreate,
+        ),
+        (
+            "HeapDestroy",
+            0x7ffe_068cu32,
+            1usize,
+            InternalProvider::KernelHeapDestroy,
+        ),
+        (
+            "HeapAlloc",
+            0x7ffe_0690u32,
+            3usize,
+            InternalProvider::KernelHeapAlloc,
+        ),
+        (
+            "HeapFree",
+            0x7ffe_0694u32,
+            3usize,
+            InternalProvider::KernelHeapFree,
+        ),
+        (
+            "VirtualAlloc",
+            0x7ffe_0698u32,
+            4usize,
+            InternalProvider::KernelVirtualAlloc,
+        ),
+        (
+            "VirtualFree",
+            0x7ffe_069cu32,
+            3usize,
+            InternalProvider::KernelVirtualFree,
+        ),
+        (
+            "GetEnvironmentStrings",
+            0x7ffe_06a0u32,
+            0usize,
+            InternalProvider::KernelGetEnvironmentStrings,
+        ),
+        (
+            "GetEnvironmentStringsW",
+            0x7ffe_06a4u32,
+            0usize,
+            InternalProvider::KernelGetEnvironmentStringsW,
+        ),
+        (
+            "FreeEnvironmentStringsA",
+            0x7ffe_06a8u32,
+            1usize,
+            InternalProvider::KernelFreeEnvironmentStringsA,
+        ),
+        (
+            "FreeEnvironmentStringsW",
+            0x7ffe_06acu32,
+            1usize,
+            InternalProvider::KernelFreeEnvironmentStringsW,
+        ),
+        (
+            "GetACP",
+            0x7ffe_06b0u32,
+            0usize,
+            InternalProvider::KernelGetACP,
+        ),
+        (
+            "WideCharToMultiByte",
+            0x7ffe_06b4u32,
+            8usize,
+            InternalProvider::KernelWideCharToMultiByte,
+        ),
+        (
+            "MultiByteToWideChar",
+            0x7ffe_06b8u32,
+            6usize,
+            InternalProvider::KernelMultiByteToWideChar,
+        ),
+        (
+            "GetStdHandle",
+            0x7ffe_06bcu32,
+            1usize,
+            InternalProvider::KernelGetStdHandle,
+        ),
+        (
+            "SetStdHandle",
+            0x7ffe_06c0u32,
+            2usize,
+            InternalProvider::KernelSetStdHandle,
+        ),
+        (
+            "GetFileType",
+            0x7ffe_06c4u32,
+            1usize,
+            InternalProvider::KernelGetFileType,
+        ),
+        (
+            "SetHandleCount",
+            0x7ffe_06c8u32,
+            1usize,
+            InternalProvider::KernelSetHandleCount,
+        ),
+        (
+            "GetStringTypeA",
+            0x7ffe_06ccu32,
+            5usize,
+            InternalProvider::KernelGetStringTypeA,
+        ),
+        (
+            "GetStringTypeW",
+            0x7ffe_06d0u32,
+            4usize,
+            InternalProvider::KernelGetStringTypeW,
+        ),
+        (
+            "LCMapStringA",
+            0x7ffe_06d4u32,
+            6usize,
+            InternalProvider::KernelLCMapStringA,
+        ),
+        (
+            "LCMapStringW",
+            0x7ffe_06d8u32,
+            6usize,
+            InternalProvider::KernelLCMapStringW,
+        ),
+        (
             "LocalAlloc",
             0x7ffe_0080u32,
             2usize,
@@ -11049,6 +11918,637 @@ mod tests {
                 .unwrap(),
             ProviderReturn::U32(0x0004_0000)
         );
+    }
+
+    #[test]
+    fn kernel_heap_providers_allocate_free_and_destroy_guest_memory() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity =
+            |name: &str| ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name(name.into()));
+        let heap_create = identity("HeapCreate");
+        let heap_alloc = identity("HeapAlloc");
+        let heap_free = identity("HeapFree");
+        let heap_destroy = identity("HeapDestroy");
+        let target = |identity: &ImportIdentity| registry.target_address(identity).unwrap();
+        let mut crt = CrtState::default();
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x200],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        let frame = |arguments| GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments,
+        };
+        let heap = match registry
+            .invoke_with_io(
+                &heap_create,
+                target(&heap_create),
+                &frame(vec![0, 0x1000, 0]),
+                &mut crt,
+                &mut io,
+            )
+            .unwrap()
+        {
+            ProviderReturn::U32(heap) if heap != 0 => heap,
+            other => panic!("unexpected HeapCreate result: {other:?}"),
+        };
+        let pointer = match registry
+            .invoke_with_io(
+                &heap_alloc,
+                target(&heap_alloc),
+                &frame(vec![heap, 0, 0x20]),
+                &mut crt,
+                &mut io,
+            )
+            .unwrap()
+        {
+            ProviderReturn::U32(pointer) if pointer != 0 => pointer,
+            other => panic!("unexpected HeapAlloc result: {other:?}"),
+        };
+        assert_eq!(io.allocation_size(pointer).unwrap(), 0x20);
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &heap_free,
+                    target(&heap_free),
+                    &frame(vec![heap, 0, pointer]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(1)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &heap_free,
+                    target(&heap_free),
+                    &frame(vec![heap, 0, pointer]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &heap_destroy,
+                    target(&heap_destroy),
+                    &frame(vec![heap]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(1)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &heap_alloc,
+                    target(&heap_alloc),
+                    &frame(vec![heap, 0, 8]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(crt.last_error, 6);
+    }
+
+    #[test]
+    fn virtual_alloc_reserves_commits_and_releases_guest_ranges() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity =
+            |name: &str| ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name(name.into()));
+        let virtual_alloc = identity("VirtualAlloc");
+        let virtual_free = identity("VirtualFree");
+        let target = |identity: &ImportIdentity| registry.target_address(identity).unwrap();
+        let mut crt = CrtState::default();
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x200],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x10000,
+        };
+        let frame = |arguments| GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments,
+        };
+        let base = match registry
+            .invoke_with_io(
+                &virtual_alloc,
+                target(&virtual_alloc),
+                &frame(vec![0, 0x2001, 0x2000, 4]),
+                &mut crt,
+                &mut io,
+            )
+            .unwrap()
+        {
+            ProviderReturn::U32(base) if base != 0 => base,
+            other => panic!("unexpected VirtualAlloc reserve result: {other:?}"),
+        };
+        assert_eq!(base & 0xfff, 0);
+        assert_eq!(io.allocation_size(base).unwrap(), 0x3000);
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &virtual_alloc,
+                    target(&virtual_alloc),
+                    &frame(vec![base + 0x1000, 0x1000, 0x1000, 4]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(base + 0x1000)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &virtual_alloc,
+                    target(&virtual_alloc),
+                    &frame(vec![base + 0x2000, 0x2000, 0x1000, 4]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(crt.last_error, 487);
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &virtual_free,
+                    target(&virtual_free),
+                    &frame(vec![base + 0x1000, 0x1000, 0x4000]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(1)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &virtual_free,
+                    target(&virtual_free),
+                    &frame(vec![base, 0x3000, 0x8000]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &virtual_free,
+                    target(&virtual_free),
+                    &frame(vec![base, 0, 0x8000]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(1)
+        );
+        assert!(crt.virtual_allocations.is_empty());
+        assert_eq!(
+            io.allocation_size(base).unwrap_err(),
+            "unknown test allocation"
+        );
+    }
+
+    #[test]
+    fn environment_string_blocks_are_double_nul_and_freed_once() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity =
+            |name: &str| ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name(name.into()));
+        let mut crt = CrtState::default();
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x200],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        let empty_frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: Vec::new(),
+        };
+        for (get_name, free_name, width) in [
+            ("GetEnvironmentStrings", "FreeEnvironmentStringsA", 2usize),
+            ("GetEnvironmentStringsW", "FreeEnvironmentStringsW", 4usize),
+        ] {
+            let get = identity(get_name);
+            let free = identity(free_name);
+            let get_target = registry.target_address(&get).unwrap();
+            let free_target = registry.target_address(&free).unwrap();
+            let pointer = match registry
+                .invoke_with_io(&get, get_target, &empty_frame, &mut crt, &mut io)
+                .unwrap()
+            {
+                ProviderReturn::U32(pointer) if pointer != 0 => pointer,
+                other => panic!("unexpected {get_name} result: {other:?}"),
+            };
+            assert_eq!(io.read_bytes(pointer, width).unwrap(), vec![0u8; width]);
+            let free_frame = GuestCallFrame {
+                arguments: vec![pointer],
+                ..empty_frame.clone()
+            };
+            assert_eq!(
+                registry
+                    .invoke_with_io(&free, free_target, &free_frame, &mut crt, &mut io)
+                    .unwrap(),
+                ProviderReturn::U32(1)
+            );
+            assert_eq!(
+                registry
+                    .invoke_with_io(&free, free_target, &free_frame, &mut crt, &mut io)
+                    .unwrap(),
+                ProviderReturn::U32(0)
+            );
+            assert_eq!(crt.last_error, 6);
+        }
+        assert!(crt.environment_blocks.is_empty());
+        assert!(io.allocations.is_empty());
+    }
+
+    #[test]
+    fn wide_and_multibyte_conversions_round_trip_bootstrap_strings() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity =
+            |name: &str| ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name(name.into()));
+        let acp = identity("GetACP");
+        let wide_to_ansi = identity("WideCharToMultiByte");
+        let ansi_to_wide = identity("MultiByteToWideChar");
+        let acp_target = registry.target_address(&acp).unwrap();
+        let wide_target = registry.target_address(&wide_to_ansi).unwrap();
+        let ansi_target = registry.target_address(&ansi_to_wide).unwrap();
+        let mut crt = CrtState::default();
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x400],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        let frame = |arguments| GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments,
+        };
+        assert_eq!(
+            registry
+                .invoke(&acp, acp_target, &frame(vec![]), &mut crt)
+                .unwrap(),
+            ProviderReturn::U32(1252)
+        );
+        io.write_bytes(0x80, b"A\0b\0\0\0").unwrap();
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &wide_to_ansi,
+                    wide_target,
+                    &frame(vec![0, 0, 0x80, u32::MAX, 0, 0, 0, 0]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(3)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &wide_to_ansi,
+                    wide_target,
+                    &frame(vec![0, 0, 0x80, u32::MAX, 0x100, 3, 0, 0]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(3)
+        );
+        assert_eq!(io.read_bytes(0x100, 3).unwrap(), vec![b'A', b'b', 0]);
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &wide_to_ansi,
+                    wide_target,
+                    &frame(vec![0, 0, 0x80, u32::MAX, 0x100, 2, 0, 0]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(crt.last_error, 122);
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &wide_to_ansi,
+                    wide_target,
+                    &frame(vec![65001, 0, 0x80, u32::MAX, 0, 0, 0, 0]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(3)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &ansi_to_wide,
+                    ansi_target,
+                    &frame(vec![0, 0, 0x100, u32::MAX, 0, 0]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(3)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &ansi_to_wide,
+                    ansi_target,
+                    &frame(vec![0, 0, 0x100, u32::MAX, 0x180, 3]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(3)
+        );
+        assert_eq!(
+            io.read_bytes(0x180, 6).unwrap(),
+            vec![b'A', 0, b'b', 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn standard_handle_providers_report_character_devices() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity =
+            |name: &str| ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name(name.into()));
+        let get_std = identity("GetStdHandle");
+        let set_std = identity("SetStdHandle");
+        let get_type = identity("GetFileType");
+        let set_count = identity("SetHandleCount");
+        let get_std_target = registry.target_address(&get_std).unwrap();
+        let set_std_target = registry.target_address(&set_std).unwrap();
+        let get_type_target = registry.target_address(&get_type).unwrap();
+        let set_count_target = registry.target_address(&set_count).unwrap();
+        let mut crt = CrtState::default();
+        let frame = |arguments| GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments,
+        };
+        let mut handles = Vec::new();
+        for identifier in [0xffff_fff6u32, 0xffff_fff5, 0xffff_fff4] {
+            let handle = match registry
+                .invoke(&get_std, get_std_target, &frame(vec![identifier]), &mut crt)
+                .unwrap()
+            {
+                ProviderReturn::U32(handle) if handle != u32::MAX => handle,
+                other => panic!("unexpected GetStdHandle result: {other:?}"),
+            };
+            assert_eq!(
+                registry
+                    .invoke(&get_type, get_type_target, &frame(vec![handle]), &mut crt,)
+                    .unwrap(),
+                ProviderReturn::U32(2)
+            );
+            handles.push(handle);
+        }
+        assert_eq!(handles[0], handles[1].wrapping_sub(4));
+        assert_eq!(
+            registry
+                .invoke(&get_std, get_std_target, &frame(vec![0x1234]), &mut crt,)
+                .unwrap(),
+            ProviderReturn::U32(u32::MAX)
+        );
+        assert_eq!(crt.last_error, 6);
+        assert_eq!(
+            registry
+                .invoke(
+                    &set_std,
+                    set_std_target,
+                    &frame(vec![0xffff_fff5, 0x2222]),
+                    &mut crt,
+                )
+                .unwrap(),
+            ProviderReturn::U32(1)
+        );
+        assert_eq!(
+            registry
+                .invoke(
+                    &get_std,
+                    get_std_target,
+                    &frame(vec![0xffff_fff5]),
+                    &mut crt,
+                )
+                .unwrap(),
+            ProviderReturn::U32(0x2222)
+        );
+        assert_eq!(
+            registry
+                .invoke(&get_type, get_type_target, &frame(vec![0x2222]), &mut crt,)
+                .unwrap(),
+            ProviderReturn::U32(2)
+        );
+        assert_eq!(
+            registry
+                .invoke(&set_count, set_count_target, &frame(vec![32]), &mut crt,)
+                .unwrap(),
+            ProviderReturn::U32(32)
+        );
+    }
+
+    #[test]
+    fn get_string_type_providers_classify_bootstrap_characters() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity =
+            |name: &str| ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name(name.into()));
+        let wide = identity("GetStringTypeW");
+        let ansi = identity("GetStringTypeA");
+        let wide_target = registry.target_address(&wide).unwrap();
+        let ansi_target = registry.target_address(&ansi).unwrap();
+        let mut crt = CrtState::default();
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x400],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        let frame = |arguments| GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments,
+        };
+        let wide_text = "A1 !\n";
+        let mut wide_bytes = Vec::new();
+        for unit in wide_text.encode_utf16() {
+            wide_bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        wide_bytes.extend_from_slice(&[0, 0]);
+        io.write_bytes(0x80, &wide_bytes).unwrap();
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &wide,
+                    wide_target,
+                    &frame(vec![1, 0x80, u32::MAX, 0x100]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(1)
+        );
+        let wide_result = io
+            .read_bytes(0x100, wide_text.encode_utf16().count() * 2 + 2)
+            .unwrap();
+        let words: Vec<u16> = wide_result
+            .chunks_exact(2)
+            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect();
+        assert_eq!(words[0], 0x0381); // A: upper | xdigit | alpha | defined
+        assert_eq!(words[1], 0x0284); // 1: digit | xdigit | defined
+        assert_eq!(words[2], 0x0248); // space: space | blank | defined
+        assert_eq!(words[3], 0x0210); // !: punct | defined
+        assert_eq!(words[4], 0x0228); // newline: space | cntrl | defined
+        io.write_bytes(0x180, b"A1 \0").unwrap();
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &ansi,
+                    ansi_target,
+                    &frame(vec![0x0409, 1, 0x180, u32::MAX, 0x200]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(1)
+        );
+        assert_eq!(
+            io.read_bytes(0x200, 8).unwrap(),
+            vec![0x81, 0x03, 0x84, 0x02, 0x48, 0x02, 0x20, 0x02]
+        );
+    }
+
+    #[test]
+    fn lcmap_string_providers_case_map_and_size_strings() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity =
+            |name: &str| ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name(name.into()));
+        let ansi = identity("LCMapStringA");
+        let wide = identity("LCMapStringW");
+        let ansi_target = registry.target_address(&ansi).unwrap();
+        let wide_target = registry.target_address(&wide).unwrap();
+        let mut crt = CrtState::default();
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x400],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        let frame = |arguments| GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments,
+        };
+        io.write_bytes(0x80, b"AbC\0").unwrap();
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &ansi,
+                    ansi_target,
+                    &frame(vec![0, 0x100, 0x80, u32::MAX, 0, 0]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(4)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &ansi,
+                    ansi_target,
+                    &frame(vec![0, 0x100, 0x80, u32::MAX, 0x100, 4]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(4)
+        );
+        assert_eq!(io.read_bytes(0x100, 4).unwrap(), b"abc\0");
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &ansi,
+                    ansi_target,
+                    &frame(vec![0, 0x200, 0x100, 3, 0x140, 2]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(crt.last_error, 122);
+        io.write_bytes(0x180, &[b'A', 0, b'b', 0, 0, 0]).unwrap();
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &wide,
+                    wide_target,
+                    &frame(vec![0, 0x200, 0x180, u32::MAX, 0, 0]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(3)
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &wide,
+                    wide_target,
+                    &frame(vec![0, 0x200, 0x180, u32::MAX, 0x200, 3]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(3)
+        );
+        assert_eq!(
+            io.read_bytes(0x200, 6).unwrap(),
+            vec![b'A', 0, b'B', 0, 0, 0]
+        );
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &ansi,
+                    ansi_target,
+                    &frame(vec![0, 0, 0x80, 4, 0, 0]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(crt.last_error, 87);
     }
 
     #[test]
