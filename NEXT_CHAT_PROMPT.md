@@ -2940,3 +2940,30 @@ This explains the default-route gate as an FMV/animation lifecycle condition. It
 - CI run #180 (`50741916812`) completed successfully: formatting passed, release build passed, and 99 tests passed with 0 failures.
 - Follow-up documentation commits: `265fd1da`, `bdced883`, `e090ef40`, and `906c7f18`.
 - No local retail run was performed. The runtime facts remain static PE analysis plus CI-validated diagnostic code; callback execution and visible screen output still require the local probe.
+
+
+## Single-instance guard and intro-animation lifecycle diagnostics — 2026-12-21
+
+### Single-instance guard decoded
+
+The default-screen initializer `0x0042e520) begins by calling `0x0042e990). This is not a graphics/configuration check:
+
+- `0x0042e990) calls `FindWindowA("RecoilClass", NULL)`, using the class-name pointer in the static data structure at `0x004dcac0).
+- If a matching window exists, it calls `GetLastActivePopup`, checks `IsIconic`, restores the window with `ShowWindow(SW_RESTORE)` if minimized, calls `SetForegroundWindow`, and returns zero.
+- If no matching window exists, it returns one.
+- `0x0042e520) returns immediately when the guard returns zero. It proceeds with default-screen initialization only when no existing `RecoilClass` window was found.
+- The CPU diagnostic formerly called `DEFAULT_SCREEN_CONFIG_CHECK` was renamed `DEFAULT_SCREEN_INSTANCE_GUARD` at `0x0042e535`.
+
+The runtime's `FindWindowA` implementation searches registered top-level guest windows by class/title (case-insensitive), ignores `WS_CHILD), and includes owned top-level windows. Focused tests already cover class matching, title matching, child exclusion, owned windows, and registered class atoms. Commit `d09b9fecc4` also makes `FINDWINDOWA` log decoded class/title strings in addition to pointers and the returned HWND. The next local trace should confirm that this call reports class `RecoilClass` and result zero before the initializer proceeds.
+
+### Intro animation controller lifecycle diagnostics
+
+Commit `6eefdcf2907a97d8c1204d94fa608b50e38bb25e` adds more precise trace boundaries around the initial intro/attract animation:
+
+- `INITIAL_SCREEN_ATTRACT_RESOURCE_LOOKUP` at `0x0042eaa5`: captures the `ATTRACT` resource lookup result and child-state pointer.
+- `INITIAL_SCREEN_ANIMATION_INIT_CALL` at `0x0042eaac): captures the child state, resource object, and controller pointer before timer/controller initialization.
+- `INITIAL_SCREEN_ANIMATION_INIT_RETURN` at `0x0042eab1): captures the controller pointer after initialization.
+- `INITIAL_SCREEN_NEXT_STATE` at `0x0042eac0) now records the animation-controller pointer before the update call.
+- `INITIAL_SCREEN_ANIMATION_GATE` at `0x0042eae5) records the helper return plus controller pointer before and after the update. A nonzero-before / zero-after transition identifies controller completion; zero-before identifies no controller at the start of the update.
+
+CI run #183 (`50742279417`) passed: formatting, release build, and 99 tests (0 failures). CI run #184 (`50742341645`) passed after the instance-guard diagnostic rename, with the same 99-test result. The FindWindowA string-log change is commit `d09b9fecc4fda330f75e8e60a9f8be5d07a2f0ca`; its CI run is pending at the time of this handoff update.
