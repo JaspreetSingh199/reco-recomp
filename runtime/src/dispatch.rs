@@ -2661,11 +2661,12 @@ fn ddraw_create_surface_object(
     io: &mut dyn GuestIo,
     width: u32,
     height: u32,
-    bpp: u32,
+    pixel_format: DdrawPixelFormat,
     caps: u32,
     caps2: u32,
     is_primary: bool,
 ) -> Result<(u32, DdrawSurface), DispatchError> {
+    let bpp = pixel_format.bit_count;
     let pitch = ddraw_pitch(width, bpp)?;
     let size = pitch
         .checked_mul(height)
@@ -2701,6 +2702,7 @@ fn ddraw_create_surface_object(
             height,
             pitch,
             bpp,
+            pixel_format,
             caps,
             caps2,
             pixels,
@@ -7349,7 +7351,7 @@ impl GuestCallRegistry {
                         if description == 0 || surface_out == 0 {
                             return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
                         }
-                        let (width, height, bpp, caps, caps2, back_buffer_count) =
+                        let (width, height, pixel_format, caps, caps2, back_buffer_count) =
                             ddraw_surface_descriptor(
                                 io,
                                 description,
@@ -7357,6 +7359,7 @@ impl GuestCallRegistry {
                                 crt.ddraw.display_height,
                                 crt.ddraw.display_bpp,
                             )?;
+                        let bpp = pixel_format.bit_count;
                         let is_primary = caps & DDSCAPS_PRIMARYSURFACE != 0;
                         if is_primary && crt.ddraw.primary != 0 {
                             return Ok(ProviderReturn::U32(DDERR_PRIMARYSURFACEALREADYEXISTS));
@@ -7369,7 +7372,7 @@ impl GuestCallRegistry {
                             io,
                             width,
                             height,
-                            bpp,
+                            pixel_format,
                             surface_caps,
                             caps2,
                             is_primary,
@@ -7378,7 +7381,7 @@ impl GuestCallRegistry {
                             let back_caps = DDSCAPS_BACKBUFFER | DDSCAPS_FLIP | DDSCAPS_COMPLEX;
                             for _ in 0..back_buffer_count {
                                 let (back_object, back_surface) = ddraw_create_surface_object(
-                                    io, width, height, bpp, back_caps, caps2, false,
+                                    io, width, height, pixel_format, back_caps, caps2, false,
                                 )?;
                                 crt.ddraw.surfaces.insert(back_object, back_surface);
                                 surface.attached.push(back_object);
