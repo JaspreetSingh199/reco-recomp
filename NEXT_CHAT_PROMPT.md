@@ -5397,3 +5397,5 @@ Scope and caveats:
 - It converts the full primary surface to BGRA and back for each DrawTextA call. This is correctness-first and may be expensive; optimize to dirty rectangles/row writes after visual validation.
 - The new test is authored but unexecuted. No cargo fmt, compile, tests, release build, screenshot, or CI was run.
 - The README's previous blanket statement that DrawTextA did not rasterize text was stale; it now records memory-bitmap and primary-window-surface support, plus the remaining limitations.
+
+- `86afc0ae9a0518311e11d7d3bfa70104eddb3302` — extend the seeded main-frame activation sequence with `WM_ACTIVATEAPP(TRUE)` and `WM_NCACTIVATE(TRUE)` before `WM_ACTIVATE`/`WM_SETFOCUS`, matching the normal Win32 activation notification order. Added a queue-order regression test. This is OS-message simulation only; it does not directly invoke a retail screen callback or insert a screen-manager event.
