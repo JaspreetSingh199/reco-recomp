@@ -3059,8 +3059,8 @@ Fresh static disassembly of the supplied retail `Recoil.exe` and bundled `Westwo
 
 For the returned interface vtable `0x1001b960`:
 
-- Slot `+0x18` (index 6` points to `0x100028a5`. The wrapper checks the inner object pointer at `this+0x0c`; if null it returns `0x800401f4`. Otherwise it forwards two explicit arguments to the inner object's vtable slot `+0x28`. Recoil calls this slot at `0x00440123`, passing `1` and the value at `0x004f53c8`.
-- Slot `+0x58` (index 22` points to `0x10002ada`. It checks the same inner object pointer and, if present, forwards one explicit argument to the inner object's vtable slot `+0x64`. Recoil calls this slot at `0x004401b8`, passing the value held in `EBP`.
+- Slot `+0x18` (index 6) points to `0x100028a5`. The wrapper checks the inner object pointer at `this+0x0c`; if null it returns `0x800401f4`. Otherwise it forwards two explicit arguments to the inner object's vtable slot `+0x28`. Recoil calls this slot at `0x00440123`, passing `1` and the value at `0x004f53c8`.
+- Slot `+0x58` (index 22) points to `0x10002ada`. It checks the same inner object pointer and, if present, forwards one explicit argument to the inner object's vtable slot `+0x64`. Recoil calls this slot at `0x004401b8`, passing the value held in `EBP`.
 - These are now exact outer-interface targets and inner-vtable offsets. The inner object constructor, its vtable, and the semantics of slots `+0x28` / `+0x64` are still unresolved. Do not label either slot `DownloadFile` or `Abort` solely from the type-library strings.
 - The embedded type-library strings corroborate `IDownload` methods `DownloadFile` and `Abort`, and `IDownloadEvent` methods `OnEnd`, `OnError`, `OnProgressUpdate`, `OnQueryResume`, and `OnStatusUpdate`. This is corroboration, not yet a slot-to-name mapping.
 
