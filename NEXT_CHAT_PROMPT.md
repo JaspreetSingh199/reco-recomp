@@ -4036,3 +4036,23 @@ No CI, no main, no retail/Wine-prefix writes, and no DeepSeek budget spending wi
 ### Current gate
 
 Current remote head is `a231b52`. Next local validation remains `cargo fmt --check`, `cargo test`, `cargo build --release`, then the controlled startup probe. CI remains prohibited. The latest static changes do not establish MFC DllMain completion, InitApplication execution, Recoil InitInstance entry, or Recoil Run success.
+
+## Agent B provider implementation spot-check — correction and limitations (2026-12-21)
+
+A direct source inspection of runtime/src/dispatch.rs confirms the following implementation details for the currently inventoried MFC attach APIs:
+
+- USER32!GetCursorPos writes an eight-byte zero POINT and returns **TRUE (1)** when the output pointer is non-null; it returns FALSE only for a null pointer. An earlier paragraph in this handoff said it returned zero. That statement was inaccurate and is superseded by this correction. The audited CWinApp constructor callsite does not branch on the BOOL result.
+- KERNEL32!GetCurrentThread returns the synthetic pseudo-handle 0xfffffffe; GetCurrentThreadId returns synthetic ID 1.
+- TlsAlloc/GetValue/SetValue/Free operate on CrtState.tls_slots. This is adequate only for the currently modeled single guest thread; it is not Windows per-thread TLS semantics.
+- USER32!SetWindowsHookExA records the requested hook tuple and returns a synthetic nonzero handle. It does not deliver hook callbacks. This remains an explicit limitation, not evidence that the hook is operational.
+- MSVCRT!__dllonexit reads and grows the guest onexit table and registers the callback. The existing MFC-style table-growth regression is present.
+
+No additional missing provider was established by this limited source spot-check. It is not yet a complete callsite-by-callsite MFC binary audit, and none of these providers has been observed in a successful retail MFC attach execution.
+
+### Agent B next concrete step
+
+Continue the exact static audit from the MFC CWinApp constructor and final _initterm callback. For every call, record the callsite VA, resolved import/export, calling convention, arguments, expected return, and provider side effects. Pay particular attention to whether TLS behavior is only exercised on the initial thread and whether the hook-registration return is checked. Keep the callback-delivery limitation explicit.
+
+### Current branch state after documentation update
+
+The last runtime implementation change remains 9c799ae; the README update is a231b52; the handoff now includes this source audit. Check the live branch head before further writes. No tests or runtime probe have been executed in this environment.
