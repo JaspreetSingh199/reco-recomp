@@ -3393,3 +3393,8 @@ Commit 9a05ed77b7963dc022f567d1dd4b8decdf929bad documents this distinction. No b
 ## Boot-probe target path correction (2026-12-21)
 
 Update the documented boot-probe example to target `/path/to/recoil.dat`, the payload named by `recoil.lcf`, rather than the small `Recoil.exe` launcher. PE parsing does not depend on the extension. The installed recoil.dat may have been modified by RTPatch, so compare its hash to the cabinet payload before interpreting runtime results. Commit 8855d049cbb3b613cccdfdf682ffbb4c75181f7c updates the example.
+
+
+## Callback trace import-thunk resolution (2026-12-21)
+
+Commit fe143eaafd10cb1ea3f80d357ed751d13ff764c7 extends RECOIL_MFC_TRACE: at callback entry it recognizes `FF 25 [IAT]` import thunks and follows one IAT indirection, logging raw thunk address, IAT slot and resolved target/image. This prevents the MFC InitApplication thunk in Recoil.exe from being mislabeled as a Recoil-owned callback. Commit bfe6c510bbad69f56c83d2cd1118b8bcd7372b02 documents it. Not compiled or run.
