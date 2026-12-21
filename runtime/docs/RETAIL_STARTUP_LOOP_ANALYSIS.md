@@ -723,3 +723,30 @@ For general surface compatibility, the provider now implements:
 This is intentionally not a full IDirectDrawClipper COM implementation or overlay renderer. If a local software-mode trace enters CreateClipper or depends on overlay composition, that is a separate blocker to implement. The latest CI run validates compilation/tests, not runtime call reachability.
 
 Latest branch CI: run #164 (`50736944695`), head `16db234bf6353a77acb4e438014c8b7ee3ba842a`: 92 passed, 0 failed; formatting and release build passed.
+
+
+## Screen transition callback lifecycle instrumentation — 2026-12-21
+
+Commit `d4c4d60d17334dd0b4d695b8147ef540ea60997c` adds the callback boundaries needed to distinguish current-screen teardown, candidate acceptance, and rejected-transition recovery:
+
+| Event path | Call boundary | Return boundary | Meaning |
+|---|---:|---:|---|
+| Type 3 replace | `0x00442df0` | `0x00442df3` | Current screen vtable `+0x18` before candidate acceptance |
+| Type 3 rejected | `0x00442e32` | `0x00442e35` | Current screen vtable `+0x0c` recovery callback after candidate returns zero |
+| Type 2 push | `0x00442e58` | `0x00442e5b` | Current screen vtable `+0x1c` preparation callback before candidate acceptance |
+| Type 1 pop | `0x00442e9f` | `0x00442ea2` | Current screen vtable `+0x18` before clearing the stack entry |
+
+The existing `SCREEN_ACCEPT_CALLBACK_CALL/RETURN` remains the candidate vtable `+0x0c) result. `SCREEN_SELECTION_ACCEPTED` is logged before the successful store, and `SCREEN_SELECTION_STORED` is logged after the write at `0x00442e8e). `SCREEN_EVENT_CONSUMED` reports the decremented pending count after the queue bookkeeping store.
+
+This closes an instrumentation gap: a trace can now show whether the current screen's lifecycle callback ran, whether the new candidate accepted, and whether a rejected candidate caused the current screen to resume. All new records are read-only observations of guest registers and memory.
+
+## Default intro and fallback candidates — static refinement
+
+The embedded screen at manager `+0x1a0) (`0x004f3e48)) is the initial intro/attract candidate:
+
+- Acceptance callback `0x0042ea20) loads `fmv.zrd` entry `INTRO`; when route flag `0x004f3df4) is clear, it also prepares the `ATTRACT` entry.
+- Update callback `0x0042eac0) checks the route flag. Nonzero queues campaign candidate `0x004f3e80). Zero checks helper `0x004630e0), and queues fallback candidate `0x004f3e70) only when that helper returns zero.
+- Fallback candidate `0x004f3e70) accepts through `0x0042eb20), whose normal path returns 1 after shared setup and clearing its local state field at `+4). The static evidence establishes that it is the default-route fallback object; it does not by itself prove the visible screen's product name or exact appearance.
+- Campaign candidate `0x004f3e80) updates through `0x0042ec80), which queues game screen `0x004f3eb0) after its animation gate.
+
+The next runtime trace should prioritize the natural default path (initial intro object -> timer/animation gate -> fallback candidate) rather than assuming the multiplayer command handler is responsible for startup. The opt-in Game -> Start command injection is a separate diagnostic path and should remain separate from the default startup probe.
