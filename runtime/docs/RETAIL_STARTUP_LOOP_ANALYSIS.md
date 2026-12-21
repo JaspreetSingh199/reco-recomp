@@ -908,3 +908,14 @@ It is conditional. Immediately before it, `0x00430e6d` compares the local dword 
 `0x0048a520` uses IDirectPlay4A::Open with `DPOPEN_JOIN`, then obtains/retains the session descriptor. The `0x00430e83` store is followed by a call to `0x0048c0a0` with event type `2` and handler `0x004344b0`. The actual `dwUser3` value depends on the selected DirectPlay session; static analysis proves the predicate and write, **not** that this branch executes in a particular run.
 
 The `0x9c53` DirectPlay command path and `0x68` Game → Start command path are distinct message-map entries. Do not assume one necessarily precedes the other. To prove the full runtime sequence, observe the selected session's `dwUser3`, the store at `0x430e83`, the `0x48c0a0` event, and then the `0x442c10` → `0x42e220` → `0x442a50` call chain. The `RECOIL_INJECT_COMMAND=0x68` harness only injects the genuine Game → Start command; it does not synthesize a DirectPlay session or force `dwUser3`.
+
+
+### Resolved manager+0xc4 object identity and initial value
+
+The app constructor at `0x0042dfa0` initializes two distinct embedded subobjects:
+- app `this+0x1a0` (absolute `0x004f3e48` for global app `0x004f3ca8`) gets vtable `0x004d0b18`.
+- app `this+0x220` (absolute `0x004f3ec8`) gets vtable `0x004d0aa0`.
+
+During `InitInstance`, `0x0042e5fc` sets `[this+0xc4] = this+0x1a0` (for the global app, `0x004f3e48`). This is the initial manager callback object. Later, the `0x00430e83` conditional store can switch `[this+0xc4]` to the other embedded subobject `0x004f3ec8` when the selected DirectPlay session's `DPSESSIONDESC2.dwUser3 > 0xff`. This is a polymorphic object pointer switch, not a pointer-to-pointer.
+
+Consequently, the `0x00442c10` → `0x0042e220` → `0x00442a50` chain is statically proven, and its argument is dynamic: normally the initialized `+0x1a0` subobject unless the DirectPlay session predicate selects the `+0x220` subobject. Do not report that `0x4f3ec8` is the unconditional value; only the conditional write is proven. Runtime observation is still required to establish which vtable/object reaches `0x442a50` in a given run.
