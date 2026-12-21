@@ -45,6 +45,7 @@ fn remaining_guest_steps(limit: usize, executed: usize) -> Result<usize, String>
 pub enum StopReason {
     StepLimit,
     MessageQueueEmpty,
+    WaitMessageIdle,
     UnsupportedOpcode { address: u32, opcode: u8 },
     GuestCallReturned,
 }
@@ -4614,6 +4615,20 @@ impl Cpu {
                     }
                     return Ok(StopReason::MessageQueueEmpty);
                 }
+                Err(error)
+                    if error.contains(
+                        "WaitMessage cannot block: no asynchronous event source in the headless runtime",
+                    ) =>
+                {
+                    if trace {
+                        eprintln!(
+                            "WAIT_MESSAGE_IDLE eip={before_eip:#010x} instructions={} pending_messages={}",
+                            self.instructions_executed,
+                            crt.message_queue.len()
+                        );
+                    }
+                    return Ok(StopReason::WaitMessageIdle);
+                }
                 Err(error) => return Err(error),
             };
             if trace {
@@ -5005,6 +5020,9 @@ pub fn probe_file(
         Ok(StopReason::MessageQueueEmpty) => {
             println!("Stop: guest message queue empty; returned at an idle message-pump boundary.")
         }
+        Ok(StopReason::WaitMessageIdle) => {
+            println!("Stop: WaitMessage reached; headless runtime has no asynchronous event source.")
+        }
         Ok(StopReason::UnsupportedOpcode { address, opcode }) => println!(
             "Stop: unsupported opcode {opcode:#04x} at {address:#010x}; guest state preserved."
         ),
@@ -5253,6 +5271,26 @@ mod tests {
         // The caller, not this cdecl provider, removes its argument.
         cpu.adjust_esp(4).unwrap();
         assert_eq!(cpu.state.esp, 0x7fff_f000);
+    }
+
+    #[test]
+    fn wait_message_stops_headless_probe_at_idle_boundary() {
+        let mut mapped = dispatch_image(0x7ffe_03d8);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_user32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "USER32.dll",
+            super::super::compat::ImportSymbol::Name("WaitMessage".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::WaitMessageIdle
+        );
     }
 
     #[test]
