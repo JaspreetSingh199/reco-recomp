@@ -2996,3 +2996,14 @@ Commit `f736c14cc8d29bf55bb019b40065c4e9d62c5db6` first added the result trace u
 - CI run #189 (`50742822447`) passed: formatting, release build, and 99 tests (0 failures).
 - MFC42 ordinal mapping: 1232 = `AfxRegisterClass(WNDCLASSA*)`; 1233 = `AfxRegisterWndClass`. Source mapping: `vivisect/PE/ordlookup/mfc42.py`.
 - Latest code change is CI-validated. The subsequent handoff/doc commits are documentation-only.
+
+
+### COM-created startup object and virtual init dispatch
+
+Static PE analysis found the path that may invoke the manager's default-screen initializer:
+
+- At `0x0043d17b), the executable calls `CoCreateInstance` with CLSID pointer `0x004d18d8`, IID pointer `0x004d1838`, context `1`, and output pointer `0x00538574`.
+- At `0x004401b8), startup loads the object pointer from `0x00538574`, loads its vtable, and calls virtual slot `+0x58`.
+- In the known manager vtable at `0x004d09e0), slot `+0x58` is `0x0042e520`, the default-screen initializer. This makes the CoCreateInstance result a plausible source of the `this` pointer for that initializer, but do not assume the returned object is the `0x004f3ca8` global until the vtable/pointer is observed.
+- Commit `2281be162930b00d8f5dfe164510b7a51906554f` adds read-only logs `RECOIL_COM_CREATE_CALL/RETURN` and `RECOIL_APP_INIT_VCALL/RETURN` to capture the CLSID/IID arguments, HRESULT, returned object, vtable, whether it equals `0x004f3ca8`, and the actual slot-`+0x58` target.
+- These EIPs are now in the trace watchlist. This should establish whether the startup COM object actually dispatches to `0x0042e520` and whether its `this` pointer is the global manager or a distinct wrapper.
