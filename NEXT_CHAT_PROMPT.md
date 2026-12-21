@@ -4990,3 +4990,19 @@ Keep `runtime/v0-bootstrap`; never touch `main`. Preserve user-local changes. Ke
 - The lockfile was updated remotely to include those package records. Cargo has not regenerated or validated it locally; the user's next Cargo run must confirm the lockfile is accepted.
 - The disassembler helper reads up to 15 executable bytes, shrinking the window near section boundaries, and reports Intel syntax at the unsupported guest EIP. The regression test expects `PUSH EBP` to decode as `push ebp`.
 - No formatting, compile, unit tests, release build, or retail probe has been run after this change. Do not claim it compiles until locally verified.
+
+
+### x86 instruction reuse — PUSHA/POPA — 2026-12-21
+
+- Inspected retrowin32's `x86/src/ops/stack.rs` and `x86/src/ops/table.rs`. Its interpreter explicitly implements 32-bit `PUSHAD` and `POPAD` semantics, including saving the pre-instruction ESP value and skipping that saved slot during POPAD.
+- Ported the same architectural semantics into Recoil's existing interpreter as opcodes `0x60` (PUSHA/PUSHAD) and `0x61` (POPA/POPAD), using Recoil's checked guest-stack accessors.
+- Added a regression test that checks stack layout, register restoration, ESP restoration, and confirms POPAD ignores a deliberately corrupted saved-ESP slot.
+- Commit: `ad88828df1947a1584234f9dfc4317aa4c63267b` — `feat: implement x86 PUSHA and POPA [skip ci]`.
+- This is a narrow semantics port, not adoption of retrowin32's whole CPU. Recoil's checked guest-memory model, FS base, exception state and provider callbacks remain authoritative.
+- Not locally formatted, compiled or tested; no CI was run. Validate before claiming the new opcodes execute correctly.
+
+### Upstream subsystem comparison
+
+- Recoil's current DirectDraw provider is materially more complete than retrowin32's DirectDraw implementation in several areas: Recoil already tracks surfaces, palettes, locks, blits, pixel formats, DC staging and loss/busy status. Do not replace it wholesale.
+- retrowin32's DirectSound implementation is intentionally disabled by default and has only a narrow software-buffer subset. It is not a safe wholesale replacement for Recoil audio.
+- The useful upstream value currently is its instruction semantics and CPU design, plus selective API ideas—not blindly replacing more advanced Recoil subsystems with simpler stubs.
