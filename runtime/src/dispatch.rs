@@ -9428,7 +9428,7 @@ pub fn register_bootstrap_dsound(registry: &mut GuestCallRegistry) -> Result<(),
     registry.register_internal(
         ImportIdentity::new("DSOUND.dll", ImportSymbol::Ordinal(1)),
         ProviderRegistration {
-            address: GuestFunctionAddress(0x7ffe_03a0),
+            address: GuestFunctionAddress(0x7ffe_0800),
             convention: CallingConvention::Stdcall { argument_count: 3 },
             implementation: InternalProvider::DsoundCreate,
         },
@@ -10282,11 +10282,11 @@ mod tests {
             ImportIdentity::new("USER32.dll", ImportSymbol::Name("UnregisterClassA".into()));
         let target = registry.target_address(&identity).unwrap();
         let mut io = WritableTestIo {
-            bytes: vec![0; 0x200],
+            bytes: vec![0; 0x1_0020],
             allocations: BTreeMap::new(),
             next_allocation: 0x1000,
         };
-        io.write_bytes(0x80, b"RecoilClass\0").unwrap();
+        io.write_bytes(0x10000, b"RecoilClass\0").unwrap();
         let mut crt = CrtState::default();
         crt.window_classes.insert(
             "RecoilClass".into(),
@@ -10305,7 +10305,7 @@ mod tests {
             return_address: 0x0040_1000,
             ecx: 0,
             argument_base: 0,
-            arguments: vec![0x80, 0x0040_0000],
+            arguments: vec![0x10000, 0x0040_0000],
         };
 
         let live_result = registry
