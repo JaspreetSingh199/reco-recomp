@@ -12750,6 +12750,81 @@ mod tests {
     }
 
     #[test]
+    fn avi_stream_open_fails_cleanly_when_video_backend_is_unavailable() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("recoil-avi-fallback-{unique}"));
+        let video_dir = root.join("Video");
+        std::fs::create_dir_all(&video_dir).unwrap();
+        std::fs::write(video_dir.join("intro_01.avi"), b"retail-video").unwrap();
+
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_avifil32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "AVIFIL32.dll",
+            ImportSymbol::Name("AVIStreamOpenFromFileA".into()),
+        );
+        let target = registry.target_address(&identity).unwrap();
+        let mut state = CrtState::default();
+        state.asset_root = Some(root.clone());
+        let mut io = DdrawTestIo::new(0x1000);
+        io.write_bytes(0x100, b"D:\\video\\intro_01.avi\\0").unwrap();
+        io.write_u32(0x200, 0xdead_beef).unwrap();
+        let frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![0x200, 0x100, u32::from_le_bytes(*b"vids"), 0, 0, 0x10],
+        };
+
+        assert_eq!(
+            registry.invoke(&identity, target, &frame, &mut state).unwrap(),
+            ProviderReturn::U32(0x8000_4001)
+        );
+        assert_eq!(io.read_u32(0x200).unwrap(), 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn winmm_optional_audio_devices_fail_without_trapping_guest_startup() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_winmm(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "WINMM.dll",
+            ImportSymbol::Name("mciSendCommandA".into()),
+        );
+        let target = registry.target_address(&identity).unwrap();
+        let frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![0, 0x0806, 0x0d, 0x100],
+        };
+        assert_eq!(
+            registry.invoke(&identity, target, &frame, &mut CrtState::default()).unwrap(),
+            ProviderReturn::U32(257)
+        );
+
+        let num_devs = ImportIdentity::new(
+            "WINMM.dll",
+            ImportSymbol::Name("auxGetNumDevs".into()),
+        );
+        let num_target = registry.target_address(&num_devs).unwrap();
+        let empty = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: Vec::new(),
+        };
+        assert_eq!(
+            registry.invoke(&num_devs, num_target, &empty, &mut CrtState::default()).unwrap(),
+            ProviderReturn::U32(0)
+        );
+    }
+
+    #[test]
     fn initial_synthetic_messages_target_visible_top_level_menu_window() {
         let mut state = CrtState::default();
         let child = 0x1000;
