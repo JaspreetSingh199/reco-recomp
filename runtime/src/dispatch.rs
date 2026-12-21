@@ -9229,6 +9229,69 @@ mod tests {
     }
 
     #[test]
+    fn user32_existing_instance_restore_and_foreground_path() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let mut crt = CrtState::default();
+        let hwnd = 0x7000_0000;
+        crt.window_proc.insert(hwnd, 0x0040_1000);
+        crt.window_visible.insert(hwnd, true);
+        crt.window_minimized.insert(hwnd, true);
+
+        let make_frame = |args: Vec<u32>| GuestCallFrame {
+            return_address: 0x1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: args,
+        };
+        let iconic = ImportIdentity::new(
+            "USER32.dll",
+            ImportSymbol::Name("IsIconic".into()),
+        );
+        assert_eq!(
+            registry.invoke(&iconic, 0x7ffe_0628, &make_frame(vec![hwnd]), &mut crt),
+            Ok(ProviderReturn::U32(1))
+        );
+
+        let show = ImportIdentity::new("USER32.dll", ImportSymbol::Name("ShowWindow".into()));
+        assert_eq!(
+            registry.invoke(&show, 0x7ffe_02ec, &make_frame(vec![hwnd, 9]), &mut crt),
+            Ok(ProviderReturn::U32(1))
+        );
+        assert_eq!(
+            registry.invoke(&iconic, 0x7ffe_0628, &make_frame(vec![hwnd]), &mut crt),
+            Ok(ProviderReturn::U32(0))
+        );
+
+        let set_foreground = ImportIdentity::new(
+            "USER32.dll",
+            ImportSymbol::Name("SetForegroundWindow".into()),
+        );
+        assert_eq!(
+            registry.invoke(
+                &set_foreground,
+                0x7ffe_0614,
+                &make_frame(vec![hwnd]),
+                &mut crt
+            ),
+            Ok(ProviderReturn::U32(1))
+        );
+        let get_foreground = ImportIdentity::new(
+            "USER32.dll",
+            ImportSymbol::Name("GetForegroundWindow".into()),
+        );
+        assert_eq!(
+            registry.invoke(
+                &get_foreground,
+                0x7ffe_0610,
+                &make_frame(vec![]),
+                &mut crt
+            ),
+            Ok(ProviderReturn::U32(hwnd))
+        );
+    }
+
+    #[test]
     fn user32_defwindowproc_and_window_long_common_paths() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_user32(&mut registry).unwrap();
