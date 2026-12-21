@@ -487,3 +487,28 @@ Commits `4f16b82` and `d170268` add diagnostics for the EAX result of these anim
 
 
 The command harness now prefers a registered top-level guest window with an attached menu (the likely MFC frame) over an unrelated focused splash/child window. An explicit `RECOIL_INJECT_COMMAND_HWND` still takes precedence and is resolved to its registered top-level root. This reduces the chance of posting `WM_COMMAND` to the splash window when the actual command map belongs to the frame.
+
+
+## Single-instance guard and USER32 startup semantics — 2026-12-21
+
+The manager initialization method at `0x0042e520` begins by calling `0x0042e990`. That helper calls the imported `USER32!FindWindowA` at IAT VA `0x004cc628` with:
+
+- Class-name pointer `0x004dcac0`, which points to the string `RecoilClass` at `0x004dcac8`.
+- Null window-title pointer.
+
+If a matching top-level window exists, the helper obtains its MFC wrapper, asks for its last active popup, checks whether it is minimized, restores it if necessary, foregrounds it, and returns zero so the new instance does not continue initialization. If no matching window exists, it returns one and the manager initialization proceeds. The call at `0x0042e535` tests this result; zero returns early before the manager event slot `+0xc4) is populated.
+
+This is a distinct startup gate from DirectPlay, event dispatch, or the initial-screen callback. A false-positive `FindWindowA` result would prevent all subsequent screen initialization.
+
+### Runtime provider implementation
+
+The earlier bootstrap provider returned zero unconditionally for `FindWindowA`, which happened to model the no-existing-instance case but was not a correct USER32 implementation. Source commits `d1f854a` through `65b623a` now:
+
+- Track each guest HWND's registered class name and initial window title when `CreateWindowExA` creates it.
+- Implement `FindWindowA` class-name and optional title matching, including MAKEINTATOM class identifiers.
+- Search top-level windows only; an owned top-level window remains eligible, while a window with `WS_CHILD` is excluded.
+- Remove class metadata when a window is destroyed.
+- Log `FINDWINDOWA` with its guest arguments and returned HWND.
+- Model minimized state for `IsIconic`/`ShowWindow(SW_RESTORE)`, plus the foreground HWND for `SetForegroundWindow`/`GetForegroundWindow`. `GetLastActivePopup` returns the live HWND (there is not yet a separate popup/owner activation model).
+
+This removes a misleading always-zero stub from the very first manager initialization gate. It does not claim that the manager initialization or the subsequent screen flow has executed in the retail probe.
