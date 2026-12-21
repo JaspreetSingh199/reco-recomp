@@ -2974,7 +2974,7 @@ CI run #183 (`50742279417`) passed: formatting, release build, and 99 tests (0 f
 - Active branch: `runtime/v0-bootstrap`; `main` remains untouched.
 - Latest code commit: `c6b3f986d6c237ab17a915f24e9a4c84773e0de8` (fix WOL login dialog trace format and labels).
 - Latest code CI: run #200 (`50744745702`) passed; 99 tests, 0 failures; formatting and release build passed. Run #199 was the intentionally superseded compile failure from the first malformed trace format.
-- Latest handoff update: documentation commit `37da519a9cac98678e1a08c3a76e6b5e08e98f02`. Local checkout status remains unknown because the PC has not been available.
+- Latest handoff update: documentation commit `10b34b2eb889c4fcdddf0325e57626a68f9591ce`. Local checkout status remains unknown because the PC has not been available.
 - The static default-route path is mapped as intro object `0x004f3e48` -> FMV/animation gate -> fallback object `0x004f3e70` when route flag is zero, or campaign object `0x004f3e80` when nonzero. The manager's type-1/type-2/type-3 consumer and transition callbacks are mapped statically.
 - WOLAPI Download COM activation and the WOL Name and Password dialog are mapped as a separate likely multiplayer path. Do not conflate that path with the default intro/single-player route; its caller still needs confirmation.
 - Next remote work: resolve the WOLAPI init routine's caller and actual Download vtable targets, while keeping the default-screen local probe ready. No retail execution or visible-menu result is claimed.
