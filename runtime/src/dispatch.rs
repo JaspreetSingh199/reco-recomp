@@ -7215,7 +7215,10 @@ impl GuestCallRegistry {
             }
             InternalProvider::DdrawMethod(index) => {
                 if std::env::var_os("RECOIL_DDRAW_METHOD_TRACE").is_some() {
-                    let name = DDRAW_METHOD_NAMES.get(index).copied().unwrap_or("<invalid>");
+                    let name = DDRAW_METHOD_NAMES
+                        .get(index as usize)
+                        .copied()
+                        .unwrap_or("<invalid>");
                     eprintln!(
                         "DDRAW_METHOD_ENTER index={index} name={name} args={:?}",
                         frame.arguments
