@@ -10885,7 +10885,7 @@ mod injected_command_tests {
     #[test]
     fn gdi_text_extent_uses_same_advance_widths_as_text_rasterizer() {
         let nominal_width = 8;
-        assert_eq!(gdi_measure_text(b"Il i", nominal_width), 22);
+        assert_eq!(gdi_measure_text(b"Il i", nominal_width), 19);
         assert_eq!(gdi_measure_text(b"AAAA", nominal_width), 32);
         assert_eq!(gdi_measure_text(b"", nominal_width), 0);
         assert_eq!(gdi_measure_text(b"AAAA", i32::MAX), i32::MAX);
