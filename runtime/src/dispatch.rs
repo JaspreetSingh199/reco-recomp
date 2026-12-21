@@ -10079,7 +10079,7 @@ impl GuestCallRegistry {
                     eprintln!(
                         "AVI_STREAM_OPEN_UNAVAILABLE path={path:?} type={fourcc:?} exists={} mode={:#x} result={error:#010x}",
                         exists,
-                        frame.arguments[5]
+                        frame.arguments[4]
                     );
                 }
                 // The retail AVI controller checks for a null stream on any
@@ -12776,7 +12776,7 @@ mod tests {
             return_address: 0x0040_1000,
             ecx: 0,
             argument_base: 0,
-            arguments: vec![0x200, 0x100, u32::from_le_bytes(*b"vids"), 0, 0, 0x10],
+            arguments: vec![0x200, 0x100, u32::from_le_bytes(*b"vids"), 0, 0x10, 0],
         };
 
         assert_eq!(
