@@ -2998,12 +2998,14 @@ Commit `f736c14cc8d29bf55bb019b40065c4e9d62c5db6` first added the result trace u
 - Latest code change is CI-validated. The subsequent handoff/doc commits are documentation-only.
 
 
-### COM-created startup object and virtual init dispatch
+### CoCreateInstance / Download COM component path (keep distinct from screen manager until traced)
 
-Static PE analysis found the path that may invoke the manager's default-screen initializer:
+Static PE and supplied-registry evidence:
 
-- At `0x0043d17b), the executable calls `CoCreateInstance` with CLSID pointer `0x004d18d8`, IID pointer `0x004d1838`, context `1`, and output pointer `0x00538574`.
-- At `0x004401b8), startup loads the object pointer from `0x00538574`, loads its vtable, and calls virtual slot `+0x58`.
-- In the known manager vtable at `0x004d09e0), slot `+0x58` is `0x0042e520`, the default-screen initializer. This makes the CoCreateInstance result a plausible source of the `this` pointer for that initializer, but do not assume the returned object is the `0x004f3ca8` global until the vtable/pointer is observed.
-- Commit `2281be162930b00d8f5dfe164510b7a51906554f` adds read-only logs `RECOIL_COM_CREATE_CALL/RETURN` and `RECOIL_APP_INIT_VCALL/RETURN` to capture the CLSID/IID arguments, HRESULT, returned object, vtable, whether it equals `0x004f3ca8`, and the actual slot-`+0x58` target.
-- These EIPs are now in the trace watchlist. This should establish whether the startup COM object actually dispatches to `0x0042e520` and whether its `this` pointer is the global manager or a distinct wrapper.
+- At `0x0043d17b), the executable calls `CoCreateInstance` with CLSID pointer `0x004d18d8), IID pointer `0x004d1838`, context `1`, and output pointer `0x00538574`.
+- The CLSID bytes at `0x004d18d8` decode to `{BF6EA206-9E55-11D1-9DC6-006097C54321}`. The supplied `recoil-hklm.reg` maps this CLSID through ProgID `Download.Download` / `Download.Download.1`. The export does not show a corresponding CLSID server registration path, so the actual COM activation result must be observed rather than assumed.
+- The IID pointer at `0x004d1838` is a separate interface GUID; do not infer its semantics from the ProgID.
+- If CoCreateInstance returns a non-null object, the later startup routine at `0x004401b8` invokes that object's virtual slot `+0x58`. The known Recoil manager vtable at `0x004d09e0` has `0x0042e520` at slot `+0x58`, but this is only relevant if the returned object's vtable actually matches that table.
+- If CoCreateInstance returns null, the code takes a distinct fallback path beginning at `0x0043d193`; do not conflate this optional COM activation with default-screen initialization.
+- Commit `2281be162930b00d8f5dfe164510b7a51906554f` adds read-only logs `RECOIL_COM_CREATE_CALL/RETURN` and `RECOIL_APP_INIT_VCALL/RETURN` to capture CLSID/IID pointers, HRESULT, returned object, vtable, whether it equals `0x004f3ca8`, and the actual slot-`+0x58` target.
+- These EIPs are in the trace watchlist. Use the returned pointer/vtable/target to determine whether this path touches the screen manager; until then, treat it as a separate Download COM activation path, not as proof of the default-screen initializer's caller.
