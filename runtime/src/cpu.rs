@@ -3142,7 +3142,8 @@ impl Cpu {
         let mfc_trace = std::env::var_os("RECOIL_MFC_TRACE").is_some();
         let mut mfc_app_callback: Option<(u32, u32, u32, &'static str)> = None;
         let mut mfc_app_callback_entered = false;
-        let mut trace_counts: std::collections::BTreeMap<u32, u64> = std::collections::BTreeMap::new();
+        let mut trace_counts: std::collections::BTreeMap<u32, u64> =
+            std::collections::BTreeMap::new();
         let mut last_screen = self.read_mem(mapped, 0x004f_3d70, 4).unwrap_or(0);
         let mut last_pending = self.read_mem(mapped, 0x004f_3dec, 4).unwrap_or(0);
         let mut last_manager_event = self.read_mem(mapped, 0x004f_3d6c, 4).unwrap_or(0);
@@ -3160,13 +3161,12 @@ impl Cpu {
                     let eax_vtable = self.state.eax;
                     let object_vtable = self.read_mem(mapped, object, 4)?;
                     let target = self.read_mem(mapped, object_vtable.wrapping_add(0xb8), 4)?;
-                    let (iat_slot, iat_target) =
-                        if matches!(target, 0x004c_62f0 | 0x004c_9a60) {
-                            let slot = self.read_mem(mapped, target.wrapping_add(2), 4)?;
-                            (slot, self.read_mem(mapped, slot, 4)?)
-                        } else {
-                            (0, 0)
-                        };
+                    let (iat_slot, iat_target) = if matches!(target, 0x004c_62f0 | 0x004c_9a60) {
+                        let slot = self.read_mem(mapped, target.wrapping_add(2), 4)?;
+                        (slot, self.read_mem(mapped, slot, 4)?)
+                    } else {
+                        (0, 0)
+                    };
                     let target_kind = if iat_slot != 0 {
                         "MSVCRT!_purecall import thunk"
                     } else {
@@ -3353,8 +3353,12 @@ impl Cpu {
                 // embedded event object at manager +0x220.
                 if matches!(
                     eip,
-                    0x0043_1270 | 0x0043_1290 | 0x0043_12b0
-                        | 0x0043_12d0 | 0x0043_12f0 | 0x0043_1310
+                    0x0043_1270
+                        | 0x0043_1290
+                        | 0x0043_12b0
+                        | 0x0043_12d0
+                        | 0x0043_12f0
+                        | 0x0043_1310
                 ) {
                     let campaign = match eip {
                         0x0043_1270 => 1,
@@ -3371,8 +3375,12 @@ impl Cpu {
                 }
                 if matches!(
                     eip,
-                    0x0043_1282 | 0x0043_12a2 | 0x0043_12c2
-                        | 0x0043_12e2 | 0x0043_1302 | 0x0043_1322
+                    0x0043_1282
+                        | 0x0043_12a2
+                        | 0x0043_12c2
+                        | 0x0043_12e2
+                        | 0x0043_1302
+                        | 0x0043_1322
                 ) {
                     let esp = self.state.esp;
                     let object = rd(esp.wrapping_add(16));
@@ -3583,16 +3591,10 @@ impl Cpu {
                     );
                 }
                 if eip == 0x0043_0532 {
-                    eprintln!(
-                        "ZBD_TEXTURES_DEFAULT mode={:#010x}",
-                        rd(0x004e_073c)
-                    );
+                    eprintln!("ZBD_TEXTURES_DEFAULT mode={:#010x}", rd(0x004e_073c));
                 }
                 if eip == 0x0043_0563 {
-                    eprintln!(
-                        "ZBD_FILES_MODE_GLOBAL mode={:#010x}",
-                        rd(0x004f_0da0)
-                    );
+                    eprintln!("ZBD_FILES_MODE_GLOBAL mode={:#010x}", rd(0x004f_0da0));
                 }
                 if eip == 0x0042_eed0 {
                     eprintln!(
@@ -3847,8 +3849,7 @@ impl Cpu {
                 if eip == 0x0042_e535 {
                     eprintln!(
                         "DEFAULT_SCREEN_INSTANCE_GUARD result={:#010x} manager={:#010x}",
-                        self.state.eax,
-                        self.state.esi
+                        self.state.eax, self.state.esi
                     );
                 }
                 if eip == 0x0042_e5cb {
@@ -3981,7 +3982,9 @@ impl Cpu {
                 if eip == 0x0044_2e58 {
                     let manager = self.state.esi;
                     let index = rd(manager.wrapping_add(0xc8));
-                    let current = rd(manager.wrapping_add(0xd8).wrapping_add(index.wrapping_mul(4)));
+                    let current = rd(manager
+                        .wrapping_add(0xd8)
+                        .wrapping_add(index.wrapping_mul(4)));
                     let vtable = rd(current);
                     eprintln!(
                         "SCREEN_PUSH_CURRENT_PREPARE_CALL current={current:#010x} vtable={vtable:#010x} target={:#010x} candidate={:#010x} argument={:#010x} index={index:#010x}",
@@ -4052,8 +4055,7 @@ impl Cpu {
                 if eip == 0x0044_2ea2 {
                     eprintln!(
                         "SCREEN_POP_CURRENT_DEACTIVATE_RETURN eax={:#010x} current={:#010x}",
-                        self.state.eax,
-                        self.state.edi
+                        self.state.eax, self.state.edi
                     );
                 }
                 if eip == 0x0044_2ebe {
@@ -4064,7 +4066,11 @@ impl Cpu {
                     );
                 }
                 if eip == 0x0044_2ed9 {
-                    let object = rd(self.state.esi.wrapping_add(0xd8).wrapping_add(rd(self.state.esi.wrapping_add(0xc8)).wrapping_mul(4)));
+                    let object = rd(self
+                        .state
+                        .esi
+                        .wrapping_add(0xd8)
+                        .wrapping_add(rd(self.state.esi.wrapping_add(0xc8)).wrapping_mul(4)));
                     let vtable = rd(object);
                     eprintln!(
                         "SCREEN_POP_RESUME_CALLBACK object={object:#010x} vtable={vtable:#010x} target={:#010x} argument={:#010x}",
@@ -4125,22 +4131,202 @@ impl Cpu {
                 }
                 if matches!(
                     eip,
-                    0x409080 | 0x40913b | 0x409160 | 0x409180 | 0x4091a5 | 0x42dfa0 | 0x42e039 | 0x42e043 | 0x42e220 | 0x42e520 | 0x42e530 | 0x42e535 | 0x42e5cb | 0x43d180 | 0x43d186 | 0x43d193 | 0x43d21d | 0x43d24f | 0x43d255 | 0x43d25a | 0x43d31d | 0x43d325 | 0x43d626 | 0x441cea | 0x441cf3 | 0x441e48 | 0x440123 | 0x440126 | 0x4401b8 | 0x4401bb | 0x42e5da | 0x42e602 | 0x42e4ad | 0x42e4d0 | 0x42eaa5 | 0x42eaac | 0x42eab1 | 0x42eac0 | 0x42eada | 0x42eadd | 0x42eae5 | 0x42eaf9 | 0x42eb20 | 0x42ec80 | 0x42ec88 | 0x42edb0 | 0x42ee70 | 0x42ee7f | 0x42ee8f | 0x42eed0 | 0x42f006 | 0x42f019 | 0x417810 | 0x4179fc | 0x417a00
-                        | 0x42e490 | 0x42e4d8 | 0x42e4e2 | 0x42e4e8 | 0x42e4fe | 0x42e512 | 0x42e520 | 0x42e5da | 0x430250 | 0x430277 | 0x4302a0
-                        | 0x430740 | 0x430751 | 0x431270 | 0x431282 | 0x431290 | 0x4312a2 | 0x4312b0 | 0x4312c2 | 0x4312d0 | 0x4312e2 | 0x4312f0 | 0x431302 | 0x431310 | 0x431322 | 0x430e77 | 0x430e83 | 0x431730 | 0x43178b | 0x431790 | 0x4317a0 | 0x4317b0 | 0x4317c0 | 0x4304eb | 0x430532 | 0x430563 | 0x43074c | 0x430769 | 0x430dfb | 0x431a3f | 0x41a6b8
-                        | 0x4303d1 | 0x4303ef | 0x43045b | 0x430466 | 0x430478 | 0x43052b
-                        | 0x430551 | 0x43055d | 0x4308c0 | 0x430d80 | 0x430da2 | 0x430dde
-                        | 0x430ee3 | 0x431730 | 0x4429d0 | 0x4429dc | 0x4429e2 | 0x4429e7
-                        | 0x442a10 | 0x442a30 | 0x442a50 | 0x442c00 | 0x442c10 | 0x442c3f | 0x442c4a
-                        | 0x442ce8 | 0x442d00 | 0x442d3d | 0x442d72 | 0x442d7c | 0x442d83
-                        | 0x442d91 | 0x442d9b | 0x442da6 | 0x442dc9 | 0x442ddd | 0x442de8 | 0x442df0 | 0x442df3
-                        | 0x442e1a | 0x442e1f | 0x442e22 | 0x442e32 | 0x442e35 | 0x442e58 | 0x442e5b | 0x442e60 | 0x442e63 | 0x442e85 | 0x442e8e | 0x442e95 | 0x442e97 | 0x442e9f | 0x442ea2 | 0x442ebe | 0x442ec6 | 0x442ed9 | 0x442ef6 | 0x442efc | 0x442eb1 | 0x442edc
-                        | 0x415740 | 0x419010 | 0x419035 | 0x419740 | 0x4198d0 | 0x419800 | 0x419830 | 0x42ee70
-                        | 0x42ee8f | 0x4332fa | 0x4334d5 | 0x434504 | 0x43451a | 0x435c32
-                        | 0x435c59 | 0x442fbc | 0x442fea | 0x443140 | 0x443160 | 0x4432e8
-                        | 0x4432f7 | 0x4432fa | 0x443300 | 0x443303 | 0x4434b0 | 0x4437d0 | 0x4437dc | 0x443900 | 0x443ae0 | 0x443b50
-                        | 0x417883 | 0x4c1500 | 0x4c1567
-                        | 0x489d00 | 0x489d32 | 0x489d3f | 0x489e10 | 0x48ae70 | 0x48b730
+                    0x409080
+                        | 0x40913b
+                        | 0x409160
+                        | 0x409180
+                        | 0x4091a5
+                        | 0x42dfa0
+                        | 0x42e039
+                        | 0x42e043
+                        | 0x42e220
+                        | 0x42e520
+                        | 0x42e530
+                        | 0x42e535
+                        | 0x42e5cb
+                        | 0x43d180
+                        | 0x43d186
+                        | 0x43d193
+                        | 0x43d21d
+                        | 0x43d24f
+                        | 0x43d255
+                        | 0x43d25a
+                        | 0x43d31d
+                        | 0x43d325
+                        | 0x43d626
+                        | 0x441cea
+                        | 0x441cf3
+                        | 0x441e48
+                        | 0x440123
+                        | 0x440126
+                        | 0x4401b8
+                        | 0x4401bb
+                        | 0x42e5da
+                        | 0x42e602
+                        | 0x42e4ad
+                        | 0x42e4d0
+                        | 0x42eaa5
+                        | 0x42eaac
+                        | 0x42eab1
+                        | 0x42eac0
+                        | 0x42eada
+                        | 0x42eadd
+                        | 0x42eae5
+                        | 0x42eaf9
+                        | 0x42eb20
+                        | 0x42ec80
+                        | 0x42ec88
+                        | 0x42edb0
+                        | 0x42ee70
+                        | 0x42ee7f
+                        | 0x42ee8f
+                        | 0x42eed0
+                        | 0x42f006
+                        | 0x42f019
+                        | 0x417810
+                        | 0x4179fc
+                        | 0x417a00
+                        | 0x42e490
+                        | 0x42e4d8
+                        | 0x42e4e2
+                        | 0x42e4e8
+                        | 0x42e4fe
+                        | 0x42e512
+                        | 0x42e520
+                        | 0x42e5da
+                        | 0x430250
+                        | 0x430277
+                        | 0x4302a0
+                        | 0x430740
+                        | 0x430751
+                        | 0x431270
+                        | 0x431282
+                        | 0x431290
+                        | 0x4312a2
+                        | 0x4312b0
+                        | 0x4312c2
+                        | 0x4312d0
+                        | 0x4312e2
+                        | 0x4312f0
+                        | 0x431302
+                        | 0x431310
+                        | 0x431322
+                        | 0x430e77
+                        | 0x430e83
+                        | 0x431730
+                        | 0x43178b
+                        | 0x431790
+                        | 0x4317a0
+                        | 0x4317b0
+                        | 0x4317c0
+                        | 0x4304eb
+                        | 0x430532
+                        | 0x430563
+                        | 0x43074c
+                        | 0x430769
+                        | 0x430dfb
+                        | 0x431a3f
+                        | 0x41a6b8
+                        | 0x4303d1
+                        | 0x4303ef
+                        | 0x43045b
+                        | 0x430466
+                        | 0x430478
+                        | 0x43052b
+                        | 0x430551
+                        | 0x43055d
+                        | 0x4308c0
+                        | 0x430d80
+                        | 0x430da2
+                        | 0x430dde
+                        | 0x430ee3
+                        | 0x431730
+                        | 0x4429d0
+                        | 0x4429dc
+                        | 0x4429e2
+                        | 0x4429e7
+                        | 0x442a10
+                        | 0x442a30
+                        | 0x442a50
+                        | 0x442c00
+                        | 0x442c10
+                        | 0x442c3f
+                        | 0x442c4a
+                        | 0x442ce8
+                        | 0x442d00
+                        | 0x442d3d
+                        | 0x442d72
+                        | 0x442d7c
+                        | 0x442d83
+                        | 0x442d91
+                        | 0x442d9b
+                        | 0x442da6
+                        | 0x442dc9
+                        | 0x442ddd
+                        | 0x442de8
+                        | 0x442df0
+                        | 0x442df3
+                        | 0x442e1a
+                        | 0x442e1f
+                        | 0x442e22
+                        | 0x442e32
+                        | 0x442e35
+                        | 0x442e58
+                        | 0x442e5b
+                        | 0x442e60
+                        | 0x442e63
+                        | 0x442e85
+                        | 0x442e8e
+                        | 0x442e95
+                        | 0x442e97
+                        | 0x442e9f
+                        | 0x442ea2
+                        | 0x442ebe
+                        | 0x442ec6
+                        | 0x442ed9
+                        | 0x442ef6
+                        | 0x442efc
+                        | 0x442eb1
+                        | 0x442edc
+                        | 0x415740
+                        | 0x419010
+                        | 0x419035
+                        | 0x419740
+                        | 0x4198d0
+                        | 0x419800
+                        | 0x419830
+                        | 0x42ee70
+                        | 0x42ee8f
+                        | 0x4332fa
+                        | 0x4334d5
+                        | 0x434504
+                        | 0x43451a
+                        | 0x435c32
+                        | 0x435c59
+                        | 0x442fbc
+                        | 0x442fea
+                        | 0x443140
+                        | 0x443160
+                        | 0x4432e8
+                        | 0x4432f7
+                        | 0x4432fa
+                        | 0x443300
+                        | 0x443303
+                        | 0x4434b0
+                        | 0x4437d0
+                        | 0x4437dc
+                        | 0x443900
+                        | 0x443ae0
+                        | 0x443b50
+                        | 0x417883
+                        | 0x4c1500
+                        | 0x4c1567
+                        | 0x489d00
+                        | 0x489d32
+                        | 0x489d3f
+                        | 0x489e10
+                        | 0x48ae70
+                        | 0x48b730
                 ) {
                     let count = trace_counts.entry(eip).or_insert(0);
                     *count += 1;
@@ -4219,7 +4405,10 @@ impl Cpu {
                 let screen = self.read_mem(mapped, 0x004f_3d70, 4).unwrap_or(0);
                 let pending = self.read_mem(mapped, 0x004f_3dec, 4).unwrap_or(0);
                 let manager_event = self.read_mem(mapped, 0x004f_3d6c, 4).unwrap_or(0);
-                if screen != last_screen || pending != last_pending || manager_event != last_manager_event {
+                if screen != last_screen
+                    || pending != last_pending
+                    || manager_event != last_manager_event
+                {
                     eprintln!("SCREEN_MANAGER_STATE after={before_eip:#010x} next_eip={:#010x} screen={last_screen:#010x}->{screen:#010x} pending={last_pending:#010x}->{pending:#010x} manager_event={last_manager_event:#010x}->{manager_event:#010x}",
                         self.state.eip);
                     last_screen = screen;
@@ -4253,12 +4442,16 @@ impl Cpu {
         let original_state = self.state;
         let original_stack_words_len = self.stack_words.len();
         let return_address = self.state.eip;
-        mapped
-            .read_executable_va(target, 1)
-            .map_err(|error| format!("guest DLL entrypoint {target:#010x} is not executable: {error}"))?;
+        mapped.read_executable_va(target, 1).map_err(|error| {
+            format!("guest DLL entrypoint {target:#010x} is not executable: {error}")
+        })?;
         mapped
             .read_executable_va(return_address, 1)
-            .map_err(|error| format!("guest DLL return boundary {return_address:#010x} is not executable: {error}"))?;
+            .map_err(|error| {
+                format!(
+                    "guest DLL return boundary {return_address:#010x} is not executable: {error}"
+                )
+            })?;
         let original_esp = self.state.esp;
         for argument in arguments.iter().rev() {
             self.push(*argument)?;
@@ -4531,8 +4724,13 @@ pub fn probe_file(
         }
     }
     let remaining_steps = remaining_guest_steps(max_steps, cpu.instructions_executed)?;
-    let stop_result =
-        cpu.run_with_dispatch(&mut mapped, remaining_steps, &providers, &slot_map, &mut crt);
+    let stop_result = cpu.run_with_dispatch(
+        &mut mapped,
+        remaining_steps,
+        &providers,
+        &slot_map,
+        &mut crt,
+    );
     println!("RECOIL GUEST EXECUTION PROBE");
     println!("Source: {}", Path::new(path).display());
     println!("Entry point: {:#010x}", mapped.entrypoint_va);
@@ -4772,12 +4970,10 @@ mod tests {
     #[test]
     fn guest_command_line_cannot_overlap_the_crt_argv_table() {
         let mapped = image(&[0x90]);
-        let too_long = "x".repeat(
-            usize::try_from(CRT_ARGV_GUEST_ADDRESS - CRT_CMDLINE_GUEST_ADDRESS).unwrap(),
-        );
+        let too_long = "x"
+            .repeat(usize::try_from(CRT_ARGV_GUEST_ADDRESS - CRT_CMDLINE_GUEST_ADDRESS).unwrap());
 
-        let error = Cpu::new_with_command_line(&mapped, 0x7fff_f000, &too_long)
-            .unwrap_err();
+        let error = Cpu::new_with_command_line(&mapped, 0x7fff_f000, &too_long).unwrap_err();
         assert!(error.contains("overlaps the CRT argv table"));
     }
 

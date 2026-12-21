@@ -1050,7 +1050,11 @@ fn parse_menu_level(
         let mut text = String::new();
         if is_popup {
             let first = encoded_id_or_first_char as u16;
-            text.push(if first <= 0x7f { first as u8 as char } else { '?' });
+            text.push(if first <= 0x7f {
+                first as u8 as char
+            } else {
+                '?'
+            });
         }
         loop {
             if *cursor + 1 >= end {
@@ -1175,9 +1179,8 @@ fn open_guest_path_in_root(
     };
     let temp_path = temp_root.join(&relative);
     let mut host_path = temp_path.clone();
-    let write_intent = mode_string.contains('w')
-        || mode_string.contains('a')
-        || mode_string.contains('+');
+    let write_intent =
+        mode_string.contains('w') || mode_string.contains('a') || mode_string.contains('+');
     // Read and append modes consume existing asset contents. Writable modes
     // must first create a private runtime copy; only plain reads may open the
     // retail asset directly.
@@ -1982,10 +1985,9 @@ fn ddraw_bgra_to_surface(
                     output[dst] = index.min(255) as u8;
                 }
                 16 => {
-                    let value = (((r as u16 >> 3) << 11)
-                        | ((g as u16 >> 2) << 5)
-                        | (b as u16 >> 3))
-                        .to_le_bytes();
+                    let value =
+                        (((r as u16 >> 3) << 11) | ((g as u16 >> 2) << 5) | (b as u16 >> 3))
+                            .to_le_bytes();
                     output[dst..dst + 2].copy_from_slice(&value);
                 }
                 24 => output[dst..dst + 3].copy_from_slice(&[b, g, r]),
@@ -2452,7 +2454,8 @@ fn gdi_delete_object(
     if crt.gdi_objects.values().any(|object| match object {
         GdiObject::Dc(dc) => dc.bitmap == handle || dc.font == handle,
         _ => false,
-    }) || crt.gdi_dc_brushes.values().any(|brush| *brush == handle) {
+    }) || crt.gdi_dc_brushes.values().any(|brush| *brush == handle)
+    {
         return Ok(false);
     }
     match crt.gdi_objects.get(&handle) {
@@ -2526,42 +2529,114 @@ fn gdi_text_metrics(crt: &CrtState, hdc: u32) -> Option<[u8; 56]> {
 fn gdi_glyph_rows(byte: u8) -> [u8; 7] {
     let character = (byte as char).to_ascii_uppercase();
     match character {
-        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
-        'C' => [0b01111, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b01111],
-        'D' => [0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110],
-        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
-        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
-        'G' => [0b01111, 0b10000, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111],
-        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'I' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b11111],
-        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
-        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
-        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
-        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
-        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
-        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
-        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
-        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
-        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
-        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
-        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
-        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010],
-        'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
-        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
-        'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
-        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        '2' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
-        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
-        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        '5' => [0b11111, 0b10000, 0b10000, 0b11110, 0b00001, 0b00001, 0b11110],
-        '6' => [0b01110, 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
-        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
+        'A' => [
+            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'B' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
+        ],
+        'C' => [
+            0b01111, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b01111,
+        ],
+        'D' => [
+            0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110,
+        ],
+        'E' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
+        ],
+        'F' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'G' => [
+            0b01111, 0b10000, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111,
+        ],
+        'H' => [
+            0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'I' => [
+            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b11111,
+        ],
+        'J' => [
+            0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100,
+        ],
+        'K' => [
+            0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
+        ],
+        'L' => [
+            0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
+        ],
+        'M' => [
+            0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
+        ],
+        'N' => [
+            0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001,
+        ],
+        'O' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'P' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'Q' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101,
+        ],
+        'R' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
+        ],
+        'S' => [
+            0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        'T' => [
+            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'U' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'V' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
+        ],
+        'W' => [
+            0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010,
+        ],
+        'X' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001,
+        ],
+        'Y' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'Z' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111,
+        ],
+        '0' => [
+            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        '1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        '2' => [
+            0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
+        ],
+        '3' => [
+            0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        '4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        '5' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b00001, 0b00001, 0b11110,
+        ],
+        '6' => [
+            0b01110, 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+        ],
+        '7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        '8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        '9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110,
+        ],
         '-' => [0, 0, 0, 0b11111, 0, 0, 0],
         '_' => [0, 0, 0, 0, 0, 0, 0b11111],
         '.' => [0, 0, 0, 0, 0, 0b01100, 0b01100],
@@ -2570,16 +2645,26 @@ fn gdi_glyph_rows(byte: u8) -> [u8; 7] {
         ';' => [0, 0b01100, 0b01100, 0, 0b01100, 0b01100, 0b01000],
         '!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0, 0b00100],
         '?' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0, 0b00100],
-        '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
-        '\\' => [0b10000, 0b01000, 0b01000, 0b00100, 0b00010, 0b00010, 0b00001],
-        '(' => [0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010],
-        ')' => [0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000],
+        '/' => [
+            0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000,
+        ],
+        '\\' => [
+            0b10000, 0b01000, 0b01000, 0b00100, 0b00010, 0b00010, 0b00001,
+        ],
+        '(' => [
+            0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010,
+        ],
+        ')' => [
+            0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000,
+        ],
         '+' => [0, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0],
         '=' => [0, 0b11111, 0, 0b11111, 0, 0, 0],
         '\'' => [0b00100, 0b00100, 0b00010, 0, 0, 0, 0],
         '"' => [0b01010, 0b01010, 0b00100, 0, 0, 0, 0],
         ' ' => [0; 7],
-        _ => [0b11111, 0b10001, 0b10101, 0b10101, 0b10101, 0b10001, 0b11111],
+        _ => [
+            0b11111, 0b10001, 0b10101, 0b10101, 0b10101, 0b10001, 0b11111,
+        ],
     }
 }
 
@@ -2627,7 +2712,16 @@ fn gdi_draw_text(
     let line_height = font_height.saturating_add(2).max(1);
     let single_line = flags & DT_SINGLELINE != 0;
     let mut lines: Vec<Vec<u8>> = if single_line {
-        vec![raw.iter().map(|byte| if matches!(*byte, b'\r' | b'\n') { b' ' } else { *byte }).collect()]
+        vec![raw
+            .iter()
+            .map(|byte| {
+                if matches!(*byte, b'\r' | b'\n') {
+                    b' '
+                } else {
+                    *byte
+                }
+            })
+            .collect()]
     } else {
         raw.split(|byte| *byte == b'\n')
             .map(|line| {
@@ -2642,7 +2736,11 @@ fn gdi_draw_text(
 
     let line_widths: Vec<i32> = lines
         .iter()
-        .map(|line| line.iter().map(|byte| gdi_character_width(*byte, nominal_width)).sum())
+        .map(|line| {
+            line.iter()
+                .map(|byte| gdi_character_width(*byte, nominal_width))
+                .sum()
+        })
         .collect();
     let max_width = line_widths.iter().copied().max().unwrap_or(0);
     let total_height = line_height.saturating_mul(lines.len() as i32);
@@ -2669,14 +2767,24 @@ fn gdi_draw_text(
         return Ok(total_height as u32);
     };
     if bitmap.bpp != 32 || bitmap.width <= 0 || bitmap.height <= 0 {
-        return Err(DispatchError::GuestIo("DrawTextA requires a 32-bit GDI bitmap".into()));
+        return Err(DispatchError::GuestIo(
+            "DrawTextA requires a 32-bit GDI bitmap".into(),
+        ));
     }
 
     let clip = flags & DT_NOCLIP == 0;
     let clip_left = if clip { bounds.0.max(0) } else { 0 };
-    let clip_right = if clip { bounds.2.min(bitmap.width) } else { bitmap.width };
+    let clip_right = if clip {
+        bounds.2.min(bitmap.width)
+    } else {
+        bitmap.width
+    };
     let clip_top = if clip { bounds.1.max(0) } else { 0 };
-    let clip_bottom = if clip { bounds.3.min(bitmap.height) } else { bitmap.height };
+    let clip_bottom = if clip {
+        bounds.3.min(bitmap.height)
+    } else {
+        bitmap.height
+    };
     if clip_right <= clip_left || clip_bottom <= clip_top {
         return Ok(total_height as u32);
     }
@@ -2694,7 +2802,8 @@ fn gdi_draw_text(
     let text_color = gdi_color_bgra(dc.text_color);
     let background_color = gdi_color_bgra(dc.bk_color);
     let opaque = dc.bk_mode == 2;
-    let bold = matches!(crt.gdi_objects.get(&dc.font), Some(GdiObject::Font(font)) if font.weight >= 600);
+    let bold =
+        matches!(crt.gdi_objects.get(&dc.font), Some(GdiObject::Font(font)) if font.weight >= 600);
     let bitmap_row_bytes = (bitmap.width as u32)
         .checked_mul(4)
         .ok_or_else(|| DispatchError::GuestIo("GDI bitmap row size overflow".into()))?;
@@ -2702,7 +2811,9 @@ fn gdi_draw_text(
     for (line_index, line) in lines.iter().enumerate() {
         let line_width = line_widths[line_index];
         let mut x = if flags & DT_CENTER != 0 {
-            bounds.0.saturating_add((bounds.2.saturating_sub(bounds.0) - line_width).max(0) / 2)
+            bounds
+                .0
+                .saturating_add((bounds.2.saturating_sub(bounds.0) - line_width).max(0) / 2)
         } else if flags & DT_RIGHT != 0 {
             bounds.2.saturating_sub(line_width)
         } else {
@@ -2710,17 +2821,28 @@ fn gdi_draw_text(
         };
         let y = start_y.saturating_add(line_index as i32 * line_height);
         let y0 = y.max(clip_top).max(0);
-        let y1 = y.saturating_add(font_height).min(clip_bottom).min(bitmap.height);
+        let y1 = y
+            .saturating_add(font_height)
+            .min(clip_bottom)
+            .min(bitmap.height);
         if y1 <= y0 {
             continue;
         }
         for pixel_y in y0..y1 {
-            let row_start = bitmap.pixels
-                .checked_add((pixel_y as u32).checked_mul(bitmap_row_bytes).ok_or_else(|| DispatchError::GuestIo("GDI bitmap row offset overflow".into()))?)
-                .and_then(|value| value.checked_add((clip_left as u32).checked_mul(4)?))
-                .ok_or_else(|| DispatchError::GuestIo("GDI bitmap row address overflow".into()))?;
+            let row_start =
+                bitmap
+                    .pixels
+                    .checked_add((pixel_y as u32).checked_mul(bitmap_row_bytes).ok_or_else(
+                        || DispatchError::GuestIo("GDI bitmap row offset overflow".into()),
+                    )?)
+                    .and_then(|value| value.checked_add((clip_left as u32).checked_mul(4)?))
+                    .ok_or_else(|| {
+                        DispatchError::GuestIo("GDI bitmap row address overflow".into())
+                    })?;
             let row_len = ((clip_right - clip_left) as usize) * 4;
-            let mut row = io.read_bytes(row_start, row_len).map_err(DispatchError::GuestIo)?;
+            let mut row = io
+                .read_bytes(row_start, row_len)
+                .map_err(DispatchError::GuestIo)?;
             let glyph_y = pixel_y - y;
             for byte in line {
                 let char_width = gdi_character_width(*byte, nominal_width);
@@ -2758,7 +2880,8 @@ fn gdi_draw_text(
                 }
                 x = cell_right;
             }
-            io.write_bytes(row_start, &row).map_err(DispatchError::GuestIo)?;
+            io.write_bytes(row_start, &row)
+                .map_err(DispatchError::GuestIo)?;
         }
     }
 
@@ -2979,9 +3102,11 @@ fn active_screen_object(io: &dyn GuestIo) -> Result<Option<u32>, DispatchError> 
         return Ok(None);
     }
     let slot = 0x004f_3d80u32
-        .checked_add(index.checked_mul(4).ok_or_else(|| {
-            DispatchError::GuestIo("active screen index overflow".into())
-        })?)
+        .checked_add(
+            index
+                .checked_mul(4)
+                .ok_or_else(|| DispatchError::GuestIo("active screen index overflow".into()))?,
+        )
         .ok_or_else(|| DispatchError::GuestIo("active screen slot overflow".into()))?;
     let object = io.read_u32(slot).map_err(DispatchError::GuestIo)?;
     Ok((object != 0).then_some(object))
@@ -3000,8 +3125,8 @@ fn initialize_injected_commands(crt: &mut CrtState) -> Result<(), DispatchError>
         ));
     }
     if let Some(value) = sequence {
-        crt.injected_commands = parse_injected_command_sequence(&value)
-            .map_err(DispatchError::GuestIo)?;
+        crt.injected_commands =
+            parse_injected_command_sequence(&value).map_err(DispatchError::GuestIo)?;
     } else if let Some(value) = single {
         crt.injected_commands.push_back(InjectedCommand {
             command_id: parse_injected_command(&value).map_err(DispatchError::GuestIo)?,
@@ -3066,12 +3191,14 @@ fn enqueue_injected_command(
     }
     let hwnd = match requested_hwnd {
         Some(value) => root_window(crt, value).ok_or_else(|| {
-            format!("cannot inject WM_COMMAND: requested guest window {value:#010x} is not registered")
+            format!(
+                "cannot inject WM_COMMAND: requested guest window {value:#010x} is not registered"
+            )
         })?,
         None => {
             let focused_root = root_window(crt, crt.focused_window);
-            let focused_menu_root = focused_root
-                .filter(|candidate| crt.window_menu.contains_key(candidate));
+            let focused_menu_root =
+                focused_root.filter(|candidate| crt.window_menu.contains_key(candidate));
             let any_menu_root = crt
                 .window_menu
                 .keys()
@@ -3801,7 +3928,8 @@ impl GuestCallRegistry {
                     let old_callbacks = if used == 0 {
                         Vec::new()
                     } else {
-                        io.read_bytes(begin, used as usize).map_err(DispatchError::GuestIo)?
+                        io.read_bytes(begin, used as usize)
+                            .map_err(DispatchError::GuestIo)?
                     };
                     io.write_bytes(new_begin, &old_callbacks)
                         .map_err(DispatchError::GuestIo)?;
@@ -3817,7 +3945,8 @@ impl GuestCallRegistry {
                     }
                     end = new_end;
                 }
-                io.write_u32(end, callback).map_err(DispatchError::GuestIo)?;
+                io.write_u32(end, callback)
+                    .map_err(DispatchError::GuestIo)?;
                 let next_end = end.checked_add(4).ok_or_else(|| {
                     DispatchError::GuestIo("__dllonexit end pointer overflow".into())
                 })?;
@@ -3901,7 +4030,7 @@ impl GuestCallRegistry {
                         2 => GdiObject::Brush(0x0080_8080), // GRAY_BRUSH
                         3 => GdiObject::Brush(0x0040_4040), // DKGRAY_BRUSH
                         4 => GdiObject::Brush(0x0000_0000), // BLACK_BRUSH
-                        5 => GdiObject::Brush(u32::MAX),   // NULL_BRUSH / HOLLOW_BRUSH
+                        5 => GdiObject::Brush(u32::MAX),    // NULL_BRUSH / HOLLOW_BRUSH
                         10 => GdiObject::Font(GdiFont {
                             height: 16,
                             weight: 400,
@@ -4652,7 +4781,9 @@ impl GuestCallRegistry {
             }
             InternalProvider::GdiDeleteObject => {
                 let handle = frame.arguments[0];
-                Ok(ProviderReturn::U32(u32::from(gdi_delete_object(io, crt, handle)?)))
+                Ok(ProviderReturn::U32(u32::from(gdi_delete_object(
+                    io, crt, handle,
+                )?)))
             }
             InternalProvider::GdiDeleteDC => {
                 let handle = frame.arguments[0];
@@ -4955,7 +5086,9 @@ impl GuestCallRegistry {
                 size_pointer.checked_add(8).ok_or_else(|| {
                     DispatchError::GuestIo("GetTextExtentPoint32A SIZE address overflow".into())
                 })?;
-                let raw = io.read_bytes(text, count as usize).map_err(DispatchError::GuestIo)?;
+                let raw = io
+                    .read_bytes(text, count as usize)
+                    .map_err(DispatchError::GuestIo)?;
                 let (height, nominal_width) = gdi_font_metrics(crt, hdc);
                 let total_width = gdi_measure_text(&raw, nominal_width);
                 io.write_u32(size_pointer, total_width as u32)
@@ -4993,10 +5126,12 @@ impl GuestCallRegistry {
                     }
                     bytes
                 } else {
-                    io.read_bytes(text, count as usize).map_err(DispatchError::GuestIo)?
+                    io.read_bytes(text, count as usize)
+                        .map_err(DispatchError::GuestIo)?
                 };
-                let bounds = ddraw_rect_bounds(io, rect_pointer)?
-                    .ok_or_else(|| DispatchError::GuestIo("DrawTextA received a null RECT".into()))?;
+                let bounds = ddraw_rect_bounds(io, rect_pointer)?.ok_or_else(|| {
+                    DispatchError::GuestIo("DrawTextA received a null RECT".into())
+                })?;
                 let height = gdi_draw_text(io, crt, hdc, &raw, bounds, rect_pointer, flags)?;
                 Ok(ProviderReturn::U32(height))
             }
@@ -5048,12 +5183,10 @@ impl GuestCallRegistry {
                     return Ok(ProviderReturn::U32(0));
                 }
                 let class_name = if class_pointer <= 0xffff {
-                    crt.window_classes
-                        .iter()
-                        .find_map(|(name, class)| {
-                            (class.atom == class_pointer && class.instance == instance)
-                                .then(|| name.clone())
-                        })
+                    crt.window_classes.iter().find_map(|(name, class)| {
+                        (class.atom == class_pointer && class.instance == instance)
+                            .then(|| name.clone())
+                    })
                 } else {
                     let requested = read_guest_ascii(io, class_pointer)?;
                     crt.window_classes
@@ -6665,11 +6798,13 @@ impl GuestCallRegistry {
             }
             InternalProvider::UserGetLastActivePopup => {
                 let hwnd = frame.arguments[0];
-                Ok(ProviderReturn::U32(if crt.window_proc.contains_key(&hwnd) {
-                    hwnd
-                } else {
-                    0
-                }))
+                Ok(ProviderReturn::U32(
+                    if crt.window_proc.contains_key(&hwnd) {
+                        hwnd
+                    } else {
+                        0
+                    },
+                ))
             }
             InternalProvider::UserIsIconic => {
                 let hwnd = frame.arguments[0];
@@ -7505,13 +7640,9 @@ impl GuestCallRegistry {
                     if !crt.ddraw.surfaces.contains_key(&this) {
                         return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
                     }
-                    let clipper = crt
-                        .ddraw
-                        .surface_clippers
-                        .get(&this)
-                        .copied()
-                        .unwrap_or(0);
-                    io.write_u32(output, clipper).map_err(DispatchError::GuestIo)?;
+                    let clipper = crt.ddraw.surface_clippers.get(&this).copied().unwrap_or(0);
+                    io.write_u32(output, clipper)
+                        .map_err(DispatchError::GuestIo)?;
                     if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
                         eprintln!(
                             "DDRAW_SURFACE_GETCLIPPER surface={this:#010x} clipper={clipper:#010x}"
@@ -10227,12 +10358,7 @@ mod tests {
             arguments: Vec::new(),
         };
         let error = registry
-            .invoke(
-                &identity,
-                0x7ffe_040c,
-                &frame,
-                &mut CrtState::default(),
-            )
+            .invoke(&identity, 0x7ffe_040c, &frame, &mut CrtState::default())
             .unwrap_err();
         assert_eq!(
             error,
@@ -10252,21 +10378,53 @@ mod tests {
 
         let expected = [
             ("USER32.dll", "LoadIconA", InternalProvider::UserLoadIconA),
-            ("USER32.dll", "LoadCursorA", InternalProvider::UserLoadCursorA),
-            ("USER32.dll", "UnregisterClassA", InternalProvider::UserUnregisterClassA),
-            ("GDI32.dll", "CreateSolidBrush", InternalProvider::GdiCreateSolidBrush),
+            (
+                "USER32.dll",
+                "LoadCursorA",
+                InternalProvider::UserLoadCursorA,
+            ),
+            (
+                "USER32.dll",
+                "UnregisterClassA",
+                InternalProvider::UserUnregisterClassA,
+            ),
+            (
+                "GDI32.dll",
+                "CreateSolidBrush",
+                InternalProvider::GdiCreateSolidBrush,
+            ),
             ("MSVCRT.dll", "sprintf", InternalProvider::CrtSprintf),
-            ("KERNEL32.dll", "OutputDebugStringA", InternalProvider::KernelOutputDebugStringA),
-            ("KERNEL32.dll", "GetLastError", InternalProvider::KernelGetLastError),
-            ("KERNEL32.dll", "FormatMessageA", InternalProvider::KernelFormatMessageA),
-            ("KERNEL32.dll", "LocalFree", InternalProvider::KernelLocalFree),
-            ("KERNEL32.dll", "ExitProcess", InternalProvider::KernelExitProcess),
+            (
+                "KERNEL32.dll",
+                "OutputDebugStringA",
+                InternalProvider::KernelOutputDebugStringA,
+            ),
+            (
+                "KERNEL32.dll",
+                "GetLastError",
+                InternalProvider::KernelGetLastError,
+            ),
+            (
+                "KERNEL32.dll",
+                "FormatMessageA",
+                InternalProvider::KernelFormatMessageA,
+            ),
+            (
+                "KERNEL32.dll",
+                "LocalFree",
+                InternalProvider::KernelLocalFree,
+            ),
+            (
+                "KERNEL32.dll",
+                "ExitProcess",
+                InternalProvider::KernelExitProcess,
+            ),
         ];
         for (module, symbol, implementation) in expected {
             let identity = ImportIdentity::new(module, ImportSymbol::Name(symbol.into()));
-            let registration = registry
-                .registration(&identity)
-                .unwrap_or_else(|| panic!("missing Recoil InitInstance provider: {module}!{symbol}"));
+            let registration = registry.registration(&identity).unwrap_or_else(|| {
+                panic!("missing Recoil InitInstance provider: {module}!{symbol}")
+            });
             assert_eq!(
                 registration.implementation, implementation,
                 "wrong Recoil InitInstance provider for {module}!{symbol}"
@@ -10343,13 +10501,7 @@ mod tests {
 
         let mut crt = CrtState::default();
         let error = registry
-            .invoke_with_io(
-                &identity,
-                target,
-                &frame,
-                &mut crt,
-                &mut io,
-            )
+            .invoke_with_io(&identity, target, &frame, &mut crt, &mut io)
             .unwrap_err();
         assert_eq!(error, DispatchError::GuestProcessExit { exit_code: 0x1234 });
     }
@@ -10363,9 +10515,21 @@ mod tests {
         register_bootstrap_gdi32(&mut registry).unwrap();
 
         let expected = [
-            ("KERNEL32.dll", "SetErrorMode", InternalProvider::KernelSetErrorMode),
-            ("KERNEL32.dll", "GetVersion", InternalProvider::KernelGetVersion),
-            ("KERNEL32.dll", "GetCPInfo", InternalProvider::KernelGetCPInfo),
+            (
+                "KERNEL32.dll",
+                "SetErrorMode",
+                InternalProvider::KernelSetErrorMode,
+            ),
+            (
+                "KERNEL32.dll",
+                "GetVersion",
+                InternalProvider::KernelGetVersion,
+            ),
+            (
+                "KERNEL32.dll",
+                "GetCPInfo",
+                InternalProvider::KernelGetCPInfo,
+            ),
             ("KERNEL32.dll", "GetOEMCP", InternalProvider::KernelGetOEMCP),
             (
                 "KERNEL32.dll",
@@ -10453,14 +10617,26 @@ mod tests {
             ("MSVCRT.dll", "malloc", InternalProvider::CrtMalloc),
             ("MSVCRT.dll", "free", InternalProvider::CrtFree),
             ("MSVCRT.dll", "memcmp", InternalProvider::CrtMemcmp),
-            ("GDI32.dll", "GetDeviceCaps", InternalProvider::GdiGetDeviceCaps),
-            ("USER32.dll", "LoadStringA", InternalProvider::UserLoadStringA),
+            (
+                "GDI32.dll",
+                "GetDeviceCaps",
+                InternalProvider::GdiGetDeviceCaps,
+            ),
+            (
+                "USER32.dll",
+                "LoadStringA",
+                InternalProvider::UserLoadStringA,
+            ),
             (
                 "USER32.dll",
                 "RegisterWindowMessageA",
                 InternalProvider::UserRegisterWindowMessageA,
             ),
-            ("USER32.dll", "GetSysColor", InternalProvider::UserGetSysColor),
+            (
+                "USER32.dll",
+                "GetSysColor",
+                InternalProvider::UserGetSysColor,
+            ),
             (
                 "USER32.dll",
                 "GetSysColorBrush",
@@ -10478,7 +10654,11 @@ mod tests {
                 "GetSystemMetrics",
                 InternalProvider::UserGetSystemMetrics,
             ),
-            ("USER32.dll", "LoadCursorA", InternalProvider::UserLoadCursorA),
+            (
+                "USER32.dll",
+                "LoadCursorA",
+                InternalProvider::UserLoadCursorA,
+            ),
             (
                 "USER32.dll",
                 "SetWindowsHookExA",
@@ -10507,7 +10687,9 @@ mod tests {
     impl GuestIo for WritableTestIo {
         fn read_u32(&self, address: u32) -> Result<u32, String> {
             let bytes = self.read_bytes(address, 4)?;
-            Ok(u32::from_le_bytes(bytes.try_into().expect("four-byte read")))
+            Ok(u32::from_le_bytes(
+                bytes.try_into().expect("four-byte read"),
+            ))
         }
 
         fn write_u32(&mut self, address: u32, value: u32) -> Result<(), String> {
@@ -10591,13 +10773,7 @@ mod tests {
             arguments: vec![buffer, 64],
         };
         let result = registry
-            .invoke_with_io(
-                &identity,
-                target,
-                &frame,
-                &mut CrtState::default(),
-                &mut io,
-            )
+            .invoke_with_io(&identity, target, &frame, &mut CrtState::default(), &mut io)
             .unwrap();
         assert_eq!(result, ProviderReturn::U32(19));
         assert_eq!(
@@ -10625,10 +10801,7 @@ mod tests {
     fn dllonexit_appends_callback_and_grows_guest_table() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_crt(&mut registry).unwrap();
-        let identity = ImportIdentity::new(
-            "MSVCRT.dll",
-            ImportSymbol::Name("__dllonexit".into()),
-        );
+        let identity = ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("__dllonexit".into()));
         let target = registry.target_address(&identity).unwrap();
         let mut io = WritableTestIo {
             bytes: vec![0; 0x200],
@@ -10636,14 +10809,9 @@ mod tests {
             next_allocation: 0x1000,
         };
         let old_begin = io.allocate(0x10).unwrap();
-        for (index, callback) in [
-            0x0040_1234,
-            0x0040_5678,
-            0x0040_9abc,
-            0x0040_def0,
-        ]
-        .into_iter()
-        .enumerate()
+        for (index, callback) in [0x0040_1234, 0x0040_5678, 0x0040_9abc, 0x0040_def0]
+            .into_iter()
+            .enumerate()
         {
             io.write_u32(old_begin + (index as u32 * 4), callback)
                 .unwrap();
@@ -10660,13 +10828,7 @@ mod tests {
             arguments: vec![callback, begin_pointer, end_pointer],
         };
         let result = registry
-            .invoke_with_io(
-                &identity,
-                target,
-                &frame,
-                &mut CrtState::default(),
-                &mut io,
-            )
+            .invoke_with_io(&identity, target, &frame, &mut CrtState::default(), &mut io)
             .unwrap();
         assert_eq!(result, ProviderReturn::U32(callback));
         let new_begin = io.read_u32(begin_pointer).unwrap();
@@ -10754,10 +10916,7 @@ mod tests {
     fn dllonexit_initializes_null_table_before_appending_callback() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_crt(&mut registry).unwrap();
-        let identity = ImportIdentity::new(
-            "MSVCRT.dll",
-            ImportSymbol::Name("__dllonexit".into()),
-        );
+        let identity = ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("__dllonexit".into()));
         let target = registry.target_address(&identity).unwrap();
         let mut io = WritableTestIo {
             bytes: vec![0; 0x200],
@@ -10777,13 +10936,7 @@ mod tests {
         };
 
         let result = registry
-            .invoke_with_io(
-                &identity,
-                target,
-                &frame,
-                &mut CrtState::default(),
-                &mut io,
-            )
+            .invoke_with_io(&identity, target, &frame, &mut CrtState::default(), &mut io)
             .unwrap();
 
         assert_eq!(result, ProviderReturn::U32(callback));
@@ -10799,10 +10952,7 @@ mod tests {
     fn dllonexit_rejects_half_initialized_table_without_mutating_pointers() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_crt(&mut registry).unwrap();
-        let identity = ImportIdentity::new(
-            "MSVCRT.dll",
-            ImportSymbol::Name("__dllonexit".into()),
-        );
+        let identity = ImportIdentity::new("MSVCRT.dll", ImportSymbol::Name("__dllonexit".into()));
         let target = registry.target_address(&identity).unwrap();
 
         for (begin, end) in [(0, 0x1000), (0x1000, 0)] {
@@ -10821,13 +10971,7 @@ mod tests {
             };
 
             let result = registry
-                .invoke_with_io(
-                    &identity,
-                    target,
-                    &frame,
-                    &mut CrtState::default(),
-                    &mut io,
-                )
+                .invoke_with_io(&identity, target, &frame, &mut CrtState::default(), &mut io)
                 .unwrap();
 
             assert_eq!(result, ProviderReturn::U32(0));
@@ -10841,10 +10985,7 @@ mod tests {
     fn mfc_codepage_and_process_version_providers_match_retail_expectations() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_kernel32(&mut registry).unwrap();
-        let cp_info = ImportIdentity::new(
-            "KERNEL32.dll",
-            ImportSymbol::Name("GetCPInfo".into()),
-        );
+        let cp_info = ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name("GetCPInfo".into()));
         let cp_target = registry.target_address(&cp_info).unwrap();
         let mut io = WritableTestIo {
             bytes: vec![0; 0x200],
@@ -10879,7 +11020,12 @@ mod tests {
         };
         assert_eq!(
             registry
-                .invoke(&oem, registry.target_address(&oem).unwrap(), &oem_frame, &mut CrtState::default())
+                .invoke(
+                    &oem,
+                    registry.target_address(&oem).unwrap(),
+                    &oem_frame,
+                    &mut CrtState::default()
+                )
                 .unwrap(),
             ProviderReturn::U32(437)
         );
@@ -10960,10 +11106,8 @@ mod tests {
         register_bootstrap_gdi32(&mut registry).unwrap();
         let mut crt = CrtState::default();
         let color = ImportIdentity::new("USER32.dll", ImportSymbol::Name("GetSysColor".into()));
-        let brush = ImportIdentity::new(
-            "USER32.dll",
-            ImportSymbol::Name("GetSysColorBrush".into()),
-        );
+        let brush =
+            ImportIdentity::new("USER32.dll", ImportSymbol::Name("GetSysColorBrush".into()));
         let get_dc = ImportIdentity::new("USER32.dll", ImportSymbol::Name("GetDC".into()));
         let get_caps = ImportIdentity::new("GDI32.dll", ImportSymbol::Name("GetDeviceCaps".into()));
         let release_dc = ImportIdentity::new("USER32.dll", ImportSymbol::Name("ReleaseDC".into()));
@@ -10975,12 +11119,22 @@ mod tests {
         };
         assert_eq!(
             registry
-                .invoke(&color, registry.target_address(&color).unwrap(), &frame(vec![15]), &mut crt)
+                .invoke(
+                    &color,
+                    registry.target_address(&color).unwrap(),
+                    &frame(vec![15]),
+                    &mut crt
+                )
                 .unwrap(),
             ProviderReturn::U32(0x00c0_c0c0)
         );
         let brush_handle = match registry
-            .invoke(&brush, registry.target_address(&brush).unwrap(), &frame(vec![15]), &mut crt)
+            .invoke(
+                &brush,
+                registry.target_address(&brush).unwrap(),
+                &frame(vec![15]),
+                &mut crt,
+            )
             .unwrap()
         {
             ProviderReturn::U32(handle) => handle,
@@ -10992,7 +11146,12 @@ mod tests {
         );
 
         let hdc = match registry
-            .invoke(&get_dc, registry.target_address(&get_dc).unwrap(), &frame(vec![0]), &mut crt)
+            .invoke(
+                &get_dc,
+                registry.target_address(&get_dc).unwrap(),
+                &frame(vec![0]),
+                &mut crt,
+            )
             .unwrap()
         {
             ProviderReturn::U32(handle) => handle,
@@ -11001,17 +11160,31 @@ mod tests {
         assert_ne!(hdc, 0);
         assert!(matches!(
             crt.gdi_objects.get(&hdc),
-            Some(GdiObject::Dc(GdiDc { hwnd: 0, is_window_dc: false, .. }))
+            Some(GdiObject::Dc(GdiDc {
+                hwnd: 0,
+                is_window_dc: false,
+                ..
+            }))
         ));
         assert_eq!(
             registry
-                .invoke(&get_caps, registry.target_address(&get_caps).unwrap(), &frame(vec![hdc, 88]), &mut crt)
+                .invoke(
+                    &get_caps,
+                    registry.target_address(&get_caps).unwrap(),
+                    &frame(vec![hdc, 88]),
+                    &mut crt
+                )
                 .unwrap(),
             ProviderReturn::U32(96)
         );
         assert_eq!(
             registry
-                .invoke(&release_dc, registry.target_address(&release_dc).unwrap(), &frame(vec![0, hdc]), &mut crt)
+                .invoke(
+                    &release_dc,
+                    registry.target_address(&release_dc).unwrap(),
+                    &frame(vec![0, hdc]),
+                    &mut crt
+                )
                 .unwrap(),
             ProviderReturn::U32(1)
         );
@@ -11025,7 +11198,9 @@ mod tests {
     impl GuestIo for MenuTestIo {
         fn read_u32(&self, address: u32) -> Result<u32, String> {
             let bytes = self.read_bytes(address, 4)?;
-            Ok(u32::from_le_bytes(bytes.try_into().expect("four-byte read")))
+            Ok(u32::from_le_bytes(
+                bytes.try_into().expect("four-byte read"),
+            ))
         }
 
         fn write_u32(&mut self, _address: u32, _value: u32) -> Result<(), String> {
@@ -11139,7 +11314,9 @@ mod tests {
                 style: 0,
             },
         );
-        let io = MenuTestIo { bytes: vec![0; 0x140] };
+        let io = MenuTestIo {
+            bytes: vec![0; 0x140],
+        };
 
         assert_eq!(find_window_a(&crt, &io, 0xc001, 0), Ok(hwnd));
         assert_eq!(find_window_a(&crt, &io, 0xc002, 0), Ok(0));
@@ -11147,8 +11324,7 @@ mod tests {
 
     #[test]
     fn injected_command_sequence_parses_screen_gated_steps() {
-        let commands =
-            parse_injected_command_sequence("0x68,0x9c55@0x004f3e70,104").unwrap();
+        let commands = parse_injected_command_sequence("0x68,0x9c55@0x004f3e70,104").unwrap();
         assert_eq!(
             commands,
             VecDeque::from([
@@ -11176,8 +11352,7 @@ mod tests {
         let mut bytes = vec![0u8; 0x004f_3df0];
         bytes[0x004f_3d70..0x004f_3d74].copy_from_slice(&1u32.to_le_bytes());
         bytes[0x004f_3dec..0x004f_3df0].copy_from_slice(&0u32.to_le_bytes());
-        bytes[0x004f_3d84..0x004f_3d88]
-            .copy_from_slice(&0x004f_3e70u32.to_le_bytes());
+        bytes[0x004f_3d84..0x004f_3d88].copy_from_slice(&0x004f_3e70u32.to_le_bytes());
         let io = MenuTestIo { bytes };
 
         assert_eq!(active_screen_object(&io).unwrap(), Some(0x004f_3e70));
@@ -11188,8 +11363,7 @@ mod tests {
         let mut bytes = vec![0u8; 0x004f_3df0];
         bytes[0x004f_3d70..0x004f_3d74].copy_from_slice(&1u32.to_le_bytes());
         bytes[0x004f_3dec..0x004f_3df0].copy_from_slice(&1u32.to_le_bytes());
-        bytes[0x004f_3d84..0x004f_3d88]
-            .copy_from_slice(&0x004f_3e48u32.to_le_bytes());
+        bytes[0x004f_3d84..0x004f_3d88].copy_from_slice(&0x004f_3e48u32.to_le_bytes());
         let mut io = MenuTestIo { bytes };
 
         let mut crt = CrtState::default();
@@ -11204,13 +11378,11 @@ mod tests {
         assert!(crt.message_queue.is_empty());
         assert_eq!(crt.injected_commands.len(), 1);
 
-        io.bytes[0x004f_3dec..0x004f_3df0]
-            .copy_from_slice(&0u32.to_le_bytes());
+        io.bytes[0x004f_3dec..0x004f_3df0].copy_from_slice(&0u32.to_le_bytes());
         assert!(!enqueue_next_injected_command(&mut crt, &io).unwrap());
         assert!(crt.message_queue.is_empty());
 
-        io.bytes[0x004f_3d84..0x004f_3d88]
-            .copy_from_slice(&0x004f_3e70u32.to_le_bytes());
+        io.bytes[0x004f_3d84..0x004f_3d88].copy_from_slice(&0x004f_3e70u32.to_le_bytes());
         assert!(enqueue_next_injected_command(&mut crt, &io).unwrap());
         assert_eq!(crt.injected_commands.len(), 0);
         let message = crt.message_queue.pop_front().unwrap();
@@ -11449,7 +11621,9 @@ mod tests {
 
     impl ComTestIo {
         fn new() -> Self {
-            Self { bytes: vec![0; 0x400] }
+            Self {
+                bytes: vec![0; 0x400],
+            }
         }
 
         fn put_guid(&mut self, address: u32, guid: [u8; 16]) {
@@ -11526,17 +11700,35 @@ mod tests {
         );
         assert_eq!(state.com_init_count, 2);
         assert_eq!(
-            registry.invoke_with_io(&uninit, 0x7ffe_0404, &com_frame(vec![]), &mut state, &mut io),
+            registry.invoke_with_io(
+                &uninit,
+                0x7ffe_0404,
+                &com_frame(vec![]),
+                &mut state,
+                &mut io
+            ),
             Ok(ProviderReturn::Void)
         );
         assert_eq!(state.com_init_count, 1);
         assert_eq!(
-            registry.invoke_with_io(&uninit, 0x7ffe_0404, &com_frame(vec![]), &mut state, &mut io),
+            registry.invoke_with_io(
+                &uninit,
+                0x7ffe_0404,
+                &com_frame(vec![]),
+                &mut state,
+                &mut io
+            ),
             Ok(ProviderReturn::Void)
         );
         assert_eq!(state.com_init_count, 0);
         assert_eq!(
-            registry.invoke_with_io(&uninit, 0x7ffe_0404, &com_frame(vec![]), &mut state, &mut io),
+            registry.invoke_with_io(
+                &uninit,
+                0x7ffe_0404,
+                &com_frame(vec![]),
+                &mut state,
+                &mut io
+            ),
             Ok(ProviderReturn::Void)
         );
         assert_eq!(state.com_init_count, 0);
@@ -11549,20 +11741,41 @@ mod tests {
         let mut state = CrtState::default();
         let mut io = ComTestIo::new();
         // Retail Recoil requests CLSID Chat (F5) and IID IChat (F4).
-        io.put_guid(0x100, [0xf5, 0xba, 0xd3, 0x4d, 0x79, 0x75, 0xd1, 0x11, 0xb1, 0xc6, 0x00, 0x60, 0x97, 0x17, 0x65, 0x56]);
-        io.put_guid(0x120, [0xf4, 0xba, 0xd3, 0x4d, 0x79, 0x75, 0xd1, 0x11, 0xb1, 0xc6, 0x00, 0x60, 0x97, 0x17, 0x65, 0x56]);
+        io.put_guid(
+            0x100,
+            [
+                0xf5, 0xba, 0xd3, 0x4d, 0x79, 0x75, 0xd1, 0x11, 0xb1, 0xc6, 0x00, 0x60, 0x97, 0x17,
+                0x65, 0x56,
+            ],
+        );
+        io.put_guid(
+            0x120,
+            [
+                0xf4, 0xba, 0xd3, 0x4d, 0x79, 0x75, 0xd1, 0x11, 0xb1, 0xc6, 0x00, 0x60, 0x97, 0x17,
+                0x65, 0x56,
+            ],
+        );
         io.write_u32(0x140, 0xdead_beef).unwrap();
-        let create = ImportIdentity::new("OLE32.dll", ImportSymbol::Name("CoCreateInstance".into()));
+        let create =
+            ImportIdentity::new("OLE32.dll", ImportSymbol::Name("CoCreateInstance".into()));
         let args = vec![0x100, 0, 1, 0x120, 0x140];
 
         assert_eq!(
-            registry.invoke_with_io(&create, 0x7ffe_0408, &com_frame(args.clone()), &mut state, &mut io),
+            registry.invoke_with_io(
+                &create,
+                0x7ffe_0408,
+                &com_frame(args.clone()),
+                &mut state,
+                &mut io
+            ),
             Ok(ProviderReturn::U32(0x8004_01f0))
         );
         assert_eq!(io.read_u32(0x140).unwrap(), 0);
 
         let init = ImportIdentity::new("OLE32.dll", ImportSymbol::Name("CoInitialize".into()));
-        registry.invoke_with_io(&init, 0x7ffe_0400, &com_frame(vec![0]), &mut state, &mut io).unwrap();
+        registry
+            .invoke_with_io(&init, 0x7ffe_0400, &com_frame(vec![0]), &mut state, &mut io)
+            .unwrap();
         io.write_u32(0x140, 0xdead_beef).unwrap();
         assert_eq!(
             registry.invoke_with_io(&create, 0x7ffe_0408, &com_frame(args), &mut state, &mut io),
@@ -11578,7 +11791,8 @@ mod tests {
         let mut state = CrtState::default();
         let mut io = ComTestIo::new();
         let init = ImportIdentity::new("OLE32.dll", ImportSymbol::Name("CoInitialize".into()));
-        let create = ImportIdentity::new("OLE32.dll", ImportSymbol::Name("CoCreateInstance".into()));
+        let create =
+            ImportIdentity::new("OLE32.dll", ImportSymbol::Name("CoCreateInstance".into()));
 
         assert_eq!(
             registry.invoke_with_io(&init, 0x7ffe_0400, &com_frame(vec![1]), &mut state, &mut io),
@@ -11586,7 +11800,13 @@ mod tests {
         );
         assert_eq!(state.com_init_count, 0);
         assert_eq!(
-            registry.invoke_with_io(&create, 0x7ffe_0408, &com_frame(vec![0x100, 0, 1, 0x120, 0]), &mut state, &mut io),
+            registry.invoke_with_io(
+                &create,
+                0x7ffe_0408,
+                &com_frame(vec![0x100, 0, 1, 0x120, 0]),
+                &mut state,
+                &mut io
+            ),
             Ok(ProviderReturn::U32(0x8000_4003))
         );
     }
@@ -11650,10 +11870,7 @@ mod tests {
             argument_base: 0,
             arguments: args,
         };
-        let iconic = ImportIdentity::new(
-            "USER32.dll",
-            ImportSymbol::Name("IsIconic".into()),
-        );
+        let iconic = ImportIdentity::new("USER32.dll", ImportSymbol::Name("IsIconic".into()));
         assert_eq!(
             registry.invoke(&iconic, 0x7ffe_0628, &make_frame(vec![hwnd]), &mut crt),
             Ok(ProviderReturn::U32(1))
@@ -11687,12 +11904,7 @@ mod tests {
             ImportSymbol::Name("GetForegroundWindow".into()),
         );
         assert_eq!(
-            registry.invoke(
-                &get_foreground,
-                0x7ffe_0610,
-                &make_frame(vec![]),
-                &mut crt
-            ),
+            registry.invoke(&get_foreground, 0x7ffe_0610, &make_frame(vec![]), &mut crt),
             Ok(ProviderReturn::U32(hwnd))
         );
     }
@@ -11888,7 +12100,10 @@ mod tests {
         update.file.write_all(b"runtime-change").unwrap();
         drop(update);
         assert_eq!(std::fs::read(&asset_path).unwrap(), b"retail-original");
-        assert_eq!(&std::fs::read(&runtime_path).unwrap()[..14], b"runtime-change");
+        assert_eq!(
+            &std::fs::read(&runtime_path).unwrap()[..14],
+            b"runtime-change"
+        );
 
         // Append modes must preserve the retail asset contents in a private copy.
         let append_guest_path = format!("C:\\{unique}\\append.bin");
@@ -11896,14 +12111,10 @@ mod tests {
         let append_asset = asset_root.join(&append_relative);
         let append_runtime = temp_root.join(&append_relative);
         std::fs::write(&append_asset, b"before").unwrap();
-        let mut append = open_guest_path_in_root(
-            &append_guest_path,
-            "a",
-            Some(&asset_root),
-            &temp_root,
-        )
-        .unwrap()
-        .expect("append asset open should succeed");
+        let mut append =
+            open_guest_path_in_root(&append_guest_path, "a", Some(&asset_root), &temp_root)
+                .unwrap()
+                .expect("append asset open should succeed");
         assert_eq!(append.path, append_runtime);
         append.file.write_all(b"-after").unwrap();
         drop(append);
@@ -11947,8 +12158,14 @@ mod tests {
         assert_eq!(append_only.path, append_only_runtime);
         append_only.file.write_all(b"-tail").unwrap();
         drop(append_only);
-        assert_eq!(std::fs::read(&append_only_asset).unwrap(), b"append-original");
-        assert_eq!(std::fs::read(&append_only_runtime).unwrap(), b"append-original-tail");
+        assert_eq!(
+            std::fs::read(&append_only_asset).unwrap(),
+            b"append-original"
+        );
+        assert_eq!(
+            std::fs::read(&append_only_runtime).unwrap(),
+            b"append-original-tail"
+        );
 
         // OPEN_ALWAYS with write access must copy existing retail contents.
         let open_always_guest_path = format!("C:\\{unique}\\open-always.bin");
@@ -11967,8 +12184,14 @@ mod tests {
         .expect("writable OPEN_ALWAYS should succeed");
         assert_eq!(opened.path, open_always_runtime);
         drop(opened);
-        assert_eq!(std::fs::read(&open_always_asset).unwrap(), b"open-always-original");
-        assert_eq!(std::fs::read(&open_always_runtime).unwrap(), b"open-always-original");
+        assert_eq!(
+            std::fs::read(&open_always_asset).unwrap(),
+            b"open-always-original"
+        );
+        assert_eq!(
+            std::fs::read(&open_always_runtime).unwrap(),
+            b"open-always-original"
+        );
 
         // GENERIC_ALL is write-capable and must never open the retail source.
         let generic_all_guest_path = format!("C:\\{unique}\\generic-all.bin");
@@ -11989,7 +12212,10 @@ mod tests {
         assert!(generic_all.readable);
         generic_all.file.write_all(b"runtime").unwrap();
         drop(generic_all);
-        assert_eq!(std::fs::read(&generic_all_asset).unwrap(), b"generic-all-original");
+        assert_eq!(
+            std::fs::read(&generic_all_asset).unwrap(),
+            b"generic-all-original"
+        );
         assert_eq!(
             std::fs::read(&generic_all_runtime).unwrap(),
             b"runtime-all-original"
@@ -12084,7 +12310,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cleanup_root);
     }
 }
-
 
 #[cfg(test)]
 mod injected_command_tests {
@@ -12249,8 +12474,7 @@ mod injected_command_tests {
         };
         crt.ddraw.surfaces.insert(surface_handle, surface);
         let mut io = DdrawTestIo::new(0x2000);
-        io.write_bytes(0x1000, &0xf800u16.to_le_bytes())
-            .unwrap();
+        io.write_bytes(0x1000, &0xf800u16.to_le_bytes()).unwrap();
 
         let hdc = ddraw_surface_get_dc(&mut crt, &mut io, surface_handle).unwrap();
         let dc = match crt.gdi_objects.get(&hdc).unwrap() {
@@ -12270,10 +12494,7 @@ mod injected_command_tests {
             ddraw_surface_release_dc(&mut crt, &mut io, surface_handle, hdc).unwrap(),
             DD_OK
         );
-        assert_eq!(
-            io.read_bytes(0x1000, 2).unwrap(),
-            0x001fu16.to_le_bytes()
-        );
+        assert_eq!(io.read_bytes(0x1000, 2).unwrap(), 0x001fu16.to_le_bytes());
         assert_eq!(crt.ddraw.surfaces[&surface_handle].dc_count, 0);
         assert!(!crt.ddraw.surface_dcs.contains_key(&surface_handle));
         assert!(!crt.gdi_objects.contains_key(&hdc));
@@ -12385,12 +12606,15 @@ mod injected_command_tests {
             }),
         );
         let mut io = DdrawTestIo::new(0x2000);
-        io.write_bytes(0x100, &[0, 0, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
-        let height = gdi_draw_text(&mut io, &crt, hdc, b"HI", (0, 0, 40, 20), 0x100, 0x400).unwrap();
+        io.write_bytes(0x100, &[0, 0, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            .unwrap();
+        let height =
+            gdi_draw_text(&mut io, &crt, hdc, b"HI", (0, 0, 40, 20), 0x100, 0x400).unwrap();
         assert_eq!(height, 18);
-        assert_eq!(io.read_bytes(0x100, 16).unwrap(), [
-            0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0, 0, 18, 0, 0, 0
-        ]);
+        assert_eq!(
+            io.read_bytes(0x100, 16).unwrap(),
+            [0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0, 0, 18, 0, 0, 0]
+        );
     }
 
     #[test]
@@ -12401,7 +12625,6 @@ mod injected_command_tests {
         assert_eq!(gdi_measure_text(b"", nominal_width), 0);
         assert_eq!(gdi_measure_text(b"AAAA", i32::MAX), i32::MAX);
     }
-
 
     #[test]
     fn gdi_delete_object_rejects_selected_bitmap_then_frees_it() {
@@ -12470,7 +12693,6 @@ mod injected_command_tests {
         assert!(crt.gdi_objects.contains_key(&window_dc));
     }
 
-
     #[test]
     fn gdi_solid_brush_retains_color_and_selected_brush_cannot_be_deleted() {
         let mut crt = CrtState::default();
@@ -12489,14 +12711,16 @@ mod injected_command_tests {
                 bk_mode: 2,
             }),
         );
-        assert_eq!(crt.gdi_objects.get(&brush), Some(&GdiObject::Brush(0x0012_3456)));
+        assert_eq!(
+            crt.gdi_objects.get(&brush),
+            Some(&GdiObject::Brush(0x0012_3456))
+        );
         crt.gdi_dc_brushes.insert(hdc, brush);
         let mut io = DdrawTestIo::new(0x1000);
         assert!(!gdi_delete_object(&mut io, &mut crt, brush).unwrap());
         crt.gdi_dc_brushes.remove(&hdc);
         assert!(gdi_delete_object(&mut io, &mut crt, brush).unwrap());
     }
-
 
     #[test]
     fn gdi_text_metrics_reflect_selected_font_weight_and_italic_state() {
@@ -12530,6 +12754,4 @@ mod injected_command_tests {
         assert_eq!(metrics[48], 1);
         assert!(gdi_text_metrics(&crt, 0xdead).is_none());
     }
-
-
 }

@@ -133,9 +133,9 @@ fn main() -> Result<(), String> {
         .next()
         .ok_or("usage: recoil-runtime <analyze|map-pe|plan-iat|bind-iat|boot-probe> <exe>")?;
     let path = if first == "boot-probe" {
-        let pe_path = a
-            .next()
-            .ok_or("usage: recoil-runtime boot-probe <exe> [--max-steps N] [--guest-path WINDOWS_PATH]")?;
+        let pe_path = a.next().ok_or(
+            "usage: recoil-runtime boot-probe <exe> [--max-steps N] [--guest-path WINDOWS_PATH]",
+        )?;
         let mut max_steps = 64usize;
         let mut guest_module_path: Option<String> = None;
         let mut native_modules = Vec::new();
