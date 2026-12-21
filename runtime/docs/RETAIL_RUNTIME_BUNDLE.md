@@ -149,7 +149,7 @@ A focused trace was added to runtime/src/cpu.rs (commit f5e10d7049aa072d3fab9220
 This trace is independent of RECOIL_EIP_TRACE, so it avoids a full per-instruction dump. Example Fish command:
 
 ```fish
-env RECOIL_MFC_TRACE=1 cargo run --release -- boot-probe /path/to/Recoil.exe --module MFC42.DLL=/path/to/retail/mfc42.dll --max-steps 1000000
+env RECOIL_MFC_TRACE=1 cargo run --release -- boot-probe /path/to/recoil.dat --module MFC42.DLL=/path/to/retail/mfc42.dll --max-steps 1000000
 ```
 
 The --module loader maps native PE32 modules at preferred bases, rejects overlap with the primary image or other modules, binds exact primary ordinal imports to native guest exports, and binds module imports to registered providers or fail-closed traps. No MFC import is treated as implemented merely because its trap has an IAT address.
