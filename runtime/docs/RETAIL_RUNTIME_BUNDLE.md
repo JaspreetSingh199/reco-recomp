@@ -295,3 +295,6 @@ Commit 04cee16e07188f0e7bebfb559cdc2f433534ad4c adds a focused RECOIL_MFC_TRACE 
 Commit e2d5e258a237530f71a5a13429900819f1f8d8d6 registers MSVCRT!_purecall as an explicit fail-closed provider at synthetic guest address 0x7ffe040c. It returns DispatchError::PureVirtualCall with the guest return site; it never returns a fake zero or pretends the callback succeeded. A unit test verifies the exact error and return address. This makes the suspected CRecoilApp InitInstance slot +0xb8 failure explicit if execution reaches it.
 
 The provider/test change is not compiled or executed in this environment. No claim that the purecall is reached or that the app callback completes.
+## Purecall IAT dispatch regression test (2026-12-21)
+
+Commit 80fde4e93f9fcf5154eb3a04946f7d5dbf9dd320 adds a CPU-level regression test that executes an indirect IAT call to the registered MSVCRT!_purecall provider. It asserts a PureVirtualCall error with return site 0x00401006 and verifies EIP, ESP, and instruction count remain unchanged. This complements the dispatch-level unit test. Source tests remain unrun because this environment has no Rust toolchain.
