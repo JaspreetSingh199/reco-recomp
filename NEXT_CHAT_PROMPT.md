@@ -3403,3 +3403,8 @@ Commit fe143eaafd10cb1ea3f80d357ed751d13ff764c7 extends RECOIL_MFC_TRACE: at cal
 ## InitApplication dispatch thunk classification (2026-12-21)
 
 Commit 5eb58d02b66f764e6a28c8f8c0955a469bdb7eff resolves the +0x8c InitApplication thunk at dispatch time as well as callback entry, logging raw thunk, IAT slot, resolved target and actual image. Commit 7134ea05257a99b5caa2b07d4af4be2e56aba5ca records this. Not compiled or run.
+
+
+## Guest module path basename correction (2026-12-21)
+
+Commit a4317c516d8a41dfcec837493ecb73145e009367 replaces hardcoded `C:\\Recoil\\Recoil.exe` with `C:\\Recoil\\<input basename>` and prints the guest module path. When probing installed `recoil.dat`, GetModuleFileNameA now reports `C:\\Recoil\\recoil.dat`. Directory remains synthetic/default and may need `--guest-path` if path-sensitive startup requires the exact install directory. Commit e6efec1e1ea0a6d570a9455385d640b6d4299130 documents this.
