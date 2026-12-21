@@ -4416,3 +4416,23 @@ No local cargo fmt, cargo test, cargo build, CI, guest archive load, MFC attach,
 - No direct relative call to 0x430d80 or 0x4404d0 was found. 0x430d80 appears as a function pointer in a data table at 0x004d0d44, entry ID 0x9c53. The table consumer and the path invoking DirectPlay setup before Run remain unknown.
 
 **Latest research-doc commit:** 7914e3176f4b2e40d3c7d6be5f64ad2627946fbc — docs: map DirectPlay enumeration calls [skip ci].
+
+
+## Correction — DirectPlay is not a blocker for initial Run empty-queue wait
+
+The previous DirectPlay note incorrectly suggested that the no-object branch of 0x0048ae70 might leave ECX=-1 for 0x00443140. The full Run disassembly shows the missing instruction:
+
+```asm
+00442d72: or ecx, -1
+00442d75: call 0x0048ae70       ; optional DirectPlay Receive poll
+00442d7a: mov ecx, esi          ; restore app/thread object pointer
+00442d7c: call 0x00443140       ; inspect app internal queue
+```
+
+0x00443140 reads [this+0xc8] as a signed queue-head index. Negative values return NULL; values >=16 return NULL; otherwise it reads [this+0xd8+index*4]. The CWinThread base constructor at 0x00442c70 sets +0xc8=-1, +0xd0=0, +0xc4=0, +0x144=0, and zeroes the 16 slots at +0xd8.
+
+Therefore the initial empty-queue path is safe without DirectPlay: 0x0048ae70 may return early, Run reloads ECX=ESI, and 0x00443140 recognizes the -1 empty sentinel. **Do not implement a DirectPlay stub just to reach the first WaitMessage.** Keep DirectPlay COM as a later network-feature dependency, and only implement it when an observed path requires it.
+
+This correction supersedes the earlier warning in the DirectPlay section about ECX=-1 reaching 0x00443140. The earlier analysis omitted the explicit ECX reload and misread the signed sentinel check.
+
+**Latest research-doc commit:** cca11bb2ca0d80e8b11f7251792a1f402a9f3129 — docs: correct DirectPlay empty-queue Run analysis [skip ci].
