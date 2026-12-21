@@ -4404,3 +4404,15 @@ The current OLE32 provider fails closed for unknown COM classes and does not ins
 4. Keep the separate USER32 WaitMessage boundary: even after DirectPlay polling works, the empty window-message queue still requires a bounded host event source or an explicit headless stop.
 
 No local cargo fmt, cargo test, cargo build, CI, guest archive load, MFC attach, InitApplication, InitInstance, or Run execution has been performed. No boot claim. Keep CI disabled and do not touch main, retail files, Wine prefix, saves, or registry.
+
+
+### Additional DirectPlay method/callback mapping
+
+- 0x0048a0d0 calls IDirectPlay4A::EnumConnections via vtable offset 0x8c with application GUID pointer 0x0056aa48, callback 0x0048b3a0, context 0x004f3eec, flags 0.
+- 0x0048a140 calls IDirectPlay4A::InitializeConnection via vtable offset 0x98.
+- 0x00489f90 stores its ECX argument in global 0x0056aafc.
+- 0x0048ae70 calls Receive via vtable offset 0x64 and stores the post-call ECX value in global 0x0056add4 at 0x0048af30. The ownership/meaning of this ECX value, consumed by 0x00443140, remains unresolved.
+- 0x00430d80 calls 0x00489d00 and 0x00489f90. Another 0x00489d00 call is at 0x0044052b inside 0x004404d0.
+- No direct relative call to 0x430d80 or 0x4404d0 was found. 0x430d80 appears as a function pointer in a data table at 0x004d0d44, entry ID 0x9c53. The table consumer and the path invoking DirectPlay setup before Run remain unknown.
+
+**Latest research-doc commit:** 7914e3176f4b2e40d3c7d6be5f64ad2627946fbc — docs: map DirectPlay enumeration calls [skip ci].
