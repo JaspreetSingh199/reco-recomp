@@ -11,6 +11,13 @@ use std::path::{Path, PathBuf};
 
 use crate::compat::ImportSymbol;
 
+const MMSYSERR_BADDEVICEID: u32 = 2;
+const MCIERR_INVALID_DEVICE_ID: u32 = 257;
+const MCIERR_DEVICE_NOT_INSTALLED: u32 = 306;
+const AVIERR_UNSUPPORTED: u32 = 0x8004_4065;
+const AVIERR_FILEOPEN: u32 = 0x8004_406f;
+const ICERR_UNSUPPORTED: u32 = u32::MAX;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ImportIdentity {
     pub module: String,
@@ -4766,7 +4773,7 @@ impl GuestCallRegistry {
                         }
                         Ok(ProviderReturn::U32(index as u32))
                     }
-                    None => Ok(ProviderReturn::U32(u32::MAX)),
+                    None => Ok(ProviderReturn::U32(ICERR_UNSUPPORTED)),
                 }
             }
             InternalProvider::KernelTlsGetValue => {
@@ -10031,7 +10038,7 @@ impl GuestCallRegistry {
             )),
             InternalProvider::WinmmAuxGetDevCapsA
             | InternalProvider::WinmmAuxGetVolume
-            | InternalProvider::WinmmAuxSetVolume => Ok(ProviderReturn::U32(2)),
+            | InternalProvider::WinmmAuxSetVolume => Ok(ProviderReturn::U32(MMSYSERR_BADDEVICEID)),
             InternalProvider::WinmmAuxGetNumDevs => Ok(ProviderReturn::U32(0)),
             InternalProvider::WinmmMciSendCommandA => {
                 let device = frame.arguments[0];
@@ -10045,7 +10052,7 @@ impl GuestCallRegistry {
                 // The retail path uses MCI for optional CD-audio control. No
                 // host MCI device is exposed; report the normal invalid-device
                 // result so the guest's own error path can disable CD audio.
-                Ok(ProviderReturn::U32(257))
+                Ok(ProviderReturn::U32(MCIERR_INVALID_DEVICE_ID))
             }
             InternalProvider::WinmmMciGetErrorStringA => {
                 let error = frame.arguments[0];
@@ -10055,8 +10062,8 @@ impl GuestCallRegistry {
                     return Ok(ProviderReturn::U32(0));
                 }
                 let message = match error {
-                    257 => b"Invalid device ID.".as_slice(),
-                    306 => b"The device is not installed.".as_slice(),
+                    MCIERR_INVALID_DEVICE_ID => b"Invalid device ID.".as_slice(),
+                    MCIERR_DEVICE_NOT_INSTALLED => b"The device is not installed.".as_slice(),
                     _ => b"Multimedia device unavailable.".as_slice(),
                 };
                 let count = message.len().min(capacity.saturating_sub(1));
@@ -10091,7 +10098,7 @@ impl GuestCallRegistry {
                     .as_ref()
                     .and_then(|root| resolve_avi_asset(root, &path));
                 let exists = resolved_path.is_some();
-                let error = if exists { 0x8004_4065 } else { 0x8004_406f };
+                let error = if exists { AVIERR_UNSUPPORTED } else { AVIERR_FILEOPEN };
                 if std::env::var_os("RECOIL_AVI_TRACE").is_some() {
                     let fourcc = String::from_utf8_lossy(&stream_type.to_le_bytes());
                     eprintln!(
@@ -10112,7 +10119,7 @@ impl GuestCallRegistry {
             | InternalProvider::MsvfwICClose => Ok(ProviderReturn::U32(0)),
             InternalProvider::AvifilAviStreamInfoA
             | InternalProvider::AvifilAviStreamReadFormat
-            | InternalProvider::AvifilAviStreamRead => Ok(ProviderReturn::U32(0x8004_4065)),
+            | InternalProvider::AvifilAviStreamRead => Ok(ProviderReturn::U32(AVIERR_UNSUPPORTED)),
             InternalProvider::MsvfwICSendMessage | InternalProvider::MsvfwICDecompress => {
                 Ok(ProviderReturn::U32(u32::MAX))
             }
