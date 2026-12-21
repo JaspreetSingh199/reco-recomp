@@ -4159,19 +4159,42 @@ impl GuestCallRegistry {
                     return Ok(ProviderReturn::U32(1));
                 }
                 if free_type == MEM_DECOMMIT {
-                    if address == 0
-                        || size == 0
-                        || address & (VIRTUAL_PAGE_SIZE - 1) != 0
-                        || size & (VIRTUAL_PAGE_SIZE - 1) != 0
-                    {
+                    if address == 0 {
                         crt.last_error = 487; // ERROR_INVALID_ADDRESS
                         return Ok(ProviderReturn::U32(0));
                     }
-                    let Some(base) = virtual_region_base_for_range(crt, address, size) else {
+                    // Windows decommits every page containing at least one byte
+                    // in [address, address + size). A zero size is the special
+                    // base-address form that decommits the entire reservation.
+                    let (range_start, range_end) = if size == 0 {
+                        let Some(region) = crt.virtual_allocations.get(&address) else {
+                            crt.last_error = 487;
+                            return Ok(ProviderReturn::U32(0));
+                        };
+                        let Some(end) = address.checked_add(region.reserved_size) else {
+                            crt.last_error = 487;
+                            return Ok(ProviderReturn::U32(0));
+                        };
+                        (address, end)
+                    } else {
+                        let Some(raw_end) = address.checked_add(size) else {
+                            crt.last_error = 487;
+                            return Ok(ProviderReturn::U32(0));
+                        };
+                        let range_start = address & !(VIRTUAL_PAGE_SIZE - 1);
+                        let Some(range_end) = round_up_u32(raw_end, VIRTUAL_PAGE_SIZE) else {
+                            crt.last_error = 487;
+                            return Ok(ProviderReturn::U32(0));
+                        };
+                        (range_start, range_end)
+                    };
+                    let Some(range_size) = range_end.checked_sub(range_start) else {
                         crt.last_error = 487;
                         return Ok(ProviderReturn::U32(0));
                     };
-                    let Some(end) = address.checked_add(size) else {
+                    let Some(base) =
+                        virtual_region_base_for_range(crt, range_start, range_size)
+                    else {
                         crt.last_error = 487;
                         return Ok(ProviderReturn::U32(0));
                     };
@@ -4181,8 +4204,8 @@ impl GuestCallRegistry {
                             .virtual_allocations
                             .get(&base)
                             .expect("validated virtual region");
-                        let mut page = address;
-                        while page < end {
+                        let mut page = range_start;
+                        while page < range_end {
                             if region.committed_pages.contains(&page) {
                                 committed_pages.push(page);
                             }
@@ -12405,33 +12428,14 @@ mod tests {
         io.write_u32(base + 0x1000, 0x1122_3344).unwrap();
         io.write_u32(base + 0x2000, 0x5566_7788).unwrap();
 
-        // Decommit alignment is strict; rejection leaves state and memory unchanged.
+        // An unaligned two-byte range crossing a page boundary decommits both
+        // pages that contain bytes in the requested range.
         assert_eq!(
             registry
                 .invoke_with_io(
                     &virtual_free,
                     virtual_free_target,
-                    &frame(vec![base + 0x1001, 0x1000, 0x4000]),
-                    &mut crt,
-                    &mut io,
-                )
-                .unwrap(),
-            ProviderReturn::U32(0)
-        );
-        assert_eq!(crt.last_error, 487);
-        assert_eq!(
-            crt.virtual_allocations.get(&base).unwrap().committed_pages,
-            both
-        );
-        assert_eq!(io.read_u32(base + 0x1000).unwrap(), 0x1122_3344);
-
-        // Decommit drops commitment and zeroes only the decommitted page.
-        assert_eq!(
-            registry
-                .invoke_with_io(
-                    &virtual_free,
-                    virtual_free_target,
-                    &frame(vec![base + 0x1000, 0x1000, 0x4000]),
+                    &frame(vec![base + 0x1fff, 2, 0x4000]),
                     &mut crt,
                     &mut io,
                 )
@@ -12440,18 +12444,18 @@ mod tests {
         );
         assert_eq!(
             crt.virtual_allocations.get(&base).unwrap().committed_pages,
-            BTreeSet::from([base + 0x2000])
+            BTreeSet::new()
         );
         assert_eq!(io.read_u32(base + 0x1000).unwrap(), 0);
-        assert_eq!(io.read_u32(base + 0x2000).unwrap(), 0x5566_7788);
+        assert_eq!(io.read_u32(base + 0x2000).unwrap(), 0);
 
-        // Recommitting a page does not restore decommitted contents.
+        // Recommit pages and verify the decommitted contents stay zero.
         assert_eq!(
             registry
                 .invoke_with_io(
                     &virtual_alloc,
                     virtual_alloc_target,
-                    &frame(vec![base + 0x1000, 0x1000, 0x1000, 4]),
+                    &frame(vec![base + 0x1000, 0x2000, 0x1000, 4]),
                     &mut crt,
                     &mut io,
                 )
@@ -12463,6 +12467,29 @@ mod tests {
             both
         );
         assert_eq!(io.read_u32(base + 0x1000).unwrap(), 0);
+        assert_eq!(io.read_u32(base + 0x2000).unwrap(), 0);
+
+        // A zero-size decommit at the reservation base decommits the whole
+        // reservation, including every currently committed page.
+        io.write_u32(base + 0x1000, 0x1122_3344).unwrap();
+        io.write_u32(base + 0x2000, 0x5566_7788).unwrap();
+        assert_eq!(
+            registry
+                .invoke_with_io(
+                    &virtual_free,
+                    virtual_free_target,
+                    &frame(vec![base, 0, 0x4000]),
+                    &mut crt,
+                    &mut io,
+                )
+                .unwrap(),
+            ProviderReturn::U32(1)
+        );
+        assert!(
+            crt.virtual_allocations.get(&base).unwrap().committed_pages.is_empty()
+        );
+        assert_eq!(io.read_u32(base + 0x1000).unwrap(), 0);
+        assert_eq!(io.read_u32(base + 0x2000).unwrap(), 0);
 
         // A reserve+commit allocation also receives a 64 KiB aligned base and commits each page.
         let second = match registry
