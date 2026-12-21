@@ -11487,6 +11487,26 @@ mod tests {
                 "ExitProcess",
                 InternalProvider::KernelExitProcess,
             ),
+            (
+                "KERNEL32.dll",
+                "LoadLibraryA",
+                InternalProvider::KernelLoadLibraryA,
+            ),
+            (
+                "KERNEL32.dll",
+                "GetProcAddress",
+                InternalProvider::KernelGetProcAddress,
+            ),
+            (
+                "USER32.dll",
+                "MessageBeep",
+                InternalProvider::UserMessageBeep,
+            ),
+            (
+                "USER32.dll",
+                "MessageBoxA",
+                InternalProvider::UserMessageBoxA,
+            ),
         ];
         for (module, symbol, implementation) in expected {
             let identity = ImportIdentity::new(module, ImportSymbol::Name(symbol.into()));
