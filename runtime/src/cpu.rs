@@ -4893,6 +4893,34 @@ mod tests {
     }
 
     #[test]
+    fn bounded_guest_stdcall_restores_loader_state_after_dll_return() {
+        let mut code = vec![0x90; 0x10];
+        code.extend_from_slice(&[0xb8, 0x01, 0x00, 0x00, 0x00, 0xc2, 0x0c, 0x00]);
+        let mut mapped = image(&code);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let original_state = cpu.state;
+        let registry = GuestCallRegistry::new();
+        let slots = BTreeMap::new();
+        let mut crt = CrtState::default();
+
+        let result = cpu
+            .call_guest_stdcall(
+                &mut mapped,
+                0x0040_1010,
+                &[0x0040_0000, 1, 0],
+                8,
+                &registry,
+                &slots,
+                &mut crt,
+            )
+            .unwrap();
+
+        assert_eq!(result, 1);
+        assert_eq!(cpu.state, original_state);
+        assert!(cpu.pending_callbacks.is_empty());
+    }
+
+    #[test]
     fn executes_push_register_opcodes_using_guest_stack_ram() {
         let mut mapped = image(&[0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
