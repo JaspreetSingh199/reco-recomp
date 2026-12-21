@@ -4276,3 +4276,34 @@ The new test archive_file_reader_supports_case_insensitive_open_and_end_relative
 Continue static inspection after the detail.zrd lookup and the settings-key initialization in 0x407700. Determine the next manager/asset/API needed before InitInstance returns. Keep the provider inventory synchronized with nested helpers and register-indirect imports.
 
 No local cargo fmt, cargo test, cargo build, CI, guest archive load, MFC attach, InitApplication, or InitInstance execution has been run. No boot claim. Preserve the no-CI restriction, never touch main, retail files, Wine prefix, saves, or registry state.
+
+
+## Continuation update — static InitInstance success epilogue mapped (2026-12-21)
+
+**Latest code/test commit:** 6d1c1c931d4c3d984bb7cf9a755577486f655965 — test: cover InitInstance LocalAlloc dependency [skip ci].  
+**Latest archive-reader test commit:** 77026d298ea0d7cf68d5df8ca987516c64ccb708 — test: cover retail archive file seek sequence [skip ci].  
+**Latest research-doc commit:** e301e255b8f6ec741d3dde38f66206026650e06c — docs: map InitInstance success epilogue [skip ci].
+
+### Root archive and detail.zrd source confirmed
+
+The earlier unresolved note is superseded by the previous section. data1.cab contains:
+- file index 95: zbd/zrdr.zbd, expanded 794,432 bytes, compressed 106,832 bytes, offset 6,207,694; root archive SHA-256 72affea4bdffde5e841d853d177d24ae0aa5baf8e541f9f73901b7872796ac68.
+- file index 98: zbd/m1/zrdr.zbd, expanded 390,567 bytes, compressed 54,274 bytes; byte-for-byte identical to uploaded /mnt/data/zrdr.zbd, SHA-256 a9c5224c85b96c2537246a30a13075522a723ecb9e09d8c1a61c82e649e7743c.
+
+The root archive footer reports version 1 and 127 members. Member index 4 is detail.zrd, data offset 35,400, size 2,190 bytes, SHA-256 aa6370a2e93007d21d4d768c2075abf82e24c87923f0eab1f10d4870bff0c634. Its strings include VMode, CPU_CLASS, TextureMemory_SW/HW, SoundLOD, GlobalLight_HW/SW, Perspective, EffectsLevel_HW/SW, ObjectLOD_HW/SW, HUDFlag_HW/SW, HUDType_HW/SW, and SoundAPI. This is the exact resource requested by the retail code.
+
+### InitInstance static success tail
+
+After the detail.zrd lookup and settings setup, the retail code:
+- calls 0x004086b0 then 0x00408720 to retrieve/apply the display configuration and rectangle settings;
+- calls 0x00442c00 to retrieve the app-owned manager and passes it to 0x004308c0 for mode-dependent flags;
+- retrieves the manager again and calls 0x00431730, which checks the global getter at 0x004a7480 / 0x00632f98 and selects a configured or fallback mode path;
+- restores registers, sets EAX=1 at 0x0042e915, and returns from InitInstance at 0x0042e921.
+
+No external IAT calls were observed in the inspected tail helpers (0x4086b0, 0x408720, 0x4308c0, 0x431730). This is a static success path, not an executed callback.
+
+### Next static target
+
+Continue with the next MFC/Recoil stage: AfxWinMain calls the Recoil Run callback at 0x00442d00 after InitInstance returns TRUE. Trace the first Run path, identify the first window/message-loop APIs and any required assets/providers, and update the provider inventory. Do not call InitInstance or Run successful until a guest trace actually reaches them.
+
+No local cargo fmt, cargo test, cargo build, CI, guest archive load, MFC attach, InitApplication, InitInstance, or Run execution has been performed in this continuation. No boot claim. Keep CI disabled, never touch main, and do not modify retail files, Wine prefix, saves, or registry.
