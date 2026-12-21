@@ -23,6 +23,8 @@ InstallShield CAB format reference: [twogood/unshield](https://github.com/twogoo
 
 - Startup-message seeding now waits until a top-level HWND exists; an early PeekMessage before CreateWindowExA, or a child-only window state, no longer consumes the one-shot activation sequence. The selected target is then ranked by visibility and menu ownership.
 
+- Bare clip names stored in fmv.zrd are resolved against the installed `Video/` directory as well as the game root, so the AVI trace can distinguish a present-but-unsupported clip from a missing file.
+
 ## Evidence-backed AVI-to-menu fallback
 
 Disassembly of the uploaded retail Recoil.exe establishes this guest-controlled path:
