@@ -298,3 +298,31 @@ This strongly supports a class-layout explanation: the sink implements only 29 o
 The ABI consequence remains: WOLAPI invokes sink->vtable[0x80] as a stdcall callback with res, id, Squad*; 0x00441a00 is a plain ret and does not pop those 12 argument bytes. If the server delivers a squad-info event, the callback returns a message-map pointer in EAX and leaves the callback arguments on the stack. This is a concrete runtime hazard, but not evidence that ordinary startup triggers it.
 
 No change to the runtime implementation is justified yet: the current bootstrap rejects Chat activation with REGDB_E_CLASSNOTREG, so it cannot reach this callback path. Do not implement a fake Chat COM object just to exercise it. Next static target is the WOLAPI protocol receive/parser path and the Squad record allocation/ownership. No game execution or boot success is claimed.
+
+
+## Squad record layout, cache ownership, and Chat fan-out parent resolved (2026-12-21)
+
+The embedded MSFT typelib TypeInfo index 10 identifies `Squad` as a TKIND_RECORD with `cbSizeInstance=188` bytes and six fields. Parsing its VARDESC entries and TYPEDESC/array descriptors gives this exact 32-bit layout:
+
+| Offset | Field | Type |
+|---:|---|---|
+| 0 | `id` | UINT32 |
+| 4 | `SKU` | INT32 |
+| 8 | `members` | INT32 |
+| 12 | `next` | `Squad*` (self-reference) |
+| 16 | `URL` | `char[129]` |
+| 145 | `name` | `char[41]` |
+
+The two inline strings are VT_CARRAY of VT_I1 with 129 and 41 elements; they are not LPSTR pointers. The offsets and total size (188) are consistent with the record's TLB `cbSizeInstance`.
+
+WOLAPI's generic cache/hash implementation confirms by-value storage and copy-out:
+
+- Insertion allocates `0xc4` bytes, copies `0x2f` DWORDs (188 bytes) from the supplied record to node offset `+4`, and initializes the node's chain pointer at `+0xc0`. The node therefore holds a 4-byte key, the complete 188-byte record, and a 4-byte chain link.
+- Lookup compares the key and copies the same `0x2f` DWORDs from node `+4` into the caller's output buffer. It does not return a pointer into the hash node.
+- `RequestSquadInfo` inner method `0x100068f9` allocates a 188-byte local record at `[ebp-0xbc]` and looks it up in the cache at inner-object `+0x6560`. On a hit, it passes that local record pointer onward; on a miss, it formats/sends `SQUADINFO %d`.
+
+The previously unresolved `+0x8c` call is now identified. Inner constructor `0x10006358` passes its parent argument into `0x1000d4f3`, which stores it at inner-object `+0x2014`. The IChat wrapper `0x10002749` constructs the inner object with `this-0x10`, i.e. the Chat base object (the IChat interface subobject is at Chat base `+0x10`). Chat base vtable `0x1001ba34` has `0x10003468` at offset `+0x8c`. Therefore the call at `0x10006937` is Chat::event-fan-out, not an unrelated internal callback. That fan-out iterates the advised sink list and invokes sink vtable `+0x80` at `0x100034ab`.
+
+This closes the dispatch chain for a cached squad result: `RequestSquadInfo` cache hit -> parent Chat vtable `+0x8c` (`0x10003468`) -> advised IChatEvent sink `+0x80` (`OnSquadInfo`). The `Squad*` passed by this path points to the request method's stack-local 188-byte copy, not the cache node. Its lifetime is therefore callback-scoped; a sink must copy the fields it needs before returning and must not free the pointer. This is a stronger ownership conclusion for this specific cache-hit path, not yet a complete analysis of every server-response parser path.
+
+The earlier note that `+0x8c` must not be conflated with the external `+0x80` sink slot remains semantically important: they are different vtables/dispatch layers, but the parent Chat `+0x8c` method is now proven to be the fan-out that reaches the external sink `+0x80`. No local runtime execution or boot success is claimed.
