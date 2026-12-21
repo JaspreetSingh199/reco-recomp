@@ -3213,3 +3213,12 @@ Handlers 0x10009c2f and 0x10009c6f allocate/populate 0xf8-byte records, not the 
 ## Correction: WOL numeric dispatch table (2026-12-21)
 
 Byte-accurate dump of the nine DWORDs at 0x10009d93 corrects the previous mapping: 25a->10009d50, 25b->10009d82, 25c->10009d82, 25d->10009bef, 25e->100098b4, 25f->10009d50, 260->10009c2f, 261->10009c6f, 262->10009d26. The earlier table omitted a duplicate entry and shifted later handlers by one. Treat this corrected sequence as authoritative. The 0x262 handler stores a parsed numeric in Chat parent +0x24; semantic identity and connection to Squad callback remain unproven.
+
+
+## Confirmed WOL Squad response route (2026-12-21)
+
+Incoming numeric `0x166` (358 decimal) takes the receive-parser branch at `0x100079c5`, which calls `0x1000883c`. This is distinct from the `0x25a..0x262` custom numeric table; `0x262` is only the separate Chat+0x24 state update.
+
+`0x1000883c` creates a 188-byte stack-local candidate at `[ebp-0xbc]`, parses the ID into its first DWORD and copies a string into `[ebp-0x2b]`, exactly record offset +0x91 (`Squad.name[41]`). It consults the Squad cache at inner+0x6560, inserts a 188-byte by-value copy through `0x10009e9e`, then calls parent Chat vtable +0x8c with `(0, id, &stack_record)`. That slot is `0x10003468` and fans out to advised sinks at their vtable +0x80. This proves the inbound numeric 0x166 path can reach external `IChatEvent::OnSquadInfo`.
+
+The event pointer is a stack-local record passed synchronously after cache insertion; the cache holds its own by-value copy. Sink must copy retained fields and never free the callback pointer. Caveat: this handler visibly fills ID and name; a separate adjacent 188-byte temp is populated by a cache lookup, but its relationship to the candidate and initialization of the other Squad fields remain unexplained. Do not claim full record population. No runtime execution or boot success.
