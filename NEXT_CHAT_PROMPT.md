@@ -2341,7 +2341,7 @@ The latest completed CI run before this route-flag instrumentation is run #125 (
 ### Next investigation
 
 1. Identify the exact user-visible labels/resources associated with command IDs `0x68`, `0x9c51`, `0x65`, `0x67`, and `0x9c55`–`0x9c5a`.
-2. Disassemble the route-flag setter at `0x00431a38` and its callee `0x0043efe0`; determine whether it is the normal single-player campaign UI interaction.
+2. Treat `0x00431a38` / `0x0043efe0` as the Westwood Online path (`0x9c7e`); the remaining unresolved route-flag path is `0x0041a6b1` and its caller.
 3. Trace `0x0041a6b1` and its caller to identify the later in-game route transition.
 4. Continue auditing game-screen acceptance at `0x0042eed0` and the exact prerequisites for `0x00417810`.
 5. Check CI for commit `2e17bea`. No retail runtime validation has occurred; the user's PC is still unavailable.
