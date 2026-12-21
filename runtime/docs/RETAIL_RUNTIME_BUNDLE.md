@@ -323,3 +323,6 @@ env RECOIL_MFC_TRACE=1 cargo run --release -- boot-probe /path/to/recoil.dat --g
 ```
 
 The example path is illustrative; use the actual installed payload path. Host file access still uses the input file path/asset root.
+## Native DLL process-attach ordering (2026-12-21)
+
+The current `probe_file` path does more than map MFC42: after binding imports and constructing the guest module/path state, it calls each explicitly loaded native module's PE entrypoint with `(module_base, DLL_PROCESS_ATTACH, reserved)` before entering the primary Recoil payload. Explicit startup dependencies receive a non-null process-startup reserved marker; the optional `messages.dll` side-load is treated as a dynamic load with null reserved. A zero DllMain return aborts the probe. Therefore MFC42's own CRT/DllMain initialization and static initializer table are part of the planned startup path, not skipped. Its imported CRT/Win32 calls must resolve through bootstrap providers or fail-closed traps. This is source-level behavior only; it has not been compiled or executed here.
