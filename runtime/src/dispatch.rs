@@ -9844,6 +9844,55 @@ mod tests {
         ImportIdentity::new("MSVCRT.DLL", ImportSymbol::Name("__set_app_type".into()))
     }
 
+    #[test]
+    fn mfc_pre_initapplication_imports_have_explicit_bootstrap_providers() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_crt(&mut registry).unwrap();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        register_bootstrap_msvcrt50(&mut registry).unwrap();
+        register_bootstrap_user32(&mut registry).unwrap();
+
+        let expected = [
+            ("KERNEL32.dll", "SetErrorMode", InternalProvider::KernelSetErrorMode),
+            (
+                "KERNEL32.dll",
+                "GetModuleFileNameA",
+                InternalProvider::KernelGetModuleFileNameA,
+            ),
+            ("KERNEL32.dll", "lstrcatA", InternalProvider::KernelLstrcatA),
+            ("KERNEL32.dll", "lstrcpyA", InternalProvider::CrtStrcpy),
+            (
+                "KERNEL32.dll",
+                "FindResourceA",
+                InternalProvider::KernelFindResourceA,
+            ),
+            (
+                "KERNEL32.dll",
+                "GetCurrentThreadId",
+                InternalProvider::KernelGetCurrentThreadId,
+            ),
+            ("MSVCRT.dll", "_mbsrchr", InternalProvider::CrtMbsRchr),
+            ("MSVCRT.dll", "_strdup", InternalProvider::CrtStrdup),
+            ("USER32.dll", "LoadStringA", InternalProvider::UserLoadStringA),
+            (
+                "USER32.dll",
+                "SetWindowsHookExA",
+                InternalProvider::UserSetWindowsHookExA,
+            ),
+        ];
+
+        for (module, symbol, implementation) in expected {
+            let identity = ImportIdentity::new(module, ImportSymbol::Name(symbol.into()));
+            let registration = registry
+                .registration(&identity)
+                .unwrap_or_else(|| panic!("missing MFC startup provider: {module}!{symbol}"));
+            assert_eq!(
+                registration.implementation, implementation,
+                "wrong MFC startup provider for {module}!{symbol}"
+            );
+        }
+    }
+
     struct MenuTestIo {
         bytes: Vec<u8>,
     }
