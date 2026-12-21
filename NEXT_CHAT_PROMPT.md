@@ -4585,8 +4585,57 @@ No CI was run. All commits in this section retain `[skip ci]`. Never touch `main
 
 - Startup-loop doc commit `1fd9f053c51c28b33e81d187053547a5f60130fd` maps the static helper sequence inside `0x00442a50` and notes it ends with `EAX=1` / `ret 4`. This is static disassembly only, not an observed execution.
 - Correction commit `8c2db08e05112076bcc5abf980996f4cbd8cdece` fixes the conditional helper address: it is `0x00470670`, guarded by `[0x0056bbe8] == 2`.
-- `0x004a5670` is a file/environment/log setup helper. Its observed imports include GetTempPathA, freopen, fprintf, fflush, GetLogicalDriveStringsA, GetDriveTypeA and _stat; these have registered runtime providers. The caller logs the result but does not branch on it.
+- `0x004a5670` is the tick-count/time-baseline helper, not the file/environment/log setup helper. It calls `GetTickCount` through IAT `0x004cc140`, resets timing globals, and stores a converted tick baseline. The nearby path-enumeration helper is a separate function; do not conflate it with this call.
 - `0x004b1090` conditionally calls timer-manager wrapper `0x004bffe0` only if global `0x004e42ec` is nonzero. Its runtime value and timer delivery remain unverified.
 - The next meaningful validation remains a local run with injected Game Start command `0x68`, DirectInput trace enabled, and EIP/control-flow traces. Do not claim the callback returned merely because the static body ends in `return 1`.
 
 **Current branch head before this handoff refresh:** `8c2db08e05112076bcc5abf980996f4cbd8cdece`.
+
+
+## DirectInput acquired-state correction and post-input graphics path — 2026-12-21
+
+**Latest code commit:** `de82b69ccbc82c884014ef788168f31a9ff6dc6a` — `runtime: enforce DirectInput acquired-device state [skip ci]`.
+
+### DirectInput provider correction
+
+Static retail disassembly confirms the acquired-device contract is required by the real path:
+
+- Keyboard setup at `0x0046f300` calls device `Acquire` through vtable slot `+0x1c` after setting its format and cooperative level.
+- Mouse setup at `0x004701f0` reaches `0x00470310`, which calls `Acquire` through `+0x1c`.
+- The mouse polling helper at `0x004722c0` calls `Poll` through `+0x64`, then `GetDeviceState` through `+0x24`.
+- Keyboard buffered input uses `GetDeviceData` through `+0x28`.
+
+The shim previously returned `DI_OK` for `GetDeviceState`, `GetDeviceData`, and `Poll` even when the synthetic device was not acquired. It now returns `DIERR_NOTACQUIRED` (`0x8007000c`) for those methods until `Acquire` succeeds. The regression test checks that failed pre-acquire calls do not overwrite the caller's state buffer or event count, and that the same calls succeed after acquisition.
+
+**Do not infer that retail execution passed this provider.** This is static call-path evidence and a unit-test change; no local Cargo test or retail guest run was performed during this review.
+
+### Correction to the previous static note
+
+The earlier bullet that described `0x004a5670` as file/environment/log setup was incorrect. The actual `0x004a5670` body:
+- resets timing accumulator globals;
+- calls `GetTickCount` via IAT `0x004cc140`;
+- converts/stores the tick baseline in the timing globals.
+
+The file/path enumeration code is a different nearby helper. Keep the addresses separate in future notes.
+
+### What follows DirectInput in the retail Game → Start callback
+
+The retail function `0x00442a50` continues after `0x00471b50` (DirectInput setup), calls `0x004a5670` for timing initialization, calls `0x004a59a0` with `ECX=1` (stores the value in global `0x0056b564`), and returns `1`.
+
+The caller `0x0042e220` then continues through:
+- `0x00437aa0`;
+- `0x004a1420`, `0x004a12b0`, and `0x004080a0`;
+- `0x0042e330`, which is the next significant conditional subsystem initializer.
+
+`0x0042e330` obtains application/settings values through small getters, calls `0x004a75f0` for the next graphics setup boundary, then performs additional graphics/state initialization through `0x00490610`/related helpers and internal callbacks. `0x0042e220` branches on its result: the nonzero path continues to further input/state setup and returns success; the zero path displays a `MessageBoxExA` diagnostic and returns failure. This is still static analysis; do not assume which branch occurs at runtime.
+
+### Next research task
+
+1. Audit the graphics setup path beginning at `0x0042e330 -> 0x004a75f0 -> 0x004a77a0 / 0x004a7af0`.
+2. Identify the exact DirectDraw object/surface methods reached through the function-pointer table initialized by `0x004a77a0`; map each call to the current DirectDraw provider vtable inventory.
+3. Check whether the current provider covers the retail surface creation, lock/unlock, blit, restore, and cooperative-level calls on this path. Add only the missing observed methods and focused tests.
+4. Determine the exact success/failure conditions of `0x0042e330`; distinguish expected headless failure from missing provider behavior.
+5. Add narrow trace diagnostics for the graphics boundary only if existing EIP/API tracing cannot expose the required HRESULT and state transitions.
+6. Keep all changes on `runtime/v0-bootstrap`, preserve `[skip ci]`, and do not run CI. No boot claim until a local retail probe shows the callback's real return and subsequent guest execution.
+
+**Evidence status at this update:** DirectInput acquired-state behavior is implemented in commit `de82b69`. Static retail disassembly was performed against the supplied `Recoil.exe`. No formatting, compilation, unit tests, CI, or live guest execution was run in this environment.
