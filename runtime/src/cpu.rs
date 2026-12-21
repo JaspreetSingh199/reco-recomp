@@ -3318,7 +3318,7 @@ impl Cpu {
                     );
                 }
                 if eip == 0x0043_1730 {
-                    let frame = self.state.esi;
+                    let frame = self.state.ecx;
                     eprintln!(
                         "GRAPHICS_MODE_INIT_ENTER frame={frame:#010x} d3d_driver_record={:#010x} d3d_interface={:#010x} mode_state={:#010x} selected={:#010x} slots=[{:#010x},{:#010x},{:#010x},{:#010x}]",
                         rd(0x0063_2f98),
