@@ -4522,3 +4522,8 @@ Do not hardcode the pointer or force the branch to manufacture a screen transiti
 The first helper in `0x00442a50` is `0x004a12c0`. It stores the selected subobject pointer in global `0x0056b2a8` and initializes its screen/runtime context. Thus the manager `+0xc4` field selects the actual context consumed by this path. Preserve the distinction between initial `app+0x1a0` and conditional `app+0x220`; no runtime trace has yet established which one is active for a real session.
 
 **Latest startup-loop research doc commit:** `b348524a857e2a0133a2d9c5e963046ada9d6b78` — `docs: identify screen context selected by manager callback [skip ci]`.
+
+
+Correction to the previous screen-context note: `0x004a12c0` is not the first call in `0x00442a50`. The method first calls `0x0048c7d0`, `0x0048cc70`, and `0x00475c40`, followed by diagnostic `printf` calls via IAT `0x004cc4dc`. It later passes the selected subobject to `0x004a12c0` (stores it at global `0x0056b2a8`) and to `0x00471b50` (stores it at global `0x00561cb4` and initializes the associated graphics/screen subsystem). Both consume the current `app+0xc4` selection.
+
+**Latest startup-loop research doc commit:** `c69d8943543528f1ca68de753a54b9ab4d7d7578` — `docs: clarify screen context initializer order [skip ci]`.
