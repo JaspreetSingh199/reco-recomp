@@ -610,6 +610,7 @@ impl Default for CrtState {
             cursor_show_count: 0,
             paint_contexts: BTreeMap::new(),
             gdi_objects: BTreeMap::new(),
+            gdi_dc_brushes: BTreeMap::new(),
             defer_positions: BTreeMap::new(),
             menus: BTreeMap::new(),
             next_menu_handle: 0x7200_0000,
@@ -2432,7 +2433,7 @@ fn gdi_delete_object(
                 io.free(bitmap.pixels).map_err(DispatchError::GuestIo)?;
             }
         }
-        Some(GdiObject::Font(_)) | Some(GdiObject::Other) => {}
+        Some(GdiObject::Font(_)) | Some(GdiObject::Brush(_)) | Some(GdiObject::Other) => {}
         Some(GdiObject::Dc(_)) | None => return Ok(false),
     }
     crt.gdi_objects.remove(&handle);
