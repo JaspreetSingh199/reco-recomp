@@ -3640,3 +3640,24 @@ Static prediction: if no intervening runtime write/patch occurs, first Recoil In
 If confirmed, keep purecall fail-closed; do not patch the retail vtable or fake success. Investigate the binary/runtime pairing or why the retail app reaches this pure virtual slot. Detailed analysis is in `runtime/docs/RETAIL_RUNTIME_BUNDLE.md`, commit `d0d30af6c3abfb94b5ed0b03f76f5b4c87a7bd5e`.
 
 No Rust compile/tests, guest execution, or CI was run. Next live test needs the state above. Do not claim first callback completion or boot until the trace proves it.
+
+
+## Purecall trace now captures object memory vtable and bound IAT target (2026-12-21)
+
+Commit `3187a0d92fca79d05fbd00ffd8f96a4bfdf4705f` extends `RECOIL_MFC_TRACE` at `0x004429dc` and `0x00442a2c`:
+- Logs ECX object pointer and EAX vtable value.
+- Independently reads the actual vtable pointer from `[ECX]`.
+- Reads slot `+0xb8` from the object-memory vtable.
+- If the slot is a known purecall thunk, decodes its IAT slot and reads the currently bound IAT target.
+- Logs `eax_vtable`, `object_vtable`, `target`, `iat_slot`, and `iat_target`.
+
+Expected static values at `0x004429dc` if the constructor state remains intact:
+- object `0x004f3ca8`
+- EAX and `[object]` vtable `0x004d2020`
+- slot target `0x004c62f0`
+- IAT slot `0x004cc498`
+- bound provider `0x7ffe040c`
+
+These are static expectations, not observed guest values. The new instrumentation makes the next live trace independently verify the object memory and the actual provider binding rather than infer the vtable solely from EAX. It has not been executed. Runtime doc note: `runtime/docs/RETAIL_RUNTIME_BUNDLE.md`, commit `6687e861274a35f650a8db788b8bff2e1335768c`.
+
+No compile, tests, guest execution, or CI was run.
