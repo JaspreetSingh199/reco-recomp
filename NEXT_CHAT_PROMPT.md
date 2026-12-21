@@ -3794,3 +3794,82 @@ The existing MFC trace resolves the one-hop thunk and reports `resolved=0x5f4088
 - Confirm the two final MFC word-store callbacks complete, followed by the CWinApp constructor/destructor registration callback.
 - Add the missing `GetCursorPos` entry to the MFC startup provider-inventory regression (provider already registered).
 - Then verify live MFC InitApplication return and Recoil InitInstance entry. No game-boot claim until InitInstance and Run are actually observed.
+
+
+## Exact retail MSVCRT _EH_prolog semantics and next predicted blocker (2026-12-21)
+
+A read-only disassembly of the exact REDIST/DIRECTX6/DIRECTX/MSVCRT.DLL supplied in REDIST.tar.gz establishes that the current CrtEhProlog provider is not semantically sufficient for the next MFC initializer callback.
+
+Exact binary:
+- SHA-256: e11e3ede579dddca1f8b7507d51f4ec13bcb419b1ab9b6e993fb7acfe5200553.
+- PE image base: 0x78000000.
+- Export _EH_prolog: ordinal #67, RVA 0x1000, VA 0x78001000.
+
+Retail x86 implementation:
+
+~~~asm
+78001000: 6a ff                push -1
+78001002: 50                   push eax
+78001003: 64 a1 00 00 00 00    mov eax, fs:[0]
+78001009: 50                   push eax
+7800100a: 8b 44 24 0c          mov eax, [esp+0xc]
+7800100e: 64 89 25 00 00 00 00 mov fs:[0], esp
+78001015: 89 6c 24 0c          mov [esp+0xc], ebp
+78001019: 8d 6c 24 0c          lea ebp, [esp+0xc]
+7800101d: 50                   push eax
+7800101e: c3                   ret
+~~~
+
+This is a compiler-generated nonstandard prologue helper. EAX carries the exception-handler address. The helper:
+1. Pushes the SEH sentinel 0xffffffff and handler address.
+2. Pushes the previous FS:[0] chain head.
+3. Installs the new stack record at FS:[0].
+4. Saves the previous EBP in the helper return-address slot and establishes EBP at that slot.
+5. Returns to the instruction after CALL while leaving the 12-byte SEH record on the stack.
+
+The current runtime source has:
+- InternalProvider::CrtEhProlog => Ok(ProviderReturn::Void) — a no-op.
+- _EH_prolog registered as a zero-argument CRT provider at guest trampoline 0x7ffe007c.
+- CpuState::at_entrypoint initializes EBP to zero.
+- call_guest_stdcall preserves the original CPU state, pushes the DLL entrypoint arguments/return address, and does not establish EBP before executing DLL_PROCESS_ATTACH.
+- No CPU-side special handling for CrtEhProlog was found.
+
+### Why this is the next likely failure
+
+The final MFC _initterm callback at 0x5f4081ea calls 0x5f4081f4, which invokes MFC CWinApp constructor 0x5f408201 with this=0x5f4ceef0. At 0x5f408206, that constructor calls the MFC import thunk 0x5f40107d, which jumps through IAT 0x5f4cf06c to MSVCRT.dll!_EH_prolog.
+
+Immediately after the helper call, the constructor pushes ECX/EBX/ESI/EDI and executes mov [ebp-0x10], esi at 0x5f408211. With the current no-op provider and the DLL attach CPU's initial EBP still zero, this address calculation is 0xfffffff0, outside the guest stack and mapped images. This is a strong static prediction, not a failure observed after the C7 fix. The preceding live trace stopped earlier at 0x5f4081d8, before this callback.
+
+### Recommended implementation contract for OpenCode
+
+Do not keep _EH_prolog as a generic no-op provider if MFC is expected to execute with the synthetic MSVCRT provider.
+
+Preferred minimal implementation: handle _EH_prolog as a CPU-level special helper with the exact retail effects. At entry, after CALL has pushed the return address:
+- Read the old SEH head from guest FS:[0].
+- Push 0xffffffff, then the handler currently in EAX, then the old SEH head.
+- Write the new ESP to FS:[0].
+- Save old EBP at [ESP+0x0c].
+- Set EBP to ESP+0x0c.
+- Return to the original call return address, leaving the three dwords of SEH registration record on the stack.
+- Match the retail helper's resulting EAX (the call return address).
+- Enforce guest stack and TEB bounds; never use host pointers.
+
+Alternative: explicitly map the exact retail MSVCRT.DLL as a native guest module and execute its real export. That is a larger integration path and requires checking its dependency imports and native-module binding precedence. Do not silently assume that adding MSVCRT as a module is collision-free or fully supported.
+
+### Required regression tests
+
+1. Exercise _EH_prolog with known EAX handler, ESP, EBP, return address, and initial FS:[0]. Assert the resulting EIP, EAX, ESP, EBP, and exact SEH stack layout.
+2. Exercise a matching epilogue that restores FS:[0] from [EBP-0x0c], executes the frame teardown, and verifies the original EBP/ESP/SEH head are restored.
+3. Add a focused MFC constructor-prologue fixture or equivalent CPU-level test proving the first EBP-relative local store lands in guest stack RAM rather than 0xfffffff0.
+4. Extend mfc_dll_attach_and_pre_initapplication_imports_have_explicit_providers to cover both existing provider registrations used by the audited CWinApp constructor:
+   - MSVCRT.dll!_EH_prolog -> InternalProvider::CrtEhProlog (or its explicitly documented CPU special-helper registration).
+   - USER32.dll!GetCursorPos -> InternalProvider::UserGetCursorPos.
+
+The inventory test currently checks GetCurrentThread and GetCurrentThreadId but omits GetCursorPos; it also omits _EH_prolog. Both providers are registered, so these are coverage gaps. The important functional correction is the missing _EH_prolog state transition, not merely adding its name to the test.
+
+### Validation boundaries
+
+- Static analysis only; no post-C7 retail guest execution was run.
+- No Rust format, build, or unit tests were run in this environment.
+- CI remains disabled.
+- Do not call this the observed next failure until a local probe reaches the final _initterm callback and confirms the predicted state/fault.
