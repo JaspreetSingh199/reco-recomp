@@ -560,6 +560,59 @@ impl<'a> Pe<'a> {
         Ok(exports)
     }
 
+    pub(crate) fn export_ordinals(&self) -> Result<Vec<(u16, u32)>, String> {
+        let (directory_rva, directory_size) = self.dir(0);
+        if directory_rva == 0 && directory_size == 0 {
+            return Ok(Vec::new());
+        }
+        if directory_size < 40 {
+            return Err("export directory is smaller than IMAGE_EXPORT_DIRECTORY".into());
+        }
+        let directory_end = checked_u32_end(directory_rva, directory_size, "export directory")?;
+        let directory_offset = self.rva_range(directory_rva, directory_size)?;
+        let header = slice_at(self.bytes, directory_offset, 40, "export directory header")?;
+        let base = u32le(header, 16)?;
+        let function_count = u32le(header, 20)?;
+        let functions_rva = u32le(header, 28)?;
+        if function_count > 65_536 || base > 65_535 || base.saturating_add(function_count) > 65_536 {
+            return Err("export ordinal range exceeds PE32 ordinal limits".into());
+        }
+        if function_count == 0 {
+            return Ok(Vec::new());
+        }
+        if functions_rva == 0 {
+            return Err("export function table has a null RVA".into());
+        }
+        let function_bytes = function_count
+            .checked_mul(4)
+            .ok_or("export function table size overflow")?;
+        let function_offset = self.rva_range(functions_rva, function_bytes)?;
+        let mut exports = Vec::new();
+        for index in 0..function_count {
+            let function_rva = u32le(self.bytes, function_offset + index as usize * 4)?;
+            if function_rva == 0
+                || (function_rva >= directory_rva && function_rva < directory_end)
+            {
+                // Empty slots and forwarded exports are not direct guest VAs.
+                continue;
+            }
+            if function_rva >= self.size_image {
+                return Err(format!(
+                    "ordinal {} export RVA {function_rva:#x} is outside SizeOfImage",
+                    base + index
+                ));
+            }
+            let ordinal = u16::try_from(base + index)
+                .map_err(|_| "export ordinal does not fit PE32 import encoding")?;
+            exports.push((ordinal, function_rva));
+        }
+        Ok(exports)
+    }
+
+    pub(crate) fn export_ordinal_key(ordinal: u16) -> String {
+        format!("\\0#{ordinal}")
+    }
+
     pub(crate) fn export_entry(&self, ordinal: u16) -> Result<ExportEntry, String> {
         let (directory_rva, directory_size) = self.dir(0);
         if directory_rva == 0 && directory_size == 0 {
