@@ -2401,7 +2401,8 @@ fn enqueue_next_injected_command(
             return Ok(false);
         }
     }
-    enqueue_injected_command(crt, command.command_id, crt.injected_command_hwnd)
+    let requested_hwnd = crt.injected_command_hwnd;
+    enqueue_injected_command(crt, command.command_id, requested_hwnd)
         .map_err(DispatchError::GuestIo)?;
     crt.injected_commands.pop_front();
     Ok(true)
