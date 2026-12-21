@@ -4982,3 +4982,11 @@ This is diagnostic reuse, not yet a replacement CPU execution backend. It should
 5. Revisit DirectInput, DirectSound and WinMM similarly when their call paths become relevant.
 
 Keep `runtime/v0-bootstrap`; never touch `main`. Preserve user-local changes. Keep CI disabled until Jan 1 and use `[skip ci]` on commits.
+
+
+### Dependency lock and validation note — 2026-12-21
+
+- Added `iced-x86 = "1.17.0"` as a direct runtime dependency; the lockfile resolves it to `iced-x86 1.20.0` with `lazy_static 1.4.0`, matching the versions/checksums present in retrowin32's current Cargo.lock.
+- The lockfile was updated remotely to include those package records. Cargo has not regenerated or validated it locally; the user's next Cargo run must confirm the lockfile is accepted.
+- The disassembler helper reads up to 15 executable bytes, shrinking the window near section boundaries, and reports Intel syntax at the unsupported guest EIP. The regression test expects `PUSH EBP` to decode as `push ebp`.
+- No formatting, compile, unit tests, release build, or retail probe has been run after this change. Do not claim it compiles until locally verified.
