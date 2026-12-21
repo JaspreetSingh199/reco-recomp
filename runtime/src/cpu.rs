@@ -12,9 +12,9 @@ use super::{
     image::MappedImage,
     Pe,
 };
+use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 use std::collections::BTreeMap;
 use std::{fs, path::Path};
-use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 
 const STACK_SIZE: usize = 0x1_0000;
 const TEB_BASE: u32 = 0x7ffd_e000;
