@@ -2850,7 +2850,8 @@ Additional static analysis connects the `0x004f3ca8` singleton, the `+0xc4` cand
 ### Update and queue path
 
 - The update routine `0x0042e490` is called with ECX = `0x004f3ca8` from at least `0x00430740` and `0x00431012`.
-- `0x0042e490` calls `0x00442c10` with that same object in ECX.
+- More importantly, the same WM_COMMAND path containing the conditional store at `0x00430e77` later calls `0x0042e4d0` at `0x00430ede`, passing ECX = `0x004f3ca8`. The wrapper at `0x0042e4d0` immediately calls `0x0042e490` at `0x0042e4d3`, before it updates its other fields or returns.
+- `0x0042e490` calls `0x00442c10` with that same object in ECX. Thus, if execution takes the `0x00430e77` branch and continues to `0x00430ede`, the type-3 enqueue attempt is made synchronously in that handler path, not merely on some later unrelated frame.
 - `0x00442c10` reads the object's `+0x20) member, then the nested object's `+0x20) member, and passes that nested value to the object's virtual method at vtable offset `+0xac`. The final vtable entry at `0x004d09e0 + 0xac` is a thunk to MFC42 ordinal 2648; its semantic identity is not resolved yet.
 - If that virtual call returns nonzero, `0x00442c10` reads `manager+0xc4`, sets `+0xd0 = 1` and `+0xd4 = 0`, then calls `0x00443160` with arguments `(manager+0xc4, 0)`.
 - `0x00443160` allocates a 0x10-byte event record, writes event type 3 at offset `+4`, and writes the two supplied arguments at `+8` and `+0xc`. It then links the record into the event queue and updates the queue bookkeeping.
@@ -2858,7 +2859,7 @@ Additional static analysis connects the `0x004f3ca8` singleton, the `+0xc4` cand
 
 ### What this proves — and what it does not
 
-- Statically proven: the global object's constructor initializes `+0xc4`; the WM_COMMAND branch can assign `0x004f3ec8`; the update path passes the same global object to `0x00442c10`; and that function can enqueue `+0xc4` as a type-3 event payload.
-- Still unproven: whether `0x00430e77` executes during the launch being investigated; whether the virtual predicate at vtable `+0xac` returns nonzero; whether the event is subsequently accepted/consumed; and whether it installs a user-visible screen.
+- Statically proven: the global object's constructor initializes `+0xc4`; the WM_COMMAND branch can assign `0x004f3ec8`; that same branch later calls `0x0042e4d0` which immediately enters the `0x0042e490 -> 0x00442c10` update path; and that function can enqueue `+0xc4` as a type-3 event payload.
+- Still unproven: whether the relevant WM_COMMAND branch is taken during the launch being investigated; whether the virtual predicate at vtable `+0xac` returns nonzero; whether the event is subsequently accepted/consumed; and whether it installs a user-visible screen.
 - The MFC42 ordinal 2648 behind the final vtable entry remains unresolved. Do not infer its behavior from the call signature alone.
 - This is stronger static linkage than merely finding a write to `+0xc4`, but it is not a substitute for the pending EIP/event trace. The local probe must correlate the conditional store, the `0x0042e490` update, the type-3 enqueue, the acceptance callback, and the screen-stack write.
