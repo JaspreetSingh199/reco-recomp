@@ -3033,8 +3033,16 @@ IChat slot `+0x10` is `0x10002749`. It releases any prior inner object, allocate
 Recoil helper `0x0042dc30` performs the COM event hookup:
 
 1. Query the Chat object for `IID_IConnectionPointContainer` (`{B196B284-BAB4-101A-B69C-00AA00341D07}`).
-2. Call `FindConnectionPoint` at vtable `+0x10` using event IID F6.
+2. Call `FindConnectionPoint` at container vtable `+0x10` using event IID F6.
 3. Call `Advise` at connection-point vtable `+0x14`, passing the guest event-sink object and cookie output.
+
+The DLL's connection-point implementation is now mapped:
+
+- The Chat object at base `+0` has IConnectionPointContainer vtable `0x1001ba34`: `EnumConnectionPoints` at `+0x0c` is `0x10003b3a`; `FindConnectionPoint` at `+0x10` is `0x10003c42`.
+- The embedded connection-point subobject is at Chat object offset `+4`, with vtable `0x1001ba14`. Its methods are QueryInterface `0x10003cc5`, AddRef thunk `0x1000fcd9`, Release thunk `0x1000fce3`, GetConnectionInterface `0x10003d36` at `+0x0c`, GetConnectionPointContainer `0x10003d57` at `+0x10`, Advise `0x1000ccf3` at `+0x14`, Unadvise `0x1000cd78` at `+0x18`, and EnumConnections `0x10004c3e` at `+0x1c`.
+- GetConnectionInterface copies IID F6 from DLL global `0x1001b808). GetConnectionPointContainer subtracts the embedded offset and QIs the parent Chat object for IID_IConnectionPointContainer.
+- FindConnectionPoint enumerates the embedded connection-point list and compares the requested IID. The list initializer at `0x10003c10` contains the single connection-point offset `+4` followed by its terminator.
+- Advise validates the sink and cookie output, obtains the connection-point IID (F6), QIs the sink for IChatEvent, and stores the resulting interface pointer in the connection point's sink array. The returned cookie is that QI interface pointer value. Unadvise removes the matching pointer by cookie and releases the sink interface. This gives us a concrete lifetime/ownership contract; it is not a DownloadEvent connection point.
 
 The event sink is allocated by `0x0043f610); it is a `0x20)-byte guest object whose vtable pointer is `0x004d1c90`. That vtable contains three IUnknown entries followed by 30 IChatEvent callbacks, matching the embedded type-library names:
 
