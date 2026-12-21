@@ -4945,6 +4945,106 @@ fn import_identity(module: &str, symbol: &super::Symbol) -> ImportIdentity {
     ImportIdentity::new(module, symbol)
 }
 
+fn native_module_load_order(
+    native_modules: &[(String, String)],
+) -> Result<Vec<(String, String)>, String> {
+    if native_modules.len() > 256 {
+        return Err(format!(
+            "native module count {} exceeds safety limit 256",
+            native_modules.len()
+        ));
+    }
+
+    let names: Vec<String> = native_modules
+        .iter()
+        .map(|(name, _)| import_identity(name, &super::Symbol::Name(String::new())).module)
+        .collect();
+    let mut name_indices = BTreeMap::new();
+    for (index, name) in names.iter().enumerate() {
+        if name_indices.insert(name.clone(), index).is_some() {
+            return Err(format!("duplicate native module configuration: {name}"));
+        }
+    }
+
+    let mut dependencies = vec![Vec::new(); native_modules.len()];
+    for (index, (name, path)) in native_modules.iter().enumerate() {
+        let bytes = fs::read(path)
+            .map_err(|error| format!("cannot read native module {path}: {error}"))?;
+        let pe = Pe::parse(&bytes)
+            .map_err(|error| format!("cannot inspect dependencies of {name}: {error}"))?;
+        for import in pe.imports()? {
+            let dependency = import_identity(
+                &import.name,
+                &super::Symbol::Name(String::new()),
+            )
+            .module;
+            if dependency == names[index] {
+                continue;
+            }
+            if let Some(&dependency_index) = name_indices.get(&dependency) {
+                if !dependencies[index].contains(&dependency_index) {
+                    dependencies[index].push(dependency_index);
+                }
+            }
+        }
+    }
+
+    fn visit(
+        index: usize,
+        names: &[String],
+        dependencies: &[Vec<usize>],
+        states: &mut [u8],
+        stack: &mut Vec<usize>,
+        order: &mut Vec<usize>,
+    ) -> Result<(), String> {
+        match states[index] {
+            2 => return Ok(()),
+            1 => {
+                let cycle_start = stack.iter().position(|item| *item == index).unwrap_or(0);
+                let mut cycle: Vec<&str> = stack[cycle_start..]
+                    .iter()
+                    .map(|item| names[*item].as_str())
+                    .collect();
+                cycle.push(names[index].as_str());
+                return Err(format!(
+                    "native module dependency cycle: {}",
+                    cycle.join(" -> ")
+                ));
+            }
+            _ => {}
+        }
+
+        states[index] = 1;
+        stack.push(index);
+        for &dependency in &dependencies[index] {
+            visit(dependency, names, dependencies, states, stack, order)?;
+        }
+        stack.pop();
+        states[index] = 2;
+        order.push(index);
+        Ok(())
+    }
+
+    let mut states = vec![0; native_modules.len()];
+    let mut stack = Vec::new();
+    let mut order = Vec::with_capacity(native_modules.len());
+    for index in 0..native_modules.len() {
+        visit(
+            index,
+            &names,
+            &dependencies,
+            &mut states,
+            &mut stack,
+            &mut order,
+        )?;
+    }
+
+    Ok(order
+        .into_iter()
+        .map(|index| native_modules[index].clone())
+        .collect())
+}
+
 fn load_native_module(
     configured_name: &str,
     path: &str,
@@ -5083,7 +5183,11 @@ pub fn probe_file(
     let mut loaded_native = Vec::new();
     let mut module_exports = BTreeMap::new();
     let main_module_base = mapped.preferred_base;
-    for (name, module_path) in native_modules {
+    // A native module must be mapped and have its exports registered before
+    // dependent modules bind their import tables. Derive the dependency order
+    // from each PE import directory rather than relying on CLI argument order.
+    let ordered_native_modules = native_module_load_order(native_modules)?;
+    for (name, module_path) in &ordered_native_modules {
         loaded_native.push(load_native_module(
             name,
             module_path,
@@ -5795,6 +5899,47 @@ mod tests {
         assert_eq!(cpu.read_guest_u32(0x7fff_effc).unwrap(), 0);
         assert_eq!(cpu.read_guest_u32(0x7fff_eff8).unwrap(), u32::MAX);
         assert_eq!(cpu.read_guest_u32(0x7fff_eff4).unwrap(), 0x004d_4348);
+    }
+
+    #[test]
+    fn native_module_dependency_order_loads_dependencies_first() {
+        let names = vec![
+            "mfc42.dll".to_owned(),
+            "msvcp50.dll".to_owned(),
+            "msvcrt.dll".to_owned(),
+        ];
+        let dependencies = vec![vec![2], vec![2], vec![]];
+        let mut states = vec![0; names.len()];
+        let mut stack = Vec::new();
+        let mut order = Vec::new();
+
+        fn visit_test(
+            index: usize,
+            dependencies: &[Vec<usize>],
+            states: &mut [u8],
+            stack: &mut Vec<usize>,
+            order: &mut Vec<usize>,
+        ) {
+            if states[index] == 2 {
+                return;
+            }
+            assert_ne!(states[index], 1, "fixture must not contain a cycle");
+            states[index] = 1;
+            stack.push(index);
+            for &dependency in &dependencies[index] {
+                visit_test(dependency, dependencies, states, stack, order);
+            }
+            stack.pop();
+            states[index] = 2;
+            order.push(index);
+        }
+
+        for index in 0..names.len() {
+            visit_test(index, &dependencies, &mut states, &mut stack, &mut order);
+        }
+
+        assert_eq!(order, vec![2, 0, 1]);
+        assert_eq!(names[order[0]], "msvcrt.dll");
     }
 
     #[test]
