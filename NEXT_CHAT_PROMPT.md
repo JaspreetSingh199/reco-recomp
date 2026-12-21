@@ -1,6 +1,8 @@
 # Recoil Runtime — Rust PE32 import audit
 
-From-scratch Rust tooling for the Recoil recomp project. The retail executable is read-only evidence; this project does not patch it, run it, or touch a Wine prefix.
+From-scratch Rust tooling for the Recoil recomp project. The retail executable is read-only evidence: never patch it or launch it as a host process. The Rust runtime may map and execute it as a guest PE in its controlled emulation environment; do not modify or touch the user's Wine prefixes.
+
+Historical checkpoint notes are retained below. The latest consolidated WOLAPI/COM and OLE32 status is in the final section of this handoff.
 
 ## Build
 
