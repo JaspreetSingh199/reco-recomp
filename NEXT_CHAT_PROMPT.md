@@ -3593,3 +3593,24 @@ Detailed findings are in `runtime/docs/RETAIL_RUNTIME_BUNDLE.md`, commit `f97b60
 
 This is a static path audit only. No Rust formatting, compilation, tests, DllMain guest execution, MFC InitApplication, or Recoil callback was performed. The hook provider remains synthetic; do not claim callback delivery. The next live milestone remains MFC DllMain return followed by MFC `InitApplication`, then Recoil `InitInstance`.
 
+
+
+## Recoil InitInstance +0xb8 purecall concern strengthened by exact MFC ordinal resolution (2026-12-21)
+
+The exact target of the MFC call at the start of Recoil `CRecoilApp::InitInstance` is now resolved:
+- Recoil thunk `0x004c5e5e` jumps through IAT `0x004cc254`.
+- Recoil's MFC42 import descriptor identifies `0x004cc254` as ordinal 2621; adjacent `0x004cc258` is ordinal 561 (CWinApp base constructor).
+- MFC42 ordinal 2621 resolves to `0x5f408a67`. Its observed path initializes MFC global/module state and may load optional MFC support components; it does not write through the incoming ECX app object or replace the app vtable.
+- CRecoilApp constructor `0x00442c70` calls MFC ordinal 561 via thunk `0x004c5e64`, then explicitly stores derived vtable `0x004d2020` at `[this]`.
+- MFC `InitApplication` (ordinal 3922, target `0x5f40882f`) does not replace the app vtable in the observed path.
+
+Thus, if the same CRecoilApp object reaches `InitInstance` with its constructor-established vtable:
+- vtable = `0x004d2020`
+- slot `+0xb8` = `0x004c62f0`
+- `0x004c62f0` jumps through IAT `0x004cc498`, which the Recoil import table identifies as `MSVCRT!_purecall`.
+
+This strengthens the earlier concern: the immediate MFC call at `0x004429d3` does not explain away the purecall target. It remains a static prediction, not a live execution finding. The existing trace must confirm ECX/object pointer and vtable at `0x004429dc`. If they match, the retail code reaches the fail-closed purecall provider. Do not patch the vtable, skip the call, or return fake success.
+
+The runtime already logs the app callback and `+0xb8` target before stepping; no source change is justified from static evidence alone. Details are in `runtime/docs/RETAIL_RUNTIME_BUNDLE.md`, commit `706d08f8d3508ad992ecbc4831e19c24a9dd5ab8`.
+
+Next: after the static DllMain audit, focus on validating the object identity/vtable setup path from CRT global construction through MFC `AfxWinMain` and `InitApplication`. The next live test must capture state immediately before `0x004429dc`; no Recoil callback/boot claim until execution proves the result. No compilation, tests, guest execution, or CI was run.
