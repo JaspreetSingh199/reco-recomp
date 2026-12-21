@@ -4447,8 +4447,13 @@ pub fn probe_file(
     crt.modules
         .insert("recoil.exe".into(), mapped.preferred_base);
     crt.main_module_base = mapped.preferred_base;
+    let guest_file_name = Path::new(path)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("Recoil.exe");
+    let guest_module_path = format!("C:\\Recoil\\{guest_file_name}");
     crt.module_file_names
-        .insert(mapped.preferred_base, "C:\\Recoil\\Recoil.exe".into());
+        .insert(mapped.preferred_base, guest_module_path.clone());
     for (name, base, _, _, _) in &loaded_native {
         crt.modules.insert(name.to_ascii_lowercase(), *base);
         crt.module_file_names.insert(
@@ -4490,6 +4495,7 @@ pub fn probe_file(
     println!("RECOIL GUEST EXECUTION PROBE");
     println!("Source: {}", Path::new(path).display());
     println!("Entry point: {:#010x}", mapped.entrypoint_va);
+    println!("Guest module path: {guest_module_path}");
     for (name, base, count, entrypoint, _) in &loaded_native {
         println!(
             "Native module: {name} base={base:#010x} entrypoint={entrypoint:#010x} imports={count}"
