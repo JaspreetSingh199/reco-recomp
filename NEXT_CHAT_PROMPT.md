@@ -4149,3 +4149,40 @@ cargo build --release
 Then, if those commands succeed, run the controlled retail startup probe with the trace variables and exact MFC42 module path already documented in the preceding continuation checkpoint. First verify the MFC42 16-bit C7 initializer fix, then the final _initterm callback and _EH_prolog state, then MFC attach return, MFC InitApplication at `0x5f40882f`, AfxWinMain at `0x5f408743`, and Recoil InitInstance at `0x0042e520`. Do not call it a game boot unless execution is observed through the required callbacks.
 
 **Current evidence status:** commit `00424912` is present on the remote branch and its diff was inspected. No local build, formatting, unit test, CI run, or post-fix retail guest execution has been established by this review. The stack-offset discrepancy above is a review finding to resolve, not a confirmed runtime failure.
+
+
+## Continuation update — InitInstance dynamic import audit (2026-12-21)
+
+**Branch:** runtime/v0-bootstrap.  
+**Code/test commit:** 94d4117b5aec48794956102065e19304e69baca0 — test: cover InitInstance indirect imports [skip ci].  
+**Research doc commit:** 78ff9607577be54f4c8f99088cdc36996b63bc82 — docs: audit InitInstance dynamic imports [skip ci].
+
+### Corrected _EH_prolog review note
+
+The earlier appended section titled “Important review finding: reconcile the _EH_prolog test's stack offsets” is superseded. Its suspicion was incorrect because it compared the pre-CALL fixture ESP with the helper-entry ESP.
+
+- Normal CALL fixture captures entry_esp before the CPU executes CALL. The helper's actual entry ESP is entry_esp - 4, so the retail frame base is entry_esp - 16 and EBP is entry_esp - 4. The test's expectations are correct.
+- Tail-JMP fixture does not push an additional return address. The helper's entry ESP is entry_esp, so the frame base is entry_esp - 12 and EBP is entry_esp. Its expectations are also correct.
+- The implementation's two paths match the retail assembly. Do not alter the tests or helper based on the superseded suspicion.
+
+### New static finding: InitInstance dynamic imports
+
+A fresh disassembly of the uploaded software payload at 0x0042e520..0x0042e990 found calls missed by the previous direct-IAT-only audit:
+
+- IAT 0x004cc660 is USER32!MessageBeep, loaded into EBX at 0x0042e607 and called on error branches.
+- IAT 0x004cc664 is USER32!MessageBoxA, loaded into EBP at 0x0042e60d and called on error branches.
+- Helper 0x004a5ad0 loads MESSAGES.DLL through KERNEL32!LoadLibraryA (IAT 0x004cc0b8), then calls GetProcAddress (IAT 0x004cc0bc) for DDERR_NODDROPSHW. The helper returns failure only if LoadLibraryA fails; the named export lookup result is stored but does not control this initial Boolean.
+- InitInstance tests the helper result at 0x0042e613. If MESSAGES.DLL cannot load, it enters its diagnostic/error path and calls ExitProcess. Therefore messages.dll is required for the base payload's successful InitInstance path, despite being optional to probe setup.
+
+The probe already auto-loads a lowercase messages.dll beside the payload, maps its exports, and invokes its DLL_PROCESS_ATTACH with reserved=0. Keep recoil.dat and messages.dll in the same host directory for that automatic dynamic-load path. Do not supply it as an ordinary --module dependency: that path gives explicit modules the process-startup reserved marker rather than the dynamic-load null value.
+
+### Provider inventory correction
+
+The implementation already had providers for LoadLibraryA, GetProcAddress, MessageBeep, and MessageBoxA. Commit 94d4117 adds all four to the recoil_initinstance_imports_have_explicit_providers regression list. No provider behavior change was indicated by this static audit.
+
+### Current evidence and next work
+
+- The test and documentation changes are remote commits on runtime/v0-bootstrap. No local cargo fmt, cargo test, cargo build, CI, MFC attach, or retail guest execution has been run by this continuation.
+- No boot or callback completion claim is supported.
+- Next: continue static inspection of the software payload's InitInstance internal helper calls, especially the success path after the MESSAGES.DLL load. Trace any indirect imports and identify any mandatory adjacent assets/modules before the first manager/screen initialization. Keep the provider inventory tests in sync with both direct and register-indirect IAT calls.
+- Preserve the no-CI restriction, never touch main, and do not modify the retail files, Wine prefix, saves, or registry state.
