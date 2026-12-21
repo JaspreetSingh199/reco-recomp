@@ -3040,7 +3040,7 @@ Commit `f736c14cc8d29bf55bb019b40065c4e9d62c5db6` first added the result trace u
 
 ## WOLAPI caller + bundled interface dispatch — static follow-up, 2026-12-21
 
-Fresh static disassembly of the supplied retail `Recoil.exe` and bundled `Westwood/wolapi.dll` resolves the class/IID chain and the exact retail vtable wrapper targets. This remains static analysis; it does not prove runtime reachability.
+Fresh static disassembly of the supplied retail `Recoil.exe` and bundled `Westwood/wolapi.dll` resolves the class/IID chain, exact outer-interface wrapper targets, and where the inner UI object is created. This remains static analysis; it does not prove runtime reachability.
 
 ### Retail caller chain
 
@@ -3050,25 +3050,32 @@ Fresh static disassembly of the supplied retail `Recoil.exe` and bundled `Westwo
 
 ### WOLAPI class factory and requested interface
 
-- The DLL's class descriptor array begins at `0x1001dc50`. The row whose CLSID pointer is `0x1001b898` contains `{4DD3BAF5-7579-11D1-B1C6-006097176556}` and selects creator `0x1000d9a7`. That creator calls object constructor `0x1000db6b`.
+- The DLL class descriptor array begins at `0x1001dc50`. The row whose CLSID pointer is `0x1001b898` contains `{4DD3BAF5-7579-11D1-B1C6-006097176556}` and selects creator `0x1000d9a7`. That creator calls object constructor `0x1000db6b`.
 - `0x1000db6b` installs the primary vtable `0x1001ba34`, secondary interface vtable `0x1001ba14`, and interface subobject vtable `0x1001b960` at object offset `+0x10`.
-- The primary QueryInterface thunk `0x1000e169` dispatches through interface-map table `0x1001bc48`. Its first entry points to IID `{4DD3BAF4-7579-11D1-B1C6-006097176556}`, offset `+0x10`, and direct-offset flag `1`. Its second entry is `IID_IConnectionPointContainer` at offset `+0`. Therefore the requested F4 interface is returned as the object subobject at `base+0x10`, whose vtable is `0x1001b960`. This confirms the actual interface pointer shape used by Recoil.
-- Important correction: the earlier candidate vtable `0x1001b94c` and the separate `0x1001bafc` class path are not the F4 interface returned for Recoil's F5/F4 activation pair. Do not use those candidate slots for the retail calls.
+- The primary QueryInterface thunk `0x1000e169` dispatches through interface-map table `0x1001bc48`. Its first entry points to IID F4, offset `+0x10`, direct-offset flag `1`; its second entry is `IID_IConnectionPointContainer` at offset `+0`. Therefore the requested F4 interface is returned as the object subobject at `base+0x10`, whose vtable is `0x1001b960`. This confirms the actual interface pointer shape used by Recoil.
+- Important correction: the earlier candidate vtables `0x1001b94c` and `0x1001bafc` are not the F4 interface returned for Recoil's F5/F4 activation pair. Do not use those candidate slots for the retail calls.
 
 ### Exact retail vtable wrapper targets
 
-For the returned interface vtable `0x1001b960`:
+For returned interface vtable `0x1001b960`:
 
-- Slot `+0x18` (index 6) points to `0x100028a5`. The wrapper checks the inner object pointer at `this+0x0c`; if null it returns `0x800401f4`. Otherwise it forwards two explicit arguments to the inner object's vtable slot `+0x28`. Recoil calls this slot at `0x00440123`, passing `1` and the value at `0x004f53c8`.
-- Slot `+0x58` (index 22) points to `0x10002ada`. It checks the same inner object pointer and, if present, forwards one explicit argument to the inner object's vtable slot `+0x64`. Recoil calls this slot at `0x004401b8`, passing the value held in `EBP`.
-- These are now exact outer-interface targets and inner-vtable offsets. The inner object constructor, its vtable, and the semantics of slots `+0x28` / `+0x64` are still unresolved. Do not label either slot `DownloadFile` or `Abort` solely from the type-library strings.
-- The embedded type-library strings corroborate `IDownload` methods `DownloadFile` and `Abort`, and `IDownloadEvent` methods `OnEnd`, `OnError`, `OnProgressUpdate`, `OnQueryResume`, and `OnStatusUpdate`. This is corroboration, not yet a slot-to-name mapping.
+- Slot `+0x18` (index 6) points to `0x100028a5`. The wrapper checks inner object pointer `this+0x0c`; if null it returns `0x800401f4`. Otherwise it forwards two explicit arguments to the inner object's vtable slot `+0x28`. Recoil calls this slot at `0x00440123`, passing `1` and the value at `0x004f53c8`.
+- Slot `+0x58` (index 22) points to `0x10002ada`. It checks the same inner pointer and, if present, forwards one explicit argument to the inner object's vtable slot `+0x64`. Recoil calls this slot at `0x004401b8`, passing the value held in `EBP`.
+
+### Inner object creation and resolved leaf targets
+
+- The interface-relative inner pointer at `this+0x0c` is the base object field at `base+0x1c). Constructor helper `0x100026ae` explicitly zeros this field.
+- Interface vtable slot `+0x10` is `0x10002749`. This method releases any prior inner object, allocates a `0x65c0)-byte object, constructs it through `0x10006358`, stores the result at `[this+0x0c]`, then calls the inner object's vtable slot `+0x20` with the supplied arguments. This identifies the inner object's creation/assignment path.
+- Constructor `0x10006358` installs inner vtable `0x1001b5a0`.
+- Inner vtable slot `+0x28) resolves to `0x10006ba9`. It updates the inner object's progress/status fields (including offsets `+0x65b4` and `+0x6298`), formats a string, and updates its UI helper.
+- Inner vtable slot `+0x64) resolves to `0x100077bc`. It validates its pointer argument, reads a field at argument offset `+0x24), formats a string using resource data at `0x1001d80c`, and updates the same UI helper.
+- These leaf methods look like progress/status UI operations, but their public type-library names and full argument semantics are not yet proven. Do not relabel them `DownloadFile` or `Abort` based only on names. The embedded type-library strings corroborate `IDownload` methods `DownloadFile` and `Abort`, and `IDownloadEvent` methods `OnEnd`, `OnError`, `OnProgressUpdate`, `OnQueryResume`, and `OnStatusUpdate`.
 
 ### Next exact static tasks
 
 1. Resolve the MFC message-map entry and all callers of `0x0043dcd0`; establish whether this path is exclusively the multiplayer UI flow.
-2. Trace the inner object at interface `this+0x0c`: find where it is assigned, identify its constructor/vtable, then map inner slots `+0x28` and `+0x64` to the type-library methods.
-3. Decode the event-sink IID F6 and the connection-point path against the actual DownloadEvent class/inner object.
-4. Keep COM activation fail-closed until the actual interface and connection-point contract are implemented. No fake `CoCreateInstance` success path.
+2. Map interface vtable slots `+0x10`, `+0x14`, and `+0x18) to the type-library contract and find the retail call sites for `DownloadFile` / `Abort`.
+3. Decode event IID F6 and the connection-point path against the actual DownloadEvent class and the inner object's progress/status callbacks.
+4. Keep COM activation fail-closed until the actual interface and connection-point contract is implemented. No fake `CoCreateInstance` success path.
 
-No local retail execution or visible-menu result is claimed. The latest code commit remains `c6b3f986d6c237ab17a915f24e9a4c84773e0de8`; the later branch commits are documentation/handoff updates. Preserve `main`, the separate `reco-recomp_` checkout, the retail executable, ISO, and Wine prefixes.
+No local retail execution or visible-menu result is claimed. The latest code commit remains `c6b3f986d6c237ab17a915f24e9a4c84773e0de8`; subsequent branch commits are documentation/handoff updates. Preserve `main`, the separate `reco-recomp_` checkout, the retail executable, ISO, and Wine prefixes.
