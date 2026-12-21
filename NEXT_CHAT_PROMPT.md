@@ -4338,3 +4338,35 @@ The Run error branch at 0x0044300b calls USER32!MessageBoxExA and MSVCRT!exit; t
 Continue static inspection of the Recoil vtable+0x70 method (0x0042e930) and its helper chain, and separately design a bounded host event/message source for Run. Keep the distinction clear: InitInstance's EAX=1 return is a statically mapped path, not an observed execution. Do not claim Run or boot completion.
 
 No local cargo fmt, cargo test, cargo build, CI, guest archive load, MFC attach, InitApplication, InitInstance, or Run execution has been performed. Keep CI disabled and do not touch main, retail files, Wine prefix, saves, or registry.
+
+
+## Continuation update — exact MFC PumpMessage and Run shutdown path (2026-12-21)
+
+**Latest code/test commit:** de7fdebea87254aa92018d8bf7e529de353cf7b1 — test: cover Recoil Run message-loop providers [skip ci].  
+**Latest research-doc commit:** 7c75808a27912dbd702fd78e521f5500ed2ecb89 — docs: identify retail MFC message pump ordinal [skip ci].
+
+### Exact MFC42 identity and ordinal 5307
+
+The MFC42.DLL in data1.cab was extracted from file index 160. Expanded size: 940,304 bytes. SHA-256: f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1 (matches the exact DLL already recorded in the earlier handoff).
+
+Recoil thunk 0x004c5d32 resolves through IAT 0x004cc188 to MFC42 ordinal 5307. In this DLL, ordinal 5307 resolves to RVA 0x1301 / VA 0x5f401301. Its disassembly:
+- calls USER32!GetMessageA;
+- returns FALSE when GetMessageA returns zero;
+- otherwise checks message 0x36a, invokes the app's PreTranslateMessage virtual at vtable+0x60, then calls TranslateMessage and DispatchMessageA if not handled;
+- returns TRUE after processing a message.
+
+### Run and shutdown semantics
+
+Recoil Run at 0x00442d00 calls SetThreadPriority, then PeekMessageA. If no message exists, it calls internal 0x0048ae70(-1), checks its internal queue through 0x00443140, peeks again, and reaches WaitMessage at 0x00443000. If a message exists, it calls the MFC ordinal-5307 pump through vtable+0x64. If PumpMessage returns FALSE (WM_QUIT), Run calls the Recoil vtable+0x70 method at 0x0042e930.
+
+The 0x0042e930 method is a shutdown/cleanup path, not the initial idle path: it unregisters a window class, runs cleanup helpers, frees MESSAGES.DLL via FreeLibrary, and reaches ExitProcess(0) through 0x004a5980. Its exact C++ virtual name is not asserted, but call position and teardown behavior are consistent with the app exit callback.
+
+### Current boundary and next work
+
+The current runtime has providers for SetThreadPriority, PeekMessageA, WaitMessage, GetMessageA, TranslateMessage, DispatchMessageA, and PostQuitMessage. Commit de7fdebe adds a registration regression for the Run message-loop provider set.
+
+The first empty-queue Run path reaches WaitMessage. Its provider intentionally returns a GuestIo error because the headless runtime has no asynchronous event source. Do not turn WaitMessage into a no-op or synthesize WM_QUIT; that would either spin or fake a completed message loop.
+
+Next: trace the internal queue producer/consumer and determine what initial message/window event is expected after InitInstance. Design a bounded host event source only after the event contract is grounded. The vtable+0x70 cleanup path is not a startup callback; focus on the empty-queue path and the MFC ordinal-5307 PumpMessage path.
+
+No local cargo fmt, cargo test, cargo build, CI, guest archive load, MFC attach, InitApplication, InitInstance, or Run execution has been performed. No boot claim. Keep CI disabled and do not touch main, retail files, Wine prefix, saves, or registry.
