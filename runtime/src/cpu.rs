@@ -3127,17 +3127,17 @@ impl Cpu {
             }
             let before_eip = self.state.eip;
             if mfc_trace {
-                if before_eip == 0x0044_29dc {
+                if matches!(before_eip, 0x0044_29dc | 0x0044_2a2c) {
                     let object = self.state.ecx;
                     let vtable = self.state.eax;
                     let target = self.read_mem(mapped, vtable.wrapping_add(0xb8), 4)?;
-                    let target_kind = if target == 0x004c_62f0 {
+                    let target_kind = if matches!(target, 0x004c_62f0 | 0x004c_9a60) {
                         "MSVCRT!_purecall import thunk"
                     } else {
                         "guest virtual target"
                     };
                     eprintln!(
-                        "RECOIL_INITINSTANCE_VCALL object={object:#010x} vtable={vtable:#010x} slot=+0xb8 target={target:#010x} kind={target_kind}"
+                        "RECOIL_INITINSTANCE_VCALL call_site={before_eip:#010x} object={object:#010x} vtable={vtable:#010x} slot=+0xb8 target={target:#010x} kind={target_kind}"
                     );
                 }
                 match before_eip {
