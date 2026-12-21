@@ -2465,6 +2465,10 @@ The named `MYMENU` resource was parsed. Relevant labels:
 - Campaigns → C6: Network Showdown: `0x9c5a`.
 - Campaigns → Use ZBD Files: `0x9c6b`.
 - Campaigns → Use ZBD Textures: `0x9c7b`.
+- Options → Software - GameZ: `0x9c83`.
+- Options → 3D Card 1: `0x9c72`.
+- Options → 3D Card 2: `0x9c75`.
+- Options → 3D Card 3: `0x9c76`.
 
 The frame constructor `0x004303d0` sets its `+0x1d8` Use ZBD Files field to 1 at `0x004304e5` and copies it to `0x004f0da0` at `0x0043055d`. Texture mode global `0x004e073c` is also statically initialized to 1, and the constructor checks the Use ZBD Textures menu item accordingly. Both ZBD modes are on by default.
 
