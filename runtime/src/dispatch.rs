@@ -4229,8 +4229,29 @@ fn initial_message_window(crt: &CrtState) -> Option<u32> {
     top_level.first().copied()
 }
 
-fn resolve_avi_asset(root: &Path, guest_path: &str) -> Option<PathBuf> {
-    let relative = guest_relative_path(guest_path)?;
+fn resolve_avi_asset(
+    root: &Path,
+    guest_path: &str,
+    guest_module_path: Option<&str>,
+) -> Option<PathBuf> {
+    let mut relative = guest_relative_path(guest_path)?;
+    if let Some(module_path) = guest_module_path {
+        let components = module_path
+            .split(['\\\\', '/'])
+            .filter(|component| !component.is_empty())
+            .collect::<Vec<_>>();
+        let drive_prefix = usize::from(
+            components.first().is_some_and(|component| component.ends_with(':')),
+        );
+        if components.len() > drive_prefix + 1 {
+            let install_prefix = PathBuf::from_iter(
+                components[drive_prefix..components.len() - 1].iter(),
+            );
+            if let Ok(stripped) = relative.strip_prefix(&install_prefix) {
+                relative = stripped.to_path_buf();
+            }
+        }
+    }
     let direct = resolve_case_insensitive_path(root, &relative);
     if direct.is_file() {
         return Some(direct);
@@ -10093,10 +10114,14 @@ impl GuestCallRegistry {
                 if output_stream != 0 {
                     io.write_u32(output_stream, 0).map_err(DispatchError::GuestIo)?;
                 }
+                let guest_module_path = crt
+                    .module_file_names
+                    .get(&crt.main_module_base)
+                    .map(String::as_str);
                 let resolved_path = crt
                     .asset_root
                     .as_ref()
-                    .and_then(|root| resolve_avi_asset(root, &path));
+                    .and_then(|root| resolve_avi_asset(root, &path, guest_module_path));
                 let exists = resolved_path.is_some();
                 let error = if exists { AVIERR_UNSUPPORTED } else { AVIERR_FILEOPEN };
                 if std::env::var_os("RECOIL_AVI_TRACE").is_some() {
