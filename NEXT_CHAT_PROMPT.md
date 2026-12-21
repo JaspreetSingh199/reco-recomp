@@ -4572,3 +4572,10 @@ This is a startup-oriented headless shim, **not full DirectInput 5 compatibility
 4. If execution completes `0x00471b50`, inspect the subsequent state/event-queue path in `0x00442c10` and identify the next actual blocker from a trace. Do not infer successful startup from static calls alone.
 
 No CI was run. All commits in this section retain `[skip ci]`. Never touch `main`, the Wine prefix, registry exports, retail assets, or saves without explicit approval.
+
+
+### Latest DirectInput documentation follow-up
+
+- Startup-loop doc commit: `1f9c3fe1c45bfabf5887577ae5a251e21fa626ef` — documented the optional joystick `EnumDevices` callback path at `0x00471e40`. The headless provider deliberately reports no joystick; `0x00471b50` records that optional flag and continues.
+- The current branch head before this handoff refresh was `1f9c3fe1c45bfabf5887577ae5a251e21fa626ef`. Refresh the branch head before further work.
+- The DirectInput implementation and tests are remote commits only. No formatting, compilation, unit tests, CI, or retail execution have been run by this assistant.
