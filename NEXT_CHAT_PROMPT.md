@@ -5036,3 +5036,12 @@ Keep `runtime/v0-bootstrap`; never touch `main`. Preserve user-local changes. Ke
 - Added a separate 16-bit regression test for stack layout, register preservation and ESP restoration.
 - Commit: `32ab74b3549e0888a0ccfc01b5dcc05683649297` — `fix: honor operand-size override for PUSHA POPA [skip ci]`.
 - Still requires local formatting, compilation and test validation.
+
+
+### x86 instruction reuse — multi-byte NOP — 2026-12-21
+
+- Added support for the `0F 1F /0` multi-byte NOP family, decoding and consuming its ModRM/SIB/displacement bytes without memory access or flag changes.
+- Rejects nonzero ModRM reg fields rather than treating reserved encodings as NOP.
+- Added a regression test for the common five-byte `0F 1F 44 00 00` form, checking EIP, registers and EFLAGS.
+- Commit: `c2ec79538be2308a051d8a63981e5a0733307592` — `feat: support x86 multi-byte NOP [skip ci]`.
+- No local formatting, compilation or tests; no CI run.
