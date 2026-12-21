@@ -3113,3 +3113,10 @@ The previously unresolved indirect call inside `0x0043efe0` is now identified as
 The final sink target `0x00441a00` is `mov eax,[0x004cc2b0]; ret`; the referenced DWORD is `0x8000108a`. It does not read ECX or stack arguments. Treat this as a no-argument status-returning stub candidate, not as independent proof of the `OnSquadInfo` semantic mapping. The 30-name positional alignment remains provisional pending type-library FUNCDESC/signature confirmation.
 
 Detailed evidence is in `runtime/docs/WOLAPI_DIALOG_REACHABILITY.md` (commit `47a470352ac38121ef62cce9f620dc34909e7250`). Static analysis only; no local runtime or visible-menu claim.
+
+
+### Callback ABI caveat discovered after the modal-dispatch update
+
+Do not infer that `0x00441a00` is a valid zero-argument IChatEvent method merely because it returns a constant. It is `mov eax,[0x004cc2b0]; ret`, with `[0x004cc2b0]=0x8000108a`, and performs no stack cleanup. The same sink's IUnknown entries demonstrate stack-based COM `__stdcall` cleanup: QueryInterface at `0x00441660` reads three stack args and `ret 0x0c`; AddRef/Release at `0x00442770` / `0x00441620` use `ret 0x04`. The final callback slot therefore has an unresolved calling-convention/slot-classification anomaly. It could be a custom callback ABI or a nonstandard thunk; do not assume either. Next trace how WOLAPI actually invokes the sink's final vtable slot and compare the type-library FUNCDESC. The 30-name positional alignment remains provisional.
+
+The caveat is recorded in `runtime/docs/WOLAPI_DIALOG_REACHABILITY.md` (commit `65e80c3fd287a169842590e12ff375e13152341c`).
