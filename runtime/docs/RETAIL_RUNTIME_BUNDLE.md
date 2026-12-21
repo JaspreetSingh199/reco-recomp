@@ -546,18 +546,41 @@ The retail path literal is zbd\zrdr.zbd, so with the current asset_root mapping 
 - payload directory / Video / intro_01.avi
 - payload directory / messages.dll
 
-The uploaded standalone zrdr.zbd file should be placed under the zbd directory in the game asset tree; merely placing it beside the executable does not satisfy the literal guest path. The case-insensitive host resolver now allows the uppercase Video directory from Video.tar.gz to satisfy the lowercase guest video path. The archive file itself is opened through the same case-insensitive asset path resolver.
+The uploaded standalone /mnt/data/zrdr.zbd is the M1-specific archive for zbd/m1/zrdr.zbd, not the root zbd/zrdr.zbd required by this InitInstance fallback. Its SHA-256 is a9c5224c85b96c2537246a30a13075522a723ecb9e09d8c1a61c82e649e7743c. The root archive is a separate, larger payload in data1.cab; see the resolved archive note below. The case-insensitive host resolver now allows the uppercase Video directory from Video.tar.gz to satisfy the lowercase guest video path. The archive file itself is opened through the same case-insensitive asset path resolver.
 
 **Evidence boundary:** this is static disassembly and source inspection only. The archive open/read provider path has not been executed in the guest. No claim is made that detail.zrd was found, that zrdr.zbd was accepted, or that InitInstance returned TRUE.
 
 
-### Correction / unresolved detail.zrd source
 
-The archive retry must not be described as proof that detail.zrd is present. Further inspection of the retail lookup path shows:
+### Resolved detail.zrd source: root and mission archives are different
 
-- 0x48d1c0 iterates the mounted archive objects and calls 0x4a6630 with the requested name.
-- 0x4a6630 calls 0x4a65d0, which iterates the archive's 0x94-byte directory records and compares each record name at +0x08 against the requested name using MSVCRT _stricmp.
-- The uploaded /mnt/data/zrdr.zbd has a trailing member count of 149. Using the retail record stride (0x94), its directory table begins at file offset 368,507 and contains 149 names. None of those names is detail.zrd; the visible names include ai.zrd, anim.zrd, declient.zrd, location.zrd, movers.zrd, net.zrd, objectives.zrd, and mission resources.
-- Therefore this particular uploaded archive does not satisfy the detail.zrd lookup by itself. InitInstance retries the lookup after loading zbd\zrdr.zbd, but the success of that retry remains unproven. The expected archive at that exact installed path may be a different file, or another mounted archive/search source may provide detail.zrd.
+The earlier uncertainty came from confusing two distinct files with the same basename. The InstallShield data1.cab contains multiple zrdr.zbd payloads:
 
-Do not change the guest code or claim the archive retry succeeds until the exact file mapped to zbd\zrdr.zbd and the source of detail.zrd are established. The next investigation should map the InstallShield cabinet's duplicate zrdr.zbd payloads to their installed destination paths and hashes, then parse the archive that the executable actually opens. If no archive or standalone source contains detail.zrd, continue tracing the caller's error path and installation data rather than inventing the missing member.
+- File index 95: directory zbd, filename zrdr.zbd, expanded size 794,432 bytes, compressed size 106,832 bytes, data offset 6,207,694. This is the exact root archive opened by Recoil's literal path zbd\zrdr.zbd.
+- File index 98: directory zbd\m1, filename zrdr.zbd, expanded size 390,567 bytes, compressed size 54,274 bytes, data offset 7,142,422. This is byte-for-byte identical to the user-uploaded /mnt/data/zrdr.zbd (SHA-256 a9c5224c85b96c2537246a30a13075522a723ecb9e09d8c1a61c82e649e7743c). It is the Mission 1 archive, not the root archive.
+
+The root file was extracted from InstallShield data1.cab using the version-0 file table and its 2-byte-length-prefixed raw-DEFLATE chunks. The extraction matched the descriptor's expanded size exactly. Its SHA-256 is 72affea4bdffde5e841d853d177d24ae0aa5baf8e541f9f73901b7872796ac68.
+
+The root archive's trailing footer reports version 1 and 127 members. Its directory table begins at offset 775,628 and uses the retail 0x94-byte record stride. Member index 4 is detail.zrd, with data offset 35,400 and size 2,190 bytes. This exactly satisfies the name requested by the retail lookup:
+- 0x4a65d0 scans the 0x94-byte records and compares the name at +0x08 using _stricmp.
+- 0x4a6630 returns the member's size and seeks the archive file handle to its data offset.
+- The previously uploaded M1 archive has 149 members and no detail.zrd; that was the wrong same-basename archive for this root lookup.
+
+Thus the retail fallback path zbd\zrdr.zbd has a grounded source in the supplied installer, and the detail.zrd member is present. This resolves the static asset-source uncertainty. It still does not prove the guest loader has executed the archive open/read or that InitInstance completed.
+
+### Archive reader provider contract and regression
+
+The retail archive parser reads the final eight bytes, checks the footer version, obtains the member count, seeks backward by count * 0x94, and reads the directory table. The runtime providers implement the required GetFileSize, SetFilePointer (including negative FILE_END offsets), ReadFile, and CreateFileA behavior. The new archive_file_reader_supports_case_insensitive_open_and_end_relative_seek regression exercises that provider sequence against a case-mismatched host path and verifies the final eight bytes are read after a negative FILE_END seek.
+
+The nested settings helper at 0x4b2e80 also calls LocalAlloc(1, 0x20) and _strdup to create key records (including HWCardFlag and EffectsLevel_SW); LocalAlloc is now included in recoil_initinstance_imports_have_explicit_providers. Existing LocalFree coverage remains.
+
+### Confirmed retail asset layout
+
+- payload directory / messages.dll
+- payload directory / Video / intro_01.avi (the guest asks for lowercase video; the host resolver is case-insensitive)
+- payload directory / zbd / zrdr.zbd (root archive, file index 95 from data1.cab)
+- payload directory / zbd / m1 / zrdr.zbd (Mission 1 archive, file index 98; the uploaded standalone file)
+
+InstallShield format references used for the cabinet metadata and compressed-block extraction: [unshield libunshield.c](https://github.com/twogood/unshield/blob/master/lib/libunshield.c) and [unshield file.c](https://github.com/twogood/unshield/blob/master/lib/file.c).
+
+**Evidence boundary:** archive identity, member table, and member offset/size are statically established from the supplied CAB and the retail executable. No cargo fmt, cargo test, cargo build, CI, guest archive load, MFC attach, InitApplication, or InitInstance execution has been run.
