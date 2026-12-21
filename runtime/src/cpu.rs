@@ -5275,16 +5275,32 @@ fn load_native_module(
         }
     }
     let base = module_mapped.preferred_base;
+    // GetProcAddress must see forwarded exports too, not only direct RVAs.
+    // Include the module being loaded in a temporary resolver view so self
+    // forwarders are diagnosed as cycles rather than as missing modules.
+    let mut resolver_bytes = loaded_module_bytes.clone();
+    resolver_bytes.insert(module_name.clone(), bytes.clone());
+    let mut resolver_bases = loaded_module_bases.clone();
+    resolver_bases.insert(module_name.clone(), base);
     let mut exports = BTreeMap::new();
-    for (name, rva) in module_pe.export_names()? {
-        if let Some(va) = base.checked_add(rva) {
-            exports.insert(name, va);
-        }
+    for (name, entry) in module_pe.export_named_entries()? {
+        let symbol = super::Symbol::Name(name.clone());
+        let address = resolve_native_export_va(
+            &module_pe, &module_name, base, &symbol,
+            &resolver_bytes, &resolver_bases,
+            &mut std::collections::BTreeSet::new(), 0,
+        )?;
+        let _ = entry;
+        exports.insert(name, address);
     }
-    for (ordinal, rva) in module_pe.export_ordinals()? {
-        if let Some(va) = base.checked_add(rva) {
-            exports.insert(Pe::export_ordinal_key(ordinal), va);
-        }
+    for (ordinal, _entry) in module_pe.export_all_ordinal_entries()? {
+        let symbol = super::Symbol::Ordinal(ordinal);
+        let address = resolve_native_export_va(
+            &module_pe, &module_name, base, &symbol,
+            &resolver_bytes, &resolver_bases,
+            &mut std::collections::BTreeSet::new(), 0,
+        )?;
+        exports.insert(Pe::export_ordinal_key(ordinal), address);
     }
     module_exports.insert(base, exports);
     let entrypoint = module_mapped.entrypoint_va;
