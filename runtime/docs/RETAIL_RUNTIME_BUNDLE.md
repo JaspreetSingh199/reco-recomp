@@ -615,3 +615,20 @@ The runtime already registers SetThreadPriority, PeekMessageA, GetMessageA, Tran
 The Run method's message-present path calls the MFC virtual at vtable+0x64 and, when that reports unhandled, the Recoil virtual at vtable+0x70 (0x0042e930). The latter checks global 0x004f3ed0, which InitInstance sets to 1 at 0x0042e5dc, then invokes additional initialization helpers. This path is not reached on the initial empty-queue path. The Run error-reporting branch at 0x0044300b uses USER32!MessageBoxExA and MSVCRT!exit; those are not part of the empty-queue path and remain unimplemented until a trace proves they are required.
 
 **Next milestone:** connect a deliberate, bounded event/message source or define a safe headless stopping condition for Run. Do not make WaitMessage a no-op, synthesize WM_QUIT, or claim a successful interactive loop without a real event source and observed guest trace.
+
+
+### Exact MFC message-pump implementation and shutdown callback
+
+The exact retail MFC42.DLL was also extracted from data1.cab file index 160. Its expanded size is 940,304 bytes and its SHA-256 is f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1, matching the MFC42 binary already recorded in the prior handoff.
+
+Recoil's vtable+0x64 thunk at 0x004c5d32 calls MFC42 ordinal 5307. In the extracted MFC42 image, ordinal 5307 resolves to RVA 0x1301 (VA 0x5f401301). Disassembly shows the message-pump sequence:
+- call USER32!GetMessageA with the thread's MSG structure and no window/message filter;
+- return FALSE if GetMessageA returns zero;
+- otherwise check the message against 0x36a, call the app's PreTranslateMessage virtual at vtable+0x60, and if not handled call TranslateMessage and DispatchMessageA;
+- return TRUE after processing a message.
+
+This confirms the Run control flow: Run first uses PeekMessageA to check for queued work; if a message exists, it calls MFC ordinal 5307 to remove/process it. If there is no message, it reaches WaitMessage. If PumpMessage returns FALSE (the WM_QUIT path), Run calls the Recoil vtable+0x70 method at 0x0042e930.
+
+The 0x0042e930 method is a shutdown/cleanup path, not the initial idle path: it unregisters a window class, runs cleanup helpers, frees MESSAGES.DLL via FreeLibrary, and reaches ExitProcess(0) through 0x004a5980. The exact C++ virtual name is not asserted here, but its call position and teardown behavior are consistent with the app's exit callback.
+
+The initial empty-queue path does not call this cleanup method. It reaches WaitMessage, whose current headless provider intentionally errors because no asynchronous event source exists. The MFC message-pump providers are registered and covered by recoil_run_message_loop_imports_have_explicit_providers; the runtime still needs a bounded event source to progress beyond the empty queue.
