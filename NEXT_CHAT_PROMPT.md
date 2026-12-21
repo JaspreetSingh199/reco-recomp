@@ -5327,3 +5327,25 @@ No external source code was copied into this implementation. The PE export/forwa
 Validation is source-review only. No cargo fmt, compile, tests, release build, retail probe, or CI was run. Before claiming the forwarder path works at runtime, add synthetic PE fixtures covering named forwarders, ordinal forwarders, malformed strings, missing target modules, cycles, and target-address ownership, then compile and run the tests locally after the CI freeze ends. Do not claim Recoil boot.
 
 - `1c889515f29c7b7b55a3d5313f0d9117c59ef99a` — extract forwarder-string parsing into a bounded helper and add focused named/ordinal/malformed/overflow parser tests. These tests are authored for this repository; they do not replace the still-needed synthetic PE export-directory fixtures or runtime validation.
+
+
+## Forwarded exports exposed through GetProcAddress — 2026-12-21
+
+The forwarder path now also populates the per-module dynamic export lookup map, closing the previous gap where static imports could follow forwarders but guest `GetProcAddress` returned NULL for the same forwarded export.
+
+Commits:
+- `72c2ed193291f676fef05bf1cb103cdbff4b3376` — add PE enumeration APIs that retain full named and ordinal export entries, including forwarder strings.
+- `b0cccb36ba908e2d1f2a8841f95207155841f0c7` — preserve malformed ordinal-table errors instead of silently treating every export-entry error as an empty slot.
+- `b6bcda27610438e323cbd08ed4260d43a39a7de5` — resolve direct and forwarded named/ordinal exports while constructing each loaded module's `GetProcAddress` map.
+- `177e373b5f8ec8629e67078225c27ac988961894` — source cleanup.
+
+Parser fixture coverage:
+- `8baf8b23ee6e6a8dac724d22080e728de876b724` — add a synthetic PE32 image with one direct ordinal and one named/ordinal forwarded export. Tests assert that named and ordinal enumeration preserve the forwarder string and that named lookup returns the forwarder entry.
+
+The export-map builder creates a temporary resolver view containing the current module plus modules already loaded in dependency order. This lets self-forwarders be diagnosed by cycle detection rather than misreported as missing modules. The final resolved guest VA is stored under both the named identity and ordinal key where applicable.
+
+Still unresolved:
+- A forwarder-only dependency that is not already in the configured dependency graph is not discovered or loaded automatically.
+- A forwarder to an OS/API-set module without a configured guest image still fails closed.
+- The synthetic PE fixture exercises parser enumeration and named lookup, not a full multi-module loader integration test.
+- No compile, formatting, test execution, retail probe, or CI was run for these commits. Source review is not execution evidence. Do not claim the forwarder feature is runtime-validated or that Recoil boots.
