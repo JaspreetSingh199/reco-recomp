@@ -832,35 +832,37 @@ Do not add a fake CoCreateInstance success stub. First resolve the caller of the
 
 ## WOLAPI caller and bundled COM vtable follow-up — static PE analysis, 2026-12-21
 
-A fresh disassembly of the supplied retail `Recoil.exe` and bundled `Westwood/wolapi.dll` resolves the class/IID chain and exact outer-interface wrapper targets. This is static analysis only; it does not establish runtime reachability.
+A fresh disassembly of the supplied retail `Recoil.exe` and bundled `Westwood/wolapi.dll` resolves the class/IID chain, exact outer-interface wrapper targets, and where the inner UI object is created. This is static analysis only; it does not establish runtime reachability.
 
 ### Retail caller chain
 
-- Recoil calls `CoCreateInstance` at `0x0043d180`. CLSID pointer `0x004d18d8` contains `{4DD3BAF5-7579-11D1-B1C6-006097176556}`; requested IID pointer `0x004d1838` contains `{4DD3BAF4-7579-11D1-B1C6-006097176556}`; event IID at `0x004d1848` contains `{4DD3BAF6-7579-11D1-B1C6-006097176556}`. Output pointer is `0x00538574`.
-- The WOLAPI initializer is `0x0043d130`, directly called by `0x0043d2e0` at `0x0043d318`. The return is tested at `0x0043d31d`; failure branches to the zero-return epilogue at `0x0043d626`.
-- `0x0043d2e0` is called at `0x0043de60`, inside the larger UI/dialog method beginning at `0x0043dcd0`, after it initializes dialog/control strings and fields. This narrows the path to UI/dialog initialization. The MFC message-map/command path invoking `0x0043dcd0` is still unresolved; do not claim exclusive multiplayer reachability or tie it to command ID `0x9c53` yet.
+- Recoil calls `CoCreateInstance` at `0x0043d180`. CLSID pointer `0x004d18d8` contains F5; requested IID pointer `0x004d1838` contains F4; event IID pointer `0x004d1848` contains F6. Output pointer is `0x00538574`.
+- The WOLAPI initializer is `0x0043d130`, directly called by `0x0043d2e0` at `0x0043d318). The return is tested at `0x0043d31d); failure branches to the zero-return epilogue at `0x0043d626`.
+- `0x0043d2e0` is called at `0x0043de60), inside the larger UI/dialog method beginning at `0x0043dcd0), after it initializes dialog/control strings and fields. This narrows the path to UI/dialog initialization. The MFC message-map/command path invoking `0x0043dcd0` remains unresolved; do not claim exclusive multiplayer reachability or tie it to command ID `0x9c53`.
 
 ### Class factory and returned IDownload interface
 
-- The DLL class descriptor array begins at `0x1001dc50`. The row with CLSID pointer `0x1001b898` contains `{4DD3BAF5-7579-11D1-B1C6-006097176556}` and selects creator `0x1000d9a7`, which calls constructor `0x1000db6b`.
-- `0x1000db6b` installs primary vtable `0x1001ba34`, secondary interface vtable `0x1001ba14`, and an interface subobject vtable `0x1001b960` at object offset `+0x10`.
-- QueryInterface thunk `0x1000e169` uses interface map `0x1001bc48`. The first entry is IID F4 with offset `+0x10` and direct-offset flag `1`; the second is `IID_IConnectionPointContainer` at offset `+0`. Thus Recoil's requested F4 interface is returned as `base+0x10`, with vtable `0x1001b960`. This confirms the interface pointer shape.
-- Correction to the preliminary pass: `0x1001b94c` and `0x1001bafc` are not the F4 interface returned for this F5/F4 activation pair. Their slots must not be used to interpret Recoil's calls.
+- The DLL class descriptor array begins at `0x1001dc50`. The row with CLSID pointer `0x1001b898` contains F5 and selects creator `0x1000d9a7), which calls constructor `0x1000db6b`.
+- `0x1000db6b` installs primary vtable `0x1001ba34`, secondary interface vtable `0x1001ba14), and interface subobject vtable `0x1001b960` at object offset `+0x10`.
+- QueryInterface thunk `0x1000e169` uses interface map `0x1001bc48). Its first entry is IID F4 with offset `+0x10) and direct-offset flag `1`; its second entry is `IID_IConnectionPointContainer` at offset `+0). Thus Recoil's requested F4 interface is returned as `base+0x10), with vtable `0x1001b960`.
+- Correction: `0x1001b94c` and `0x1001bafc` are not the F4 interface returned for Recoil's F5/F4 activation pair.
 
-### Outer interface slots called by Recoil
+### Outer interface slots and inner object
 
 For returned interface vtable `0x1001b960`:
 
-- Slot `+0x18` points to `0x100028a5`. The wrapper checks inner object pointer `this+0x0c`; null returns `0x800401f4`. Otherwise it forwards two arguments to the inner object's vtable slot `+0x28`. Retail call site `0x00440123` passes `1` and the value at `0x004f53c8`.
-- Slot `+0x58` points to `0x10002ada`. It checks the same inner pointer and forwards one argument to the inner object's vtable slot `+0x64`. Retail call site `0x004401b8` passes the value held in EBP.
-- The exact outer targets and inner slot offsets are now known. The inner object's constructor/vtable and the semantics of `+0x28` / `+0x64` remain open. Do not map these to `DownloadFile` or `Abort` from names alone.
-- Type-library strings corroborate `IDownload` methods `DownloadFile` and `Abort`, plus `IDownloadEvent` methods `OnEnd`, `OnError`, `OnProgressUpdate`, `OnQueryResume`, and `OnStatusUpdate`. They do not yet prove slot names.
+- Slot `+0x18` points to `0x100028a5). It checks inner pointer `this+0x0c), returns `0x800401f4` if null, otherwise forwards two arguments to inner vtable slot `+0x28). Retail site `0x00440123` passes `1) and the value at `0x004f53c8`.
+- Slot `+0x58` points to `0x10002ada). It checks the same inner pointer and forwards one argument to inner vtable slot `+0x64). Retail site `0x004401b8` passes EBP.
+- Interface-relative `this+0x0c` is base-object field `base+0x1c). Constructor helper `0x100026ae` zeros it.
+- Interface vtable slot `+0x10) is `0x10002749`. It releases any prior inner object, allocates `0x65c0) bytes, constructs through `0x10006358), stores the result at `[this+0x0c]`, and calls inner vtable slot `+0x20) with the supplied arguments.
+- Constructor `0x10006358` installs inner vtable `0x1001b5a0). Inner slot `+0x28) is `0x10006ba9`, which updates progress/status fields, formats a string, and updates a UI helper. Inner slot `+0x64) is `0x100077bc`, which validates a pointer, reads argument offset `+0x24), formats a string using resource data `0x1001d80c), and updates the same UI helper.
+- These leaf functions look like progress/status UI operations, but their public type-library names and full argument semantics are not proven. Type-library strings corroborate IDownload methods `DownloadFile` and `Abort`, and IDownloadEvent methods `OnEnd`, `OnError`, `OnProgressUpdate`, `OnQueryResume`, and `OnStatusUpdate`; they do not establish slot names.
 
 ### Next exact static tasks
 
-1. Resolve the MFC message-map entry and all callers of `0x0043dcd0`.
-2. Find where the inner object at `this+0x0c` is assigned; identify its constructor/vtable and map slots `+0x28` / `+0x64`.
-3. Decode the event-sink IID F6 and connection-point path against the actual DownloadEvent class/inner object.
+1. Resolve the MFC message-map entry and all callers of `0x0043dcd0).
+2. Map interface slots `+0x10`, `+0x14), and `+0x18) to the type-library contract and find retail call sites for DownloadFile / Abort.
+3. Decode event IID F6 and the connection-point path against the DownloadEvent class and the inner progress/status callbacks.
 4. Keep COM activation fail-closed until the actual interface and connection-point contract is implemented. No fake `CoCreateInstance` success path.
 
-No local retail execution or visible-menu result is claimed. The latest code commit remains `c6b3f986d6c237ab17a915f24e9a4c84773e0de8`; subsequent branch commits are documentation/handoff updates.
+No local retail execution or visible-menu result is claimed. The latest code commit remains `c6b3f986d6c237ab17a915f24e9a4c84773e0de8`; later commits are documentation/handoff updates.
