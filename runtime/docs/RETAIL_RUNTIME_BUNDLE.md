@@ -493,3 +493,34 @@ The cabinet-extracted messages.dll is 75,776 bytes with SHA-256 1a58760503771208
 - LoadLibraryA and GetProcAddress were already implemented and registered; the InitInstance inventory test now guards them.
 - MessageBeep and MessageBoxA were already implemented and registered; the InitInstance inventory test now guards them.
 - This is static disassembly and source review. The new test has not been compiled or run; no Rust format/build/test, CI, MFC attach, InitApplication, or InitInstance execution is claimed.
+
+
+## InitInstance video-media probe and Windows path casing (2026-12-21)
+
+A deeper disassembly of the successful Recoil InitInstance path found a second required host asset after the MESSAGES.DLL load:
+
+- At 0x0042e749, Recoil passes drive type 5 and a pointer to the string video\intro_01.avi at 0x004dcb74 to helper 0x004a59e0.
+- The helper calls KERNEL32!GetLogicalDriveStringsA (IAT 0x004cc164), iterates the synthetic C:\ and D:\ roots, and calls KERNEL32!GetDriveTypeA (IAT 0x004cc160).
+- For a DRIVE_CDROM result (5), it builds the candidate with sprintf format %s%s and calls MSVCRT!_stat (IAT 0x004cc508).
+- The runtime's synthetic drive provider identifies D:\ as a CD-ROM drive. _stat strips the drive prefix and resolves the relative asset beneath the payload directory.
+- If _stat finds D:\video\intro_01.avi, the helper returns success and InitInstance continues at 0x0042e789. If not, the function takes its error-reporting branch.
+
+The supplied Video.tar.gz contains the directory Video/ with intro_01.avi (capital V). The guest path uses lowercase video. The old host lookup joined that lowercase path directly, which fails on case-sensitive Linux filesystems even when the correct retail asset is present.
+
+### Case-insensitive guest path resolution
+
+The runtime now has resolve_case_insensitive_path, which walks path components and matches existing host entries using ASCII case-insensitive comparison while preferring an exact-case path when present. It is used for:
+
+- runtime scratch paths and the map_guest_path helper;
+- CRT file opens and Win32 CreateFileA path resolution;
+- MSVCRT _stat and _access asset checks.
+
+This preserves the guest's Windows path semantics without renaming or modifying retail assets. New regressions:
+- crt_stat_resolves_windows_asset_paths_case_insensitively creates Video/intro_01.avi and verifies that guest D:\video\intro_01.avi succeeds through _stat.
+- open_guest_path_reads_case_insensitive_retail_asset verifies that the same lowercase guest path opens the uppercase host directory's file.
+
+The InitInstance provider inventory was also expanded to cover the call graph reached through helpers and register-indirect IAT calls: KERNEL32 LoadLibraryA, GetProcAddress, GetLogicalDriveStringsA, GetDriveTypeA; MSVCRT _stat and strncpy; USER32 MessageBeep and MessageBoxA. These providers already existed; the regression list now protects their coverage.
+
+**Asset layout requirement:** place the extracted Video/ directory alongside the payload (the runtime uses the payload's parent directory as asset_root), and keep messages.dll beside the payload as documented above. This establishes the file-presence prerequisites only; it does not claim video decoding/playback or a successful InitInstance execution.
+
+**Validation status:** the source and regression changes are remote commits. cargo fmt, cargo test, cargo build, CI, and guest execution have not been run in this continuation.
