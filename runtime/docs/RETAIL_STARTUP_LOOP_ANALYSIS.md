@@ -829,6 +829,13 @@ The DLL's connection-point implementation is now mapped:
 
 The event sink is created by `0x0043f610` as a 0x20-byte guest object with vtable `0x004d1c90`. The vtable has three IUnknown entries followed by 30 IChatEvent methods in typelib order: OnServerList, OnUpdateList, OnServerError, OnConnection, OnMessageOfTheDay, OnChannelList, OnChannelCreate, OnChannelJoin, OnChannelLeave, OnChannelTopic, OnPrivateAction, OnPublicAction, OnUserList, OnPublicMessage, OnPrivateMessage, OnSystemMessage, OnNetStatus, OnLogout, OnPublicGameOptions, OnPrivateGameOptions, OnGameStart, OnUserKick, OnUserIP, OnFind, OnPageSend, OnPaged, OnServerBannedYou, OnUserFlags, OnChannelBan, OnSquadInfo.
 
+### WOL dialog message map and call path
+
+- `0x0043dcc0` is the dialog's GetMessageMap function and returns message-map structure `0x004d1918`; base-map getter is `0x00441a00), entries start at `0x004d1920`.
+- The entries include WM_TIMER (`0x113`) -> `0x0043dfe0`, WM_DESTROY -> `0x0043e160), and WM_COMMAND handlers for control IDs `0x47e`, `0x48e`, `0x48b`, `0x48a`, `0x489`, `0x478`, `0x477`, `0x479`, `0x488`, `0x41b`, `0x482`, `0x483`, `0x493`, `0x462`, `0x463`, `0x47f`, `0x490`, `0x491`, and `0x492`. These are the dialog's controls/notifications, not the top-level menu command that opens it.
+- Dialog initialization override `0x0043dcd0` calls `0x0043d2e0` at `0x0043de60`. The wrapper calls Chat initializer `0x0043d130` at `0x0043d318` and returns failure if that initializer returns zero.
+- `0x0043d130` performs COM initialization, activates Chat Class / IChat, advises IChatEvent, then invokes the WOL Name and Password modal through CDialog::DoModal at `0x00441ce5`. The outer dialog's top-level creation/command path remains unresolved. This is a dialog/UI subsystem, not evidence that default intro/attract requires Chat.
+
 ### Reachability and implementation implications
 
 The WOLAPI initializer is `0x0043d130`; direct caller `0x0043d2e0` calls it at `0x0043d318`, with failure returning zero at `0x0043d626`. That caller is reached at `0x0043de60` inside UI/dialog method `0x0043dcd0`. The MFC message-map/command path is unresolved; do not claim an exclusive Game -> Multi Player Start command ID 0x9c53 path yet.
