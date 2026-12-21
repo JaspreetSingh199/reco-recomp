@@ -710,6 +710,48 @@ impl<'a> Pe<'a> {
         })
     }
 
+    pub(crate) fn export_named_entry(&self, wanted: &str) -> Result<ExportEntry, String> {
+        let (directory_rva, directory_size) = self.dir(0);
+        if directory_rva == 0 && directory_size == 0 {
+            return Err("DLL has no export directory".into());
+        }
+        if directory_size < 40 {
+            return Err("export directory is smaller than IMAGE_EXPORT_DIRECTORY".into());
+        }
+        let directory_offset = self.rva_range(directory_rva, directory_size)?;
+        let header = slice_at(self.bytes, directory_offset, 40, "export directory header")?;
+        let base = u32le(header, 16)?;
+        let function_count = u32le(header, 20)?;
+        let name_count = u32le(header, 24)?;
+        let names_rva = u32le(header, 32)?;
+        let ordinals_rva = u32le(header, 36)?;
+        if function_count > 65_536 || name_count > 1_000_000 {
+            return Err("export table count exceeds safety limit".into());
+        }
+        if name_count == 0 || names_rva == 0 || ordinals_rva == 0 {
+            return Err(format!("DLL does not export {wanted}"));
+        }
+        let name_bytes = name_count.checked_mul(4).ok_or("export name table size overflow")?;
+        let ordinal_bytes = name_count.checked_mul(2).ok_or("export ordinal table size overflow")?;
+        let names_at = self.rva_range(names_rva, name_bytes)?;
+        let ordinals_at = self.rva_range(ordinals_rva, ordinal_bytes)?;
+        for index in 0..name_count {
+            let name_rva = u32le(self.bytes, names_at + index as usize * 4)?;
+            let name = self.rva_cstr(name_rva, 4096, "export name")?;
+            if name != wanted {
+                continue;
+            }
+            let ordinal_index = u32::from(u16le(self.bytes, ordinals_at + index as usize * 2)?);
+            if ordinal_index >= function_count {
+                return Err("export name ordinal index exceeds function table".into());
+            }
+            let ordinal = u16::try_from(base.checked_add(ordinal_index).ok_or("export ordinal overflow")?)
+                .map_err(|_| "export ordinal exceeds PE32 limit")?;
+            return self.export_entry(ordinal);
+        }
+        Err(format!("DLL does not export {wanted}"))
+    }
+
     pub(crate) fn export_ordinal(&self, ordinal: u16) -> Result<ExportResolution, String> {
         Ok(self.export_entry(ordinal)?.resolution)
     }
