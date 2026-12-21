@@ -4908,7 +4908,7 @@ mod tests {
                 &mut mapped,
                 0x0040_1010,
                 &[0x0040_0000, 1, 0],
-                8,
+                2,
                 &registry,
                 &slots,
                 &mut crt,
