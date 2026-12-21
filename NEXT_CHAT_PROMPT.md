@@ -5273,3 +5273,21 @@ Remaining native-loader gaps to investigate after local validation:
 - Forwarded exports are rejected.
 - Cyclic DLL graphs are rejected instead of being handled through map-all / resolve-all / attach-order phases.
 - Loader module state is not yet a complete PEB/LDR model.
+
+## Native GetProcAddress ordinal support — 2026-12-21
+
+A targeted comparison against pcrecomp's `native32_export` and self-test showed that its guest export resolver accepts both named exports and ordinal values encoded as MAKEINTRESOURCE-style pointers. Our bootstrap `KernelGetProcAddress` only accepted names, even though the PE parser already resolved ordinal imports. This left a gap for guest DLLs that dynamically look up ordinal exports.
+
+Commits on runtime/v0-bootstrap:
+
+- `e3231e08718048f8f6e4d0e5333dbaaa87aeffea` — add bounded PE32 export ordinal enumeration. It validates the ordinal range, function table, SizeOfImage bounds, and skips empty slots and forwarded exports. Add a collision-free internal key for ordinal entries in the module export map.
+- `0bb453164ade7dee836c030aaff6b27358ebbfa1` — correct the ordinal map key to use an actual NUL-prefixed internal key, which cannot collide with a legal PE export name.
+- `e135a3334f5f8a70e5bd6704b2216ca12b6e5911` — populate each loaded native module's GetProcAddress lookup map with direct ordinal exports as well as named exports.
+- `bc538b98ac6e09773f560dc3ece965a42ae162b8` — teach the bootstrap GetProcAddress provider to interpret low-word pointer values as ordinals, preserving the named-export and synthetic DirectDraw/DirectInput lookup paths.
+- `c25350e6064bc650923c64c1bcb4b71fec4e9f75` — isolate the ordinal lookup regression test to the supported MAKEINTRESOURCE path.
+
+The ordinal lookup key is an internal NUL-prefixed string of the form `\0#1576`. It is not exposed as a guest string. Forwarded exports remain skipped and return NULL from this lookup path; recursive forwarder resolution is still a future loader task.
+
+The pcrecomp self-test explicitly compares a named export's lookup with its ordinal lookup, which is the reference behaviour this change follows. No source was copied wholesale; the implementation was adapted to the current PE parser and guest module export map.
+
+Validation remains source-level only: no formatting, compilation, unit tests, release build, retail probe, or CI was run. Add a PE parser fixture test for ordinal enumeration during the next local validation pass; the current regression test covers the GetProcAddress provider's ordinal decoding and map lookup, not malformed/forwarded PE ordinal tables.
