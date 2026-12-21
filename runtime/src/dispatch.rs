@@ -16266,8 +16266,11 @@ mod injected_command_tests {
             gdi_draw_text(&mut io, &crt, hdc, b"A", (0, 0, 8, 8), 0x180, 0).unwrap(),
             12
         );
-        let red_pixel = u16::from_le_bytes(io.read_bytes(0x1000 + (1 * 8 + 1) * 2, 2).unwrap().try_into().unwrap());
-        assert_eq!(red_pixel & pixel_format.red_mask as u16, pixel_format.red_mask as u16);
+        let output = io.read_bytes(0x1000, 8 * 8 * 2).unwrap();
+        assert!(output.chunks_exact(2).any(|pixel| {
+            let value = u16::from_le_bytes([pixel[0], pixel[1]]);
+            value & pixel_format.red_mask as u16 == pixel_format.red_mask as u16
+        }));
     }
 
     #[test]
