@@ -645,3 +645,12 @@ Run's no-message helper 0x0048ae70 checks 0x0056aa28. If initialized, it calls I
 **Important unresolved precondition:** if 0x0056aa28 is zero, 0x48ae70 returns early without producing the ECX value used by the immediately following 0x00443140 call. That helper reads an object field at [ECX+0xc8]. Establish the actual ECX and queue-object ownership from the complete call path before implementing a stub; do not assume this is a simple no-op poll.
 
 The current OLE32 provider is deliberately fail-closed for unknown COM classes and does not instantiate DirectPlay. DPLAYX.DLL is present in the uploaded DirectX 6 redistributable, but no DirectPlay COM server or transport has been integrated into the guest runtime. If tracing proves this path is required before Run can proceed, implement only the narrow DirectPlay4A object/method surface needed by observed calls (starting with Receive and the empty-queue result), with explicit tests; do not claim full DirectPlay or network support.
+
+
+DirectPlay's other observed methods are also mapped:
+- 0x0048a0d0 calls IDirectPlay4A::EnumConnections through vtable offset 0x8c, passing the application GUID at 0x0056aa48, callback 0x0048b3a0, context at 0x004f3eec, and flags 0.
+- 0x0048a140 calls IDirectPlay4A::InitializeConnection through vtable offset 0x98.
+- The wrapper at 0x00489f90 stores its ECX argument in global 0x0056aafc.
+- 0x0048ae70 calls Receive at vtable offset 0x64, then stores the post-call ECX value in global 0x0056add4 at 0x0048af30. The ownership and meaning of that ECX value, which is consumed by 0x00443140, remain unresolved.
+
+The 0x00430d80 path calls 0x00489d00 and 0x00489f90. The other 0x00489d00 call is at 0x0044052b inside 0x004404d0. No direct relative call to either 0x430d80 or 0x4404d0 was found; 0x430d80 appears as a function pointer in the data table at 0x004d0d44 (entry ID 0x9c53). The table's consumer and the path that invokes these DirectPlay setup routines before Run still need to be located.
