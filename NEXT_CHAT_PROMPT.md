@@ -4688,3 +4688,27 @@ cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.
 6. Keep the branch isolated, preserve `[skip ci]`, and do not run CI.
 
 **Validation status:** DirectInput acquired-state semantics and DirectDraw method-entry tracing are committed. The new trace has not been exercised locally. No `cargo fmt`, build, unit test, CI run, or retail guest execution was performed in this review.
+
+
+## Legacy DDSURFACEDESC boundary fix — 2026-12-21
+
+**Implementation commit:** `8ee35a5aff51506cea7aa8738ec9e645a06bc86c`  
+**Regression-test commit:** `67e416f047d77b9ea58b01c5e3152888d836d7c1`.
+
+Static retail disassembly of `0x004aa0f0` shows the game explicitly initializes its surface description with `dwSize = 0x6c` (108 bytes), then passes it to `IDirectDraw::CreateSurface`. The provider previously read `caps2` at offset `+108` unconditionally even though the legacy `DDSURFACEDESC` ends at offset 108. Its `GetSurfaceDesc` writer also wrote `caps2` at `+108` for any output structure whose size was only checked as 108 bytes. Both could access four bytes beyond a caller-provided legacy descriptor.
+
+The fix:
+- Reads the legacy `DDSCAPS` field at offset `+104` for a 108-byte `DDSURFACEDESC`.
+- Reads the extended `caps2` field at `+108` only when `dwSize >= 124` (the supported `DDSURFACEDESC2` size).
+- Passes the descriptor's actual `dwSize` to the descriptor writer and only writes the extended field for 124-byte-or-larger descriptors.
+- Adds a boundary test whose 108-byte guest buffer ends exactly at the structure boundary, plus an extended 124-byte descriptor test.
+
+This is a concrete memory-boundary correction based on the retail structure size. It is not yet validated by local Cargo execution.
+
+### Updated next actions
+
+1. Keep auditing the DirectDraw CreateSurface path using the real 108-byte descriptors from `0x004aa0f0`.
+2. Check all descriptor field offsets, pixel-format masks, caps, and output-size handling in the 108-byte legacy and 124-byte extended forms.
+3. Review surface Lock/Unlock and Blt argument semantics against retail callsites; method-entry tracing is now available through `RECOIL_DDRAW_METHOD_TRACE=1`.
+4. Verify the next `0x0042e330` branch conditions and distinguish graphics setup failures from unsupported APIs.
+5. No local format/build/test/retail execution or CI has been run for these changes. Preserve `[skip ci]`.
