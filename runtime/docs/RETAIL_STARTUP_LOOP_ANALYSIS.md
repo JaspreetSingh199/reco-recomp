@@ -801,24 +801,24 @@ The runtime trace names are `WOLAPI_DOWNLOAD_COM_CREATE_CALL/RETURN`, `WOLAPI_DO
 
 ### COM identity and bundled server
 
-- At `0x0043d17b), Recoil calls `CoCreateInstance` with CLSID pointer `0x004d18d8`, IID pointer `0x004d1838`, context `1`, and output pointer `0x00538574`.
+- At `0x0043d17b`, Recoil calls `CoCreateInstance` with CLSID pointer `0x004d18d8`, IID pointer `0x004d1838`, context `1`, and output pointer `0x00538574`.
 - CLSID `{BF6EA206-9E55-11D1-9DC6-006097C54321}` maps in the supplied registry export to ProgID `Download.Download` / `Download.Download.1`.
-- The extracted `Westwood/wolapi.dll` contains the matching embedded registration script, including `InprocServer32=%MODULE%). It exports `DllGetClassObject`, `DllRegisterServer`, and `DllUnregisterServer`; its type library includes Download Class, IDownload Interface, IDownloadEvent Interface, DownloadFile, OnProgressUpdate, and OnStatusUpdate.
+- The extracted `Westwood/wolapi.dll` contains the matching embedded registration script, including `InprocServer32=%MODULE%`. It exports `DllGetClassObject`, `DllRegisterServer`, and `DllUnregisterServer`; its type library includes Download Class, IDownload Interface, IDownloadEvent Interface, DownloadFile, OnProgressUpdate, and OnStatusUpdate.
 - The registry export shows the ProgID mapping but no matching CLSID server-registration key. If it reflects the active prefix, WOLAPI may not have been registered. Confirm with the CoCreateInstance HRESULT before changing registry state.
 
 ### Connection-point contract
 
 - CoCreateInstance requests IID `{4DD3BAF4-7579-11D1-B1C6-006097176556}` for the Download interface.
-- The event IID at `0x004d1848) is `{4DD3BAF6-7579-11D1-B1C6-006097176556}`.
+- The event IID at `0x004d1848` is `{4DD3BAF6-7579-11D1-B1C6-006097176556}`.
 - Helper `0x0042dc30` queries `IID_IConnectionPointContainer` (`{B196B284-BAB4-101A-B69C-00AA00341D07}`), calls FindConnectionPoint at vtable `+0x10` with the event IID, then calls Advise at vtable `+0x14` with the guest event sink.
 - The guest event sink is allocated by `0x0043f610); its vtable begins at `0x004d1c90`.
 - The later WOLAPI object path invokes vtable slot `+0x18` at `0x00440123` and slot `+0x58` at `0x004401b8`. Their actual targets depend on the runtime COM object's vtable.
 
 ### WOL login dialog and flow result
 
-- The WOL path creates dialog resource `0x9c), whose embedded dialog template title is **WOL Name and Password** and whose controls include Name, Password, Remember Password, OK, and Cancel.
-- At `0x00441ce5), the code calls MFC42 ordinal 2514, `CDialog::DoModal`. Its return is checked at `0x00441cea); only result `1` continues. Other results take the rejection path and cause the helper to return zero.
-- The routine containing `0x0043d318) calls the WOLAPI initializer, tests its result at `0x0043d31d), and branches to a zero-return epilogue at `0x0043d626) on failure. This proves failure aborts that routine.
+- The WOL path creates dialog resource `0x9c`, whose embedded dialog template title is **WOL Name and Password** and whose controls include Name, Password, Remember Password, OK, and Cancel.
+- At `0x00441ce5`, the code calls MFC42 ordinal 2514, `CDialog::DoModal`. Its return is checked at `0x00441cea`; only result `1` continues. Other results take the rejection path and cause the helper to return zero.
+- The routine containing `0x0043d318) calls the WOLAPI initializer, tests its result at `0x0043d31d`, and branches to a zero-return epilogue at `0x0043d626) on failure. This proves failure aborts that routine.
 - The ReadMe describes Westwood Online as the multiplayer feature. The WOLAPI path is consistent with multiplayer startup, but its caller has not yet been statically tied to Game -> Multi Player Start command ID `0x9c53`. Do not claim it blocks the default intro/single-player route; that route is independently mapped through objects `0x004f3e48) and `0x004f3e70).
 
 ### Recomp runtime dependency
