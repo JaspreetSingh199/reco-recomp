@@ -271,3 +271,22 @@ The additional provider implementations are deliberately bounded to the values u
 - `GetDC(NULL)` now returns a synthetic desktop DC; `GetDeviceCaps` supplies 96 DPI for LOGPIXELSX/Y, and `ReleaseDC` releases that handle.
 
 Regression tests now cover these provider behaviors and the complete set of imported APIs observed in the MFC CRT initializer table. The providers are not a complete implementation of USER32/KERNEL32/GDI32; unobserved APIs remain fail-closed.
+## First Recoil-owned CWinApp callback and purecall audit (2026-12-21)
+
+The Recoil application object is not the MFC default object. Recoil's CRT initializer table at 0x004da000 includes initializer 0x0042de20. That initializer passes global object 0x004f3ca8 to constructor 0x0042dfa0, which calls 0x00442c70. The latter calls MFC42 ordinal #561 through IAT 0x004cc258; exact MFC42 resolves this to 0x5f408201, the CWinApp base constructor. The Recoil constructor then installs vtable 0x004d2020 (also reinstalled by 0x004428b0). The MFC base constructor records the object in its thread-state app slot.
+
+The resulting Recoil vtable resolves the AfxWinMain callbacks as follows:
+
+- slot +0x8c: 0x004c5cfc, an import thunk to MFC42 ordinal #3922, RVA 0x882f / VA 0x5f40882f. This is the MFC-owned InitApplication path.
+- slot +0x58: 0x004429d0, Recoil-owned InitInstance. This is the first Recoil-owned CWinApp callback.
+- slot +0x5c: 0x00442d00, Recoil-owned Run override.
+
+### Static hazard inside InitInstance
+
+At 0x004429d0, Recoil InitInstance first calls MFC42 ordinal #2621 through thunk 0x004c5e5e. It then reloads the Recoil vtable and unconditionally calls the entry at vtable +0xb8 (instruction 0x004429dc). In the exact retail image, vtable 0x004d2020 + 0xb8 contains 0x004c62f0, a thunk through IAT 0x004cc498 to MSVCRT!_purecall. The slot is therefore a purecall target in the static retail image, not an implemented Recoil function.
+
+This is a significant unresolved startup hazard. It is not yet claimed that the guest reaches the instruction: the preceding MFC base call and live object state must be executed to confirm the path. Do not stub _purecall to return success or silently replace the vtable. If the call is reached, the exact retail MSVCRT _purecall routes into its runtime-error/termination path. The right next step is to validate the live app pointer/vtable and call path, then determine whether another initialization step is expected to change the target or whether this is an original-binary defect.
+
+Commit 04cee16e07188f0e7bebfb559cdc2f433534ad4c adds a focused RECOIL_MFC_TRACE diagnostic at 0x004429dc. It reports the live object, vtable, slot +0xb8 target and whether it is the MSVCRT!_purecall thunk. The existing trace separately identifies the Recoil-owned InitInstance callback entry and return.
+
+**Validation status:** static analysis only. No guest execution, callback entry, purecall reachability, or boot success is claimed. No CI was triggered.
