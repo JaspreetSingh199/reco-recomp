@@ -565,3 +565,14 @@ The following game-state initializer `0x00417a00` loads additional data includin
 The InstallShield cabinet's visible file-name metadata includes mission map files `m1.zmap` through `m12.zmap`, in addition to the ZBD packs. The exact relationship between the formatted `m%d.gs`/ `m%d_zbd.gs` identifiers and the `.zmap` container has not yet been proven; do not conflate those names. The uploaded `data1.cab` is an InstallShield cabinet (`ISc(` signature), not a standard Microsoft CAB, so ordinary CAB extraction tools do not apply.
 
 This gives a concrete asset contract for the first campaign: the selected campaign number drives the `M1` resource group and the game-state script name, followed by world/camera/window/display and ZRD resource initialization. It remains static evidence; actual file-open results and the first failing resource still need the local trace.
+
+
+## File-open trace for the first campaign — implementation note
+
+The game-screen path contains several resource-manager layers before the actual world is active. To make the next local run actionable, the runtime now has opt-in file-open diagnostics:
+
+- `CRT_FOPEN` / `CRT_FOPEN_MISSING` for CRT `fopen`.
+- `CRT_FREOPEN` / `CRT_FREOPEN_MISSING` for `freopen`.
+- `KERNEL_CREATE_FILE` / `KERNEL_CREATE_FILE_MISSING` for `CreateFileA`.
+
+Set `RECOIL_FILE_TRACE=1` to enable them. Successful records include the guest path, access/mode/disposition and resolved host path. This should expose whether the `M1` resource group, `m1.gs`/ `m1_zbd.gs`, `.zmap`, or the named ZRD resources are actually opened, and which first path fails. It is opt-in to avoid flooding normal startup logs.
