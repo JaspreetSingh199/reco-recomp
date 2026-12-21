@@ -5465,3 +5465,5 @@ Do not claim menu boot until those runtime conditions and the visible menu are c
 - `4a5ac464e853752a375c91b9e54e1b25154b2ac6` — fix a startup-message race: PeekMessage may be called before CreateWindowExA has registered any HWND. The one-shot `synthetic_messages_sent` flag is now set only after a real target HWND is selected, so an early empty-queue poll no longer permanently consumes the activation/focus/paint sequence. Added a regression test that polls with no window, creates the frame, and verifies seeding occurs on the next poll.
 
 - `a31fe3a5846b9e81b2402a5e31af29ff80199080` — do not seed activation/focus messages when only child HWNDs exist. The helper now waits for a top-level window instead of falling back to an arbitrary child. Added a regression test for the child-only state.
+
+- `58389b870c9e9555cdcd435920d7a37e51e47723` — resolve bare AVI clip names from fmv.zrd under the installed `Video/` directory when the direct game-root path misses. The AVIFIL32 regression test now uses the same bare `intro_01.avi` form as the script.
