@@ -3090,7 +3090,7 @@ No local retail execution or visible-menu result is claimed. Latest code commit:
 
 New static analysis from the uploaded retail Recoil.exe is documented in `runtime/docs/WOLAPI_DIALOG_REACHABILITY.md` (commit `79dc2e778562067e6ff658e997a7fc5310e768fd`).
 
-- The MFC command-map entry at `0x004d1008` maps command/control ID `0x9c7e` to handler `0x004319a0`.
+- The menu resource labels command ID `0x9c7e` **“Westwood Online…”**; the MFC command-map entry at `0x004d1008` routes it to handler `0x004319a0`. The separate `0x9c53` menu item is **“Multi Player Start”**.
 - Handler `0x004319a0` sets route globals `0x004f3df4` and `0x004f3ea8`, then calls `0x0043efe0`.
 - `0x0043efe0` constructs the WOL dialog class through `0x0043d740`; the constructor uses CDialog resource `0x9a` and installs vtable `0x004d1bb8`.
 - The same routine constructs a second dialog class at `0x00442220`, based on resource `0x9d`; its exact role remains unresolved.
