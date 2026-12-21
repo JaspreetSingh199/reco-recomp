@@ -3662,3 +3662,79 @@ Repository: JaspreetSingh199/reco-recomp, branch runtime/v0-bootstrap. Never tou
 - No Rust formatting, compilation, unit tests, release build, or retail guest execution was run. The current container lacks the Rust toolchain. Do not imply tests passed.
 - No MFC DllMain completion, MFC InitApplication execution, Recoil InitInstance entry, or boot success has been observed.
 - The first live trace must verify object 0x004f3ca8, final vtable 0x004d09e0, AfxWinMain callback target 0x0042e520, and helper target 0x0042e110. No boot claim until executed.
+
+## Latest CPU correction — MFC42 operand-size decode and control-flow instrumentation (2026-12-21)
+
+**Current remote branch head:** `runtime/v0-bootstrap` at `dc4b8c991db9caa507fe90281abe835460ad3704` (short `dc4b8c9`). The user pushed this commit after the prior `bf2ace8` checkpoint. Commit message: `runtime: fix 16-bit C7 immediate decode [skip ci]`.
+
+### What the preceding live trace established
+
+The user's release probe on the prior source reached this failure:
+
+```text
+guest data read failed: EIP=0x5f4081d8, address=0xbec00004, width=0x2
+```
+
+The exact retail MFC42.DLL was recovered from the supplied `data1.cab`, with SHA-256:
+
+`f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1`
+
+Its disassembly around the failure site is:
+
+```asm
+5f4081cc: 66 c7 05 48 de 4c 5f 0a 00    movw $0xa, 0x5f4cde48
+5f4081d5: c7 05 50 de 4c 5f 04 00 02 80 movl $0x80020004, 0x5f4cde50
+5f4081df: c3                            retl
+```
+
+The first instruction is `MOV r/m16, imm16` (`66 C7 /0`). The interpreter's C7 /0 implementation previously always fetched a 32-bit immediate, wrote 32 bits, and advanced EIP by four immediate bytes. That incorrectly consumed the beginning of the next instruction and desynchronized execution. The reported EIP `0x5f4081d8` was therefore a decode-boundary symptom, not evidence that the game legitimately dereferenced `0xbec00004`. Do not map or synthesize that address.
+
+### Changes in dc4b8c9
+
+In `runtime/src/cpu.rs`:
+
+- C7 /0 now honors the operand-size override. With prefix `0x66`, it fetches a 16-bit immediate, writes through `write_rm16`, and advances EIP by two immediate bytes. Without the prefix, the existing 32-bit path remains.
+- Added regression coverage for:
+  - `66 C7 05 <addr32> 0A 00` absolute word store.
+  - The exact MFC42 word-store followed by the next dword-store and RET, ensuring the next instruction remains aligned.
+  - Register-form `66 C7 C0 34 12`, preserving the upper half of EAX.
+- Added opt-in `RECOIL_CF_TRACE=1` instrumentation for relative CALL/JMP, indirect CALL/JMP, RET/RET imm, pending guest calls and pending guest returns. Trace lines include transfer kind, source instruction, destination, ESP before/after, target and return address.
+- Expanded unmapped guest-read diagnostics to include ESP, EBP and all general registers, in addition to EIP/address/width.
+
+The regression tests are present in source. **They have not yet been run locally in the evidence available at this checkpoint.** The commit message and code describe the intended fix; do not claim the full retail startup probe is fixed until the user executes it.
+
+### Immediate next validation — do not use CI
+
+From `~/Desktop/HW/reco-recomp`:
+
+```fish
+git status --short --branch
+git log -3 --oneline --decorate
+cd runtime
+cargo fmt --check
+cargo test
+cargo build --release
+
+set -lx RECOIL_API_TRACE 1
+set -lx RECOIL_EIP_TRACE 1
+set -lx RECOIL_MFC_TRACE 1
+set -lx RECOIL_CF_TRACE 1
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe --max-steps 2000000 --module "MFC42.DLL=$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll" 2>&1 | tee /tmp/recoil-startup-trace.log
+```
+
+Review the resulting trace in this order:
+
+1. Confirm execution passes the MFC42 word store at `0x5f4081cc` and the following dword store at `0x5f4081d5` without EIP entering an instruction's immediate/displacement bytes.
+2. Confirm the old `EIP=0x5f4081d8 / address=0xbec00004` failure is gone. If another fault occurs, use the new register snapshot and the last `CF_TRANSFER` line to identify the actual preceding control transfer; do not patch around an unexplained address.
+3. Determine whether MFC42 process attach completes and returns successfully.
+4. Then verify MFC `InitApplication` at `0x5f40882f`, AfxWinMain at `0x5f408743`, and the first Recoil-owned callback at `0x0042e520`. The expected app object is `0x004f3ca8`, final vtable `0x004d09e0`, and the +0xb8 helper target `0x0042e110`; these remain static expectations until logged live.
+5. Do not call this a game boot or claim InitInstance/Run success unless those callbacks actually execute.
+
+### Repository and operating constraints
+
+- Never touch `main`; do not trigger/retry GitHub Actions. CI minutes are unavailable. Keep `[skip ci]` on any required commit.
+- The user's local branch previously contained rustfmt commit `1ed15b8` and a merge of the diagnostic commit, while remote was still at `bf2ace8`. The user has now pushed the later commit `dc4b8c9`; reconcile local status carefully before any pull/push. Do not reset, rebase, force-push, or discard local work.
+- Preserve the existing stash `stash@{0}: On runtime/v0-bootstrap: pre-sync rustfmt-only changes`. Do not manipulate it.
+- Retail executable, MFC DLL, CAB/ISO, assets, saves, registry exports and Wine prefix remain read-only. Do not spend DeepSeek budget without approval.
+- User runs Rust locally and shares results; the assistant environment does not have the user's active checkout/toolchain.
+
