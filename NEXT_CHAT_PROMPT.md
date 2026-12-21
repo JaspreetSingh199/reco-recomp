@@ -3464,3 +3464,28 @@ A second source audit found that the configurable command line starts at `CRT_CM
 Commit `7c2593b01eb4a1029a9daee2f49c8971ed520a13` now rejects a command line whose terminating NUL would overlap the argv table. The configured-path regression also verifies `_acmdln`, `argv[0]`, `argv[1] == NULL`, and the empty environment array. A new regression rejects a command line exactly as long as the available gap. The bound is exclusive: at most 511 command-line bytes fit before the argv table at `0x7ffd_c300`.
 
 This is source-level reasoning and test coverage only. The test has not been compiled or run. The commit uses `[skip ci]`; no workflow run was created. Keep CI disabled until 2027-01-01.
+
+
+## Retail MSVCRT __dllonexit empty-table initialization correction (2026-12-21)
+
+A source audit found that the bootstrap `MSVCRT.dll!__dllonexit` provider rejected `*begin == 0`, although the bundled retail MSVCRT initializes an empty onexit table on the first registration.
+
+Evidence:
+- Supplied file: `REDIST/DIRECTX6/DIRECTX/MSVCRT.DLL`.
+- SHA-256: `e11e3ede579dddca1f8b7507d51f4ec13bcb419b1ab9b6e993fb7acfe5200553`.
+- PE32 image base: `0x78000000`.
+- Export `__dllonexit`: ordinal 86, RVA `0x361a`, VA `0x7800361a`.
+- Disassembly reads the begin pointer, obtains its allocation size, computes used bytes from end-begin, and grows the table when capacity is not greater than used. With both begin and end initially zero, the zero-capacity path requests a new allocation with a null old pointer, then stores the new begin/end pointers before appending the callback. This is the initial-table behavior missing from the previous provider.
+
+Commit `edfb72cde2b1f7593fb3cad15757d48ae6f10e0c` updates `runtime/src/dispatch.rs`:
+- Accepts the valid empty pair `begin == 0 && end == 0`.
+- Allocates guest-owned callback storage before appending the first callback.
+- Continues rejecting half-initialized pairs, invalid ranges, misaligned lengths, and used bytes beyond allocation capacity.
+- Frees an old allocation only when a non-null old begin pointer exists.
+- Adds two tests: first registration initializes a null table; malformed half-initialized pairs return zero without pointer mutation or allocation.
+
+Validation status:
+- Source was re-fetched from the branch after the commit and the implementation plus both regression tests were confirmed present.
+- No `cargo fmt`, Rust compilation, tests, release build, retail guest execution, or CI was run. The commit message contains `[skip ci]`; the no-CI-until-2027-01-01 rule remains active.
+- This is a narrow CRT provider correction, not proof that MFC42 DLL_PROCESS_ATTACH now completes. The next safe step is further static auditing of MFC42's exact onexit table globals/call arguments and the remaining pre-InitApplication path; local execution must wait until the user has the PC available.
+
