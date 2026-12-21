@@ -3629,7 +3629,7 @@ Static analysis of the exact retail Recoil.exe and extracted MFC42.DLL establish
 7. InitInstance dispatches to Recoil `0x004429d0`. Its first MFC call `0x004c5e5e` resolves to ordinal 2621 / `0x5f408a67`; that function initializes MFC global/module state and attempts to load `CTL3D32.DLL` (then resolves its optional exports), but does not write through the incoming app pointer or replace its vtable.
 8. At `0x004429dc`, InitInstance reloads `[this]` and calls slot +0xb8. With constructor-established vtable `0x004d2020`, that slot is `0x004c62f0`, a thunk through IAT `0x004cc498` imported as `MSVCRT!_purecall`.
 
-This establishes the static object-identity chain: CRecoilApp at `0x004f3ca8) is stored in the MFC thread-state wrapper by the base constructor, and AfxWinMain retrieves that same pointer. The MFC InitApplication and ordinal-2621 calls inspected do not replace its derived vtable.
+This establishes the static object-identity chain: CRecoilApp at `0x004f3ca8` is stored in the MFC thread-state wrapper by the base constructor, and AfxWinMain retrieves that same pointer. The MFC InitApplication and ordinal-2621 calls inspected do not replace its derived vtable.
 
 Static prediction: if no intervening runtime write/patch occurs, first Recoil InitInstance reaches a purecall at `0x004429dc`. This is strong static evidence, not an execution trace. The runtime trace must capture immediately before that instruction:
 - ECX (expected `0x004f3ca8`).
