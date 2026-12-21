@@ -56,6 +56,9 @@ The probe writes a primary-surface framebuffer dump to `/tmp/recoil-frame.ppm`. 
 - Guest DirectDraw COM objects, surfaces, palettes, display mode, locking, blitting and flipping, with descriptor-size-aware legacy/extended capability fields and mask-aware 16-bit pixel conversion (including ARGB1555 and ARGB4444 layouts).
 - GDI DC/bitmap/font objects, PE bitmap resource loading, BitBlt/StretchBlt and text measurement.
 - Retail menu resource parsing, including classic popup label encoding.
+
+- A monotonic `WINMM!timeGetTime` provider for the retail intro-animation transition path. This supplies elapsed milliseconds; the guest animation/controller logic still determines when a screen transition occurs.
+
 - Framebuffer evidence export.
 
 ### Verified retail milestone
