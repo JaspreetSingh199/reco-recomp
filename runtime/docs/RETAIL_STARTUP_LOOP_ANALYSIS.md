@@ -782,3 +782,16 @@ After the `RecoilClass` single-instance check succeeds, `0x0042e520` builds a 40
 The BOOL return is tested at `0x0042e5cb). Zero exits at `0x0042e5cf); nonzero continues at `0x0042e5da), sets `0x004f3ed0), and eventually stores the embedded intro candidate at manager `+0xc4).
 
 The trace diagnostic is now `DEFAULT_SCREEN_CLASS_REGISTER` at `0x0042e5cb). It logs EAX plus the WNDCLASS address, style, WndProc, module instance, icon, cursor, background brush, class-name pointer, and candidate details. This separates the instance guard from actual class-registration failure. The ordinal mapping is sourced from the public MFC42 ordinal database: https://github.com/vivisect/vivisect/blob/master/PE/ordlookup/mfc42.py (ordinal 1232 = `AfxRegisterClass`).
+
+
+## WOLAPI Download COM activation path — separate from screen-manager proof
+
+The retail executable's `CoCreateInstance` call at `0x0043d180) uses CLSID `{BF6EA206-9E55-11D1-9DC6-006097C54321}` and writes the returned interface pointer to `0x00538574). The supplied `recoil-hklm.reg` maps this CLSID to ProgID `Download.Download` / `Download.Download.1`.
+
+The extracted `Westwood/wolapi.dll` from the supplied `Westwood.tar.gz` contains the matching embedded COM registration script with `InprocServer32=%MODULE%`, exports `DllGetClassObject`, `DllRegisterServer`, and `DllUnregisterServer`, and embeds a type library naming `Download Class`, `IDownload Interface`, and `DownloadFile`. This identifies the CoCreateInstance target as the bundled Westwood Online Download component. The IID at `0x004d1838` is passed to CoCreateInstance; its exact type-library association should be confirmed by parsing the typelib rather than guessed from the class name.
+
+The exported registry snapshot contains the ProgID mapping but no matching CLSID server-registration key. If it reflects the active Wine prefix, `wolapi.dll` may not have been registered. In that case CoCreateInstance can fail and the executable takes the fallback branch at `0x0043d193), loads two message strings, displays a MessageBox, and returns zero. Do not modify registry state until the runtime HRESULT confirms this path.
+
+If activation succeeds, the returned WOLAPI object is later called through vtable slot `+0x58` at `0x004401b8`. This call is on the WOLAPI object pointer stored at `0x00538574); it is not automatically the Recoil screen manager. The manager's own vtable slot `+0x58` happens to point to `0x0042e520), but only a matching runtime vtable/target would connect the two.
+
+The runtime trace names are `WOLAPI_DOWNLOAD_COM_CREATE_CALL/RETURN`, `WOLAPI_DOWNLOAD_COM_SUCCESS/FALLBACK`, and `WOLAPI_DOWNLOAD_VCALL/RETURN`. These record activation HRESULT, object pointer, vtable, manager-global equality, and the actual virtual target.
