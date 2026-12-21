@@ -5129,3 +5129,32 @@ Do not start a wholesale framework replacement based on README claims. Pin the e
 - CI remains disabled until 2027-01-01. Use `[skip ci]` on commits.
 - No claims of compilation, test success, or retail boot without actual local execution evidence.
 - Preserve local changes and the separate `reco-1999` research checkout.
+
+## Native guest DLL dependency linking hardening — 2026-12-21
+
+A source audit after the expanded upstream review found that the branch already had an explicit native PE32 guest-module path (boot-probe --module DLL=path), but its loader was not yet dependency-aware. It mapped modules in CLI order and only resolved the primary executable's imported exports. A supplied MFC42/MSVCRT/MSVCP50 set could therefore bind a dependent DLL's imports to fail-closed traps even when the dependency DLL was also supplied.
+
+Commits on runtime/v0-bootstrap:
+
+- ad366675cba3666916de4f2d5b814647cf502616 — derive a dependency order from each supplied PE32 module's import directory, rather than trusting CLI order. Reject duplicate normalized module names, cap the supplied module set at 256, and report dependency cycles/out-of-range graph edges.
+- 9cd62e72500700bed20e8dcc1193e90ce168b514 — refactor the graph walk into a pure helper and add tests for dependency-first ordering, cycles, and invalid dependency indices.
+- 21dc697a6ad0ad18f17fb552450e11b2b12405b7 — resolve native module imports against already-loaded dependency exports by exact name or ordinal; register the resulting guest VA as a native guest function or data address before binding the dependent module's IAT. Generalize primary executable export resolution to names and ordinals. When a native MSVCRT or MSVCP50 is explicitly supplied, do not pre-register the reduced bootstrap fallback for that same DLL, so real guest exports can own those identities.
+- 3884a6c81794e40cc34bc3071c4beac61df06dff — pass dependency state through the optional messages.dll side-load path and normalize MFC42 detection.
+- 99df3030a73f3c3885f509812be7e19f7232fba2 — add a regression test for registering a native guest export at its actual guest VA with the exact import identity.
+
+The loader now:
+1. Inspects supplied module imports and orders configured dependencies before dependents.
+2. Maps the dependency module at its PE preferred base.
+3. Resolves dependent imports from that already-mapped module's export table, including ordinal-only exports.
+4. Binds the dependent module's IAT only after those real exports are registered; unresolved imports remain explicit synthetic traps.
+5. Registers the current module's primary-EXE imports and named exports for the existing GetProcAddress model.
+6. Invokes native module process attach before the primary EXE entrypoint, as already implemented.
+
+Current deliberate limitations:
+- Forwarded exports are rejected; forwarder resolution is not implemented.
+- Cyclic native-module import graphs are rejected rather than handled with a two-phase map-all/resolve-all loader.
+- Only configured native modules plus the existing optional messages.dll side-load are mapped; this is not a general Windows loader.
+- The module dependency parser currently reads each supplied DLL once for ordering and again for loading. This is acceptable for the small bootstrap set but can be cleaned up later.
+- No native DLL process attach, MFC callback, or Recoil boot result has been executed in this environment.
+
+Validation status: source was re-fetched after each commit and the helper, dependency resolution path, conditional CRT fallback registration, all three loader call sites, and focused tests were inspected. No cargo fmt, compilation, tests, release build, local guest execution, or CI was run. Keep CI disabled until 2027-01-01. The next local validation should run cargo fmt --check, cargo test --all-targets, and cargo build --release, then test the exact retail MFC42/MSVCRT/MSVCP50 modules in dependency-unsorted CLI order to verify the loader sorts and links them correctly. Do not claim success until that trace is observed.
