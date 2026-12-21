@@ -38,3 +38,43 @@ Therefore the earlier count of 29 callback pointers was an off-by-one: the obser
 3. Map all 30 IChatEvent names to the 30 vtable slots and recover argument layouts, beginning with the final `0x00441a00` slot.
 4. Keep local boot-probe validation separate: confirm IAT binding and actual default single-player route behavior only after the user runs the runtime locally.
 
+
+
+### Observed callback slot addresses
+
+The 30 post-IUnknown entries are:
+
+| Index | Vtable offset | Target |
+|---:|---:|---:|
+| 0 | `+0x0c` | `0x0043f6b0` |
+| 1 | `+0x10` | `0x0043f830` |
+| 2 | `+0x14` | `0x0043fa70` |
+| 3 | `+0x18` | `0x0043fa90` |
+| 4 | `+0x1c` | `0x0043fde0` |
+| 5 | `+0x20` | `0x00441040` |
+| 6 | `+0x24` | `0x0043fe50` |
+| 7 | `+0x28` | `0x0043ff80` |
+| 8 | `+0x2c` | `0x004401d0` |
+| 9 | `+0x30` | `0x00441240` |
+| 10 | `+0x34` | `0x004411c0` |
+| 11 | `+0x38` | `0x00441200` |
+| 12 | `+0x3c` | `0x004402c0` |
+| 13 | `+0x40` | `0x00440c80` |
+| 14 | `+0x44` | `0x00440ce0` |
+| 15 | `+0x48` | `0x00440ef0` |
+| 16 | `+0x4c` | `0x00440f40` |
+| 17 | `+0x50` | `0x0043f9d0` |
+| 18 | `+0x54` | `0x00440a30` |
+| 19 | `+0x58` | `0x004407e0` |
+| 20 | `+0x5c` | `0x004404c0` |
+| 21 | `+0x60` | `0x00441480` |
+| 22 | `+0x64` | `0x00441250` |
+| 23 | `+0x68` | `0x00440e10` |
+| 24 | `+0x6c` | `0x00440d90` |
+| 25 | `+0x70` | `0x00440d40` |
+| 26 | `+0x74` | `0x00441260` |
+| 27 | `+0x78` | `0x00441350` |
+| 28 | `+0x7c` | `0x004412c0` |
+| 29 | `+0x80` | `0x00441a00` |
+
+The index is zero-based within the callback region only. This table records observed vtable targets; it does not yet assign method names or parameter signatures.
