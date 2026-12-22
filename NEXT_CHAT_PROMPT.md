@@ -6761,3 +6761,18 @@ Started implementation on `runtime/v0-bootstrap`, preserving the existing Rust i
 - Next: audit remaining operand-size-sensitive opcode families and build coverage matrix, then validate this batch locally. Keep manager-loop diagnosis separate.
 
 Same branch `runtime/v0-bootstrap`; never touch `main`. No CI until 2027-01-01; use `[skip ci]`. Preserve existing history and local changes.
+
+
+---
+
+## Pinned x86 reference inventory — 2026-12-22
+
+- Pinned `sp00nznet/pcrecomp` at commit `5c61db4c98cded9c79acb5ff98dea9b907527f4b`.
+- Inspected `tools/lift/lift32.py` (blob `3ace1080ea9fb9a77ea353264b6f0e3b786dde8b`) and confirmed its MIT licence.
+- Added `runtime/docs/X86_REFERENCE_INSTRUCTION_INVENTORY.md`: 145 distinct mnemonic names extracted from explicit mnemonic-equality dispatch conditions, grouped into integer/data, stack/control/string, x87 and system/I/O families.
+- Important: 145 is a source-inventory count, **not** verified 1:1 semantic coverage. Every handler and operand form still needs comparison with Rust and tests. Generic/helper handling may add coverage beyond explicit mnemonic equality checks.
+- The pcrecomp lifter's generated-C architecture remains excluded. Port observable semantics into our existing Rust interpreter only.
+- Plan updated at `runtime/docs/X86_ENGINE_REWRITE_PLAN.md`.
+- Previous Rust semantic batch remains unvalidated locally; no cargo tests/build/fmt were run in this session.
+
+Next: inspect the pinned reference handler bodies family by family, map all operand forms to Rust, and implement/test actual gaps. Continue on `runtime/v0-bootstrap`; no CI until 2027-01-01; never touch `main`.
