@@ -8950,6 +8950,18 @@ mod tests {
     }
 
     #[test]
+    fn x87_environment_16_bit_layout_preserves_full_code_selector() {
+        let mut fpu = FpuState::default();
+        fpu.instruction_selector = 0x002b;
+        fpu.opcode = 0x0234;
+        let bytes = fpu.encode_environment(true);
+        let mut restored = FpuState::default();
+        restored.decode_environment(&bytes, true).unwrap();
+        assert_eq!(restored.instruction_selector, 0x002b);
+        assert_eq!(restored.opcode, 0);
+    }
+
+    #[test]
     fn stdcall_provider_cleans_its_stack_arguments() {
         let mut mapped = dispatch_image(0x7ffe_0128);
         let mut registry = GuestCallRegistry::new();
