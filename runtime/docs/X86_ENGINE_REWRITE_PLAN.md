@@ -346,3 +346,30 @@ These are source-level tests and are not executed in this environment. Far CALL/
 
 ### Validation
 - No local cargo fmt, cargo test or build was executed during this session. All tests remain unverified.
+
+
+## Progress update — remaining x86 work (2026-12-22)
+
+This is an evidence-based implementation tracker, not a claim of full 80386 compliance. Percentages represent completion of the listed sub-work items in this plan, not a percentage of all possible x86 encodings.
+
+| Workstream | Completed items | Planned items | Progress |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 2 | 8 | 25% |
+| x87 fidelity | 4 | 10 | 40% |
+| Integer/system coverage audit | 0 | 6 | 0% |
+| Differential testing | 1 | 5 | 20% |
+| **Total** | **7** | **29** | **24%** |
+
+### Newly implemented x87 forms
+- D9 E5 FXAM: basic classification into C3/C2/C0 and sign C1.
+- DB E2 FNCLEX: clears x87 exception/status summary bits.
+- DB E3 FNINIT: resets control/status/TOP and marks all physical registers empty.
+- DF E0 FNSTSW AX: copies x87 status word into AX, preserving upper EAX.
+- FXCH now swaps physical register tags along with register values.
+- Tests: `x87_fninit_resets_control_status_top_and_tags`, `x87_fnstsw_ax_and_fnclex_update_expected_state`.
+
+### Explicit remaining gaps
+- Segmentation: selectors and hidden caches, segment load validation, descriptor table instructions connected to CPU state, effective-address segmentation, access/privilege checks, #GP/#SS/#NP/#TS/#PF distinctions, far control transfers.
+- x87: true 80-bit storage/arithmetic, complete D8–DF form matrix, exact exception masks/traps and deferred exceptions, BCD/integer conversion edge cases, environment/state save/restore, FCOMI/FUCOMI and conditional moves.
+- Integer/system: full inventory-to-handler audit, system/descriptor instruction semantics and privilege faults, undocumented/undefined behaviour policy, prefix/address-size completeness.
+- Differential testing: reference-side executable adapter, stable state serialization, compare all GPRs/EIP/EFLAGS/segments/FPU/memory/stack, reproducible mismatch minimization.
