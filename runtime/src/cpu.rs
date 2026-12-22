@@ -342,6 +342,68 @@ impl SegmentDescriptor {
     fn default_32_bit(self) -> bool { self.flags & 0x04 != 0 }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SegmentLoadKind {
+    Data,
+    Stack,
+    Code,
+}
+
+fn validate_segment_load(
+    selector: u16,
+    descriptor: SegmentDescriptor,
+    cpl: u8,
+    kind: SegmentLoadKind,
+) -> Result<(), String> {
+    if selector & 0xfffc == 0 {
+        return match kind {
+            SegmentLoadKind::Data => Ok(()),
+            SegmentLoadKind::Stack => Err("null selector cannot be loaded into SS".into()),
+            SegmentLoadKind::Code => Err("null selector cannot be loaded into CS".into()),
+        };
+    }
+    if !descriptor.present() {
+        return Err("segment not present (#NP/#SS)".into());
+    }
+    if !descriptor.is_code_or_data() {
+        return Err("system descriptor cannot be loaded as a segment".into());
+    }
+    let rpl = (selector & 3) as u8;
+    match kind {
+        SegmentLoadKind::Stack => {
+            if descriptor.executable() || !descriptor.writable() {
+                return Err("SS requires writable data segment".into());
+            }
+            if descriptor.dpl() != cpl || rpl != cpl {
+                return Err("SS selector RPL and descriptor DPL must equal CPL".into());
+            }
+        }
+        SegmentLoadKind::Data => {
+            if descriptor.executable() && !descriptor.readable() {
+                return Err("unreadable code segment cannot be loaded as data".into());
+            }
+            let conforming_code = descriptor.executable() && descriptor.access & 0x04 != 0;
+            if !conforming_code && cpl.max(rpl) > descriptor.dpl() {
+                return Err("data segment privilege check failed (#GP)".into());
+            }
+        }
+        SegmentLoadKind::Code => {
+            if !descriptor.executable() {
+                return Err("CS requires executable code segment".into());
+            }
+            let conforming = descriptor.access & 0x04 != 0;
+            if conforming {
+                if descriptor.dpl() > cpl {
+                    return Err("conforming code DPL exceeds CPL".into());
+                }
+            } else if descriptor.dpl() != cpl || rpl > cpl {
+                return Err("non-conforming code privilege check failed (#GP)".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct DescriptorTableRegister {
     base: u32,
@@ -8096,6 +8158,20 @@ mod tests {
         cpu.state.eax = 0xabcd_0000;
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.eax, 0xabcd_0011);
+    }
+
+    #[test]
+    fn segment_load_validation_checks_null_present_type_and_privilege() {
+        let data = SegmentDescriptor::decode([0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        let ring3_data = SegmentDescriptor::decode([0xff, 0xff, 0, 0, 0, 0xf2, 0xcf, 0]);
+        let code = SegmentDescriptor::decode([0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]);
+
+        assert!(validate_segment_load(0, data, 3, SegmentLoadKind::Data).is_ok());
+        assert!(validate_segment_load(0, data, 3, SegmentLoadKind::Stack).is_err());
+        assert!(validate_segment_load(0x23, ring3_data, 3, SegmentLoadKind::Stack).is_ok());
+        assert!(validate_segment_load(0x1b, ring3_data, 3, SegmentLoadKind::Data).is_ok());
+        assert!(validate_segment_load(0x1b, code, 3, SegmentLoadKind::Code).is_ok());
+        assert!(validate_segment_load(0x0b, data, 3, SegmentLoadKind::Code).is_err());
     }
 
     #[test]
