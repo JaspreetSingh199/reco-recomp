@@ -7135,3 +7135,14 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Updated tracker: segmentation 24/29 (5 left), x87 tracked subset 11/11 (0 left), integer/system 2/6 (4 left), differential 1/5 (4 left), overall 38/51 (13 left, 74%). Delta +1 completed task; denominator +1, remaining unchanged.
 - No Cargo fmt/test/build run; no CI triggered. New tests committed but unverified.
 - Next: task gate and TSS transition semantics, protected-mode exception delivery, remaining integer/system coverage, and executable differential runner. Keep tracker scope narrow and don't claim full protected-mode implementation.
+
+### Full-width LDTR limit — 2026-12-22
+
+- Changed `LocalDescriptorTableRegister.limit` from u16 to u32.
+- LLDT now preserves `SegmentDescriptor.effective_limit` without truncating granular descriptors to 0xffff.
+- LDT selector resolution now uses the full cached 32-bit limit.
+- Added test `lldt_preserves_granular_20_bit_limit` (granular effective limit 0x12345fff).
+- Commit: `778faf4d`.
+- Tracker: segmentation 25/30 (5 left), x87 tracked subset 11/11 (0 left), integer/system 2/6 (4 left), differential 1/5 (4 left), overall 39/52 (13 left, 75%). Delta +1 completed correctness subtask; denominator +1 and remaining unchanged.
+- No Cargo fmt/test/build run; no CI triggered. Test is committed but unverified.
+- Remaining protected-mode gaps: task switching/TSS state save-restore, task/call gates, privilege stack transitions, LSS interrupt shadow and architectural exception delivery. Continue differential runner work and reference-driven instruction audit. Keep Rust interpreter architecture.
