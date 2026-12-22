@@ -6867,3 +6867,13 @@ Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaini
 - CPU commits: `7d99352` (implementation/test), `86b2f6d` (test address correction).
 - Also added `66 40–4F` INC/DEC, `66 8D` LEA, and 16-bit register/memory ALU forms. CPU commits `a0f1591`, `86252d1`.
 - Plan and reference inventory updated. No local cargo fmt/test/build or CI was run; all tests remain pending.
+
+### Segment-prefix and x87 comparison batch — 2026-12-22
+
+- Segment-prefix scanner now accepts ES/CS/SS/DS/FS/GS override bytes. Only FS has a non-zero base (TEB); all other segments remain flat zero-base. This does **not** implement segment selectors, descriptors, limits or protected-mode fault semantics.
+- MOVS/LODS/CMPS now apply FS base to ESI source addresses; ES destinations remain flat. Test: `fs_override_applies_to_movs_source_but_not_es_destination`.
+- Fixed x87 DA/DE integer memory arithmetic to avoid reading memory for register forms; DA uses signed dword, DE signed word.
+- x87 FIST/FISTP word/dword and qword stores now use control-word rounding. Tests: `x87_fimul_dword_integer_uses_signed_memory_operand`, `x87_fistp_obeys_control_word_rounding_mode`.
+- CPU commits: `3a4f0ba` (x87 DA/DE and string FS semantics), `16deec6` (regression tests), `6323608` (x87 FIST rounding).
+- Updated rewrite plan and reference inventory. No local cargo fmt/test/build or CI run.
+- Next work: selector state and MOV Sreg semantics only after deciding how to represent segment bases/limits; complete x87 form matrix and exception model; 16-bit near control-flow requires explicit CS base/IP semantics; then build differential harness against pinned upstream/recomp reference. Do not claim these areas complete.
