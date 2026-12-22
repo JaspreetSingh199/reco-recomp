@@ -4273,6 +4273,23 @@ fn resolve_avi_asset(
     None
 }
 
+fn menu_trace_enabled() -> bool {
+    std::env::var_os("RECOIL_MENU_TRACE").is_some()
+}
+
+fn menu_snapshot(menu: &Menu) -> String {
+    menu.items
+        .iter()
+        .map(|item| {
+            format!(
+                "id={:#06x},flags={:#06x},submenu={:?},text={:?}",
+                item.id, item.flags, item.submenu, item.text
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
 fn window_trace_enabled() -> bool {
     std::env::var_os("RECOIL_WINDOW_TRACE").is_some()
 }
@@ -8189,7 +8206,14 @@ impl GuestCallRegistry {
                 )?;
                 let handle = crt.next_menu_handle;
                 crt.next_menu_handle = crt.next_menu_handle.saturating_add(4);
-                crt.menus.insert(handle, Menu { items });
+                let menu = Menu { items };
+                if menu_trace_enabled() {
+                    eprintln!(
+                        "MENU_LOAD handle={handle:#010x} module={base:#010x} resource={key:?} items={}",
+                        menu_snapshot(&menu)
+                    );
+                }
+                crt.menus.insert(handle, menu);
                 Ok(ProviderReturn::U32(handle))
             }
             InternalProvider::UserSetMenu => {
@@ -8202,6 +8226,12 @@ impl GuestCallRegistry {
                     return Ok(ProviderReturn::U32(0));
                 }
                 crt.window_menu.insert(hwnd, menu);
+                if menu_trace_enabled() {
+                    let snapshot = crt.menus.get(&menu).map(menu_snapshot).unwrap_or_default();
+                    eprintln!(
+                        "MENU_SET hwnd={hwnd:#010x} menu={menu:#010x} items={snapshot}"
+                    );
+                }
                 Ok(ProviderReturn::U32(1))
             }
             InternalProvider::UserRemoveMenu => {
@@ -8211,32 +8241,43 @@ impl GuestCallRegistry {
                 let Some(menu) = crt.menus.get_mut(&menu_handle) else {
                     return Ok(ProviderReturn::U32(0));
                 };
-                let removed = if flags & MF_BYPOSITION != 0 {
+                let removed_item = if flags & MF_BYPOSITION != 0 {
                     let index = item as usize;
-                    if index < menu.items.len() {
-                        menu.items.remove(index);
-                        true
-                    } else {
-                        false
-                    }
+                    (index < menu.items.len()).then(|| menu.items.remove(index))
                 } else if let Some(index) = menu.items.iter().position(|entry| entry.id == item) {
-                    menu.items.remove(index);
-                    true
+                    Some(menu.items.remove(index))
                 } else {
-                    false
+                    None
                 };
-                Ok(ProviderReturn::U32(u32::from(removed)))
+                if menu_trace_enabled() {
+                    eprintln!(
+                        "MENU_REMOVE caller={:#010x} menu={menu_handle:#010x} item={item:#010x} flags={flags:#010x} removed={removed_item:?} remaining={}",
+                        frame.return_address,
+                        menu_snapshot(menu)
+                    );
+                }
+                Ok(ProviderReturn::U32(u32::from(removed_item.is_some())))
             }
             InternalProvider::UserGetSubMenu => {
                 let menu_handle = frame.arguments[0];
                 let position = frame.arguments[1] as usize;
-                let result = crt
+                let selected = crt
                     .menus
                     .get(&menu_handle)
                     .and_then(|menu| menu.items.get(position))
+                    .cloned();
+                let result = selected
+                    .as_ref()
                     .and_then(|item| item.submenu)
                     .filter(|submenu| crt.menus.contains_key(submenu))
                     .unwrap_or(0);
+                if menu_trace_enabled() {
+                    let submenu = crt.menus.get(&result).map(menu_snapshot).unwrap_or_default();
+                    eprintln!(
+                        "MENU_GET_SUBMENU caller={:#010x} menu={menu_handle:#010x} position={position} selected={selected:?} result={result:#010x} submenu_items={submenu}",
+                        frame.return_address
+                    );
+                }
                 Ok(ProviderReturn::U32(result))
             }
             InternalProvider::UserCheckMenuItem => {
