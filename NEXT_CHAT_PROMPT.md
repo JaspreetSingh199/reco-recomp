@@ -7015,3 +7015,17 @@ Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaini
 - Caveat: no Cargo compile/test run in this environment. Review the exact fault ordering (accessed bit is set during descriptor load before far target offset check) and run tests locally before relying on it.
 - Remaining: LDT/LDTR, call/task gates, TSS and privilege stack switches, complete conforming code semantics, precise IDT-dispatched guest exceptions, complete SS wrap/special memory audit; x87 80-bit and exception behaviour; integer/system reference audit; executable reference differential harness.
 - Updated checklist: segmentation/control transfer 19/25=76%, x87 4/10=40%, integer/system 1/6=17%, differential 1/5=20%; overall 25/46=54%. Delta +1 completed item. Checklist only, not x86 compatibility.
+
+### x87 environment subset — 2026-12-22
+
+- Implemented D9 /4 FLDENV and D9 /6 FNSTENV for currently modelled control/status/tag fields.
+- Added physical tag-word decode and stack-depth reconstruction.
+- Added 14-byte (16-bit operand size) and 28-byte (32-bit operand size) environment layouts.
+- FNSTENV masks all six x87 exceptions after storing.
+- Routed environment accesses through mapped guest-memory read/write helpers.
+- Tests: `x87_environment_store_and_load_preserve_control_status_and_tags`, `x87_environment_16_bit_layout_is_fourteen_bytes`.
+- Commits: `90f68d07` (environment forms and tests), `cc562fe8` (mapped guest memory access).
+- Important limitation: x87 instruction/data pointers, selectors and opcode fields are not tracked and are zeroed/ignored. This is not a complete architectural environment image. x87 remains f64-backed; 80-bit extended precision, precise pending exceptions and complete D8–DF forms remain.
+- Progress now tracks smaller tasks: segmentation 19/25; x87 6/12; integer/system 1/6; differential 1/5; overall 27/48=56%. Delta +2 small tasks. Expanded denominator means total remaining remains 21; x87 remaining is 6 in the newly decomposed plan. Checklist only, not ISA compatibility.
+- No Cargo tests/build run; no CI triggered. The new tests are unverified.
+- Next: add x87 instruction/data pointer tracking and complete environment fields; then 80-bit representation and conversion; audit remaining D8–DF forms and exception semantics. In parallel, add remaining system descriptor operations and executable pinned-reference runner.
