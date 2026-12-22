@@ -432,8 +432,24 @@ impl FpuState {
         Ok(())
     }
 
+    fn raise_stack_fault(&mut self, overflow: bool) {
+        // x87 invalid-operation and stack-fault status bits. C1 distinguishes
+        // overflow (1) from underflow (0); ES/B are set when invalid is unmasked.
+        self.status_word |= 1 << 0;
+        self.status_word |= 1 << 6;
+        if overflow {
+            self.status_word |= 1 << 9;
+        } else {
+            self.status_word &= !(1 << 9);
+        }
+        if self.control_word & 1 == 0 {
+            self.status_word |= (1 << 7) | (1 << 15);
+        }
+    }
+
     fn push(&mut self, value: f64) -> Result<(), String> {
         if self.depth >= 8 {
+            self.raise_stack_fault(true);
             return Err("x87 stack overflow".into());
         }
         self.top = (self.top + 7) & 7;
@@ -446,6 +462,7 @@ impl FpuState {
 
     fn pop(&mut self) -> Result<f64, String> {
         if self.depth == 0 {
+            self.raise_stack_fault(false);
             return Err("x87 stack underflow".into());
         }
         let value = self.regs[usize::from(self.top)];
@@ -7926,6 +7943,24 @@ mod tests {
             DescriptorTableRegister::decode(register.encode()),
             register
         );
+    }
+
+    #[test]
+    fn x87_stack_fault_sets_invalid_and_stack_fault_status_bits() {
+        let mut fpu = FpuState::default();
+        for value in 0..8 {
+            fpu.push(value as f64).unwrap();
+        }
+        assert!(fpu.push(9.0).is_err());
+        assert_ne!(fpu.status_word & (1 << 0), 0);
+        assert_ne!(fpu.status_word & (1 << 6), 0);
+        assert_ne!(fpu.status_word & (1 << 9), 0);
+
+        let mut empty = FpuState::default();
+        assert!(empty.pop().is_err());
+        assert_ne!(empty.status_word & (1 << 0), 0);
+        assert_ne!(empty.status_word & (1 << 6), 0);
+        assert_eq!(empty.status_word & (1 << 9), 0);
     }
 
     #[test]
