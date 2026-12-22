@@ -156,12 +156,63 @@ def readonly_repo_snapshot(workspace: Path) -> dict[str,Any]:
     }
 
 
+def runtime_bootstrap_audit(workspace: Path) -> dict[str,Any]:
+    """Collect bounded source evidence for a Recoil bootstrap audit."""
+    specs = {
+        "source_inventory": ["/usr/bin/git", "ls-files", "--", "runtime/src", "runtime/docs"],
+        "runtime_source_matches": [
+            "/usr/bin/git", "grep", "-n", "--max-count=20", "-E",
+            "fn main|fn [A-Za-z0-9_]*(init|initialize|initialise)|DllMain|CRT|MFC|LoadLibrary|GetProcAddress|entrypoint|entry_point",
+            "--", "runtime/src",
+        ],
+        "runtime_documentation_matches": [
+            "/usr/bin/git", "grep", "-n", "--max-count=20", "-i", "-E",
+            "CRT|MFC|DllMain|entry.?point|initiali[sz]ation|bootstrap|application callback",
+            "--", "runtime/docs",
+        ],
+    }
+    results: dict[str,Any] = {}
+    for name, argv in specs.items():
+        try:
+            completed = run_readonly(workspace, argv, timeout=30)
+            results[name] = {
+                "exit_code": completed.returncode,
+                "output": completed.stdout[-MAX_OUTPUT:],
+            }
+        except Exception as exc:
+            raise BridgeError(
+                f"Sandbox audit operation {name} failed: {type(exc).__name__}: {str(exc)[:1000]}"
+            ) from exc
+        allowed = {0, 1} if name.endswith("_matches") else {0}
+        if results[name]["exit_code"] not in allowed:
+            raise BridgeError(
+                f"Sandbox audit operation {name} returned "
+                f"{results[name]['exit_code']}: {results[name]['output'][:1000]}"
+            )
+    return {
+        "schema_version": 1,
+        "probe": "runtime_bootstrap_audit",
+        "repository_scope": ["runtime/src", "runtime/docs"],
+        "method": "fixed git inventory and bounded keyword searches",
+        "interpretation": "Raw source/documentation evidence only; matches do not prove runtime reachability or successful initialization.",
+        "evidence": results,
+        "suggested_review": [
+            "Trace the executable entrypoint into the runtime startup path.",
+            "Separate implemented loader stages from documented or searched-but-unverified stages.",
+            "Trace CRT initialization, MFC initialization, and the first Recoil application callback using call-site evidence.",
+            "Choose one smallest missing transition for the next implementation task.",
+        ],
+    }
+
+
 def execute_task(task: dict[str,Any], workspace: Path) -> dict[str,Any]:
     """Dispatch validated tasks to fixed implementations; never accept issue argv."""
     if task["task"] == "connectivity_probe":
         return probe(workspace)
     if task["task"] == "readonly_repo_snapshot":
         return readonly_repo_snapshot(workspace)
+    if task["task"] == "runtime_bootstrap_audit":
+        return runtime_bootstrap_audit(workspace)
     raise BridgeError("Unsupported task type")
 
 def parse_task(body: str) -> dict[str,Any]:
@@ -174,8 +225,8 @@ def parse_task(body: str) -> dict[str,Any]:
         raise BridgeError(f"Task JSON invalid: {exc}") from exc
     if not isinstance(task,dict) or set(task)!={"schema_version","task","task_id"}:
         raise BridgeError("Task envelope has unknown or missing fields")
-    if task["schema_version"] != 1 or task["task"] not in {"connectivity_probe", "readonly_repo_snapshot"}:
-        raise BridgeError("Only schema v1 connectivity_probe and readonly_repo_snapshot are supported")
+    if task["schema_version"] != 1 or task["task"] not in {"connectivity_probe", "readonly_repo_snapshot", "runtime_bootstrap_audit"}:
+        raise BridgeError("Only schema v1 connectivity_probe, readonly_repo_snapshot, and runtime_bootstrap_audit are supported")
     if not isinstance(task["task_id"],str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}",task["task_id"]):
         raise BridgeError("task_id must be 8-64 safe identifier characters")
     return task
