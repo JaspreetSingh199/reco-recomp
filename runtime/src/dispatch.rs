@@ -10285,7 +10285,8 @@ impl GuestCallRegistry {
                 let exists = resolved_path.is_some();
                 let error = if exists { AVIERR_UNSUPPORTED } else { AVIERR_FILEOPEN };
                 if std::env::var_os("RECOIL_AVI_TRACE").is_some() {
-                    let fourcc = String::from_utf8_lossy(&stream_type.to_le_bytes());
+                    let stream_type_bytes = stream_type.to_le_bytes();
+                    let fourcc = String::from_utf8_lossy(&stream_type_bytes);
                     eprintln!(
                         "AVI_STREAM_OPEN_UNAVAILABLE path={path:?} resolved={:?} type={fourcc:?} exists={} mode={:#x} result={error:#010x}",
                         resolved_path.as_ref().map(|resolved| resolved.display().to_string()),
@@ -12696,6 +12697,7 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::injected_command_tests::DdrawTestIo;
 
     fn registry() -> GuestCallRegistry {
         let mut registry = GuestCallRegistry::new();
@@ -16527,14 +16529,14 @@ mod injected_command_tests {
     }
 
     #[derive(Default)]
-    struct DdrawTestIo {
+    pub(super) struct DdrawTestIo {
         memory: Vec<u8>,
         next_allocation: u32,
-        allocations: BTreeMap<u32, u32>,
+        pub(super) allocations: BTreeMap<u32, u32>,
     }
 
     impl DdrawTestIo {
-        fn new(size: usize) -> Self {
+        pub(super) fn new(size: usize) -> Self {
             Self {
                 memory: vec![0; size],
                 next_allocation: size as u32,
