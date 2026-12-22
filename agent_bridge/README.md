@@ -133,10 +133,10 @@ The probe does not use network access except for the worker's GitHub relay calls
 
 ## Validation status
 
-- Previous worker syntax compilation and 11 unit tests passed on Bessy. The newly added sandbox-dispatch tests still require local execution.
+- Worker syntax compilation and all 14 unit tests passed on Bessy after the sandbox-dispatch integration.
 - The live GitHub relay and connectivity probe completed on Bessy.
 - The standalone Bubblewrap runner passed live filesystem, host-home visibility, and network-isolation checks on Bessy.
-- The new `readonly_repo_snapshot` worker integration has been committed but has not yet been tested on Bessy or dispatched through GitHub.
+- The new `readonly_repo_snapshot` operation was executed locally on Bessy through the worker dispatcher. It returned branch `runtime/v0-bootstrap`, HEAD `6dc9b37951eaf522203e3d9578811fef4f1ec98e`, clean status, and successful exit codes for all three sandboxed Git commands. No GitHub issue dispatch has been performed for this new task yet.
 - The systemd unit is a template; installation and service operation have not yet been verified.
 
 ## Next milestones
