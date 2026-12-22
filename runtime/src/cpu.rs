@@ -2538,6 +2538,7 @@ impl Cpu {
         operand_override: bool,
         rep_prefix: Option<u8>,
         start: u32,
+        fs_override: bool,
     ) -> Result<(), String> {
         let width = match opcode {
             0xa4 | 0xaa | 0xac | 0xae | 0xa6 => 1usize,
@@ -2576,30 +2577,26 @@ impl Cpu {
                         self.state.eax
                     };
                     let destination = self.state.edi;
-                    self.write_mem(mapped, destination, width, value)?;
+                    let linear = self.es.check(destination, width, true, false)?;
+                    self.write_mem(mapped, linear, width, value)?;
                     self.state.edi = step_pointer(destination, decrement);
                 }
                 0xa4 | 0xa5 => {
                     let source = self.state.esi;
-                    let source = if fs_override {
-                        source.wrapping_add(self.state.fs_base)
-                    } else {
-                        source
-                    };
-                    let value = self.read_mem(mapped, source, width)?;
+                    let source_cache = if fs_override { self.fs } else { self.ds };
+                    let source_linear = source_cache.check(source, width, false, false)?;
+                    let value = self.read_mem(mapped, source_linear, width)?;
                     let destination = self.state.edi;
-                    self.write_mem(mapped, destination, width, value)?;
+                    let destination_linear = self.es.check(destination, width, true, false)?;
+                    self.write_mem(mapped, destination_linear, width, value)?;
                     self.state.esi = step_pointer(source, decrement);
                     self.state.edi = step_pointer(destination, decrement);
                 }
                 0xac | 0xad => {
                     let source = self.state.esi;
-                    let source = if fs_override {
-                        source.wrapping_add(self.state.fs_base)
-                    } else {
-                        source
-                    };
-                    let value = self.read_mem(mapped, source, width)?;
+                    let source_cache = if fs_override { self.fs } else { self.ds };
+                    let source_linear = source_cache.check(source, width, false, false)?;
+                    let value = self.read_mem(mapped, source_linear, width)?;
                     match width {
                         1 => self.state.eax = (self.state.eax & !0xff) | (value & 0xff),
                         2 => self.state.eax = (self.state.eax & !0xffff) | (value & 0xffff),
@@ -2614,7 +2611,8 @@ impl Cpu {
                         _ => self.state.eax,
                     };
                     let destination = self.state.edi;
-                    let rhs = self.read_mem(mapped, destination, width)?;
+                    let destination_linear = self.es.check(destination, width, false, false)?;
+                    let rhs = self.read_mem(mapped, destination_linear, width)?;
                     let carry = self.state.eflags & FLAG_CF != 0;
                     let (_, flags) = Self::compute_alu(5, lhs, rhs, bits, carry);
                     self.apply_flags(flags);
@@ -2622,14 +2620,12 @@ impl Cpu {
                 }
                 0xa6 | 0xa7 => {
                     let source = self.state.esi;
-                    let source = if fs_override {
-                        source.wrapping_add(self.state.fs_base)
-                    } else {
-                        source
-                    };
+                    let source_cache = if fs_override { self.fs } else { self.ds };
+                    let source_linear = source_cache.check(source, width, false, false)?;
                     let destination = self.state.edi;
-                    let lhs = self.read_mem(mapped, source, width)?;
-                    let rhs = self.read_mem(mapped, destination, width)?;
+                    let destination_linear = self.es.check(destination, width, false, false)?;
+                    let lhs = self.read_mem(mapped, source_linear, width)?;
+                    let rhs = self.read_mem(mapped, destination_linear, width)?;
                     let carry = self.state.eflags & FLAG_CF != 0;
                     let (_, flags) = Self::compute_alu(5, lhs, rhs, bits, carry);
                     self.apply_flags(flags);
@@ -2907,7 +2903,7 @@ impl Cpu {
                 self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
             }
             0xa4 | 0xa5 | 0xa6 | 0xa7 | 0xaa | 0xab | 0xac | 0xad | 0xae | 0xaf => {
-                self.exec_string_op(mapped, opcode, operand_override, rep_prefix, start)?;
+                self.exec_string_op(mapped, opcode, operand_override, rep_prefix, start, fs_override)?;
                 self.state.eip = next;
             }
             0x90 => {
