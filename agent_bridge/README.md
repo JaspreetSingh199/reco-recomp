@@ -114,11 +114,19 @@ The worker checks the issue author against `RECO_GITHUB_ALLOWED_AUTHOR`, validat
 
 The probe does not use network access except for the worker's GitHub relay calls. It does not access the Wine prefix.
 
+## Validation status
+
+- Worker syntax compilation and the `agent_bridge` unit-test suite have been run locally by the operator and passed.
+- The one-shot GitHub authentication/poll has not yet been run.
+- No live task has been dispatched and no Bessy connectivity report has been received.
+- The systemd unit is a template; installation and service operation have not yet been verified.
+
 ## Next milestones
 
-1. Add unit tests and a one-shot task dispatch test.
-2. Add a systemd user service and operational logging.
-3. Add rootless bubblewrap isolation and validate the exact mount/network policy.
-4. Add read-only repository investigation tasks.
-5. Add controlled build/test execution.
-6. Only then integrate OpenCode for model-driven tasks with policy-enforced approvals.
+1. Run the one-shot GitHub poll and verify authentication without dispatching a task.
+2. Verify the configured GitHub author login and repository-scoped token permissions.
+3. Dispatch one harmless connectivity probe and independently inspect the returned report.
+4. Add rootless bubblewrap isolation and validate the exact mount/network policy.
+5. Add read-only repository investigation tasks.
+6. Add controlled build/test execution.
+7. Only then integrate OpenCode for model-driven tasks with policy-enforced approvals.
