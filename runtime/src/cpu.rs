@@ -7616,6 +7616,41 @@ mod tests {
     }
 
     #[test]
+    fn fs_override_applies_to_movs_source_but_not_es_destination() {
+        let mut mapped = image(&[0x64, 0xa4]); // movsb fs:[esi] -> es:[edi]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let source_offset = 0x120u32;
+        let destination = 0x7fff_ee00u32;
+        cpu.memory
+            .write_slice(cpu.state.fs_base + source_offset, &[0x5a])
+            .unwrap();
+        cpu.memory.write_slice(destination, &[0]).unwrap();
+        cpu.state.esi = source_offset;
+        cpu.state.edi = destination;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.memory.read_slice(destination, 1).unwrap(), &[0x5a]);
+        assert_eq!(cpu.state.esi, source_offset + 1);
+        assert_eq!(cpu.state.edi, destination + 1);
+        assert_eq!(cpu.state.eip, 0x0040_1002);
+    }
+
+    #[test]
+    fn x87_fimul_dword_integer_uses_signed_memory_operand() {
+        // FLD m32real; FIMUL m32int; FSTP m32real.
+        let mut mapped = image(&[0xd9, 0x00, 0xda, 0x08, 0xd9, 0x18]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let address = 0x7fff_ee00u32;
+        cpu.state.eax = address;
+        cpu.memory.write_u32(address, 1.5f32.to_bits()).unwrap();
+        cpu.memory.write_u32(address + 4, 4).unwrap();
+
+        assert_eq!(cpu.run(&mut mapped, 3).unwrap(), StopReason::StepLimit);
+        assert_eq!(f32::from_bits(cpu.memory.read_u32(address).unwrap()), 6.0);
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+    }
+
+    #[test]
     fn stdcall_provider_cleans_its_stack_arguments() {
         let mut mapped = dispatch_image(0x7ffe_0128);
         let mut registry = GuestCallRegistry::new();
