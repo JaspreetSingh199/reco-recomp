@@ -103,7 +103,7 @@ The separate `agent_bridge/sandbox.py` module builds a fixed Bubblewrap invocati
 - The command must use an absolute executable path and is passed as an argument vector, never through a shell.
 - Startup errors and timeouts fail closed.
 
-This is only a command builder/runner library at this stage. It is not wired into the GitHub worker, has not been run on Bessy, and does not launch OpenCode. Unit tests cover argument construction and validation, but they do not prove kernel namespace or mount enforcement. The next local validation must execute a harmless command (for example `/usr/bin/true` or `/usr/bin/id`) through Bubblewrap and verify that network, home, and write access are unavailable before integrating it into task dispatch.
+This remains a command builder/runner library; it is not wired into the GitHub worker and does not launch OpenCode. The operator has now executed it on Bessy and verified: `/usr/bin/id` succeeds; writing under `/workspace` fails with `Read-only file system`; the host checkout remains untouched; `/home/jaspreets` is not visible; `/workspace` is visible; `/proc/net/route` contains no routes; and a TCP connection attempt to `1.1.1.1:53` returns `101` (network unreachable). These are live enforcement checks of the runner on Bessy, not merely argv/unit-test checks. They do not prove the GitHub worker is confined, because the worker has not yet been wired to this runner. The next step is a separately scoped integration design and tests; do not start OpenCode or add write-capable task types yet.
 
 The first sandbox is intentionally read-only. A separate, explicitly approved writable-worktree policy will be required later; do not change this runner to mount a repository read/write.
 
