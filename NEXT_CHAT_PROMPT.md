@@ -5816,3 +5816,25 @@ Then proceed in this order:
 ### Evidence discipline
 
 The merge commit's 184-test result is recorded as commit-authored evidence. The post-merge audit above is static source inspection plus GitHub branch/commit inspection; no local compile, test, release build, or retail runtime probe was executed during this audit. Keep those evidence categories separate.
+
+
+## Installer MFC42 import follow-up — 2026-12-22
+
+The user inspected the installer-extracted `$HOME/Recoil_Extract/msvc_dlls/mfc42.dll`:
+
+- `objdump -p` again confirms IAT RVA `0x000CF06C`, ordinal `0x0042`, symbol `_EH_prolog`, bound address `0x7801A540`.
+- The displayed grep excerpt (output lines 74–106) contains the thunk entries but not enough surrounding import-descriptor context to identify the DLL name. Do not claim the CRT module identity from this excerpt.
+- `find "$HOME/Recoil_Extract" ...` returned only `/home/jaspreets/Recoil_Extract/msvc_dlls/mfc42.dll`; no installer-extracted `msvcrt.dll`, `msvcr*.dll`, or `msvcp*.dll` was found in that extraction tree.
+- The previous hash for this MFC42 is recorded above. No additional CRT binary is available from the shown extraction result.
+
+Next:
+1. Print the complete import descriptor block, including the DLL name, rather than grepping only the symbol:
+   ```fish
+   set -l mfc "$HOME/Recoil_Extract/msvc_dlls/mfc42.dll"
+   objdump -p $mfc | sed -n '1,125p'
+   ```
+   Identify which descriptor owns IAT RVA `0x000CF06C`. If the descriptor is still ambiguous, inspect the PE import directory with a parser that prints each descriptor's DLL name and FirstThunk/OriginalFirstThunk ranges.
+2. Once the CRT DLL name is known, search the original installer payload/cabinets (not only the extracted MFC42 output directory) for that exact DLL. The uploaded setup includes `data1.cab`, `_user1.cab`, and `_sys1.cab`; use cabinet listing/search first, then extract only the matching CRT DLL to a separate research directory. Do not overwrite Wine system DLLs or touch the Wine prefix.
+3. If no matching CRT is bundled, record that as a provenance gap and compare clearly labelled candidates only. Do not treat Wine's system MSVCRT as the exact retail implementation without identity evidence.
+
+No runtime implementation, provider registration, local test, or runtime probe is claimed from this output.
