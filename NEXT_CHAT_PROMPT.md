@@ -7280,3 +7280,16 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Progress: segmentation 24/29 (5 left), x87 12/12 (0), integer/system 11/15 (4), exception delivery 3/7 (4), task/gate transitions 0/4 (4), paging 0/4 (4), differential 1/5 (4), total 51/76 (25 left, 67%). Delta +1 completed, +1 planned; remaining 25 → 25.
 - No Cargo fmt/test/build run; no CI triggered. Tests are committed but unverified.
 - Next: introduce typed GuestFault propagation (separate from host/runtime errors) and route CPU exceptions through IDT with restart EIP and architectural error-code rules. Then ring transitions/TSS, paging, and a runnable pinned-reference differential harness. Preserve Rust interpreter and branch.
+
+### Typed guest-fault propagation and #NM routing — 2026-12-23
+
+- Added `GuestFault` typed enum and `Cpu.pending_guest_fault`, separate from host/runtime errors.
+- Split execution into `step_inner` wrapper and `step_inner_unchecked`; wrapper routes typed faults through IDT and leaves ordinary host errors untouched.
+- x87 CR0.EM/TS now raises typed `DeviceNotAvailable` (#NM), delivered through IDT with restart EIP at the faulting instruction and no error-code slot.
+- Added test `x87_nm_fault_enters_idt_handler_and_preserves_restart_eip`.
+- Commits: `694a0757` (typed fault plumbing and #NM route), `20d9a1aa` (IDT delivery regression).
+- #NM is the only typed guest fault so far. #UD/#GP/#SS/#NP/#PF remain untyped; invalid/missing IDT surfaces a host diagnostic with fault and delivery context.
+- Still absent: privilege-changing gates, TSS stack switching, task/call gates, outer-ring IRET, paging/page-table walker/#PF, executable pinned-reference differential harness.
+- Progress: segmentation 24/29 (5 left), x87 12/12 (0), integer/system 11/15 (4), guest exception delivery 4/8 (4), task/gate transitions 0/4 (4), paging 0/4 (4), differential 1/5 (4), total 52/82 (30 left, 63%). Delta +1 completed, +6 planned; remaining 25 → 30 due to explicitly tracking the next infrastructure milestones.
+- No Cargo fmt/test/build run; tests committed but unverified; no CI triggered.
+- Next: add typed #UD and #GP at instruction decode/privilege checks, then gate privilege transitions and TSS stack switching. Paging requires a guest linear-to-physical memory abstraction and page-table tests before enabling CR0.PG. Differential runner needs a provenance-pinned vector schema and reproducible CLI. Preserve Rust interpreter and branch.
