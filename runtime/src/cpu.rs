@@ -308,8 +308,29 @@ impl GuestMemory {
 }
 
 #[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FpuTag {
+    Valid = 0,
+    Zero = 1,
+    Special = 2,
+    Empty = 3,
+}
+
+impl FpuTag {
+    fn classify(value: f64) -> Self {
+        if value == 0.0 {
+            Self::Zero
+        } else if value.is_finite() {
+            Self::Valid
+        } else {
+            Self::Special
+        }
+    }
+}
+
 struct FpuState {
     regs: [f64; 8],
+    tags: [FpuTag; 8],
     top: u8,
     depth: u8,
     control_word: u16,
@@ -320,6 +341,7 @@ impl Default for FpuState {
     fn default() -> Self {
         Self {
             regs: [0.0; 8],
+            tags: [FpuTag::Empty; 8],
             top: 0,
             depth: 0,
             control_word: 0x037f,
@@ -341,12 +363,16 @@ impl FpuState {
 
     fn get(&self, index: u8) -> Result<f64, String> {
         let physical = self.st_index(index)?;
+        if self.tags[physical] == FpuTag::Empty {
+            return Err(format!("x87 stack underflow reading empty physical register {physical}"));
+        }
         Ok(self.regs[physical])
     }
 
     fn set(&mut self, index: u8, value: f64) -> Result<(), String> {
         let physical = self.st_index(index)?;
         self.regs[physical] = value;
+        self.tags[physical] = FpuTag::classify(value);
         Ok(())
     }
 
@@ -356,6 +382,7 @@ impl FpuState {
         }
         self.top = (self.top + 7) & 7;
         self.regs[usize::from(self.top)] = value;
+        self.tags[usize::from(self.top)] = FpuTag::classify(value);
         self.depth += 1;
         self.update_top();
         Ok(())
@@ -366,10 +393,17 @@ impl FpuState {
             return Err("x87 stack underflow".into());
         }
         let value = self.regs[usize::from(self.top)];
+        self.tags[usize::from(self.top)] = FpuTag::Empty;
         self.depth -= 1;
         self.top = (self.top + 1) & 7;
         self.update_top();
         Ok(value)
+    }
+
+    fn tag_word(&self) -> u16 {
+        self.tags.iter().enumerate().fold(0u16, |word, (index, tag)| {
+            word | ((*tag as u16) << (index * 2))
+        })
     }
 
     fn update_top(&mut self) {
@@ -7761,6 +7795,23 @@ mod tests {
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.eip, 0x0040_1006);
+    }
+
+    #[test]
+    fn x87_tag_word_tracks_valid_zero_special_and_empty_registers() {
+        let mut fpu = FpuState::default();
+        assert_eq!(fpu.tag_word(), 0xffff);
+        fpu.push(0.0).unwrap();
+        fpu.push(1.25).unwrap();
+        fpu.push(f64::INFINITY).unwrap();
+        let expected = (FpuTag::Special as u16)
+            | ((FpuTag::Valid as u16) << 2)
+            | ((FpuTag::Zero as u16) << 4)
+            | (0xffu16 << 6);
+        assert_eq!(fpu.tag_word(), expected);
+        assert_eq!(fpu.pop().unwrap(), f64::INFINITY);
+        assert_eq!(fpu.tags[usize::from((fpu.top + 7) & 7)], FpuTag::Empty);
+        assert_eq!(fpu.tag_word() & 3, FpuTag::Empty as u16);
     }
 
     #[test]
