@@ -1079,3 +1079,26 @@ Delta this pass: +1 completed task (INVLPG). Reconciliation adds the previously 
 | **Overall** | **47** | **60** | **13** |
 
 Delta: +1 completed system-instruction task (MOV control-register transfers); planned +1, remaining **13 → 13**. Checklist percentage is not x86 compatibility.
+
+
+## Implementation update — MOV CR0 paging-transition guard (2026-12-23)
+
+- MOV CR0 writes now reject setting PG while PE is clear.
+- MOV CR0 writes also reject any PG-bit transition because the runtime does not yet implement a page-table walker or paging/TLB semantics.
+- Rejected writes leave CR0 unchanged and do not advance the guest instruction pointer.
+- Added regression tests for PG-without-PE and unsupported paging transition.
+
+### Limits
+- This is fail-closed validation, not paging implementation. CR3 remains modeled storage only; page walks, permissions, page faults, PAE and TLB behaviour are still absent.
+- The error boundary is still host-side rather than architectural #GP delivery through the guest IDT.
+
+### Progress (small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 24 | 29 | 5 |
+| x87 tracked subset | 12 | 12 | 0 |
+| Integer/system coverage | 11 | 15 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **48** | **61** | **13** |
+
+Delta: +1 completed control-register correctness task; planned +1, remaining **13 → 13**. The remaining count is unchanged because this checklist tracks additional scoped work items as they are made explicit.
