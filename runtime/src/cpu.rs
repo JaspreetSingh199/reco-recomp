@@ -2110,14 +2110,14 @@ impl Cpu {
                             self.fpu.push(value)?;
                         }
                         2 => {
-                            let value = self.fpu.get(0)? as i32;
+                            let value = self.fpu.round_for_store(self.fpu.get(0)?);
                             let width = if opcode == 0xdb { 4 } else { 2 };
                             self.write_mem(mapped, ea, width, value as u32)?;
                         }
                         3 => {
-                            let value = self.fpu.pop()? as i32;
-                            let width = if opcode == 0xdb { 4 } else { 2 };
-                            self.write_mem(mapped, ea, width, value as u32)?;
+                            let value = self.fpu.round_for_store(self.fpu.get(0)?);
+                            self.write_mem(mapped, ea, if opcode == 0xdb { 4 } else { 2 }, value as u32)?;
+                            self.fpu.pop()?;
                         }
                         5 if opcode == 0xdf => {
                             let lo = self.read_mem(mapped, ea, 4)? as u64;
@@ -2125,8 +2125,9 @@ impl Cpu {
                             self.fpu.push(f64::from_bits(lo | (hi << 32)))?;
                         }
                         7 if opcode == 0xdf => {
-                            let value = self.fpu.pop()?;
-                            let bits = (value as i64) as u64;
+                            let value = self.fpu.round_for_store(self.fpu.get(0)?);
+                            self.fpu.pop()?;
+                            let bits = value as u64;
                             self.write_mem(mapped, ea, 4, bits as u32)?;
                             self.write_mem(mapped, ea.wrapping_add(4), 4, (bits >> 32) as u32)?;
                         }
@@ -7648,6 +7649,24 @@ mod tests {
         assert_eq!(cpu.run(&mut mapped, 3).unwrap(), StopReason::StepLimit);
         assert_eq!(f32::from_bits(cpu.memory.read_u32(address).unwrap()), 6.0);
         assert_eq!(cpu.state.eip, 0x0040_1006);
+    }
+
+    #[test]
+    fn x87_fistp_obeys_control_word_rounding_mode() {
+        // FLD m32real; FISTP m32int.
+        let mut mapped = image(&[0xd9, 0x00, 0xdb, 0x18]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let address = 0x7fff_ee00u32;
+        cpu.state.eax = address;
+        cpu.memory.write_u32(address, 1.5f32.to_bits()).unwrap();
+        cpu.memory.write_u32(address + 4, 0).unwrap();
+
+        // RC=01: round toward -infinity. 1.5 becomes 1.
+        cpu.fpu.control_word = (cpu.fpu.control_word & !(3 << 10)) | (1 << 10);
+        assert_eq!(cpu.run(&mut mapped, 2).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.memory.read_u32(address).unwrap(), 1);
+        assert_eq!(cpu.fpu.depth, 0);
+        assert_eq!(cpu.state.eip, 0x0040_1004);
     }
 
     #[test]
