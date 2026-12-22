@@ -5752,3 +5752,67 @@ User's initial modding goal is upscaled texture replacement at runtime when the 
 ## Merge checkpoint — 2026-12-22
 
 Local DeepSeek-session work (`0d29061`, retail startup Win32/file/time providers and CPU opcodes) was merged with the remote bootstrap work (`963c784`, PE32 base-relocation support, native DLL rebasing, and the ZBD/texture R&D notes above). The merge conflict was in `runtime/src/cpu.rs`; resolving it also required extracting the base-relocation byte iteration in `runtime/src/image.rs::relocate_to` into an owned `Vec<u16>` to satisfy the borrow checker (the in-place mutation of `self.bytes` could no longer coexist with the prior immutable `chunks_exact` borrow). `cargo fmt`, `cargo test`, and `git diff --check` all pass (184 tests). Pushed to `origin/runtime/v0-bootstrap`.
+
+
+## Post-merge code audit — 2026-12-22
+
+### Verified branch state
+
+- Repository: `JaspreetSingh199/reco-recomp`
+- Branch: `runtime/v0-bootstrap`
+- Merge commit: `6dc9b37951eaf522203e3d9578811fef4f1ec98e`
+  - First parent: local startup work `0d290617f68278e0a02a226d2cd6451409c9cc76`
+  - Second parent: remote bootstrap/R&D work `963c784043d460251372eabc1e199c3c9374310b`
+- The merge commit records `cargo fmt --check`, `cargo test` (184 passed), and `git diff --check` as passing.
+- Follow-up documentation correction: `579ebb0c57e68d25eb300ec489508e22683176c9` clarifies the `MappedImage` module-level description: `from_pe` maps at the preferred base, while `relocate_to` is an explicit supported PE32 rebasing operation. This was a documentation-only change; no new build/test result is claimed for it.
+
+### Static code audit after the merge
+
+**PE directory parsing**
+- `Pe::parse` stores data-directory entries in order in `Pe.directories`.
+- The native loader reads `directories.get(5)`, which is the PE32 Base Relocation directory (index 5). Missing entries become `(0, 0)`, and rebasing then fails closed if needed.
+- This confirms the directory index is correct. It does not by itself validate all relocation semantics.
+
+**Current `MappedImage::relocate_to` behavior**
+- Supports `IMAGE_REL_BASED_ABSOLUTE` (0) and `IMAGE_REL_BASED_HIGHLOW` (3).
+- Checks relocation directory bounds, block minimum/even size, block end, target RVA addition, target bounds, and new image base range.
+- Recomputes `entrypoint_va` after rebasing.
+- The merge's owned `Vec<u16>` resolves the Rust borrow conflict.
+- **Remaining correctness gap:** it mutates `self.bytes` while iterating. If an early HIGHLOW entry succeeds and a later entry is malformed/unsupported/out of bounds, the function returns an error after leaving earlier bytes modified. Rebase must become transactional: apply to a cloned byte buffer, precompute the new entrypoint, and commit bytes/base/entrypoint only after every block succeeds.
+- **Test gap:** `runtime/src/image.rs` currently has no tests calling `relocate_to`. Its existing tests cover PE mapping, guest-memory permissions and module memory routing, not relocation success/failure. Add synthetic relocation-directory tests before relying on the new loader path.
+
+**Native module loading**
+- `native_module_load_order` normalizes configured module names, rejects duplicate configured names, reads import directories, and topologically orders dependencies that are explicitly supplied.
+- `load_native_module` keeps a preferred base when it does not overlap the primary image or an already-added module. On collision it searches from `0x60000000` in `0x01000000` increments and calls `relocate_to`.
+- Module bytes/base are registered after `mapped.add_module`; exports use the selected mapped base.
+- Forwarder resolution currently resolves only through `loaded_module_bytes` / `loaded_module_bases`. It does not automatically load a missing system DLL such as KERNEL32 or provide an audited host-forwarder mapping.
+- Unrequested unresolved forwarded exports are logged and omitted from the GetProcAddress export map. Requested/static forwarders still fail when their target module is absent. Keep this distinction explicit; never convert a missing target into a fake successful export.
+- The old `DEEPSEEK_BOOT_TASK.md` collision and KERNEL32-forwarder output predates merge commit `6dc9b379`. Treat it as historical evidence until the exact probe is rerun against the merged HEAD. Do not assume the collision still reproduces.
+
+### Next execution checkpoint
+
+First rerun the exact retail probe against the merged branch and capture the complete output. Use the known local paths and do not modify the game install or Wine prefix:
+
+```fish
+set -l game "$HOME/Desktop/HW/Recoil_Game"
+set -l dll "$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64"
+runtime/target/release/recoil-runtime boot-probe "$game/Recoil.exe" \
+  --max-steps 2000000 \
+  --guest-path 'C:\\Recoil\\Recoil.exe' \
+  --module MFC42.DLL="$dll/mfc42.dll" \
+  --module MSVCP50.DLL="$dll/MSVCP50.DLL" \
+  --module MSVCRT.DLL="$dll/msvcrt.dll"
+```
+
+Then proceed in this order:
+
+1. If the module-overlap error remains, add temporary diagnostic context identifying the configured module name/path, preferred base, selected candidate, and the already-mapped module name/base/range. Do not guess which DLL collides.
+2. Make `relocate_to` transactional and add focused synthetic tests for HIGHLOW, ABSOLUTE padding, multiple entries, lower-base delta, same-base no-op, missing directory, truncated/invalid blocks, unsupported types, out-of-range directory/target, and rollback after a later failure.
+3. Test the native-module base allocator with overlapping and non-overlapping ranges. Preserve preferred bases whenever safe; never silently overlap images.
+4. Resolve required KERNEL32 forwarders only through an explicitly loaded compatible 32-bit guest module or a separately audited ABI-compatible provider. Preserve name/ordinal forwarders, recursion/cycle checks, and exact provider identity.
+5. Re-run `cargo fmt --manifest-path runtime/Cargo.toml --check`, `cargo test --manifest-path runtime/Cargo.toml`, and `cargo build --manifest-path runtime/Cargo.toml` locally. No hosted CI until the user's restriction expires.
+6. Re-run the retail probe and record the exact next EIP/opcode, loaded module map, unresolved imports, and callback progress. Do not claim boot until real guest execution reaches and visibly renders the retail menu.
+
+### Evidence discipline
+
+The merge commit's 184-test result is recorded as commit-authored evidence. The post-merge audit above is static source inspection plus GitHub branch/commit inspection; no local compile, test, release build, or retail runtime probe was executed during this audit. Keep those evidence categories separate.
