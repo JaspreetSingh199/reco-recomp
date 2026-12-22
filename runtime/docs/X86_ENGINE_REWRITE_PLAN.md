@@ -801,3 +801,30 @@ Delta: +1 completed small task (LSS/LFS/LGS far-pointer segment-load family); se
 | **Overall** | **35** | **48** | **13** |
 
 Delta: +1 completed small task (16-bit SGDT/SIDT descriptor layout); total tasks expanded by one and completed, so remaining stays **13 → 13**. This is a correctness fix, not another broad instruction family.
+
+
+## Implementation update — LDTR loading and LDT-backed selector resolution (2026-12-22)
+
+### Changes
+- Added an explicit LDTR state (selector, base, limit, valid bit).
+- Implemented 0F 00 /2 LLDT for register and memory selector operands. Null selector invalidates LDTR; non-null selectors must reference a present LDT system descriptor in the GDT; LLDT is restricted to CPL 0.
+- Implemented 0F 00 /0 SLDT for register and memory destinations.
+- Added common selector-descriptor resolution through either GDT or the active LDT, including table-limit validation.
+- Updated data-segment and code-segment loads to resolve TI=1 selectors through the active LDT.
+- Added tests for LLDT/SLDT, null LLDT and loading DS from an LDT descriptor.
+
+### Limitations
+- STR/LTR and task-register/TSS semantics remain unimplemented.
+- LDT descriptor type/presence checks are present, but descriptor-table access and all exception delivery are still surfaced as runtime errors rather than guest #GP/#NP events.
+- Full call gates, task gates, privilege stack transitions and LSS interrupt shadow remain open.
+
+### Progress (stable small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Segmentation/control transfers | 23 | 28 | 5 |
+| x87 tracked subset | 11 | 11 | 0 |
+| Integer/system coverage | 2 | 6 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **37** | **50** | **13** |
+
+Delta: +2 completed small tasks (LDTR state + LLDT/SLDT; active-LDT descriptor lookup for segment/code selectors). Planned denominator increased by two to explicitly track these previously implicit requirements; remaining count stays **13 → 13**.
