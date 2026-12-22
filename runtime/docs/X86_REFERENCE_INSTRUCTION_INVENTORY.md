@@ -363,3 +363,11 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - CPL0-only; register-direct ModRM only; unsupported CR index and memory form rejected.
 - Tests: `mov_from_and_to_control_registers_round_trip_cr0_cr2_cr3_cr4`, `mov_to_control_register_rejects_nonzero_privilege_level`, `mov_control_register_rejects_memory_operand`.
 - CR0/CR3/CR4 architectural side effects and paging are not modeled; MOV DRn remains open.
+
+## Thirty-fourth handler-to-Rust comparison slice — MOV CR0 paging guard
+
+- MOV CR0 write path rejects PG=1 with PE=0.
+- Rejects PG transitions while paging infrastructure is absent, rather than silently updating CR0 and continuing with flat memory semantics.
+- Both rejected writes preserve CR0 and EIP.
+- Tests: `mov_cr0_rejects_paging_without_protected_mode`, `mov_cr0_rejects_unimplemented_paging_transition`.
+- Paging implementation remains out of scope for this handler slice: page tables, permissions, #PF, PAE and TLB are still missing.
