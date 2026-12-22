@@ -896,3 +896,18 @@ Delta: +1 completed correctness subtask (full-width LDT limit); denominator +1, 
 | **Overall** | **39** | **52** | **13** |
 
 Delta: +1 completed integer/system task (LMSW); integer/system remaining **4 → 4** because the denominator increased by one to explicitly track control-register semantics. Overall remaining **13 → 13**. This tracker is a bounded work plan, not an ISA compatibility percentage.
+
+
+### Progress reconciliation — LDTR full-width limit update (2026-12-22)
+
+The branch's concurrently updated tracker now records the LMSW control-register item under integer/system coverage. Reconcile the counts to that tracker rather than the stale previous split:
+
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Segmentation/control transfers | 24 | 29 | 5 |
+| x87 tracked subset | 11 | 11 | 0 |
+| Integer/system coverage | 3 | 7 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **39** | **52** | **13** |
+
+LDTR full-width limit is included in the aggregate completed count. Delta for this pass remains +1 completed correctness subtask; total remaining remains 13 → 13. The checklist is not an ISA compatibility percentage.
