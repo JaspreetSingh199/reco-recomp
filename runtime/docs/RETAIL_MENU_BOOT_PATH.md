@@ -53,6 +53,16 @@ This is a natural fallback through retail code. The runtime does not write the s
 
 The runtime currently disables intro AVI playback; this is not video decoding support. The objective is to let the game's own null-controller fallback proceed to the main menu.
 
+## Preserve the actual runtime framebuffer
+
+The probe's final primary DirectDraw surface is exported as a binary PPM. By default it writes `/tmp/recoil-frame.ppm`; set `RECOIL_FRAMEBUFFER_OUT` to preserve a named capture for each run. Example Fish invocation:
+
+```fish
+set -lx RECOIL_FRAMEBUFFER_OUT "$HOME/recoil-main-menu-attempt-01.ppm"
+```
+
+This is a raw capture of the runtime surface, not a screenshot of the host desktop. Inspect it for the actual retail background/menu and correlate it with the event acceptance trace. A non-black frame, successful surface allocation, or static preview of embedded resources is not sufficient to claim menu boot.
+
 ## Next validation
 
 Use the reconstructed game root with the root archive at `zbd/zrdr.zbd`, Mission 1 assets under `zbd/m1/`, and the Video folder beside Recoil.exe. Ensure `messages.dll` is beside Recoil.exe; the probe auto-side-loads it. Supply the same known-good native MFC42/MSVCP50/MSVCRT module paths used by the prior retail probe.
