@@ -230,7 +230,7 @@ def main() -> int:
                 for issue in issues:
                     try:
                         if process(token,repo,issue,author,workspace):
-                            print(f"Completed connectivity probe for issue #{issue['number']}",flush=True)
+                            print(f"Completed task for issue #{issue['number']}",flush=True)
                     except BridgeError as exc:
                         print(f"Rejected issue #{issue.get('number')}: {exc}",file=sys.stderr,flush=True)
         except BridgeError as exc:
