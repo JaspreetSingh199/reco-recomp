@@ -178,3 +178,11 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - Added bootstrap flat code/data constructors and cache-level limit/permission/base validation.
 - Added a focused segment-cache test.
 - Cache checks are not yet wired into the CPU's existing memory, stack, string, or instruction-fetch paths. No claim of end-to-end protected-mode segmentation.
+
+## Thirteenth handler-to-Rust comparison slice — segment register movement and cache use
+
+- Added 8C MOV r/m16,Sreg and 8E MOV Sreg,r/m16 for supported ES/SS/DS/FS/GS loads; CS load is rejected.
+- Added GDT selector lookup through GDTR, descriptor decode and privilege/presence/type validation; LDT selectors fail closed.
+- Common ModRM 8/16/32-bit data read/write helpers now use DS or FS segment-cache checks.
+- Tests: `mov_ds_from_gdt_selector_loads_descriptor_cache`, `mov_ds_rejects_selector_outside_gdt_limit`, and `modrm_memory_reads_and_writes_use_segment_cache_limits`.
+- Remaining: default SS selection, all segment override prefixes, stack/moffs/string/fetch integration, architecturally delivered segment faults, SS interrupt shadow, far transfers, LDT and privilege transitions.
