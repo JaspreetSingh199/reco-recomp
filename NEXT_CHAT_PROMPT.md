@@ -5865,3 +5865,18 @@ If present, extract only the matching 32-bit MSVCRT into a separate research dir
 If absent, record that the installer does not supply the matching CRT and compare an explicitly identified system/runtime candidate only as comparative evidence. Do not label Wine's MSVCRT as the exact retail CRT without provenance evidence.
 
 No runtime code/provider changes or test/runtime claims are associated with this update.
+
+
+## InstallShield CAB inventory correction — 2026-12-22
+
+The user attempted to search the original installer cabinets with cabextract:
+
+- data1.cab
+- _user1.cab
+- _sys1.cab
+
+All three returned the same diagnostic: "found InstallShield header. Use unshield ... to unpack this file" and "no valid cabinets found". This is an expected format/tool mismatch, not evidence that the files are corrupt or that MSVCRT.dll is absent.
+
+Next step: use the InstallShield-aware `unshield` utility. From the installer directory, list each cabinet (for example, `unshield l data1.cab`) and search the listing for MSVCRT.dll. Repeat for _user1.cab and _sys1.cab. Do not use cabextract absence/failure as evidence about cabinet contents.
+
+If unshield is not installed, check availability with `command -v unshield`; install the distro package providing unshield only if needed. Once located, extract the matching file to a separate research directory (never into the Wine prefix or over a system DLL), then verify its PE32 architecture, hash, timestamp/version, export ordinal 0x42 and _EH_prolog implementation. No CRT implementation has yet been identified and no runtime code has changed.
