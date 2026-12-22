@@ -2378,7 +2378,12 @@ impl Cpu {
                         }
                         4 => {
                             let size = FpuState::environment_size(operand_override);
-                            let bytes = self.memory.read_slice(ea, size)?.to_vec();
+                            let mut bytes = Vec::with_capacity(size);
+                            for offset in (0..size).step_by(4) {
+                                let width = (size - offset).min(4);
+                                let value = self.read_mem(mapped, ea.wrapping_add(offset as u32), width)?;
+                                bytes.extend_from_slice(&value.to_le_bytes()[..width]);
+                            }
                             self.fpu.decode_environment(&bytes, operand_override)?;
                         }
                         5 => {
@@ -2387,7 +2392,11 @@ impl Cpu {
                         }
                         6 => {
                             let bytes = self.fpu.encode_environment(operand_override);
-                            self.memory.write_slice(ea, &bytes)?;
+                            for (offset, chunk) in bytes.chunks(4).enumerate() {
+                                let mut word = [0u8; 4];
+                                word[..chunk.len()].copy_from_slice(chunk);
+                                self.write_mem(mapped, ea.wrapping_add((offset * 4) as u32), chunk.len(), u32::from_le_bytes(word))?;
+                            }
                             self.fpu.control_word |= 0x003f;
                         }
                         7 => {
