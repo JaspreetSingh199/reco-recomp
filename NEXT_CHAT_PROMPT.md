@@ -6013,3 +6013,18 @@ Observed result:
 The prior standalone Bubblewrap enforcement evidence remains: identity command success; write denial; host checkout untouched; host home invisible; empty network route table; external TCP connect result 101.
 
 Current integration state: fixed read-only snapshot task is implemented, syntax-checked, unit-tested, and locally exercised on Bessy. The GitHub relay has not yet exercised this new task type. Next step: create one dedicated GitHub issue with the exact `readonly_repo_snapshot` envelope and run the worker once on Bessy using the existing safe token configuration. Inspect the posted report for the same branch/HEAD/status. Do not start the long-running systemd service yet. Do not add write tasks, OpenCode, Ollama invocation, or network access inside Bubblewrap.
+
+
+### Runtime bootstrap audit task implementation — 2026-12-22
+
+Implemented on `infra/reco-agent-bridge`:
+
+- Added the fixed task type `runtime_bootstrap_audit` to the strict task allowlist. Its envelope remains exactly three fields: `schema_version`, `task`, and `task_id`; issue-supplied commands, paths, search terms, timeouts, or environment values remain rejected.
+- The task runs three fixed absolute-path Git commands through the existing Bubblewrap runner: inventory tracked files under `runtime/src` and `runtime/docs`, search runtime source for loader/entrypoint/CRT/MFC-related markers, and search runtime documentation for bootstrap/initialization markers.
+- Each command has a 30-second timeout. Output is bounded to the last `MAX_OUTPUT` characters. `git grep` exit code 1 is treated as a valid no-match result; other unexpected exit codes fail closed.
+- The report explicitly labels its output as raw source/documentation evidence. Keyword matches do not prove runtime reachability or successful initialization. It includes review prompts for tracing entrypoint, CRT, MFC, and first application callback transitions.
+- Added unit coverage for exact envelope acceptance and the three fixed bounded sandbox commands.
+- The task has not yet been run on Bessy or dispatched through GitHub. Do not claim its runtime report exists until the operator runs the next one-shot task.
+- Existing task behavior is unchanged. No write access, arbitrary commands, model invocation, or sandbox network access was added.
+
+Next step: fast-forward the bridge worktree on Bessy, run syntax compilation and the full unit suite (expected 16 tests), then dispatch one exact `runtime_bootstrap_audit` issue using task ID `bessy-audit-0001`. Inspect the posted evidence before proposing any code changes. Keep the Recoil runtime checkout on `runtime/v0-bootstrap` and untouched.
