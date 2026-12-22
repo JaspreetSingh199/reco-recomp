@@ -6915,3 +6915,16 @@ Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaini
 - These are project-plan task completion estimates, not instruction-set coverage metrics. Current runtime remains partial. No 80-bit extended precision, complete protected-mode segmentation, full integer/system inventory audit, or external reference executable differential adapter.
 - No local cargo fmt/test/build and no CI executed. Tests added in this session are unverified.
 - Continue by implementing selector/cache state and routing all effective addresses/control transfers through segment checks; then x87 extended-format representation and opcode matrix; then exhaustive inventory pass; then reference adapter and full-state comparison.
+
+### Descriptor-table operations, selector checks and updated progress — 2026-12-22
+
+- Added CPU GDTR/IDTR state and CR0 model (PE|ET|PG = `0x80000011`).
+- Implemented `0F 01 /0` SGDT and `/1` SIDT memory forms; implemented `/4` SMSW from CR0 low word.
+- LGDT/LIDT/LMSW/INVLPG return explicit privileged-operation/#GP diagnostics; no privileged state mutation is fabricated.
+- Added reusable selector validation for null, present, system/code/data type, SS writable-data, RPL/DPL/CPL, readable code and conforming-code checks.
+- Tests: `sgdt_and_sidt_store_six_byte_table_registers`, `lgdt_and_lidt_fail_closed_as_privileged_operations`, `smsw_reports_low_cr0_word`, `segment_load_validation_checks_null_present_type_and_privilege`.
+- Commits: `ed1be19` (GDTR/IDTR + SGDT/SIDT + privileged diagnostics), `16afedf` (CR0/SMSW), `50d8324` (selector validation).
+- **Not complete:** no segment selector/cache registers or MOV Sreg integration; selector validation not wired to memory/control transfers; no descriptor limit checks/far transfers/precise CPU exception delivery. x87 still uses f64, no complete D8–DF audit. No executable upstream reference adapter or full-state differential compare.
+- Updated task-based progress (not opcode coverage): segmentation 4/10=40%, x87 4/10=40%, integer/system 1/6=17%, differential 1/5=20%; total 10/31=32%.
+- No cargo fmt/test/build or CI executed. Added tests remain unverified.
+- Next: wire segment cache/selector state into MOV Sreg and every memory path; implement segment limit and access validation with guest exception model; continue x87 format and form matrix; inventory all integer/system encodings; add reference-side execution adapter and full snapshot comparisons.
