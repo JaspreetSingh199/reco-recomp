@@ -5816,3 +5816,60 @@ Then proceed in this order:
 ### Evidence discipline
 
 The merge commit's 184-test result is recorded as commit-authored evidence. The post-merge audit above is static source inspection plus GitHub branch/commit inspection; no local compile, test, release build, or retail runtime probe was executed during this audit. Keep those evidence categories separate.
+
+
+## Reco Agent Bridge bootstrap — 2026-12-22
+
+A separate infrastructure branch was created from `runtime/v0-bootstrap`:
+
+- Branch: `infra/reco-agent-bridge`
+- Initial design commit: `eecfe68b8429ebe0b1fc6a22eb2f11312436b6a6`
+- Worker implementation commit: `d2d1d0a712e74b456ebf472779fbd63bc434a2cf`
+- One-shot polling / no-custom-label correction: `9d0910f47065dac16dd0e761b48258c87c4f8808`
+- Worker setup guide: `729a4b7ac53e5c62e5266b76e492301e4256c0b6`
+- Strict task-envelope tests: `3643047863b96c7618e2b805c9af07a1e9b43e0d`
+- systemd user service template: `d2c6fd7d06dcebb2728531bdc11ad33ac62529dd`
+- Fish token-prompt documentation correction: `8e0b89d1393a1113fc1df151543871b98d539fb0`
+
+### Current scope
+
+Files added:
+- `docs/AGENT_BRIDGE_DESIGN.md`
+- `agent_bridge/worker.py`
+- `agent_bridge/README.md`
+- `agent_bridge/test_worker.py`
+- `agent_bridge/reco-agent-bridge.service`
+
+The v0.1 worker is intentionally limited to one read-only operation, `connectivity_probe`. It polls GitHub Issues over outbound HTTPS, checks an exact configured author allowlist, parses a strict JSON envelope, posts a claim comment, runs a fixed list of read-only diagnostics using subprocess argument arrays (no shell), and posts a JSON report. It does not invoke Ollama/OpenCode, execute issue-provided commands, modify repository files, push, or access Wine prefixes.
+
+The worker now polls open issues without requiring a custom label because the repository currently has no `agent-task` label and the available GitHub integration cannot create labels. Dispatch still requires the exact author allowlist and exact envelope schema. It supports `RECO_ONCE=1` for a single poll and exit.
+
+### Security / limitations
+
+- This is not yet the complete isolated execution environment. The initial probe has fixed read-only commands, but bubblewrap confinement has not yet been implemented or tested.
+- No write-capable task types or model-driven OpenCode execution may be added before sandboxing, approval gates, and audit logging are implemented.
+- A GitHub fine-grained token is required, limited to this repository with Issues read/write. Store it outside the repository in a mode-0600 environment file. Never commit or paste the token into chat.
+- Set `RECO_GITHUB_ALLOWED_AUTHOR` to the exact GitHub login that will author task issues. Current docs use `JaspreetSingh199`; verify this matches the user's connected account before dispatch.
+- The systemd unit is a template and has not been installed or tested on Bessy.
+- No local Python tests, worker execution, Bessy connectivity probe, or GitHub task dispatch has occurred. Do not claim the bridge is operational.
+
+### Next steps when Bessy is available
+
+1. Inspect the branch and file contents; pull `infra/reco-agent-bridge` into the local checkout only after preserving any local work.
+2. Run `python3 -m unittest discover -s agent_bridge -v` and `python3 -m py_compile agent_bridge/worker.py`.
+3. Create a repository-scoped fine-grained GitHub token with Issues read/write only; save it in `~/.config/reco-agent-bridge/worker.env` with mode 0600. Do not send the token to ChatGPT.
+4. Verify the configured GitHub login and workspace path.
+5. Run one-shot poll with `RECO_ONCE=1`; confirm it authenticates and exits without task execution.
+6. Only after the worker is ready, dispatch a harmless `connectivity_probe` issue using the documented envelope and inspect the report.
+7. Implement rootless bubblewrap isolation and test mount/network restrictions before any repository write/build/test or OpenCode task.
+8. Later, move execution into a dedicated worktree based on `runtime/v0-bootstrap`; do not let the worker modify the active user checkout or `main`.
+
+### Task envelope
+
+```text
+<!-- reco-agent-task:v1 -->
+{"schema_version":1,"task":"connectivity_probe","task_id":"bessy-probe-0001"}
+<!-- /reco-agent-task -->
+```
+
+This handoff entry records remote source changes only. No local validation or runtime success is implied.
