@@ -494,3 +494,37 @@ The two added segmentation items are (1) DS/FS checked ModRM path integration an
 | **Overall** | **17** | **39** | **44%** |
 
 Delta this pass: segmentation +4 checklist items (moffs, string source/destination routing, SS push/pop checks, unsupported override fail-closed); overall +4 completed items, 35% to 44% using the revised checklist denominator. These percentages are project checklist estimates, not ISA coverage.
+
+
+## Implementation update — CS fetch and remaining SS stack paths (2026-12-22)
+
+### Changes this pass
+- Instruction fetch helpers for 8/16/32-bit reads now validate through CS cache, including execute permission and segment limit.
+- Added a checked 32-bit `pop32` helper using SS cache.
+- Routed 32-bit POP register forms through `pop32`.
+- Routed POPA/POPAD 16/32-bit register loads through SS-checked pop helpers; the saved SP/ESP slot is skipped with stack adjustment.
+- Routed LEAVE's saved EBP read through SS cache.
+- Routed near RET and RET imm stack return-address reads through SS-checked pop logic; return-target fetch is checked through CS.
+- Added a regression test for POPA and RET imm stack segment limit faults.
+
+### Remaining gaps (not silently claimed complete)
+- 16-bit POPA, POP register and RET use SS checked helpers; near RET 16-bit target still computes CS base + IP but target validation should use CS cache and correct IP-width wrap semantics.
+- Direct stack reads in other instructions/callback machinery may remain; audit every `self.memory.read_u32(self.state.esp)`, `read_slice(self.state.esp`, and EBP-based stack access.
+- Segment override prefixes ES/CS/SS/GS still fail closed, not implemented. Prefix state needs an explicit segment override enum and default-segment selection (SS for EBP/ESP base, DS otherwise).
+- Address-size override 67 and full 16-bit ModRM addressing are not implemented.
+- Stack address-size and non-zero SS base integration need careful separation of logical ESP offset and linear backing-store address.
+- CS cache now validates fetch, but protected-mode privilege transitions, far CALL/JMP/RET, call gates, TSS, LDT/LDTR, precise guest fault delivery and descriptor accessed-bit semantics remain open.
+- x87 extended precision/full opcode audit, integer/system coverage audit and executable external differential adapter remain open.
+
+### Updated progress
+Checklist completion only (not ISA compatibility):
+
+| Workstream | Complete | Planned | Progress |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 14 | 20 | 70% |
+| x87 fidelity | 4 | 10 | 40% |
+| Integer/system coverage audit | 1 | 6 | 17% |
+| Differential testing | 1 | 5 | 20% |
+| **Overall** | **20** | **41** | **49%** |
+
+Delta: +3 segmentation checklist items (CS fetch checks, SS-checked POP/POPA/LEAVE/RET paths, return-target CS validation); overall +3 completed tasks. Percentages are task-plan estimates; they do not represent instruction-set coverage or runtime validation.
