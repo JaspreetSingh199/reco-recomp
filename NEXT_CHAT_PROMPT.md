@@ -5518,3 +5518,14 @@ Do not claim menu boot until those runtime conditions and the visible menu are c
 - Next: source-audit this implementation for provider-address collisions, GDI colour/rectangle correctness and cleanup on every error path; add tests for missing menu/surface and removed menu captions. Then inspect retail disassembly/call sites to establish whether DrawMenuBar is called during initial window setup or menu attachment. Do not claim a visible runtime menu without a real framebuffer capture.
 
 - `1ed2ab113ba7f49c522e70a1eeab226dc185bc3b` moves DrawMenuBar to `0x7ffe06dc` after source audit found `0x7ffe0684` was already the DrawTextA provider. Both earlier collisions are recorded; the current provider address table was checked for a free slot.
+
+
+## Automatic retail menu redraw follow-up — 2026-12-22
+
+- `cd6e137a7cfddf648b4a1fd78f83aecc74eacf4b` extracts the framebuffer menu painter into `draw_menu_bar_surface()` and calls it on `SetMenu` and `RemoveMenu`, not just explicit `DrawMenuBar`.
+- `056b4994fe2484dc57a4449be4c0aca200571e20` scopes the mutable menu borrow so redraw can safely inspect the attached window and access GDI state after the menu mutation.
+- `7086ea89e2a37e71011fbefc68d2ee17fed1156f` redraws attached menus when the primary DirectDraw surface is created. This covers the common ordering where the frame attaches its menu before graphics initialization.
+- `f0d7c2a2364c98ffdd7adc1cb02a3e944aee858a` extends the menu renderer test to invoke SetMenu and DrawMenuBar and verify the primary framebuffer changes.
+- The retail PE import table was inspected from the uploaded Recoil.exe: USER32 imports include `SetMenu`, `GetSubMenu`, `RemoveMenu`, `CheckMenuItem`, `LoadMenuA`; it does **not** import `DrawMenuBar`. Therefore SetMenu and primary-surface creation are the actual useful automatic redraw triggers. A DrawMenuBar-only implementation would be dead code for this executable.
+- DrawMenuBar provider is at `0x7ffe06dc`, checked free in the current synthetic provider table. It was not placed at `0x7ffe0288` (CRT atoi) or `0x7ffe0684` (USER32 DrawTextA).
+- Current state remains source-only and uncompiled. The test is authored, not run. Check the menu drawing helper's borrow lifetimes, GDI colour/pitch conversion, menu strip clipping, and all provider addresses before any runtime claim. Next source target: inspect the menu drawing output path against the retail window's client/non-client coordinates and ensure the primary surface isn't subsequently cleared over the menu bar during first paint.
