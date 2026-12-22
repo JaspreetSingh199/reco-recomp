@@ -6119,3 +6119,68 @@ The next meaningful action is dynamic validation on the user's active local chec
 4. If the probe advances, investigate the next reached guest instruction/provider only. If it fails inside _EH_prolog, compare the live stack and TEB bytes against the recovered retail frame before changing code.
 
 No CI until 2027-01-01. No claim of a fresh passing test, successful boot, stable menu, mission load, or gameplay is made by this source-only audit.
+
+
+## Repeatable MFC42 ordinal-540 audit script — 2026-12-22
+
+Added `runtime/tools/recoil_ordinal540_audit.py` on `runtime/v0-bootstrap`.
+
+Run from the runtime directory:
+
+```fish
+cd ~/Desktop/HW/reco-recomp/runtime
+python tools/recoil_ordinal540_audit.py
+```
+
+The script writes `~/Desktop/recoil-ordinal540-audit.txt`. It is intentionally read-only: no build, tests, runtime probe, CI, source mutation, game/asset writes, or Wine-prefix access. It records:
+- Retail Recoil.exe and extracted MFC42 file existence, size and SHA-256.
+- PE32 section mapping and a direct walk of the MFC42 import descriptor's ILT, independently resolving ordinal 540 and its exact IAT slot/file offset.
+- LLVM import/export listings and disassembly around the Recoil import thunk, all direct thunk callers, and MFC42 export ordinal 540.
+- MFC42 global-pointer data, code references and base relocations.
+- Runtime provider/dispatch source references.
+- Git branch, working-tree status and recent commit history.
+
+Expected current mapping from the user's supplied PE parser output:
+- MFC42 ILT index 147; ILT RVA `0xD817C`; ILT file offset `0xD6F7C`.
+- Ordinal encoding `0x8000021C` (ordinal 540).
+- IAT RVA `0xCC3C0`; guest VA `0x004CC3C0`; file offset `0xCB1C0`.
+- Recoil import thunk `0x004C5BA0` is `jmp dword ptr [0x004CC3C0]`.
+
+The script uses the actual PE section table for RVA-to-file conversion and rejects RVAs that fall in virtual zero-fill tails. It does not infer ordinal identity from the order printed by `llvm-objdump`.
+
+### Ordinal-540 evidence captured so far
+
+The extracted MFC42 candidate's ordinal 540 export is at RVA `0x32C3`, preferred VA `0x5F4032C3`. Its observed instructions:
+- preserve ESI;
+- copy ECX to ESI;
+- obtain address `0x5F4C86C4`;
+- dereference the global pointer chain;
+- write the resulting DWORD to `[ESI]`;
+- return the original ECX in EAX;
+- plain RET, with no callee stack cleanup.
+
+Static data supplied by the user:
+- `[0x5F4C86C4] = 0x5F4C86BC`
+- `[0x5F4C86BC] = 0`
+
+Thus the initial static data state would cause a zero DWORD to be written to the supplied object. This is not yet proof of the value at runtime after module initialization. Disassembly grep found the direct immediate address reference in the export's own helper sequence; it did not establish that no indirect/dynamic writers exist. The nearby RTTI string `.?AVCNoTrackObject` is contextual metadata only; no class identity has been assigned to ordinal 540.
+
+### Recoil caller evidence
+
+The verified direct callsites include:
+- `0x0040702D`, passing a stack-local address (`lea ecx,[esp+4]`);
+- `0x004173BF`, `0x004173CF`, and `0x004173DF`, passing three adjacent embedded subobjects at `ESI+0xE4`, `ESI+0xE8`, and `ESI+0xEC`;
+- additional callers throughout the executable.
+
+These patterns are consistent with a small embedded-object initialization helper, but the precise MFC type and semantic role remain unproven. Do not name the class or hardcode zero based on the current evidence.
+
+### Current investigation status and next milestone
+
+- Exact import identity, thunk, and export implementation are established for the supplied files.
+- The extracted MFC42 candidate hash matches a previously inspected candidate, but exact retail provenance/ABI identity is not proven.
+- Runtime global initialization/lifecycle and caller object semantics remain unresolved.
+- No ordinal-540 provider has been implemented.
+- No new local build/test/probe was run as part of adding the audit script.
+
+Next: user runs the audit script and uploads its text report. Compare the PE parser's exact mapping, caller contexts, MFC relocation/global data and current provider registry. Then inspect the live boot-probe stop and runtime module mapping before deciding whether ordinal 540 needs a native guest export path or a narrow provider. Do not implement a guessed zero-writing stub. Preserve fail-closed import identity, guest-memory-only pointers, and the no-CI-until-2027-01-01 constraint.
+
