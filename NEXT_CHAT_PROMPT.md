@@ -1329,3 +1329,10 @@ Next exact steps:
 ## Mod support scope correction — 2026-12-22
 
 User explicitly narrowed the initial mod-support goal: **upscaled texture replacements only**. Do not pursue generic mod support as the first deliverable. First end-to-end milestone: create a user-authored upscaled replacement for an existing texture, rebuild the correct retail texture pack, stage it in a disposable game profile, prove the active renderer opens that replacement pack, and visually verify the changed texture in-game. Preserve texture identity/material mapping, alpha semantics, and format-specific encoding. Defer maps, models, animation, audio, scripts, native plugins, executable patches, member-level runtime injection, and broad mod-manager features. Recomp-only GPU texture variants can come later; first target is retail-compatible texture pack replacement.
+
+
+## Runtime upscaled texture replacement R&D correction — 2026-12-22
+
+User clarified the intended model: this is R&D only for now. When the recomp is playable, the goal is to replace/upscale textures while the game is running, not rebuild retail texture packs or develop a general mod installer. `docs/MOD_AUTHORING_PIPELINE.md` was rewritten in commit `a577ba21691b838818eb5419c3e5cb754fa51b22` as `Recoil Runtime Texture Replacement R&D`.
+
+Research focus: trace the stable logical texture identity from retail ZBD/material mapping through decode/cache/GPU upload/material binding; determine whether startup overrides and safe live reload can be supported; define PNG as a likely editable override source; preserve alpha/color-space/UV/material semantics; investigate resolution limits, mipmaps, GPU resource lifetime and in-flight frame safety. Keep resolver, original retail decoder and renderer upload/lifetime responsibilities separate. First prototype should prove one override changes rendered pixels; no package manager, retail pack rebuild, broad mod system or other asset types.
