@@ -11239,7 +11239,7 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
         ),
         (
             "DrawMenuBar",
-            0x7ffe_0288u32,
+            0x7ffe_0684u32,
             1usize,
             InternalProvider::UserDrawMenuBar,
         ),
