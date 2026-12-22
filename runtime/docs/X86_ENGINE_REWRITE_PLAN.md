@@ -724,3 +724,22 @@ Delta: +3 x87 sub-items; x87 remaining **4 → 1**, overall remaining **19 → 1
 | **Overall** | **31** | **46** | **15** |
 
 Delta: +1 completed sub-item; x87 tracked checklist **1 → 0**, overall remaining **16 → 15**. This does not mean x87 is fully conformant: f64 internal precision, precise exceptions and unimplemented D8–DF forms remain outside this narrow checklist.
+
+
+## Implementation update — packed-BCD validation and fail-closed overflow (2026-12-22)
+
+- FBLD now rejects invalid BCD digit nibbles and reserved/sign-byte bits instead of silently ignoring malformed digits.
+- FBSTP now rejects non-finite and out-of-range values rather than silently encoding zero. Correct architectural indefinite-result and exception-mask behaviour remains unimplemented, so this is explicitly fail-closed.
+- Added tests for invalid BCD digits, overflow, infinity and NaN.
+- The helper returns Result so invalid inputs cannot be mistaken for valid numeric values.
+
+### Progress (stable small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Segmentation/control transfers | 19 | 25 | 6 |
+| x87 tracked subset | 11 | 11 | 0 |
+| Integer/system coverage | 1 | 6 | 5 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **32** | **47** | **15** |
+
+Delta: +1 completed small subtask (packed-BCD malformed input/overflow fail-closed validation). Overall remaining stays 15 because one tracked task was added and completed in this pass. This does not close architectural x87 exception semantics, true 80-bit internal precision or the complete D8–DF audit; those remain explicit technical gaps beyond this checklist.
