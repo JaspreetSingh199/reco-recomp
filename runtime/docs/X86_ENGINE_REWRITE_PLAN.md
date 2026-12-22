@@ -783,3 +783,21 @@ Delta: +1 completed small task (MOVZX/MOVSX family); integer/system remaining **
 | **Overall** | **34** | **47** | **13** |
 
 Delta: +1 completed small task (LSS/LFS/LGS far-pointer segment-load family); segmentation remaining **6 → 5**, overall remaining **14 → 13**. This does not close LDT/LDTR, call/task gates, TSS transitions or precise guest exception delivery.
+
+
+## Implementation update — 16-bit SGDT / SIDT pseudo-descriptor layout (2026-12-22)
+
+- Corrected SGDT/SIDT memory stores under operand-size override: the 16-bit form writes the 16-bit limit plus a 24-bit base (5 bytes total), rather than writing a 32-bit base.
+- Default 32-bit form remains 16-bit limit plus 32-bit base (6 bytes).
+- Added a regression test that checks both SGDT and SIDT byte layouts and confirms the high base byte is omitted in the 16-bit form.
+
+### Progress (stable small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Segmentation/control transfers | 21 | 26 | 5 |
+| x87 tracked subset | 11 | 11 | 0 |
+| Integer/system coverage | 2 | 6 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **35** | **48** | **13** |
+
+Delta: +1 completed small task (16-bit SGDT/SIDT descriptor layout); total tasks expanded by one and completed, so remaining stays **13 → 13**. This is a correctness fix, not another broad instruction family.
