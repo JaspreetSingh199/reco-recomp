@@ -852,3 +852,22 @@ Delta: +2 completed small tasks (LDTR state + LLDT/SLDT; active-LDT descriptor l
 | **Overall** | **38** | **51** | **13** |
 
 Delta: +1 completed task (TR state + LTR/STR); denominator expanded by one to explicitly track task-register load/store separately from LDTR. Overall remaining stays **13 → 13**.
+
+
+## Implementation update — preserve full granular LDT limit (2026-12-22)
+
+- Widened cached LDTR limit from u16 to u32.
+- LLDT now preserves the complete effective descriptor limit after G-bit expansion instead of truncating it to 16 bits.
+- LDT selector lookup uses the full 32-bit cached limit.
+- Added `lldt_preserves_granular_20_bit_limit`, using a granular descriptor whose effective limit exceeds 64 KiB.
+
+### Progress (stable small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Segmentation/control transfers | 25 | 30 | 5 |
+| x87 tracked subset | 11 | 11 | 0 |
+| Integer/system coverage | 2 | 6 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **39** | **52** | **13** |
+
+Delta: +1 completed correctness subtask (full-width LDT limit); denominator +1, remaining stays **13 → 13**. This fixes large LDT descriptors but does not implement task switching, gates or precise exception delivery.
