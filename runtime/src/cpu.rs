@@ -7804,10 +7804,10 @@ mod tests {
         fpu.push(0.0).unwrap();
         fpu.push(1.25).unwrap();
         fpu.push(f64::INFINITY).unwrap();
-        let expected = (FpuTag::Special as u16)
-            | ((FpuTag::Valid as u16) << 2)
-            | ((FpuTag::Zero as u16) << 4)
-            | (0xffu16 << 6);
+        let expected = (FpuTag::Special as u16) << 10
+            | (FpuTag::Valid as u16) << 12
+            | (FpuTag::Zero as u16) << 14
+            | 0x03ff;
         assert_eq!(fpu.tag_word(), expected);
         assert_eq!(fpu.pop().unwrap(), f64::INFINITY);
         assert_eq!(fpu.tags[usize::from((fpu.top + 7) & 7)], FpuTag::Empty);
