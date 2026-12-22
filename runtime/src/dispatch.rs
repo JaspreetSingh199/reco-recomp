@@ -17118,6 +17118,10 @@ mod injected_command_tests {
             registry.invoke_with_io(&set_menu, set_target, &set_frame, &mut crt, &mut io).unwrap(),
             ProviderReturn::U32(1)
         );
+        let after_set_menu = io.read_bytes(0x1000, 64 * 32 * 2).unwrap();
+        assert!(after_set_menu.chunks_exact(2).any(|pixel| {
+            u16::from_le_bytes([pixel[0], pixel[1]]) != 0
+        }));
         let frame = GuestCallFrame {
             return_address: 0x0040_1000,
             ecx: 0,
