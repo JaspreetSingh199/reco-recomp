@@ -5921,3 +5921,25 @@ and that FILENAME supports wildcards. The earlier extraction used a forward-slas
 Next low-risk attempt: use a quoted basename wildcard, avoiding path separator and case matching:
 `unshield x -d ~/Recoil_Extract/crt_research data1.cab '*MSVCRT.DLL'`
 Then locate the extracted file and verify size 277,776 bytes. If still zero, extract the full cabinet into the dedicated research directory (no filename filter). Original cabinet and Wine prefix remain untouched. No runtime changes.
+
+
+## Bundled MSVCRT.DLL successfully extracted — 2026-12-22
+
+The user successfully extracted the exact inventory-listed file using a basename wildcard:
+`unshield x -d ~/Recoil_Extract/crt_research data1.cab '*MSVCRT.DLL'`
+
+Output:
+- Extracted one file to `/home/jaspreets/Recoil_Extract/crt_research/Msvc_DLLs/MSVCRT.DLL`.
+- `find -iname 'msvcrt.dll'` independently confirms the path.
+- This is the 277,776-byte MSVCRT.DLL listed in data1.cab's InstallShield inventory. Verify actual size before proceeding; no hash/PE/export/disassembly output has yet been supplied.
+- Installer provenance: extracted from data1.cab, whose listing identifies it under Msvc DLLs.
+
+Next: inspect file size, SHA-256, PE machine/timestamp/version and exports. Suggested Fish commands:
+```fish
+set -l crt ~/Recoil_Extract/crt_research/Msvc_DLLs/MSVCRT.DLL
+stat -c '%n %s bytes' $crt
+sha256sum $crt
+file $crt
+objdump -p $crt | grep -n -B 12 -A 18 -E '(_EH_prolog|Export Address Table|Ordinal Base|Number in Export)'
+```
+If grep doesn't show enough context, capture the full export section with `objdump -p $crt` and inspect it. Resolve ordinal 0x42 to its RVA and disassemble that address. Do not assume the export's ordinal base or RVA. No runtime code changes yet.
