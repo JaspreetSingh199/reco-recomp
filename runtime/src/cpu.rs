@@ -847,6 +847,9 @@ pub struct Cpu {
     ldtr: LocalDescriptorTableRegister,
     tr: TaskRegister,
     cr0: u32,
+    cr2: u32,
+    cr3: u32,
+    cr4: u32,
     cs: SegmentCache,
     ds: SegmentCache,
     es: SegmentCache,
@@ -881,6 +884,9 @@ impl Cpu {
             ldtr: LocalDescriptorTableRegister::default(),
             tr: TaskRegister::default(),
             cr0: 0x8000_0011,
+            cr2: 0,
+            cr3: 0,
+            cr4: 0,
             cs: SegmentCache::flat_code(),
             ds: SegmentCache::flat_data(0x10),
             es: SegmentCache::flat_data(0x10),
@@ -4544,6 +4550,31 @@ impl Cpu {
                         let register = second - 0xc8;
                         self.write_reg32(register, self.read_reg32(register).swap_bytes());
                         self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                    }
+                    0x20 | 0x22 => {
+                        // MOV r32, CRn / MOV CRn, r32. Only register-direct
+                        // ModRM is architecturally valid for control registers.
+                        if (self.cs.selector & 3) != 0 {
+                            return Err(format!("privileged MOV CR would raise #GP at {start:#010x}"));
+                        }
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
+                        if !rm.is_reg {
+                            return Err(format!("MOV CR requires register-direct ModRM at {start:#010x}"));
+                        }
+                        let control = match rm.reg_field {
+                            0 => &mut self.cr0,
+                            2 => &mut self.cr2,
+                            3 => &mut self.cr3,
+                            4 => &mut self.cr4,
+                            index => return Err(format!("unsupported control register CR{index} at {start:#010x}")),
+                        };
+                        if second == 0x20 {
+                            self.write_reg32(rm.rm_reg, *control);
+                        } else {
+                            *control = self.read_reg32(rm.rm_reg);
+                        }
+                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
                     }
                     0x06 => {
                         // CLTS clears CR0.TS. It is privileged and faults outside CPL 0.
@@ -9709,6 +9740,45 @@ mod tests {
         let mut mapped = image(&[0x0f, 0x01, 0xf8]); // invalid invlpg eax
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         assert!(cpu.step(&mut mapped).unwrap_err().contains("memory operand"));
+    }
+
+    #[test]
+    fn mov_from_and_to_control_registers_round_trip_cr0_cr2_cr3_cr4() {
+        let mut mapped = image(&[
+            0x0f, 0x20, 0xc0, // mov eax, cr0
+            0x0f, 0x22, 0xd0, // mov cr2, eax
+            0x0f, 0x20, 0xd8, // mov ebx, cr3
+            0x0f, 0x22, 0xe3, // mov cr4, ebx
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cr0 = 0x8001_003b;
+        cpu.cr3 = 0x1234_5000;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x8001_003b);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cr2, 0x8001_003b);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.ebx, 0);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cr4, 0);
+    }
+
+    #[test]
+    fn mov_to_control_register_rejects_nonzero_privilege_level() {
+        let mut mapped = image(&[0x0f, 0x22, 0xc0]); // mov cr0, eax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs.selector = (cpu.cs.selector & !3) | 3;
+        let before = cpu.cr0;
+        assert!(cpu.step(&mut mapped).unwrap_err().contains("#GP"));
+        assert_eq!(cpu.cr0, before);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+    }
+
+    #[test]
+    fn mov_control_register_rejects_memory_operand() {
+        let mut mapped = image(&[0x0f, 0x20, 0x00]); // invalid mov eax, cr0 with memory operand
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        assert!(cpu.step(&mut mapped).unwrap_err().contains("register-direct"));
     }
 
     #[test]
