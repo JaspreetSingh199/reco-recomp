@@ -211,3 +211,10 @@ Next work is to inspect each reference handler and compare operand forms and obs
 
 ### Validation
 These new tests and the earlier semantic batch have not been run locally in this session. No cargo fmt, test, build or CI result is claimed.
+
+### Two-operand IMUL (0F AF)
+- Added `66 0F AF /r` signed 16-bit source and destination semantics.
+- Writes low 16 product bits while preserving destination upper 16; CF/OF report whether the signed product fits in 16 bits.
+- Added a regression test for both fitting and overflowing products.
+- The test's expected low-word result was corrected after checking the signed product arithmetic.
+- Not run locally; validation remains pending.
