@@ -7102,3 +7102,12 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Updated tracker: segmentation 20/25 (5 left), x87 tracked subset 11/11 (0 left), integer/system 2/6 (4 left), differential 1/5 (4 left), overall 34/47 (13 left, 72%). Delta +1; remaining 14 → 13.
 - No Cargo fmt/test/build run; no CI triggered. Tests are committed but unverified.
 - Next: implement remaining protected-mode descriptor/table and task-state mechanisms; continue integer/system opcode audit; build executable differential harness. Do not treat the narrow x87 tracker as full x87 conformance.
+
+### 16-bit SGDT / SIDT pseudo-descriptor layout — 2026-12-22
+
+- Corrected 0F 01 /0 SGDT and /1 SIDT when operand-size override is active: write 16-bit limit + 24-bit base (5 bytes), not a 32-bit base. Default 32-bit layout remains 16-bit limit + 32-bit base (6 bytes).
+- Added test `sgdt_sidt_store_24_bit_base_with_operand_override` asserting exact output bytes for both GDTR and IDTR.
+- Commit: `d2d91db8`.
+- Tracker: segmentation 21/26 (5 left), x87 tracked subset 11/11 (0 left), integer/system 2/6 (4 left), differential 1/5 (4 left), overall 35/48 (13 left, 73%). Delta +1 task; denominator expanded +1 and task completed, so total remaining stays 13.
+- Validation not run: no Cargo fmt/test/build; no CI triggered. New test is committed but unverified.
+- Remaining segmentation work includes LDT/LDTR, task gates/TSS, far-transfer privilege details, LSS interrupt shadow and architectural exception delivery. Do not overstate the 73% tracker as ISA compatibility.
