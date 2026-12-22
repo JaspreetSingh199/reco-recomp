@@ -81,3 +81,16 @@ Regression tests added in this batch:
 - `operand_override_selects_16_bit_pushf_popf_and_preserves_upper_eflags`
 
 These tests have been added to source but have not yet been run locally. The table intentionally does not mark the entire mnemonics complete: the reference supports more operand forms and the full Rust/reference semantic comparison remains outstanding.
+
+## Second handler-to-Rust comparison slice
+
+| Reference family | Rust opcode forms compared | Change in this batch | Audit status |
+|---|---|---|---|
+| Shift/rotate family (`shl/sal/shr/sar/rcl/rcr/ror`) | `C0/C1/D0/D1/D2/D3` dispatch | Corrected operand width for non-byte shift forms under `66`; added SHL/SHR regression coverage | Selected forms implemented; full family not audited |
+| `imul` | `69` and `6B` immediate forms | Added signed 16-bit source/result and immediate handling under `66`; tested overflow flags | Selected forms implemented; full family not audited |
+
+Rust tests added:
+- `operand_override_selects_16_bit_shift_width_for_immediate_and_one_counts`
+- `operand_override_selects_16_bit_immediate_imul`
+
+The source comparison identified concrete operand-size gaps: shift opcodes previously treated every non-byte form as 32-bit, and immediate IMUL ignored the 16-bit override. The new code addresses those forms only. Do not infer the other shift/rotate variants or all IMUL forms are complete.
