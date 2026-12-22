@@ -3821,6 +3821,41 @@ impl Cpu {
                         rd(object)
                     );
                 }
+                if eip == 0x0044_3160 {
+                    let esp = self.state.esp;
+                    let stack = (0..8)
+                        .map(|index| rd(esp.wrapping_add(index * 4)))
+                        .collect::<Vec<_>>();
+                    let manager = self.state.ecx;
+                    let event_slot = rd(manager.wrapping_add(0xc4));
+                    eprintln!(
+                        "SCREEN_EVENT_ENQUEUE_ENTER manager={manager:#010x} eax={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} event_slot={event_slot:#010x} event_slot_vtable={:#010x} stack={stack:08x?} screen_index={:#010x} pending={:#010x}",
+                        self.state.eax,
+                        self.state.edx,
+                        self.state.esi,
+                        self.state.edi,
+                        rd(event_slot),
+                        rd(0x004f_3d70),
+                        rd(0x004f_3dec)
+                    );
+                }
+                if eip == 0x0044_2d00 {
+                    let manager = self.state.ecx;
+                    let queue_head = rd(manager.wrapping_add(0x140));
+                    let pending = rd(manager.wrapping_add(0x144));
+                    let event = if pending != 0 {
+                        rd(manager.wrapping_add(0x148).wrapping_add(queue_head.wrapping_mul(4)))
+                    } else {
+                        0
+                    };
+                    eprintln!(
+                        "SCREEN_EVENT_DISPATCH_ENTER manager={manager:#010x} queue_head={queue_head:#010x} pending={pending:#010x} event={event:#010x} event_type={:#010x} candidate={:#010x} candidate_vtable={:#010x} screen_index={:#010x}",
+                        rd(event),
+                        rd(event.wrapping_add(8)),
+                        rd(rd(event.wrapping_add(8))),
+                        rd(manager.wrapping_add(0xc8))
+                    );
+                }
                 if eip == 0x0042_e4d0 {
                     let esp = self.state.esp;
                     let object = rd(esp.wrapping_add(16));
