@@ -82,6 +82,10 @@ else
     set MSVCP (first_existing_file \
         "$HOME/Recoil_Extract/msvc_dlls/MSVCP50.DLL" \
         "$HOME/Recoil_Extract/msvc_dlls/msvcp50.dll" \
+        "$HOME/Development/recoil-recomp/game/MSVCP50.DLL" \
+        "$HOME/Development/recoil-recomp/game/msvcp50.dll" \
+        "$HOME/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/MSVCP50.DLL" \
+        "$HOME/.wine98/drive_c/windows/syswow64/MSVCP50.DLL" \
         "$GAME/system32/MSVCP50.DLL" \
         "$GAME/system32/msvcp50.dll" \
         "$GAME/MSVCP50.DLL" \
