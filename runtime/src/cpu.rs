@@ -4395,6 +4395,34 @@ impl Cpu {
                                 self.load_ldtr(selector, mapped)?;
                             }
                             3 => self.load_task_register(selector, mapped)?,
+                            4 | 5 => {
+                                let accessible = self.read_selector_descriptor(selector, mapped).ok()
+                                    .map(|(descriptor, _)| {
+                                        let cpl = (self.cs.selector & 3) as u8;
+                                        let rpl = (selector & 3) as u8;
+                                        let privilege = cpl.max(rpl);
+                                        if !descriptor.present() || !descriptor.is_code_or_data() {
+                                            return false;
+                                        }
+                                        let conforming = descriptor.executable() && descriptor.access & 0x04 != 0;
+                                        let privilege_ok = if conforming {
+                                            cpl >= descriptor.dpl()
+                                        } else {
+                                            privilege <= descriptor.dpl()
+                                        };
+                                        let type_ok = if rm.reg_field == 4 {
+                                            !descriptor.executable() || descriptor.readable()
+                                        } else {
+                                            descriptor.writable()
+                                        };
+                                        privilege_ok && type_ok
+                                    }).unwrap_or(false);
+                                if accessible {
+                                    self.state.eflags |= FLAG_ZF;
+                                } else {
+                                    self.state.eflags &= !FLAG_ZF;
+                                }
+                            }
                             _ => return unsupported(start, opcode),
                         }
                         self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
@@ -9476,6 +9504,39 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
         assert_eq!(cpu.state.eax, 0xfeed_beef);
+    }
+
+    #[test]
+    fn verr_accepts_readable_data_segment_and_verw_requires_writable_data() {
+        let mut mapped = image(&[
+            0x0f, 0x00, 0xe1, // verr cx
+            0x0f, 0x00, 0xe9, // verw cx
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.ecx = 0x18;
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x27 };
+        cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x93, 0xcf, 0]);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+    }
+
+    #[test]
+    fn verr_verw_clear_zf_for_inaccessible_and_read_only_selectors() {
+        let mut mapped = image(&[
+            0x0f, 0x00, 0xe1, // verr cx
+            0x0f, 0x00, 0xe9, // verw cx
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.ecx = 0x1b; // RPL3, descriptor DPL0
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x27 };
+        cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x91, 0xcf, 0]); // read-only data
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
+        cpu.state.ecx = 0x18;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
     }
 
     #[test]
