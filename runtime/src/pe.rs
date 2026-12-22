@@ -9,7 +9,7 @@ pub(crate) struct Section {
     pub(crate) raw_ptr: u32,
     pub(crate) characteristics: u32,
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Symbol {
     Name(String),
     Ordinal(u16),
