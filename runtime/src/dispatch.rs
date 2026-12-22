@@ -8241,7 +8241,7 @@ impl GuestCallRegistry {
                 let Some(menu) = crt.menus.get(&menu_handle).cloned() else {
                     return Ok(ProviderReturn::U32(u32::from(menu_handle == 0)));
                 };
-                let Some(surface) = crt.ddraw.surfaces.get(&crt.ddraw.primary) else {
+                let Some(surface) = crt.ddraw.surfaces.get(&crt.ddraw.primary).cloned() else {
                     return Ok(ProviderReturn::U32(1));
                 };
                 if surface.width == 0 || surface.height == 0 || surface.pixels == 0 {
