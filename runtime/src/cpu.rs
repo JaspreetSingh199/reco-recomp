@@ -4453,7 +4453,13 @@ impl Cpu {
                     0x01 => {
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
-                        let address = self.checked_effective_address(&rm, fs_override, 6, rm.reg_field == 0 || rm.reg_field == 1)?;
+                        let address = if matches!(rm.reg_field, 0 | 1 | 2 | 3) && !rm.is_reg {
+                            self.checked_effective_address(&rm, fs_override, 6, rm.reg_field <= 1)?
+                        } else if rm.reg_field == 6 && !rm.is_reg {
+                            self.checked_effective_address(&rm, fs_override, 2, false)?
+                        } else {
+                            0
+                        };
                         match rm.reg_field {
                             0 | 1 if !rm.is_reg => {
                                 let table = if rm.reg_field == 0 { self.gdtr } else { self.idtr };
@@ -4517,7 +4523,18 @@ impl Cpu {
                                     | old_pe;
                             }
                             7 => {
-                                return Err(format!("privileged INVLPG would raise #GP at {start:#010x}"));
+                                if (self.cs.selector & 3) != 0 {
+                                    return Err(format!("privileged INVLPG would raise #GP at {start:#010x}"));
+                                }
+                                if rm.is_reg {
+                                    return Err(format!("INVLPG requires a memory operand at {start:#010x}"));
+                                }
+                                // This interpreter has no translation lookaside buffer.
+                                // Evaluate the segmented effective address (including
+                                // segment-limit checks), then treat invalidation as a
+                                // no-op because every guest access is resolved directly.
+                                let _linear_address =
+                                    self.checked_effective_address(&rm, fs_override, 1, false)?;
                             }
                             _ => return unsupported(start, opcode),
                         }
@@ -9666,6 +9683,32 @@ mod tests {
         let before = cpu.gdtr;
         assert!(cpu.step(&mut mapped).unwrap_err().contains("#GP"));
         assert_eq!(cpu.gdtr, before);
+    }
+
+    #[test]
+    fn invlpg_is_accepted_at_ring_zero_with_memory_operand() {
+        let mut mapped = image(&[0x0f, 0x01, 0x38]); // invlpg [eax]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x7fff_e000;
+        let before = cpu.state.eflags;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eflags, before);
+    }
+
+    #[test]
+    fn invlpg_rejects_nonzero_privilege_level() {
+        let mut mapped = image(&[0x0f, 0x01, 0x38]); // invlpg [eax]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs.selector = (cpu.cs.selector & !3) | 3;
+        cpu.state.eax = 0x7fff_e000;
+        assert!(cpu.step(&mut mapped).unwrap_err().contains("#GP"));
+    }
+
+    #[test]
+    fn invlpg_rejects_register_operand() {
+        let mut mapped = image(&[0x0f, 0x01, 0xf8]); // invalid invlpg eax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        assert!(cpu.step(&mut mapped).unwrap_err().contains("memory operand"));
     }
 
     #[test]
