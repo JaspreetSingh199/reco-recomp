@@ -5244,6 +5244,30 @@ fn load_native_module(
         fs::read(path).map_err(|error| format!("cannot read native module {path}: {error}"))?;
     let module_pe = Pe::parse(&bytes)?;
     let mut module_mapped = MappedImage::from_pe(&module_pe)?;
+    // Keep the preferred base when available; otherwise place native DLLs in
+    // a deterministic, non-overlapping guest range and apply PE32 relocations.
+    let preferred = module_mapped.preferred_base;
+    let mut candidate = 0x6000_0000u32
+        .checked_add((loaded_module_bases.len() as u32).saturating_mul(0x0100_0000))
+        .ok_or("native module base allocation overflow")?;
+    let overlaps = |base: u32, size: usize| {
+        let end = u64::from(base) + size as u64;
+        let primary_end = u64::from(mapped.preferred_base) + mapped.bytes.len() as u64;
+        (u64::from(base) < primary_end && u64::from(mapped.preferred_base) < end)
+            || mapped.modules.iter().any(|module| {
+                let module_end = u64::from(module.preferred_base) + module.bytes.len() as u64;
+                u64::from(base) < module_end && u64::from(module.preferred_base) < end
+            })
+    };
+    if overlaps(preferred, module_mapped.bytes.len()) {
+        while overlaps(candidate, module_mapped.bytes.len()) {
+            candidate = candidate.checked_add(0x0100_0000)
+                .ok_or("native module address space exhausted")?;
+        }
+        let (reloc_rva, reloc_size) = module_pe.directories.get(5).copied().unwrap_or((0, 0));
+        module_mapped.relocate_to(candidate, reloc_rva, reloc_size)
+            .map_err(|error| format!("cannot rebase native module {configured_name}: {error}"))?;
+    }
     let module_name =
         import_identity(configured_name, &super::Symbol::Name(String::new())).module;
     let module_imports = module_pe.imports()?;
