@@ -7192,3 +7192,13 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Limitation: #NM is not yet delivered through guest IDT; this is a host error boundary. MMX/SSE are not covered; CR0/CR4 feature interactions need more work.
 - Updated tracker: segmentation 24/29 (5 left), x87 tracked subset 12/12 (0 left), integer/system 6/10 (4 left), differential 1/5 (4 left), overall 43/56 (13 left, 77%). Delta +1 completed, +1 planned; remaining 13 → 13.
 - No Cargo fmt/test/build run; no CI triggered. Tests committed but unverified. Next priority: architectural exception delivery and executable differential harness; continue integer/system and descriptor semantics with pinned reference vectors. Keep Rust interpreter architecture.
+
+### LMSW CR0.PE semantics correction — 2026-12-22
+
+- Corrected LMSW (0F 01 /6) to load CR0[3:0] from r/m16, preserve CR0[31:4], allow PE to transition 0→1, and prohibit PE 1→0.
+- Added tests `lmsw_can_set_protected_mode_enable` and `lmsw_cannot_clear_protected_mode_enable`.
+- Commit: `da612b82`.
+- This models LMSW's register semantics only; it does not execute the full protected-mode transition sequence (descriptor setup/far transfer/segment reload).
+- Updated tracker: segmentation 24/29 (5 left), x87 tracked subset 12/12 (0 left), integer/system 7/11 (4 left), differential 1/5 (4 left), overall 44/57 (13 left, 77%). Delta +1 completed, +1 planned; remaining 13 → 13.
+- No Cargo fmt/test/build run; no CI triggered. New tests are committed but unverified.
+- Continue with full protected-mode transition and architectural exception delivery, then executable differential harness and remaining reference-driven system opcodes. Keep the Rust interpreter architecture.
