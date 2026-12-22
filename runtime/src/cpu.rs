@@ -378,7 +378,14 @@ impl SegmentCache {
         }
         let last = offset.checked_add(u32::try_from(width.saturating_sub(1)).map_err(|_| "segment access width overflow")?)
             .ok_or("segment offset overflow")?;
-        if last > self.descriptor.effective_limit {
+        let expand_down = !self.descriptor.executable()
+            && self.descriptor.access & 0x04 != 0;
+        if expand_down {
+            let upper = if self.descriptor.default_32_bit() { u32::MAX } else { 0xffff };
+            if offset <= self.descriptor.effective_limit || last > upper {
+                return Err(format!("expand-down segment limit violation: offset={offset:#x} width={width:#x} lower={:#x} upper={upper:#x}", self.descriptor.effective_limit));
+            }
+        } else if last > self.descriptor.effective_limit {
             return Err(format!("segment limit violation: offset={offset:#x} width={width:#x} limit={:#x}", self.descriptor.effective_limit));
         }
         self.descriptor.base.checked_add(offset).ok_or_else(|| "segment linear address overflow".into())
@@ -711,7 +718,20 @@ impl Cpu {
         }
     }
 
-    fn resolve_code_segment(&self, selector: u16, mapped: &MappedImage) -> Result<SegmentCache, String> {
+    fn mark_descriptor_accessed(
+        &mut self,
+        mapped: &mut MappedImage,
+        descriptor_address: u32,
+        descriptor: &mut SegmentDescriptor,
+    ) -> Result<(), String> {
+        if descriptor.access & 1 == 0 {
+            descriptor.access |= 1;
+            self.write_mem(mapped, descriptor_address + 5, 1, u32::from(descriptor.access))?;
+        }
+        Ok(())
+    }
+
+    fn resolve_code_segment(&mut self, selector: u16, mapped: &mut MappedImage) -> Result<SegmentCache, String> {
         if selector & 0xfffc == 0 {
             return Err("far transfer through null CS selector (#GP)".into());
         }
@@ -726,15 +746,16 @@ impl Cpu {
         let address = self.gdtr.base.checked_add(offset).ok_or("GDT descriptor address overflow")?;
         let low = self.read_mem(mapped, address, 4)?.to_le_bytes();
         let high = self.read_mem(mapped, address + 4, 4)?.to_le_bytes();
-        let descriptor = SegmentDescriptor::decode([
+        let mut descriptor = SegmentDescriptor::decode([
             low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3],
         ]);
         let cpl = (self.cs.selector & 3) as u8;
         validate_segment_load(selector, descriptor, cpl, SegmentLoadKind::Code)?;
+        self.mark_descriptor_accessed(mapped, address, &mut descriptor)?;
         Ok(SegmentCache { selector, descriptor, valid: true })
     }
 
-    fn load_segment(&mut self, index: u8, selector: u16, mapped: &MappedImage) -> Result<(), String> {
+    fn load_segment(&mut self, index: u8, selector: u16, mapped: &mut MappedImage) -> Result<(), String> {
         if index == 1 {
             return Err("MOV cannot load CS; use a far control transfer".into());
         }
@@ -755,10 +776,11 @@ impl Cpu {
             let address = self.gdtr.base.checked_add(offset).ok_or("GDT descriptor address overflow")?;
             let low = self.read_mem(mapped, address, 4)?.to_le_bytes();
             let high = self.read_mem(mapped, address + 4, 4)?.to_le_bytes();
-            let descriptor = SegmentDescriptor::decode([
+            let mut descriptor = SegmentDescriptor::decode([
                 low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3],
             ]);
             validate_segment_load(selector, descriptor, cpl, kind)?;
+            self.mark_descriptor_accessed(mapped, address, &mut descriptor)?;
             SegmentCache { selector, descriptor, valid: true }
         };
         match index {
@@ -8634,6 +8656,26 @@ mod tests {
         cpu.memory.write_slice(cpu.state.esp + 4, &0x10u16.to_le_bytes()).unwrap();
         let error = cpu.step(&mut mapped).unwrap_err();
         assert!(error.contains("CS requires executable code segment"));
+    }
+
+    #[test]
+    fn expand_down_data_segment_rejects_lower_bound_and_accepts_upper_range() {
+        let descriptor = SegmentDescriptor::decode([0xff, 0x0f, 0, 0, 0, 0x96, 0x40, 0]);
+        let cache = SegmentCache { selector: 0x10, descriptor, valid: true };
+        assert!(cache.check(0x0fff, 1, false, false).is_err());
+        assert!(cache.check(0x1000, 1, false, false).is_ok());
+        assert!(cache.check(0x1_0000, 1, false, false).is_err());
+    }
+
+    #[test]
+    fn segment_load_sets_descriptor_accessed_bit_in_gdt() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt = 0x7fff_e000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x17 };
+        cpu.memory.write_slice(gdt + 0x10, &[0xff, 0xff, 0, 0x20, 0, 0x92, 0xcf, 0]).unwrap();
+        cpu.load_segment(3, 0x10, &mut mapped).unwrap();
+        assert_eq!(cpu.memory.read_u8(gdt + 0x15).unwrap() & 1, 1);
     }
 
     #[test]
