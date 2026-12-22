@@ -6094,3 +6094,28 @@ A second source-only review was performed against the current `runtime/v0-bootst
 This source audit resolves the previous handoff's open questions about FS base semantics and `stack_words`: no defect was established in either area. The remaining critical work is dynamic verification on the user's local checkout: run the four targeted `_EH_prolog` tests and full local test suite, then re-run `boot-probe` with the retail Recoil executable and capture the first stop reason / EIP / registers after the MFC constructor path. No CI before 2027-01-01. No local test, build, or runtime execution was performed during this source-only audit.
 
 Do not change the `_EH_prolog` implementation based on speculation. If tests pass but boot still stops, investigate the next actual stop point rather than continuing to tweak this provider.
+## Follow-up runtime dispatch audit — 2026-12-22
+
+A further read-only audit was performed against the current runtime/v0-bootstrap source after the previous CPU bookkeeping review. The exact branch version of runtime/src/cpu.rs was fetched; no runtime code was changed and no tests/build/probe were run.
+
+### Confirmed control-flow behaviour
+
+- invoke_provider_boundary() has a dedicated InternalProvider::CrtEhProlog branch that calls exec_eh_prolog() directly, before the generic provider argument/convention handling. This is necessary: the retail helper's stack/SEH effects are not representable as an ordinary zero-argument provider return.
+- For normal CALL dispatch, exec_eh_prolog() uses the decoded fallthrough return address and models the CALL-pushed return slot at entry ESP - 4. For an import thunk's FF 25 [IAT] tail JMP, it reads the existing return address at [ESP] and uses the current ESP as the original return slot. Both paths return directly to the saved guest return address.
+- The custom helper validates that the complete 16-byte frame span is inside guest stack RAM before reading or writing frame state. The old FS:[0] value is read before mutation. The normal-call path writes the saved return address into the synthetic return slot before replacing that slot with old EBP; the tail-jump path does not need that intermediate write because the return address is already on the stack.
+- The dedicated tests cover both dispatch forms, exact frame words/registers, stack-boundary failure without mutation, and a synthetic caller epilogue that restores FS:[0], EBP and ESP.
+
+### Review conclusion
+
+No new defect was established in the _EH_prolog dispatch path. The retail disassembly and MFC42 caller evidence remain consistent with the current implementation. In particular, do not change the frame arithmetic or add stack_words entries without a demonstrated consumer or failing runtime trace.
+
+### Next evidence-producing step
+
+The next meaningful action is dynamic validation on the user's active local checkout, not another speculative source edit:
+
+1. Run the four focused _EH_prolog tests and then the full local test suite.
+2. Run the release boot probe against the retail Recoil.exe with the user's current command-line/options.
+3. Preserve the first failure/stop verbatim: stop reason, EIP, opcode/instruction, EAX/ECX/EDX/EBX/ESI/EDI/EBP/ESP, FS base, and relevant import/provider trace.
+4. If the probe advances, investigate the next reached guest instruction/provider only. If it fails inside _EH_prolog, compare the live stack and TEB bytes against the recovered retail frame before changing code.
+
+No CI until 2027-01-01. No claim of a fresh passing test, successful boot, stable menu, mission load, or gameplay is made by this source-only audit.
