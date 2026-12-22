@@ -1,111 +1,62 @@
-# Recoil Mod Authoring Pipeline
+# Recoil Upscaled Texture Replacement — Initial Scope
 
-Status: format and workflow specification; installer/runtime overlay are not implemented.
+Status: first modding milestone specification. No installer or runtime texture override is implemented yet.
 
-## Design target
+## Goal
 
-Use **zStudio as the content authoring tool**, and reco-recomp as the packaging, compatibility, profile and runtime layer. Do not rebuild zStudio's editor. Keep the authored project editable and make the mod package a reproducible export from it.
+The first user-facing mod feature is deliberately narrow:
 
-Pipeline:
+**Let a player replace existing Recoil textures with higher-resolution versions, and see those replacements in-game.**
 
-```text
-Retail source project + zStudio
-        |
-        | edit PNG / model / animation / map / audio / script sources
-        v
-zStudio export (target-specific compiled ZBD and map files)
-        |
-        | select outputs + hashes + compatibility declaration
-        v
-Recoil Mod Package (manifest + files/)
-        |
-        | validate, resolve conflicts, stage into disposable profile
-        v
-Modded game profile (original retail directory remains untouched)
-        |
-        v
-reco-recomp runtime (future opt-in overlay)
-```
+Do not build a general mod platform first. No map/world editing, model replacement, animation, audio, scripts, native plugins, executable patches, dependency manager, or broad load-order UI in this milestone.
 
-## Manifest v1
+## User workflow
 
-The normative JSON Schema is `docs/schema/recoil-mod-v1.schema.json`.
+1. Start from a user-owned retail Recoil installation and identify the texture pack actually selected by the active renderer.
+2. Extract/convert the chosen source texture using the existing Recoil/zStudio tooling where possible.
+3. Upscale and edit the texture while preserving its original logical identity, dimensions metadata, alpha/transparency semantics and intended material association.
+4. Rebuild the correct retail-compatible texture archive using the matching tool/version.
+5. Install the replacement into a separate disposable game profile, never over the original game.
+6. Launch through the runtime and log the exact texture pack path selected.
+7. Confirm the upscaled texture is visibly rendered in-game.
+8. Restore the original profile cleanly by disabling/removing the replacement.
 
-A package contains:
-- `mod.json`: identity, SemVer version, target game releases, category, dependencies/conflicts, and payload hashes.
-- `files/<relative-game-path>`: only changed compiled game files. Do not include retail originals or generated files that the author does not own.
+## First package format
 
-The schema is intentionally data-only. There is no command, script hook, DLL, executable, post-install action, or arbitrary path field.
+Keep the initial package minimal:
+- one manifest identifying the target retail release;
+- one or more replacement texture assets, each mapped to an existing logical texture identity;
+- the compiled replacement texture pack(s) required by the selected renderer;
+- SHA-256 hashes for every packaged file.
 
-### Path validation is stricter than JSON Schema
+For the first proof, prefer a complete rebuilt texture pack over runtime member-level injection. This follows the already-demonstrated whole-ZBD replacement model and avoids inventing a new archive hook before the retail loader is understood.
 
-The schema catches common mistakes, but the installer MUST additionally:
-- normalize both slash styles before validation;
-- reject absolute paths, drive/UNC/device prefixes, empty segments, `.`, `..`, trailing dots/spaces and reserved Windows device names;
-- reject symlinks and any canonical path escaping the package root;
-- compare paths using Windows case-insensitive semantics and reject case-fold collisions;
-- reject duplicate destinations inside one manifest;
-- impose file-count, per-file and total-size limits before copying or hashing;
-- open files without following symlinks where the platform supports it;
-- verify SHA-256 immediately before staging, not only during initial package scan.
+## Upscaling constraints
 
-## zStudio export contract
+- Preserve alpha/transparency and color-space behavior; do not flatten transparent textures.
+- Preserve texture identity and material/name mapping.
+- Preserve aspect ratio and avoid changing UV assumptions.
+- Keep original and upscaled source files separately so the user can revert or regenerate.
+- Avoid assuming every texture uses the same pixel format. Recoil packs include multiple encodings and alpha layouts; use format-aware conversion.
+- Verify the pack selected by the target renderer. Replacing an inactive `textureN.zbd`/ `rtextureN.zbd` is not a successful test.
+- Resolution increases should be explicit and bounded; report source and output dimensions.
+- Do not silently resample UI assets or tiny masks with the same filter used for diffuse artwork. Use per-asset review.
 
-zStudio is the authoring source of truth. Package compiled outputs, not editor caches or temporary files. A future exporter integration should:
-1. identify the source project and the selected game target;
-2. invoke or guide the user through the matching zStudio export profile;
-3. collect only declared game outputs from the export directory;
-4. require explicit target confirmation before accepting a ZBD build;
-5. calculate SHA-256 for every payload;
-6. emit `mod.json` and a build report listing included and omitted outputs.
+## Retail vs recomp output
 
-**Retail compatibility must be proven per zStudio version and export target.** zStudio's newer export targets may target reRECOIL rather than the original 1999 retail binary. Do not label an output `retail-1999` merely because the source project originated from retail assets. Record the exact tool version and export target in the build report (a future manifest extension may make this mandatory).
+The initial goal is **retail-compatible upscaled replacement packs**. Recomp-only high-resolution GPU assets are a later optimization, not a requirement for the first milestone. Do not create a parallel modern texture format until the renderer has a stable asset/capability contract.
 
-## Texture variants: separate source from runtime representation
+## Acceptance test
 
-Texture support should not be limited to replacing a single retail `rtextureN.zbd`.
+The first milestone is complete only when:
+- a user-created upscaled replacement is packaged;
+- its target and payload hashes validate;
+- it is staged into a separate profile;
+- runtime diagnostics prove the game opened the intended replacement pack;
+- a screenshot/frame proves the replacement texture appears in-game;
+- disabling the mod restores the unmodified base texture.
 
-The authoring model should allow one logical texture asset to have multiple build variants:
-- retail-compatible packed texture variants for the actual renderer/texture-memory tier;
-- high-resolution RGBA8 variants for the recomp renderer;
-- optional mipmapped GPU-ready formats when the renderer supports them.
+## Explicitly deferred
 
-The runtime must select variants using an explicit capability profile (renderer backend, maximum dimensions, supported formats, alpha support, memory budget), not by guessing from filenames.
+All other content types and general mod-platform features are deferred. Keep the manifest extensible, but do not implement abstractions that are not needed for this texture-only workflow.
 
-Important distinction:
-- **Retail-compatible variant**: compiled to the exact legacy pack format and filename the retail executable opens. Validate by observing the actual file opened and rendering it in the retail path.
-- **Recomp-only variant**: modern format/extra resolution supported by the new renderer. This must never be installed over a legacy ZBD and should be tagged as recomp-only in a future manifest extension.
-
-For the first package version, the manifest records whole-file payloads and target game releases. Texture tier metadata belongs in a later optional typed asset section after the runtime exposes a stable capability contract. Avoid prematurely freezing GPU format names in v1.
-
-## Profiles and install behavior
-
-The first installer should create a separate modded game profile:
-- original game directory is read-only input;
-- destination must be a distinct, user-selected directory;
-- apply packages in explicit deterministic order;
-- detect two mods writing the same normalized destination and require a chosen winner;
-- write an install ledger containing package ID/version, source package hash, destination, original-file hash (if replacing a copied base file), and installed-file hash;
-- uninstall only files tracked by that ledger and verify the current hash still matches the installed hash before removing/reverting;
-- never overwrite a user's post-install edits silently.
-
-The first proof should replace one known active texture pack in a disposable profile and log that exact path selection. A changed image must be visible in-game before calling the mod pipeline proven.
-
-## Runtime overlay boundary
-
-Do not add overlay lookup to the runtime until the guest file-open path is fully traced. File-level override and ZBD member-level override are different features:
-- file-level overlay selects a complete replacement file before the guest opens it;
-- member-level overlay changes one named resource inside an archive and requires an archive parser/lookup hook or a rebuilt archive.
-
-The runtime overlay must be opt-in, read-only, deterministic, and path-contained. Runtime writes remain in the existing sandbox.
-
-## Version 1 exclusions
-
-- arbitrary DLL/native plugins;
-- executable patches or post-install scripts;
-- live hot reload;
-- member-level ZBD injection;
-- automatic conversion between retail and reRECOIL formats;
-- implicit resolution/texture-tier guessing.
-
-These exclusions keep the first mod system auditable and safe.
