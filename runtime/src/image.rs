@@ -150,6 +150,56 @@ impl MappedImage {
             .position(|module| module.contains_address(address))
     }
 
+    /// Rebase a PE32 image using its base-relocation directory.
+    /// Only ABSOLUTE and HIGHLOW entries are accepted; unsupported relocation
+    /// types fail closed instead of silently corrupting guest code.
+    pub fn relocate_to(&mut self, new_base: u32, relocation_rva: u32, relocation_size: u32) -> Result<(), String> {
+        let old_base = self.preferred_base;
+        if new_base == old_base {
+            return Ok(());
+        }
+        if relocation_rva == 0 || relocation_size == 0 {
+            return Err(format!("image at {old_base:#010x} has no base relocations"));
+        }
+        new_base.checked_add(u32::try_from(self.bytes.len()).map_err(|_| "image too large to rebase")?)
+            .ok_or("rebased image exceeds PE32 address space")?;
+        let delta = new_base.wrapping_sub(old_base);
+        let start = relocation_rva as usize;
+        let end = start.checked_add(relocation_size as usize).ok_or("relocation directory overflow")?;
+        if end > self.bytes.len() {
+            return Err("base relocation directory exceeds mapped image".into());
+        }
+        let mut cursor = start;
+        while cursor < end {
+            if end - cursor < 8 { return Err("truncated base relocation block".into()); }
+            let page_rva = u32::from_le_bytes(self.bytes[cursor..cursor+4].try_into().unwrap());
+            let block_size = u32::from_le_bytes(self.bytes[cursor+4..cursor+8].try_into().unwrap()) as usize;
+            if block_size < 8 || block_size % 2 != 0 || cursor.checked_add(block_size).is_none_or(|v| v > end) {
+                return Err("invalid base relocation block size".into());
+            }
+            for entry in self.bytes[cursor+8..cursor+block_size].chunks_exact(2) {
+                let raw = u16::from_le_bytes([entry[0], entry[1]]);
+                let kind = raw >> 12;
+                let offset = u32::from(raw & 0x0fff);
+                match kind {
+                    0 => {}
+                    3 => {
+                        let rva = page_rva.checked_add(offset).ok_or("relocation RVA overflow")?;
+                        let at = rva as usize;
+                        let target = self.bytes.get_mut(at..at+4).ok_or("HIGHLOW relocation target outside image")?;
+                        let value = u32::from_le_bytes(target.try_into().unwrap()).wrapping_add(delta);
+                        target.copy_from_slice(&value.to_le_bytes());
+                    }
+                    other => return Err(format!("unsupported PE32 relocation type {other} at RVA {:#x}", page_rva + offset)),
+                }
+            }
+            cursor += block_size;
+        }
+        self.preferred_base = new_base;
+        self.entrypoint_va = new_base.checked_add(self.entry_rva).ok_or("rebased entrypoint overflow")?;
+        Ok(())
+    }
+
     pub fn add_module(&mut self, module: MappedImage) -> Result<(), String> {
         if !module.modules.is_empty() {
             return Err("nested mapped modules are not supported".into());
