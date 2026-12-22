@@ -1,13 +1,14 @@
 # Reco Agent Bridge worker (v0.1)
 
-This is a deliberately narrow worker. It polls GitHub over outbound HTTPS and supports two fixed task types: the original connectivity probe and a read-only repository snapshot executed through Bubblewrap.
+This is a deliberately narrow worker. It polls GitHub over outbound HTTPS and supports three fixed task types: the original connectivity probe, a read-only repository snapshot, and a bounded runtime bootstrap source-evidence audit executed through Bubblewrap.
 
 ## Current safety boundary
 
 - Does not execute issue text or arbitrary commands; issue envelopes contain no command or path fields.
 - Does not invoke OpenCode or Ollama.
 - Uses fixed argument-vector subprocess calls; no shell.
-- Runs `readonly_repo_snapshot` Git metadata commands through the verified Bubblewrap runner with a read-only workspace and isolated network.
+- Runs `readonly_repo_snapshot` Git metadata commands and `runtime_bootstrap_audit` fixed source-inventory/keyword-search commands through the verified Bubblewrap runner with a read-only workspace and isolated network.
+- The bootstrap audit collects raw evidence only; keyword matches do not prove runtime reachability or successful CRT/MFC initialization.
 - Keeps GitHub polling and report posting outside Bubblewrap; the GitHub token is not passed to sandboxed commands.
 - Does not modify repository files, create commits, or push.
 - Does not inspect Wine prefixes or game assets.
@@ -115,11 +116,11 @@ A supported issue body must contain exactly one envelope:
 
 ```text
 <!-- reco-agent-task:v1 -->
-{"schema_version":1,"task":"readonly_repo_snapshot","task_id":"bessy-snapshot-0001"}
+{"schema_version":1,"task":"runtime_bootstrap_audit","task_id":"bessy-audit-0001"}
 <!-- /reco-agent-task -->
 ```
 
-The worker checks the issue author against `RECO_GITHUB_ALLOWED_AUTHOR`, validates the exact schema and task ID, records a claim comment, dispatches only the named fixed operation, and posts a JSON report. Issue text outside the envelope is ignored. Unknown fields or task types are rejected. `readonly_repo_snapshot` accepts no arguments and runs only fixed Git branch/HEAD/status commands inside Bubblewrap.
+The worker checks the issue author against `RECO_GITHUB_ALLOWED_AUTHOR`, validates the exact schema and task ID, records a claim comment, dispatches only the named fixed operation, and posts a JSON report. Issue text outside the envelope is ignored. Unknown fields or task types are rejected. `readonly_repo_snapshot` accepts no arguments and runs only fixed Git branch/HEAD/status commands inside Bubblewrap. `runtime_bootstrap_audit` accepts no arguments and runs a fixed source inventory plus bounded keyword searches over `runtime/src` and `runtime/docs`; it does not execute source code, invoke model tools, or modify files.
 
 ## Report contents
 
@@ -136,7 +137,7 @@ The probe does not use network access except for the worker's GitHub relay calls
 - Worker syntax compilation and all 14 unit tests passed on Bessy after the sandbox-dispatch integration.
 - The live GitHub relay and connectivity probe completed on Bessy.
 - The standalone Bubblewrap runner passed live filesystem, host-home visibility, and network-isolation checks on Bessy.
-- The new `readonly_repo_snapshot` operation was executed locally on Bessy through the worker dispatcher. It returned branch `runtime/v0-bootstrap`, HEAD `6dc9b37951eaf522203e3d9578811fef4f1ec98e`, clean status, and successful exit codes for all three sandboxed Git commands. No GitHub issue dispatch has been performed for this new task yet.
+- The `readonly_repo_snapshot` operation was executed locally on Bessy through the worker dispatcher and then dispatched successfully through GitHub Issue #2. It returned branch `runtime/v0-bootstrap`, HEAD `6dc9b37951eaf522203e3d9578811fef4f1ec98e`, clean status, and successful exit codes for all three sandboxed Git commands. The `runtime_bootstrap_audit` task is implemented and unit-tested in the bridge; live Bessy execution remains pending.
 - The systemd unit is a template; installation and service operation have not yet been verified.
 
 ## Next milestones
