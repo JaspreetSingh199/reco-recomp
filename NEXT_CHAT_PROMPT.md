@@ -7004,3 +7004,14 @@ Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaini
 - Updated task checklist: segmentation/control transfer 18/24=75%, x87 4/10=40%, integer/system 1/6=17%, differential 1/5=20%; overall 24/45=53%. Delta +2 completed work items; denominator expanded by two newly tracked far-transfer tasks. Checklist only, not instruction coverage.
 - No cargo fmt/test/build or CI run; added tests are unverified. The last source fetch confirms all decode_modrm call sites now pass address_override.
 - Next: implement architectural guest exception delivery and remaining descriptor/task semantics; audit special memory operands; x87 80-bit representation and D8–DF matrix; pinned integer/system vectors; real reference runner and full-state differential harness.
+
+### Expand-down segment bounds and descriptor accessed-bit side effects — 2026-12-22
+
+- Implemented expand-down data/stack segment range checking in `SegmentCache::check`: valid offsets are strictly above effective limit and at/below 0xFFFF or 0xFFFFFFFF according to descriptor D/B.
+- GDT segment loads now set the descriptor accessed bit (access-byte bit 0) in guest memory; far CS selector resolution does the same.
+- Tests added: `expand_down_data_segment_rejects_lower_bound_and_accepts_upper_range`, `segment_load_sets_descriptor_accessed_bit_in_gdt`.
+- Fixed resolver test call sites for mutable mapped memory and changed accessed-byte assertion to use existing GuestMemory::read_slice.
+- Commits: `dad570df` (expand-down and accessed bit), `82ce69bd` (16-bit expand-down test descriptor), `13134840` (mutable resolver tests), `94c7e0e1` (access-byte test read).
+- Caveat: no Cargo compile/test run in this environment. Review the exact fault ordering (accessed bit is set during descriptor load before far target offset check) and run tests locally before relying on it.
+- Remaining: LDT/LDTR, call/task gates, TSS and privilege stack switches, complete conforming code semantics, precise IDT-dispatched guest exceptions, complete SS wrap/special memory audit; x87 80-bit and exception behaviour; integer/system reference audit; executable reference differential harness.
+- Updated checklist: segmentation/control transfer 19/25=76%, x87 4/10=40%, integer/system 1/6=17%, differential 1/5=20%; overall 25/46=54%. Delta +1 completed item. Checklist only, not x86 compatibility.
