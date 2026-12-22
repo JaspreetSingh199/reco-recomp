@@ -186,3 +186,12 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - Common ModRM 8/16/32-bit data read/write helpers now use DS or FS segment-cache checks.
 - Tests: `mov_ds_from_gdt_selector_loads_descriptor_cache`, `mov_ds_rejects_selector_outside_gdt_limit`, and `modrm_memory_reads_and_writes_use_segment_cache_limits`.
 - Remaining: default SS selection, all segment override prefixes, stack/moffs/string/fetch integration, architecturally delivered segment faults, SS interrupt shadow, far transfers, LDT and privilege transitions.
+
+## Fourteenth handler-to-Rust comparison slice — moffs/string/stack segment routing
+
+- A0–A3 direct-offset MOV forms now use DS/FS segment-cache validation, including full operand width.
+- String operations now validate source through DS/FS and destination through ES; source/destination indices remain offsets when advanced.
+- 16/32-bit push helpers and 16-bit pop validate through SS.
+- Unsupported ES/CS/SS/GS override prefixes fail closed instead of silently falling back to DS.
+- Tests: `push_and_pop16_obey_ss_segment_limit`, `unsupported_segment_override_is_not_silently_ignored`.
+- Remaining direct stack reads (32-bit POP/POPA/LEAVE/RET), CS fetch checks, non-flat SS semantics, full override and 16-bit addressing remain open.
