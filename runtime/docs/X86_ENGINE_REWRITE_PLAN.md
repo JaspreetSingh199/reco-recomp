@@ -669,3 +669,31 @@ The previous paragraph expanded the x87 denominator while claiming two tasks com
 | **Overall** | **27** | **46** | **19** |
 
 Overall progress: **59%** (27/46). Delta: **+2**, overall remaining **21 → 19**. The two completed sub-items are (1) D9 FLDENV/FNSTENV control/status/tag handling and (2) 16-/32-bit environment-layout support with regression tests. Instruction/data pointer fields remain explicitly incomplete; these two items do not imply complete x87 environment compatibility.
+
+
+## Implementation update — x87 extended memory forms and environment pointers (2026-12-22)
+
+### Changes
+- Added 80-bit extended-format memory decode/encode helpers for finite values, signed zero, infinity and NaN, converting to/from the current f64-backed register representation.
+- Implemented DB /5 FLD m80real and DB /7 FSTP m80real memory forms.
+- Added x87 instruction pointer, code selector, opcode, data pointer and data selector tracking.
+- x87 execution records the current instruction location/opcode and memory operand segment/offset for environment saves.
+- Expanded 16-/32-bit FLDENV/FNSTENV layouts to preserve the corresponding pointer/selector fields. The 16-bit layout preserves the full selector; the 32-bit layout carries selector and opcode fields.
+- Added tests for extended80 memory forms, representable-value conversion and environment pointer round-trip.
+
+### Limitations
+- Internal x87 registers and arithmetic are still f64. Extended80 memory conversion therefore cannot preserve precision beyond f64; this is not a true 80-bit register implementation.
+- 16-bit environment format does not preserve the opcode field in this implementation.
+- Exact FPU pointer update rules for all waiting/non-waiting instructions and exception timing still need comparison against the pinned reference.
+- Complete D8–DF forms, BCD/integer corner cases and unmasked exception delivery remain open.
+
+### Progress (stable small-task checklist; not ISA coverage)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Segmentation/control transfers | 19 | 25 | 6 |
+| x87 fidelity | 9 | 10 | 1 |
+| Integer/system coverage | 1 | 6 | 5 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **30** | **46** | **16** |
+
+Delta: +3 x87 sub-items; x87 remaining **4 → 1**, overall remaining **19 → 16**. The completed items are (1) DB /5 and DB /7 extended80 memory forms, (2) x87 instruction/data pointer and selector tracking in environment state, and (3) environment pointer layout round-trip coverage. This is still not full 80-bit internal precision or full x87 conformance.
