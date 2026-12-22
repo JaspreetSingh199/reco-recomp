@@ -3829,7 +3829,7 @@ impl Cpu {
                     let manager = self.state.ecx;
                     let event_slot = rd(manager.wrapping_add(0xc4));
                     eprintln!(
-                        "SCREEN_EVENT_ENQUEUE_ENTER manager={manager:#010x} eax={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} event_slot={event_slot:#010x} event_slot_vtable={:#010x} stack={stack:08x?} screen_index={:#010x} pending={:#010x}",
+                        "SCREEN_EVENT_ENQUEUE_ENTER manager={manager:#010x} eax={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} event_slot={event_slot:#010x} event_slot_vtable={:#010x} stack={stack:?} screen_index={:#010x} pending={:#010x}",
                         self.state.eax,
                         self.state.edx,
                         self.state.esi,
