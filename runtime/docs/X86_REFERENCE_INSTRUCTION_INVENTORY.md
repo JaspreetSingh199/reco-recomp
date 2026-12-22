@@ -259,3 +259,10 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - Added packed-BCD conversion helpers and signed round-trip test `x87_packed_bcd_load_store_round_trips_signed_value`.
 - Corrected x87 instruction metadata initialization order (operand classification before data pointer/selector recording).
 - Invalid BCD digit exception behaviour, indefinite result, exact rounding/exception timing and f64-backed precision remain incomplete.
+
+## Twenty-second handler-to-Rust comparison slice — packed-BCD input validation
+
+- FBLD rejects invalid BCD nibbles and reserved/sign-byte bits.
+- FBSTP rejects NaN, infinity and values outside the 18-digit packed-BCD range rather than silently emitting zero.
+- Tests: `x87_packed_bcd_rejects_invalid_digits_instead_of_silently_coercing`, `x87_packed_bcd_rejects_overflow_and_non_finite_store`.
+- This is fail-closed error handling, not architectural #IA/#MF delivery or indefinite-result emulation.
