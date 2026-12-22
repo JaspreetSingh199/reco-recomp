@@ -45,9 +45,22 @@ end
 
 function first_existing_root
     for candidate in $argv
-        if test -f "$candidate/Recoil.exe"
+        if test -f "$candidate/Recoil.exe"; and test -d "$candidate/Video"; and test -f "$candidate/Video/zipperlogo.avi"; and test -f "$candidate/Video/intro_01.avi"; and test -f "$candidate/zbd/zrdr.zbd"; and test -d "$candidate/zbd/m1"
             echo "$candidate"
             return 0
+        end
+    end
+    # Search likely user workspaces for a complete reconstructed install rather
+    # than selecting the first directory that merely contains Recoil.exe.
+    for search_root in "$HOME/Desktop/HW" "$HOME/Development" "$HOME/Games" "$HOME/Recoil_Extract"
+        if test -d "$search_root"
+            for exe in (find "$search_root" -type f -iname 'Recoil.exe' -print 2>/dev/null)
+                set -l candidate (dirname "$exe")
+                if test -d "$candidate/Video"; and test -f "$candidate/Video/zipperlogo.avi"; and test -f "$candidate/Video/intro_01.avi"; and test -f "$candidate/zbd/zrdr.zbd"; and test -d "$candidate/zbd/m1"
+                    echo "$candidate"
+                    return 0
+                end
+            end
         end
     end
     return 1
@@ -66,7 +79,7 @@ else
         "$HOME/RecoilRetail" \
         "$HOME/Games/Recoil" 2>/dev/null)
 end
-test -n "$GAME"; or fail "could not find Recoil.exe; set RECOIL_GAME_ROOT to the reconstructed retail game directory"
+test -n "$GAME"; or fail "could not find a COMPLETE retail game root (Recoil.exe + Video/*.avi + zbd/zrdr.zbd + zbd/m1); set RECOIL_GAME_ROOT to the reconstructed retail game directory"
 
 if set -q RECOIL_MFC_DLL
     set MFC "$RECOIL_MFC_DLL"
