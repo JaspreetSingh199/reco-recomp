@@ -171,3 +171,10 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - Added segment selector validation helper for null selectors, present/type, stack writable-data, RPL/DPL/CPL, readable code and conforming code checks.
 - Added tests for SGDT/SIDT descriptor layout, LGDT fail-closed, SMSW CR0 value and selector privilege rules.
 - Segment validation is not yet wired into segment-register caches or memory accesses. This is not complete protected-mode support.
+
+## Twelfth handler-to-Rust comparison slice — segment cache groundwork
+
+- Added CS/DS/ES/SS/FS/GS cache records carrying selector, decoded descriptor and valid state.
+- Added bootstrap flat code/data constructors and cache-level limit/permission/base validation.
+- Added a focused segment-cache test.
+- Cache checks are not yet wired into the CPU's existing memory, stack, string, or instruction-fetch paths. No claim of end-to-end protected-mode segmentation.
