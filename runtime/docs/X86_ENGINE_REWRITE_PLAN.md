@@ -1163,3 +1163,30 @@ Delta: +1 completed exception-delivery task; +13 planned tasks were explicitly a
 | **Overall** | **50** | **75** | **25** |
 
 Delta: +1 completed exception-frame task; planned +1; remaining **25 → 25**. This is a scoped checklist, not ISA compatibility.
+
+
+## Implementation update — stricter IDT gate descriptor validation (2026-12-23)
+
+- IDT interrupt/trap gates now reject S=1 (non-system descriptor encoding) with a #GP-style validation error.
+- IDT gates now reject null code selectors before attempting GDT/LDT resolution.
+- Added regression tests for null selector and invalid S bit.
+- Existing present/type/DPL checks and optional exception error-code frame support remain.
+
+### Scope limits
+- These are validation checks at the existing software interrupt entry path, not full CPU-fault routing.
+- Host errors are intentionally not string-parsed into guest exceptions; a typed guest-fault result is required before doing that safely.
+- No privilege transition/TSS stack switch, task/call gates, paging or runnable differential harness has been added in this slice.
+
+### Progress (small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 24 | 29 | 5 |
+| x87 tracked subset | 12 | 12 | 0 |
+| Integer/system coverage | 11 | 15 | 4 |
+| Guest exception delivery | 3 | 7 | 4 |
+| Task/gate transitions | 0 | 4 | 4 |
+| Paging | 0 | 4 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **51** | **76** | **25** |
+
+Delta: +1 completed IDT validation task; planned +1; remaining **25 → 25**. Checklist only; not an ISA compatibility metric.
