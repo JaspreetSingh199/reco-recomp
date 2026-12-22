@@ -1,0 +1,183 @@
+#!/usr/bin/env fish
+# Recoil intro-to-menu attempt. Uses the retail AVI failure fallback; does not
+# force a screen index, invoke menu callbacks, inject input, or fake APIs.
+#
+# Run:
+#   cd ~/Desktop/HW/reco-recomp
+#   git pull --ff-only origin runtime/v0-bootstrap
+#   fish runtime/tools/recoil_intro_to_menu.fish
+#
+# Optional overrides:
+#   set -x RECOIL_GAME_ROOT /path/to/installed/Recoil
+#   set -x RECOIL_MFC_DLL /path/to/MFC42.DLL
+#   set -x RECOIL_MSVC_DLL /path/to/MSVCP50.DLL
+#   set -x RECOIL_CRT_DLL /path/to/MSVCRT.DLL
+#
+# The script builds locally and runs one bounded 2M-instruction probe. It
+# preserves logs and the actual primary-surface PPM for inspection.
+
+set -l REPO "$HOME/Desktop/HW/reco-recomp"
+set -l RUNTIME "$REPO/runtime"
+set -l STAMP (date "+%Y%m%d-%H%M%S")
+set -l OUT "$HOME/recoil-intro-to-menu-$STAMP"
+set -l GAME ""
+set -l MFC ""
+set -l MSVCP ""
+set -l CRT ""
+set -l STEPS 2000000
+set -l WALL 15m
+
+function fail
+    echo "ERROR: $argv"
+    echo "Output directory: $OUT"
+    exit 1
+end
+
+function first_existing_file
+    for candidate in $argv
+        if test -f "$candidate"
+            echo "$candidate"
+            return 0
+        end
+    end
+    return 1
+end
+
+function first_existing_root
+    for candidate in $argv
+        if test -f "$candidate/Recoil.exe"
+            echo "$candidate"
+            return 0
+        end
+    end
+    return 1
+end
+
+mkdir -p "$OUT"; or fail "cannot create $OUT"
+test -d "$REPO/.git"; or fail "repository not found at $REPO"
+test (git -C "$REPO" branch --show-current) = runtime/v0-bootstrap; or fail "checkout must be runtime/v0-bootstrap; refusing to run on another branch"
+
+if set -q RECOIL_GAME_ROOT
+    set GAME "$RECOIL_GAME_ROOT"
+else
+    set GAME (first_existing_root \
+        "$HOME/Desktop/HW/Recoil_Game" \
+        "$HOME/Desktop/HW/RecoilRetail" \
+        "$HOME/RecoilRetail" \
+        "$HOME/Games/Recoil" 2>/dev/null)
+end
+test -n "$GAME"; or fail "could not find Recoil.exe; set RECOIL_GAME_ROOT to the reconstructed retail game directory"
+
+if set -q RECOIL_MFC_DLL
+    set MFC "$RECOIL_MFC_DLL"
+else
+    set MFC (first_existing_file \
+        "$HOME/Recoil_Extract/msvc_dlls/mfc42.dll" \
+        "$GAME/system32/mfc42.dll" \
+        "$GAME/MFC42.DLL" 2>/dev/null)
+end
+if set -q RECOIL_MSVC_DLL
+    set MSVCP "$RECOIL_MSVC_DLL"
+else
+    set MSVCP (first_existing_file \
+        "$HOME/Recoil_Extract/msvc_dlls/MSVCP50.DLL" \
+        "$GAME/system32/MSVCP50.DLL" \
+        "$GAME/MSVCP50.DLL" 2>/dev/null)
+end
+if set -q RECOIL_CRT_DLL
+    set CRT "$RECOIL_CRT_DLL"
+else
+    set CRT (first_existing_file \
+        "$HOME/Recoil_Extract/crt_research/Msvc_DLLs/MSVCRT.DLL" \
+        "$GAME/system32/MSVCRT.DLL" \
+        "$GAME/MSVCRT.DLL" 2>/dev/null)
+end
+
+test -f "$GAME/Recoil.exe"; or fail "missing $GAME/Recoil.exe"
+test -f "$MFC"; or fail "MFC42.DLL not found; set RECOIL_MFC_DLL"
+test -f "$MSVCP"; or fail "MSVCP50.DLL not found; set RECOIL_MSVC_DLL"
+test -f "$CRT"; or fail "retail MSVCRT.DLL not found; set RECOIL_CRT_DLL"
+test -d "$GAME/Video"; or fail "missing Video directory beside Recoil.exe"
+test -f "$GAME/Video/zipperlogo.avi"; or fail "missing Video/zipperlogo.avi"
+test -f "$GAME/Video/intro_01.avi"; or fail "missing Video/intro_01.avi"
+test -f "$GAME/zbd/zrdr.zbd"; or fail "missing root archive zbd/zrdr.zbd"
+test -d "$GAME/zbd/m1"; or fail "missing Mission 1 assets directory zbd/m1"
+
+set -l MESSAGES "$GAME/messages.dll"
+if not test -f "$MESSAGES"
+    set MESSAGES "$GAME/MESSAGES.DLL"
+end
+test -f "$MESSAGES"; or fail "messages.dll is expected beside Recoil.exe (runtime auto-side-loads it)"
+
+begin
+    echo "BRANCH="(git -C "$REPO" branch --show-current)
+    git -C "$REPO" status --short --branch
+    echo "GAME_ROOT=$GAME"
+    echo "MFC42=$MFC"
+    echo "MSVCP50=$MSVCP"
+    echo "MSVCRT=$CRT"
+    echo "INSTRUCTION_LIMIT=$STEPS"
+    for f in "$GAME/Recoil.exe" "$MFC" "$MSVCP" "$CRT" "$GAME/Video/zipperlogo.avi" "$GAME/Video/intro_01.avi" "$GAME/zbd/zrdr.zbd"
+        file "$f"
+        sha256sum "$f"
+    end
+end > "$OUT/00-preflight.txt" 2>&1
+
+echo "Output: $OUT"
+echo "Game:   $GAME"
+echo "Starting local release build..."
+begin
+    cd "$RUNTIME"
+    cargo build --release
+    set -l result $status
+    echo "BUILD_EXIT_STATUS=$result"
+    echo $result > "$OUT/01-build-exit.txt"
+    test $result -eq 0
+end > "$OUT/01-build.log" 2>&1
+or fail "release build failed; see $OUT/01-build.log"
+
+echo "Running natural retail intro fallback path..."
+begin
+    cd "$RUNTIME"
+    env RECOIL_EIP_TRACE=1 \
+        RECOIL_MFC_TRACE=1 \
+        RECOIL_WINDOW_TRACE=1 \
+        RECOIL_AVI_TRACE=1 \
+        RECOIL_MCI_TRACE=1 \
+        RECOIL_FRAMEBUFFER_OUT="$OUT/recoil-frame.ppm" \
+        timeout "$WALL" cargo run --release -- boot-probe "$GAME/Recoil.exe" \
+            --max-steps "$STEPS" \
+            --guest-path 'C:\\Recoil\\Recoil.exe' \
+            --module "MFC42.DLL=$MFC" \
+            --module "MSVCP50.DLL=$MSVCP" \
+            --module "MSVCRT.DLL=$CRT"
+    set -l result $status
+    echo "PROBE_EXIT_STATUS=$result"
+    echo $result > "$OUT/02-probe-exit.txt"
+end 2>&1 | tee "$OUT/02-probe.log"
+
+begin
+    echo "=== AVI / intro fallback ==="
+    rg -n -i 'AVIStreamOpenFromFileA|AVIERR_|INITIAL_SCREEN_ANIMATION_GATE|intro|zipperlogo|intro_01' "$OUT/02-probe.log"
+    echo
+    echo "=== Screen/event progression ==="
+    rg -n 'SCREEN_MANAGER_STATE|SCREEN_ACCEPT_CALLBACK_ENTER|EVENT_CALLBACK_ENTER|WAIT_MESSAGE_IDLE|MESSAGE_QUEUE_IDLE|00443160|00442c10|00442a50|004f3e70' "$OUT/02-probe.log"
+    echo
+    echo "=== Stop / framebuffer ==="
+    rg -n 'Instructions executed:|Stop:|EIP:|EAX:|ECX:|EDX:|EBX:|ESI:|EDI:|EBP:|ESP:|FS base:|DirectDraw state:|Framebuffer:' "$OUT/02-probe.log"
+end > "$OUT/03-analysis.txt" 2>&1
+
+begin
+    echo "Output: $OUT"
+    echo "Finished: "(date --iso-8601=seconds)
+    echo "Branch: "(git -C "$REPO" branch --show-current)
+    git -C "$REPO" status --short --branch
+    echo
+    find "$OUT" -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
+    echo
+    echo "No CI invoked; no main branch, retail files, saves, or Wine prefix modified."
+end | tee "$OUT/04-bundle-index.txt"
+
+echo
+echo "DONE. Upload the complete directory: $OUT"
+echo "The PPM, if written, is the runtime framebuffer—not a desktop screenshot."
