@@ -982,3 +982,25 @@ Delta: +1 completed integer/system task (CLTS); planned +1, remaining **13 → 1
 | **Overall** | **43** | **56** | **13** |
 
 Delta: +1 completed x87 integration task (CR0.EM/TS #NM gating); planned +1; remaining **13 → 13**. Checklist progress is not x86 compatibility.
+
+
+## Implementation update — LMSW CR0.PE semantics correction (2026-12-22)
+
+- Corrected LMSW to load CR0[3:0] from the 16-bit source while preserving CR0 bits above bit 3.
+- Preserves PE=1 once set (LMSW cannot clear protected mode), but now correctly allows LMSW to set PE when it was previously clear.
+- Added tests for both setting PE and refusing to clear PE.
+
+### Limits
+- This is LMSW semantics only; it does not perform the full architectural transition sequence associated with enabling protected mode (descriptor tables, far jump, segment cache reload).
+- Privileged instruction faults are still represented as runtime errors rather than guest exception delivery.
+
+### Progress (stable small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 24 | 29 | 5 |
+| x87 tracked subset | 12 | 12 | 0 |
+| Integer/system coverage | 7 | 11 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **44** | **57** | **13** |
+
+Delta: +1 completed integer/system correctness task (LMSW PE semantics); planned +1, remaining **13 → 13**. Not an ISA compatibility percentage.
