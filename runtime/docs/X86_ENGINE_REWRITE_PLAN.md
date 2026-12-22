@@ -1,0 +1,156 @@
+# Rust x86 Engine Rewrite — sp00nznet Reference
+
+**Status:** planning / source-audit phase. No implementation changes are authorised by this document alone.
+**Target branch:** `runtime/v0-bootstrap`
+**Date:** 2026-12-22
+
+## Objective
+
+Improve the completeness and correctness of Recoil's Rust x86 guest CPU by studying the instruction coverage, decoding/lifting techniques, and semantic implementation in `sp00nznet/recoil-recomp` / `pcrecomp`, while preserving this project's existing runtime architecture.
+
+This is a reference-driven Rust engine rewrite, **not** an adoption of the upstream native32/pcrecomp execution architecture.
+
+## Non-negotiable architecture boundary
+
+Keep:
+- Rust guest CPU and `CpuState` as the authoritative guest architectural state.
+- Existing guest-memory model and guest address space.
+- Existing instruction-by-instruction execution loop and dispatch contracts.
+- Existing Rust Win32, CRT, MFC, COM, DirectDraw/Direct3D, input, audio and other provider boundaries.
+- Existing guest callback, stack, exception and return semantics.
+- Existing PE loader and runtime ownership/lifecycle.
+
+Do not:
+- Replace the interpreter with generated native C or native32.
+- Introduce pcrecomp as a runtime dependency or switch to a lifted-function execution model.
+- Route guest calls through host function pointers.
+- change the provider architecture to match upstream.
+- Treat upstream's boot as proof that every upstream subsystem is correct. The upstream implementation has known limitations and is a reference, not a gold standard.
+- Copy source code until repository licence, file-level headers, provenance and compatibility have been reviewed. Prefer independently implementing documented semantics and tests. Preserve required notices if any permitted code reuse is later approved.
+
+## What to study and borrow
+
+1. **Instruction inventory and coverage methodology**
+   - Enumerate supported instruction mnemonics, operand forms, prefixes, modes and implementation gaps in the reference.
+   - Build a mapping to our decoder and Rust handlers.
+   - Distinguish architectural instruction coverage from Recoil-reachable coverage.
+2. **Decode and operand handling**
+   - Study prefix handling, operand sizing, ModRM/SIB addressing, displacement/immediate decoding, memory operand width and corner cases.
+   - Keep `iced-x86` unless evidence shows a specific limitation; do not replace the decoder merely for stylistic similarity.
+3. **Instruction semantics**
+   - Reproduce observable x86 behaviour in Rust: registers, EFLAGS, memory writes, EIP, faults/exceptions and architectural state.
+   - Pay particular attention to partial registers, undefined/preserved flags, signed/unsigned overflow, shift counts, divide faults, segment overrides, LOCK semantics and REP string operations.
+4. **FPU and SIMD**
+   - Audit x87 state and instruction coverage first.
+   - Inventory MMX/SSE/SSE2 and CPU feature detection only after determining what retail Recoil reaches.
+   - Add state representation deliberately; do not bolt on a large register model without tests and a demonstrated need.
+5. **Validation approach**
+   - Reuse test ideas, reference vectors and independent oracles where licensing and availability permit.
+   - Compare post-instruction architectural state and guest memory, not merely whether an instruction decoded.
+
+## Proposed Rust engine organisation
+
+The final module boundaries must be chosen after inspecting the current `runtime/src/cpu.rs` and call sites. A possible organisation is:
+
+- `decode`: iced-x86 integration, prefixes, operand metadata and instruction classification.
+- `state`: general registers, EFLAGS, segment state, x87/MMX/SIMD state.
+- `operand`: typed register and memory reads/writes.
+- `flags`: central, tested flag helpers.
+- `execute`: dispatch and common execution contract.
+- instruction-family modules for data movement, integer arithmetic/logical, control flow, stack, strings, bit operations, system instructions, x87 and SIMD.
+- `tests`: instruction semantic vectors, differential cases and regression fixtures.
+
+These are candidate boundaries, not a requirement to create many tiny modules. Preserve current public runtime contracts and avoid unnecessary churn.
+
+## Staged implementation plan
+
+### Stage 0 — Baseline and provenance
+- Fetch the exact upstream commit and identify the relevant files and their licences/notices.
+- Record the exact our-branch commit and current `cpu.rs` blob.
+- Inventory our existing instruction handlers, tests, unsupported-instruction path and runtime call sites.
+- Capture a reproducible baseline of the current bounded Recoil boot probe, including build identity, instruction budget, last EIPs, stop reason and trace settings.
+- No implementation changes in this stage.
+
+### Stage 1 — Coverage matrix
+For each instruction family, record:
+- mnemonic and operand forms;
+- prefixes/address-size/operand-size variants;
+- current implementation status (complete / partial / absent / intentionally unsupported);
+- upstream reference location and observed technique;
+- test coverage and known edge cases;
+- whether Recoil actually reaches it, with EIP evidence.
+
+Do not treat an upstream lifted-instruction count as a directly comparable interpreter coverage number.
+
+### Stage 2 — Semantic core
+- Audit register aliases, EFLAGS helpers, effective-address calculation, memory access widths and EIP progression.
+- Add focused tests before refactoring.
+- Correct semantics in small, reviewable batches.
+- Keep the existing implementation available for comparison until each replacement family passes tests.
+
+### Stage 3 — Baseline integer x86
+Implement and validate missing or incomplete legacy integer instructions and operand forms, including data movement, arithmetic/logical, shifts/rotates, branches, stack, string/REP, bit operations, sign/zero extension, condition-code operations and relevant system instructions.
+- Treat privileged instructions and unsupported execution modes explicitly; do not silently emulate them as ordinary instructions.
+- Validate faulting cases and exact EIP/stack behaviour.
+
+### Stage 4 — x87, MMX and SSE
+- First establish the actual retail executable's FPU/SIMD requirements and CPU feature probes.
+- Expand x87 state and semantics with tests.
+- Add MMX/SSE/SSE2 only as justified by executable reachability or required runtime libraries.
+- Explicitly model unsupported feature behaviour rather than pretending the host CPU's capabilities are the guest's.
+
+### Stage 5 — Differential and runtime validation
+- Use independent reference engines or test vectors where available and permitted.
+- Compare registers, flags, memory, EIP, exceptions and side effects.
+- Run the same bounded Recoil probe after each batch.
+- Record whether the manager-loop trace changes. Do not assume broader ISA coverage fixes the current loop.
+
+### Stage 6 — Retire old paths carefully
+Only after the replacement family is tested and runtime-regressed:
+- remove duplicate legacy handlers where safe;
+- keep clear diagnostics for unsupported instructions;
+- update docs and handoff with exact coverage and evidence;
+- avoid claiming full x86 compatibility unless the defined scope is actually validated.
+
+## Priority order
+
+1. Existing retail-reachable instructions and operand forms.
+2. Semantic correctness of existing handlers (especially flags, memory, stack and control flow).
+3. Missing baseline x86 integer instructions.
+4. x87 instructions and FPU environment behaviour.
+5. MMX/SSE/SSE2 if Recoil or its runtime dependencies require them.
+6. Rare, privileged, obsolete or non-Recoil-reachable instructions only when a clear compatibility requirement exists.
+
+## Test requirements
+
+Every instruction implementation should test as applicable:
+- register and partial-register results;
+- EFLAGS bits, including preserved/undefined handling policy;
+- memory reads/writes and width;
+- effective address and segment override;
+- EIP/branch target;
+- stack pointer and call/return effects;
+- exceptions/faults and faulting EIP;
+- prefix and operand-size/address-size variants.
+
+Use deterministic, table-driven tests where possible. Include boundary values: zero, all-ones, sign boundaries, carry/borrow, overflow, shift counts, unaligned addresses, page/guest-memory boundaries and divide-by-zero/overflow. Avoid relying only on a successful game boot as an instruction correctness test.
+
+## Immediate next actions
+
+1. Inspect current branch `runtime/v0-bootstrap` and exact current `runtime/src/cpu.rs`.
+2. Inspect upstream `sp00nznet/recoil-recomp` source and licence at a pinned commit; do not use moving `main` as the sole provenance record.
+3. Produce the first instruction-family coverage matrix with direct file/line references on both sides.
+4. Identify the smallest high-value semantic gap that is both testable and relevant to Recoil.
+5. Add baseline tests and implement only that family, preserving runtime interfaces.
+6. Append implementation results to this document and root `NEXT_CHAT_PROMPT.md`.
+
+## Evidence and safety rules
+
+- Source inspection is not runtime proof. Mark source-derived facts, tests actually run, and Recoil runtime observations separately.
+- Do not invent coverage percentages or imply “full x86” from a large mnemonic list.
+- Keep the manager-loop investigation separate; use trace evidence to determine whether CPU semantics are causal.
+- Work only on `runtime/v0-bootstrap`; never touch `main`.
+- Preserve local changes and commits. No reset, rebase, force-push or destructive cleanup.
+- No CI until 2027-01-01. Use `[skip ci]` on commits.
+- Use Fish shell syntax in user-facing commands.
+- Keep the existing root `NEXT_CHAT_PROMPT.md`; append to it, never replace it.
