@@ -5535,3 +5535,6 @@ Do not claim menu boot until those runtime conditions and the visible menu are c
 - `7086ea89e2a37e71011fbefc68d2ee17fed1156f` redraws attached menus at primary-surface creation, covering SetMenu-before-DirectDraw order.
 - `4f708fda65a21459f536dc50df60327d33244b49` strengthens the test to assert framebuffer pixels immediately after SetMenu, before the explicit DrawMenuBar call.
 - Source review confirmed the retail EXE does not import DrawMenuBar. The new renderer is reached through SetMenu/RemoveMenu and primary-surface creation. Still no compile/test/boot/screenshot in this session.
+
+- `b6d63d0b25a842cbd1c1dbac93e04f6cacbf460e` redraws the attached menu after `EndPaint`, so a guest WM_PAINT handler that draws over the primary surface cannot permanently erase the menu strip. `0f3d1479be39b357cbae17e59a0ff7fc538063a7` makes the fallback paint-context cleanup borrow-safe.
+- Menu redraw triggers now cover SetMenu, RemoveMenu, primary DirectDraw surface creation, and EndPaint. This is a pragmatic bridge until a full Win32 non-client painting implementation exists. No compile/test/runtime validation has been performed.
