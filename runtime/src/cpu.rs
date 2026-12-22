@@ -1281,11 +1281,6 @@ impl Cpu {
         })
     }
 
-    fn effective_address(&self, rm: &DecodedRm, fs_override: bool) -> Result<u32, String> {
-        let cache = if fs_override { self.fs } else { self.ds };
-        cache.check(rm.offset, 1, false, false)
-    }
-
     fn checked_effective_address(
         &self,
         rm: &DecodedRm,
@@ -2086,7 +2081,7 @@ impl Cpu {
         let end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
         let extension = rm.reg_field;
         let is_mem = !rm.is_reg;
-        let ea = self.checked_effective_address(&rm, fs_override, if opcode == 0xde { 2 } else { 4 }, false)?;
+        let ea = self.checked_effective_address(&rm, fs_override, 1, false)?;
         let read_f32 = |cpu: &Self, mapped: &MappedImage| -> Result<f64, String> {
             let bits = cpu.read_mem(mapped, ea, 4)?;
             Ok(f64::from(f32::from_bits(bits)))
