@@ -6038,3 +6038,41 @@ Implementation implications:
 - No conventional stack cleanup; return ESP = entry ESP - 12.
 
 Evidence boundary: static deductions from user-provided disassembly and observed MFC42 caller. No runtime provider implementation, unit test, or guest execution has yet validated this behavior. Next: inspect current runtime provider/CPU state abstractions and tests, implement the exact stack/SEH effects in the appropriate path, add focused unit tests for memory/register invariants, update this handoff, then run permitted local tests (no CI until 2027-01-01).
+
+
+## Runtime source audit after exact CRT disassembly — 2026-12-22
+
+The user asked to continue by reading and updating this handoff. The current `runtime/v0-bootstrap` branch was inspected directly through GitHub at branch head `5d50be2b31ce18b249e570358f415c6b143e5d78`.
+
+**Important correction to the previous next-step statement:** `runtime/src/cpu.rs` already contains a dedicated `exec_eh_prolog` implementation and focused tests. Do not start a duplicate implementation or claim the provider is still a no-op. The current code is already structurally consistent with the newly recovered retail disassembly.
+
+Observed implementation (`Cpu::exec_eh_prolog`):
+- Resolves return address from `fallthrough_return` for a normal CALL dispatch, or from `[ESP]` for an import-thunk tail jump.
+- Validates return address executable and validates a 16-byte stack span before mutating state.
+- Uses `s0 = entry ESP - 4` for a normal CALL (models the CALL-pushed return address), and `s0 = entry ESP` for a tail jump.
+- Writes `0xFFFFFFFF` at `s0-4`, incoming EAX at `s0-8`, previous `FS:[0]` at `s0-12`, and old EBP at `s0`.
+- Writes new `FS:[0] = s0-12`, sets EBP=s0, ESP=s0-12, EAX=return address and EIP=return address.
+- This reproduces the actual helper's final state for both direct CALL and tail-jump thunk paths.
+
+Observed tests in `runtime/src/cpu.rs`:
+- `eh_prolog_call_builds_retail_seh_frame_and_returns_to_callsite`
+- `eh_prolog_tail_jump_builds_same_seh_frame_and_returns_to_thunk_caller`
+- `eh_prolog_rejects_guest_stack_boundary_without_mutation`
+- `eh_prolog_epilogue_restores_fs0_ebp_and_esp`
+
+The tests assert frame words, EAX/EIP/EBP/ESP, TEB `FS:[0]`, and failure atomicity at stack boundaries. A synthetic epilogue test restores the prior SEH head, EBP and ESP.
+
+### Audit interpretation / remaining verification
+
+The recovered MSVCRT disassembly now independently validates the implementation's stack layout and register effects. The branch already has the implementation; the immediate task is therefore **review and test verification**, not reimplementation.
+
+Potential review points to check before changing code:
+1. The current stack-span check requests 16 bytes from `new_frame`, which covers the three SEH words plus saved EBP at `[EBP]`; verify exact boundary semantics and error atomicity.
+2. Confirm the `fs_base` model intentionally maps `FS:[0]` to the TEB base and that all supported guest FS overrides use the same semantics. `CpuState.fs_base` is the segment base; `read_u32(fs_base)` models offset zero.
+3. `exec_eh_prolog` bypasses the generic provider convention path; keep this special handling because the helper has zero declared arguments but performs a nonstandard frame-building return sequence.
+4. Check `stack_words` bookkeeping is not relied upon for correctness or diagnostics after this custom ESP/memory mutation.
+5. Confirm the test helper routes both direct import CALL and `FF 25` tail-jump through the special provider path.
+
+No local checkout was available to this assistant in this turn, and no `cargo fmt`, `cargo test`, build, or guest runtime probe was executed here. Do not claim fresh test success. A prior merge commit `6dc9b37951eaf522203e3d9578811fef4f1ec98e` reports 184 tests passing, but that is historical evidence from the merge and must not be represented as a fresh run after this source audit.
+
+Next action when local execution is available: run targeted EH-prolog tests, then the full runtime test suite locally (no CI until 2027-01-01), inspect `git diff` and working-tree state first, and only patch a demonstrated defect. After tests, run the actual boot probe to determine whether this provider advances past the MFC constructor path. No boot/gameplay claim until observed.
