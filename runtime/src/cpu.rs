@@ -2773,42 +2773,23 @@ impl Cpu {
                 // POPA/POPAD consumes the saved SP/ESP slot without restoring it.
                 if operand_override {
                     for register in [7, 6, 5] {
-                        let value = u16::from_le_bytes(
-                            self.memory
-                                .read_slice(self.state.esp, 2)?
-                                .try_into()
-                                .expect("two-byte stack read"),
-                        );
-                        self.adjust_esp(2)?;
+                        let value = self.pop16()?;
                         self.write_reg16(register, value);
                     }
-                    self.adjust_esp(2)?;
+                    self.adjust_esp(2)?; // discard saved SP
                     for register in [3, 2, 1, 0] {
-                        let value = u16::from_le_bytes(
-                            self.memory
-                                .read_slice(self.state.esp, 2)?
-                                .try_into()
-                                .expect("two-byte stack read"),
-                        );
-                        self.adjust_esp(2)?;
+                        let value = self.pop16()?;
                         self.write_reg16(register, value);
                     }
                 } else {
-                    self.state.edi = self.memory.read_u32(self.state.esp)?;
-                    self.adjust_esp(4)?;
-                    self.state.esi = self.memory.read_u32(self.state.esp)?;
-                    self.adjust_esp(4)?;
-                    self.state.ebp = self.memory.read_u32(self.state.esp)?;
-                    self.adjust_esp(4)?;
-                    self.adjust_esp(4)?;
-                    self.state.ebx = self.memory.read_u32(self.state.esp)?;
-                    self.adjust_esp(4)?;
-                    self.state.edx = self.memory.read_u32(self.state.esp)?;
-                    self.adjust_esp(4)?;
-                    self.state.ecx = self.memory.read_u32(self.state.esp)?;
-                    self.adjust_esp(4)?;
-                    self.state.eax = self.memory.read_u32(self.state.esp)?;
-                    self.adjust_esp(4)?;
+                    self.state.edi = self.pop32()?;
+                    self.state.esi = self.pop32()?;
+                    self.state.ebp = self.pop32()?;
+                    self.adjust_esp(4)?; // discard saved ESP
+                    self.state.ebx = self.pop32()?;
+                    self.state.edx = self.pop32()?;
+                    self.state.ecx = self.pop32()?;
+                    self.state.eax = self.pop32()?;
                 }
                 self.state.eip = next;
             }
@@ -3804,7 +3785,7 @@ impl Cpu {
                         Some(return_address),
                     );
                 } else {
-                    mapped.read_executable_va(return_address, 1)?;
+                    self.fetch_u8(mapped, return_address)?;
                     self.state.eip = return_address;
                     self.trace_control_transfer(
                         "ret",
@@ -3827,10 +3808,9 @@ impl Cpu {
                     mapped.read_executable_va(target, 1)?;
                     self.state.eip = target;
                 } else {
-                let return_address = self.memory.read_u32(self.state.esp)?;
                 let esp_before = self.state.esp;
+                let return_address = self.pop32()?;
                 if return_address == GUEST_CALL_RETURN_SENTINEL {
-                    self.adjust_esp(4)?;
                     self.adjust_esp(i32::from(pop_bytes))?;
                     let result = match dispatch {
                         Some((registry, _slots, crt)) => {
@@ -3849,7 +3829,7 @@ impl Cpu {
                         Some(return_address),
                     );
                 } else {
-                    mapped.read_executable_va(return_address, 1)?;
+                    self.fetch_u8(mapped, return_address)?;
                     self.adjust_esp(i32::from(pop_bytes))?;
                     self.state.eip = return_address;
                     self.trace_control_transfer(
@@ -8377,6 +8357,23 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let error = cpu.step(&mut mapped).unwrap_err();
         assert!(error.contains("segment override"));
+    }
+
+    #[test]
+    fn popad_and_ret_imm_use_segment_checked_stack_reads() {
+        let mut mapped = image(&[0x61, 0xc2, 0x04, 0x00]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.ss.descriptor.effective_limit = 0x100;
+        cpu.state.esp = 0x7fff_f000;
+        let error = cpu.step(&mut mapped).unwrap_err();
+        assert!(error.contains("segment limit violation"));
+
+        let mut mapped = image(&[0xc2, 0x04, 0x00]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.ss.descriptor.effective_limit = 0x100;
+        cpu.state.esp = 0x7fff_f000;
+        let error = cpu.step(&mut mapped).unwrap_err();
+        assert!(error.contains("segment limit violation"));
     }
 
     #[test]
