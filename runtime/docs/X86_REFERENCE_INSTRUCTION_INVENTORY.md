@@ -94,3 +94,10 @@ Rust tests added:
 - `operand_override_selects_16_bit_immediate_imul`
 
 The source comparison identified concrete operand-size gaps: shift opcodes previously treated every non-byte form as 32-bit, and immediate IMUL ignored the 16-bit override. The new code addresses those forms only. Do not infer the other shift/rotate variants or all IMUL forms are complete.
+
+### Third handler-to-Rust comparison slice — IMUL
+
+- Extended the `imul` comparison to two-operand `0F AF /r`.
+- Implemented `66 0F AF` with signed 16-bit operands, 16-bit destination write, upper-register preservation and CF/OF overflow.
+- Added `operand_override_selects_16_bit_two_operand_imul`.
+- Immediate forms `69/6B` are covered by the previous batch. This is still selected-form coverage, not a complete IMUL audit.
