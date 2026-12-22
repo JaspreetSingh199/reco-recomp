@@ -458,3 +458,39 @@ Checklist items, not ISA opcode/encoding coverage:
 | **Overall** | **13** | **35** | **37%** |
 
 The two added segmentation items are (1) DS/FS checked ModRM path integration and (2) GDT-backed MOV Sreg selector loading. Remaining segment-path coverage is still significant.
+
+
+## Implementation update — moffs, string and stack segment paths (2026-12-22)
+
+### Changes in this pass
+- Direct-offset `MOV moffs` forms A0–A3 now validate DS/FS segment cache permissions and full access width before reading/writing.
+- String operations now use DS (or FS override) for source operands and ES for destination operands:
+  - MOVS: source DS/FS, destination ES.
+  - LODS: source DS/FS.
+  - STOS: destination ES.
+  - CMPS: source DS/FS and destination ES.
+  - SCAS: destination ES.
+- String index registers advance as segment-relative offsets, not already-linearized addresses.
+- Stack `PUSH r/m` helpers for 16/32-bit writes and 16-bit POP now validate through SS cache.
+- Unsupported ES/CS/SS/GS override prefixes are now rejected explicitly instead of silently being treated as DS. FS remains supported in current checked paths.
+- Added tests for SS limit enforcement and fail-closed unsupported override handling.
+
+### Remaining caveats
+- Several legacy 32-bit POP/POPA/LEAVE/return stack reads still access the stack backing store directly and must be routed through SS checks.
+- Stack pointer remains a linear offset in the current flat bootstrap model; non-zero SS bases and stack address-size semantics need proper treatment.
+- Prefix support remains partial: ES/CS/SS/GS overrides fail closed rather than being implemented. Address-size override 67 and 16-bit addressing forms remain open.
+- Instruction fetch still bypasses CS cache/limit checks.
+- Descriptor loads do not model accessed-bit writes, expand-down data segments, conforming code nuances completely, or precise architectural fault delivery.
+- Far transfers, call gates, TSS/task switches, LDT/LDTR and privilege transitions remain open.
+- x87 extended precision/form audit and reference differential harness remain outstanding.
+
+### Updated progress (explicit checklist counts)
+| Workstream | Complete | Planned | Progress |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 11 | 18 | 61% |
+| x87 fidelity | 4 | 10 | 40% |
+| Integer/system coverage audit | 1 | 6 | 17% |
+| Differential testing | 1 | 5 | 20% |
+| **Overall** | **17** | **39** | **44%** |
+
+Delta this pass: segmentation +4 checklist items (moffs, string source/destination routing, SS push/pop checks, unsupported override fail-closed); overall +4 completed items, 35% to 44% using the revised checklist denominator. These percentages are project checklist estimates, not ISA coverage.
