@@ -433,6 +433,9 @@ pub struct Cpu {
     stack_words: Vec<u32>,
     pending_callbacks: Vec<PendingGuestCallbacks>,
     fpu: FpuState,
+    /// Flat-model CS base. Kept explicit so 16-bit near IP wraps within CS,
+    /// rather than incorrectly truncating a linear EIP.
+    cs_base: u32,
     tsc: u64,
     pub instructions_executed: usize,
 }
@@ -454,9 +457,21 @@ impl Cpu {
             stack_words: Vec::new(),
             pending_callbacks: Vec::new(),
             fpu: FpuState::default(),
+            cs_base: 0,
             tsc: 0,
             instructions_executed: 0,
         })
+    }
+
+    fn near_target(&self, fallthrough: u32, displacement: i32, operand_override: bool) -> Result<u32, String> {
+        if operand_override {
+            let ip = fallthrough.wrapping_sub(self.cs_base) as u16;
+            let target_ip = ip.wrapping_add(displacement as i16 as u16);
+            self.cs_base.checked_add(u32::from(target_ip)).ok_or_else(|| "16-bit near target overflow".into())
+        } else {
+            u32::try_from(i64::from(fallthrough) + i64::from(displacement))
+                .map_err(|_| "relative near target outside PE32 address space".into())
+        }
     }
 
     fn fetch_u8(&self, mapped: &MappedImage, address: u32) -> Result<u8, String> {
@@ -3351,47 +3366,47 @@ impl Cpu {
                 self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
             }
             0xe8 => {
-                let displacement = self.fetch_u32(mapped, next)? as i32;
-                let return_address = next.checked_add(4).ok_or("EIP overflow")?;
-                let target = u32::try_from(i64::from(return_address) + i64::from(displacement))
-                    .map_err(|_| "relative CALL target outside PE32 address space")?;
+                let (displacement, return_address) = if operand_override {
+                    let displacement = self.fetch_u16(mapped, next)? as i16 as i32;
+                    (displacement, next.checked_add(2).ok_or("EIP overflow")?)
+                } else {
+                    let displacement = self.fetch_u32(mapped, next)? as i32;
+                    (displacement, next.checked_add(4).ok_or("EIP overflow")?)
+                };
+                let target = self.near_target(return_address, displacement, operand_override)?;
                 mapped.read_executable_va(return_address, 1)?;
                 mapped.read_executable_va(target, 1)?;
                 let esp_before = self.state.esp;
-                self.push(return_address)?;
+                if operand_override {
+                    self.push16((return_address.wrapping_sub(self.cs_base)) as u16)?;
+                } else {
+                    self.push(return_address)?;
+                }
                 self.state.eip = target;
                 self.trace_control_transfer(
-                    "call_rel32",
-                    start,
-                    target,
-                    esp_before,
-                    self.state.esp,
-                    Some(target),
-                    Some(return_address),
+                    if operand_override { "call_rel16" } else { "call_rel32" },
+                    start, target, esp_before, self.state.esp, Some(target), Some(return_address),
                 );
             }
             0xe9 => {
-                let displacement = self.fetch_u32(mapped, next)? as i32;
-                let target = u32::try_from(i64::from(next) + 4_i64 + i64::from(displacement))
-                    .map_err(|_| "relative JMP target outside PE32 address space")?;
+                let (displacement, fallthrough) = if operand_override {
+                    (self.fetch_u16(mapped, next)? as i16 as i32, next.checked_add(2).ok_or("EIP overflow")?)
+                } else {
+                    (self.fetch_u32(mapped, next)? as i32, next.checked_add(4).ok_or("EIP overflow")?)
+                };
+                let target = self.near_target(fallthrough, displacement, operand_override)?;
                 mapped.read_executable_va(target, 1)?;
                 let esp = self.state.esp;
                 self.state.eip = target;
                 self.trace_control_transfer(
-                    "jmp_rel32",
-                    start,
-                    target,
-                    esp,
-                    esp,
-                    Some(target),
-                    None,
+                    if operand_override { "jmp_rel16" } else { "jmp_rel32" },
+                    start, target, esp, esp, Some(target), None,
                 );
             }
             0xeb => {
                 let displacement = self.fetch_u8(mapped, next)? as i8 as i32;
                 let fallthrough = next.checked_add(1).ok_or("EIP overflow")?;
-                let target = u32::try_from(i64::from(fallthrough) + i64::from(displacement))
-                    .map_err(|_| "short JMP target outside PE32 address space")?;
+                let target = self.near_target(fallthrough, displacement, false)?;
                 mapped.read_executable_va(target, 1)?;
                 let esp = self.state.esp;
                 self.state.eip = target;
