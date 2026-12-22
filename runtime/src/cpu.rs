@@ -599,24 +599,33 @@ impl FpuState {
     // host-side f64 register representation. This preserves the full 80-bit
     // payload on stores only to the extent representable by f64; it is not an
     // 80-bit internal arithmetic implementation.
-    fn decode_packed_bcd(bytes: [u8; 10]) -> f64 {
+    fn decode_packed_bcd(bytes: [u8; 10]) -> Result<f64, String> {
         let mut value = 0.0f64;
         let mut place = 1.0f64;
         for byte in bytes.iter().take(9) {
             let low = byte & 0x0f;
             let high = byte >> 4;
-            if low <= 9 { value += f64::from(low) * place; }
+            if low > 9 || high > 9 {
+                return Err("invalid packed-BCD digit: x87 invalid-operation required".into());
+            }
+            value += f64::from(low) * place;
             place *= 10.0;
-            if high <= 9 { value += f64::from(high) * place; }
+            value += f64::from(high) * place;
             place *= 10.0;
         }
-        if bytes[9] & 0x80 != 0 { -value } else { value }
+        if bytes[9] & 0x7f != 0 {
+            return Err("invalid packed-BCD sign/reserved bits: x87 invalid-operation required".into());
+        }
+        Ok(if bytes[9] & 0x80 != 0 { -value } else { value })
     }
 
-    fn encode_packed_bcd(value: f64) -> [u8; 10] {
-        let mut bytes = [0u8; 10];
+    fn encode_packed_bcd(value: f64) -> Result<[u8; 10], String> {
         let rounded = value.abs().round_ties_even();
-        let mut digits = if rounded.is_finite() && rounded < 1.0e18 { rounded as u64 } else { 0 };
+        if !rounded.is_finite() || rounded >= 1.0e18 {
+            return Err("packed-BCD store overflow/indefinite result requires x87 exception handling".into());
+        }
+        let mut bytes = [0u8; 10];
+        let mut digits = rounded as u64;
         for byte in bytes.iter_mut().take(9) {
             let low = (digits % 10) as u8;
             digits /= 10;
@@ -625,7 +634,7 @@ impl FpuState {
             *byte = low | (high << 4);
         }
         if value.is_sign_negative() { bytes[9] = 0x80; }
-        bytes
+        Ok(bytes)
     }
 
     fn decode_extended80(bytes: [u8; 10]) -> f64 {
@@ -2799,11 +2808,11 @@ impl Cpu {
                                 let word = self.read_mem(mapped, ea.wrapping_add(offset as u32), width)?;
                                 bytes[offset..offset + width].copy_from_slice(&word.to_le_bytes()[..width]);
                             }
-                            self.fpu.push(FpuState::decode_packed_bcd(bytes))?;
+                            self.fpu.push(FpuState::decode_packed_bcd(bytes)?)?;
                         }
                         6 if opcode == 0xdf => {
                             let value = self.fpu.get(0)?;
-                            let bytes = FpuState::encode_packed_bcd(value);
+                            let bytes = FpuState::encode_packed_bcd(value)?;
                             for offset in (0..10).step_by(4) {
                                 let width = (10 - offset).min(4);
                                 let mut word = [0u8; 4];
@@ -9022,6 +9031,20 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.memory.read_slice(0x7fff_ee00, 10).unwrap(), &encoded);
         assert_eq!(cpu.fpu.depth, 0);
+    }
+
+    #[test]
+    fn x87_packed_bcd_rejects_invalid_digits_instead_of_silently_coercing() {
+        let mut bytes = [0u8; 10];
+        bytes[0] = 0xfa;
+        assert!(FpuState::decode_packed_bcd(bytes).unwrap_err().contains("invalid packed-BCD digit"));
+    }
+
+    #[test]
+    fn x87_packed_bcd_rejects_overflow_and_non_finite_store() {
+        assert!(FpuState::encode_packed_bcd(1.0e18).unwrap_err().contains("overflow"));
+        assert!(FpuState::encode_packed_bcd(f64::INFINITY).is_err());
+        assert!(FpuState::encode_packed_bcd(f64::NAN).is_err());
     }
 
     #[test]
