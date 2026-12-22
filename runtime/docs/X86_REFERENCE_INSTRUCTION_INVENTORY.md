@@ -239,3 +239,7 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - Environment memory transfers use mapped guest read/write helpers.
 - Tests: `x87_environment_store_and_load_preserve_control_status_and_tags`, `x87_environment_16_bit_layout_is_fourteen_bytes`.
 - Not complete: instruction/data pointers/selectors/opcode environment fields are zeroed/ignored; x87 remains f64-backed; pending exceptions and complete D8–DF matrix remain open.
+
+## Progress accounting correction — 2026-12-22
+
+Keep the 46-task plan denominator unchanged for the x87 environment subset. Count +2 completed sub-items: D9 FLDENV/FNSTENV control/status/tag handling and 16-/32-bit environment layout with tests. Updated totals: segmentation 19/25 (6 left), x87 6/10 (4 left), integer/system 1/6 (5 left), differential 1/5 (4 left), overall 27/46 (19 left, 59%). Instruction/data pointer fields and full x87 environment fidelity remain open.
