@@ -335,3 +335,10 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - Either bit set produces a #NM-style error; FPU state and EIP remain unchanged.
 - Tests: `x87_instruction_raises_nm_when_cr0_ts_is_set`, `x87_instruction_raises_nm_when_cr0_em_is_set`.
 - Architectural IDT delivery for #NM remains unimplemented; MMX/SSE paths are not covered by this guard.
+
+## Thirty-second handler-to-Rust comparison slice — LMSW CR0.PE semantics
+
+- LMSW now loads CR0[3:0], preserving CR0[31:4].
+- PE is sticky: source bit 0 may set PE, but cannot clear an already-set PE.
+- Tests: `lmsw_can_set_protected_mode_enable`, `lmsw_cannot_clear_protected_mode_enable`.
+- Does not implement the full protected-mode transition sequence; architectural guest exception delivery remains incomplete.
