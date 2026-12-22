@@ -574,7 +574,8 @@ impl<'a> Pe<'a> {
         let base = u32le(header, 16)?;
         let function_count = u32le(header, 20)?;
         let functions_rva = u32le(header, 28)?;
-        if function_count > 65_536 || base > 65_535 || base.saturating_add(function_count) > 65_536 {
+        if function_count > 65_536 || base > 65_535 || base.saturating_add(function_count) > 65_536
+        {
             return Err("export ordinal range exceeds PE32 ordinal limits".into());
         }
         if function_count == 0 {
@@ -590,8 +591,7 @@ impl<'a> Pe<'a> {
         let mut exports = Vec::new();
         for index in 0..function_count {
             let function_rva = u32le(self.bytes, function_offset + index as usize * 4)?;
-            if function_rva == 0
-                || (function_rva >= directory_rva && function_rva < directory_end)
+            if function_rva == 0 || (function_rva >= directory_rva && function_rva < directory_end)
             {
                 // Empty slots and forwarded exports are not direct guest VAs.
                 continue;
@@ -632,8 +632,18 @@ impl<'a> Pe<'a> {
         if names_rva == 0 || ordinals_rva == 0 {
             return Err("export name or ordinal table has a null RVA".into());
         }
-        let names_at = self.rva_range(names_rva, name_count.checked_mul(4).ok_or("export name table size overflow")?)?;
-        let ordinals_at = self.rva_range(ordinals_rva, name_count.checked_mul(2).ok_or("export ordinal table size overflow")?)?;
+        let names_at = self.rva_range(
+            names_rva,
+            name_count
+                .checked_mul(4)
+                .ok_or("export name table size overflow")?,
+        )?;
+        let ordinals_at = self.rva_range(
+            ordinals_rva,
+            name_count
+                .checked_mul(2)
+                .ok_or("export ordinal table size overflow")?,
+        )?;
         let mut entries = Vec::with_capacity(name_count as usize);
         for index in 0..name_count {
             let name_rva = u32le(self.bytes, names_at + index as usize * 4)?;
@@ -643,8 +653,11 @@ impl<'a> Pe<'a> {
                 return Err("export name ordinal index exceeds function table".into());
             }
             let base = u32le(header, 16)?;
-            let ordinal = u16::try_from(base.checked_add(ordinal_index).ok_or("export ordinal overflow")?)
-                .map_err(|_| "export ordinal exceeds PE32 limit")?;
+            let ordinal = u16::try_from(
+                base.checked_add(ordinal_index)
+                    .ok_or("export ordinal overflow")?,
+            )
+            .map_err(|_| "export ordinal exceeds PE32 limit")?;
             entries.push((name, self.export_entry(ordinal)?));
         }
         Ok(entries)
@@ -799,8 +812,12 @@ impl<'a> Pe<'a> {
         if name_count == 0 || names_rva == 0 || ordinals_rva == 0 {
             return Err(format!("DLL does not export {wanted}"));
         }
-        let name_bytes = name_count.checked_mul(4).ok_or("export name table size overflow")?;
-        let ordinal_bytes = name_count.checked_mul(2).ok_or("export ordinal table size overflow")?;
+        let name_bytes = name_count
+            .checked_mul(4)
+            .ok_or("export name table size overflow")?;
+        let ordinal_bytes = name_count
+            .checked_mul(2)
+            .ok_or("export ordinal table size overflow")?;
         let names_at = self.rva_range(names_rva, name_bytes)?;
         let ordinals_at = self.rva_range(ordinals_rva, ordinal_bytes)?;
         for index in 0..name_count {
@@ -813,8 +830,11 @@ impl<'a> Pe<'a> {
             if ordinal_index >= function_count {
                 return Err("export name ordinal index exceeds function table".into());
             }
-            let ordinal = u16::try_from(base.checked_add(ordinal_index).ok_or("export ordinal overflow")?)
-                .map_err(|_| "export ordinal exceeds PE32 limit")?;
+            let ordinal = u16::try_from(
+                base.checked_add(ordinal_index)
+                    .ok_or("export ordinal overflow")?,
+            )
+            .map_err(|_| "export ordinal exceeds PE32 limit")?;
             return self.export_entry(ordinal);
         }
         Err(format!("DLL does not export {wanted}"))

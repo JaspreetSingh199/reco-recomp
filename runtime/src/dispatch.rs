@@ -147,6 +147,15 @@ pub enum InternalProvider {
     KernelGetModuleFileNameA,
     KernelGetSystemDirectoryA,
     KernelGetCommandLineA,
+    KernelGetCommandLineW,
+    KernelGetTimeZoneInformation,
+    KernelGetLocalTime,
+    KernelGetSystemTime,
+    KernelFileTimeToSystemTime,
+    KernelFileTimeToLocalFileTime,
+    KernelLocalFileTimeToFileTime,
+    KernelSystemTimeToFileTime,
+    KernelSetUnhandledExceptionFilter,
     KernelLstrcpynA,
     KernelLstrcatA,
     KernelLstrcmpiA,
@@ -172,11 +181,22 @@ pub enum InternalProvider {
     KernelGlobalMemoryStatus,
     KernelCreateFileA,
     KernelReadFile,
+    KernelWriteFile,
     KernelCloseHandle,
     KernelSetFilePointer,
     KernelGetFileSize,
+    KernelFindFirstFileA,
+    KernelFindNextFileA,
+    KernelFindClose,
+    KernelGetFileAttributesA,
     KernelInterlockedIncrement,
     KernelInterlockedDecrement,
+    KernelInterlockedExchange,
+    KernelInterlockedCompareExchange,
+    KernelInterlockedExchangeAdd,
+    KernelSleep,
+    KernelIsBadPtr,
+    KernelDisableThreadLibraryCalls,
     CrtFreopen,
     CrtFopen,
     CrtFclose,
@@ -377,6 +397,7 @@ pub const CRT_ADJUST_FDIV_GUEST_ADDRESS: u32 = 0x7ffd_c008;
 pub const CRT_IOB_GUEST_ADDRESS: u32 = 0x7ffd_c400;
 pub const CRT_ACMDLN_GUEST_ADDRESS: u32 = 0x7ffd_c020;
 pub const CRT_CMDLINE_GUEST_ADDRESS: u32 = 0x7ffd_c100;
+pub const CRT_WCMDLINE_GUEST_ADDRESS: u32 = 0x7ffd_c800;
 pub const CRT_ARGV_GUEST_ADDRESS: u32 = 0x7ffd_c300;
 pub const CRT_ENV_GUEST_ADDRESS: u32 = 0x7ffd_c320;
 
@@ -607,6 +628,7 @@ pub struct CrtState {
     pub module_exports: BTreeMap<u32, BTreeMap<String, u32>>,
     pub error_mode: u32,
     pub last_error: u32,
+    pub unhandled_exception_filter: u32,
     pub perf_counter: u64,
     /// Monotonic host-time origin used by the guest multimedia clock.
     pub time_origin: std::time::Instant,
@@ -616,6 +638,7 @@ pub struct CrtState {
     pub window_classes: BTreeMap<String, WindowClass>,
     pub next_class_atom: u32,
     pub file_handles: BTreeMap<u32, OpenGuestFile>,
+    pub find_handles: BTreeMap<u32, FindSearch>,
     pub window_proc: BTreeMap<u32, u32>,
     pub window_class: BTreeMap<u32, String>,
     pub window_long: BTreeMap<(u32, i32), u32>,
@@ -682,6 +705,21 @@ pub struct OpenGuestFile {
     pub error: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct FindEntry {
+    pub name: String,
+    pub attributes: u32,
+    pub size: u64,
+    pub modified_unix_seconds: i64,
+    pub modified_nanos: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct FindSearch {
+    pub entries: Vec<FindEntry>,
+    pub index: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowClass {
     pub atom: u32,
@@ -729,6 +767,7 @@ impl Default for CrtState {
             module_exports: BTreeMap::new(),
             error_mode: 0,
             last_error: 0,
+            unhandled_exception_filter: 0,
             perf_counter: 0,
             time_origin: std::time::Instant::now(),
             resource_handles: BTreeMap::new(),
@@ -737,6 +776,7 @@ impl Default for CrtState {
             window_classes: BTreeMap::new(),
             next_class_atom: 0xc001,
             file_handles: BTreeMap::new(),
+            find_handles: BTreeMap::new(),
             window_proc: BTreeMap::new(),
             window_class: BTreeMap::new(),
             window_long: BTreeMap::new(),
@@ -1830,6 +1870,140 @@ fn open_create_file_in_root(
         }
         _ => Ok(None),
     }
+}
+
+fn wildcard_match(pattern: &str, name: &str) -> bool {
+    let pattern = if pattern == "*.*" { "*" } else { pattern };
+    let pattern_bytes = pattern.to_ascii_lowercase().into_bytes();
+    let name_bytes = name.to_ascii_lowercase().into_bytes();
+    let mut dp = vec![false; name_bytes.len() + 1];
+    dp[0] = true;
+    for &pc in &pattern_bytes {
+        let mut next = vec![false; name_bytes.len() + 1];
+        if pc == b'*' {
+            next[0] = dp[0];
+            for j in 1..=name_bytes.len() {
+                next[j] = dp[j] || next[j - 1];
+            }
+        } else {
+            for j in 1..=name_bytes.len() {
+                next[j] = dp[j - 1] && (pc == b'?' || pc == name_bytes[j - 1]);
+            }
+        }
+        dp = next;
+    }
+    dp[name_bytes.len()]
+}
+
+fn guest_file_attributes(path: &str, asset_root: Option<&Path>) -> u32 {
+    const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
+    let Some(relative) = guest_relative_path(path) else {
+        return INVALID_FILE_ATTRIBUTES;
+    };
+    let temp_root = std::env::var("RECOIL_RUNTIME_FS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/tmp/recoil-runtime-fs"));
+    let mut candidates = vec![resolve_case_insensitive_path(&temp_root, &relative)];
+    if let Some(root) = asset_root {
+        candidates.push(resolve_case_insensitive_path(root, &relative));
+    }
+    for candidate in candidates {
+        if let Ok(metadata) = std::fs::metadata(&candidate) {
+            return if metadata.is_dir() { 0x10 } else { 0x20 };
+        }
+    }
+    INVALID_FILE_ATTRIBUTES
+}
+
+fn find_first_entries(path: &str, asset_root: Option<&Path>) -> Vec<FindEntry> {
+    let temp_root = std::env::var("RECOIL_RUNTIME_FS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/tmp/recoil-runtime-fs"));
+    let normalized = path.replace('\\', "/");
+    let stripped = if let Some(index) = normalized.find(':') {
+        &normalized[index + 1..]
+    } else {
+        normalized.as_str()
+    };
+    let trimmed = stripped.trim_matches('/');
+    let (parent_text, pattern) = match trimmed.rsplit_once('/') {
+        Some((parent, pattern)) => (parent, pattern),
+        None => ("", trimmed),
+    };
+    if pattern.is_empty() {
+        return Vec::new();
+    }
+    let parent_relative = guest_relative_path(parent_text).unwrap_or_default();
+    let mut seen = BTreeSet::new();
+    let mut entries = Vec::new();
+    let mut roots = vec![temp_root];
+    if let Some(root) = asset_root {
+        roots.push(root.to_path_buf());
+    }
+    for root in roots {
+        let directory = resolve_case_insensitive_path(&root, &parent_relative);
+        let Ok(read_dir) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in read_dir.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !seen.insert(name.to_ascii_lowercase()) {
+                continue;
+            }
+            if !wildcard_match(pattern, &name) {
+                continue;
+            }
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            let (modified_unix_seconds, modified_nanos) = metadata
+                .modified()
+                .ok()
+                .and_then(|time| {
+                    time.duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .map(|duration| (duration.as_secs() as i64, duration.subsec_nanos()))
+                })
+                .unwrap_or((0, 0));
+            entries.push(FindEntry {
+                name,
+                attributes: if metadata.is_dir() { 0x10 } else { 0x20 },
+                size: metadata.len(),
+                modified_unix_seconds,
+                modified_nanos,
+            });
+        }
+    }
+    entries.sort_by(|left, right| {
+        left.name
+            .to_ascii_lowercase()
+            .cmp(&right.name.to_ascii_lowercase())
+    });
+    entries
+}
+
+fn write_find_data(
+    io: &mut dyn GuestIo,
+    pointer: u32,
+    entry: &FindEntry,
+) -> Result<(), DispatchError> {
+    let mut buffer = [0u8; 320];
+    buffer[0..4].copy_from_slice(&entry.attributes.to_le_bytes());
+    let file_time = ((entry.modified_unix_seconds + 116_444_736_000).max(0) as u64)
+        .wrapping_mul(10_000_000)
+        .wrapping_add(u64::from(entry.modified_nanos / 100));
+    for offset in [4usize, 12, 20] {
+        buffer[offset..offset + 8].copy_from_slice(&file_time.to_le_bytes());
+    }
+    buffer[28..32].copy_from_slice(&((entry.size >> 32) as u32).to_le_bytes());
+    buffer[32..36].copy_from_slice(&(entry.size as u32).to_le_bytes());
+    let name_bytes = entry.name.as_bytes();
+    let name_length = name_bytes.len().min(259);
+    buffer[44..44 + name_length].copy_from_slice(&name_bytes[..name_length]);
+    let alternate_length = name_bytes.len().min(13);
+    buffer[304..304 + alternate_length].copy_from_slice(&name_bytes[..alternate_length]);
+    io.write_bytes(pointer, &buffer)
+        .map_err(DispatchError::GuestIo)
 }
 
 fn read_vararg_u32(io: &dyn GuestIo, vararg_base: u32, index: usize) -> Result<u32, DispatchError> {
@@ -3632,9 +3806,9 @@ fn draw_menu_bar_surface(
     let blank = vec![b' '; ((width.max(0) / 8).min(4096)) as usize];
     let mut result = Ok(());
     if !blank.is_empty() {
-        if let Err(error) = gdi_draw_text(
-            io, crt, hdc, &blank, (0, 0, width, height), 0, 0x20 | 0x100,
-        ) {
+        if let Err(error) =
+            gdi_draw_text(io, crt, hdc, &blank, (0, 0, width, height), 0, 0x20 | 0x100)
+        {
             result = Err(error);
         }
     }
@@ -3659,7 +3833,9 @@ fn draw_menu_bar_surface(
                 (left, 0, right, height),
                 0,
                 0x20 | 0x04,
-            ).map(|_| ()) {
+            )
+            .map(|_| ())
+            {
                 result = Err(error);
                 break;
             }
@@ -3766,7 +3942,13 @@ fn gdi_draw_text(
             let pixels = io
                 .read_bytes(bitmap.pixels, byte_len)
                 .map_err(DispatchError::GuestIo)?;
-            (bitmap.width, bitmap.height, pixels, Some(bitmap.pixels), None)
+            (
+                bitmap.width,
+                bitmap.height,
+                pixels,
+                Some(bitmap.pixels),
+                None,
+            )
         } else if dc.is_window_dc {
             let Some(surface) = crt.ddraw.surfaces.get(&crt.ddraw.primary).cloned() else {
                 return Ok(total_height as u32);
@@ -4060,14 +4242,17 @@ fn gdi_blit(
             let offset = (y as usize)
                 .checked_mul(pitch)
                 .and_then(|value| value.checked_add(x0 as usize * bpp_bytes))
-                .ok_or_else(|| DispatchError::GuestIo("GDI blit destination offset overflow".into()))?;
+                .ok_or_else(|| {
+                    DispatchError::GuestIo("GDI blit destination offset overflow".into())
+                })?;
             let offset = u32::try_from(offset).map_err(|_| {
-                DispatchError::GuestIo("GDI blit destination offset exceeds guest address space".into())
+                DispatchError::GuestIo(
+                    "GDI blit destination offset exceeds guest address space".into(),
+                )
             })?;
-            let address = surface
-                .pixels
-                .checked_add(offset)
-                .ok_or_else(|| DispatchError::GuestIo("GDI blit destination address overflow".into()))?;
+            let address = surface.pixels.checked_add(offset).ok_or_else(|| {
+                DispatchError::GuestIo("GDI blit destination address overflow".into())
+            })?;
             io.write_bytes(address, &row)
                 .map_err(DispatchError::GuestIo)?;
         }
@@ -4286,11 +4471,16 @@ fn enqueue_injected_command(
 }
 
 fn initial_message_window(crt: &CrtState) -> Option<u32> {
-    let mut top_level = crt.window_proc.keys().copied().filter(|hwnd| {
-        crt.window_style
-            .get(hwnd)
-            .is_none_or(|style| *style & 0x4000_0000 == 0)
-    }).collect::<Vec<_>>();
+    let mut top_level = crt
+        .window_proc
+        .keys()
+        .copied()
+        .filter(|hwnd| {
+            crt.window_style
+                .get(hwnd)
+                .is_none_or(|style| *style & 0x4000_0000 == 0)
+        })
+        .collect::<Vec<_>>();
     if top_level.is_empty() {
         return None;
     }
@@ -4328,9 +4518,8 @@ fn resolve_avi_asset(
             0
         };
         if components.len() > drive_prefix + 1 {
-            let install_prefix = PathBuf::from_iter(
-                components[drive_prefix..components.len() - 1].iter(),
-            );
+            let install_prefix =
+                PathBuf::from_iter(components[drive_prefix..components.len() - 1].iter());
             if let Ok(stripped) = relative.strip_prefix(&install_prefix) {
                 relative = stripped.to_path_buf();
             }
@@ -4573,11 +4762,7 @@ impl GuestCallRegistry {
         if self.imports.contains_key(&identity) || self.data.contains_key(&identity) {
             return Err(format!("duplicate native guest export: {identity:?}"));
         }
-        if self
-            .data
-            .values()
-            .any(|existing| *existing == address.0)
-        {
+        if self.data.values().any(|existing| *existing == address.0) {
             return Err(format!(
                 "native guest export address {:#010x} is already registered as data",
                 address.0
@@ -6262,6 +6447,89 @@ impl GuestCallRegistry {
             }
             InternalProvider::KernelGetCommandLineA => {
                 Ok(ProviderReturn::U32(CRT_CMDLINE_GUEST_ADDRESS))
+            }
+            InternalProvider::KernelGetCommandLineW => {
+                Ok(ProviderReturn::U32(CRT_WCMDLINE_GUEST_ADDRESS))
+            }
+            InternalProvider::KernelGetTimeZoneInformation => {
+                const TIME_ZONE_ID_UNKNOWN: u32 = 0;
+                const TIME_ZONE_INFORMATION_SIZE: usize = 172;
+                let pointer = frame.arguments[0];
+                if pointer != 0 {
+                    io.write_bytes(pointer, &[0u8; TIME_ZONE_INFORMATION_SIZE])
+                        .map_err(DispatchError::GuestIo)?;
+                }
+                Ok(ProviderReturn::U32(TIME_ZONE_ID_UNKNOWN))
+            }
+            InternalProvider::KernelGetLocalTime | InternalProvider::KernelGetSystemTime => {
+                let pointer = frame.arguments[0];
+                if pointer != 0 {
+                    let (seconds, millis) = current_unix_time();
+                    write_system_time(io, pointer, seconds, millis)?;
+                }
+                Ok(ProviderReturn::Void)
+            }
+            InternalProvider::KernelFileTimeToSystemTime => {
+                let file_time_pointer = frame.arguments[0];
+                let system_time_pointer = frame.arguments[1];
+                if file_time_pointer == 0 || system_time_pointer == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let low = io
+                    .read_u32(file_time_pointer)
+                    .map_err(DispatchError::GuestIo)? as u64;
+                let high = io
+                    .read_u32(file_time_pointer.wrapping_add(4))
+                    .map_err(DispatchError::GuestIo)? as u64;
+                let file_time = low | (high << 32);
+                let seconds_since_1601 = (file_time / 10_000_000) as i64;
+                let millis = ((file_time % 10_000_000) / 10_000) as u16;
+                let unix_seconds = seconds_since_1601 - 116_444_736_000;
+                write_system_time(io, system_time_pointer, unix_seconds, millis)?;
+                Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::KernelFileTimeToLocalFileTime
+            | InternalProvider::KernelLocalFileTimeToFileTime => {
+                let source = frame.arguments[0];
+                let destination = frame.arguments[1];
+                if source == 0 || destination == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let bytes = io.read_bytes(source, 8).map_err(DispatchError::GuestIo)?;
+                io.write_bytes(destination, &bytes)
+                    .map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::KernelSetUnhandledExceptionFilter => {
+                let previous = crt.unhandled_exception_filter;
+                crt.unhandled_exception_filter = frame.arguments[0];
+                Ok(ProviderReturn::U32(previous))
+            }
+            InternalProvider::KernelSystemTimeToFileTime => {
+                let system_time_pointer = frame.arguments[0];
+                let file_time_pointer = frame.arguments[1];
+                if system_time_pointer == 0 || file_time_pointer == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let bytes = io
+                    .read_bytes(system_time_pointer, 16)
+                    .map_err(DispatchError::GuestIo)?;
+                let mut fields = [0u16; 8];
+                for (index, field) in fields.iter_mut().enumerate() {
+                    *field = u16::from_le_bytes([bytes[index * 2], bytes[index * 2 + 1]]);
+                }
+                let year = i64::from(fields[0]);
+                if year < 1601 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let unix_seconds = system_time_fields_to_unix(&fields);
+                let file_time = (unix_seconds + 116_444_736_000) as u64 * 10_000_000
+                    + u64::from(fields[7]) * 10_000;
+                io.write_u32(file_time_pointer, file_time as u32)
+                    .map_err(DispatchError::GuestIo)?;
+                io.write_u32(file_time_pointer.wrapping_add(4), (file_time >> 32) as u32)
+                    .map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(1))
             }
             InternalProvider::CrtMbsRchr | InternalProvider::CrtStrRchr => {
                 let string = frame.arguments[0];
@@ -8177,6 +8445,41 @@ impl GuestCallRegistry {
                 io.write_u32(pointer, new).map_err(DispatchError::GuestIo)?;
                 Ok(ProviderReturn::U32(new))
             }
+            InternalProvider::KernelInterlockedExchange => {
+                let pointer = frame.arguments[0];
+                if pointer == 0 {
+                    return Err(DispatchError::GuestIo("interlocked null pointer".into()));
+                }
+                let old = io_u32(io, pointer)?;
+                io.write_u32(pointer, frame.arguments[1])
+                    .map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(old))
+            }
+            InternalProvider::KernelInterlockedCompareExchange => {
+                let pointer = frame.arguments[0];
+                if pointer == 0 {
+                    return Err(DispatchError::GuestIo("interlocked null pointer".into()));
+                }
+                let old = io_u32(io, pointer)?;
+                if old == frame.arguments[2] {
+                    io.write_u32(pointer, frame.arguments[1])
+                        .map_err(DispatchError::GuestIo)?;
+                }
+                Ok(ProviderReturn::U32(old))
+            }
+            InternalProvider::KernelInterlockedExchangeAdd => {
+                let pointer = frame.arguments[0];
+                if pointer == 0 {
+                    return Err(DispatchError::GuestIo("interlocked null pointer".into()));
+                }
+                let old = io_u32(io, pointer)?;
+                io.write_u32(pointer, old.wrapping_add(frame.arguments[1]))
+                    .map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(old))
+            }
+            InternalProvider::KernelSleep => Ok(ProviderReturn::Void),
+            InternalProvider::KernelIsBadPtr => Ok(ProviderReturn::U32(0)),
+            InternalProvider::KernelDisableThreadLibraryCalls => Ok(ProviderReturn::U32(1)),
             InternalProvider::CrtStrtok => {
                 let mut cursor = if frame.arguments[0] != 0 {
                     frame.arguments[0]
@@ -8316,9 +8619,7 @@ impl GuestCallRegistry {
                 let _ = draw_menu_bar_surface(io, crt, hwnd)?;
                 if menu_trace_enabled() {
                     let snapshot = crt.menus.get(&menu).map(menu_snapshot).unwrap_or_default();
-                    eprintln!(
-                        "MENU_SET hwnd={hwnd:#010x} menu={menu:#010x} items={snapshot}"
-                    );
+                    eprintln!("MENU_SET hwnd={hwnd:#010x} menu={menu:#010x} items={snapshot}");
                 }
                 Ok(ProviderReturn::U32(1))
             }
@@ -8338,7 +8639,8 @@ impl GuestCallRegistry {
                     let removed_item = if flags & MF_BYPOSITION != 0 {
                         let index = item as usize;
                         (index < menu.items.len()).then(|| menu.items.remove(index))
-                    } else if let Some(index) = menu.items.iter().position(|entry| entry.id == item) {
+                    } else if let Some(index) = menu.items.iter().position(|entry| entry.id == item)
+                    {
                         Some(menu.items.remove(index))
                     } else {
                         None
@@ -8347,7 +8649,11 @@ impl GuestCallRegistry {
                 };
                 let changed = removed_item.is_some();
                 if changed {
-                    if let Some(hwnd) = crt.window_menu.iter().find_map(|(hwnd, attached)| (*attached == menu_handle).then_some(*hwnd)) {
+                    if let Some(hwnd) = crt
+                        .window_menu
+                        .iter()
+                        .find_map(|(hwnd, attached)| (*attached == menu_handle).then_some(*hwnd))
+                    {
                         let _ = draw_menu_bar_surface(io, crt, hwnd)?;
                     }
                 }
@@ -8374,7 +8680,11 @@ impl GuestCallRegistry {
                     .filter(|submenu| crt.menus.contains_key(submenu))
                     .unwrap_or(0);
                 if menu_trace_enabled() {
-                    let submenu = crt.menus.get(&result).map(menu_snapshot).unwrap_or_default();
+                    let submenu = crt
+                        .menus
+                        .get(&result)
+                        .map(menu_snapshot)
+                        .unwrap_or_default();
                     eprintln!(
                         "MENU_GET_SUBMENU caller={:#010x} menu={menu_handle:#010x} position={position} selected={selected:?} result={result:#010x} submenu_items={submenu}",
                         frame.return_address
@@ -10272,7 +10582,8 @@ impl GuestCallRegistry {
                     String::new()
                 };
                 if output_stream != 0 {
-                    io.write_u32(output_stream, 0).map_err(DispatchError::GuestIo)?;
+                    io.write_u32(output_stream, 0)
+                        .map_err(DispatchError::GuestIo)?;
                 }
                 let guest_module_path = crt
                     .module_file_names
@@ -10283,7 +10594,11 @@ impl GuestCallRegistry {
                     .as_ref()
                     .and_then(|root| resolve_avi_asset(root, &path, guest_module_path));
                 let exists = resolved_path.is_some();
-                let error = if exists { AVIERR_UNSUPPORTED } else { AVIERR_FILEOPEN };
+                let error = if exists {
+                    AVIERR_UNSUPPORTED
+                } else {
+                    AVIERR_FILEOPEN
+                };
                 if std::env::var_os("RECOIL_AVI_TRACE").is_some() {
                     let stream_type_bytes = stream_type.to_le_bytes();
                     let fourcc = String::from_utf8_lossy(&stream_type_bytes);
@@ -10301,8 +10616,9 @@ impl GuestCallRegistry {
                 // decoded frames.
                 Ok(ProviderReturn::U32(error))
             }
-            InternalProvider::AvifilAviStreamRelease
-            | InternalProvider::MsvfwICClose => Ok(ProviderReturn::U32(0)),
+            InternalProvider::AvifilAviStreamRelease | InternalProvider::MsvfwICClose => {
+                Ok(ProviderReturn::U32(0))
+            }
             InternalProvider::AvifilAviStreamInfoA
             | InternalProvider::AvifilAviStreamReadFormat
             | InternalProvider::AvifilAviStreamRead => Ok(ProviderReturn::U32(AVIERR_UNSUPPORTED)),
@@ -10425,6 +10741,44 @@ impl GuestCallRegistry {
                 }
                 Ok(ProviderReturn::U32(1))
             }
+            InternalProvider::KernelWriteFile => {
+                let handle = frame.arguments[0];
+                let buffer = frame.arguments[1];
+                let count = frame.arguments[2] as usize;
+                let bytes_written_out = frame.arguments[3];
+                if count > 64 * 1024 * 1024 {
+                    return Err(DispatchError::GuestIo("WriteFile size too large".into()));
+                }
+                let data = io
+                    .read_bytes(buffer, count)
+                    .map_err(DispatchError::GuestIo)?;
+                let written = match crt.file_handles.get_mut(&handle) {
+                    Some(file) if file.writable => match file.file.write(&data) {
+                        Ok(written) => written,
+                        Err(error) => {
+                            file.error = true;
+                            return Err(DispatchError::GuestIo(format!(
+                                "WriteFile failed: {error}"
+                            )));
+                        }
+                    },
+                    Some(file) => {
+                        file.error = true;
+                        crt.last_error = 5; // ERROR_ACCESS_DENIED
+                        return Ok(ProviderReturn::U32(0));
+                    }
+                    None if crt.std_handles.contains(&handle) => data.len(),
+                    None => {
+                        crt.last_error = 6; // ERROR_INVALID_HANDLE
+                        return Ok(ProviderReturn::U32(0));
+                    }
+                };
+                if bytes_written_out != 0 {
+                    io.write_u32(bytes_written_out, written as u32)
+                        .map_err(DispatchError::GuestIo)?;
+                }
+                Ok(ProviderReturn::U32(1))
+            }
             InternalProvider::KernelCloseHandle => {
                 let handle = frame.arguments[0];
                 if let Some(mut file) = crt.file_handles.remove(&handle) {
@@ -10481,6 +10835,77 @@ impl GuestCallRegistry {
                         .map_err(DispatchError::GuestIo)?;
                 }
                 Ok(ProviderReturn::U32(length as u32))
+            }
+            InternalProvider::KernelFindFirstFileA => {
+                let path_pointer = frame.arguments[0];
+                let data_pointer = frame.arguments[1];
+                if path_pointer == 0 || data_pointer == 0 {
+                    crt.last_error = 2; // ERROR_FILE_NOT_FOUND
+                    return Ok(ProviderReturn::U32(u32::MAX));
+                }
+                let path = read_guest_string_raw(io, path_pointer)?;
+                let entries = find_first_entries(&path, crt.asset_root.as_deref());
+                if std::env::var_os("RECOIL_FILE_TRACE").is_some() {
+                    eprintln!(
+                        "KERNEL_FIND_FIRST_FILE path={path:?} matches={}",
+                        entries.len()
+                    );
+                }
+                if entries.is_empty() {
+                    crt.last_error = 2; // ERROR_FILE_NOT_FOUND
+                    return Ok(ProviderReturn::U32(u32::MAX));
+                }
+                write_find_data(io, data_pointer, &entries[0])?;
+                let handle = crt.next_object_handle;
+                crt.next_object_handle = crt.next_object_handle.saturating_add(4);
+                crt.find_handles
+                    .insert(handle, FindSearch { entries, index: 1 });
+                Ok(ProviderReturn::U32(handle))
+            }
+            InternalProvider::KernelFindNextFileA => {
+                let handle = frame.arguments[0];
+                let data_pointer = frame.arguments[1];
+                if data_pointer == 0 {
+                    crt.last_error = 2;
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let Some(search) = crt.find_handles.get_mut(&handle) else {
+                    crt.last_error = 6; // ERROR_INVALID_HANDLE
+                    return Ok(ProviderReturn::U32(0));
+                };
+                if search.index >= search.entries.len() {
+                    crt.last_error = 18; // ERROR_NO_MORE_FILES
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let entry = search.entries[search.index].clone();
+                search.index += 1;
+                write_find_data(io, data_pointer, &entry)?;
+                Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::KernelFindClose => {
+                let handle = frame.arguments[0];
+                if crt.find_handles.remove(&handle).is_some() {
+                    Ok(ProviderReturn::U32(1))
+                } else {
+                    crt.last_error = 6; // ERROR_INVALID_HANDLE
+                    Ok(ProviderReturn::U32(0))
+                }
+            }
+            InternalProvider::KernelGetFileAttributesA => {
+                let path_pointer = frame.arguments[0];
+                if path_pointer == 0 {
+                    crt.last_error = 123; // ERROR_INVALID_NAME
+                    return Ok(ProviderReturn::U32(u32::MAX));
+                }
+                let path = read_guest_string_raw(io, path_pointer)?;
+                let attributes = guest_file_attributes(&path, crt.asset_root.as_deref());
+                if std::env::var_os("RECOIL_FILE_TRACE").is_some() {
+                    eprintln!("KERNEL_GET_FILE_ATTRIBUTES path={path:?} result={attributes:#010x}");
+                }
+                if attributes == u32::MAX {
+                    crt.last_error = 2; // ERROR_FILE_NOT_FOUND
+                }
+                Ok(ProviderReturn::U32(attributes))
             }
             InternalProvider::CrtStricmp => {
                 let mut left = frame.arguments[0];
@@ -11728,20 +12153,57 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
 
 pub fn register_bootstrap_winmm(registry: &mut GuestCallRegistry) -> Result<(), String> {
     let providers = [
-        ("timeGetTime", 0x7ffe_0810, 0, InternalProvider::WinmmTimeGetTime),
-        ("auxGetDevCapsA", 0x7ffe_0814, 3, InternalProvider::WinmmAuxGetDevCapsA),
-        ("auxGetNumDevs", 0x7ffe_0818, 0, InternalProvider::WinmmAuxGetNumDevs),
-        ("auxGetVolume", 0x7ffe_081c, 2, InternalProvider::WinmmAuxGetVolume),
-        ("auxSetVolume", 0x7ffe_0820, 2, InternalProvider::WinmmAuxSetVolume),
-        ("mciSendCommandA", 0x7ffe_0824, 4, InternalProvider::WinmmMciSendCommandA),
-        ("mciGetErrorStringA", 0x7ffe_0828, 3, InternalProvider::WinmmMciGetErrorStringA),
+        (
+            "timeGetTime",
+            0x7ffe_0810,
+            0,
+            InternalProvider::WinmmTimeGetTime,
+        ),
+        (
+            "auxGetDevCapsA",
+            0x7ffe_0814,
+            3,
+            InternalProvider::WinmmAuxGetDevCapsA,
+        ),
+        (
+            "auxGetNumDevs",
+            0x7ffe_0818,
+            0,
+            InternalProvider::WinmmAuxGetNumDevs,
+        ),
+        (
+            "auxGetVolume",
+            0x7ffe_081c,
+            2,
+            InternalProvider::WinmmAuxGetVolume,
+        ),
+        (
+            "auxSetVolume",
+            0x7ffe_0820,
+            2,
+            InternalProvider::WinmmAuxSetVolume,
+        ),
+        (
+            "mciSendCommandA",
+            0x7ffe_0824,
+            4,
+            InternalProvider::WinmmMciSendCommandA,
+        ),
+        (
+            "mciGetErrorStringA",
+            0x7ffe_0828,
+            3,
+            InternalProvider::WinmmMciGetErrorStringA,
+        ),
     ];
     for (name, address, arguments, implementation) in providers {
         registry.register_internal(
             ImportIdentity::new("WINMM.dll", ImportSymbol::Name(name.into())),
             ProviderRegistration {
                 address: GuestFunctionAddress(address),
-                convention: CallingConvention::Stdcall { argument_count: arguments },
+                convention: CallingConvention::Stdcall {
+                    argument_count: arguments,
+                },
                 implementation,
             },
         )?;
@@ -11751,21 +12213,63 @@ pub fn register_bootstrap_winmm(registry: &mut GuestCallRegistry) -> Result<(), 
 
 pub fn register_bootstrap_avifil32(registry: &mut GuestCallRegistry) -> Result<(), String> {
     let providers = [
-        ("AVIFileInit", 0x7ffe_0830, 0, InternalProvider::AvifilAviFileInit),
-        ("AVIFileExit", 0x7ffe_0834, 0, InternalProvider::AvifilAviFileExit),
-        ("AVIStreamOpenFromFileA", 0x7ffe_0838, 6, InternalProvider::AvifilAviStreamOpenFromFileA),
-        ("AVIStreamRelease", 0x7ffe_083c, 1, InternalProvider::AvifilAviStreamRelease),
-        ("AVIStreamInfoA", 0x7ffe_0840, 3, InternalProvider::AvifilAviStreamInfoA),
-        ("AVIStreamLength", 0x7ffe_0844, 1, InternalProvider::AvifilAviStreamLength),
-        ("AVIStreamReadFormat", 0x7ffe_0848, 4, InternalProvider::AvifilAviStreamReadFormat),
-        ("AVIStreamRead", 0x7ffe_084c, 7, InternalProvider::AvifilAviStreamRead),
+        (
+            "AVIFileInit",
+            0x7ffe_0830,
+            0,
+            InternalProvider::AvifilAviFileInit,
+        ),
+        (
+            "AVIFileExit",
+            0x7ffe_0834,
+            0,
+            InternalProvider::AvifilAviFileExit,
+        ),
+        (
+            "AVIStreamOpenFromFileA",
+            0x7ffe_0838,
+            6,
+            InternalProvider::AvifilAviStreamOpenFromFileA,
+        ),
+        (
+            "AVIStreamRelease",
+            0x7ffe_083c,
+            1,
+            InternalProvider::AvifilAviStreamRelease,
+        ),
+        (
+            "AVIStreamInfoA",
+            0x7ffe_0840,
+            3,
+            InternalProvider::AvifilAviStreamInfoA,
+        ),
+        (
+            "AVIStreamLength",
+            0x7ffe_0844,
+            1,
+            InternalProvider::AvifilAviStreamLength,
+        ),
+        (
+            "AVIStreamReadFormat",
+            0x7ffe_0848,
+            4,
+            InternalProvider::AvifilAviStreamReadFormat,
+        ),
+        (
+            "AVIStreamRead",
+            0x7ffe_084c,
+            7,
+            InternalProvider::AvifilAviStreamRead,
+        ),
     ];
     for (name, address, arguments, implementation) in providers {
         registry.register_internal(
             ImportIdentity::new("AVIFIL32.dll", ImportSymbol::Name(name.into())),
             ProviderRegistration {
                 address: GuestFunctionAddress(address),
-                convention: CallingConvention::Stdcall { argument_count: arguments },
+                convention: CallingConvention::Stdcall {
+                    argument_count: arguments,
+                },
                 implementation,
             },
         )?;
@@ -11775,9 +12279,19 @@ pub fn register_bootstrap_avifil32(registry: &mut GuestCallRegistry) -> Result<(
 
 pub fn register_bootstrap_msvfw32(registry: &mut GuestCallRegistry) -> Result<(), String> {
     let providers = [
-        ("ICDecompress", 0x7ffe_0850, 6, InternalProvider::MsvfwICDecompress),
+        (
+            "ICDecompress",
+            0x7ffe_0850,
+            6,
+            InternalProvider::MsvfwICDecompress,
+        ),
         ("ICLocate", 0x7ffe_0854, 5, InternalProvider::MsvfwICLocate),
-        ("ICSendMessage", 0x7ffe_0858, 4, InternalProvider::MsvfwICSendMessage),
+        (
+            "ICSendMessage",
+            0x7ffe_0858,
+            4,
+            InternalProvider::MsvfwICSendMessage,
+        ),
         ("ICClose", 0x7ffe_085c, 1, InternalProvider::MsvfwICClose),
     ];
     for (name, address, arguments, implementation) in providers {
@@ -11785,14 +12299,15 @@ pub fn register_bootstrap_msvfw32(registry: &mut GuestCallRegistry) -> Result<()
             ImportIdentity::new("MSVFW32.dll", ImportSymbol::Name(name.into())),
             ProviderRegistration {
                 address: GuestFunctionAddress(address),
-                convention: CallingConvention::Stdcall { argument_count: arguments },
+                convention: CallingConvention::Stdcall {
+                    argument_count: arguments,
+                },
                 implementation,
             },
         )?;
     }
     Ok(())
 }
-
 
 pub fn register_bootstrap_dsound(registry: &mut GuestCallRegistry) -> Result<(), String> {
     registry.register_internal(
@@ -12140,6 +12655,67 @@ pub fn register_bootstrap_gdi32(registry: &mut GuestCallRegistry) -> Result<(), 
         )?;
     }
     Ok(())
+}
+
+fn current_unix_time() -> (i64, u16) {
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(duration) => (duration.as_secs() as i64, duration.subsec_millis() as u16),
+        Err(_) => (0, 0),
+    }
+}
+
+fn write_system_time(
+    io: &mut dyn GuestIo,
+    pointer: u32,
+    unix_seconds: i64,
+    millis: u16,
+) -> Result<(), DispatchError> {
+    let days = unix_seconds.div_euclid(86_400);
+    let day_seconds = unix_seconds.rem_euclid(86_400);
+    let hour = (day_seconds / 3_600) as u16;
+    let minute = ((day_seconds % 3_600) / 60) as u16;
+    let second = (day_seconds % 60) as u16;
+    let day_of_week = (days + 4).rem_euclid(7) as u16;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = year + if month <= 2 { 1 } else { 0 };
+    let fields = [
+        year as u16,
+        month as u16,
+        day_of_week,
+        day as u16,
+        hour,
+        minute,
+        second,
+        millis,
+    ];
+    let mut bytes = [0u8; 16];
+    for (index, field) in fields.iter().enumerate() {
+        bytes[index * 2..index * 2 + 2].copy_from_slice(&field.to_le_bytes());
+    }
+    io.write_bytes(pointer, &bytes)
+        .map_err(DispatchError::GuestIo)
+}
+
+fn system_time_fields_to_unix(fields: &[u16; 8]) -> i64 {
+    let mut year = i64::from(fields[0]);
+    let month = i64::from(fields[1]);
+    let day = i64::from(fields[3]);
+    year -= i64::from(month <= 2);
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let adjusted_month = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * adjusted_month + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    days * 86_400 + i64::from(fields[4]) * 3_600 + i64::from(fields[5]) * 60 + i64::from(fields[6])
 }
 
 pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(), String> {
@@ -12499,6 +13075,60 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
             InternalProvider::KernelGetCommandLineA,
         ),
         (
+            "GetCommandLineW",
+            0x7ffe_06e0u32,
+            0usize,
+            InternalProvider::KernelGetCommandLineW,
+        ),
+        (
+            "GetTimeZoneInformation",
+            0x7ffe_06e4u32,
+            1usize,
+            InternalProvider::KernelGetTimeZoneInformation,
+        ),
+        (
+            "GetLocalTime",
+            0x7ffe_06e8u32,
+            1usize,
+            InternalProvider::KernelGetLocalTime,
+        ),
+        (
+            "GetSystemTime",
+            0x7ffe_06ecu32,
+            1usize,
+            InternalProvider::KernelGetSystemTime,
+        ),
+        (
+            "FileTimeToSystemTime",
+            0x7ffe_06f0u32,
+            2usize,
+            InternalProvider::KernelFileTimeToSystemTime,
+        ),
+        (
+            "FileTimeToLocalFileTime",
+            0x7ffe_06f4u32,
+            2usize,
+            InternalProvider::KernelFileTimeToLocalFileTime,
+        ),
+        (
+            "LocalFileTimeToFileTime",
+            0x7ffe_06f8u32,
+            2usize,
+            InternalProvider::KernelLocalFileTimeToFileTime,
+        ),
+        (
+            "SystemTimeToFileTime",
+            0x7ffe_06fcu32,
+            2usize,
+            InternalProvider::KernelSystemTimeToFileTime,
+        ),
+        (
+            "SetUnhandledExceptionFilter",
+            0x7ffe_0f00u32,
+            1usize,
+            InternalProvider::KernelSetUnhandledExceptionFilter,
+        ),
+        (
             "lstrcpynA",
             0x7ffe_0170u32,
             3usize,
@@ -12643,6 +13273,36 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
             InternalProvider::KernelReadFile,
         ),
         (
+            "WriteFile",
+            0x7ffe_0f24u32,
+            5usize,
+            InternalProvider::KernelWriteFile,
+        ),
+        (
+            "FindFirstFileA",
+            0x7ffe_0f28u32,
+            2usize,
+            InternalProvider::KernelFindFirstFileA,
+        ),
+        (
+            "FindNextFileA",
+            0x7ffe_0f2cu32,
+            2usize,
+            InternalProvider::KernelFindNextFileA,
+        ),
+        (
+            "FindClose",
+            0x7ffe_0f30u32,
+            1usize,
+            InternalProvider::KernelFindClose,
+        ),
+        (
+            "GetFileAttributesA",
+            0x7ffe_0f34u32,
+            1usize,
+            InternalProvider::KernelGetFileAttributesA,
+        ),
+        (
             "CloseHandle",
             0x7ffe_03b0u32,
             1usize,
@@ -12678,6 +13338,54 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
             1usize,
             InternalProvider::KernelInterlockedDecrement,
         ),
+        (
+            "InterlockedExchange",
+            0x7ffe_0f04u32,
+            2usize,
+            InternalProvider::KernelInterlockedExchange,
+        ),
+        (
+            "InterlockedCompareExchange",
+            0x7ffe_0f08u32,
+            3usize,
+            InternalProvider::KernelInterlockedCompareExchange,
+        ),
+        (
+            "InterlockedExchangeAdd",
+            0x7ffe_0f0cu32,
+            2usize,
+            InternalProvider::KernelInterlockedExchangeAdd,
+        ),
+        (
+            "Sleep",
+            0x7ffe_0f10u32,
+            1usize,
+            InternalProvider::KernelSleep,
+        ),
+        (
+            "IsBadReadPtr",
+            0x7ffe_0f14u32,
+            2usize,
+            InternalProvider::KernelIsBadPtr,
+        ),
+        (
+            "IsBadWritePtr",
+            0x7ffe_0f18u32,
+            2usize,
+            InternalProvider::KernelIsBadPtr,
+        ),
+        (
+            "IsBadCodePtr",
+            0x7ffe_0f1cu32,
+            1usize,
+            InternalProvider::KernelIsBadPtr,
+        ),
+        (
+            "DisableThreadLibraryCalls",
+            0x7ffe_0f20u32,
+            1usize,
+            InternalProvider::KernelDisableThreadLibraryCalls,
+        ),
     ];
     for (name, address, arguments, implementation) in providers {
         registry.register_internal(
@@ -12696,8 +13404,8 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::injected_command_tests::DdrawTestIo;
+    use super::*;
 
     fn registry() -> GuestCallRegistry {
         let mut registry = GuestCallRegistry::new();
@@ -12732,8 +13440,12 @@ mod tests {
         let second = ImportIdentity::new("MFC42.dll", ImportSymbol::Ordinal(1576));
         let address = GuestFunctionAddress(0x6200_1234);
 
-        registry.register_native_guest(first.clone(), address).unwrap();
-        registry.register_native_guest(second.clone(), address).unwrap();
+        registry
+            .register_native_guest(first.clone(), address)
+            .unwrap();
+        registry
+            .register_native_guest(second.clone(), address)
+            .unwrap();
 
         assert_eq!(registry.target_address(&first), Some(address.0));
         assert_eq!(registry.target_address(&second), Some(address.0));
@@ -12751,10 +13463,7 @@ mod tests {
                 .implementation,
             InternalProvider::NativeGuest
         );
-        assert_eq!(
-            registry.resolve_by_target(address).unwrap().1,
-            first
-        );
+        assert_eq!(registry.resolve_by_target(address).unwrap().1, first);
     }
 
     #[test]
@@ -12774,10 +13483,8 @@ mod tests {
     fn get_proc_address_resolves_guest_export_ordinals() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_kernel32(&mut registry).unwrap();
-        let identity = ImportIdentity::new(
-            "KERNEL32.dll",
-            ImportSymbol::Name("GetProcAddress".into()),
-        );
+        let identity =
+            ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name("GetProcAddress".into()));
         let target = registry.target_address(&identity).unwrap();
         let module = 0x6200_0000;
         let mut exports = BTreeMap::new();
@@ -13016,10 +13723,9 @@ mod tests {
         let mut state = CrtState::default();
         state.asset_root = Some(root.clone());
         state.main_module_base = 0x0040_0000;
-        state.module_file_names.insert(
-            0x0040_0000,
-            "C:\\Recoil\\Recoil.exe".into(),
-        );
+        state
+            .module_file_names
+            .insert(0x0040_0000, "C:\\Recoil\\Recoil.exe".into());
         let mut io = DdrawTestIo::new(0x1000);
         io.write_bytes(0x100, b"intro_01.avi\0").unwrap();
         io.write_u32(0x200, 0xdead_beef).unwrap();
@@ -13031,12 +13737,15 @@ mod tests {
         };
 
         assert_eq!(
-            registry.invoke_with_io(&identity, target, &frame, &mut state, &mut io).unwrap(),
+            registry
+                .invoke_with_io(&identity, target, &frame, &mut state, &mut io)
+                .unwrap(),
             ProviderReturn::U32(0x8004_4065)
         );
         assert_eq!(io.read_u32(0x200).unwrap(), 0);
 
-        io.write_bytes(0x400, b"C:\\Recoil\\Video\\intro_01.avi\0").unwrap();
+        io.write_bytes(0x400, b"C:\\Recoil\\Video\\intro_01.avi\0")
+            .unwrap();
         io.write_u32(0x208, 0xdead_beef).unwrap();
         let absolute_frame = GuestCallFrame {
             return_address: 0x0040_1000,
@@ -13045,7 +13754,9 @@ mod tests {
             arguments: vec![0x208, 0x400, u32::from_le_bytes(*b"vids"), 0, 0x10, 0],
         };
         assert_eq!(
-            registry.invoke_with_io(&identity, target, &absolute_frame, &mut state, &mut io).unwrap(),
+            registry
+                .invoke_with_io(&identity, target, &absolute_frame, &mut state, &mut io)
+                .unwrap(),
             ProviderReturn::U32(0x8004_4065)
         );
         assert_eq!(io.read_u32(0x208).unwrap(), 0);
@@ -13059,7 +13770,9 @@ mod tests {
             arguments: vec![0x204, 0x300, u32::from_le_bytes(*b"vids"), 0, 0x10, 0],
         };
         assert_eq!(
-            registry.invoke_with_io(&identity, target, &missing_frame, &mut state, &mut io).unwrap(),
+            registry
+                .invoke_with_io(&identity, target, &missing_frame, &mut state, &mut io)
+                .unwrap(),
             ProviderReturn::U32(0x8004_406f)
         );
         assert_eq!(io.read_u32(0x204).unwrap(), 0);
@@ -13070,10 +13783,8 @@ mod tests {
     fn winmm_optional_audio_devices_fail_without_trapping_guest_startup() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_winmm(&mut registry).unwrap();
-        let identity = ImportIdentity::new(
-            "WINMM.dll",
-            ImportSymbol::Name("mciSendCommandA".into()),
-        );
+        let identity =
+            ImportIdentity::new("WINMM.dll", ImportSymbol::Name("mciSendCommandA".into()));
         let target = registry.target_address(&identity).unwrap();
         let frame = GuestCallFrame {
             return_address: 0x0040_1000,
@@ -13082,14 +13793,14 @@ mod tests {
             arguments: vec![0, 0x0806, 0x0d, 0x100],
         };
         assert_eq!(
-            registry.invoke(&identity, target, &frame, &mut CrtState::default()).unwrap(),
+            registry
+                .invoke(&identity, target, &frame, &mut CrtState::default())
+                .unwrap(),
             ProviderReturn::U32(257)
         );
 
-        let error_string = ImportIdentity::new(
-            "WINMM.dll",
-            ImportSymbol::Name("mciGetErrorStringA".into()),
-        );
+        let error_string =
+            ImportIdentity::new("WINMM.dll", ImportSymbol::Name("mciGetErrorStringA".into()));
         let error_target = registry.target_address(&error_string).unwrap();
         let mut io = DdrawTestIo::new(0x1000);
         let error_frame = GuestCallFrame {
@@ -13099,18 +13810,24 @@ mod tests {
             arguments: vec![257, 0x200, 64],
         };
         assert_eq!(
-            registry.invoke_with_io(&error_string, error_target, &error_frame, &mut CrtState::default(), &mut io).unwrap(),
+            registry
+                .invoke_with_io(
+                    &error_string,
+                    error_target,
+                    &error_frame,
+                    &mut CrtState::default(),
+                    &mut io
+                )
+                .unwrap(),
             ProviderReturn::U32(1)
         );
         assert_eq!(
-            io.read_bytes(0x200, b"Invalid device ID.".len() + 1).unwrap(),
+            io.read_bytes(0x200, b"Invalid device ID.".len() + 1)
+                .unwrap(),
             b"Invalid device ID.\0"
         );
 
-        let num_devs = ImportIdentity::new(
-            "WINMM.dll",
-            ImportSymbol::Name("auxGetNumDevs".into()),
-        );
+        let num_devs = ImportIdentity::new("WINMM.dll", ImportSymbol::Name("auxGetNumDevs".into()));
         let num_target = registry.target_address(&num_devs).unwrap();
         let empty = GuestCallFrame {
             return_address: 0x0040_1000,
@@ -13119,7 +13836,9 @@ mod tests {
             arguments: Vec::new(),
         };
         assert_eq!(
-            registry.invoke(&num_devs, num_target, &empty, &mut CrtState::default()).unwrap(),
+            registry
+                .invoke(&num_devs, num_target, &empty, &mut CrtState::default())
+                .unwrap(),
             ProviderReturn::U32(0)
         );
     }
@@ -13169,7 +13888,10 @@ mod tests {
         seed_synthetic_messages(&mut state);
 
         assert!(state.synthetic_messages_sent);
-        assert_eq!(state.message_queue.front().map(|message| message.message), Some(0x0018));
+        assert_eq!(
+            state.message_queue.front().map(|message| message.message),
+            Some(0x0018)
+        );
     }
 
     #[test]
@@ -13197,16 +13919,16 @@ mod tests {
     fn winmm_time_get_time_uses_monotonic_guest_clock() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_winmm(&mut registry).unwrap();
-        let identity = ImportIdentity::new(
-            "WINMM.dll",
-            ImportSymbol::Name("timeGetTime".into()),
-        );
+        let identity = ImportIdentity::new("WINMM.dll", ImportSymbol::Name("timeGetTime".into()));
         let registration = registry.registration(&identity).unwrap();
         assert_eq!(
             registration.convention,
             CallingConvention::Stdcall { argument_count: 0 }
         );
-        assert_eq!(registration.implementation, InternalProvider::WinmmTimeGetTime);
+        assert_eq!(
+            registration.implementation,
+            InternalProvider::WinmmTimeGetTime
+        );
         let frame = GuestCallFrame {
             return_address: 0x0040_1000,
             ecx: 0,
@@ -16187,10 +16909,30 @@ mod tests {
             root,
             Menu {
                 items: vec![
-                    MenuItem { id: u32::MAX, flags: 0, submenu: Some(game), text: "Game".into() },
-                    MenuItem { id: u32::MAX, flags: 0, submenu: Some(campaigns), text: "Campaigns".into() },
-                    MenuItem { id: u32::MAX, flags: 0, submenu: Some(options), text: "Options".into() },
-                    MenuItem { id: u32::MAX, flags: 0, submenu: Some(help), text: "Help".into() },
+                    MenuItem {
+                        id: u32::MAX,
+                        flags: 0,
+                        submenu: Some(game),
+                        text: "Game".into(),
+                    },
+                    MenuItem {
+                        id: u32::MAX,
+                        flags: 0,
+                        submenu: Some(campaigns),
+                        text: "Campaigns".into(),
+                    },
+                    MenuItem {
+                        id: u32::MAX,
+                        flags: 0,
+                        submenu: Some(options),
+                        text: "Options".into(),
+                    },
+                    MenuItem {
+                        id: u32::MAX,
+                        flags: 0,
+                        submenu: Some(help),
+                        text: "Help".into(),
+                    },
                 ],
             },
         );
@@ -16204,7 +16946,12 @@ mod tests {
         let get_sub = ImportIdentity::new("USER32.dll", ImportSymbol::Name("GetSubMenu".into()));
 
         assert_eq!(
-            registry.invoke(&remove, 0x7ffe_0280, &frame(vec![root, 1, MF_BYPOSITION]), &mut crt),
+            registry.invoke(
+                &remove,
+                0x7ffe_0280,
+                &frame(vec![root, 1, MF_BYPOSITION]),
+                &mut crt
+            ),
             Ok(ProviderReturn::U32(1))
         );
         assert_eq!(
@@ -16953,10 +17700,7 @@ mod injected_command_tests {
         io.write_bytes(0x1100, &[0, 0]).unwrap();
 
         gdi_blit(&mut io, &mut crt, dest_hdc, 0, 0, 1, 1, src_hdc, 0, 0, 1, 1).unwrap();
-        assert_eq!(
-            io.read_bytes(0x1100, 2).unwrap(),
-            (0xfc00u16).to_le_bytes()
-        );
+        assert_eq!(io.read_bytes(0x1100, 2).unwrap(), (0xfc00u16).to_le_bytes());
     }
 
     #[test]
@@ -17063,10 +17807,7 @@ mod injected_command_tests {
     fn draw_menu_bar_rasterizes_attached_menu_captions_into_primary_surface() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_user32(&mut registry).unwrap();
-        let identity = ImportIdentity::new(
-            "USER32.dll",
-            ImportSymbol::Name("DrawMenuBar".into()),
-        );
+        let identity = ImportIdentity::new("USER32.dll", ImportSymbol::Name("DrawMenuBar".into()));
         let target = registry.target_address(&identity).unwrap();
         let hwnd = 0x7000_0000;
         let menu_handle = 0x7000_0004;
@@ -17078,8 +17819,18 @@ mod injected_command_tests {
             menu_handle,
             Menu {
                 items: vec![
-                    MenuItem { id: u32::MAX, flags: 0, submenu: Some(0x7000_0010), text: "Game".into() },
-                    MenuItem { id: u32::MAX, flags: 0, submenu: Some(0x7000_0014), text: "Options".into() },
+                    MenuItem {
+                        id: u32::MAX,
+                        flags: 0,
+                        submenu: Some(0x7000_0010),
+                        text: "Game".into(),
+                    },
+                    MenuItem {
+                        id: u32::MAX,
+                        flags: 0,
+                        submenu: Some(0x7000_0014),
+                        text: "Options".into(),
+                    },
                 ],
             },
         );
@@ -17107,10 +17858,7 @@ mod injected_command_tests {
         );
         let mut io = DdrawTestIo::new(0x2000);
         io.write_bytes(0x1000, &vec![0; 64 * 32 * 2]).unwrap();
-        let set_menu = ImportIdentity::new(
-            "USER32.dll",
-            ImportSymbol::Name("SetMenu".into()),
-        );
+        let set_menu = ImportIdentity::new("USER32.dll", ImportSymbol::Name("SetMenu".into()));
         let set_target = registry.target_address(&set_menu).unwrap();
         let set_frame = GuestCallFrame {
             return_address: 0x0040_1000,
@@ -17119,13 +17867,15 @@ mod injected_command_tests {
             arguments: vec![hwnd, menu_handle],
         };
         assert_eq!(
-            registry.invoke_with_io(&set_menu, set_target, &set_frame, &mut crt, &mut io).unwrap(),
+            registry
+                .invoke_with_io(&set_menu, set_target, &set_frame, &mut crt, &mut io)
+                .unwrap(),
             ProviderReturn::U32(1)
         );
         let after_set_menu = io.read_bytes(0x1000, 64 * 32 * 2).unwrap();
-        assert!(after_set_menu.chunks_exact(2).any(|pixel| {
-            u16::from_le_bytes([pixel[0], pixel[1]]) != 0
-        }));
+        assert!(after_set_menu
+            .chunks_exact(2)
+            .any(|pixel| { u16::from_le_bytes([pixel[0], pixel[1]]) != 0 }));
         let frame = GuestCallFrame {
             return_address: 0x0040_1000,
             ecx: 0,
@@ -17133,13 +17883,15 @@ mod injected_command_tests {
             arguments: vec![hwnd],
         };
         assert_eq!(
-            registry.invoke_with_io(&identity, target, &frame, &mut crt, &mut io).unwrap(),
+            registry
+                .invoke_with_io(&identity, target, &frame, &mut crt, &mut io)
+                .unwrap(),
             ProviderReturn::U32(1)
         );
         let pixels = io.read_bytes(0x1000, 64 * 32 * 2).unwrap();
-        assert!(pixels.chunks_exact(2).any(|pixel| {
-            u16::from_le_bytes([pixel[0], pixel[1]]) != 0
-        }));
+        assert!(pixels
+            .chunks_exact(2)
+            .any(|pixel| { u16::from_le_bytes([pixel[0], pixel[1]]) != 0 }));
         assert!(crt.gdi_objects.is_empty());
         assert_eq!(io.allocations.len(), 0);
     }

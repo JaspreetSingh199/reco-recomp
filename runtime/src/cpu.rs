@@ -7,7 +7,7 @@ use super::{
         CrtState, DispatchError, GuestCallFrame, GuestCallRegistry, GuestIo, ImportIdentity,
         InternalProvider, ProviderReturn, CRT_ACMDLN_GUEST_ADDRESS, CRT_ADJUST_FDIV_GUEST_ADDRESS,
         CRT_ARGV_GUEST_ADDRESS, CRT_CMDLINE_GUEST_ADDRESS, CRT_COMMODE_GUEST_ADDRESS,
-        CRT_ENV_GUEST_ADDRESS, CRT_FMODE_GUEST_ADDRESS,
+        CRT_ENV_GUEST_ADDRESS, CRT_FMODE_GUEST_ADDRESS, CRT_WCMDLINE_GUEST_ADDRESS,
     },
     image::MappedImage,
     Pe,
@@ -144,6 +144,21 @@ impl GuestMemory {
             return Err("guest command line overlaps the CRT argv table".into());
         }
         crt[cmdline_offset..cmdline_end].copy_from_slice(command_line_bytes);
+        let wcmdline_offset = usize::try_from(CRT_WCMDLINE_GUEST_ADDRESS - CRT_DATA_BASE)
+            .map_err(|_| "CRT wide command line offset overflow")?;
+        let wide_units: Vec<u16> = command_line.encode_utf16().collect();
+        let wcmdline_end = wcmdline_offset
+            .checked_add(wide_units.len().saturating_add(1).saturating_mul(2))
+            .ok_or("CRT wide command line length overflow")?;
+        if wcmdline_end > crt.len() {
+            return Err("guest command line is too long for the CRT wide buffer".into());
+        }
+        for (index, unit) in wide_units.iter().enumerate() {
+            let offset = wcmdline_offset + index * 2;
+            crt[offset..offset + 2].copy_from_slice(&unit.to_le_bytes());
+        }
+        let wcmdline_terminator = wcmdline_offset + wide_units.len() * 2;
+        crt[wcmdline_terminator..wcmdline_terminator + 2].copy_from_slice(&0u16.to_le_bytes());
         let acmdln_offset = usize::try_from(CRT_ACMDLN_GUEST_ADDRESS - CRT_DATA_BASE)
             .map_err(|_| "CRT _acmdln offset overflow")?;
         crt[acmdln_offset..acmdln_offset + 4]
@@ -1268,6 +1283,24 @@ impl Cpu {
         Ok(())
     }
 
+    fn alu_rm16(
+        &mut self,
+        mapped: &mut MappedImage,
+        rm: &DecodedRm,
+        fs_override: bool,
+        op: u8,
+        rhs: u16,
+    ) -> Result<(), String> {
+        let lhs = u32::from(self.read_rm16(mapped, rm, fs_override)?);
+        let carry = self.state.eflags & FLAG_CF != 0;
+        let (result, flags) = Self::compute_alu(op, lhs, u32::from(rhs), 16, carry);
+        if op != 7 {
+            self.write_rm16(mapped, rm, fs_override, result as u16)?;
+        }
+        self.apply_flags(flags);
+        Ok(())
+    }
+
     fn alu_rm8(
         &mut self,
         mapped: &mut MappedImage,
@@ -2075,6 +2108,13 @@ impl Cpu {
                         // FNSTSW AX
                         self.state.eax =
                             (self.state.eax & 0xffff_0000) | u32::from(self.fpu.status_word);
+                    } else if opcode == 0xdb && rm.reg_field == 4 && rm.rm_reg == 2 {
+                        // FNCLEX clears the exception flags and condition codes,
+                        // preserving TOP.
+                        self.fpu.status_word &= 7 << 11;
+                    } else if opcode == 0xdb && rm.reg_field == 4 && rm.rm_reg == 3 {
+                        // FNINIT resets the x87 state to the architectural default.
+                        self.fpu = FpuState::default();
                     } else {
                         return Err(format!(
                             "unsupported x87 {opcode:#04x} register form at {start:#010x}"
@@ -2305,7 +2345,11 @@ impl Cpu {
                         self.read_reg16(6),
                         self.read_reg16(7),
                     ] {
-                        let address = self.state.esp.checked_sub(2).ok_or("guest stack underflow")?;
+                        let address = self
+                            .state
+                            .esp
+                            .checked_sub(2)
+                            .ok_or("guest stack underflow")?;
                         self.memory.write_slice(address, &value.to_le_bytes())?;
                         self.state.esp = address;
                     }
@@ -2331,7 +2375,10 @@ impl Cpu {
                 if operand_override {
                     for register in [7, 6, 5] {
                         let value = u16::from_le_bytes(
-                            self.memory.read_slice(self.state.esp, 2)?.try_into().expect("two-byte stack read"),
+                            self.memory
+                                .read_slice(self.state.esp, 2)?
+                                .try_into()
+                                .expect("two-byte stack read"),
                         );
                         self.adjust_esp(2)?;
                         self.write_reg16(register, value);
@@ -2339,7 +2386,10 @@ impl Cpu {
                     self.adjust_esp(2)?;
                     for register in [3, 2, 1, 0] {
                         let value = u16::from_le_bytes(
-                            self.memory.read_slice(self.state.esp, 2)?.try_into().expect("two-byte stack read"),
+                            self.memory
+                                .read_slice(self.state.esp, 2)?
+                                .try_into()
+                                .expect("two-byte stack read"),
                         );
                         self.adjust_esp(2)?;
                         self.write_reg16(register, value);
@@ -2431,6 +2481,21 @@ impl Cpu {
             0x90 => {
                 if fs_override {
                     return unsupported(start, 0x64);
+                }
+                self.state.eip = next;
+            }
+            0x91..=0x97 => {
+                let register = opcode - 0x90;
+                if operand_override {
+                    let eax = self.read_reg16(0);
+                    let other = self.read_reg16(register);
+                    self.write_reg16(0, other);
+                    self.write_reg16(register, eax);
+                } else {
+                    let eax = self.read_reg32(0);
+                    let other = self.read_reg32(register);
+                    self.write_reg32(0, other);
+                    self.write_reg32(register, eax);
                 }
                 self.state.eip = next;
             }
@@ -2837,17 +2902,28 @@ impl Cpu {
             0x81 => {
                 let rm = self.decode_modrm(mapped, next)?;
                 let immediate_address = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
-                let immediate = self.fetch_u32(mapped, immediate_address)?;
                 let op = rm.reg_field;
-                self.alu_rm32(mapped, &rm, fs_override, op, immediate)?;
-                self.state.eip = immediate_address.checked_add(4).ok_or("EIP overflow")?;
+                if operand_override {
+                    let immediate = self.fetch_u16(mapped, immediate_address)?;
+                    self.alu_rm16(mapped, &rm, fs_override, op, immediate)?;
+                    self.state.eip = immediate_address.checked_add(2).ok_or("EIP overflow")?;
+                } else {
+                    let immediate = self.fetch_u32(mapped, immediate_address)?;
+                    self.alu_rm32(mapped, &rm, fs_override, op, immediate)?;
+                    self.state.eip = immediate_address.checked_add(4).ok_or("EIP overflow")?;
+                }
             }
             0x83 => {
                 let rm = self.decode_modrm(mapped, next)?;
                 let immediate_address = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
-                let immediate = self.fetch_u8(mapped, immediate_address)? as i8 as i32 as u32;
+                let immediate = self.fetch_u8(mapped, immediate_address)?;
                 let op = rm.reg_field;
-                self.alu_rm32(mapped, &rm, fs_override, op, immediate)?;
+                if operand_override {
+                    let immediate = immediate as i8 as i16 as u16;
+                    self.alu_rm16(mapped, &rm, fs_override, op, immediate)?;
+                } else {
+                    self.alu_rm32(mapped, &rm, fs_override, op, immediate as i8 as i32 as u32)?;
+                }
                 self.state.eip = immediate_address.checked_add(1).ok_or("EIP overflow")?;
             }
             0x84 => {
@@ -2860,10 +2936,44 @@ impl Cpu {
             }
             0x85 => {
                 let rm = self.decode_modrm(mapped, next)?;
-                let lhs = self.read_rm32(mapped, &rm, fs_override)?;
-                let rhs = self.read_reg32(rm.reg_field);
-                let (_, flags) = Self::compute_alu(4, lhs, rhs, 32, false);
+                let (lhs, rhs, bits) = if operand_override {
+                    (
+                        u32::from(self.read_rm16(mapped, &rm, fs_override)?),
+                        u32::from(self.read_reg16(rm.reg_field)),
+                        16,
+                    )
+                } else {
+                    (
+                        self.read_rm32(mapped, &rm, fs_override)?,
+                        self.read_reg32(rm.reg_field),
+                        32,
+                    )
+                };
+                let (_, flags) = Self::compute_alu(4, lhs, rhs, bits, false);
                 self.apply_flags(flags);
+                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+            }
+            0x86 => {
+                let rm = self.decode_modrm(mapped, next)?;
+                let register_value = self.read_reg8(rm.reg_field);
+                let memory_value = self.read_rm8(mapped, &rm, fs_override)?;
+                self.write_rm8(mapped, &rm, fs_override, register_value)?;
+                self.write_reg8(rm.reg_field, memory_value);
+                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+            }
+            0x87 => {
+                let rm = self.decode_modrm(mapped, next)?;
+                if operand_override {
+                    let register_value = self.read_reg16(rm.reg_field);
+                    let memory_value = self.read_rm16(mapped, &rm, fs_override)?;
+                    self.write_rm16(mapped, &rm, fs_override, register_value)?;
+                    self.write_reg16(rm.reg_field, memory_value);
+                } else {
+                    let register_value = self.read_reg32(rm.reg_field);
+                    let memory_value = self.read_rm32(mapped, &rm, fs_override)?;
+                    self.write_rm32(mapped, &rm, fs_override, register_value)?;
+                    self.write_reg32(rm.reg_field, memory_value);
+                }
                 self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
             }
             0x04 | 0x0c | 0x14 | 0x1c | 0x24 | 0x2c | 0x34 | 0x3c => {
@@ -3141,6 +3251,43 @@ impl Cpu {
                         Some(return_address),
                     );
                 }
+            }
+            0xe0..=0xe3 => {
+                let displacement = self.fetch_u8(mapped, next)? as i8 as i32;
+                let fallthrough = next.checked_add(1).ok_or("EIP overflow")?;
+                let zf = self.state.eflags & FLAG_ZF != 0;
+                let take = if opcode == 0xe3 {
+                    if operand_override {
+                        self.state.ecx & 0xffff == 0
+                    } else {
+                        self.state.ecx == 0
+                    }
+                } else {
+                    let counter = if operand_override {
+                        let next_counter = (self.state.ecx as u16).wrapping_sub(1);
+                        self.state.ecx = (self.state.ecx & 0xffff_0000) | u32::from(next_counter);
+                        next_counter
+                    } else {
+                        self.state.ecx = self.state.ecx.wrapping_sub(1);
+                        self.state.ecx as u16
+                    };
+                    let nonzero = !operand_override && self.state.ecx != 0
+                        || operand_override && counter != 0;
+                    match opcode {
+                        0xe0 => nonzero && !zf,
+                        0xe1 => nonzero && zf,
+                        0xe2 => nonzero,
+                        _ => unreachable!(),
+                    }
+                };
+                let target = if take {
+                    u32::try_from(i64::from(fallthrough) + i64::from(displacement))
+                        .map_err(|_| "conditional branch target outside PE32 address space")?
+                } else {
+                    fallthrough
+                };
+                mapped.read_executable_va(target, 1)?;
+                self.state.eip = target;
             }
             0x70..=0x7f => {
                 let displacement = self.fetch_u8(mapped, next)? as i8 as i32;
@@ -5084,16 +5231,13 @@ fn native_module_load_order(
 
     let mut dependencies = vec![Vec::new(); native_modules.len()];
     for (index, (name, path)) in native_modules.iter().enumerate() {
-        let bytes = fs::read(path)
-            .map_err(|error| format!("cannot read native module {path}: {error}"))?;
+        let bytes =
+            fs::read(path).map_err(|error| format!("cannot read native module {path}: {error}"))?;
         let pe = Pe::parse(&bytes)
             .map_err(|error| format!("cannot inspect dependencies of {name}: {error}"))?;
         for import in pe.imports()? {
-            let dependency = import_identity(
-                &import.name,
-                &super::Symbol::Name(String::new()),
-            )
-            .module;
+            let dependency =
+                import_identity(&import.name, &super::Symbol::Name(String::new())).module;
             if dependency == names[index] {
                 continue;
             }
@@ -5119,9 +5263,7 @@ fn symbol_name(symbol: &super::Symbol) -> String {
     }
 }
 
-fn parse_native_export_forwarder(
-    forwarder: &str,
-) -> Result<(String, super::Symbol), String> {
+fn parse_native_export_forwarder(forwarder: &str) -> Result<(String, super::Symbol), String> {
     let (target_module, target_symbol) = forwarder
         .rsplit_once('.')
         .ok_or_else(|| format!("malformed export forwarder {forwarder}"))?;
@@ -5151,7 +5293,9 @@ fn resolve_native_export_va(
     depth: usize,
 ) -> Result<u32, String> {
     if depth >= 16 {
-        return Err(format!("native export forwarder depth exceeded while resolving {module_name}"));
+        return Err(format!(
+            "native export forwarder depth exceeded while resolving {module_name}"
+        ));
     }
     let symbol_key = match symbol {
         super::Symbol::Name(name) => name.clone(),
@@ -5159,23 +5303,28 @@ fn resolve_native_export_va(
     };
     let visit_key = (module_name.to_ascii_lowercase(), symbol_key.clone());
     if !visited.insert(visit_key.clone()) {
-        return Err(format!("native export forwarder cycle at {module_name}!{symbol_key}"));
+        return Err(format!(
+            "native export forwarder cycle at {module_name}!{symbol_key}"
+        ));
     }
     let entry = match symbol {
-        super::Symbol::Ordinal(ordinal) => pe.export_entry(*ordinal).map_err(|error| {
-            format!("cannot resolve {module_name}!#{ordinal}: {error}")
-        })?,
-        super::Symbol::Name(name) => pe.export_named_entry(name).map_err(|error| {
-            format!("cannot resolve {module_name}!{name}: {error}")
-        })?,
+        super::Symbol::Ordinal(ordinal) => pe
+            .export_entry(*ordinal)
+            .map_err(|error| format!("cannot resolve {module_name}!#{ordinal}: {error}"))?,
+        super::Symbol::Name(name) => pe
+            .export_named_entry(name)
+            .map_err(|error| format!("cannot resolve {module_name}!{name}: {error}"))?,
     };
     let result = match entry.resolution {
         super::ExportResolution::Forwarder(forwarder) => {
             let (target_module, target) = parse_native_export_forwarder(&forwarder)
                 .map_err(|error| format!("{module_name}!{symbol_key}: {error}"))?;
-            let target_name = import_identity(&target_module, &super::Symbol::Name(String::new())).module;
+            let target_name =
+                import_identity(&target_module, &super::Symbol::Name(String::new())).module;
             let target_bytes = loaded_module_bytes.get(&target_name).ok_or_else(|| {
-                format!("forwarder {module_name}!{symbol_key} targets unloaded module {target_name}")
+                format!(
+                    "forwarder {module_name}!{symbol_key} targets unloaded module {target_name}"
+                )
             })?;
             let target_base = *loaded_module_bases.get(&target_name).ok_or_else(|| {
                 format!("forwarder target {target_name} has no mapped guest base")
@@ -5192,7 +5341,9 @@ fn resolve_native_export_va(
                 depth + 1,
             )?
         }
-        _ => module_base.checked_add(entry.rva).ok_or("native export VA overflow")?,
+        _ => module_base
+            .checked_add(entry.rva)
+            .ok_or("native export VA overflow")?,
     };
     visited.remove(&visit_key);
     Ok(result)
@@ -5214,10 +5365,7 @@ fn register_native_export(
     }
 
     if image.read_executable_va(address, 1).is_ok() {
-        providers.register_native_guest(
-            identity,
-            super::dispatch::GuestFunctionAddress(address),
-        )
+        providers.register_native_guest(identity, super::dispatch::GuestFunctionAddress(address))
     } else {
         image.read_va(address, 1).map_err(|error| {
             format!(
@@ -5244,8 +5392,7 @@ fn load_native_module(
         fs::read(path).map_err(|error| format!("cannot read native module {path}: {error}"))?;
     let module_pe = Pe::parse(&bytes)?;
     let mut module_mapped = MappedImage::from_pe(&module_pe)?;
-    let module_name =
-        import_identity(configured_name, &super::Symbol::Name(String::new())).module;
+    let module_name = import_identity(configured_name, &super::Symbol::Name(String::new())).module;
     let module_imports = module_pe.imports()?;
     let mut module_symbol_count = 0usize;
 
@@ -5265,8 +5412,14 @@ fn load_native_module(
         let dependency_pe = Pe::parse(dependency_bytes)?;
         for symbol in &dll.symbols {
             let rva = resolve_native_export_va(
-                &dependency_pe, &dependency_name, dependency_base, symbol,
-                loaded_module_bytes, loaded_module_bases, &mut std::collections::BTreeSet::new(), 0,
+                &dependency_pe,
+                &dependency_name,
+                dependency_base,
+                symbol,
+                loaded_module_bytes,
+                loaded_module_bases,
+                &mut std::collections::BTreeSet::new(),
+                0,
             )?;
             let address = rva;
             register_native_export(
@@ -5301,15 +5454,20 @@ fn load_native_module(
     // Register exactly the exports imported by the primary executable. The
     // export address is the module's actual guest VA, never a host pointer.
     for dll in primary_pe.imports()? {
-        let normalized =
-            import_identity(&dll.name, &super::Symbol::Name(String::new())).module;
+        let normalized = import_identity(&dll.name, &super::Symbol::Name(String::new())).module;
         if normalized != module_name {
             continue;
         }
         for symbol in &dll.symbols {
             let rva = resolve_native_export_va(
-                &module_pe, &module_name, base, symbol,
-                loaded_module_bytes, loaded_module_bases, &mut std::collections::BTreeSet::new(), 0,
+                &module_pe,
+                &module_name,
+                base,
+                symbol,
+                loaded_module_bytes,
+                loaded_module_bases,
+                &mut std::collections::BTreeSet::new(),
+                0,
             )?;
             let address = rva;
             let export_image = if module_mapped.read_va(address, 1).is_ok() {
@@ -5337,9 +5495,14 @@ fn load_native_module(
     for (name, entry) in module_pe.export_named_entries()? {
         let symbol = super::Symbol::Name(name.clone());
         match resolve_native_export_va(
-            &module_pe, &module_name, base, &symbol,
-            &resolver_bytes, &resolver_bases,
-            &mut std::collections::BTreeSet::new(), 0,
+            &module_pe,
+            &module_name,
+            base,
+            &symbol,
+            &resolver_bytes,
+            &resolver_bases,
+            &mut std::collections::BTreeSet::new(),
+            0,
         ) {
             Ok(address) => {
                 exports.insert(name, address);
@@ -5349,7 +5512,10 @@ fn load_native_module(
                 // is intentionally not mapped as guest code. Keep loading the
                 // source DLL; GetProcAddress returns NULL for that unavailable
                 // forwarded export, while static imports still fail closed.
-                eprintln!("UNRESOLVED_GETPROC_FORWARDER {module_name}!{}: {error}", symbol_name(&symbol));
+                eprintln!(
+                    "UNRESOLVED_GETPROC_FORWARDER {module_name}!{}: {error}",
+                    symbol_name(&symbol)
+                );
             }
             Err(error) => return Err(error),
         }
@@ -5357,9 +5523,14 @@ fn load_native_module(
     for (ordinal, entry) in module_pe.export_all_ordinal_entries()? {
         let symbol = super::Symbol::Ordinal(ordinal);
         match resolve_native_export_va(
-            &module_pe, &module_name, base, &symbol,
-            &resolver_bytes, &resolver_bases,
-            &mut std::collections::BTreeSet::new(), 0,
+            &module_pe,
+            &module_name,
+            base,
+            &symbol,
+            &resolver_bytes,
+            &resolver_bases,
+            &mut std::collections::BTreeSet::new(),
+            0,
         ) {
             Ok(address) => {
                 exports.insert(Pe::export_ordinal_key(ordinal), address);
@@ -5725,10 +5896,9 @@ pub fn probe_file(
                         primary.width,
                         primary.height
                     ),
-                    Err(error) => println!(
-                        "Framebuffer: failed to write {}: {error}",
-                        path.display()
-                    ),
+                    Err(error) => {
+                        println!("Framebuffer: failed to write {}: {error}", path.display())
+                    }
                 }
             }
             Err(error) => println!("Framebuffer: primary surface read failed: {error}"),
@@ -5770,7 +5940,10 @@ mod tests {
     fn native_export_forwarder_parser_accepts_named_and_ordinal_targets() {
         assert_eq!(
             parse_native_export_forwarder("KERNEL32.Sleep").unwrap(),
-            ("KERNEL32".into(), super::super::Symbol::Name("Sleep".into()))
+            (
+                "KERNEL32".into(),
+                super::super::Symbol::Name("Sleep".into())
+            )
         );
         assert_eq!(
             parse_native_export_forwarder("NTDLL.#123").unwrap(),
@@ -5803,11 +5976,19 @@ mod tests {
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.esp, original_esp - 32);
         assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0x7777_7777);
-        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 12).unwrap(), original_esp);
-        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 28).unwrap(), 0x1111_1111);
+        assert_eq!(
+            cpu.memory.read_u32(cpu.state.esp + 12).unwrap(),
+            original_esp
+        );
+        assert_eq!(
+            cpu.memory.read_u32(cpu.state.esp + 28).unwrap(),
+            0x1111_1111
+        );
 
         // Corrupt the saved ESP slot: POPAD must skip it, not load it into ESP.
-        cpu.memory.write_u32(cpu.state.esp + 12, 0xdead_beef).unwrap();
+        cpu.memory
+            .write_u32(cpu.state.esp + 12, 0xdead_beef)
+            .unwrap();
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.esp, original_esp);
         assert_eq!(cpu.state.eax, 0x1111_1111);
@@ -5835,7 +6016,13 @@ mod tests {
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.esp, original_esp - 16);
         assert_eq!(
-            u16::from_le_bytes(cpu.memory.read_slice(cpu.state.esp + 6, 2).unwrap().try_into().unwrap()),
+            u16::from_le_bytes(
+                cpu.memory
+                    .read_slice(cpu.state.esp + 6, 2)
+                    .unwrap()
+                    .try_into()
+                    .unwrap()
+            ),
             original_esp as u16
         );
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
@@ -6203,7 +6390,10 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(providers.target_address(&identity), Some(mapped.entrypoint_va));
+        assert_eq!(
+            providers.target_address(&identity),
+            Some(mapped.entrypoint_va)
+        );
         assert_eq!(
             providers.registration(&identity).unwrap().implementation,
             InternalProvider::NativeGuest
