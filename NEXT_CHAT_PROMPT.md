@@ -5694,3 +5694,14 @@ Further disassembly of 0x004C1990 and 0x004556A0 narrows the interpretation abov
 - The next best targets are 0x004C1250 (string/list entry normalization), 0x0046D340 (texture-name registry lookup), 0x004808C0 (material reader and texture references), and xrefs/callers to 0x004AA0F0. Also inspect the contents and path strings passed through the ZBD loader list at 0x004C2E33 to identify which archive (image.zbd, texturemax.zbd, mission ZBD, etc.) each entry represents.
 - This follow-up remains static analysis only; no executable changes or runtime claims.
 
+
+
+### Texture registry/material linkage — 2026-12-22
+
+- 0x0046D420's caller in 0x00455520 supplies the count and parsed ZBD texture-directory data. It allocates the 0x24-byte-stride directory table at 0x0053D79C, copies the records, then normalizes/registers each record's name through 0x0046D310. Exact field offsets in the 0x24-byte record still need a full field map.
+- 0x0046D340 is not the string-comparison lookup itself: it converts a valid integer texture index to 0x0053D79C + index*0x24 (and returns NULL for -1). 0x0046D310 is called while registering the copied entries and is the next name-normalization target.
+- 0x004808C0 is the material reader. It parses an array of 0x2C-byte material records and allocates auxiliary 0x1C-byte cycle-texture records. For flagged material entries, it resolves stored texture indices through 0x0046D340 and stores the resulting texture-directory record pointer. This proves a material-to-texture-directory relationship in the retail ZBD parser.
+- This is a meaningful bridge: material records refer to the texture-directory table by index, while the texture directory itself has name-bearing records. A mod system can potentially resolve names from the directory table and associate overrides with materials without using GPU handles as identities.
+- 0x004C1990's iterator and 0x004C1250's string handling are part of a separate list/path setup used to enumerate ZBD container paths. Keep container-level and texture-member-level identities distinct.
+- Next: inspect 0x0046D310 and its callers, map the 0x24-byte texture-directory record fields from loader and renderer consumers, and locate the function that turns a directory record into the image descriptor passed to 0x004AA0F0. Also trace 0x004808C0's 0x2C-byte material fields to identify the texture-index field and whether multiple texture slots/cycle records exist.
+
