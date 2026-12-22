@@ -543,6 +543,8 @@ pub struct Cpu {
     /// Flat-model CS base. Kept explicit so 16-bit near IP wraps within CS,
     /// rather than incorrectly truncating a linear EIP.
     cs_base: u32,
+    gdtr: DescriptorTableRegister,
+    idtr: DescriptorTableRegister,
     tsc: u64,
     pub instructions_executed: usize,
 }
@@ -565,6 +567,8 @@ impl Cpu {
             pending_callbacks: Vec::new(),
             fpu: FpuState::default(),
             cs_base: 0,
+            gdtr: DescriptorTableRegister::default(),
+            idtr: DescriptorTableRegister::default(),
             tsc: 0,
             instructions_executed: 0,
         })
@@ -3733,6 +3737,40 @@ impl Cpu {
                         self.state.eip = operand_start
                             .checked_add(rm.consumed)
                             .ok_or("EIP overflow")?;
+                    }
+                    0x01 => {
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start)?;
+                        let address = self.effective_address(&rm, fs_override);
+                        match rm.reg_field {
+                            0 | 1 if !rm.is_reg => {
+                                let table = if rm.reg_field == 0 { self.gdtr } else { self.idtr };
+                                self.write_mem(mapped, address, 2, u32::from(table.limit))?;
+                                self.write_mem(mapped, address.wrapping_add(2), 4, table.base)?;
+                            }
+                            2 | 3 => {
+                                return Err(format!(
+                                    "privileged {} would raise #GP at {start:#010x}",
+                                    if rm.reg_field == 2 { "LGDT" } else { "LIDT" }
+                                ));
+                            }
+                            4 => {
+                                let value = if operand_override { 0x0030u16 } else { 0x0030u16 };
+                                if rm.is_reg {
+                                    self.write_reg16(rm.rm_reg, value);
+                                } else {
+                                    self.write_mem(mapped, address, 2, u32::from(value))?;
+                                }
+                            }
+                            6 => {
+                                return Err(format!("privileged LMSW would raise #GP at {start:#010x}"));
+                            }
+                            7 => {
+                                return Err(format!("privileged INVLPG would raise #GP at {start:#010x}"));
+                            }
+                            _ => return unsupported(start, opcode),
+                        }
+                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
                     }
                     0xc8..=0xcf => {
                         let register = second - 0xc8;
@@ -8019,6 +8057,34 @@ mod tests {
         assert_eq!(cpu.state.eax, 0x1234_00ff);
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.fpu.status_word & 0x00ff, 0);
+    }
+
+    #[test]
+    fn sgdt_and_sidt_store_six_byte_table_registers() {
+        let mut mapped = image(&[
+            0x0f, 0x01, 0x00, // sgdt [eax]
+            0x0f, 0x01, 0x08, // sidt [eax]
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let address = 0x7fff_ee00u32;
+        cpu.state.eax = address;
+        cpu.gdtr = DescriptorTableRegister { base: 0x1234_5678, limit: 0x03ff };
+        cpu.idtr = DescriptorTableRegister { base: 0x8765_4321, limit: 0x07ff };
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.memory.read_slice(address, 6).unwrap(), &[0xff, 0x03, 0x78, 0x56, 0x34, 0x12]);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.memory.read_slice(address, 6).unwrap(), &[0xff, 0x07, 0x21, 0x43, 0x65, 0x87]);
+    }
+
+    #[test]
+    fn lgdt_and_lidt_fail_closed_as_privileged_operations() {
+        let mut mapped = image(&[0x0f, 0x01, 0x10]); // lgdt [eax]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x7fff_ee00;
+        let error = cpu.step(&mut mapped).unwrap_err();
+        assert!(error.contains("#GP"));
+        assert!(error.contains("LGDT"));
     }
 
     #[test]
