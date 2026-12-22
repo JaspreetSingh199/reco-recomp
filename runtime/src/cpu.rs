@@ -2675,6 +2675,8 @@ impl Cpu {
                 let rm = self.decode_modrm(mapped, next)?;
                 let bits = if opcode == 0xc0 || opcode == 0xd0 || opcode == 0xd2 {
                     8
+                } else if operand_override {
+                    16
                 } else {
                     32
                 };
@@ -6224,6 +6226,24 @@ mod tests {
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.esp, original_esp);
         assert_eq!(cpu.state.eflags, 0x5a5a_08d7);
+    }
+
+    #[test]
+    fn operand_override_selects_16_bit_shift_width_for_immediate_and_one_counts() {
+        let mut mapped = image(&[
+            0x66, 0xc1, 0xe0, 0x04, // shl ax, 4
+            0x66, 0xd1, 0xe8, // shr ax, 1
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_8001;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x1234_0010);
+        assert_eq!(cpu.state.eip, 0x0040_1004);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x1234_0008);
+        assert_eq!(cpu.state.eip, 0x0040_1007);
     }
 
     #[test]
