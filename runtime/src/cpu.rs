@@ -9780,6 +9780,28 @@ mod tests {
     }
 
     #[test]
+    fn x87_nm_fault_enters_idt_handler_and_preserves_restart_eip() {
+        let mut mapped = image(&[0xd9, 0xe8, 0x90]); // fld1; next instruction
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cr0 |= 1 << 3;
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 7 * 8 + 7 };
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+        let target = mapped.entrypoint_va + 2;
+        let gate = [
+            target as u8, (target >> 8) as u8, 0x08, 0,
+            0, 0x8e, (target >> 16) as u8, (target >> 24) as u8,
+        ];
+        cpu.memory.write_slice(0x7fff_ed00 + 7 * 8, &gate).unwrap();
+        let old_esp = cpu.state.esp;
+        let fault_eip = mapped.entrypoint_va;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, target);
+        assert_eq!(cpu.state.esp, old_esp - 12);
+        assert_eq!(cpu.memory.read_u32(old_esp - 4).unwrap(), fault_eip);
+    }
+
+    #[test]
     fn x87_instruction_raises_nm_when_cr0_ts_is_set() {
         let mut mapped = image(&[0xd9, 0xe8]); // fld1
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
