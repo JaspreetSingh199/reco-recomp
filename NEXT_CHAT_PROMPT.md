@@ -6808,3 +6808,33 @@ Next: inspect the pinned reference handler bodies family by family, map all oper
 - Updated the rewrite plan and reference inventory with this comparison slice.
 - CPU commits: `7459c5a` implementation; `2fe033f` test expectation correction.
 - Still no local cargo fmt/tests/build/CI. Keep validation status pending.
+
+
+---
+
+## x86 rewrite continuation — F6/F7 word arithmetic (2026-12-22)
+
+Latest implementation on `runtime/v0-bootstrap`:
+
+- `runtime/src/cpu.rs`: added 16-bit operand-size handling for `66 F7`:
+  - TEST r/m16, imm16
+  - NOT r/m16
+  - NEG r/m16
+  - MUL r/m16 -> DX:AX
+  - IMUL r/m16 -> DX:AX
+  - DIV r/m16 -> AX quotient, DX remainder
+  - IDIV r/m16 -> AX quotient, DX remainder
+- Preserves upper 16 bits of EAX/EDX on word-result writes.
+- Adds divide-by-zero, quotient-overflow and signed `i32::MIN / -1` guards.
+- Added `operand_override_selects_16_bit_f7_test_not_neg_mul_and_div`, currently covering TEST/NOT/NEG/unsigned MUL/unsigned DIV. Dedicated signed MUL/IDIV and divide-fault tests are still needed.
+- Fixed the test multiplier input after manually verifying the expected product.
+- Updated `runtime/docs/X86_ENGINE_REWRITE_PLAN.md` and `runtime/docs/X86_REFERENCE_INSTRUCTION_INVENTORY.md` with this fourth comparison slice.
+
+Commits:
+- `71d0083` — F7 16-bit arithmetic implementation
+- `1956f69` — IDIV overflow guard and regression-input correction
+- Documentation commits immediately follow in history.
+
+Validation is still **pending**: no local `cargo fmt`, `cargo test` or `cargo build` was run. Do not treat source edits as passing tests. No CI was triggered.
+
+Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaining F6/F7 byte/dword semantics, then continue reference-family audit. Preserve current Rust interpreter architecture.
