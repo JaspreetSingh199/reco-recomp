@@ -3881,6 +3881,30 @@ impl Cpu {
                 }
                 self.state.eip = next;
             }
+            0xcc => {
+                self.deliver_software_interrupt(mapped, 3, next, true)?;
+            }
+            0xcd => {
+                let vector = self.fetch_u8(mapped, next)?;
+                let return_eip = next.checked_add(1).ok_or("EIP overflow")?;
+                self.deliver_software_interrupt(mapped, vector, return_eip, true)?;
+            }
+            0xcf => {
+                let (return_eip, selector, flags) = if operand_override {
+                    (u32::from(self.pop16()?), self.pop16()?, u32::from(self.pop16()?))
+                } else {
+                    (self.pop32()?, self.pop32()? as u16, self.pop32()?)
+                };
+                let target_cs = self.resolve_code_segment(selector, mapped)?;
+                let target = target_cs.check(return_eip, 1, false, true)?;
+                self.cs = target_cs;
+                if operand_override {
+                    self.state.eflags = (self.state.eflags & 0xffff_0000) | (flags & 0xffff) | 0x2;
+                } else {
+                    self.state.eflags = flags | 0x2;
+                }
+                self.state.eip = target;
+            }
             0x9c => {
                 if operand_override {
                     self.push16((self.state.eflags as u16) | 0x2)?;
