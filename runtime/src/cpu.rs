@@ -711,6 +711,29 @@ impl Cpu {
         }
     }
 
+    fn resolve_code_segment(&self, selector: u16, mapped: &MappedImage) -> Result<SegmentCache, String> {
+        if selector & 0xfffc == 0 {
+            return Err("far transfer through null CS selector (#GP)".into());
+        }
+        if selector & 4 != 0 {
+            return Err("far transfer through LDT selector is unsupported (LDTR absent)".into());
+        }
+        let offset = u32::from(selector & 0xfff8);
+        let end = offset.checked_add(7).ok_or("GDT selector offset overflow")?;
+        if end > u32::from(self.gdtr.limit) {
+            return Err("far CS selector exceeds GDTR limit (#GP)".into());
+        }
+        let address = self.gdtr.base.checked_add(offset).ok_or("GDT descriptor address overflow")?;
+        let low = self.read_mem(mapped, address, 4)?.to_le_bytes();
+        let high = self.read_mem(mapped, address + 4, 4)?.to_le_bytes();
+        let descriptor = SegmentDescriptor::decode([
+            low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3],
+        ]);
+        let cpl = (self.cs.selector & 3) as u8;
+        validate_segment_load(selector, descriptor, cpl, SegmentLoadKind::Code)?;
+        Ok(SegmentCache { selector, descriptor, valid: true })
+    }
+
     fn load_segment(&mut self, index: u8, selector: u16, mapped: &MappedImage) -> Result<(), String> {
         if index == 1 {
             return Err("MOV cannot load CS; use a far control transfer".into());
@@ -8514,6 +8537,22 @@ mod tests {
         cpu.memory.write_u32(0x20, 0xaabb_ccdd).unwrap();
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eax, 0xaabb_ccdd);
+    }
+
+    #[test]
+    fn far_code_selector_resolution_checks_gdt_and_code_type() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt = 0x7fff_e000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x17 };
+        cpu.memory.write_slice(gdt + 0x10, &[0xff, 0xff, 0x00, 0x20, 0, 0x9a, 0xcf, 0]).unwrap();
+        let cache = cpu.resolve_code_segment(0x10, &mapped).unwrap();
+        assert_eq!(cache.selector, 0x10);
+        assert!(cache.descriptor.executable());
+
+        let data = [0xff, 0xff, 0x00, 0x20, 0, 0x92, 0xcf, 0];
+        cpu.memory.write_slice(gdt + 0x10, &data).unwrap();
+        assert!(cpu.resolve_code_segment(0x10, &mapped).is_err());
     }
 
     #[test]
