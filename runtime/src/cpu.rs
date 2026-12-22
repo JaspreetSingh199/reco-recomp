@@ -3295,7 +3295,22 @@ impl Cpu {
                     0x39 | 0x3b => 7,
                     _ => unreachable!(),
                 };
-                if opcode & 2 == 0 {
+                if operand_override {
+                    if opcode & 2 == 0 {
+                        let rhs = self.read_reg16(rm.reg_field);
+                        self.alu_rm16(mapped, &rm, fs_override, op, rhs)?;
+                    } else {
+                        let lhs = self.read_reg16(rm.reg_field);
+                        let rhs = self.read_rm16(mapped, &rm, fs_override)?;
+                        let carry = self.state.eflags & FLAG_CF != 0;
+                        let (result, flags) =
+                            Self::compute_alu(op, u32::from(lhs), u32::from(rhs), 16, carry);
+                        if op != 7 {
+                            self.write_reg16(rm.reg_field, result as u16);
+                        }
+                        self.apply_flags(flags);
+                    }
+                } else if opcode & 2 == 0 {
                     let rhs = self.read_reg32(rm.reg_field);
                     self.alu_rm32(mapped, &rm, fs_override, op, rhs)?;
                 } else {
@@ -6576,6 +6591,38 @@ mod tests {
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.eax, 0xaaaa_0010);
         assert_eq!(cpu.state.eip, 0x0040_1004);
+    }
+
+    #[test]
+    fn operand_override_selects_16_bit_register_memory_alu_forms() {
+        let mut mapped = image(&[
+            0x66, 0x01, 0xc8, // add ax, cx
+            0x66, 0x29, 0xd0, // sub ax, dx
+            0x66, 0x39, 0xc8, // cmp ax, cx
+            0x66, 0x03, 0xc3, // add ax, bx
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0xaaaa_0005;
+        cpu.state.ecx = 0xbbbb_0003;
+        cpu.state.edx = 0xcccc_0002;
+        cpu.state.ebx = 0xdddd_0004;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xaaaa_0008);
+        assert_eq!(cpu.state.eip, 0x0040_1003);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xaaaa_0006);
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xaaaa_0006);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+        assert_eq!(cpu.state.eip, 0x0040_1009);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xaaaa_000a);
+        assert_eq!(cpu.state.eip, 0x0040_100c);
     }
 
     #[test]
