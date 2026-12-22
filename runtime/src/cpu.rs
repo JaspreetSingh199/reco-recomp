@@ -912,6 +912,34 @@ impl Cpu {
         Ok(())
     }
 
+    fn read_selector_descriptor(
+        &self,
+        selector: u16,
+        mapped: &mut MappedImage,
+    ) -> Result<(SegmentDescriptor, u32), String> {
+        if selector & 0xfffc == 0 {
+            return Err("null selector has no descriptor".into());
+        }
+        let offset = u32::from(selector & 0xfff8);
+        let (base, limit, table_name) = if selector & 4 == 0 {
+            (self.gdtr.base, u32::from(self.gdtr.limit), "GDT")
+        } else {
+            if !self.ldtr.valid {
+                return Err("LDT selector used while LDTR is invalid (#GP)".into());
+            }
+            (self.ldtr.base, u32::from(self.ldtr.limit), "LDT")
+        };
+        if offset.checked_add(7).ok_or("selector descriptor offset overflow")? > limit {
+            return Err(format!("{table_name} selector exceeds table limit (#GP)"));
+        }
+        let address = base.checked_add(offset).ok_or("selector descriptor address overflow")?;
+        let low = self.read_mem(mapped, address, 4)?.to_le_bytes();
+        let high = self.read_mem(mapped, address + 4, 4)?.to_le_bytes();
+        Ok((SegmentDescriptor::decode([
+            low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3],
+        ]), address))
+    }
+
     fn load_ldtr(&mut self, selector: u16, mapped: &mut MappedImage) -> Result<(), String> {
         if selector & 0xfffc == 0 {
             self.ldtr = LocalDescriptorTableRegister::default();
@@ -950,20 +978,7 @@ impl Cpu {
         if selector & 0xfffc == 0 {
             return Err("far transfer through null CS selector (#GP)".into());
         }
-        if selector & 4 != 0 {
-            return Err("far transfer through LDT selector is unsupported (LDTR absent)".into());
-        }
-        let offset = u32::from(selector & 0xfff8);
-        let end = offset.checked_add(7).ok_or("GDT selector offset overflow")?;
-        if end > u32::from(self.gdtr.limit) {
-            return Err("far CS selector exceeds GDTR limit (#GP)".into());
-        }
-        let address = self.gdtr.base.checked_add(offset).ok_or("GDT descriptor address overflow")?;
-        let low = self.read_mem(mapped, address, 4)?.to_le_bytes();
-        let high = self.read_mem(mapped, address + 4, 4)?.to_le_bytes();
-        let mut descriptor = SegmentDescriptor::decode([
-            low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3],
-        ]);
+        let (mut descriptor, address) = self.read_selector_descriptor(selector, mapped)?;
         let cpl = (self.cs.selector & 3) as u8;
         validate_segment_load(selector, descriptor, cpl, SegmentLoadKind::Code)?;
         self.mark_descriptor_accessed(mapped, address, &mut descriptor)?;
@@ -980,20 +995,7 @@ impl Cpu {
             validate_segment_load(selector, SegmentDescriptor::decode([0; 8]), cpl, kind)?;
             SegmentCache { selector, descriptor: SegmentDescriptor::decode([0; 8]), valid: false }
         } else {
-            if selector & 4 != 0 {
-                return Err("LDT selector requested but LDTR/LDT is not modelled".into());
-            }
-            let offset = u32::from(selector & 0xfff8);
-            let end = offset.checked_add(7).ok_or("GDT selector offset overflow")?;
-            if end > u32::from(self.gdtr.limit) {
-                return Err("GDT selector exceeds GDTR limit (#GP)".into());
-            }
-            let address = self.gdtr.base.checked_add(offset).ok_or("GDT descriptor address overflow")?;
-            let low = self.read_mem(mapped, address, 4)?.to_le_bytes();
-            let high = self.read_mem(mapped, address + 4, 4)?.to_le_bytes();
-            let mut descriptor = SegmentDescriptor::decode([
-                low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3],
-            ]);
+            let (mut descriptor, address) = self.read_selector_descriptor(selector, mapped)?;
             validate_segment_load(selector, descriptor, cpl, kind)?;
             self.mark_descriptor_accessed(mapped, address, &mut descriptor)?;
             SegmentCache { selector, descriptor, valid: true }
@@ -9285,6 +9287,19 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert!(!cpu.ldtr.valid);
         assert_eq!(cpu.ldtr.selector, 0);
+    }
+
+    #[test]
+    fn data_segment_load_resolves_descriptor_from_ldt() {
+        let mut mapped = image(&[0x8e, 0xd8]); // mov ds, ax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x000c; // TI=1, RPL=0, LDT index 1
+        cpu.ldtr = LocalDescriptorTableRegister { selector: 0x18, base: 0x7fff_ed00, limit: 0x0f, valid: true };
+        cpu.memory.write_slice(0x7fff_ed08, &[0xff, 0xff, 0, 0xe0, 0xff, 0x92, 0xcf, 0x7f]).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.ds.selector, 0x000c);
+        assert!(cpu.ds.valid);
+        assert_eq!(cpu.ds.descriptor.base, 0x7fff_e000);
     }
 
     #[test]
