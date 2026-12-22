@@ -6838,3 +6838,11 @@ Commits:
 Validation is still **pending**: no local `cargo fmt`, `cargo test` or `cargo build` was run. Do not treat source edits as passing tests. No CI was triggered.
 
 Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaining F6/F7 byte/dword semantics, then continue reference-family audit. Preserve current Rust interpreter architecture.
+
+### F6/F7 signed-path test additions
+
+- Added `operand_override_selects_signed_word_imul_and_idiv` to cover signed word IMUL, signed DX:AX IDIV, quotient/remainder, flags and EIP.
+- Added `operand_override_word_divide_by_zero_is_reported_without_host_panic` to cover guest divide-error handling and unchanged faulting EIP.
+- Updated rewrite plan and reference inventory.
+- CPU test commit: `a327d52`. The preceding F7 implementation and overflow/test correction commits are `71d0083` and `1956f69`.
+- Tests remain unexecuted; no local cargo validation and no CI. Continue with quotient-overflow and unsigned word-division cases, then full comparison.
