@@ -9826,9 +9826,9 @@ mod tests {
         cpu.cs.selector = (cpu.cs.selector & !3) | 3;
         cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 13 * 8 + 7 };
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
-        cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0xfb, 0xcf, 0]);
         let target = mapped.entrypoint_va + 2;
-        let gate = [target as u8, (target >> 8) as u8, 8, 0, 0, 0x8e, (target >> 16) as u8, (target >> 24) as u8];
+        let gate = [target as u8, (target >> 8) as u8, 0x0b, 0, 0, 0x8e, (target >> 16) as u8, (target >> 24) as u8];
         cpu.memory.write_slice(0x7fff_ed00 + 13 * 8, &gate).unwrap();
         let old_esp = cpu.state.esp;
         let fault_eip = mapped.entrypoint_va;
