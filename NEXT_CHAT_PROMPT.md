@@ -6858,3 +6858,12 @@ Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaini
 - Updated rewrite plan and reference inventory with the fifth comparison slice.
 - CPU commits: `a0f1591` (INC/DEC and LEA), `86252d1` (register/memory ALU).
 - Still no local cargo fmt/test/build or CI. These changes are not yet validated.
+
+### Additional x86 integer forms — moffs (2026-12-22)
+
+- Implemented `66 A1 moffs32` and `66 A3 moffs32` as 16-bit accumulator load/store; preserves upper EAX on load and keeps the absolute address 32-bit.
+- Added `operand_override_selects_16_bit_moffs_load_and_store`.
+- Corrected test's absolute address from an unmapped guessed region to actual guest heap base `0x60000000`; data uses `0x60000100`.
+- CPU commits: `7d99352` (implementation/test), `86b2f6d` (test address correction).
+- Also added `66 40–4F` INC/DEC, `66 8D` LEA, and 16-bit register/memory ALU forms. CPU commits `a0f1591`, `86252d1`.
+- Plan and reference inventory updated. No local cargo fmt/test/build or CI was run; all tests remain pending.
