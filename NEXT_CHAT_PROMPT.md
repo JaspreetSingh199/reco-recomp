@@ -6076,3 +6076,21 @@ Potential review points to check before changing code:
 No local checkout was available to this assistant in this turn, and no `cargo fmt`, `cargo test`, build, or guest runtime probe was executed here. Do not claim fresh test success. A prior merge commit `6dc9b37951eaf522203e3d9578811fef4f1ec98e` reports 184 tests passing, but that is historical evidence from the merge and must not be represented as a fresh run after this source audit.
 
 Next action when local execution is available: run targeted EH-prolog tests, then the full runtime test suite locally (no CI until 2027-01-01), inspect `git diff` and working-tree state first, and only patch a demonstrated defect. After tests, run the actual boot probe to determine whether this provider advances past the MFC constructor path. No boot/gameplay claim until observed.
+
+
+## Follow-up `_EH_prolog` CPU bookkeeping audit — 2026-12-22
+
+A second source-only review was performed against the current `runtime/v0-bootstrap` branch after the previous handoff update. No runtime source files were modified.
+
+### Findings
+
+- `CpuState.fs_base` is used by `effective_address()` for FS-prefixed memory operands (`rm.offset + fs_base`). `exec_eh_prolog()` reads/writes the TEB head directly at `self.state.fs_base`, so its `FS:[0]` operation is consistent with the emulator's segment-base model. The initial CPU state sets `fs_base = TEB_BASE`, and guest memory maps the TEB there.
+- `Cpu::push()` writes the guest stack and also appends the value to `stack_words`. The custom `_EH_prolog` path writes the frame directly through `GuestMemory::write_u32` and adjusts ESP without appending to `stack_words`.
+- In the current `cpu.rs` source, `stack_words` has only two references: the field declaration and `self.stack_words.push(value)` in `Cpu::push()`. No read, pop, or validation path consumes it. Therefore it is currently non-authoritative bookkeeping and the `_EH_prolog` path does not appear to desynchronize any active stack correctness mechanism. Do not add synthetic bookkeeping just to mirror the direct frame writes unless a future consumer is introduced.
+- `adjust_esp()` validates ESP against the guest stack region. `_EH_prolog` independently validates its required 16-byte frame span before performing writes, so it does not rely on `adjust_esp()`.
+
+### Status / next step
+
+This source audit resolves the previous handoff's open questions about FS base semantics and `stack_words`: no defect was established in either area. The remaining critical work is dynamic verification on the user's local checkout: run the four targeted `_EH_prolog` tests and full local test suite, then re-run `boot-probe` with the retail Recoil executable and capture the first stop reason / EIP / registers after the MFC constructor path. No CI before 2027-01-01. No local test, build, or runtime execution was performed during this source-only audit.
+
+Do not change the `_EH_prolog` implementation based on speculation. If tests pass but boot still stops, investigate the next actual stop point rather than continuing to tweak this provider.
