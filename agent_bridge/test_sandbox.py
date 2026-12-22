@@ -38,7 +38,7 @@ class BubblewrapCommandTests(unittest.TestCase):
         self.assertIn("--chdir", argv)
         self.assertNotIn("--share-net", argv)
         self.assertNotIn(str(Path.home()), argv)
-        self.assertEqual(argv[-4:], ["/usr/bin/git", "status", "--short"][-4:])
+        self.assertEqual(argv[-3:], ["/usr/bin/git", "status", "--short"])
 
     @patch("sandbox.shutil.which", return_value="/usr/bin/bwrap")
     @patch("sandbox._existing_system_paths", return_value=[Path("/usr"), Path("/etc")])
