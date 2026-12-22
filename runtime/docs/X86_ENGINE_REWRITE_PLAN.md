@@ -269,3 +269,10 @@ No local Rust toolchain was available through the GitHub editing session. No car
 - Added `operand_override_selects_16_bit_register_memory_alu_forms` to cover ADD, SUB, CMP and reverse-direction ADD.
 
 Validation remains pending: no local cargo fmt/test/build was run.
+
+### Accumulator moffs MOV forms
+- Implemented operand-size-aware `66 A1` / `66 A3`: load/store a 16-bit AX value through a 32-bit absolute offset, preserving upper EAX on load.
+- Address-size remains 32-bit; only data width changes.
+- Added `operand_override_selects_16_bit_moffs_load_and_store`, using the guest heap region at `0x60000000`.
+- Corrected the test address to the actual configured guest heap base after checking GuestMemory construction.
+- Not locally executed.
