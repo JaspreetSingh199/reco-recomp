@@ -6314,3 +6314,86 @@ The compiler's duplicate/unreachable pattern warnings should be inspected separa
 ### Validation and evidence boundaries
 
 The above runtime output was supplied by the user. It establishes successful release launch, three successful DLL attach return values, 100,000 executed guest instructions, and the exact budget-stop state. It does not establish fresh tests passing, a successful boot, a stable main menu, mission load, or gameplay. No CI was triggered. Continue honoring the no-CI-until-2027-01-01 constraint, preserve local changes, and never touch `main`.
+
+
+## Main-menu campaign handoff — 2026-12-22
+
+### Current branch and latest tooling
+
+Active branch: `runtime/v0-bootstrap`. Never touch `main`. No CI until 2027-01-01.
+
+A continuous local campaign script was added:
+
+- File: `runtime/tools/recoil_main_menu_campaign.fish`
+- Commit: `cca0ce5f47e1662972f28eb55992b381bbc64d85`
+- URL: https://github.com/JaspreetSingh199/reco-recomp/blob/runtime/v0-bootstrap/runtime/tools/recoil_main_menu_campaign.fish
+
+Run from Fish:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+fish runtime/tools/recoil_main_menu_campaign.fish
+```
+
+The script:
+1. Checks repository branch, input paths, hashes and Git state.
+2. Runs the local `cargo test` suite.
+3. Runs `cargo build --release`.
+4. Runs one continuous guest boot probe with a 100,000,000 instruction cap and 45-minute wall-clock timeout, loading the extracted native MFC42 and MSVCRT modules.
+5. Enables `RECOIL_EIP_TRACE=1` and `RECOIL_MFC_TRACE=1`, writes the guest framebuffer to the campaign output directory, and extracts screen/event transition evidence.
+6. Checks for trace evidence involving the known main-menu candidate object `0x004F3E70`.
+
+Output is created under `~/recoil-main-menu-campaign-YYYYMMDD-HHMMSS/`. Upload the complete directory as an archive, including `recoil-frame.ppm` if generated.
+
+Safety and interpretation:
+- This is local execution only; no CI is invoked.
+- It does not modify the retail executable, game assets, saves, Wine prefix, or `main`.
+- It does not inject synthetic menu commands or fabricate DirectPlay/DirectInput/API success.
+- It is one continuous process execution, not a sequence of restarted probes with increasing budgets.
+- The current runtime does not provide a verified automatic "main menu visible" stop condition. The script's `MAIN_MENU_CANDIDATE_REACHED` marker only means the trace showed a known object/address; it is not proof of a visible or interactive menu. Inspect the framebuffer and screen-manager trace before claiming the menu is reached.
+- The script has been committed but has not yet been locally executed or validated by the user. Do not claim its tests/build/probe pass until the user returns the output.
+
+### Latest focused event/device investigation
+
+The user supplied archive `recoil-boot-diagnostics-20261222-170853.tar.gz` from the focused diagnostic script. The observed execution counts were:
+- `0x00442D3D`: 9,806
+- `0x00442D72`: 9,798
+- `0x0048AE70`: 9,798
+- `0x00443140`: 9,798
+
+Interpretation refined after disassembly:
+- The `0x00442D00` region contains an inner indirect/virtual callback path and a separate outer update path. Do not describe all 9,798 repetitions as the same DirectPlay polling loop.
+- The outer path repeatedly reaches `0x0048AE70` and then `0x00443140`.
+- `0x0048AE70` reads global `0x0056AA28`. In the supplied trace this global is zero, and the function returns zero immediately; the later code using `0x0056AAF0` is not reached in that state.
+- This is not proof that DirectPlay is missing or that either global should be forced nonzero. Exact object/callback semantics and initialization writers remain to be established.
+- Current investigation targets: identify the function pointer stored at `0x004CC64C`; decode manager vtable slots `+0x64` and `+0x70` around `0x004D09E0`; understand `0x00443140`; find all writes to `0x0056AA28` and `0x0056AAF0`; establish why screen state does not advance.
+- Do not fake DirectPlay/DirectInput success, patch globals, force callbacks to return success, or change screen state to manufacture apparent progress.
+
+### Earlier focused diagnostics tooling
+
+The broader diagnostics script is `runtime/tools/recoil_boot_diagnostics.fish`. It was fixed for Fish block syntax and extended with event/device disassembly and source-reference collection.
+
+Relevant commits:
+- `1df82abe92e0d4440a3d6e8c50e32c2151532404` — initial diagnostics script.
+- `7fbc196212d3806e05fa17528285f271c012d873` — Fish block terminator fix.
+- `274ba8e6bac00c4f23dab6d969eb498f9c2a4190` — enable targeted EIP/MFC trace.
+- `c5c34e008c9faef61981330272284be8acf3e06b` — focused event/device investigation.
+- `0636916c53515b826acebcbdccf8ecaadf44a9da` — correct bundle index.
+
+There was an earlier local Git pull conflict because the executable permission had been changed with `chmod +x`. The user was advised to restore the tracked non-executable mode with `chmod -x runtime/tools/recoil_boot_diagnostics.fish` before pulling. Do not use reset/clean/stash to resolve local changes. Both scripts are invoked explicitly through `fish`; executable permission is unnecessary.
+
+### Immediate next step
+
+Wait for the user to run `runtime/tools/recoil_main_menu_campaign.fish` and upload the resulting campaign directory. Review:
+- test and release-build logs and exit statuses;
+- complete probe stop reason, final EIP/registers and native DLL attach results;
+- screen-manager state transitions, event callback entries and whether object `0x004F3E70` is actually observed;
+- framebuffer image itself (not just non-black pixel count);
+- Git state captured by the script.
+
+If the campaign hits the 100M instruction cap or 45-minute timeout, do not just increase the budget again. Correlate repeated EIPs and manager/global state, identify the first real stalled subsystem, and implement only evidence-backed behavior. If it reaches a message-queue idle boundary, distinguish that from a successful visible menu and inspect the framebuffer.
+
+The actual milestone remains a stable, visibly rendered main menu. A successful probe, created window, DirectDraw surface, or non-black framebuffer alone is insufficient. Gameplay is a later milestone and must not be claimed from menu evidence.
+
+No local tests/build/probe were performed by the assistant while writing this handoff. Preserve all existing local user changes and continue to avoid CI until 2027-01-01.
