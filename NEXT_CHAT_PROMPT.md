@@ -7233,3 +7233,6 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Limits: CR0 writes lack reserved-bit/mode-transition side effects; CR3 has no paging/TLB implementation; CR4 bits are stored but not connected to feature semantics; CR1 and MOV DRn remain unsupported.
 - Updated checklist: segmentation 24/29 (5 left), x87 12/12 (0), integer/system 10/14 (4), differential 1/5 (4), overall 47/60 (13 left, 78%). Delta +1 completed, +1 planned; remaining 13 → 13.
 - No Cargo fmt/test/build run; no CI triggered. Tests committed but unverified. Next: validate with cargo fmt/test/build when allowed, then continue MOV DRn, architectural exceptions, task/gate transitions and executable differential harness. Preserve Rust interpreter and branch safety.
+
+
+- Follow-up test-vector correction: changed the CR3-to-EBX ModRM byte from `D8` (EAX) to `D9` (EBX), commit `33eb0f7b`. This fixes the test encoding; no semantic implementation change.
