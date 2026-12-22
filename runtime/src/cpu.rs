@@ -545,6 +545,7 @@ pub struct Cpu {
     cs_base: u32,
     gdtr: DescriptorTableRegister,
     idtr: DescriptorTableRegister,
+    cr0: u32,
     tsc: u64,
     pub instructions_executed: usize,
 }
@@ -569,6 +570,7 @@ impl Cpu {
             cs_base: 0,
             gdtr: DescriptorTableRegister::default(),
             idtr: DescriptorTableRegister::default(),
+            cr0: 0x8000_0011,
             tsc: 0,
             instructions_executed: 0,
         })
@@ -3755,7 +3757,7 @@ impl Cpu {
                                 ));
                             }
                             4 => {
-                                let value = if operand_override { 0x0030u16 } else { 0x0030u16 };
+                                let value = self.cr0 as u16;
                                 if rm.is_reg {
                                     self.write_reg16(rm.rm_reg, value);
                                 } else {
@@ -8085,6 +8087,15 @@ mod tests {
         let error = cpu.step(&mut mapped).unwrap_err();
         assert!(error.contains("#GP"));
         assert!(error.contains("LGDT"));
+    }
+
+    #[test]
+    fn smsw_reports_low_cr0_word() {
+        let mut mapped = image(&[0x0f, 0x01, 0xe0]); // smsw eax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0xabcd_0000;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xabcd_0011);
     }
 
     #[test]
