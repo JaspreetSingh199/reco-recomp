@@ -92,3 +92,12 @@ If any step is absent, follow the trace to the next missing guest dependency. Do
 The code and tests are source-reviewed only. No cargo fmt, compilation, test execution, release build, runtime boot, screenshot, or CI was run. CI remains disabled until 2027-01-01.
 
 No external implementation code was copied into these runtime changes. Wine's public `vfw.h` and `mmsystem.h` definitions were consulted only to verify HRESULT/error constants; no Wine implementation code was copied.
+
+
+## Menu-bar framebuffer support
+
+- Added a USER32 `DrawMenuBar` provider. When a window has an attached parsed menu and a primary DirectDraw surface exists, it paints a classic grey non-client menu strip and rasterizes the actual top-level submenu captions through the existing GDI text path. It does not invent menu items; labels come from the guest's loaded PE menu resource and reflect prior `RemoveMenu` mutations.
+- The implementation clips to the primary surface, uses the current primary surface pixel format through the existing GDI window-DC conversion, and releases its temporary DC/RECT allocation on completion.
+- Provider registration uses a unique synthetic guest address (`0x7ffe0684`); this was deliberately moved away from `0x7ffe0288`, which is already the CRT `atoi` provider.
+- Added `draw_menu_bar_rasterizes_attached_menu_captions_into_primary_surface`, a unit test that checks the provider produces framebuffer pixels and releases temporary allocations. Test authored, not executed.
+- This is a narrow USER32 compatibility implementation, not a complete native menu system: popup tracking, mouse interaction, accelerator handling, menu-item owner draw, and full non-client frame rendering remain unsupported. The guest must call `DrawMenuBar` (or otherwise request it) for this provider to run.
