@@ -4487,6 +4487,30 @@ impl Cpu {
                             .checked_add(rm.consumed)
                             .ok_or("EIP overflow")?;
                     }
+                    0xb2 | 0xb4 | 0xb5 => {
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
+                        if rm.is_reg {
+                            return Err(format!("LSS/LFS/LGS require a memory far pointer at {start:#010x}"));
+                        }
+                        let width = if operand_override { 2 } else { 4 };
+                        let address = self.checked_effective_address(&rm, fs_override, width + 2, false)?;
+                        let offset = self.read_mem(mapped, address, width)?;
+                        let selector = self.read_mem(mapped, address.wrapping_add(width as u32), 2)? as u16;
+                        let segment_index = match second {
+                            0xb2 => 2, // LSS
+                            0xb4 => 4, // LFS
+                            0xb5 => 5, // LGS
+                            _ => unreachable!(),
+                        };
+                        self.load_segment(segment_index, selector, mapped)?;
+                        if operand_override {
+                            self.write_reg16(rm.reg_field, offset as u16);
+                        } else {
+                            self.write_reg32(rm.reg_field, offset);
+                        }
+                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                    }
                     0xb6 | 0xb7 | 0xbe | 0xbf => {
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
@@ -9099,6 +9123,42 @@ mod tests {
         cpu.state.eax = 0x7fff_ee00;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.ecx, 0xffff_8080);
+    }
+
+    #[test]
+    fn lfs_and_lgs_load_offset_and_segment_selector() {
+        let mut mapped = image(&[
+            0x0f, 0xb4, 0x08, // lfs ecx, [eax]
+            0x0f, 0xb5, 0x10, // lgs edx, [eax]
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x7fff_ee00;
+        // GDT descriptor at selector 0x18: present writable data segment, base 0, 4GiB.
+        let descriptor = [0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0];
+        cpu.memory.write_slice(0x7fff_ee20, &[0x78, 0x56, 0x34, 0x12, 0x18, 0x00]).unwrap();
+        cpu.memory.write_slice(0x7fff_ee28, &[0xef, 0xcd, 0xab, 0x90, 0x18, 0x00]).unwrap();
+        // Point GDTR at a mapped guest buffer containing selector 0x18 descriptor.
+        cpu.gdtr = DescriptorTableRegister { limit: 0x27, base: 0x7fff_ed00 };
+        cpu.memory.write_slice(0x7fff_ed18, &descriptor).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.ecx, 0x1234_5678);
+        assert_eq!(cpu.fs.selector, 0x18);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.edx, 0x90ab_cdef);
+        assert_eq!(cpu.gs.selector, 0x18);
+    }
+
+    #[test]
+    fn lss_loads_stack_pointer_and_stack_segment_from_far_pointer() {
+        let mut mapped = image(&[0x0f, 0xb2, 0x18]); // lss ebx, [eax]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x7fff_ee00;
+        cpu.gdtr = DescriptorTableRegister { limit: 0x27, base: 0x7fff_ed00 };
+        cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ee00, &[0x00, 0xf0, 0xff, 0x7f, 0x18, 0x00]).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.ebx, 0x7fff_f000);
+        assert_eq!(cpu.ss.selector, 0x18);
     }
 
     #[test]
