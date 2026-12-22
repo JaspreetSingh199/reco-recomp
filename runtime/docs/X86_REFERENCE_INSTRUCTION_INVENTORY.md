@@ -140,3 +140,10 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - x87 FIST/FISTP word/dword stores and FISTP qword store now use the x87 control-word rounding mode. Regression tests cover signed dword FIMUL and round-down FISTP.
 - Tests: `fs_override_applies_to_movs_source_but_not_es_destination`, `x87_fimul_dword_integer_uses_signed_memory_operand`, `x87_fistp_obeys_control_word_rounding_mode`.
 - Remaining x87 gaps include exception/status fidelity, stack tags/empty-register semantics, extended precision, integer indefinite results, and many unimplemented opcode forms. Segment selectors, descriptors and protected-mode checks remain open.
+
+## Eighth handler-to-Rust comparison slice — 16-bit near control flow
+
+- Added explicit CS base to CPU execution state and a helper that calculates 16-bit near targets as wrapped IP offsets re-linearized through CS base.
+- Added 16-bit relative CALL/JMP, near Jcc, RET/RET imm16, LEAVE, and FF-group indirect INC/DEC/CALL/JMP/PUSH forms.
+- Added tests for CS-relative near CALL/RET and near Jcc.
+- This is not far-control-transfer or protected-mode support. Segment selector/descriptor state and validation remain open.
