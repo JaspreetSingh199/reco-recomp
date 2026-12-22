@@ -380,3 +380,11 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - IRET (CF) restores same-privilege 16-/32-bit EIP, CS and EFLAGS; 32-bit form consumes a full dword CS slot.
 - Tests: `int3_delivers_through_present_32_bit_interrupt_gate_and_iret_returns`, `software_interrupt_rejects_gate_dpl_violation`.
 - Not covered: CPU fault routing/error codes, ring transitions/TSS stack switch, task/call gates, outer-privilege IRET, paging/#PF and external interrupt arbitration.
+
+## Thirty-sixth handler-to-Rust comparison slice — exception error-code frame
+
+- IDT delivery helper accepts `Option<u32>` error code.
+- Error code is pushed after return EIP, below the standard EFLAGS/CS/EIP frame.
+- Software INT/INT3 supply `None`.
+- Test: `exception_gate_entry_pushes_error_code_after_return_frame`.
+- Fault-source routing and architectural #GP/#NP/#SS/#PF generation remain outstanding.
