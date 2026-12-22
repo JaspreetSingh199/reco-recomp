@@ -7173,3 +7173,13 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Limits: LAR/LSL system descriptor whitelist is bounded, not the complete architectural descriptor matrix; conforming-code and unusual system descriptor rules require reference differential checks. Precise #GP/#NP/#SS delivery is still absent.
 - Updated checklist: segmentation 24/29 (5 left), x87 tracked subset 11/11 (0 left), integer/system 5/9 (4 left), differential 1/5 (4 left), overall 41/54 (13 left, 76%). Delta +2 completed, +2 planned; remaining 13 → 13.
 - No Cargo fmt/test/build run; no CI triggered. Tests committed but unverified. Continue with remaining system instructions, task switching/gates and executable differential harness. Preserve the Rust interpreter architecture.
+
+### CLTS implementation — 2026-12-22
+
+- Implemented 0F 06 CLTS: CPL0-only, clears CR0.TS (bit 3), advances EIP on success.
+- Nonzero CPL returns #GP-style runtime error and preserves CR0.
+- Added tests `clts_clears_task_switched_bit_at_ring_zero` and `clts_rejects_nonzero_privilege_level`.
+- Commit: `110afc87`.
+- Remaining integration: CR0.TS must trigger guest #NM on x87/MMX/SSE use; privilege faults still need architectural exception delivery.
+- Updated tracker: segmentation 24/29 (5 left), x87 tracked subset 11/11 (0 left), integer/system 6/10 (4 left), differential 1/5 (4 left), overall 42/55 (13 left, 76%). Delta +1 completed, +1 planned; remaining 13 → 13.
+- No Cargo fmt/test/build run; no CI triggered. Tests committed but unverified. Continue reference-driven system instruction work and executable differential harness, retaining the Rust interpreter.
