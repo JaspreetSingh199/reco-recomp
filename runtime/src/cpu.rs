@@ -455,6 +455,14 @@ fn validate_segment_load(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct LocalDescriptorTableRegister {
+    selector: u16,
+    base: u32,
+    limit: u16,
+    valid: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct DescriptorTableRegister {
     base: u32,
     limit: u16,
@@ -828,6 +836,7 @@ pub struct Cpu {
     cs_base: u32,
     gdtr: DescriptorTableRegister,
     idtr: DescriptorTableRegister,
+    ldtr: LocalDescriptorTableRegister,
     cr0: u32,
     cs: SegmentCache,
     ds: SegmentCache,
@@ -860,6 +869,7 @@ impl Cpu {
             cs_base: 0,
             gdtr: DescriptorTableRegister::default(),
             idtr: DescriptorTableRegister::default(),
+            ldtr: LocalDescriptorTableRegister::default(),
             cr0: 0x8000_0011,
             cs: SegmentCache::flat_code(),
             ds: SegmentCache::flat_data(0x10),
@@ -899,6 +909,40 @@ impl Cpu {
             descriptor.access |= 1;
             self.write_mem(mapped, descriptor_address + 5, 1, u32::from(descriptor.access))?;
         }
+        Ok(())
+    }
+
+    fn load_ldtr(&mut self, selector: u16, mapped: &mut MappedImage) -> Result<(), String> {
+        if selector & 0xfffc == 0 {
+            self.ldtr = LocalDescriptorTableRegister::default();
+            return Ok(());
+        }
+        if selector & 4 != 0 {
+            return Err("LLDT selector must reference the GDT (#GP)".into());
+        }
+        let offset = u32::from(selector & 0xfff8);
+        if offset.checked_add(7).ok_or("LDT descriptor offset overflow")? > u32::from(self.gdtr.limit) {
+            return Err("LLDT selector exceeds GDTR limit (#GP)".into());
+        }
+        let address = self.gdtr.base.checked_add(offset).ok_or("LDT descriptor address overflow")?;
+        let low = self.read_mem(mapped, address, 4)?.to_le_bytes();
+        let high = self.read_mem(mapped, address + 4, 4)?.to_le_bytes();
+        let bytes = [low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3]];
+        let descriptor = SegmentDescriptor::decode(bytes);
+        let system = descriptor.access & 0x10 == 0;
+        let descriptor_type = descriptor.access & 0x0f;
+        if !system || descriptor_type != 0x02 {
+            return Err("LLDT requires an LDT system descriptor (#GP)".into());
+        }
+        if !descriptor.present() {
+            return Err("LDT descriptor not present (#NP)".into());
+        }
+        self.ldtr = LocalDescriptorTableRegister {
+            selector,
+            base: descriptor.base,
+            limit: descriptor.effective_limit.min(u32::from(u16::MAX)) as u16,
+            valid: true,
+        };
         Ok(())
     }
 
@@ -4307,6 +4351,35 @@ impl Cpu {
             0x0f => {
                 let second = self.fetch_u8(mapped, next)?;
                 match second {
+                    0x00 => {
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
+                        let selector = if rm.is_reg {
+                            self.read_reg16(rm.rm_reg)
+                        } else {
+                            self.read_mem(mapped, self.checked_effective_address(&rm, fs_override, 2, false)?, 2)? as u16
+                        };
+                        match rm.reg_field {
+                            0 => {
+                                if rm.is_reg {
+                                    self.write_reg16(rm.rm_reg, self.ldtr.selector);
+                                } else {
+                                    let address = self.checked_effective_address(&rm, fs_override, 2, true)?;
+                                    self.write_mem(mapped, address, 2, u32::from(self.ldtr.selector))?;
+                                }
+                            }
+                            1 => return Err("STR requires a task-register model; not implemented".into()),
+                            2 => {
+                                if (self.cs.selector & 3) != 0 {
+                                    return Err("LLDT outside CPL 0 would raise #GP".into());
+                                }
+                                self.load_ldtr(selector, mapped)?;
+                            }
+                            3 => return Err("LTR requires a task-register model; not implemented".into()),
+                            _ => return unsupported(start, opcode),
+                        }
+                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                    }
                     0x31 => {
                         self.tsc = self.tsc.wrapping_add(1000);
                         self.state.eax = self.tsc as u32;
@@ -9181,6 +9254,37 @@ mod tests {
         assert_eq!(cpu.memory.read_slice(0x7fff_ee00, 5).unwrap(), &[0x34, 0x12, 0x78, 0x56, 0xcd]);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.memory.read_slice(0x7fff_ee00, 5).unwrap(), &[0x21, 0x43, 0x32, 0x54, 0x76]);
+    }
+
+    #[test]
+    fn lldt_loads_gdt_ldt_descriptor_and_sldt_stores_selector() {
+        let mut mapped = image(&[
+            0x0f, 0x00, 0xd0, // lldt ax
+            0x0f, 0x00, 0xc0, // sldt ax
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x18;
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x27 };
+        // LDT descriptor: base=0x7fff_e000, limit=0x00ff, type=2, S=0, present.
+        cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0x00, 0x00, 0xe0, 0xff, 0x82, 0x00, 0x7f]).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert!(cpu.ldtr.valid);
+        assert_eq!(cpu.ldtr.selector, 0x18);
+        assert_eq!(cpu.ldtr.base, 0x7fff_e000);
+        assert_eq!(cpu.ldtr.limit, 0x00ff);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax as u16, 0x18);
+    }
+
+    #[test]
+    fn lldt_null_selector_invalidates_ldtr() {
+        let mut mapped = image(&[0x0f, 0x00, 0xd0]); // lldt ax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.ldtr = LocalDescriptorTableRegister { selector: 0x18, base: 0x1234, limit: 0xff, valid: true };
+        cpu.state.eax = 0;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.ldtr.selector, 0);
     }
 
     #[test]
