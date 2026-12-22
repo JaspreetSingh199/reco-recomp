@@ -356,3 +356,10 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - Resolves the segmented effective address and applies segment-limit checks; no-op invalidation is appropriate while the runtime has no TLB.
 - Tests: `invlpg_is_accepted_at_ring_zero_with_memory_operand`, `invlpg_rejects_nonzero_privilege_level`, `invlpg_rejects_register_operand`.
 - LGDT/LIDT (0F 01 /2,/3) are also now implemented in the live source; prior tracker counts had not incorporated that concurrent change. See progress reconciliation in the engine plan.
+
+## Thirty-third handler-to-Rust comparison slice — MOV control registers
+
+- Implemented 0F 20 and 0F 22 for CR0, CR2, CR3 and CR4.
+- CPL0-only; register-direct ModRM only; unsupported CR index and memory form rejected.
+- Tests: `mov_from_and_to_control_registers_round_trip_cr0_cr2_cr3_cr4`, `mov_to_control_register_rejects_nonzero_privilege_level`, `mov_control_register_rejects_memory_operand`.
+- CR0/CR3/CR4 architectural side effects and paging are not modeled; MOV DRn remains open.
