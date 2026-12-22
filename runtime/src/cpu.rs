@@ -996,6 +996,7 @@ impl Cpu {
         vector: u8,
         return_eip: u32,
         software: bool,
+        error_code: Option<u32>,
     ) -> Result<(), String> {
         let gate_offset = u32::from(vector) * 8;
         if gate_offset.checked_add(7).ok_or("IDT offset overflow")? > u32::from(self.idtr.limit) {
@@ -1026,6 +1027,9 @@ impl Cpu {
         self.push(old_flags)?;
         self.push(u32::from(self.cs.selector))?;
         self.push(return_eip)?;
+        if let Some(error_code) = error_code {
+            self.push(error_code)?;
+        }
         self.cs = target_cs;
         self.state.eip = target;
         self.state.eflags &= !((1 << 8) | (1 << 16));
@@ -3882,12 +3886,12 @@ impl Cpu {
                 self.state.eip = next;
             }
             0xcc => {
-                self.deliver_software_interrupt(mapped, 3, next, true)?;
+                self.deliver_software_interrupt(mapped, 3, next, true, None)?;
             }
             0xcd => {
                 let vector = self.fetch_u8(mapped, next)?;
                 let return_eip = next.checked_add(1).ok_or("EIP overflow")?;
-                self.deliver_software_interrupt(mapped, vector, return_eip, true)?;
+                self.deliver_software_interrupt(mapped, vector, return_eip, true, None)?;
             }
             0xcf => {
                 let (return_eip, selector, flags) = if operand_override {
@@ -9917,6 +9921,27 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va + 1);
         assert_eq!(cpu.state.esp, original_esp);
+    }
+
+    #[test]
+    fn exception_gate_entry_pushes_error_code_after_return_frame() {
+        let mut mapped = image(&[0x90, 0x90, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 13 * 8 + 7 };
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+        let target = mapped.entrypoint_va + 1;
+        let gate = [
+            target as u8, (target >> 8) as u8, 0x08, 0x00,
+            0x00, 0x8e, (target >> 16) as u8, (target >> 24) as u8,
+        ];
+        cpu.memory.write_slice(0x7fff_ed00 + 13 * 8, &gate).unwrap();
+        let old_esp = cpu.state.esp;
+        cpu.deliver_software_interrupt(&mut mapped, 13, mapped.entrypoint_va, false, Some(0x1234)).unwrap();
+        assert_eq!(cpu.state.esp, old_esp - 16);
+        assert_eq!(cpu.memory.read_u32(old_esp - 16).unwrap(), 0x1234);
+        assert_eq!(cpu.memory.read_u32(old_esp - 12).unwrap(), mapped.entrypoint_va);
+        assert_eq!(cpu.memory.read_u32(old_esp - 8).unwrap(), 0x08);
     }
 
     #[test]
