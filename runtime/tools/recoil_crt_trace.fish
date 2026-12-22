@@ -69,7 +69,7 @@ echo
 
 # Capture stdout and stderr together while preserving cargo's exit status.
 begin
-    eval $command
+    $command
     set -l probe_status $status
     echo
     echo "DIAGNOSTIC_PROBE_EXIT_STATUS=$probe_status"
