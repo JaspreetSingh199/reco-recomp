@@ -686,7 +686,11 @@ impl Cpu {
             ds: SegmentCache::flat_data(0x10),
             es: SegmentCache::flat_data(0x10),
             ss: SegmentCache::flat_data(0x10),
-            fs: SegmentCache::flat_data(0x30),
+            fs: {
+                let mut cache = SegmentCache::flat_data(0x30);
+                cache.descriptor.base = TEB_BASE;
+                cache
+            },
             gs: SegmentCache::flat_data(0x38),
             tsc: 0,
             instructions_executed: 0,
@@ -1133,7 +1137,7 @@ impl Cpu {
         if rm.is_reg {
             Ok(self.read_reg16(rm.rm_reg))
         } else {
-            Ok(self.read_mem(mapped, self.effective_address(rm, fs_override), 2)? as u16)
+            Ok(self.read_mem(mapped, self.checked_effective_address(rm, fs_override, 2, false)?, 2)? as u16)
         }
     }
 
@@ -1150,7 +1154,7 @@ impl Cpu {
         } else {
             self.write_mem(
                 mapped,
-                self.effective_address(rm, fs_override),
+                self.checked_effective_address(rm, fs_override, 2, true)?,
                 2,
                 u32::from(value),
             )
@@ -1277,12 +1281,20 @@ impl Cpu {
         })
     }
 
-    fn effective_address(&self, rm: &DecodedRm, fs_override: bool) -> u32 {
-        if fs_override {
-            rm.offset.wrapping_add(self.state.fs_base)
-        } else {
-            rm.offset
-        }
+    fn effective_address(&self, rm: &DecodedRm, fs_override: bool) -> Result<u32, String> {
+        let cache = if fs_override { self.fs } else { self.ds };
+        cache.check(rm.offset, 1, false, false)
+    }
+
+    fn checked_effective_address(
+        &self,
+        rm: &DecodedRm,
+        fs_override: bool,
+        width: usize,
+        write: bool,
+    ) -> Result<u32, String> {
+        let cache = if fs_override { self.fs } else { self.ds };
+        cache.check(rm.offset, width, write, false)
     }
 
     fn read_rm32(
@@ -1294,7 +1306,7 @@ impl Cpu {
         if rm.is_reg {
             Ok(self.read_reg32(rm.rm_reg))
         } else {
-            self.read_mem(mapped, self.effective_address(rm, fs_override), 4)
+            self.read_mem(mapped, self.checked_effective_address(rm, fs_override, 4, false)?, 4)
         }
     }
 
@@ -1309,7 +1321,7 @@ impl Cpu {
             self.write_reg32(rm.rm_reg, value);
             Ok(())
         } else {
-            self.write_mem(mapped, self.effective_address(rm, fs_override), 4, value)
+            self.write_mem(mapped, self.checked_effective_address(rm, fs_override, 4, true)?, 4, value)
         }
     }
 
@@ -1322,7 +1334,7 @@ impl Cpu {
         if rm.is_reg {
             Ok(self.read_reg8(rm.rm_reg))
         } else {
-            Ok(self.read_mem(mapped, self.effective_address(rm, fs_override), 1)? as u8)
+            Ok(self.read_mem(mapped, self.checked_effective_address(rm, fs_override, 1, false)?, 1)? as u8)
         }
     }
 
@@ -1339,7 +1351,7 @@ impl Cpu {
         } else {
             self.write_mem(
                 mapped,
-                self.effective_address(rm, fs_override),
+                self.checked_effective_address(rm, fs_override, 1, true)?,
                 1,
                 u32::from(value),
             )
@@ -2074,7 +2086,7 @@ impl Cpu {
         let end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
         let extension = rm.reg_field;
         let is_mem = !rm.is_reg;
-        let ea = self.effective_address(&rm, fs_override);
+        let ea = self.checked_effective_address(&rm, fs_override, if opcode == 0xde { 2 } else { 4 }, false)?;
         let read_f32 = |cpu: &Self, mapped: &MappedImage| -> Result<f64, String> {
             let bits = cpu.read_mem(mapped, ea, 4)?;
             Ok(f64::from(f32::from_bits(bits)))
@@ -3860,7 +3872,7 @@ impl Cpu {
                     0x01 => {
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
                         let rm = self.decode_modrm(mapped, operand_start)?;
-                        let address = self.effective_address(&rm, fs_override);
+                        let address = self.checked_effective_address(&rm, fs_override, 6, rm.reg_field == 0 || rm.reg_field == 1)?;
                         match rm.reg_field {
                             0 | 1 if !rm.is_reg => {
                                 let table = if rm.reg_field == 0 { self.gdtr } else { self.idtr };
@@ -8241,6 +8253,21 @@ mod tests {
         let code = SegmentCache::flat_code();
         assert!(code.check(0, 1, true, false).is_err());
         assert!(code.check(0, 1, false, true).is_ok());
+    }
+
+    #[test]
+    fn modrm_memory_reads_and_writes_use_segment_cache_limits() {
+        let mut mapped = image(&[
+            0x8b, 0x00, // mov eax,[eax]
+            0x89, 0x08, // mov [eax],ecx
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.ds.descriptor.effective_limit = 0x0fff;
+        cpu.state.eax = 0x7fff_ee00;
+        cpu.state.ecx = 0x1234_5678;
+        let error = cpu.run(&mut mapped, 1).unwrap_err();
+        assert!(error.contains("segment limit violation"));
+        assert_eq!(cpu.state.eip, 0x0040_1000);
     }
 
     #[test]
