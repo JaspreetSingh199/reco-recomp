@@ -240,3 +240,9 @@ Added `operand_override_selects_16_bit_f7_test_not_neg_mul_and_div`, covering TE
 
 ### Validation status
 No local Rust toolchain was available through the GitHub editing session. No cargo fmt, tests or build have been run. This is source-level implementation only and remains unvalidated.
+
+### Follow-up tests for signed word arithmetic and divide faults
+
+- Added `operand_override_selects_signed_word_imul_and_idiv`: checks signed AX×CX -> DX:AX, CF/OF clear for an in-range product, signed DX:AX / CX quotient and remainder, and EIP progression.
+- Added `operand_override_word_divide_by_zero_is_reported_without_host_panic`: checks a zero divisor returns a guest divide error and leaves EIP at the faulting instruction.
+- These tests are source additions only; they have not been executed.
