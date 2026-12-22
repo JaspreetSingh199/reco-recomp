@@ -5557,3 +5557,13 @@ User reran the focused test after `020cada` and exposed six compiler errors:
 - AVI trace borrowed `stream_type.to_le_bytes()` temporary through `Cow`; `dc37532...` binds the byte array before `from_utf8_lossy`.
 - Remaining reported messages were warnings for duplicate match arms/unreachable patterns and an unused assignment; not compile blockers. These warnings need cleanup only after compilation succeeds.
 - None of these fixes have been compiled. Next ask user to pull and rerun the focused test. Keep CI disabled.
+
+
+## First successful local compile and focused menu test — 2026-12-22
+
+User pulled through `f29d60a` and reported:
+- `cargo test --manifest-path runtime/Cargo.toml draw_menu_bar_rasterizes_attached_menu_captions_into_primary_surface -- --nocapture`: PASS, 1 passed / 0 failed. Trace showed `MENU_SET` and `MENU_DRAW` for two captions (`Game`, `Options`) against a 64x24 menu area.
+- `cargo build --release --manifest-path runtime/Cargo.toml`: PASS, optimized release profile completed in 11.09s.
+- Warnings remain (unreachable duplicate address patterns, one unreachable GDI case, unused assignment, dead-code warnings). Not build blockers; don't let cleanup delay runtime validation.
+
+Next validation: run the retail `boot-probe` using `runtime/target/release/recoil-runtime` with the known game directory and supplied native modules MFC42.DLL, MSVCP50.DLL, MSVCRT.DLL; enable EIP/window/AVI/MCI/menu tracing and framebuffer output to `$HOME/recoil-menu-test.ppm`. User's prior command used max steps 2,000,000 and guest path `C:\Recoil\Recoil.exe`. Capture full probe output and determine whether the runtime reaches menu creation, message loop, or a later failure. A PPM framebuffer is not automatically a screenshot until it is confirmed to contain visible pixels; inspect/convert it locally if possible. Do not claim menu boot solely from menu unit test. No CI.
