@@ -960,3 +960,25 @@ Delta: +2 completed small tasks (LAR/LSL and VERR/VERW); integer/system planned 
 | **Overall** | **42** | **55** | **13** |
 
 Delta: +1 completed integer/system task (CLTS); planned +1, remaining **13 → 13**. This is checklist progress, not ISA compatibility.
+
+
+## Implementation update — CR0.EM / CR0.TS x87 #NM gating (2026-12-22)
+
+- Added an x87 dispatch guard before executing any D8-DF instruction.
+- If CR0.EM (bit 2) or CR0.TS (bit 3) is set, execution returns a #NM-style runtime error before changing FPU state or advancing EIP.
+- Added regression tests for both CR0.TS and CR0.EM, checking error, unchanged FPU state and unchanged EIP.
+
+### Limits
+- The runtime still surfaces #NM as a host-side error rather than delivering a guest exception through IDT/exception entry.
+- The guard currently covers x87 D8-DF instructions. MMX/SSE instruction families are not yet implemented in this interpreter slice, and CR0/CR4 feature interactions need future coverage.
+
+### Progress (stable small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 24 | 29 | 5 |
+| x87 tracked subset | 12 | 12 | 0 |
+| Integer/system coverage | 6 | 10 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **43** | **56** | **13** |
+
+Delta: +1 completed x87 integration task (CR0.EM/TS #NM gating); planned +1; remaining **13 → 13**. Checklist progress is not x86 compatibility.
