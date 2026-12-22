@@ -17033,6 +17033,73 @@ mod injected_command_tests {
     }
 
     #[test]
+    fn draw_menu_bar_rasterizes_attached_menu_captions_into_primary_surface() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "USER32.dll",
+            ImportSymbol::Name("DrawMenuBar".into()),
+        );
+        let target = registry.target_address(&identity).unwrap();
+        let hwnd = 0x7000_0000;
+        let menu_handle = 0x7000_0004;
+        let surface_handle = 0x7000_0008;
+        let pixel_format = ddraw_default_pixel_format(16);
+        let mut crt = CrtState::default();
+        crt.window_proc.insert(hwnd, 0x0040_1000);
+        crt.window_menu.insert(hwnd, menu_handle);
+        crt.menus.insert(
+            menu_handle,
+            Menu {
+                items: vec![
+                    MenuItem { id: u32::MAX, flags: 0, submenu: Some(0x7000_0010), text: "Game".into() },
+                    MenuItem { id: u32::MAX, flags: 0, submenu: Some(0x7000_0014), text: "Options".into() },
+                ],
+            },
+        );
+        crt.ddraw.primary = surface_handle;
+        crt.ddraw.surfaces.insert(
+            surface_handle,
+            DdrawSurface {
+                width: 64,
+                height: 32,
+                pitch: 128,
+                bpp: 16,
+                pixel_format,
+                caps: 0,
+                caps2: 0,
+                pixels: 0x1000,
+                locked: false,
+                lost: false,
+                attached: Vec::new(),
+                palette: 0,
+                src_color_key: None,
+                dest_color_key: None,
+                is_primary: true,
+                dc_count: 0,
+            },
+        );
+        let mut io = DdrawTestIo::new(0x2000);
+        io.write_bytes(0x1000, &vec![0; 64 * 32 * 2]).unwrap();
+        let frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![hwnd],
+        };
+        assert_eq!(
+            registry.invoke_with_io(&identity, target, &frame, &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(1)
+        );
+        let pixels = io.read_bytes(0x1000, 64 * 32 * 2).unwrap();
+        assert!(pixels.chunks_exact(2).any(|pixel| {
+            u16::from_le_bytes([pixel[0], pixel[1]]) != 0
+        }));
+        assert!(crt.gdi_objects.is_empty());
+        assert_eq!(io.allocations.len(), 0);
+    }
+
+    #[test]
     fn draw_text_a_calcrect_updates_bounds_without_drawing() {
         let mut crt = CrtState::default();
         let hdc = 0x7500;
