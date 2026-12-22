@@ -1190,3 +1190,34 @@ Delta: +1 completed exception-frame task; planned +1; remaining **25 → 25**. T
 | **Overall** | **51** | **76** | **25** |
 
 Delta: +1 completed IDT validation task; planned +1; remaining **25 → 25**. Checklist only; not an ISA compatibility metric.
+
+
+## Implementation update — typed guest fault propagation and #NM IDT delivery (2026-12-23)
+
+### Implemented
+- Added a typed `GuestFault` enum, deliberately distinct from host/runtime `String` errors.
+- Added a pending architectural-fault slot on `Cpu`.
+- Split instruction execution into a wrapper and `step_inner_unchecked`. The wrapper consumes a typed pending guest fault and dispatches it through the existing IDT entry primitive; ordinary host/runtime errors continue to propagate unchanged.
+- Converted the x87 CR0.EM/CR0.TS condition into typed `DeviceNotAvailable` (#NM).
+- #NM delivery uses the faulting instruction EIP as the restart address and has no error-code slot.
+- Added `x87_nm_fault_enters_idt_handler_and_preserves_restart_eip`, checking handler EIP, stack frame size and saved faulting EIP.
+
+### Scope limits
+- #NM is the only fault currently represented by `GuestFault`. #UD/#GP/#SS/#NP/#PF and other architectural faults are not yet typed/routed.
+- The wrapper delivers a pending fault after the instruction body returns an internal error. If the IDT is absent/invalid, delivery failure is surfaced as a host error with both fault and delivery context.
+- Same-privilege 32-bit gates only. Ring changes, TSS stack switching, task/call gates, outer-ring IRET and paging are still absent.
+- No executable differential harness has been added yet.
+
+### Progress (small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 24 | 29 | 5 |
+| x87 tracked subset | 12 | 12 | 0 |
+| Integer/system coverage | 11 | 15 | 4 |
+| Guest exception delivery | 4 | 8 | 4 |
+| Task/gate transitions | 0 | 4 | 4 |
+| Paging | 0 | 4 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **52** | **82** | **30** |
+
+Delta: +1 completed typed-fault/#NM routing task; +6 planned tasks were added to make the typed-fault, ring-transition, paging and harness milestones explicit. Remaining **25 → 30**. This is a scope-expanded checklist, not ISA compatibility.
