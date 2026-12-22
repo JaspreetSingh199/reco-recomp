@@ -6501,3 +6501,41 @@ This is a script-only correction. It has not yet been pulled or run on the user'
 ### 2026-12-22 follow-up — corrected preflight block
 
 The first attempted script edit updated root discovery but failed to replace the later hard-coded validation block. User's subsequent run therefore still hit the stale `$GAME/Video` check. This was our script-edit error, not a user environment issue. Fixed the exact validation block in commit `2225cc3d5772ce27199342b84d5a90d447d9a9f3` [skip ci]. It now resolves the lowercase/case-insensitive video directory, both AVI paths, and validates `zbd/image.zbd` plus `zbd/m1/zrdr.zbd`. The script hashes the resolved files in preflight. Not yet run locally or by user; next pull and rerun.
+
+
+## Focused control-flow follow-up — 2026-12-22
+
+The user supplied the latest output from `recoil_intro_to_menu.fish`. That run passed preflight, built the release runtime, and reached the 2,000,000-instruction cap after entering the Recoil InitInstance path. Native process attach succeeded for MSVCRT, MFC42, MSVCP50, and messages.dll; MFC AfxWinMain, InitApplication, InitInstance, default-screen initialization, and window-class registration were observed. The captured primary-surface PPM was 1024x768 with non-black pixels, but this is not menu proof.
+
+The run repeatedly executed around `0x00442d72`, `0x00442d83`, `0x00442d9b`, and `0x0048ae70`; final EIP was `0x0048ae7b`. The expected AVI open / animation-gate / main-menu candidate event trace was absent in that 2M run. Do not assume the AVI fallback path was reached. Do not claim DirectPlay is the blocker or alter its globals.
+
+### New diagnostic runner revision
+
+Updated `runtime/tools/recoil_intro_to_menu.fish` on `runtime/v0-bootstrap`:
+
+- Commit: `3d137d5bce5f69a366b23cd10bba584c308f14f5` [skip ci]
+- The instruction cap is now 10,000,000 (still bounded by the existing 15-minute wall timeout).
+- Enables the existing `RECOIL_CF_TRACE=1` instrumentation in addition to EIP/MFC/window/AVI/MCI tracing. This records guest CALL/RET/JMP control transfers with instruction address, target, return address, and stack movement.
+- `03-analysis.txt` now includes the last 250 control-flow records whose instruction, target, or return address touches the `0x0048ae..` range, to expose the caller/return path around the repeated function.
+- Full control-flow trace remains in `02-probe.log`; filtered excerpt is in `03-analysis.txt`.
+- No runtime implementation behavior changed. No screen state, input, DirectPlay state, or API return was forced.
+
+### Next test
+
+Pull the branch and run:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+fish runtime/tools/recoil_intro_to_menu.fish
+```
+
+Upload the complete newest `~/recoil-intro-to-menu-*/` output directory as an archive. Review in this order:
+
+1. Confirm preflight selected the expected retail game root and native DLL hashes.
+2. Confirm build/probe exit statuses.
+3. Inspect the filtered `CF_TRANSFER` lines around `0x0048ae70` to identify its actual caller, return address, and whether it is being called from a stable loop.
+4. Check whether the longer run reaches `AVIStreamOpenFromFileA`, `INITIAL_SCREEN_ANIMATION_GATE`, enqueue `0x004f3e70`, and manager acceptance.
+5. Inspect the PPM itself and correlate it with manager state. A non-black framebuffer is not sufficient.
+
+Do not increase the budget again automatically. If the new trace still spends its time in the same path, use the recorded caller/return and stack evidence to inspect the exact retail instructions and relevant object/global writes. Make the smallest evidence-backed runtime correction. No CI until 2027-01-01; never touch `main`; preserve local changes. This update and runner commit were made through the GitHub connector; the assistant did not run the build, tests, or guest probe locally.
