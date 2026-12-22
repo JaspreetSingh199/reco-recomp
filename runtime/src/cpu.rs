@@ -5315,7 +5315,7 @@ fn load_native_module(
             let export_image = if module_mapped.read_va(address, 1).is_ok() {
                 &module_mapped
             } else {
-                mapped
+                &*mapped
             };
             register_native_export(
                 providers,
