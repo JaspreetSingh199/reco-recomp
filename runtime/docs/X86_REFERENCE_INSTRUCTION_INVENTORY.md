@@ -402,3 +402,11 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - x87 CR0.EM/TS checks raise typed #NM and restart at the faulting instruction EIP.
 - Test: `x87_nm_fault_enters_idt_handler_and_preserves_restart_eip`.
 - Remaining fault types (#UD/#GP/#SS/#NP/#PF), privilege-changing gates/TSS, paging and differential runner remain open.
+
+## Thirty-ninth handler-to-Rust comparison slice — typed #UD/#GP
+
+- #UD: vector 6, no error code. UD2 (0F 0B) and invalid MOV CS register encoding now set typed `GuestFault::InvalidOpcode`.
+- #GP: vector 13 with error code. Privileged LMSW, INVLPG, MOV CR and CLTS at CPL>0 set `GeneralProtection(0)`; the frame includes #GP(0).
+- Tests: `ud2_enters_invalid_opcode_handler_with_restart_eip`, `privileged_mov_cr_at_cpl3_enters_general_protection_handler`.
+- The #GP test deliberately uses a same-ring-3 gate. Ring-changing gate/TSS switching is not implemented yet.
+- Descriptor/segment #GP sources and other invalid encodings remain host errors; no blanket error-string conversion.
