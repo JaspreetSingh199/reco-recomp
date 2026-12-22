@@ -1221,3 +1221,37 @@ Delta: +1 completed IDT validation task; planned +1; remaining **25 → 25**. Ch
 | **Overall** | **52** | **82** | **30** |
 
 Delta: +1 completed typed-fault/#NM routing task; +6 planned tasks were added to make the typed-fault, ring-transition, paging and harness milestones explicit. Remaining **25 → 30**. This is a scope-expanded checklist, not ISA compatibility.
+
+
+## Implementation update — typed #UD and #GP delivery (2026-12-23)
+
+### Implemented
+- Expanded `GuestFault` with `InvalidOpcode` (#UD) and `GeneralProtection(u32)` (#GP).
+- #UD uses vector 6 and no error-code slot.
+- #GP uses vector 13 and pushes the architectural error code. Privilege violations for LMSW, INVLPG, MOV CR and CLTS use error code 0.
+- UD2 (0F 0B) now raises typed #UD and enters the guest IDT.
+- Invalid MOV CS register encoding raises typed #UD.
+- CPL violations for LMSW, INVLPG, MOV CR and CLTS now raise typed #GP and enter the IDT.
+- Added regression tests for UD2 restart delivery and CPL3 MOV CR #GP delivery. The #GP test uses a same-CPL ring-3 handler because privilege-changing gate delivery is not implemented yet.
+- Corrected the #GP test frame expectation to include the mandatory zero error-code dword.
+
+### Explicitly not implemented in this slice
+- Other #GP sources (descriptor loads, far transfers, segment-limit/privilege checks) still use host-side errors.
+- Privilege-changing IDT gates and TSS ESPn/SSn stack switching remain absent. Current delivery helper still requires same-CPL code-segment validation.
+- Task gates/hardware task switch and outer-privilege IRET remain absent.
+- Paging and a physical/linear memory translation layer remain absent; CR0.PG transitions are fail-closed.
+- No executable pinned-reference differential runner yet.
+
+### Progress (small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 24 | 29 | 5 |
+| x87 tracked subset | 12 | 12 | 0 |
+| Integer/system coverage | 11 | 15 | 4 |
+| Guest exception delivery | 6 | 10 | 4 |
+| Task/gate transitions | 0 | 4 | 4 |
+| Paging | 0 | 4 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **54** | **86** | **32** |
+
+Delta: +2 completed fault classes (#UD, #GP); +4 planned tasks made explicit for error-code/fault-source coverage. Remaining **30 → 32**. This is a scope-expanded checklist, not an ISA compatibility percentage.
