@@ -6964,3 +6964,16 @@ Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaini
 - Updated checklist: segmentation 11/18=61%, x87 4/10=40%, integer/system 1/6=17%, differential 1/5=20%; total 17/39=44%. Delta +4 completed checklist items, overall 40% -> 44% using this revision's denominator. This is a project-plan checklist, not x86 opcode coverage.
 - No cargo fmt/test/build or CI. New tests are unexecuted.
 - Next: finish all remaining direct stack/fetch paths and segment override/address-size handling; implement architectural fault delivery/far control transfer. Continue x87 extended precision and full instruction inventory; create external pinned-reference execution adapter and compare full snapshots.
+
+### CS fetch and SS stack-path integration — 2026-12-22
+
+- Instruction fetch helpers (8/16/32-bit) now route through CS cache checks for valid/present code, execute permission and segment limit.
+- Added `pop32` through SS cache. 32-bit POP register forms and POPA/POPAD 16/32-bit register reads now use SS-checked pop helpers.
+- LEAVE saved EBP load now checks SS.
+- Near RET/RET imm return-address reads now use SS-checked pop; return target is validated by CS-checked fetch.
+- Added test `popad_and_ret_imm_use_segment_checked_stack_reads`.
+- Commits: `ef68a90` (CS fetch and RET path), `70faaed` (POPA and RET imm), `a9dfc26` (32-bit POP registers).
+- Current implementation still has important caveats: 16-bit RET target should be routed through CS cache and correct IP wrap; other stack/callback direct reads need audit. ES/CS/SS/GS overrides fail closed; 67/address-size and full 16-bit addressing remain unimplemented. Far transfers/call gates/TSS/LDT/privilege transitions and precise guest exception delivery remain open.
+- Progress tracker updated: segmentation 14/20=70%, x87 4/10=40%, integer/system 1/6=17%, differential 1/5=20%; total 20/41=49%. Delta +3 planned segmentation tasks (CS fetch, stack paths, return-target validation). Checklist only, not ISA coverage.
+- No local cargo fmt/test/build and no CI. New tests are unverified.
+- Next: audit remaining direct stack and callback accesses; implement explicit segment override/default segment selection; add 67 and 16-bit addressing; far transfers and guest exception model. Continue x87 extended precision, integer/system inventory and external differential adapter.
