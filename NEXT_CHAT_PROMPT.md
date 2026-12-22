@@ -5880,3 +5880,10 @@ This handoff entry records remote source changes only. No local validation or ru
 - Commit `cea9ecbd75db600bf0b6b866b286e171090b9295` makes the worker ignore ordinary issues before parsing the task envelope. Only issues by the configured author containing the exact task marker are considered.
 - This reduces noise from unrelated open issues and keeps the accepted input surface narrow.
 - No local test or worker execution has been performed.
+
+
+### Bridge deployment layout refinement
+
+- Commit `6dd40e7720c6541ddc77be7b8961a6bc28825e01` points the systemd user service at a separate worker worktree under `~/Development/reco-agent-bridge`, rather than the active runtime checkout.
+- Commit `5b2d0b483461d923f5073ed29d1bcbe088072580` documents creating that detached worktree and installing the systemd user service. The first read-only probe can inspect the existing checkout via `RECO_WORKSPACE`; later write-capable tasks must use a dedicated runtime worktree.
+- This remains uninstalled and untested on Bessy. No local tests or relay poll have run.
