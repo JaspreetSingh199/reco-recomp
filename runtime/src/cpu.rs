@@ -8612,7 +8612,7 @@ mod tests {
         let gdt = 0x7fff_e000;
         cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x17 };
         cpu.memory.write_slice(gdt + 0x10, &[0xff, 0xff, 0x00, 0x20, 0, 0x9a, 0xcf, 0]).unwrap();
-        let cache = cpu.resolve_code_segment(0x10, &mapped).unwrap();
+        let cache = cpu.resolve_code_segment(0x10, &mut mapped).unwrap();
         assert_eq!(cache.selector, 0x10);
         assert!(cache.descriptor.executable());
 
