@@ -4489,10 +4489,12 @@ impl Cpu {
                                 } else {
                                     self.read_mem(mapped, address, 2)?
                                 };
-                                // LMSW replaces CR0[3:1], but once PE (bit 0)
-                                // is set it cannot be cleared by LMSW.
+                                // LMSW loads CR0[3:0]. Once PE (bit 0) is
+                                // set, LMSW cannot clear it; it may still set PE.
                                 let old_pe = self.cr0 & 1;
-                                self.cr0 = (self.cr0 & !0x0e) | (source & 0x0e) | old_pe;
+                                self.cr0 = (self.cr0 & !0x0f)
+                                    | (source & 0x0f)
+                                    | old_pe;
                             }
                             7 => {
                                 return Err(format!("privileged INVLPG would raise #GP at {start:#010x}"));
@@ -9588,6 +9590,26 @@ mod tests {
         assert!(cpu.step(&mut mapped).unwrap_err().contains("#NM"));
         assert_eq!(cpu.fpu, before);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+    }
+
+    #[test]
+    fn lmsw_can_set_protected_mode_enable() {
+        let mut mapped = image(&[0x0f, 0x01, 0xf0]); // lmsw ax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cr0 &= !1;
+        cpu.state.eax = 1;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_ne!(cpu.cr0 & 1, 0);
+    }
+
+    #[test]
+    fn lmsw_cannot_clear_protected_mode_enable() {
+        let mut mapped = image(&[0x0f, 0x01, 0xf0]); // lmsw ax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cr0 |= 1;
+        cpu.state.eax = 0;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_ne!(cpu.cr0 & 1, 0);
     }
 
     #[test]
