@@ -62,3 +62,22 @@ The next audit must add per-mnemonic status, operand-form notes, reference sourc
 ## Provenance note
 
 The upstream repository and file were pinned after inspecting the current `main` content. The pinned pcrecomp file blob matched the previously inspected source blob. The reference is MIT-licensed; this inventory is original documentation of mnemonic names and does not copy handler source.
+
+## First handler-to-Rust comparison slice
+
+The first focused comparison is the 16-bit operand-size stack/data-movement subset. Reference line numbers below are from the pinned `tools/lift/lift32.py` blob.
+
+| Reference mnemonic | Reference handler locations | Rust implementation in this branch | Current audit status |
+|---|---:|---|---|
+| `push` | 827–832 | `push16`, register PUSH, immediate PUSH; 16/32-bit paths selected by operand override | Implemented in selected forms; not fully audited |
+| `pop` | 979 | `pop16`, register POP; 16/32-bit paths selected by operand override | Implemented in selected forms; not fully audited |
+| `pushf` | 1009–1021 | `66 9C` pushes low 16 EFLAGS bits; unprefixed path remains 32-bit | Implemented in selected forms; not fully audited |
+| `popf` | 1024–1025 | `66 9D` pops low 16 EFLAGS bits, preserves upper 16, forces bit 1 | Implemented in selected forms; not fully audited |
+| `mov` | 827, 832, 914 and other forms | `66 B8+rw iw` implemented; existing register/memory MOV forms include selected 16-bit cases | Implemented in selected forms; not fully audited |
+
+Regression tests added in this batch:
+- `operand_override_selects_16_bit_push_pop_and_preserves_upper_register_bits`
+- `operand_override_selects_16_bit_push_immediates_and_mov_register_immediate`
+- `operand_override_selects_16_bit_pushf_popf_and_preserves_upper_eflags`
+
+These tests have been added to source but have not yet been run locally. The table intentionally does not mark the entire mnemonics complete: the reference supports more operand forms and the full Rust/reference semantic comparison remains outstanding.
