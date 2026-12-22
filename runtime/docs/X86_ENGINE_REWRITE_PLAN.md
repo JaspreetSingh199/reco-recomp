@@ -218,3 +218,25 @@ These new tests and the earlier semantic batch have not been run locally in this
 - Added a regression test for both fitting and overflowing products.
 - The test's expected low-word result was corrected after checking the signed product arithmetic.
 - Not run locally; validation remains pending.
+
+
+## Implementation log — F6/F7 16-bit arithmetic family
+
+Compared the existing F6/F7 group against the pinned x86 reference inventory and extended the Rust interpreter's operand-size handling.
+
+### Implemented for 16-bit operand-size override (`66 F7`)
+- `TEST r/m16, imm16`: reads a 16-bit operand and immediate, updates logic flags, and consumes the correct two-byte immediate.
+- `NOT r/m16`: inverts only the low word and preserves flags.
+- `NEG r/m16`: performs 16-bit subtraction semantics and updates flags.
+- `MUL r/m16`: unsigned AX × r/m16 -> DX:AX, preserving upper halves of EAX/EDX.
+- `IMUL r/m16`: signed AX × r/m16 -> DX:AX, with CF/OF set when the product does not fit signed 16 bits.
+- `DIV r/m16`: unsigned DX:AX / r/m16 -> AX quotient, DX remainder; detects zero and quotient overflow.
+- `IDIV r/m16`: signed DX:AX / r/m16 -> AX quotient, DX remainder; detects zero, signed quotient overflow, and the host i32 MIN / -1 overflow edge.
+
+The existing byte and dword F6/F7 paths remain, with width selected as 8/16/32 bits.
+
+### Regression test
+Added `operand_override_selects_16_bit_f7_test_not_neg_mul_and_div`, covering TEST, NOT, NEG, unsigned MUL and unsigned DIV. Corrected its multiplier input after manually checking the product. The signed multiply/divide and explicit divide-fault paths still need dedicated tests.
+
+### Validation status
+No local Rust toolchain was available through the GitHub editing session. No cargo fmt, tests or build have been run. This is source-level implementation only and remains unvalidated.
