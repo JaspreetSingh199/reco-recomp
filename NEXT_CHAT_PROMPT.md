@@ -1336,3 +1336,39 @@ User explicitly narrowed the initial mod-support goal: **upscaled texture replac
 User clarified the intended model: this is R&D only for now. When the recomp is playable, the goal is to replace/upscale textures while the game is running, not rebuild retail texture packs or develop a general mod installer. `docs/MOD_AUTHORING_PIPELINE.md` was rewritten in commit `a577ba21691b838818eb5419c3e5cb754fa51b22` as `Recoil Runtime Texture Replacement R&D`.
 
 Research focus: trace the stable logical texture identity from retail ZBD/material mapping through decode/cache/GPU upload/material binding; determine whether startup overrides and safe live reload can be supported; define PNG as a likely editable override source; preserve alpha/color-space/UV/material semantics; investigate resolution limits, mipmaps, GPU resource lifetime and in-flight frame safety. Keep resolver, original retail decoder and renderer upload/lifetime responsibilities separate. First prototype should prove one override changes rendered pixels; no package manager, retail pack rebuild, broad mod system or other asset types.
+
+
+## PINNED R&D CHECKPOINT — retail texture identity and decoder investigation — 2026-12-22
+
+**Status:** research-only bookmark. No implementation or architecture decision. Resume from this point.
+
+### Retail executable findings imported from the parallel runtime research
+
+- Texture-directory registry: `0x0046D310` pointer/index helper; `0x0046D340` index-to-record resolver; `0x0046D420` registry initialization/allocation; `0x0046D4D0` name-based registry search; `0x0046D5D0` cleanup. Records have a `0x24`-byte stride and observed capacity 4096; field layout is not fully mapped.
+- `0x0046D900`: candidate named-resource load/resolve path. Observed calls include `0x0046DD30`, fallback `0x0046D940`, then decoder `0x0046EF70`. Confirm arguments and call branches before generalizing.
+- `0x0046EF70`: retail image decoder, receiving a resource object through ECX. Output layout, pixels, dimensions, pitch, format, alpha/key semantics and ownership remain unknown.
+- `0x0046E3E0`: candidate named-resource registration helper. Observed reads name at `ECX+8`, calls `0x0046D4D0`, may call `0x0046D900`, stores a record pointer at object `+0x20`, and updates registry state at record `+0x1C`. Its use by GameZ textures versus UI/other images is unproven.
+- `0x004808C0`: material reader parses `0x2C`-byte records and allocates auxiliary `0x1C`-byte cycle-texture records. Flagged material entries resolve stored texture indices through `0x0046D340` and retain the texture-directory record pointer. This proves a material-to-texture-directory relationship, not yet the full decode-to-GPU path.
+- `0x004AA0F0`: previously identified candidate texture image/surface creation function; its exact relationship to the decoder and material path remains to be established.
+
+### Identity distinction
+
+Keep separate: (1) ZBD container/path identity, (2) logical texture-directory/member name and registry record, and (3) DirectDraw/Direct3D texture object or GPU handle. Do not key replacements by transient GPU handle. The semantic identity likely exists earlier in the resource path, but needs proof.
+
+### Next R&D steps
+
+1. Fully map `0x0046EF70`: calling convention, ECX object fields, output structure, dimensions, pitch, pixel format, alpha/key handling, allocation and ownership.
+2. Trace all callers of `0x0046E3E0` and `0x0046D900`; classify GameZ texture, UI, video and other uses.
+3. Map reads/writes of all fields in the 0x24-byte texture-directory record, especially +0x1C; identify name, decoded-image pointer, state, dimensions and lifetime only where evidence supports it.
+4. Trace `0x004808C0` material fields and cycle records; identify texture-index fields, multiple slots and animation/cycle semantics.
+5. Prove the bridge from a material's texture-directory record to `0x004AA0F0`, DirectDraw surface creation and Direct3D texture handle.
+6. Compare decoder output with GPU3D upload input; investigate substituting higher-resolution pixels while retaining guest-visible identity and compatibility.
+7. Label every conclusion proven / inferred / unknown. No code or architecture selection until the semantic identity and call path are evidenced.
+
+### Scope reminder
+
+The goal is runtime upscaled texture replacement once the recomp is playable. This branch remains R&D only: no installer, no general mod manager, no unrelated asset types, and no default assumption that retail ZBD archives must be rebuilt. zStudio is the intended authoring tool; runtime consumption should use an exported, documented asset representation without depending on zStudio being installed.
+
+### Branch ownership
+
+This checkpoint belongs to `research/mod-support`. Detailed retail reverse-engineering notes may also exist on `runtime/v0-bootstrap`, but future mod-support R&D handoffs and design conclusions must be recorded on this branch.
