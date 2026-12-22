@@ -51,18 +51,20 @@ Do not commit the environment file, paste the token into chat, or include it in 
 
 ## One-shot local smoke test
 
-Load the environment file into the current Fish session without printing its contents:
+For a manual one-shot relay check, enter the token without echoing it:
 
 ```fish
-set -lx RECO_GITHUB_TOKEN (string match -r '^RECO_GITHUB_TOKEN=(.*)$' < ~/.config/reco-agent-bridge/worker.env)[2]
+read -s -P "GitHub token: " token
+set -lx RECO_GITHUB_TOKEN $token
 set -lx RECO_GITHUB_REPOSITORY JaspreetSingh199/reco-recomp
 set -lx RECO_GITHUB_ALLOWED_AUTHOR JaspreetSingh199
-set -lx RECO_WORKSPACE /absolute/path/to/reco-recomp
+set -lx RECO_WORKSPACE "$HOME/Desktop/HW/reco-recomp"
 set -lx RECO_ONCE 1
 python3 agent_bridge/worker.py
+set -e token
 ```
 
-For the initial connectivity probe, no task is required; this only checks that the worker can authenticate, poll the repository, and exit. A later task issue will use the envelope below. (If the token-loading expression does not work with your Fish version, set the variable privately in your shell rather than echoing it.)
+This polls once and exits. It does not require a task issue and does not run the connectivity probe unless a valid task is present.
 
 ## Task envelope
 
