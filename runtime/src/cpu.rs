@@ -503,6 +503,11 @@ struct FpuState {
     depth: u8,
     control_word: u16,
     status_word: u16,
+    instruction_pointer: u32,
+    instruction_selector: u16,
+    opcode: u16,
+    data_pointer: u32,
+    data_selector: u16,
 }
 
 impl Default for FpuState {
@@ -514,6 +519,11 @@ impl Default for FpuState {
             depth: 0,
             control_word: 0x037f,
             status_word: 0,
+            instruction_pointer: 0,
+            instruction_selector: 0,
+            opcode: 0,
+            data_pointer: 0,
+            data_selector: 0,
         }
     }
 }
@@ -663,10 +673,18 @@ impl FpuState {
             bytes[0..2].copy_from_slice(&self.control_word.to_le_bytes());
             bytes[2..4].copy_from_slice(&self.status_word.to_le_bytes());
             bytes[4..6].copy_from_slice(&self.tag_word().to_le_bytes());
+            bytes[6..8].copy_from_slice(&(self.instruction_pointer as u16).to_le_bytes());
+            bytes[8..10].copy_from_slice(&(self.instruction_selector | ((self.opcode & 0x07ff) << 4)).to_le_bytes());
+            bytes[10..12].copy_from_slice(&(self.data_pointer as u16).to_le_bytes());
+            bytes[12..14].copy_from_slice(&self.data_selector.to_le_bytes());
         } else {
             bytes[0..4].copy_from_slice(&u32::from(self.control_word).to_le_bytes());
             bytes[4..8].copy_from_slice(&u32::from(self.status_word).to_le_bytes());
             bytes[8..12].copy_from_slice(&u32::from(self.tag_word()).to_le_bytes());
+            bytes[12..16].copy_from_slice(&self.instruction_pointer.to_le_bytes());
+            bytes[16..20].copy_from_slice(&(u32::from(self.instruction_selector) | (u32::from(self.opcode & 0x07ff) << 16)).to_le_bytes());
+            bytes[20..24].copy_from_slice(&self.data_pointer.to_le_bytes());
+            bytes[24..28].copy_from_slice(&u32::from(self.data_selector).to_le_bytes());
         }
         bytes
     }
@@ -680,10 +698,22 @@ impl FpuState {
             self.control_word = u16::from_le_bytes([bytes[0], bytes[1]]);
             self.status_word = u16::from_le_bytes([bytes[2], bytes[3]]);
             self.load_tag_word(u16::from_le_bytes([bytes[4], bytes[5]]));
+            self.instruction_pointer = u32::from(u16::from_le_bytes([bytes[6], bytes[7]]));
+            let selector_opcode = u16::from_le_bytes([bytes[8], bytes[9]]);
+            self.instruction_selector = selector_opcode & 0x000f;
+            self.opcode = selector_opcode >> 4;
+            self.data_pointer = u32::from(u16::from_le_bytes([bytes[10], bytes[11]]));
+            self.data_selector = u16::from_le_bytes([bytes[12], bytes[13]]);
         } else {
             self.control_word = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as u16;
             self.status_word = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as u16;
             self.load_tag_word(u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as u16);
+            self.instruction_pointer = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
+            let selector_opcode = u32::from_le_bytes(bytes[16..20].try_into().unwrap());
+            self.instruction_selector = selector_opcode as u16;
+            self.opcode = (selector_opcode >> 16) as u16;
+            self.data_pointer = u32::from_le_bytes(bytes[20..24].try_into().unwrap());
+            self.data_selector = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as u16;
         }
         self.top = ((self.status_word >> 11) & 7) as u8;
         Ok(())
@@ -2359,6 +2389,22 @@ impl Cpu {
     ) -> Result<u32, String> {
         let rm = self.decode_modrm(mapped, next, address_override)?;
         let end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+        self.fpu.instruction_pointer = start.wrapping_sub(self.cs_base);
+        self.fpu.instruction_selector = self.cs.selector;
+        self.fpu.opcode = (u16::from(opcode & 7) << 8) | u16::from(rm.reg_field << 3 | rm.rm_reg);
+        self.fpu.data_pointer = if is_mem { rm.offset } else { 0 };
+        self.fpu.data_selector = if is_mem {
+            match self.active_segment_override {
+                Some(0) => self.es.selector,
+                Some(1) => self.cs.selector,
+                Some(2) => self.ss.selector,
+                Some(3) => self.ds.selector,
+                Some(4) => self.fs.selector,
+                Some(5) => self.gs.selector,
+                _ if rm.default_ss => self.ss.selector,
+                _ => self.ds.selector,
+            }
+        } else { 0 };
         let extension = rm.reg_field;
         let is_mem = !rm.is_reg;
         let ea = self.checked_effective_address(&rm, fs_override, 1, false)?;
@@ -8884,6 +8930,24 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.memory.read_slice(0x7fff_ee00, 10).unwrap(), &encoded);
         assert_eq!(cpu.fpu.depth, 0);
+    }
+
+    #[test]
+    fn x87_environment_round_trips_instruction_and_data_pointers() {
+        let mut fpu = FpuState::default();
+        fpu.instruction_pointer = 0x1234_5678;
+        fpu.instruction_selector = 0x08;
+        fpu.opcode = 0x0234;
+        fpu.data_pointer = 0x8765_4321;
+        fpu.data_selector = 0x10;
+        let bytes = fpu.encode_environment(false);
+        let mut restored = FpuState::default();
+        restored.decode_environment(&bytes, false).unwrap();
+        assert_eq!(restored.instruction_pointer, fpu.instruction_pointer);
+        assert_eq!(restored.instruction_selector, fpu.instruction_selector);
+        assert_eq!(restored.opcode, fpu.opcode);
+        assert_eq!(restored.data_pointer, fpu.data_pointer);
+        assert_eq!(restored.data_selector, fpu.data_selector);
     }
 
     #[test]
