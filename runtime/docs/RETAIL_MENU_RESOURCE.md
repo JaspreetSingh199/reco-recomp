@@ -139,3 +139,16 @@ The OpenCode API trace records the executable's menu setup sequence:
 There is an unresolved consistency question: the decoded MYMENU root order is Game, Campaigns, Options, Help. Removing root position 1 should remove Campaigns; the subsequent zero-based GetSubMenu position 2 would then select Help, while command 0x9c4e (Fullscreen) belongs to Options. The trace records API call arguments/return addresses, not provider return values, so it does not prove that the first removal succeeded or that GetSubMenu returned the expected submenu.
 
 Do not silently reorder the resource or change GetSubMenu semantics to compensate. When the PC is available, add temporary result logging for RemoveMenu/GetSubMenu and inspect the resulting root/submenu contents. This may be an original game quirk, a conditional menu path, or a remaining menu-model issue.
+
+
+## Menu mutation diagnostics
+
+The current source has an unresolved retail call-sequence question: `RemoveMenu(root, 1, MF_BYPOSITION)` is followed by `GetSubMenu(root, 2)`, and then a removal of command `0x9c4e` (Fullscreen) from the returned submenu. The static MYMENU tree labels position 2 as Options before mutation, but after a successful removal at root position 1, Help would ordinarily shift to position 2. Do not change ordering or API semantics based on this alone.
+
+`RECOIL_MENU_TRACE=1` now logs:
+- the complete menu tree produced by `LoadMenuA`;
+- the HWND/root menu association from `SetMenu`;
+- each `RemoveMenu` call, caller return address, removed item, and remaining root items;
+- each `GetSubMenu` call, selected root item, returned handle, and returned submenu contents.
+
+The next local trace can determine whether the first removal succeeded, whether the submenu handles are assigned as assumed, and whether the Fullscreen command is actually removed from the Options submenu. These logs are diagnostic only; the provider's menu semantics are unchanged. No compile/test/runtime validation was run for the trace addition.
