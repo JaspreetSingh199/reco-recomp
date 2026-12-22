@@ -204,3 +204,12 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - Near RET and RET imm use SS-checked return-address reads and CS-checked return-target fetch.
 - Test: `popad_and_ret_imm_use_segment_checked_stack_reads`.
 - Remaining stack/direct accesses require a full grep-based audit. Far transfers, all segment overrides, address-size 67/16-bit addressing, precise guest faults and privilege transitions remain incomplete.
+
+## Sixteenth handler-to-Rust comparison slice — segment override/default selection and stack closure
+
+- Internal EH-prolog/provider tail-call return-address reads and POPF/POPFD now use SS-checked `pop32`.
+- 16-bit near RET/RET imm targets use CS cache validation.
+- Added active segment override selection for ES/CS/SS/DS/FS/GS; ModRM uses the override or default DS/SS based on EBP/ESP base selection, including SIB.
+- Moffs uses active override; string source operands honour active override while destinations remain ES.
+- Tests: `ret16_target_uses_cs_cache_limit_and_base`, `segment_override_selects_es_cache_for_modrm_access`, `ebp_based_modrm_defaults_to_ss_segment`.
+- 67/16-bit addressing, opcode-specific special memory paths, non-flat stack semantics, far transfers and architectural faults remain open.
