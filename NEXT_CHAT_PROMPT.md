@@ -5538,3 +5538,11 @@ Do not claim menu boot until those runtime conditions and the visible menu are c
 
 - `b6d63d0b25a842cbd1c1dbac93e04f6cacbf460e` redraws the attached menu after `EndPaint`, so a guest WM_PAINT handler that draws over the primary surface cannot permanently erase the menu strip. `0f3d1479be39b357cbae17e59a0ff7fc538063a7` makes the fallback paint-context cleanup borrow-safe.
 - Menu redraw triggers now cover SetMenu, RemoveMenu, primary DirectDraw surface creation, and EndPaint. This is a pragmatic bridge until a full Win32 non-client painting implementation exists. No compile/test/runtime validation has been performed.
+
+
+## Local compile failure repair — 2026-12-22
+
+- User's first local `cargo test` exposed malformed Rust byte literals in `gdi_draw_text` (`b'\\r'` / `b'\\n'` instead of `b'\r'` / `b'\n'`) and an orphaned duplicate WINMM `timeGetTime` registration block after `register_bootstrap_msvfw32`, which caused the unexpected closing delimiter.
+- `045a69d2c61f39d6869a6f8c425497703ff3ebf9` repairs those exact source issues. The real `register_bootstrap_winmm()` implementation earlier in the file remains intact; only the stray duplicate block was removed.
+- Source re-fetch confirms the GDI byte literals are now single-escape Rust byte characters and the file tail transitions cleanly from `register_bootstrap_msvfw32()` into `register_bootstrap_dsound()`.
+- This fix has not yet been compiled locally. Ask the user to `git pull` and rerun the focused test; do not run CI.
