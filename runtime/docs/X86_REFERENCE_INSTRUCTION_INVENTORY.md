@@ -315,3 +315,10 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - CPL0 check; updates CR0[3:1], preserves other CR0 bits and cannot clear PE once set.
 - Tests: `lmsw_updates_cr0_protection_bits_without_clearing_pe`, `lmsw_memory_operand_updates_cr0`.
 - LGDT/LIDT, CLTS, INVLPG, paging and precise guest privilege exceptions remain open.
+
+## Twenty-ninth handler-to-Rust comparison slice — LAR / LSL / VERR / VERW
+
+- Implemented 0F 02 LAR and 0F 03 LSL with selector lookup through GDT/LDT, bounded descriptor type and privilege checks, ZF success/failure semantics and unchanged destination on failure.
+- Implemented 0F 00 /4 VERR and /5 VERW with readable/writable descriptor checks and privilege rules.
+- Tests: `lar_lsl_load_access_rights_and_effective_limit_from_gdt`, `lar_lsl_clear_zf_and_preserve_destination_for_inaccessible_selector`, `verr_accepts_readable_data_segment_and_verw_requires_writable_data`, `verr_verw_clear_zf_for_inaccessible_and_read_only_selectors`.
+- Remaining: complete descriptor-type/privilege matrix and precise architectural fault delivery; task switching and differential harness remain open.
