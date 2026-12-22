@@ -7058,3 +7058,14 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Verified the test is now present alongside the three other x87 extended/environment tests.
 - Commit: `831f743d`.
 - No Cargo validation run; all four tests remain unexecuted in this session.
+
+### Packed BCD x87 forms and metadata-order correction — 2026-12-22
+
+- Added DF /4 FBLD packed-BCD load and DF /6 FBSTP packed-BCD store for 10-byte operands (18 digits plus sign).
+- Added packed-BCD conversion helpers and signed round-trip test `x87_packed_bcd_load_store_round_trips_signed_value`.
+- Corrected x87 instruction metadata initialization order: establish `is_mem` before recording data pointer/selector.
+- Commits: `6d902637` (packed BCD); `6f3b6951` (metadata initialization ordering).
+- Caveats: invalid BCD nibbles currently ignored; exact invalid-operation/indefinite and masked/unmasked exception semantics are incomplete. Internal x87 registers remain f64, not true 80-bit. Full D8–DF form audit still needed.
+- Updated checklist: segmentation 19/25 (6 left); x87 tracked sub-items 10/10 (0 left in this narrow checklist); integer/system 1/6 (5 left); differential 1/5 (4 left); overall 31/46 (15 left, 67%). Delta +1; overall remaining 16 → 15. Do not interpret x87 checklist completion as full architectural x87 compatibility.
+- No Cargo fmt/test/build executed; no CI triggered. New test remains unverified.
+- Next: resolve packed-BCD invalid digit and overflow semantics; implement actual 80-bit internal precision or explicitly split that into tracked work; continue integer/system opcode comparison and build the executable reference differential runner.
