@@ -92,6 +92,21 @@ set -e token
 
 This polls once and exits. It does not require a task issue and does not run the connectivity probe unless a valid task is present.
 
+## Read-only Bubblewrap runner (initial sandbox layer)
+
+The separate `agent_bridge/sandbox.py` module builds a fixed Bubblewrap invocation for future read-only repository tasks:
+
+- `--unshare-all` creates a private network namespace (no host network sharing).
+- System runtime paths are mounted read-only.
+- The selected Git checkout is mounted read-only at `/workspace`.
+- A private `/tmp` is provided; the host home directory is not mounted.
+- The command must use an absolute executable path and is passed as an argument vector, never through a shell.
+- Startup errors and timeouts fail closed.
+
+This is only a command builder/runner library at this stage. It is not wired into the GitHub worker, has not been run on Bessy, and does not launch OpenCode. Unit tests cover argument construction and validation, but they do not prove kernel namespace or mount enforcement. The next local validation must execute a harmless command (for example `/usr/bin/true` or `/usr/bin/id`) through Bubblewrap and verify that network, home, and write access are unavailable before integrating it into task dispatch.
+
+The first sandbox is intentionally read-only. A separate, explicitly approved writable-worktree policy will be required later; do not change this runner to mount a repository read/write.
+
 ## Task envelope
 
 A supported issue body must contain exactly one envelope:
