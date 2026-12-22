@@ -1010,6 +1010,13 @@ impl Cpu {
         let attributes = gate[5];
         let gate_type = attributes & 0x0f;
         let gate_dpl = (attributes >> 5) & 3;
+        // IDT interrupt/trap gates are system descriptors (S=0).
+        if attributes & 0x10 != 0 {
+            return Err(format!("IDT vector {vector:#04x} has invalid gate S bit (#GP)"));
+        }
+        if selector & !3 == 0 {
+            return Err(format!("IDT vector {vector:#04x} has a null code selector (#GP)"));
+        }
         if attributes & 0x80 == 0 {
             return Err(format!("IDT vector {vector:#04x} gate not present (#NP)"));
         }
@@ -9943,6 +9950,34 @@ mod tests {
         assert_eq!(cpu.memory.read_u32(old_esp - 16).unwrap(), 0x1234);
         assert_eq!(cpu.memory.read_u32(old_esp - 12).unwrap(), mapped.entrypoint_va);
         assert_eq!(cpu.memory.read_u32(old_esp - 8).unwrap(), 0x08);
+    }
+
+    #[test]
+    fn software_interrupt_rejects_null_gate_selector() {
+        let mut mapped = image(&[0xcc]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        let target = mapped.entrypoint_va;
+        let gate = [
+            target as u8, (target >> 8) as u8, 0, 0,
+            0, 0x8e, (target >> 16) as u8, (target >> 24) as u8,
+        ];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        assert!(cpu.step(&mut mapped).unwrap_err().contains("null code selector"));
+    }
+
+    #[test]
+    fn software_interrupt_rejects_gate_with_system_bit_set() {
+        let mut mapped = image(&[0xcc]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        let target = mapped.entrypoint_va;
+        let gate = [
+            target as u8, (target >> 8) as u8, 0x08, 0,
+            0, 0x9e, (target >> 16) as u8, (target >> 24) as u8,
+        ];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        assert!(cpu.step(&mut mapped).unwrap_err().contains("gate S bit"));
     }
 
     #[test]
