@@ -1023,9 +1023,9 @@ impl Cpu {
         let target_cs = self.resolve_code_segment(selector, mapped)?;
         let target = target_cs.check(target_offset, 1, false, true)?;
         let old_flags = self.state.eflags | 0x2;
-        self.push32(old_flags)?;
-        self.push32(u32::from(self.cs.selector))?;
-        self.push32(return_eip)?;
+        self.push(old_flags)?;
+        self.push(u32::from(self.cs.selector))?;
+        self.push(return_eip)?;
         self.cs = target_cs;
         self.state.eip = target;
         self.state.eflags &= !((1 << 8) | (1 << 16));
