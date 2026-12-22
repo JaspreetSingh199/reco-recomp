@@ -5546,3 +5546,14 @@ Do not claim menu boot until those runtime conditions and the visible menu are c
 - `045a69d2c61f39d6869a6f8c425497703ff3ebf9` repairs those exact source issues. The real `register_bootstrap_winmm()` implementation earlier in the file remains intact; only the stray duplicate block was removed.
 - Source re-fetch confirms the GDI byte literals are now single-escape Rust byte characters and the file tail transitions cleanly from `register_bootstrap_msvfw32()` into `register_bootstrap_dsound()`.
 - This fix has not yet been compiled locally. Ask the user to `git pull` and rerun the focused test; do not run CI.
+
+
+## Follow-up local compiler fixes — 2026-12-22
+
+User reran the focused test after `020cada` and exposed six compiler errors:
+- `DdrawTestIo` was private to the sibling `injected_command_tests` module while provider tests referenced it. `dc37532e4496a0734a2aecf918314239487f2587` exposes the existing helper to the parent/descendant test modules and imports it into `tests`; its allocation map is visible for cleanup assertions.
+- `Symbol` lacked equality traits required by forwarder parser tuple assertions. `45bcbf40115f1a1eaa2c6fc320fe5a67f006bee0` derives `PartialEq, Eq`.
+- `mapped` mutable reference was moved when selecting the main-image export registration target. `c27445596afc60b42af428e6d416dfe0c0fc98fa` explicitly reborrows it as `&*mapped`.
+- AVI trace borrowed `stream_type.to_le_bytes()` temporary through `Cow`; `dc37532...` binds the byte array before `from_utf8_lossy`.
+- Remaining reported messages were warnings for duplicate match arms/unreachable patterns and an unused assignment; not compile blockers. These warnings need cleanup only after compilation succeeds.
+- None of these fixes have been compiled. Next ask user to pull and rerun the focused test. Keep CI disabled.
