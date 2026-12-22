@@ -1,19 +1,21 @@
 # Reco Agent Bridge worker (v0.1)
 
-This is the first, deliberately narrow worker. It polls GitHub over outbound HTTPS and supports only a read-only connectivity probe.
+This is a deliberately narrow worker. It polls GitHub over outbound HTTPS and supports two fixed task types: the original connectivity probe and a read-only repository snapshot executed through Bubblewrap.
 
 ## Current safety boundary
 
-- Does not execute issue text or arbitrary commands.
+- Does not execute issue text or arbitrary commands; issue envelopes contain no command or path fields.
 - Does not invoke OpenCode or Ollama.
 - Uses fixed argument-vector subprocess calls; no shell.
+- Runs `readonly_repo_snapshot` Git metadata commands through the verified Bubblewrap runner with a read-only workspace and isolated network.
+- Keeps GitHub polling and report posting outside Bubblewrap; the GitHub token is not passed to sandboxed commands.
 - Does not modify repository files, create commits, or push.
 - Does not inspect Wine prefixes or game assets.
 - Accepts tasks only from the configured GitHub author.
 - Requires an exact versioned JSON task envelope.
 - A claimed task is not automatically retried after a crash; submit a new task ID instead.
 
-This is not yet the full sandbox. The only supported task is read-only, but the worker process itself is not yet confined by bubblewrap. Do not add write-capable task types until the sandbox and approval policy are implemented and tested.
+The worker process itself is not wholly confined: its GitHub relay remains outside Bubblewrap by design. The new `readonly_repo_snapshot` operation is routed through Bubblewrap; the legacy connectivity probe remains unchanged and runs its fixed host diagnostics outside the sandbox. Do not add write-capable task types until a separate writable-worktree sandbox and approval policy are implemented and tested.
 
 ## Requirements
 
@@ -113,11 +115,11 @@ A supported issue body must contain exactly one envelope:
 
 ```text
 <!-- reco-agent-task:v1 -->
-{"schema_version":1,"task":"connectivity_probe","task_id":"bessy-probe-0001"}
+{"schema_version":1,"task":"readonly_repo_snapshot","task_id":"bessy-snapshot-0001"}
 <!-- /reco-agent-task -->
 ```
 
-The worker checks the issue author against `RECO_GITHUB_ALLOWED_AUTHOR`, validates the schema and task ID, records a claim comment, runs the fixed probe, and posts a JSON report. Issue text outside the envelope is ignored. Unknown fields or task types are rejected.
+The worker checks the issue author against `RECO_GITHUB_ALLOWED_AUTHOR`, validates the exact schema and task ID, records a claim comment, dispatches only the named fixed operation, and posts a JSON report. Issue text outside the envelope is ignored. Unknown fields or task types are rejected. `readonly_repo_snapshot` accepts no arguments and runs only fixed Git branch/HEAD/status commands inside Bubblewrap.
 
 ## Report contents
 
@@ -131,9 +133,10 @@ The probe does not use network access except for the worker's GitHub relay calls
 
 ## Validation status
 
-- Worker syntax compilation and the `agent_bridge` unit-test suite have been run locally by the operator and passed.
-- The one-shot GitHub authentication/poll has not yet been run.
-- No live task has been dispatched and no Bessy connectivity report has been received.
+- Previous worker syntax compilation and 11 unit tests passed on Bessy. The newly added sandbox-dispatch tests still require local execution.
+- The live GitHub relay and connectivity probe completed on Bessy.
+- The standalone Bubblewrap runner passed live filesystem, host-home visibility, and network-isolation checks on Bessy.
+- The new `readonly_repo_snapshot` worker integration has been committed but has not yet been tested on Bessy or dispatched through GitHub.
 - The systemd unit is a template; installation and service operation have not yet been verified.
 
 ## Next milestones
