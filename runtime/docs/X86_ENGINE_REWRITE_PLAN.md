@@ -561,3 +561,37 @@ Delta: +3 segmentation checklist items (CS fetch checks, SS-checked POP/POPA/LEA
 | **Overall** | **22** | **43** | **51%** |
 
 Delta this pass: +2 segmentation tasks (all six common segment override selectors and default SS selection for supported 32-bit ModRM/SIB forms); plus completion of remaining identified direct stack-read paths and 16-bit RET CS validation. The percentage is a project checklist estimate only.
+
+
+## Implementation update — 16-bit addressing and same-level far transfers (2026-12-22)
+
+### Changes in this pass
+- Implemented address-size override prefix 67 for 16-bit ModRM effective-address decoding.
+- Implemented the complete 16-bit ModRM addressing matrix:
+  - BX+SI, BX+DI, BP+SI, BP+DI, SI, DI, direct disp16/BP, BX.
+  - Signed disp8 and disp16 handling with 16-bit offset wrap.
+  - Correct DS vs SS default selection for BP-based forms; direct disp16 defaults to DS.
+- Propagated address-size override through all ModRM decode sites, including x87 memory operand decoding and 0F extended opcode operands.
+- Added GDT-backed code-segment resolution with descriptor bounds/type/presence/privilege checks.
+- Implemented same-privilege immediate far CALL (9A), far JMP (EA), far RET (CB) and far RET imm16 (CA), for 16-bit and 32-bit operand-size forms. New CS selector/cache is installed only after target descriptor and offset validation.
+- Added tests for 16-bit BX+SI/BP-based addressing, direct disp16 DS default, code selector validation, far JMP/CALL stack layout and rejection of non-code far-return selectors.
+
+### Remaining limitations
+- Far transfers are same-privilege direct code-segment transfers only. No call gates, task gates, TSS task switch, privilege-level stack switch, conforming-code edge cases beyond current selector validator, or LDT/LDTR.
+- Guest CPU faults are still host-side diagnostic errors, not architecturally delivered #GP/#SS/#NP/#PF with IDT gate dispatch, error codes and fault restart semantics.
+- Segment accessed-bit writes and expand-down segment range checks are not fully modeled; SS non-flat logical stack semantics need broader validation.
+- Some opcode-specific special memory paths may still bypass the common segment resolver and require a complete audit.
+- x87 still stores values as f64. The 80-bit extended format, precise exception/mask/pending behavior and complete D8–DF opcode/form matrix remain unfinished.
+- Integer/system coverage still needs a full pinned-reference audit.
+- There is still no executable adapter that runs the pinned upstream/reference implementation and compares complete CPU snapshots. Existing tests are local regressions, not a differential harness.
+
+### Progress (task checklist only; not x86 compatibility)
+| Workstream | Complete | Planned | Progress |
+|---|---:|---:|---:|
+| Protected-mode segmentation/control transfer | 18 | 24 | 75% |
+| x87 fidelity | 4 | 10 | 40% |
+| Integer/system coverage audit | 1 | 6 | 17% |
+| Differential testing | 1 | 5 | 20% |
+| **Overall** | **24** | **45** | **53%** |
+
+Delta this pass: +2 completed work items (16-bit address-size ModRM matrix; same-privilege far control transfers). Overall checklist moves from 22/43 (51%) to 24/45 (53%). Denominator increased to include the newly tracked far-transfer work. These are engineering checklist estimates, not ISA coverage.
