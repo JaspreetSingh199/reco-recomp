@@ -249,3 +249,23 @@ No local Rust toolchain was available through the GitHub editing session. No car
 
 - Added `operand_override_word_divide_reports_unsigned_and_signed_quotient_overflow` for unsigned quotient > 65535 and signed quotient > 32767. Both cases assert the faulting EIP is unchanged.
 - The F7 word-division tests now include normal signed division, divide-by-zero, and unsigned/signed quotient overflow cases. Still not executed locally.
+
+
+## Implementation log — additional 16-bit integer forms
+
+### INC/DEC register opcodes
+- Added `inc_dec16` and routed `66 40–47` / `66 48–4F` through it.
+- Computes arithmetic at 16-bit width, preserves upper register bits, and preserves CF as required by INC/DEC.
+- Added `operand_override_selects_16_bit_inc_dec_and_preserves_carry`.
+
+### LEA
+- Corrected `66 8D /r` to write a 16-bit effective offset to the destination while preserving the upper 16 register bits.
+- Unprefixed LEA remains 32-bit.
+- Added `operand_override_selects_16_bit_lea_destination`.
+
+### Register/memory ALU forms
+- Corrected the word/dword opcode family `01/03, 09/0B, 11/13, 19/1B, 21/23, 29/2B, 31/33, 39/3B` to dispatch 16-bit operands when `66` is present.
+- Includes ADD, OR, ADC, SBB, AND, SUB, XOR and CMP in both r/m-to-register and register-to-r/m directions.
+- Added `operand_override_selects_16_bit_register_memory_alu_forms` to cover ADD, SUB, CMP and reverse-direction ADD.
+
+Validation remains pending: no local cargo fmt/test/build was run.
