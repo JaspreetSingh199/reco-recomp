@@ -101,3 +101,11 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - Implemented `66 0F AF` with signed 16-bit operands, 16-bit destination write, upper-register preservation and CF/OF overflow.
 - Added `operand_override_selects_16_bit_two_operand_imul`.
 - Immediate forms `69/6B` are covered by the previous batch. This is still selected-form coverage, not a complete IMUL audit.
+
+## Fourth handler-to-Rust comparison slice — F6/F7 arithmetic
+
+- Implemented the 16-bit `66 F7 /0` TEST, `/2` NOT, `/3` NEG, `/4` MUL, `/5` IMUL, `/6` DIV and `/7` IDIV forms.
+- Word MUL/IMUL produce DX:AX; word DIV/IDIV consume DX:AX and write AX:DX. Upper halves of EAX and EDX are preserved.
+- Added divide-zero, quotient overflow and signed i32 MIN / -1 guards for word IDIV.
+- Added a regression test for TEST/NOT/NEG/unsigned MUL/unsigned DIV. Dedicated signed MUL/IDIV and fault tests remain outstanding.
+- This closes selected operand-size gaps only; the full F6/F7 and instruction-set audit remains open.
