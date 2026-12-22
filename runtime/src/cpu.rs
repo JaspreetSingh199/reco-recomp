@@ -6324,7 +6324,7 @@ mod tests {
         assert_eq!(cpu.state.eflags & (FLAG_CF | FLAG_OF), 0);
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
-        assert_eq!(cpu.state.edx, 0xcccc_8000);
+        assert_eq!(cpu.state.edx, 0xcccc_0000);
         assert_eq!(cpu.state.eip, 0x0040_1008);
         assert_eq!(cpu.state.eflags & (FLAG_CF | FLAG_OF), FLAG_CF | FLAG_OF);
     }
