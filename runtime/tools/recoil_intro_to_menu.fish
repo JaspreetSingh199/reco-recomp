@@ -43,20 +43,33 @@ function first_existing_file
     return 1
 end
 
-function first_existing_root
-    for candidate in $argv
-        if test -f "$candidate/Recoil.exe"; and test -d "$candidate/Video"; and test -f "$candidate/Video/zipperlogo.avi"; and test -f "$candidate/Video/intro_01.avi"; and test -f "$candidate/zbd/zrdr.zbd"; and test -d "$candidate/zbd/m1"
+function first_matching_file
+    set -l directory $argv[1]
+    set -l wanted $argv[2]
+    if test -d "$directory"
+        for candidate in (find "$directory" -maxdepth 1 -type f -iname "$wanted" -print 2>/dev/null)
             echo "$candidate"
             return 0
         end
     end
-    # Search likely user workspaces for a complete reconstructed install rather
-    # than selecting the first directory that merely contains Recoil.exe.
-    for search_root in "$HOME/Desktop/HW" "$HOME/Development" "$HOME/Games" "$HOME/Recoil_Extract"
+    return 1
+end
+
+function first_existing_root
+    for candidate in $argv
+        set -l video_dir (find "$candidate" -maxdepth 1 -type d -iname 'video' -print -quit 2>/dev/null)
+        if test -f "$candidate/Recoil.exe"; and test -n "$video_dir"; and test -n (first_matching_file "$video_dir" 'zipperlogo.avi'); and test -n (first_matching_file "$video_dir" 'intro_01.avi'); and test -f "$candidate/zbd/image.zbd"; and test -d "$candidate/zbd/m1"; and test -f "$candidate/zbd/m1/zrdr.zbd"
+            echo "$candidate"
+            return 0
+        end
+    end
+    # Search likely install locations; validate the actual retail layout.
+    for search_root in "$HOME/Games" "$HOME/Desktop/HW" "$HOME/Development" "$HOME/Recoil_Extract"
         if test -d "$search_root"
             for exe in (find "$search_root" -type f -iname 'Recoil.exe' -print 2>/dev/null)
                 set -l candidate (dirname "$exe")
-                if test -d "$candidate/Video"; and test -f "$candidate/Video/zipperlogo.avi"; and test -f "$candidate/Video/intro_01.avi"; and test -f "$candidate/zbd/zrdr.zbd"; and test -d "$candidate/zbd/m1"
+                set -l video_dir (find "$candidate" -maxdepth 1 -type d -iname 'video' -print -quit 2>/dev/null)
+                if test -n "$video_dir"; and test -n (first_matching_file "$video_dir" 'zipperlogo.avi'); and test -n (first_matching_file "$video_dir" 'intro_01.avi'); and test -f "$candidate/zbd/image.zbd"; and test -d "$candidate/zbd/m1"; and test -f "$candidate/zbd/m1/zrdr.zbd"
                     echo "$candidate"
                     return 0
                 end
@@ -65,7 +78,6 @@ function first_existing_root
     end
     return 1
 end
-
 mkdir -p "$OUT"; or fail "cannot create $OUT"
 test -d "$REPO/.git"; or fail "repository not found at $REPO"
 test (git -C "$REPO" branch --show-current) = runtime/v0-bootstrap; or fail "checkout must be runtime/v0-bootstrap; refusing to run on another branch"
@@ -79,7 +91,7 @@ else
         "$HOME/RecoilRetail" \
         "$HOME/Games/Recoil" 2>/dev/null)
 end
-test -n "$GAME"; or fail "could not find a COMPLETE retail game root (Recoil.exe + Video/*.avi + zbd/zrdr.zbd + zbd/m1); set RECOIL_GAME_ROOT to the reconstructed retail game directory"
+test -n "$GAME"; or fail "could not find a COMPLETE retail game root (Recoil.exe + video/*.avi + zbd/image.zbd + zbd/m1/zrdr.zbd); set RECOIL_GAME_ROOT to the reconstructed retail game directory"
 
 if set -q RECOIL_MFC_DLL
     set MFC "$RECOIL_MFC_DLL"
@@ -147,7 +159,7 @@ begin
     echo "MSVCP50=$MSVCP"
     echo "MSVCRT=$CRT"
     echo "INSTRUCTION_LIMIT=$STEPS"
-    for f in "$GAME/Recoil.exe" "$MFC" "$MSVCP" "$CRT" "$GAME/Video/zipperlogo.avi" "$GAME/Video/intro_01.avi" "$GAME/zbd/zrdr.zbd"
+    for f in "$GAME/Recoil.exe" "$MFC" "$MSVCP" "$CRT" "$ZIPPERLOGO" "$INTRO_AVI" "$GAME/zbd/image.zbd" "$GAME/zbd/m1/zrdr.zbd"
         file "$f"
         sha256sum "$f"
     end
