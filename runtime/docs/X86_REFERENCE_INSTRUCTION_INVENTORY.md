@@ -252,3 +252,10 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - FLDENV/FNSTENV now round-trip pointer fields in the supported 16-/32-bit environment layouts; 16-bit layout preserves full CS selector and has no opcode field in this implementation.
 - Tests: `x87_extended80_round_trips_representable_values`, `x87_fld_fstp_extended80_memory_forms`, `x87_environment_round_trips_instruction_and_data_pointers`, `x87_environment_16_bit_layout_preserves_full_code_selector`.
 - Remaining x87 concerns: true 80-bit internal arithmetic, exact FPU pointer update and exception timing, full D8–DF forms and BCD/integer edge cases.
+
+## Twenty-first handler-to-Rust comparison slice — packed BCD x87 forms
+
+- Added DF /4 FBLD and DF /6 FBSTP for 10-byte signed packed BCD.
+- Added packed-BCD conversion helpers and signed round-trip test `x87_packed_bcd_load_store_round_trips_signed_value`.
+- Corrected x87 instruction metadata initialization order (operand classification before data pointer/selector recording).
+- Invalid BCD digit exception behaviour, indefinite result, exact rounding/exception timing and f64-backed precision remain incomplete.
