@@ -7247,3 +7247,15 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Progress: segmentation 24/29 (5 left), x87 12/12 (0), integer/system 11/15 (4), differential 1/5 (4), overall 48/61 (13 left, 79%). Delta +1 completed, +1 planned; remaining 13 → 13.
 - No Cargo fmt/test/build run; no CI triggered. Tests committed but unverified.
 - Next major work remains guest architectural exception delivery, complete task/gate transitions, paging if needed by Recoil, and an executable differential harness against pinned reference vectors. Do not overstate the current 79% checklist as x86 compatibility. Preserve Rust interpreter and current branch.
+
+### IDT software interrupt delivery and IRET — 2026-12-23
+
+- Added `Cpu::deliver_software_interrupt` with 32-bit IDT interrupt/trap gate lookup, IDTR bounds, present checks and software gate DPL validation.
+- Added INT3 (CC), INT imm8 (CD ib), and same-privilege IRET (CF).
+- Interrupt frame: pushes EFLAGS, CS as a full dword slot, then return EIP; interrupt gates clear IF; both gate types clear TF/RF. IRET pops EIP, full-width CS slot and EFLAGS for 32-bit form.
+- Tests already present: `int3_delivers_through_present_32_bit_interrupt_gate_and_iret_returns`, `software_interrupt_rejects_gate_dpl_violation`.
+- Commits: `d55b0cef` (initial helper/tests), `47114c30` (helper), `504fe629` (opcode wiring), `dce11b13` (stack primitive correction). Fresh source fetch confirms helper, opcodes and tests are present.
+- Critical limitation: this is same-privilege software INT/INT3 delivery only. CPU-generated faults (#GP/#NM/etc.) are not routed into the IDT yet. No ring transition, TSS stack switch, call/task gates, hardware task switch, error-code frame, double/triple-fault logic or outer-ring IRET.
+- Paging is still absent (CR3 storage only, no page walker, permission checks or #PF). Runnable differential harness against pinned reference vectors remains unimplemented.
+- Progress tracker expanded to include previously hidden scope: segmentation 24/29 (5 left), x87 12/12 (0), integer/system 11/15 (4), exception delivery 1/5 (4), task/gate transitions 0/4 (4), paging 0/4 (4), differential 1/5 (4), total 49/74 (25 left). Delta +1 completed and +13 planned; remaining 13 → 25 because new categories expose untracked work. This is a checklist, not ISA compatibility.
+- No Cargo fmt/test/build run; tests are committed but unverified. No CI triggered. Next: wire CPU-generated faults to exception entry with architectural error-code rules, then same/outer privilege gate semantics and TSS stack switching. Build a runnable vector harness only after defining stable vector schema and reference provenance. Preserve Rust interpreter and branch.
