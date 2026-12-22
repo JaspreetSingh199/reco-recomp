@@ -6846,3 +6846,6 @@ Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaini
 - Updated rewrite plan and reference inventory.
 - CPU test commit: `a327d52`. The preceding F7 implementation and overflow/test correction commits are `71d0083` and `1956f69`.
 - Tests remain unexecuted; no local cargo validation and no CI. Continue with quotient-overflow and unsigned word-division cases, then full comparison.
+
+- Added `operand_override_word_divide_reports_unsigned_and_signed_quotient_overflow`, covering unsigned quotient 65536 and signed quotient +32768, with faulting EIP unchanged. CPU test commit `15a3923`.
+- Updated rewrite plan and reference inventory. F7 word divide source tests now cover normal signed division, divide-by-zero, and unsigned/signed quotient overflow. None have been executed yet.
