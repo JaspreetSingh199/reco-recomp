@@ -285,3 +285,12 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 
 - SGDT/SIDT now store the legacy 16-bit operand-size pseudo-descriptor as a 16-bit limit and 24-bit base (5 bytes); default 32-bit operand size remains 6 bytes.
 - Added `sgdt_sidt_store_24_bit_base_with_operand_override` to assert exact bytes for both table registers.
+
+## Twenty-sixth handler-to-Rust comparison slice — LDTR and LDT descriptor resolution
+
+- Added LDTR cache state and LLDT (0F 00 /2), SLDT (0F 00 /0).
+- LLDT validates a non-null selector against a present GDT LDT system descriptor; null selector clears LDTR; privilege check requires CPL 0.
+- Shared selector descriptor reader chooses GDT vs LDT by TI and enforces selected table limit.
+- Data and code segment loads now resolve LDT selectors.
+- Tests: `lldt_loads_gdt_ldt_descriptor_and_sldt_stores_selector`, `lldt_null_selector_invalidates_ldtr`, `data_segment_load_resolves_descriptor_from_ldt`.
+- STR/LTR, TSS, task/call gates, precise guest exception delivery and LSS interrupt shadow remain incomplete.
