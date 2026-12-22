@@ -5922,3 +5922,19 @@ This handoff entry records remote source changes only. No local validation or ru
 - Worker report asserts shell was not used, repository was not modified, probe itself did not use network, and Wine prefix was not accessed. Probe duration reported: 1.547 seconds.
 - This is the first verified live relay round trip. It does not establish sandbox isolation: the worker is still not bubblewrap-confined. No write-capable tasks, OpenCode execution, build/test execution, or repository mutation are authorized.
 - Next engineering milestone: implement and test rootless bubblewrap confinement for a dedicated task workspace, with explicit mounts, no network by default, no credentials/home/Wine-prefix exposure, resource/time/output bounds, and fail-closed startup checks. Only after validating the exact sandbox policy should read-only repository investigation tasks be added.
+
+
+### Read-only Bubblewrap runner — initial implementation — 2026-12-22
+
+- Added `agent_bridge/sandbox.py` (commit `8f91c7ab289d88d18ad98d380ce23336141cbba3`) with:
+  - Canonical workspace validation; rejects filesystem root and home as workspace roots.
+  - Requires a Git checkout root when workspace is located under the user's home.
+  - Builds a Bubblewrap argv using `--unshare-all`, `--die-with-parent`, `--new-session`, read-only system mounts, read-only `/workspace`, private `/tmp`, minimal HOME/PATH/LANG environment, and no shell.
+  - Requires an absolute command executable and bounded timeout (1–300 seconds).
+  - Fails closed if bwrap or required host system paths are unavailable.
+- Added `agent_bridge/test_sandbox.py` (commit `a89fcda9cdaeb9f92013c138bfac8aa24adbb2c0`) and corrected its command-tail assertion in `db2daa659357a26ce92251a696a1ea658f1f62f2`.
+- Updated README with scope/limitations in `d7028c02e8604e3613a0308774cedca885da6a33`.
+- Updated design milestone order in `aa45c89d09a0057ad1067c1507cb765ec70e1bc1`.
+- Important: this is only a library and command builder. It is not wired into the worker, has not been executed on Bessy, and does not launch OpenCode. Unit tests have not yet been run after these additions. Do not claim sandbox enforcement.
+- Next Bessy validation: update the separate bridge worktree, run the full unit suite and syntax compilation, then run a harmless fixed command through the sandbox runner. Verify that the process cannot see the host home, cannot access network, and cannot write to the mounted checkout. Capture exact output and exit status. Do not start the systemd service or grant write-capable task types yet.
+- The initial runner intentionally mounts the checkout read-only. OpenCode requires a later, separate design for a disposable writable worktree and a controlled Ollama connection; do not casually enable host networking to make the model endpoint reachable.
