@@ -7910,7 +7910,7 @@ mod tests {
             0xff, 0xff, 0x00, 0x00, 0x34, 0x9a, 0xcf, 0x12,
         ]);
         assert_eq!(descriptor.base, 0x1234_0000);
-        assert_eq!(descriptor.effective_limit, 0x000f_ffff);
+        assert_eq!(descriptor.effective_limit, 0xffff_ffff);
         assert!(descriptor.present());
         assert_eq!(descriptor.dpl(), 0);
         assert!(descriptor.is_code_or_data());
