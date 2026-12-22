@@ -96,10 +96,10 @@ No external implementation code was copied into these runtime changes. Wine's pu
 
 ## Menu-bar framebuffer support
 
-- Added a USER32 `DrawMenuBar` provider. When a window has an attached parsed menu and a primary DirectDraw surface exists, it paints a classic grey non-client menu strip and rasterizes the actual top-level submenu captions through the existing GDI text path. It does not invent menu items; labels come from the guest's loaded PE menu resource and reflect prior `RemoveMenu` mutations.
+- Added a USER32 `DrawMenuBar` provider and automatic redraw on `SetMenu`, `RemoveMenu`, and creation of the primary DirectDraw surface. When a window has an attached parsed menu and a primary surface exists, the runtime paints a grey menu strip and rasterizes actual top-level submenu captions through the existing GDI text path. Labels come from the guest's loaded PE menu resource and reflect menu mutations.
 - The implementation clips to the primary surface, uses the current primary surface pixel format through the existing GDI window-DC conversion, and releases its temporary DC/RECT allocation on completion.
-- Provider registration uses a unique synthetic guest address (`0x7ffe06dc`); this was deliberately moved away from `0x7ffe0288`, which is already the CRT `atoi` provider.
+- Provider registration uses a unique synthetic guest address (`0x7ffe06dc`); this was audited against the existing CRT/GDI/USER32 provider table.
 - Added `draw_menu_bar_rasterizes_attached_menu_captions_into_primary_surface`, a unit test that checks the provider produces framebuffer pixels and releases temporary allocations. Test authored, not executed.
-- This is a narrow USER32 compatibility implementation, not a complete native menu system: popup tracking, mouse interaction, accelerator handling, menu-item owner draw, and full non-client frame rendering remain unsupported. The guest must call `DrawMenuBar` (or otherwise request it) for this provider to run.
+- This is a narrow USER32 compatibility implementation, not a complete native menu system: popup tracking, mouse interaction, accelerator handling, menu-item owner draw, and full non-client frame rendering remain unsupported. The provider is reached through SetMenu/RemoveMenu and primary-surface creation even though the retail executable does not import DrawMenuBar.
 
 - Provider-address audit found that `0x7ffe0684` was already assigned to USER32 `DrawTextA`; `1ed2ab113ba7f49c522e70a1eeab226dc185bc3b` moved `DrawMenuBar` to the unused synthetic address `0x7ffe06dc`. The earlier `0x7ffe0288` choice also collided with CRT `atoi`. The final address was checked against the current `0x7ffe_xxxx` provider table.
