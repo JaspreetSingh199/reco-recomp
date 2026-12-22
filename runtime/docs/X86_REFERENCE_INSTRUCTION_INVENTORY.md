@@ -349,3 +349,10 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - Supports both 32-bit 6-byte and 16-bit 5-byte pseudo-descriptor layouts.
 - Tests: `lgdt_and_lidt_load_32_bit_pseudo_descriptors`, `lgdt_loads_24_bit_base_with_operand_override`, `lgdt_and_lidt_reject_nonzero_privilege_level`.
 - Guest #GP delivery remains a runtime error; task switching and gate semantics remain open.
+
+## Thirty-third handler-to-Rust comparison slice — INVLPG
+
+- Implemented 0F 01 /7 privilege check and memory-only operand validation.
+- Resolves the segmented effective address and applies segment-limit checks; no-op invalidation is appropriate while the runtime has no TLB.
+- Tests: `invlpg_is_accepted_at_ring_zero_with_memory_operand`, `invlpg_rejects_nonzero_privilege_level`, `invlpg_rejects_register_operand`.
+- LGDT/LIDT (0F 01 /2,/3) are also now implemented in the live source; prior tracker counts had not incorporated that concurrent change. See progress reconciliation in the engine plan.
