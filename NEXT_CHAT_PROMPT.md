@@ -7236,3 +7236,14 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 
 
 - Follow-up test-vector correction: changed the CR3-to-EBX ModRM byte from `D8` (EAX) to `D9` (EBX), commit `33eb0f7b`. This fixes the test encoding; no semantic implementation change.
+
+### MOV CR0 paging-transition guard — 2026-12-23
+
+- MOV CR0 write path now rejects PG=1 while PE=0 and rejects PG-bit transitions while paging/page-table walker is unimplemented. This avoids silently accepting a mode the runtime cannot execute.
+- Rejected writes preserve CR0 and EIP.
+- Added tests `mov_cr0_rejects_paging_without_protected_mode` and `mov_cr0_rejects_unimplemented_paging_transition`.
+- Commit: `4b8f0cd0`.
+- This is fail-closed validation, not paging implementation. Page walks, page permissions, #PF delivery, PAE and TLB semantics remain absent.
+- Progress: segmentation 24/29 (5 left), x87 12/12 (0), integer/system 11/15 (4), differential 1/5 (4), overall 48/61 (13 left, 79%). Delta +1 completed, +1 planned; remaining 13 → 13.
+- No Cargo fmt/test/build run; no CI triggered. Tests committed but unverified.
+- Next major work remains guest architectural exception delivery, complete task/gate transitions, paging if needed by Recoil, and an executable differential harness against pinned reference vectors. Do not overstate the current 79% checklist as x86 compatibility. Preserve Rust interpreter and current branch.
