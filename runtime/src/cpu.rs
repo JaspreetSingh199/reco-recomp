@@ -7707,6 +7707,41 @@ mod tests {
     }
 
     #[test]
+    fn operand_override_near_call_and_ret_use_cs_relative_ip_words() {
+        let mut mapped = image(&[
+            0x66, 0xe8, 0x01, 0x00, // call rel16 to offset 0x1005
+            0x90,                   // return address at 0x1004
+            0x66, 0xc3,             // ret16 at 0x1005
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs_base = 0x0040_0000;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eip, 0x0040_1005);
+        assert_eq!(cpu.state.esp, 0x7fff_effe);
+        assert_eq!(cpu.memory.read_slice(cpu.state.esp, 2).unwrap(), &[0x04, 0x10]);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eip, 0x0040_1004);
+        assert_eq!(cpu.state.esp, 0x7fff_f000);
+    }
+
+    #[test]
+    fn operand_override_near_jcc_uses_16_bit_ip_wrap_with_cs_base() {
+        let mut mapped = image(&[
+            0x66, 0x0f, 0x84, 0x01, 0x00, // jz rel16 +1
+            0x90,                         // fallthrough
+            0x90,                         // branch target
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs_base = 0x0040_0000;
+        cpu.state.eflags |= FLAG_ZF;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+    }
+
+    #[test]
     fn stdcall_provider_cleans_its_stack_arguments() {
         let mut mapped = dispatch_image(0x7ffe_0128);
         let mut registry = GuestCallRegistry::new();
