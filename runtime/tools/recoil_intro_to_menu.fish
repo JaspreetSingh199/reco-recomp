@@ -98,6 +98,7 @@ if set -q RECOIL_MFC_DLL
 else
     set MFC (first_existing_file \
         "$HOME/Recoil_Extract/msvc_dlls/mfc42.dll" \
+        "$HOME/Development/recoil-recomp/game/mfc42.dll" \
         "$GAME/system32/mfc42.dll" \
         "$GAME/MFC42.DLL" 2>/dev/null)
 end
@@ -131,6 +132,7 @@ if set -q RECOIL_CRT_DLL
 else
     set CRT (first_existing_file \
         "$HOME/Recoil_Extract/crt_research/Msvc_DLLs/MSVCRT.DLL" \
+        "$HOME/Development/recoil-recomp/game/MSVCRT.DLL" \
         "$GAME/system32/MSVCRT.DLL" \
         "$GAME/MSVCRT.DLL" 2>/dev/null)
 end
