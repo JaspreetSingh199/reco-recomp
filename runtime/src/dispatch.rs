@@ -8324,16 +8324,19 @@ impl GuestCallRegistry {
                 let menu_handle = frame.arguments[0];
                 let item = frame.arguments[1];
                 let flags = frame.arguments[2];
-                let Some(menu) = crt.menus.get_mut(&menu_handle) else {
-                    return Ok(ProviderReturn::U32(0));
-                };
-                let removed_item = if flags & MF_BYPOSITION != 0 {
-                    let index = item as usize;
-                    (index < menu.items.len()).then(|| menu.items.remove(index))
-                } else if let Some(index) = menu.items.iter().position(|entry| entry.id == item) {
-                    Some(menu.items.remove(index))
-                } else {
-                    None
+                let (removed_item, remaining) = {
+                    let Some(menu) = crt.menus.get_mut(&menu_handle) else {
+                        return Ok(ProviderReturn::U32(0));
+                    };
+                    let removed_item = if flags & MF_BYPOSITION != 0 {
+                        let index = item as usize;
+                        (index < menu.items.len()).then(|| menu.items.remove(index))
+                    } else if let Some(index) = menu.items.iter().position(|entry| entry.id == item) {
+                        Some(menu.items.remove(index))
+                    } else {
+                        None
+                    };
+                    (removed_item, menu_snapshot(menu))
                 };
                 let changed = removed_item.is_some();
                 if changed {
@@ -8345,7 +8348,7 @@ impl GuestCallRegistry {
                     eprintln!(
                         "MENU_REMOVE caller={:#010x} menu={menu_handle:#010x} item={item:#010x} flags={flags:#010x} removed={removed_item:?} remaining={}",
                         frame.return_address,
-                        menu_snapshot(menu)
+                        remaining
                     );
                 }
                 Ok(ProviderReturn::U32(u32::from(changed)))
