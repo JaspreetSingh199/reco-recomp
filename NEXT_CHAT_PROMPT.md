@@ -5963,3 +5963,31 @@ Next engineering step:
 3. Test the integrated path locally on Bessy before dispatching a GitHub issue.
 4. Do not start OpenCode, do not mount a writable workspace, do not enable network inside the task sandbox, and do not grant arbitrary-command execution.
 5. After read-only integration is proven, design a separate disposable writable worktree and approval flow. Only then consider a tightly controlled local Ollama connection; do not solve Ollama reachability by sharing the host network.
+
+
+### First Bubblewrap worker dispatch integration — 2026-12-22
+
+Implemented on `infra/reco-agent-bridge`:
+
+- `agent_bridge/worker.py` now imports the tested `run_readonly` runner and supports a second exact task type, `readonly_repo_snapshot`.
+- This task accepts only the existing strict three-field envelope (`schema_version`, `task`, `task_id`). No command, path, shell, environment, timeout, or mount fields are accepted from the issue.
+- Its fixed operation runs only three absolute-path Git commands through Bubblewrap: branch name, HEAD, and short branch/status. Each call has a 15-second timeout and bounded output. Any sandbox error or nonzero command result fails the task.
+- The result records branch, HEAD, status, dirty state, and the fixed sandbox properties.
+- The existing `connectivity_probe` implementation remains unchanged.
+- GitHub polling and comment posting remain in the host-side relay. The token is not passed into `run_readonly`; sandbox commands receive only the runner's minimal environment.
+- `agent_bridge/test_worker.py` adds envelope acceptance/rejection and a mocked dispatch test asserting the exact three fixed commands and their use of `run_readonly`.
+- Documentation updates:
+  - `80d5b55bf3bf2ac37cd38ff24761cae6287613c7` worker integration.
+  - `d53fec2524ec727c3d67d33621a6a91227ca8008` dispatch tests.
+  - `e970bd926f01dc2dc9199cd33f10b428b9276042` README.
+  - `1c7a9caf44a3d1ee109de2e1817769c9cf18bc2a` design doc.
+
+Validation caveat: these commits have not yet been pulled, syntax-checked, or tested on Bessy. The earlier 11/11 test result predates the new worker integration. Do not dispatch a GitHub issue or claim integration success until local validation passes. The standalone Bubblewrap enforcement tests remain valid evidence for the runner itself.
+
+Next Bessy action: fetch/fast-forward `infra/reco-agent-bridge` in `~/Development/reco-agent-bridge`, then run:
+`python3 -m py_compile agent_bridge/*.py`
+and
+`python3 -m unittest discover -s agent_bridge -v`.
+Expected test count is 14 (the prior 11 plus three new worker tests). If imports or assertions fail, fix those first. After tests pass, run the new operation locally by importing `execute_task` and passing a `readonly_repo_snapshot` task against `~/Desktop/HW/reco-recomp`; inspect the JSON result and ensure no host checkout changes. Do not create a GitHub task issue yet.
+
+No OpenCode, Ollama model invocation, writable mount, build/test execution inside the sandbox, network access inside task execution, or arbitrary-command support has been added. Next stage after local validation is one controlled GitHub issue for `readonly_repo_snapshot`; only then plan the separate disposable writable-worktree architecture.
