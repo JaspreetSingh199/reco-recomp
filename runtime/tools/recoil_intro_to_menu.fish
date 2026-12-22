@@ -141,11 +141,14 @@ test -f "$GAME/Recoil.exe"; or fail "missing $GAME/Recoil.exe"
 test -f "$MFC"; or fail "MFC42.DLL not found; set RECOIL_MFC_DLL"
 test -f "$MSVCP"; or fail "MSVCP50.DLL not found; set RECOIL_MSVC_DLL"
 test -f "$CRT"; or fail "retail MSVCRT.DLL not found; set RECOIL_CRT_DLL"
-test -d "$GAME/Video"; or fail "missing Video directory beside Recoil.exe"
-test -f "$GAME/Video/zipperlogo.avi"; or fail "missing Video/zipperlogo.avi"
-test -f "$GAME/Video/intro_01.avi"; or fail "missing Video/intro_01.avi"
-test -f "$GAME/zbd/zrdr.zbd"; or fail "missing root archive zbd/zrdr.zbd"
-test -d "$GAME/zbd/m1"; or fail "missing Mission 1 assets directory zbd/m1"
+set -l VIDEO_DIR (find "$GAME" -maxdepth 1 -type d -iname 'video' -print -quit 2>/dev/null)
+test -n "$VIDEO_DIR"; or fail "missing video/ directory beside Recoil.exe"
+set -l ZIPPERLOGO (first_matching_file "$VIDEO_DIR" 'zipperlogo.avi')
+set -l INTRO_AVI (first_matching_file "$VIDEO_DIR" 'intro_01.avi')
+test -n "$ZIPPERLOGO"; or fail "missing video/zipperlogo.avi"
+test -n "$INTRO_AVI"; or fail "missing video/intro_01.avi"
+test -f "$GAME/zbd/image.zbd"; or fail "missing zbd/image.zbd"
+test -f "$GAME/zbd/m1/zrdr.zbd"; or fail "missing Mission 1 archive zbd/m1/zrdr.zbd"
 
 set -l MESSAGES "$GAME/messages.dll"
 if not test -f "$MESSAGES"
