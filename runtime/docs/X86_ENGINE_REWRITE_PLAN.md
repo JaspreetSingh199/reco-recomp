@@ -246,3 +246,6 @@ No local Rust toolchain was available through the GitHub editing session. No car
 - Added `operand_override_selects_signed_word_imul_and_idiv`: checks signed AX×CX -> DX:AX, CF/OF clear for an in-range product, signed DX:AX / CX quotient and remainder, and EIP progression.
 - Added `operand_override_word_divide_by_zero_is_reported_without_host_panic`: checks a zero divisor returns a guest divide error and leaves EIP at the faulting instruction.
 - These tests are source additions only; they have not been executed.
+
+- Added `operand_override_word_divide_reports_unsigned_and_signed_quotient_overflow` for unsigned quotient > 65535 and signed quotient > 32767. Both cases assert the faulting EIP is unchanged.
+- The F7 word-division tests now include normal signed division, divide-by-zero, and unsigned/signed quotient overflow cases. Still not executed locally.
