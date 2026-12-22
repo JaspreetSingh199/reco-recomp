@@ -2808,8 +2808,7 @@ impl Cpu {
                     let value = self.pop16()?;
                     self.write_reg16(register, value);
                 } else {
-                    let value = self.memory.read_u32(self.state.esp)?;
-                    self.adjust_esp(4)?;
+                    let value = self.pop32()?;
                     self.write_reg32(register, value);
                 }
                 self.state.eip = next;
