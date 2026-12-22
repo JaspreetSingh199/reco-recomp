@@ -394,3 +394,11 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - IDT gate validation now rejects S=1 and null code selectors before descriptor resolution.
 - Tests: `software_interrupt_rejects_null_gate_selector`, `software_interrupt_rejects_gate_with_system_bit_set`.
 - CPU-generated fault routing, privilege transitions/TSS, paging and differential harness remain outstanding.
+
+## Thirty-eighth handler-to-Rust comparison slice — typed #NM delivery
+
+- Added typed `GuestFault::DeviceNotAvailable`; it is not encoded in or inferred from host error strings.
+- `step_inner` now wraps `step_inner_unchecked`, consumes a pending typed fault, and dispatches it through IDT. Non-fault host/runtime errors remain unchanged.
+- x87 CR0.EM/TS checks raise typed #NM and restart at the faulting instruction EIP.
+- Test: `x87_nm_fault_enters_idt_handler_and_preserves_restart_eip`.
+- Remaining fault types (#UD/#GP/#SS/#NP/#PF), privilege-changing gates/TSS, paging and differential runner remain open.
