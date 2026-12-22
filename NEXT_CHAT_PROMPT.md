@@ -7183,3 +7183,12 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Remaining integration: CR0.TS must trigger guest #NM on x87/MMX/SSE use; privilege faults still need architectural exception delivery.
 - Updated tracker: segmentation 24/29 (5 left), x87 tracked subset 11/11 (0 left), integer/system 6/10 (4 left), differential 1/5 (4 left), overall 42/55 (13 left, 76%). Delta +1 completed, +1 planned; remaining 13 → 13.
 - No Cargo fmt/test/build run; no CI triggered. Tests committed but unverified. Continue reference-driven system instruction work and executable differential harness, retaining the Rust interpreter.
+
+### CR0.EM / CR0.TS x87 #NM gating — 2026-12-22
+
+- Added pre-dispatch guard for x87 D8-DF instructions: CR0.EM (bit 2) or CR0.TS (bit 3) set returns a #NM-style runtime error before FPU mutation or EIP advance.
+- Added tests `x87_instruction_raises_nm_when_cr0_ts_is_set` and `x87_instruction_raises_nm_when_cr0_em_is_set`, asserting error, unchanged FPU state and unchanged EIP.
+- Commit: `ad7ac9cf`.
+- Limitation: #NM is not yet delivered through guest IDT; this is a host error boundary. MMX/SSE are not covered; CR0/CR4 feature interactions need more work.
+- Updated tracker: segmentation 24/29 (5 left), x87 tracked subset 12/12 (0 left), integer/system 6/10 (4 left), differential 1/5 (4 left), overall 43/56 (13 left, 77%). Delta +1 completed, +1 planned; remaining 13 → 13.
+- No Cargo fmt/test/build run; no CI triggered. Tests committed but unverified. Next priority: architectural exception delivery and executable differential harness; continue integer/system and descriptor semantics with pinned reference vectors. Keep Rust interpreter architecture.
