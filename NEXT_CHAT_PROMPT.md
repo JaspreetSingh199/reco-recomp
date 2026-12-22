@@ -5495,3 +5495,12 @@ Do not claim menu boot until those runtime conditions and the visible menu are c
 - `9ab38295c0caae31128d1524b2b0cc28874af323` simplifies the new enqueue stack diagnostic to ordinary Rust `Debug` formatting; no runtime behavior changed.
 
 - `740f1d522f06c2fbd43d2843bc6ffbe571b206ae` adds a focused USER32 menu-model regression test: `RemoveMenu(root, 1, MF_BYPOSITION)` shifts subsequent root positions, `GetSubMenu(root, 1)` resolves Options, `GetSubMenu(root, 2)` resolves Help, and the detached Campaigns submenu handle remains valid. This documents standard Win32 behavior; it does not resolve the observed retail call-sequence mismatch. Test is authored, not executed.
+
+
+## Visible-frame capture handoff — 2026-12-22
+
+- `3a0c1efb19a059ea0897aef7335f1d8af3094827` makes the primary DirectDraw framebuffer dump destination configurable with `RECOIL_FRAMEBUFFER_OUT`; default remains `/tmp/recoil-frame.ppm`. The output is the runtime's raw framebuffer capture, not a synthesized UI. This makes it possible to preserve multiple actual probe frames instead of overwriting one fixed path.
+- `46ec8b18ae4bd1def27641a7072dc6335737bebf` documents the environment variable and warns that a non-black pixel count alone is not proof of menu rendering.
+- The uploaded retail `Recoil.exe` contains a named `GAMEBMP` bitmap resource at 640x480 (8bpp), and a named `MYMENU` menu resource. The menu resource parses to Game / Campaigns / Options / Help; Game contains Start (command 0x68), Campaigns contains C1–C6 and Use ZBD Files/Use ZBD Textures, and Options contains display/audio toggles. This is direct retail-resource evidence, not runtime proof. A static composite made from these resources must be labeled as a resource preview, never as a recomp screenshot.
+- Python execution can access the uploaded retail assets, but the local shell/container and Rust toolchain are not available in this session. No compile, unit tests, boot-probe execution, or real framebuffer screenshot was produced. Do not imply otherwise.
+- Next priority remains: obtain a real `boot-probe` framebuffer after the AVI failure path naturally enqueues `0x004f3e70`; inspect `SCREEN_EVENT_ENQUEUE_ENTER`, `SCREEN_DISPATCH_EVENT`, selection acceptance/store, and the framebuffer. If a runtime attempt is not possible, continue source-level work and clearly label any resource-based image as static.
