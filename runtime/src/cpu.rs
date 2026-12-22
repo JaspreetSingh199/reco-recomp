@@ -782,7 +782,8 @@ impl Cpu {
             .esp
             .checked_sub(4)
             .ok_or("guest stack underflow")?;
-        self.memory.write_u32(address, value)?;
+        let linear = self.ss.check(address, 4, true, false)?;
+        self.memory.write_u32(linear, value)?;
         self.state.esp = address;
         self.stack_words.push(value);
         Ok(())
@@ -795,16 +796,18 @@ impl Cpu {
             .esp
             .checked_sub(2)
             .ok_or("guest stack underflow")?;
-        self.memory.write_slice(address, &value.to_le_bytes())?;
+        let linear = self.ss.check(address, 2, true, false)?;
+        self.memory.write_slice(linear, &value.to_le_bytes())?;
         self.state.esp = address;
         Ok(())
     }
 
     /// Pops a 16-bit stack value and advances the 32-bit stack pointer by two.
     fn pop16(&mut self) -> Result<u16, String> {
+        let linear = self.ss.check(self.state.esp, 2, false, false)?;
         let value = u16::from_le_bytes(
             self.memory
-                .read_slice(self.state.esp, 2)?
+                .read_slice(linear, 2)?
                 .try_into()
                 .expect("two-byte stack read"),
         );
@@ -8346,6 +8349,26 @@ mod tests {
         cpu.state.eax = 0x10;
         let error = cpu.run(&mut mapped, 1).unwrap_err();
         assert!(error.contains("GDT selector exceeds GDTR limit"));
+    }
+
+    #[test]
+    fn push_and_pop16_obey_ss_segment_limit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.ss.descriptor.effective_limit = 0x100;
+        cpu.state.esp = 0x7fff_f000;
+        let error = cpu.push16(0x1234).unwrap_err();
+        assert!(error.contains("segment limit violation"));
+        cpu.state.esp = 0x80;
+        assert!(cpu.pop16().is_err());
+    }
+
+    #[test]
+    fn unsupported_segment_override_is_not_silently_ignored() {
+        let mut mapped = image(&[0x26, 0x8b, 0x00]); // ES override MOV EAX,[EAX]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let error = cpu.step(&mut mapped).unwrap_err();
+        assert!(error.contains("segment override"));
     }
 
     #[test]
