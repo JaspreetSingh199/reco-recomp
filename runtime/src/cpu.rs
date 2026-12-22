@@ -6458,6 +6458,45 @@ mod tests {
     }
 
     #[test]
+    fn operand_override_selects_signed_word_imul_and_idiv() {
+        let mut mapped = image(&[
+            0x66, 0xf7, 0xe9, // imul cx (AX * CX -> DX:AX)
+            0x66, 0xf7, 0xf9, // idiv cx (DX:AX / CX -> AX, DX)
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0xaaaa_fffe; // AX = -2
+        cpu.state.ecx = 0xbbbb_0003; // CX = 3
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xaaaa_fffa); // AX = -6
+        assert_eq!(cpu.state.edx as u16, 0xffff); // DX = -1
+        assert_eq!(cpu.state.eflags & (FLAG_CF | FLAG_OF), 0);
+        assert_eq!(cpu.state.eip, 0x0040_1003);
+
+        cpu.state.eax = (cpu.state.eax & 0xffff_0000) | 0xfff4; // AX = -12
+        cpu.state.edx = (cpu.state.edx & 0xffff_0000) | 0xffff; // DX:AX = -12
+        cpu.state.ecx = (cpu.state.ecx & 0xffff_0000) | 0xfffd; // CX = -3
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax as u16, 4); // quotient
+        assert_eq!(cpu.state.edx as u16, 0); // remainder
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+    }
+
+    #[test]
+    fn operand_override_word_divide_by_zero_is_reported_without_host_panic() {
+        let mut mapped = image(&[0x66, 0xf7, 0xf1]); // idiv cx
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5678;
+        cpu.state.edx = 0x9abc_def0;
+        cpu.state.ecx = 0;
+
+        let error = cpu.run(&mut mapped, 1).unwrap_err();
+        assert!(error.contains("divide error"));
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+    }
+
+    #[test]
     fn sahf_lahf_and_direction_flag_instructions_match_x86_semantics() {
         let mut mapped = image(&[0x9e, 0x9f, 0xfc, 0xfd]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
