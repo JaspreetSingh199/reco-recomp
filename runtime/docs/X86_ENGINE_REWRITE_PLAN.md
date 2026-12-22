@@ -1029,3 +1029,29 @@ Delta: +1 completed integer/system correctness task (LMSW PE semantics); planned
 | **Overall** | **44** | **57** | **13** |
 
 Delta: +1 completed system-instruction task (LGDT/LIDT); planned +1, remaining **13 → 13**. Checklist is not ISA compatibility.
+
+
+## Implementation update — INVLPG and progress reconciliation (2026-12-23)
+
+- Implemented the CPL0 and memory-operand checks for 0F 01 /7 INVLPG.
+- Evaluates the segmented effective address, including segment-limit validation.
+- Since this interpreter has no TLB and translates guest memory directly, a valid INVLPG is correctly a no-op for the current memory model; it still advances EIP.
+- Rejects nonzero-CPL execution and register operands.
+- Added tests for ring-0 memory operand, nonzero-CPL rejection and register-operand rejection.
+
+### Progress reconciliation
+The preceding LGDT/LIDT implementation was present in the live source and documented in this file, but its appended tracker still showed the pre-LGDT totals. Count LGDT/LIDT and INVLPG as two completed system-instruction tasks:
+
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 24 | 29 | 5 |
+| x87 tracked subset | 12 | 12 | 0 |
+| Integer/system coverage | 9 | 13 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **46** | **59** | **13** |
+
+Delta this pass: +1 completed task (INVLPG). Reconciliation adds the previously uncounted LGDT/LIDT task too. Across the two latest system-instruction changes: +2 completed, +2 planned, remaining **13 → 13**. This checklist is not an ISA compatibility percentage.
+
+### Limits
+- INVLPG has no actual translation-cache side effect because no TLB exists in this runtime yet.
+- Privilege faults remain host-side errors, not guest #GP delivery through IDT.
