@@ -2229,6 +2229,7 @@ impl Cpu {
         next: u32,
         fs_override: bool,
         start: u32,
+        address_override: bool,
     ) -> Result<u32, String> {
         let rm = self.decode_modrm(mapped, next, address_override)?;
         let end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
@@ -2933,7 +2934,7 @@ impl Cpu {
                 self.state.eip = next;
             }
             0x88 => {
-                let rm = self.decode_modrm(mapped, next)?;
+                let rm = self.decode_modrm(mapped, next, address_override)?;
                 let value = self.read_reg8(rm.reg_field);
                 self.write_rm8(mapped, &rm, fs_override, value)?;
                 self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
@@ -3592,7 +3593,7 @@ impl Cpu {
                 self.state.eip = next;
             }
             0xd8..=0xdf => {
-                let end = self.exec_fpu(mapped, opcode, next, fs_override, start)?;
+                let end = self.exec_fpu(mapped, opcode, next, fs_override, start, address_override)?;
                 self.state.eip = end;
             }
             0x80 => {
@@ -4047,7 +4048,7 @@ impl Cpu {
                     0x1f => {
                         // Multi-byte NOP uses a ModRM/SIB/displacement encoding but has no side effects.
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
-                        let rm = self.decode_modrm(mapped, operand_start)?;
+                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         if rm.reg_field != 0 {
                             return unsupported(start, opcode);
                         }
