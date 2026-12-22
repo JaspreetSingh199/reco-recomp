@@ -828,3 +828,27 @@ Delta: +1 completed small task (16-bit SGDT/SIDT descriptor layout); total tasks
 | **Overall** | **37** | **50** | **13** |
 
 Delta: +2 completed small tasks (LDTR state + LLDT/SLDT; active-LDT descriptor lookup for segment/code selectors). Planned denominator increased by two to explicitly track these previously implicit requirements; remaining count stays **13 → 13**.
+
+
+## Implementation update — LTR / STR task-register state (2026-12-22)
+
+- Added TR cache state (selector, base, limit, valid).
+- Implemented LTR (0F 00 /3): CPL0-only, non-null GDT selector, available 16-/32-bit TSS descriptor validation, presence check, descriptor busy-bit update and TR cache load.
+- Implemented STR (0F 00 /1) to register and memory destinations.
+- Added tests for successful 32-bit TSS load and busy-bit transition, STR selector store, and rejection of an already-busy TSS descriptor.
+
+### Limits
+- This does not implement hardware task switching, task gates, nested-task flag semantics, TSS backlink handling, privilege-level stack switching, I/O bitmap checks or interrupt/exception entry through a TSS.
+- 16-bit TSS descriptor load is accepted, but full 16-bit task-state layout and switching are not implemented.
+- Guest #GP/#NP delivery remains represented by runtime errors.
+
+### Progress (stable small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Segmentation/control transfers | 24 | 29 | 5 |
+| x87 tracked subset | 11 | 11 | 0 |
+| Integer/system coverage | 2 | 6 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **38** | **51** | **13** |
+
+Delta: +1 completed task (TR state + LTR/STR); denominator expanded by one to explicitly track task-register load/store separately from LDTR. Overall remaining stays **13 → 13**.
