@@ -625,3 +625,32 @@ Delta this pass: +2 completed work items (16-bit address-size ModRM matrix; same
 | **Overall** | **25** | **46** | **54%** |
 
 Delta this pass: +1 completed work item (expand-down bounds plus descriptor accessed-bit side effects). Overall moves from 24/45 (53%) to 25/46 (54%). Checklist estimate only; not ISA coverage or runtime validation.
+
+
+## Implementation update — x87 environment control/status/tag save and restore (2026-12-22)
+
+### Changes
+- Added x87 environment tag-word decoding into physical register tags and recomputed stack depth.
+- Added 14-byte (16-bit operand-size) and 28-byte (32-bit operand-size) environment layouts for the currently modelled control word, status word and tag word fields.
+- Implemented D9 /4 FLDENV and D9 /6 FNSTENV.
+- FNSTENV applies the architectural post-store exception-mask side effect by setting all six exception-mask bits in the control word.
+- Routed environment reads/writes through mapped guest-memory helpers, so both mapped image memory and runtime-owned guest regions are supported.
+- Added tests for save/restore of control/status/tag state and 14-byte layout.
+
+### Explicit limitations
+- Instruction pointer, code selector, opcode, data pointer and data selector environment fields are currently stored as zero by FNSTENV and ignored by FLDENV. They are not yet tracked in FpuState.
+- 80-bit extended register precision and true 80-bit load/store conversion remain unimplemented; registers remain f64.
+- Pending/unmasked x87 exception delivery and exact deferred exception behaviour remain incomplete.
+- The remaining D8–DF memory/register forms still require a reference-driven audit.
+- This is partial environment support, not complete x87 environment compatibility.
+
+### Progress (small-task checklist; not ISA coverage)
+| Workstream | Complete | Planned | Progress |
+|---|---:|---:|---:|
+| Segmentation/control transfers | 19 | 25 | 76% |
+| x87 fidelity | 6 | 12 | 50% |
+| Integer/system coverage | 1 | 6 | 17% |
+| Differential testing | 1 | 5 | 20% |
+| **Overall** | **27** | **48** | **56%** |
+
+Delta: +2 small tasks (D9 FLDENV/FNSTENV control/status/tag support; 16-/32-bit environment layout handling with regression coverage). x87 remaining decreases 6 → 6? This denominator was expanded from 10 to 12, so use remaining 6 in this expanded plan. Overall remaining 21 → 21 because two newly scoped x87 layout tasks were added and completed in this pass; completed count +2. This checklist is intentionally explicit and not an instruction coverage metric.
