@@ -6939,3 +6939,15 @@ Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaini
 - Revised checklist (not instruction coverage): segmentation 5/12=42%, x87 4/10=40%, integer/system 1/6=17%, differential 1/5=20%; aggregate 11/33=33%.
 - No cargo fmt/test/build or CI. New test is unexecuted.
 - Next required implementation: route every CPU memory/fetch access through selected segment cache with correct default-segment selection and explicit override; implement MOV Sreg and descriptor lookup; add fault state; then far transfers. x87 still requires extended precision and full form audit. Differential runner still needs a real pinned reference executable adapter and full state snapshot comparison.
+
+### Segment-cache integration and MOV Sreg — 2026-12-22
+
+- Common ModRM read/write helpers (8/16/32-bit) now route through DS or FS segment-cache checks; FS cache carries TEB base.
+- Added 8C MOV r/m16,Sreg and 8E MOV Sreg,r/m16 for ES/SS/DS/FS/GS. MOV CS is rejected.
+- Added GDTR-backed GDT descriptor lookup, selector bounds checks, descriptor decode and privilege/presence/type validation. LDT selector use fails closed (LDTR not modelled).
+- Tests: `mov_ds_from_gdt_selector_loads_descriptor_cache`, `mov_ds_rejects_selector_outside_gdt_limit`, `modrm_memory_reads_and_writes_use_segment_cache_limits`.
+- Commits: `cb385eb` (DS/FS checked ModRM paths), `cb601af` (x87 segment width decoupling), `716b6c0` (MOV Sreg + GDT lookup).
+- **Still incomplete:** default SS selection for EBP/ESP operands; ES/CS/SS/GS overrides; stack, direct moffs, strings and fetch integration; precise guest segment exceptions; MOV SS interrupt shadow; far transfers, call gates, LDT and privilege transitions.
+- Updated task checklist: segmentation 7/14=50%, x87 4/10=40%, integer/system 1/6=17%, differential 1/5=20%; total 13/35=37%. This is checklist completion, not x86 compatibility.
+- No cargo fmt/test/build or CI. Added tests are unexecuted.
+- Next: complete all segment override/default segment rules and route every memory class through segment checks; then add guest exception delivery and far transfers. Continue x87 extended precision/form audit, integer/system inventory and external reference differential harness.
