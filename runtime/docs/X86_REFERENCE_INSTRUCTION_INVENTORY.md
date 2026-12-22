@@ -109,3 +109,9 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - Added divide-zero, quotient overflow and signed i32 MIN / -1 guards for word IDIV.
 - Added a regression test for TEST/NOT/NEG/unsigned MUL/unsigned DIV. Dedicated signed MUL/IDIV and fault tests remain outstanding.
 - This closes selected operand-size gaps only; the full F6/F7 and instruction-set audit remains open.
+
+### F6/F7 test expansion
+
+- Added signed word IMUL and IDIV regression coverage, including DX:AX dividend, quotient/remainder and EIP.
+- Added a divide-by-zero test asserting the guest fault is returned without advancing EIP.
+- The full family remains unvalidated until the Rust test suite is actually run.
