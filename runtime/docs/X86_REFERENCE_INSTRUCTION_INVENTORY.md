@@ -322,3 +322,9 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - Implemented 0F 00 /4 VERR and /5 VERW with readable/writable descriptor checks and privilege rules.
 - Tests: `lar_lsl_load_access_rights_and_effective_limit_from_gdt`, `lar_lsl_clear_zf_and_preserve_destination_for_inaccessible_selector`, `verr_accepts_readable_data_segment_and_verw_requires_writable_data`, `verr_verw_clear_zf_for_inaccessible_and_read_only_selectors`.
 - Remaining: complete descriptor-type/privilege matrix and precise architectural fault delivery; task switching and differential harness remain open.
+
+## Thirtieth handler-to-Rust comparison slice — CLTS
+
+- Implemented 0F 06 CLTS, CPL0-only; clears CR0.TS and advances EIP.
+- Added `clts_clears_task_switched_bit_at_ring_zero` and `clts_rejects_nonzero_privilege_level`.
+- Remaining integration: connect CR0.TS to guest #NM behavior on x87/MMX/SSE use and deliver #GP architecturally.
