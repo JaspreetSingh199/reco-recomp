@@ -838,7 +838,7 @@ pub /// Typed architectural faults raised by guest instruction semantics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GuestFault {
     InvalidOpcode,
-    GeneralProtection(Option<u32>),
+    GeneralProtection(u32),
     DeviceNotAvailable,
 }
 impl GuestFault {
@@ -851,7 +851,7 @@ impl GuestFault {
     }
     fn error_code(self) -> Option<u32> {
         match self {
-            Self::GeneralProtection(code) => code,
+            Self::GeneralProtection(code) => Some(code),
             Self::InvalidOpcode | Self::DeviceNotAvailable => None,
         }
     }
@@ -4654,7 +4654,7 @@ impl Cpu {
                             }
                             6 => {
                                 if (self.cs.selector & 3) != 0 {
-                                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(None));
+                                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
                                     return Err(format!("privileged LMSW raised #GP at {start:#010x}"));
                                 }
                                 let source = if rm.is_reg {
