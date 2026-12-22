@@ -1269,7 +1269,7 @@ impl Cpu {
         }
     }
 
-    fn decode_modrm(&self, mapped: &MappedImage, start: u32) -> Result<DecodedRm, String> {
+    fn decode_modrm(&self, mapped: &MappedImage, start: u32, address_override: bool) -> Result<DecodedRm, String> {
         let mut cursor = start;
         let modrm = self.fetch_u8(mapped, cursor)?;
         cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
@@ -1288,7 +1288,40 @@ impl Cpu {
         }
         let mut offset: u32 = 0;
         let mut default_ss = false;
-        if rm == 4 {
+        if address_override {
+            let bx = u32::from(self.read_reg16(3));
+            let bp = u32::from(self.read_reg16(5));
+            let si = u32::from(self.read_reg16(6));
+            let di = u32::from(self.read_reg16(7));
+            let base = match rm {
+                0 => bx.wrapping_add(si),
+                1 => bx.wrapping_add(di),
+                2 => bp.wrapping_add(si),
+                3 => bp.wrapping_add(di),
+                4 => si,
+                5 => di,
+                6 if mode == 0 => 0,
+                6 => bp,
+                7 => bx,
+                _ => unreachable!(),
+            };
+            default_ss = matches!(rm, 2 | 3) || (rm == 6 && mode != 0);
+            offset = match mode {
+                0 if rm == 6 => u32::from(self.fetch_u16(mapped, cursor)?),
+                0 => base,
+                1 => {
+                    let disp = self.fetch_u8(mapped, cursor)? as i8 as i16 as u16;
+                    cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+                    base.wrapping_add(u32::from(disp))
+                }
+                2 => {
+                    let disp = self.fetch_u16(mapped, cursor)? as i16 as i32 as u16;
+                    cursor = cursor.checked_add(2).ok_or("EIP overflow")?;
+                    base.wrapping_add(u32::from(disp))
+                }
+                _ => unreachable!(),
+            } & 0xffff;
+        } else if rm == 4 {
             let sib = self.fetch_u8(mapped, cursor)?;
             cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
             let scale = sib >> 6;
@@ -2170,7 +2203,7 @@ impl Cpu {
         fs_override: bool,
         start: u32,
     ) -> Result<u32, String> {
-        let rm = self.decode_modrm(mapped, next)?;
+        let rm = self.decode_modrm(mapped, next, address_override)?;
         let end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
         let extension = rm.reg_field;
         let is_mem = !rm.is_reg;
@@ -2720,6 +2753,7 @@ impl Cpu {
         let mut fs_override = false;
         let mut operand_override = false;
         let mut rep_prefix: Option<u8> = None;
+        let mut address_override = false;
         let mut last_prefix: Option<u8> = None;
         for _ in 0..8 {
             let byte = self.fetch_u8(mapped, cursor)?;
@@ -2735,6 +2769,11 @@ impl Cpu {
                         _ => unreachable!(),
                     });
                     fs_override = byte == 0x64;
+                    last_prefix = Some(byte);
+                    cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+                }
+                0x67 => {
+                    address_override = true;
                     last_prefix = Some(byte);
                     cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
                 }
@@ -8441,6 +8480,36 @@ mod tests {
         cpu.state.ebp = 0x20;
         let error = cpu.step(&mut mapped).unwrap_err();
         assert!(error.contains("segment limit violation"));
+    }
+
+    #[test]
+    fn address_size_override_decodes_16_bit_bx_si_and_bp_forms() {
+        let mut mapped = image(&[0x67, 0x8b, 0x00]); // mov eax,[bx+si]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.write_reg16(3, 0x100);
+        cpu.write_reg16(6, 0x20);
+        cpu.memory.write_u32(0x120, 0x1234_5678).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+
+        let mut mapped = image(&[0x67, 0x8b, 0x46, 0x00]); // mov eax,[bp+0]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.ss.descriptor.effective_limit = 0x100;
+        cpu.ds.descriptor.effective_limit = 0xffff;
+        cpu.write_reg16(5, 0x120);
+        let error = cpu.step(&mut mapped).unwrap_err();
+        assert!(error.contains("segment limit violation"));
+    }
+
+    #[test]
+    fn address_size_override_direct_disp16_uses_ds_not_ss() {
+        let mut mapped = image(&[0x67, 0x8b, 0x06, 0x20, 0x00]); // mov eax,[0x20]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.ds.descriptor.effective_limit = 0x100;
+        cpu.ss.descriptor.effective_limit = 0x10;
+        cpu.memory.write_u32(0x20, 0xaabb_ccdd).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0xaabb_ccdd);
     }
 
     #[test]
