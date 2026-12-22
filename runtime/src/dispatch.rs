@@ -16059,6 +16059,54 @@ mod tests {
     }
 
     #[test]
+    fn remove_menu_by_position_shifts_later_submenu_indices_without_destroying_handles() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let mut crt = CrtState::default();
+        let root = 0x7200_0100;
+        let game = 0x7200_0104;
+        let campaigns = 0x7200_0108;
+        let options = 0x7200_010c;
+        let help = 0x7200_0110;
+        for handle in [game, campaigns, options, help] {
+            crt.menus.insert(handle, Menu { items: Vec::new() });
+        }
+        crt.menus.insert(
+            root,
+            Menu {
+                items: vec![
+                    MenuItem { id: u32::MAX, flags: 0, submenu: Some(game), text: "Game".into() },
+                    MenuItem { id: u32::MAX, flags: 0, submenu: Some(campaigns), text: "Campaigns".into() },
+                    MenuItem { id: u32::MAX, flags: 0, submenu: Some(options), text: "Options".into() },
+                    MenuItem { id: u32::MAX, flags: 0, submenu: Some(help), text: "Help".into() },
+                ],
+            },
+        );
+        let frame = |arguments: Vec<u32>| GuestCallFrame {
+            return_address: 0x0040_3040,
+            ecx: 0,
+            argument_base: 0,
+            arguments,
+        };
+        let remove = ImportIdentity::new("USER32.dll", ImportSymbol::Name("RemoveMenu".into()));
+        let get_sub = ImportIdentity::new("USER32.dll", ImportSymbol::Name("GetSubMenu".into()));
+
+        assert_eq!(
+            registry.invoke(&remove, 0x7ffe_0280, &frame(vec![root, 1, MF_BYPOSITION]), &mut crt),
+            Ok(ProviderReturn::U32(1))
+        );
+        assert_eq!(
+            registry.invoke(&get_sub, 0x7ffe_0284, &frame(vec![root, 1]), &mut crt),
+            Ok(ProviderReturn::U32(options))
+        );
+        assert_eq!(
+            registry.invoke(&get_sub, 0x7ffe_0284, &frame(vec![root, 2]), &mut crt),
+            Ok(ProviderReturn::U32(help))
+        );
+        assert!(crt.menus.contains_key(&campaigns));
+    }
+
+    #[test]
     fn writable_asset_opens_are_redirected_to_runtime_filesystem() {
         let unique = format!(
             "recoil_asset_write_test_{}_{}",
