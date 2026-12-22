@@ -2048,6 +2048,7 @@ impl Cpu {
                             let physical0 = self.fpu.st_index(0)?;
                             let physicali = self.fpu.st_index(index)?;
                             self.fpu.regs.swap(physical0, physicali);
+                            self.fpu.tags.swap(physical0, physicali);
                         }
                         0xd0 => { /* FNOP */ }
                         0xe0 => self.fpu.set(0, -self.fpu.get(0)?)?,
@@ -2072,6 +2073,21 @@ impl Cpu {
                         0xec => self.fpu.push(std::f64::consts::LOG10_2)?,
                         0xed => self.fpu.push(std::f64::consts::LN_2)?,
                         0xee => self.fpu.push(0.0)?,
+                        0xe5 => {
+                            // FXAM: classify ST(0) into C3/C2/C0.
+                            let value = self.fpu.get(0)?;
+                            self.fpu.status_word &= !((1 << 8) | (1 << 9) | (1 << 10) | (1 << 14));
+                            let tag = FpuTag::classify(value);
+                            match tag {
+                                FpuTag::Zero => self.fpu.status_word |= 1 << 14,
+                                FpuTag::Special => self.fpu.status_word |= (1 << 8) | (1 << 10),
+                                FpuTag::Valid => self.fpu.status_word |= 1 << 8,
+                                FpuTag::Empty => self.fpu.status_word |= (1 << 8) | (1 << 9),
+                            }
+                            if value.is_sign_negative() {
+                                self.fpu.status_word |= 1 << 9;
+                            }
+                        }
                         0xf0 => {
                             let x = self.fpu.get(0)?;
                             self.fpu.set(0, (2.0_f64).powf(x) - 1.0)?;
@@ -2221,7 +2237,19 @@ impl Cpu {
                 }
             }
             0xdb | 0xdf => {
-                if is_mem {
+                if !is_mem && opcode == 0xdb && rm.reg_field == 4 && rm.rm_reg == 3 {
+                    // FNINIT resets x87 state without waiting for pending exceptions.
+                    self.fpu = FpuState::default();
+                    Ok(end)
+                } else if !is_mem && opcode == 0xdb && rm.reg_field == 4 && rm.rm_reg == 2 {
+                    // FNCLEX clears exception flags and summary status.
+                    self.fpu.status_word &= !0x80ff;
+                    Ok(end)
+                } else if !is_mem && opcode == 0xdf && rm.reg_field == 4 && rm.rm_reg == 0 {
+                    // FNSTSW AX
+                    self.state.eax = (self.state.eax & 0xffff_0000) | u32::from(self.fpu.status_word);
+                    Ok(end)
+                } else if is_mem {
                     match extension {
                         0 => {
                             let value = if opcode == 0xdb {
@@ -3710,6 +3738,10 @@ impl Cpu {
                         let register = second - 0xc8;
                         self.write_reg32(register, self.read_reg32(register).swap_bytes());
                         self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                    }
+                    0x06 => {
+                        // CLTS is privileged; the user-mode guest cannot execute it.
+                        return Err(format!("privileged CLTS would raise #GP at {start:#010x}"));
                     }
                     0xb0 | 0xb1 => {
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
@@ -7961,6 +7993,32 @@ mod tests {
         assert_ne!(empty.status_word & (1 << 0), 0);
         assert_ne!(empty.status_word & (1 << 6), 0);
         assert_eq!(empty.status_word & (1 << 9), 0);
+    }
+
+    #[test]
+    fn x87_fninit_resets_control_status_top_and_tags() {
+        let mut mapped = image(&[0xdb, 0xe3]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.fpu.push(2.0).unwrap();
+        cpu.fpu.control_word = 0x027f;
+        cpu.fpu.status_word |= 0x00ff;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.fpu.control_word, 0x037f);
+        assert_eq!(cpu.fpu.status_word, 0);
+        assert_eq!(cpu.fpu.depth, 0);
+        assert_eq!(cpu.fpu.tag_word(), 0xffff);
+    }
+
+    #[test]
+    fn x87_fnstsw_ax_and_fnclex_update_expected_state() {
+        let mut mapped = image(&[0xdf, 0xe0, 0xdb, 0xe2]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_0000;
+        cpu.fpu.status_word = 0x00ff;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x1234_00ff);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.fpu.status_word & 0x00ff, 0);
     }
 
     #[test]
