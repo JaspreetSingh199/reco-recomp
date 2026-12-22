@@ -3840,20 +3840,15 @@ impl Cpu {
                     );
                 }
                 if eip == 0x0044_2d00 {
-                    let manager = self.state.ecx;
-                    let queue_head = rd(manager.wrapping_add(0x140));
-                    let pending = rd(manager.wrapping_add(0x144));
-                    let event = if pending != 0 {
-                        rd(manager.wrapping_add(0x148).wrapping_add(queue_head.wrapping_mul(4)))
-                    } else {
-                        0
-                    };
                     eprintln!(
-                        "SCREEN_EVENT_DISPATCH_ENTER manager={manager:#010x} queue_head={queue_head:#010x} pending={pending:#010x} event={event:#010x} event_type={:#010x} candidate={:#010x} candidate_vtable={:#010x} screen_index={:#010x}",
-                        rd(event),
-                        rd(event.wrapping_add(8)),
-                        rd(rd(event.wrapping_add(8))),
-                        rd(manager.wrapping_add(0xc8))
+                        "SCREEN_EVENT_DISPATCH_ENTRY eax={:#010x} ecx={:#010x} edx={:#010x} ebx={:#010x} esi={:#010x} edi={:#010x} esp={:#010x}",
+                        self.state.eax,
+                        self.state.ecx,
+                        self.state.edx,
+                        self.state.ebx,
+                        self.state.esi,
+                        self.state.edi,
+                        self.state.esp
                     );
                 }
                 if eip == 0x0042_e4d0 {
