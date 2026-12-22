@@ -2906,13 +2906,23 @@ impl Cpu {
                 self.state.eip = next;
             }
             0x9c => {
-                self.push(self.state.eflags | 0x2)?;
+                if operand_override {
+                    self.push16((self.state.eflags as u16) | 0x2)?;
+                } else {
+                    self.push(self.state.eflags | 0x2)?;
+                }
                 self.state.eip = next;
             }
             0x9d => {
-                let value = self.memory.read_u32(self.state.esp)?;
-                self.adjust_esp(4)?;
-                self.state.eflags = value | 0x2;
+                if operand_override {
+                    let value = self.pop16()?;
+                    self.state.eflags =
+                        (self.state.eflags & 0xffff_0000) | u32::from(value | 0x2);
+                } else {
+                    let value = self.memory.read_u32(self.state.esp)?;
+                    self.adjust_esp(4)?;
+                    self.state.eflags = value | 0x2;
+                }
                 self.state.eip = next;
             }
             0x9e => {
@@ -6191,6 +6201,29 @@ mod tests {
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.eax, 0xaaaa_beef);
         assert_eq!(cpu.state.eip, 0x0040_100b);
+    }
+
+    #[test]
+    fn operand_override_selects_16_bit_pushf_popf_and_preserves_upper_eflags() {
+        let mut mapped = image(&[
+            0x66, 0x9c, // pushfw
+            0x66, 0x9d, // popfw
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eflags = 0xa5a5_08d7;
+        let original_esp = cpu.state.esp;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.esp, original_esp - 2);
+        assert_eq!(
+            cpu.memory.read_slice(cpu.state.esp, 2).unwrap(),
+            &[0xd7, 0x08]
+        );
+
+        cpu.state.eflags = 0x5a5a_0000;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.esp, original_esp);
+        assert_eq!(cpu.state.eflags, 0x5a5a_08d7);
     }
 
     #[test]
