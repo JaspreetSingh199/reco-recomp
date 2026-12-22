@@ -423,3 +423,38 @@ The integer/system count reflects one small system-instruction slice (SMSW); SGD
 | **Overall** | **11** | **33** | **33%** |
 
 The additional segmentation item is only the cache/access-check primitive; it is not counted as memory-path integration.
+
+
+## Implementation update — segment cache integration and MOV Sreg (2026-12-22)
+
+### Implemented
+- ModRM-based 8/16/32-bit data reads/writes now route through DS or FS segment cache checks for the currently supported override path.
+- Segment checks include descriptor validity/presence, write permission and full operand-width limit checks for the common read/write helpers.
+- FS cache is initialized with the TEB base, replacing the previous separate base addition for ModRM accesses.
+- Added MOV Sreg forms:
+  - `8C /r`: store ES/CS/SS/DS/FS/GS selector to r/m16.
+  - `8E /r`: load ES/SS/DS/FS/GS from r/m16; MOV CS is rejected.
+- Added GDT descriptor lookup using GDTR base/limit; LDT selectors fail closed because LDTR/LDT is not modelled.
+- Selector loads validate present/type and CPL/RPL/DPL rules before replacing the cache.
+- Added tests for DS descriptor-cache load and selector outside GDTR limit.
+
+### Known limitations
+- The current prefix scanner still only distinguishes FS from the default path. ES/CS/SS/GS override selection is not yet represented.
+- Default SS selection for EBP/ESP-based memory operands is not implemented; the checked path currently uses DS unless FS override is present.
+- Stack, PUSHA/POPA, direct moffs, string destinations and instruction fetch are not all routed through segment caches.
+- Segment exception handling still returns host-side diagnostic errors rather than architecturally delivered guest #GP/#SS/#NP.
+- Loading SS interrupt-shadow semantics and MOV segment fault priority are not modelled.
+- Far transfers, call gates, TSS/privilege transitions and LDT are not implemented.
+
+### Revised progress tracker
+Checklist items, not ISA opcode/encoding coverage:
+
+| Workstream | Complete | Planned | Progress |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 7 | 14 | 50% |
+| x87 fidelity | 4 | 10 | 40% |
+| Integer/system coverage audit | 1 | 6 | 17% |
+| Differential testing | 1 | 5 | 20% |
+| **Overall** | **13** | **35** | **37%** |
+
+The two added segmentation items are (1) DS/FS checked ModRM path integration and (2) GDT-backed MOV Sreg selector loading. Remaining segment-path coverage is still significant.
