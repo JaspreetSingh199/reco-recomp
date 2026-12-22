@@ -4447,7 +4447,18 @@ impl Cpu {
                                 }
                             }
                             6 => {
-                                return Err(format!("privileged LMSW would raise #GP at {start:#010x}"));
+                                if (self.cs.selector & 3) != 0 {
+                                    return Err(format!("privileged LMSW would raise #GP at {start:#010x}"));
+                                }
+                                let source = if rm.is_reg {
+                                    u32::from(self.read_reg16(rm.rm_reg))
+                                } else {
+                                    self.read_mem(mapped, address, 2)?
+                                };
+                                // LMSW replaces CR0[3:1], but once PE (bit 0)
+                                // is set it cannot be cleared by LMSW.
+                                let old_pe = self.cr0 & 1;
+                                self.cr0 = (self.cr0 & !0x0e) | (source & 0x0e) | old_pe;
                             }
                             7 => {
                                 return Err(format!("privileged INVLPG would raise #GP at {start:#010x}"));
@@ -9364,6 +9375,33 @@ mod tests {
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x27 };
         cpu.memory.write_slice(0x7fff_ed18, &[0x67, 0x00, 0x00, 0xe0, 0xff, 0x8b, 0x00, 0x7f]).unwrap();
         assert!(cpu.step(&mut mapped).unwrap_err().contains("available"));
+    }
+
+    #[test]
+    fn lmsw_updates_cr0_protection_bits_without_clearing_pe() {
+        let mut mapped = image(&[
+            0x0f, 0x01, 0xf0, // lmsw ax
+            0x0f, 0x01, 0xf0, // lmsw ax again
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x000e;
+        cpu.cr0 = 0x8000_0001;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cr0 & 0x0f, 0x0f);
+        cpu.state.eax = 0;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cr0 & 0x0f, 1);
+    }
+
+    #[test]
+    fn lmsw_memory_operand_updates_cr0() {
+        let mut mapped = image(&[0x0f, 0x01, 0x30]); // lmsw word [eax]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x7fff_ee00;
+        cpu.memory.write_slice(0x7fff_ee00, &[0x06, 0x00]).unwrap();
+        cpu.cr0 = 0x8000_0011;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cr0 & 0x0f, 0x07);
     }
 
     #[test]
