@@ -1525,6 +1525,17 @@ impl Cpu {
         Ok(())
     }
 
+    fn inc_dec16(&mut self, index: u8, decrement: bool) {
+        let old_cf = self.state.eflags & FLAG_CF;
+        let value = u32::from(self.read_reg16(index));
+        let carry = self.state.eflags & FLAG_CF != 0;
+        let (result, mut flags) =
+            Self::compute_alu(if decrement { 5 } else { 0 }, value, 1, 16, carry);
+        flags = (flags & !FLAG_CF) | old_cf;
+        self.write_reg16(index, result as u16);
+        self.apply_flags(flags);
+    }
+
     fn exec_eh_prolog(
         &mut self,
         mapped: &mut MappedImage,
@@ -2459,11 +2470,19 @@ impl Cpu {
                 self.state.eip = next;
             }
             0x40..=0x47 => {
-                self.inc_dec32(opcode - 0x40, false)?;
+                if operand_override {
+                    self.inc_dec16(opcode - 0x40, false);
+                } else {
+                    self.inc_dec32(opcode - 0x40, false)?;
+                }
                 self.state.eip = next;
             }
             0x48..=0x4f => {
-                self.inc_dec32(opcode - 0x48, true)?;
+                if operand_override {
+                    self.inc_dec16(opcode - 0x48, true);
+                } else {
+                    self.inc_dec32(opcode - 0x48, true)?;
+                }
                 self.state.eip = next;
             }
             0x88 => {
@@ -2505,7 +2524,11 @@ impl Cpu {
                 if rm.is_reg {
                     return unsupported(start, opcode);
                 }
-                self.write_reg32(rm.reg_field, rm.offset);
+                if operand_override {
+                    self.write_reg16(rm.reg_field, rm.offset as u16);
+                } else {
+                    self.write_reg32(rm.reg_field, rm.offset);
+                }
                 self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
             }
             0xa4 | 0xa5 | 0xa6 | 0xa7 | 0xaa | 0xab | 0xac | 0xad | 0xae | 0xaf => {
@@ -6517,6 +6540,42 @@ mod tests {
         let signed_error = cpu.run(&mut mapped, 1).unwrap_err();
         assert!(signed_error.contains("signed divide overflow"));
         assert_eq!(cpu.state.eip, 0x0040_1000);
+    }
+
+    #[test]
+    fn operand_override_selects_16_bit_inc_dec_and_preserves_carry() {
+        let mut mapped = image(&[
+            0x66, 0x40, // inc ax
+            0x66, 0x48, // dec ax
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_ffff;
+        cpu.state.eflags |= FLAG_CF;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x1234_0000);
+        assert_ne!(cpu.state.eflags & FLAG_CF, 0);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+        assert_eq!(cpu.state.eip, 0x0040_1002);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x1234_ffff);
+        assert_ne!(cpu.state.eflags & FLAG_CF, 0);
+        assert_eq!(cpu.state.eip, 0x0040_1004);
+    }
+
+    #[test]
+    fn operand_override_selects_16_bit_lea_destination() {
+        let mut mapped = image(&[
+            0x66, 0x8d, 0x43, 0x10, // lea ax, [ebx + 0x10]
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0xaaaa_5555;
+        cpu.state.ebx = 0x1234_0000;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xaaaa_0010);
+        assert_eq!(cpu.state.eip, 0x0040_1004);
     }
 
     #[test]
