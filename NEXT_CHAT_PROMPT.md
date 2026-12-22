@@ -7051,3 +7051,10 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Updated task counts: segmentation 19/25 (6 left), x87 9/10 (1 left), integer/system 1/6 (5 left), differential 1/5 (4 left), overall 30/46 (16 left, 65%). Delta +3 x87 sub-items; x87 remaining 4 → 1 and overall 19 → 16.
 - Validation not run: no Cargo fmt/test/build available in this session; no CI triggered. New tests remain unverified.
 - Remaining x87 gap is still substantial despite the checklist: f64 internal storage, incomplete exception timing and full D8–DF form audit. Do not claim full x87 conformance.
+
+### x87 16-bit environment selector regression follow-up — 2026-12-22
+
+- Added `x87_environment_16_bit_layout_preserves_full_code_selector` after the implementation audit found the test name listed in the plan but absent from the source.
+- Verified the test is now present alongside the three other x87 extended/environment tests.
+- Commit: `831f743d`.
+- No Cargo validation run; all four tests remain unexecuted in this session.
