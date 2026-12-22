@@ -131,3 +131,12 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - `66 A3 moffs32`: 16-bit store from AX.
 - Absolute address remains 32-bit in this 32-bit guest address-size mode.
 - Regression test uses mapped guest heap address `0x60000100`; test address was corrected to match the configured heap base.
+
+## Seventh handler-to-Rust comparison slice — segment and x87 corrections
+
+- Segment prefix scanner accepts 26/2E/36/3E/64/65. Flat segments currently have zero base; FS uses the TEB base. This is not protected-mode descriptor support.
+- MOVS/LODS/CMPS apply FS base to source-side ESI operands; ES destination remains flat. Regression test added.
+- x87 DA/DE integer-memory forms now read signed dword/word operands only for memory addressing modes. Register DA forms continue to report unsupported instead of accidentally attempting an unrelated memory read.
+- x87 FIST/FISTP word/dword stores and FISTP qword store now use the x87 control-word rounding mode. Regression tests cover signed dword FIMUL and round-down FISTP.
+- Tests: `fs_override_applies_to_movs_source_but_not_es_destination`, `x87_fimul_dword_integer_uses_signed_memory_operand`, `x87_fistp_obeys_control_word_rounding_mode`.
+- Remaining x87 gaps include exception/status fidelity, stack tags/empty-register semantics, extended precision, integer indefinite results, and many unimplemented opcode forms. Segment selectors, descriptors and protected-mode checks remain open.
