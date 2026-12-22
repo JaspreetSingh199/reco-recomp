@@ -674,7 +674,7 @@ impl FpuState {
             bytes[2..4].copy_from_slice(&self.status_word.to_le_bytes());
             bytes[4..6].copy_from_slice(&self.tag_word().to_le_bytes());
             bytes[6..8].copy_from_slice(&(self.instruction_pointer as u16).to_le_bytes());
-            bytes[8..10].copy_from_slice(&(self.instruction_selector | ((self.opcode & 0x07ff) << 4)).to_le_bytes());
+            bytes[8..10].copy_from_slice(&self.instruction_selector.to_le_bytes());
             bytes[10..12].copy_from_slice(&(self.data_pointer as u16).to_le_bytes());
             bytes[12..14].copy_from_slice(&self.data_selector.to_le_bytes());
         } else {
@@ -699,9 +699,8 @@ impl FpuState {
             self.status_word = u16::from_le_bytes([bytes[2], bytes[3]]);
             self.load_tag_word(u16::from_le_bytes([bytes[4], bytes[5]]));
             self.instruction_pointer = u32::from(u16::from_le_bytes([bytes[6], bytes[7]]));
-            let selector_opcode = u16::from_le_bytes([bytes[8], bytes[9]]);
-            self.instruction_selector = selector_opcode & 0x000f;
-            self.opcode = selector_opcode >> 4;
+            self.instruction_selector = u16::from_le_bytes([bytes[8], bytes[9]]);
+            self.opcode = 0;
             self.data_pointer = u32::from(u16::from_le_bytes([bytes[10], bytes[11]]));
             self.data_selector = u16::from_le_bytes([bytes[12], bytes[13]]);
         } else {
