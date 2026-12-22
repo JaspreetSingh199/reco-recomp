@@ -203,3 +203,8 @@ Once that works, map/mission packages can reuse the same manifest and staging ma
 ## Current implementation artifacts
 
 See [`MOD_AUTHORING_PIPELINE.md`](MOD_AUTHORING_PIPELINE.md) for the zStudio-driven authoring/export contract and [`schema/recoil-mod-v1.schema.json`](schema/recoil-mod-v1.schema.json) for the first declarative manifest schema. These define the offline package boundary; they do not yet implement a validator, installer, or runtime overlay.
+
+
+## Initial milestone scope update — 2026-12-22
+
+The first implementation target is now intentionally limited to **replacing existing retail textures with upscaled versions**. See [`MOD_AUTHORING_PIPELINE.md`](MOD_AUTHORING_PIPELINE.md) for the focused workflow and acceptance test. Maps, models, animation, audio, scripts, native plugins, executable patches, and a general-purpose mod manager are deferred. Prioritize a complete rebuilt texture pack in a disposable profile, prove the runtime opens the active pack, and visibly verify the upscaled texture in-game.
