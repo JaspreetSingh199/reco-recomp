@@ -294,3 +294,11 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - Data and code segment loads now resolve LDT selectors.
 - Tests: `lldt_loads_gdt_ldt_descriptor_and_sldt_stores_selector`, `lldt_null_selector_invalidates_ldtr`, `data_segment_load_resolves_descriptor_from_ldt`.
 - STR/LTR, TSS, task/call gates, precise guest exception delivery and LSS interrupt shadow remain incomplete.
+
+## Twenty-seventh handler-to-Rust comparison slice — LTR / STR
+
+- Added TR cache state and 0F 00 /3 LTR and /1 STR.
+- LTR requires CPL0 and an available, present GDT 16-/32-bit TSS descriptor; sets the descriptor busy bit and caches selector/base/limit.
+- STR stores TR selector to register or memory.
+- Tests: `ltr_loads_available_32_bit_tss_and_marks_descriptor_busy`, `str_stores_task_register_selector`, `ltr_rejects_non_available_tss_descriptor`.
+- Hardware task switching, task/call gates, TSS privilege stack switching, I/O bitmap and precise guest exceptions remain incomplete.
