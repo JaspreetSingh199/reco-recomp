@@ -2019,35 +2019,33 @@ impl Cpu {
                 Ok(end)
             }
             0xda | 0xde => {
-                let width = if opcode == 0xda { 4 } else { 2 };
-                let bits = if opcode == 0xde {
-                    self.read_mem(mapped, ea, 2)? as i16 as i32 as f64
-                } else {
-                    self.read_mem(mapped, ea, 4)? as i32 as f64
-                };
                 if is_mem {
+                    let integer_operand = if opcode == 0xda {
+                        self.read_mem(mapped, ea, 4)? as i32 as f64
+                    } else {
+                        self.read_mem(mapped, ea, 2)? as i16 as f64
+                    };
                     let st0 = self.fpu.get(0)?;
                     match extension {
-                        0 => self.fpu.set(0, st0 + bits)?,
-                        1 => self.fpu.set(0, st0 * bits)?,
+                        0 => self.fpu.set(0, st0 + integer_operand)?,
+                        1 => self.fpu.set(0, st0 * integer_operand)?,
                         2 | 3 => {
-                            let ordering = if st0.is_nan() || bits.is_nan() {
+                            let ordering = if st0.is_nan() {
                                 None
                             } else {
-                                Some(st0.partial_cmp(&bits).unwrap())
+                                Some(st0.partial_cmp(&integer_operand).unwrap())
                             };
                             self.fpu.set_compare(ordering);
                             if extension == 3 {
                                 self.fpu.pop()?;
                             }
                         }
-                        4 => self.fpu.set(0, st0 - bits)?,
-                        5 => self.fpu.set(0, bits - st0)?,
-                        6 => self.fpu.set(0, st0 / bits)?,
-                        7 => self.fpu.set(0, bits / st0)?,
+                        4 => self.fpu.set(0, st0 - integer_operand)?,
+                        5 => self.fpu.set(0, integer_operand - st0)?,
+                        6 => self.fpu.set(0, st0 / integer_operand)?,
+                        7 => self.fpu.set(0, integer_operand / st0)?,
                         _ => unreachable!(),
                     }
-                    let _ = width;
                     Ok(end)
                 } else if opcode == 0xde {
                     match rm.reg_field {
@@ -2247,6 +2245,11 @@ impl Cpu {
                 }
                 0xa4 | 0xa5 => {
                     let source = self.state.esi;
+                    let source = if fs_override {
+                        source.wrapping_add(self.state.fs_base)
+                    } else {
+                        source
+                    };
                     let value = self.read_mem(mapped, source, width)?;
                     let destination = self.state.edi;
                     self.write_mem(mapped, destination, width, value)?;
@@ -2255,6 +2258,11 @@ impl Cpu {
                 }
                 0xac | 0xad => {
                     let source = self.state.esi;
+                    let source = if fs_override {
+                        source.wrapping_add(self.state.fs_base)
+                    } else {
+                        source
+                    };
                     let value = self.read_mem(mapped, source, width)?;
                     match width {
                         1 => self.state.eax = (self.state.eax & !0xff) | (value & 0xff),
@@ -2278,6 +2286,11 @@ impl Cpu {
                 }
                 0xa6 | 0xa7 => {
                     let source = self.state.esi;
+                    let source = if fs_override {
+                        source.wrapping_add(self.state.fs_base)
+                    } else {
+                        source
+                    };
                     let destination = self.state.edi;
                     let lhs = self.read_mem(mapped, source, width)?;
                     let rhs = self.read_mem(mapped, destination, width)?;
@@ -2332,8 +2345,11 @@ impl Cpu {
         for _ in 0..8 {
             let byte = self.fetch_u8(mapped, cursor)?;
             match byte {
-                0x64 => {
-                    fs_override = true;
+                0x64 | 0x2e | 0x36 | 0x3e | 0x26 | 0x65 => {
+                    // Flat CS/DS/ES/SS/GS bases are zero in this bootstrap
+                    // address-space model. FS is the TEB and remains the only
+                    // non-zero segment base currently modelled.
+                    fs_override = byte == 0x64;
                     last_prefix = Some(byte);
                     cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
                 }
