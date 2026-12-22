@@ -273,3 +273,10 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - Supports register and memory r/m sources and 16-/32-bit destination widths.
 - Tests: `movzx_and_movsx_extend_byte_and_word_operands`, `movzx_and_movsx_read_memory_operands`.
 - Remaining integer/system families include descriptor queries, remaining system opcodes and exact exception/privilege semantics.
+
+## Twenty-fourth handler-to-Rust comparison slice — LSS / LFS / LGS
+
+- Added 0F B2 LSS, 0F B4 LFS and 0F B5 LGS memory far-pointer forms.
+- Supports 16-/32-bit offset width, selector validation through `load_segment`, and destination register update.
+- Tests: `lfs_and_lgs_load_offset_and_segment_selector`, `lss_loads_stack_pointer_and_stack_segment_from_far_pointer`.
+- Remaining protected-mode gaps include LDTR/LDT, call/task gates, TSS and privilege stack transitions, and architecturally delivered exceptions.
