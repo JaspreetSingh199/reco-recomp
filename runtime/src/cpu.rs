@@ -308,6 +308,62 @@ impl GuestMemory {
 }
 
 #[derive(Debug, Clone)]
+/// Decoded 80386 8-byte code/data segment descriptor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SegmentDescriptor {
+    base: u32,
+    effective_limit: u32,
+    access: u8,
+    flags: u8,
+}
+
+impl SegmentDescriptor {
+    fn decode(bytes: [u8; 8]) -> Self {
+        let raw_limit = u32::from(u16::from_le_bytes([bytes[0], bytes[1]]))
+            | (u32::from(bytes[6] & 0x0f) << 16);
+        let base = u32::from(u16::from_le_bytes([bytes[2], bytes[3]]))
+            | (u32::from(bytes[4]) << 16)
+            | (u32::from(bytes[7]) << 24);
+        let flags = bytes[6] >> 4;
+        let effective_limit = if flags & 0x08 != 0 {
+            (raw_limit << 12) | 0x0fff
+        } else {
+            raw_limit
+        };
+        Self { base, effective_limit, access: bytes[5], flags }
+    }
+
+    fn present(self) -> bool { self.access & 0x80 != 0 }
+    fn dpl(self) -> u8 { (self.access >> 5) & 3 }
+    fn is_code_or_data(self) -> bool { self.access & 0x10 != 0 }
+    fn executable(self) -> bool { self.is_code_or_data() && self.access & 0x08 != 0 }
+    fn readable(self) -> bool { self.executable() && self.access & 0x02 != 0 }
+    fn writable(self) -> bool { self.is_code_or_data() && !self.executable() && self.access & 0x02 != 0 }
+    fn default_32_bit(self) -> bool { self.flags & 0x04 != 0 }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct DescriptorTableRegister {
+    base: u32,
+    limit: u16,
+}
+
+impl DescriptorTableRegister {
+    fn decode(bytes: [u8; 6]) -> Self {
+        Self {
+            limit: u16::from_le_bytes([bytes[0], bytes[1]]),
+            base: u32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]),
+        }
+    }
+
+    fn encode(self) -> [u8; 6] {
+        let mut bytes = [0; 6];
+        bytes[..2].copy_from_slice(&self.limit.to_le_bytes());
+        bytes[2..].copy_from_slice(&self.base.to_le_bytes());
+        bytes
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FpuTag {
     Valid = 0,
@@ -7846,6 +7902,30 @@ mod tests {
             assert_eq!(cpu.state.eip, parse(6), "{}: EIP", fields[0]);
             assert_eq!(cpu.state.eflags & parse(7), parse(8), "{}: EFLAGS", fields[0]);
         }
+    }
+
+    #[test]
+    fn descriptor_decode_honours_base_limit_granularity_and_access() {
+        let descriptor = SegmentDescriptor::decode([
+            0xff, 0xff, 0x00, 0x00, 0x34, 0x9a, 0xcf, 0x12,
+        ]);
+        assert_eq!(descriptor.base, 0x1234_0000);
+        assert_eq!(descriptor.effective_limit, 0x000f_ffff);
+        assert!(descriptor.present());
+        assert_eq!(descriptor.dpl(), 0);
+        assert!(descriptor.is_code_or_data());
+        assert!(descriptor.executable());
+        assert!(descriptor.readable());
+        assert!(descriptor.default_32_bit());
+    }
+
+    #[test]
+    fn descriptor_table_register_round_trips_six_byte_pseudodescriptor() {
+        let register = DescriptorTableRegister { base: 0x1234_5678, limit: 0x03ff };
+        assert_eq!(
+            DescriptorTableRegister::decode(register.encode()),
+            register
+        );
     }
 
     #[test]
