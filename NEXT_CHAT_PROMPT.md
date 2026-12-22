@@ -5575,3 +5575,9 @@ Next validation: run the retail `boot-probe` using `runtime/target/release/recoi
 - `a2935421a613b4f4c949c3f4f658f26c52444fb0` adds bounded PE32 base relocation application to `MappedImage::relocate_to()`. It supports ABSOLUTE padding and HIGHLOW entries, checks relocation blocks and target bounds, and fails closed on unsupported relocation types.
 - `0ccb6d4327b34eba4d256d279a6ed53d6f97ed03` makes native module loading retain preferred bases when free, otherwise allocate a deterministic 16-MiB-spaced range starting at `0x60000000` and apply the module's relocation directory before binding imports/registering exports.
 - Source-level implementation only so far. No compile, tests, or retail retry yet. User should pull and rerun the same boot-probe command. Expected next output: no identical-base overlap; possible next failure may be unresolved KERNEL32 forwarders or a native DLL import/attach issue. Do not claim launch until confirmed.
+
+
+## DeepSeek second-engineer task — 2026-12-22
+
+- Added `DEEPSEEK_BOOT_TASK.md` in commit `eda2e906ac61ef958ba0483156ee4c8aed6d3d94`. It contains the exact user's retail loader failure, DLL image bases/relocation metadata, current relocation commits, branch/CI safety rules, and a concrete checklist for validating PE relocation, identifying the actual collision, resolving KERNEL32 forwarders, auditing native import binding, running tests/build, and pursuing the real retail menu.
+- No DeepSeek API/session is connected to this ChatGPT environment, so no claim that DeepSeek has been dispatched or run. User can feed the task file to their DeepSeek coding setup. Our own work can continue in parallel.
