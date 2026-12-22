@@ -585,6 +585,61 @@ impl FpuState {
         Ok(value)
     }
 
+    // Convert between the x87 80-bit memory encoding and the current
+    // host-side f64 register representation. This preserves the full 80-bit
+    // payload on stores only to the extent representable by f64; it is not an
+    // 80-bit internal arithmetic implementation.
+    fn decode_extended80(bytes: [u8; 10]) -> f64 {
+        let significand = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
+        let sign_exp = u16::from_le_bytes([bytes[8], bytes[9]]);
+        let negative = sign_exp & 0x8000 != 0;
+        let exponent = sign_exp & 0x7fff;
+        let sign = if negative { -1.0 } else { 1.0 };
+        if exponent == 0x7fff {
+            return if significand == 0x8000_0000_0000_0000 {
+                sign * f64::INFINITY
+            } else {
+                f64::NAN
+            };
+        }
+        if exponent == 0 && significand == 0 {
+            return if negative { -0.0 } else { 0.0 };
+        }
+        let unbiased = if exponent == 0 { 1 - 16383 } else { i32::from(exponent) - 16383 };
+        let fraction = significand as f64 / 9_223_372_036_854_775_808.0;
+        sign * fraction * 2.0_f64.powi(unbiased)
+    }
+
+    fn encode_extended80(value: f64) -> [u8; 10] {
+        let negative = value.is_sign_negative();
+        let sign_bit = if negative { 0x8000u16 } else { 0 };
+        let abs = value.abs();
+        let (significand, exponent) = if abs.is_nan() {
+            (0xc000_0000_0000_0000u64, 0x7fff)
+        } else if abs.is_infinite() {
+            (0x8000_0000_0000_0000u64, 0x7fff)
+        } else if abs == 0.0 {
+            (0, 0)
+        } else {
+            let bits = abs.to_bits();
+            let exp64 = ((bits >> 52) & 0x7ff) as i32;
+            let frac = bits & ((1u64 << 52) - 1);
+            if exp64 == 0 {
+                let scaled = abs * 2.0_f64.powi(16382);
+                let sig = (scaled * 9_223_372_036_854_775_808.0) as u64;
+                (sig, 0)
+            } else {
+                let unbiased = exp64 - 1023;
+                let sig = (1u64 << 63) | (frac << 11);
+                (sig, (unbiased + 16383) as u16)
+            }
+        };
+        let mut bytes = [0u8; 10];
+        bytes[..8].copy_from_slice(&significand.to_le_bytes());
+        bytes[8..10].copy_from_slice(&(sign_bit | exponent).to_le_bytes());
+        bytes
+    }
+
     fn load_tag_word(&mut self, word: u16) {
         for index in 0..8 {
             let tag = (word >> (index * 2)) & 3;
@@ -2641,6 +2696,26 @@ impl Cpu {
                         3 => {
                             let value = self.fpu.round_for_store(self.fpu.get(0)?);
                             self.write_mem(mapped, ea, if opcode == 0xdb { 4 } else { 2 }, value as u32)?;
+                            self.fpu.pop()?;
+                        }
+                        5 if opcode == 0xdb => {
+                            let mut bytes = [0u8; 10];
+                            for offset in (0..10).step_by(4) {
+                                let width = (10 - offset).min(4);
+                                let word = self.read_mem(mapped, ea.wrapping_add(offset as u32), width)?;
+                                bytes[offset..offset + width].copy_from_slice(&word.to_le_bytes()[..width]);
+                            }
+                            self.fpu.push(FpuState::decode_extended80(bytes))?;
+                        }
+                        7 if opcode == 0xdb => {
+                            let value = self.fpu.get(0)?;
+                            let bytes = FpuState::encode_extended80(value);
+                            for offset in (0..10).step_by(4) {
+                                let width = (10 - offset).min(4);
+                                let mut word = [0u8; 4];
+                                word[..width].copy_from_slice(&bytes[offset..offset + width]);
+                                self.write_mem(mapped, ea.wrapping_add(offset as u32), width, u32::from_le_bytes(word))?;
+                            }
                             self.fpu.pop()?;
                         }
                         5 if opcode == 0xdf => {
@@ -8783,6 +8858,32 @@ mod tests {
         assert_eq!(restored.control_word, fpu.control_word);
         assert_eq!(restored.status_word, fpu.status_word);
         assert_eq!(restored.tag_word(), fpu.tag_word());
+    }
+
+    #[test]
+    fn x87_extended80_round_trips_representable_values() {
+        for value in [0.0, -0.0, 1.0, -2.5, 12345.125, f64::INFINITY] {
+            let encoded = FpuState::encode_extended80(value);
+            let decoded = FpuState::decode_extended80(encoded);
+            assert_eq!(decoded, value);
+        }
+    }
+
+    #[test]
+    fn x87_fld_fstp_extended80_memory_forms() {
+        let mut mapped = image(&[
+            0xdb, 0x28, // fld tbyte [eax]
+            0xdb, 0x38, // fstp tbyte [eax]
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x7fff_ee00;
+        let encoded = FpuState::encode_extended80(3.25);
+        cpu.memory.write_slice(0x7fff_ee00, &encoded).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.fpu.get(0).unwrap(), 3.25);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.memory.read_slice(0x7fff_ee00, 10).unwrap(), &encoded);
+        assert_eq!(cpu.fpu.depth, 0);
     }
 
     #[test]
