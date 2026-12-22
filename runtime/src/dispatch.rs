@@ -17070,7 +17070,6 @@ mod injected_command_tests {
         let pixel_format = ddraw_default_pixel_format(16);
         let mut crt = CrtState::default();
         crt.window_proc.insert(hwnd, 0x0040_1000);
-        crt.window_menu.insert(hwnd, menu_handle);
         crt.menus.insert(
             menu_handle,
             Menu {
@@ -17104,6 +17103,21 @@ mod injected_command_tests {
         );
         let mut io = DdrawTestIo::new(0x2000);
         io.write_bytes(0x1000, &vec![0; 64 * 32 * 2]).unwrap();
+        let set_menu = ImportIdentity::new(
+            "USER32.dll",
+            ImportSymbol::Name("SetMenu".into()),
+        );
+        let set_target = registry.target_address(&set_menu).unwrap();
+        let set_frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![hwnd, menu_handle],
+        };
+        assert_eq!(
+            registry.invoke_with_io(&set_menu, set_target, &set_frame, &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(1)
+        );
         let frame = GuestCallFrame {
             return_address: 0x0040_1000,
             ecx: 0,
