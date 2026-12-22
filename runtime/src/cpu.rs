@@ -759,18 +759,21 @@ impl Cpu {
     }
 
     fn fetch_u8(&self, mapped: &MappedImage, address: u32) -> Result<u8, String> {
-        Ok(mapped.read_executable_va(address, 1)?[0])
+        let linear = self.cs.check(address, 1, false, true)?;
+        Ok(mapped.read_executable_va(linear, 1)?[0])
     }
 
     fn fetch_u32(&self, mapped: &MappedImage, address: u32) -> Result<u32, String> {
-        let bytes = mapped.read_executable_va(address, 4)?;
+        let linear = self.cs.check(address, 4, false, true)?;
+        let bytes = mapped.read_executable_va(linear, 4)?;
         Ok(u32::from_le_bytes(
             bytes.try_into().expect("four-byte instruction read"),
         ))
     }
 
     fn fetch_u16(&self, mapped: &MappedImage, address: u32) -> Result<u16, String> {
-        let bytes = mapped.read_executable_va(address, 2)?;
+        let linear = self.cs.check(address, 2, false, true)?;
+        let bytes = mapped.read_executable_va(linear, 2)?;
         Ok(u16::from_le_bytes(
             bytes.try_into().expect("two-byte instruction read"),
         ))
@@ -787,6 +790,13 @@ impl Cpu {
         self.state.esp = address;
         self.stack_words.push(value);
         Ok(())
+    }
+
+    fn pop32(&mut self) -> Result<u32, String> {
+        let linear = self.ss.check(self.state.esp, 4, false, false)?;
+        let value = self.memory.read_u32(linear)?;
+        self.adjust_esp(4)?;
+        Ok(value)
     }
 
     /// Pushes an operand-size-selected 16-bit value without changing upper ESP.
@@ -3753,7 +3763,8 @@ impl Cpu {
                     self.write_reg16(5, value);
                 } else {
                     let old_ebp = self.state.ebp;
-                    let saved_ebp = self.memory.read_u32(old_ebp)?;
+                    let linear = self.ss.check(old_ebp, 4, false, false)?;
+                    let saved_ebp = self.memory.read_u32(linear)?;
                     let new_esp = old_ebp.checked_add(4).ok_or("ESP overflow")?;
                     let stack_end = self.memory.stack_base + self.memory.stack.len() as u32;
                     if new_esp < self.memory.stack_base || new_esp > stack_end {
@@ -3773,11 +3784,10 @@ impl Cpu {
                     self.state.eip = target;
                     self.trace_control_transfer("ret16", start, target, esp_before, self.state.esp, None, Some(target));
                 } else {
-                let return_address = self.memory.read_u32(self.state.esp)?;
+                let return_address = self.pop32()?;
                 let esp_before = self.state.esp;
                 if return_address == GUEST_CALL_RETURN_SENTINEL {
-                    self.adjust_esp(4)?;
-                    let result = match dispatch {
+                                        let result = match dispatch {
                         Some((registry, _slots, crt)) => {
                             self.continue_pending_callbacks(mapped, Some(registry), Some(crt))
                         }
@@ -3795,7 +3805,6 @@ impl Cpu {
                     );
                 } else {
                     mapped.read_executable_va(return_address, 1)?;
-                    self.adjust_esp(4)?;
                     self.state.eip = return_address;
                     self.trace_control_transfer(
                         "ret",
@@ -3841,7 +3850,6 @@ impl Cpu {
                     );
                 } else {
                     mapped.read_executable_va(return_address, 1)?;
-                    self.adjust_esp(4)?;
                     self.adjust_esp(i32::from(pop_bytes))?;
                     self.state.eip = return_address;
                     self.trace_control_transfer(
