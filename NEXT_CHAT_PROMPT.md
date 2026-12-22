@@ -5897,3 +5897,16 @@ The user ran `unshield l` on all three InstallShield cabinets. The full inventor
 Extract only `Msvc DLLs\MSVCRT.DLL` from data1.cab to a separate research directory using InstallShield-aware extraction. Preserve the original cabinet and do not install/copy the DLL into the Wine prefix or system directories. Then record SHA-256, PE machine/optional-header details, timestamp, version resource, export table (confirm ordinal 0x42 and _EH_prolog), and disassemble the implementation at its resolved RVA/VA. Compare the DLL's export identity with the MFC42 import ordinal 0x42.
 
 No runtime implementation or tests were changed/run in this step.
+
+
+## InstallShield extraction filter returned zero files — 2026-12-22
+
+The user attempted:
+`unshield x -d ~/Recoil_Extract/crt_research data1.cab "Msvc DLLs/MSVCRT.DLL"`
+The command completed but reported 0 files, and the destination search found no MSVCRT.DLL.
+
+This does NOT contradict the earlier `unshield l data1.cab` inventory, which explicitly listed `Msvc DLLs\MSVCRT.DLL` (277,776 bytes). The most likely issue is that this unshield build's positional arguments do not treat the trailing path as a file filter (or the filter syntax/path matching differs). Do not infer absence from this extraction attempt.
+
+Next safe diagnostic: inspect `unshield --help` / `unshield -h` and the installed version to establish supported filtering syntax. Simplest robust fallback is extracting the whole 220-file data1.cab into the already-created isolated directory `~/Recoil_Extract/crt_research`, then locate the DLL with case-insensitive find. This leaves the original cabinet and Wine prefix untouched. Before extracting, ensure the destination is the dedicated research directory and not a live game or Wine directory.
+
+After extraction, verify the resulting file size against the listing (277,776 bytes), then hash and inspect PE/export details. No CRT implementation has yet been disassembled and no runtime code changed.
