@@ -342,3 +342,10 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - PE is sticky: source bit 0 may set PE, but cannot clear an already-set PE.
 - Tests: `lmsw_can_set_protected_mode_enable`, `lmsw_cannot_clear_protected_mode_enable`.
 - Does not implement the full protected-mode transition sequence; architectural guest exception delivery remains incomplete.
+
+## Thirty-second handler-to-Rust comparison slice — LGDT / LIDT
+
+- Implemented 0F 01 /2 LGDT and /3 LIDT, memory operands only, CPL0-only.
+- Supports both 32-bit 6-byte and 16-bit 5-byte pseudo-descriptor layouts.
+- Tests: `lgdt_and_lidt_load_32_bit_pseudo_descriptors`, `lgdt_loads_24_bit_base_with_operand_override`, `lgdt_and_lidt_reject_nonzero_privilege_level`.
+- Guest #GP delivery remains a runtime error; task switching and gate semantics remain open.
