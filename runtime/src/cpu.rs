@@ -466,7 +466,7 @@ struct TaskRegister {
 struct LocalDescriptorTableRegister {
     selector: u16,
     base: u32,
-    limit: u16,
+    limit: u32,
     valid: bool,
 }
 
@@ -937,7 +937,7 @@ impl Cpu {
             if !self.ldtr.valid {
                 return Err("LDT selector used while LDTR is invalid (#GP)".into());
             }
-            (self.ldtr.base, u32::from(self.ldtr.limit), "LDT")
+            (self.ldtr.base, self.ldtr.limit, "LDT")
         };
         if offset.checked_add(7).ok_or("selector descriptor offset overflow")? > limit {
             return Err(format!("{table_name} selector exceeds table limit (#GP)"));
@@ -978,7 +978,7 @@ impl Cpu {
         self.ldtr = LocalDescriptorTableRegister {
             selector,
             base: descriptor.base,
-            limit: descriptor.effective_limit.min(u32::from(u16::MAX)) as u16,
+            limit: descriptor.effective_limit,
             valid: true,
         };
         Ok(())
@@ -9293,6 +9293,18 @@ mod tests {
         assert_eq!(cpu.ldtr.limit, 0x00ff);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eax as u16, 0x18);
+    }
+
+    #[test]
+    fn lldt_preserves_granular_20_bit_limit() {
+        let mut mapped = image(&[0x0f, 0x00, 0xd0]); // lldt ax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x18;
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x27 };
+        // Granularity=1, raw limit=0x12345 => effective limit 0x12345fff.
+        cpu.memory.write_slice(0x7fff_ed18, &[0x45, 0x23, 0x00, 0xe0, 0xff, 0x82, 0x91, 0x7f]).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.ldtr.limit, 0x1234_5fff);
     }
 
     #[test]
