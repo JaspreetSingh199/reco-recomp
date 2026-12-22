@@ -236,8 +236,9 @@ begin
     echo
     echo "Bundle directory: $OUT"
     echo "Please send the entire directory as a ZIP, or upload all files in it."
-    echo "Most important: 09-boot-probe.log, 05-msvcrt-loop-disassembly.txt,"
-    echo "04-source-inventory.txt, 02-git-state.txt, and NEXT_CHAT_PROMPT.md."
+    echo "Most important: 10-boot-probe.log, 06-recoil-event-device-disassembly.txt,"
+    echo "07-event-device-source-references.txt, 11-probe-summary.txt,"
+    echo "02-git-state.txt, and NEXT_CHAT_PROMPT.md."
 end | tee "$OUT/12-bundle-index.txt"
 
 echo
