@@ -7852,6 +7852,13 @@ impl GuestCallRegistry {
                         crt.ddraw.surfaces.insert(object, surface);
                         if is_primary {
                             crt.ddraw.primary = object;
+                            // A frame may have attached its menu before DirectDraw
+                            // created the primary surface. Redraw those menus now
+                            // that their framebuffer target exists.
+                            let menu_windows = crt.window_menu.keys().copied().collect::<Vec<_>>();
+                            for hwnd in menu_windows {
+                                let _ = draw_menu_bar_surface(io, crt, hwnd)?;
+                            }
                         }
                         io.write_u32(surface_out, object)
                             .map_err(DispatchError::GuestIo)?;
