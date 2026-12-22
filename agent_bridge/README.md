@@ -23,6 +23,32 @@ This is not yet the full sandbox. The only supported task is read-only, but the 
 - A dedicated GitHub fine-grained token scoped to this repository with Issues: read and write
 - A local checkout of `reco-recomp`
 
+## Install in a separate worktree
+
+Keep the existing runtime checkout untouched. From the existing repository root:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git status -sb
+git fetch origin infra/reco-agent-bridge
+mkdir -p ~/Development
+git worktree add --detach ~/Development/reco-agent-bridge origin/infra/reco-agent-bridge
+```
+
+The worker code lives in `~/Development/reco-agent-bridge`. For the first read-only probe, `RECO_WORKSPACE` may point to the existing `~/Desktop/HW/reco-recomp` checkout. The worker only reads its Git metadata. Later write-capable work must use a dedicated runtime worktree, never the user's active checkout.
+
+To install the user service after configuring the environment file:
+
+```fish
+mkdir -p ~/.config/systemd/user
+cp ~/Development/reco-agent-bridge/agent_bridge/reco-agent-bridge.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now reco-agent-bridge.service
+systemctl --user status reco-agent-bridge.service
+```
+
+The service runs as the current unprivileged user, with a read-only home/system view and private temporary directory. It still needs outbound HTTPS for GitHub polling.
+
 ## Configuration
 
 Create a private environment file outside the repository, for example:
