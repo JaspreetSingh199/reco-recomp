@@ -9754,7 +9754,7 @@ mod tests {
         let mut mapped = image(&[
             0x0f, 0x20, 0xc0, // mov eax, cr0
             0x0f, 0x22, 0xd0, // mov cr2, eax
-            0x0f, 0x20, 0xd8, // mov ebx, cr3
+            0x0f, 0x20, 0xd9, // mov ebx, cr3
             0x0f, 0x22, 0xe3, // mov cr4, ebx
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
