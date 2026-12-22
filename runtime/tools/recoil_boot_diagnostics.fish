@@ -131,6 +131,39 @@ else
     echo "objdump or MFC file unavailable" > "$OUT/06-mfc-imports-exports.txt"
 end
 
+# Focused retail-game investigation for the event/device polling path.
+# These are investigation addresses from the prior trace, not assumed API
+# semantics. Preserve the surrounding control flow and indirect-call sites.
+# In particular, do not infer that zero DirectPlay globals are a bug until
+# the caller contract and object initialization path are understood.
+if command -q objdump; and test -f "$GAME"
+    begin
+        for range in \
+            '0x00442cf0:0x00442da0' \
+            '0x00443100:0x00443190' \
+            '0x0048ae30:0x0048aee0' \
+            '0x004cc610:0x004cc690' \
+            '0x004f3c70:0x004f3d10'
+            set -l start (string split ':' $range)[1]
+            set -l stop (string split ':' $range)[2]
+            echo
+            echo "----- Recoil.exe $range -----"
+            objdump -D -Mintel --start-address=$start --stop-address=$stop "$GAME"
+        end
+    end > "$OUT/06-recoil-event-device-disassembly.txt" 2>&1
+else
+    echo "objdump or Recoil.exe unavailable" > "$OUT/06-recoil-event-device-disassembly.txt"
+end
+
+# Search source-side providers and instrumentation for the suspected callback
+# slot, object address, DirectPlay globals, and event-loop trace labels.
+begin
+    cd "$RUNTIME"
+    rg -n -i -C 4 \
+        '004cc64c|004f3ca8|0056aa28|0056aaf0|00442d3d|00442d4b|00442d72|0048ae70|00443140|directplay|directinput|device.*poll|poll.*device|event.*device' \
+        src
+end > "$OUT/07-event-device-source-references.txt" 2>&1
+
 section "6. RECOIL AND MODULE PE METADATA"
 begin
     for f in "$GAME" "$MFC" "$CRT"
@@ -140,7 +173,7 @@ begin
             objdump -p "$f"
         end
     end
-end > "$OUT/07-pe-metadata.txt" 2>&1
+end > "$OUT/08-pe-metadata.txt" 2>&1
 
 section "7. BUILD/TOOLCHAIN STATE (NO BUILD OR TEST RUN)"
 begin
@@ -161,15 +194,15 @@ begin
     else
         echo "Existing release binary not found."
     end
-end > "$OUT/08-toolchain-and-binary.txt" 2>&1
+end > "$OUT/09-toolchain-and-binary.txt" 2>&1
 
 section "8. BOUNDED NATIVE MFC42 + MSVCRT BOOT PROBE"
 if not test -f "$GAME"
-    echo "Retail executable missing; probe skipped." | tee "$OUT/09-boot-probe.log"
+    echo "Retail executable missing; probe skipped." | tee "$OUT/10-boot-probe.log"
 else if not test -f "$MFC"
-    echo "MFC42 candidate missing; probe skipped." | tee "$OUT/09-boot-probe.log"
+    echo "MFC42 candidate missing; probe skipped." | tee "$OUT/10-boot-probe.log"
 else if not test -f "$CRT"
-    echo "MSVCRT candidate missing; probe skipped." | tee "$OUT/09-boot-probe.log"
+    echo "MSVCRT candidate missing; probe skipped." | tee "$OUT/10-boot-probe.log"
 else
     begin
         cd "$RUNTIME"
@@ -187,14 +220,14 @@ else
         echo
         echo "PROBE_EXIT_STATUS=$result"
         echo "Finished at "(date --iso-8601=seconds)
-    end 2>&1 | tee "$OUT/09-boot-probe.log"
+    end 2>&1 | tee "$OUT/10-boot-probe.log"
 end
 
 section "9. EXTRACTED TRACE SUMMARY"
-if test -f "$OUT/09-boot-probe.log"
+if test -f "$OUT/10-boot-probe.log"
     rg -n -i \
-        'Native module:|Native DLL process attach|MFC_APP_CALLBACK|DEFAULT_SCREEN|FINDWINDOWA|REGCLASS|TRACE |TRACE_COUNTS|Instructions executed:|EIP:|EAX:|EBX:|ECX:|EDX:|ESI:|EDI:|ESP:|EBP:|EFLAGS:|FS base:|Stop:|error:|unsupported|Framebuffer:|DirectDraw state:' \
-        "$OUT/09-boot-probe.log" > "$OUT/10-probe-summary.txt"
+        'Native module:|Native DLL process attach|MFC_APP_CALLBACK|DEFAULT_SCREEN|FINDWINDOWA|REGCLASS|TRACE |TRACE_COUNTS|EVENT_CALLBACK|SCREEN_ACCEPT_CALLBACK|SCREEN_MANAGER_STATE|WAIT_MESSAGE_IDLE|MESSAGE_QUEUE_IDLE|Instructions executed:|EIP:|EAX:|EBX:|ECX:|EDX:|ESI:|EDI:|ESP:|EBP:|EFLAGS:|FS base:|Stop:|error:|unsupported|Framebuffer:|DirectDraw state:' \
+        "$OUT/10-boot-probe.log" > "$OUT/11-probe-summary.txt"
 end
 
 section "10. FINAL FILE INVENTORY"
@@ -205,7 +238,7 @@ begin
     echo "Please send the entire directory as a ZIP, or upload all files in it."
     echo "Most important: 09-boot-probe.log, 05-msvcrt-loop-disassembly.txt,"
     echo "04-source-inventory.txt, 02-git-state.txt, and NEXT_CHAT_PROMPT.md."
-end | tee "$OUT/11-bundle-index.txt"
+end | tee "$OUT/12-bundle-index.txt"
 
 echo
 echo "DONE. Diagnostics saved to:"
