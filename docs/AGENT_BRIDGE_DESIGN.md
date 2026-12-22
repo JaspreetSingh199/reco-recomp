@@ -1,6 +1,6 @@
 # Reco Agent Bridge — design and implementation plan
 
-Status: design baseline; no worker has been installed or run yet.
+Status: v0.1 read-only worker and unit tests implemented; operator reports local syntax compilation and unit tests passing. GitHub relay polling and Bessy deployment remain unverified.
 
 ## Goal
 
@@ -80,13 +80,14 @@ The bridge is not considered operational until a real result from Bessy is recei
 
 ## Follow-on milestones
 
-1. Implement and test the relay client and strict task/result schemas.
-2. Implement the harmless connectivity probe.
-3. Add isolated, read-only repository investigation tasks.
-4. Add controlled build/test execution.
-5. Add model-driven OpenCode tasks with explicit tool permissions and sandboxing.
-6. Add patch handoff: worker produces a patch/diff; ChatGPT reviews it; applying changes is a separately authorized action.
-7. Add local research capabilities with network access only when a task explicitly requests it.
+1. Run the one-shot relay poll and verify GitHub authentication without dispatching a task.
+2. Dispatch one harmless connectivity probe and independently verify the report.
+3. Implement rootless bubblewrap isolation and validate mount/network restrictions.
+4. Add isolated, read-only repository investigation tasks.
+5. Add controlled build/test execution.
+6. Add model-driven OpenCode tasks with explicit tool permissions and sandboxing.
+7. Add patch handoff: worker produces a patch/diff; ChatGPT reviews it; applying changes is a separately authorized action.
+8. Add local research capabilities with network access only when a task explicitly requests it.
 
 ## Security notes
 
