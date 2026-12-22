@@ -7123,3 +7123,15 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Updated checklist: segmentation 23/28 (5 left), x87 tracked subset 11/11 (0 left), integer/system 2/6 (4 left), differential 1/5 (4 left), overall 37/50 (13 left, 74%). Delta +2 completed subtasks; denominator +2 and remaining stays 13.
 - No Cargo fmt/test/build run; no CI triggered. Tests committed but unverified.
 - Continue with TSS/task-register semantics and gate transfers, then build the executable differential harness. Preserve Rust interpreter architecture and do not treat this tracker as ISA coverage percentage.
+
+### LTR / STR task-register state — 2026-12-22
+
+- Added TR cache (selector/base/limit/valid).
+- Implemented LTR (0F 00 /3), CPL0-only, GDT-only, non-null selector, available 16-/32-bit TSS type and present validation; marks descriptor busy and caches its fields.
+- Implemented STR (0F 00 /1) to register and memory destinations.
+- Tests: `ltr_loads_available_32_bit_tss_and_marks_descriptor_busy`, `str_stores_task_register_selector`, `ltr_rejects_non_available_tss_descriptor`.
+- Commit: `94cbc5a9`.
+- This is task-register load/store only, not task switching. Task/call gates, TSS state save/restore, privilege stack switching, I/O bitmap checks, nested-task semantics and guest exception delivery remain open.
+- Updated tracker: segmentation 24/29 (5 left), x87 tracked subset 11/11 (0 left), integer/system 2/6 (4 left), differential 1/5 (4 left), overall 38/51 (13 left, 74%). Delta +1 completed task; denominator +1, remaining unchanged.
+- No Cargo fmt/test/build run; no CI triggered. New tests committed but unverified.
+- Next: task gate and TSS transition semantics, protected-mode exception delivery, remaining integer/system coverage, and executable differential runner. Keep tracker scope narrow and don't claim full protected-mode implementation.
