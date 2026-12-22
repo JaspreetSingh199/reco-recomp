@@ -9081,12 +9081,20 @@ impl GuestCallRegistry {
                 } else {
                     0
                 };
-                if hdc != 0 {
-                    crt.paint_contexts.remove(&hdc);
+                let hwnd = if hdc != 0 {
+                    let hwnd = crt.paint_contexts.remove(&hdc).unwrap_or(0);
                     crt.gdi_objects.remove(&hdc);
-                } else if let Some((&first, _)) = crt.paint_contexts.iter().next() {
+                    hwnd
+                } else if let Some((&first, hwnd)) = crt.paint_contexts.iter().next() {
+                    let hwnd = *hwnd;
                     crt.paint_contexts.remove(&first);
                     crt.gdi_objects.remove(&first);
+                    hwnd
+                } else {
+                    0
+                };
+                if hwnd != 0 && crt.window_menu.contains_key(&hwnd) {
+                    let _ = draw_menu_bar_surface(io, crt, hwnd)?;
                 }
                 Ok(ProviderReturn::U32(1))
             }
