@@ -24,7 +24,7 @@ set -l GAME ""
 set -l MFC ""
 set -l MSVCP ""
 set -l CRT ""
-set -l STEPS 2000000
+set -l STEPS 10000000
 set -l WALL 15m
 
 function fail
@@ -164,6 +164,7 @@ begin
     echo "MSVCP50=$MSVCP"
     echo "MSVCRT=$CRT"
     echo "INSTRUCTION_LIMIT=$STEPS"
+    echo "CONTROL_FLOW_TRACE=enabled (RECOIL_CF_TRACE=1)"
     for f in "$GAME/Recoil.exe" "$MFC" "$MSVCP" "$CRT" "$ZIPPERLOGO" "$INTRO_AVI" "$GAME/zbd/image.zbd" "$GAME/zbd/m1/zrdr.zbd"
         file "$f"
         sha256sum "$f"
@@ -206,6 +207,9 @@ end 2>&1 | tee "$OUT/02-probe.log"
 begin
     echo "=== AVI / intro fallback ==="
     rg -n -i 'AVIStreamOpenFromFileA|AVIERR_|INITIAL_SCREEN_ANIMATION_GATE|intro|zipperlogo|intro_01' "$OUT/02-probe.log"
+    echo
+    echo "=== Control-flow around repeated 0x0048AE70 path ==="
+    rg -n 'CF_TRANSFER.*(instruction=0x0048ae|new_eip=0x0048ae|return_address=0x0048ae)' "$OUT/02-probe.log" | tail -n 250
     echo
     echo "=== Screen/event progression ==="
     rg -n 'SCREEN_MANAGER_STATE|SCREEN_ACCEPT_CALLBACK_ENTER|EVENT_CALLBACK_ENTER|WAIT_MESSAGE_IDLE|MESSAGE_QUEUE_IDLE|00443160|00442c10|00442a50|004f3e70' "$OUT/02-probe.log"
