@@ -697,6 +697,56 @@ impl Cpu {
         })
     }
 
+    fn segment_selector(&self, index: u8) -> Result<u16, String> {
+        match index {
+            0 => Ok(self.es.selector),
+            1 => Ok(self.cs.selector),
+            2 => Ok(self.ss.selector),
+            3 => Ok(self.ds.selector),
+            4 => Ok(self.fs.selector),
+            5 => Ok(self.gs.selector),
+            _ => Err(format!("invalid segment register index {index}")),
+        }
+    }
+
+    fn load_segment(&mut self, index: u8, selector: u16, mapped: &MappedImage) -> Result<(), String> {
+        if index == 1 {
+            return Err("MOV cannot load CS; use a far control transfer".into());
+        }
+        let cpl = (self.cs.selector & 3) as u8;
+        let kind = if index == 2 { SegmentLoadKind::Stack } else { SegmentLoadKind::Data };
+        let cache = if selector & 0xfffc == 0 {
+            validate_segment_load(selector, SegmentDescriptor::decode([0; 8]), cpl, kind)?;
+            SegmentCache { selector, descriptor: SegmentDescriptor::decode([0; 8]), valid: false }
+        } else {
+            if selector & 4 != 0 {
+                return Err("LDT selector requested but LDTR/LDT is not modelled".into());
+            }
+            let offset = u32::from(selector & 0xfff8);
+            let end = offset.checked_add(7).ok_or("GDT selector offset overflow")?;
+            if end > u32::from(self.gdtr.limit) {
+                return Err("GDT selector exceeds GDTR limit (#GP)".into());
+            }
+            let address = self.gdtr.base.checked_add(offset).ok_or("GDT descriptor address overflow")?;
+            let low = self.read_mem(mapped, address, 4)?.to_le_bytes();
+            let high = self.read_mem(mapped, address + 4, 4)?.to_le_bytes();
+            let descriptor = SegmentDescriptor::decode([
+                low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3],
+            ]);
+            validate_segment_load(selector, descriptor, cpl, kind)?;
+            SegmentCache { selector, descriptor, valid: true }
+        };
+        match index {
+            0 => self.es = cache,
+            2 => self.ss = cache,
+            3 => self.ds = cache,
+            4 => self.fs = cache,
+            5 => self.gs = cache,
+            _ => return Err(format!("unsupported segment register index {index}")),
+        }
+        Ok(())
+    }
+
     fn near_target(&self, fallthrough: u32, displacement: i32, operand_override: bool) -> Result<u32, String> {
         if operand_override {
             let ip = fallthrough.wrapping_sub(self.cs_base) as u16;
@@ -2814,6 +2864,26 @@ impl Cpu {
                     let value = self.read_rm32(mapped, &rm, fs_override)?;
                     self.write_reg32(rm.reg_field, value);
                 }
+                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+            }
+            0x8c => {
+                let rm = self.decode_modrm(mapped, next)?;
+                if rm.reg_field > 5 {
+                    return unsupported(start, opcode);
+                }
+                self.write_rm16(mapped, &rm, fs_override, self.segment_selector(rm.reg_field)?)?;
+                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+            }
+            0x8e => {
+                let rm = self.decode_modrm(mapped, next)?;
+                if rm.is_reg && rm.reg_field == 1 {
+                    return Err(format!("MOV CS is invalid at {start:#010x}"));
+                }
+                if rm.reg_field > 5 || rm.reg_field == 1 {
+                    return unsupported(start, opcode);
+                }
+                let selector = self.read_rm16(mapped, &rm, fs_override)?;
+                self.load_segment(rm.reg_field, selector, mapped)?;
                 self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
             }
             0x8d => {
@@ -8263,6 +8333,31 @@ mod tests {
         let error = cpu.run(&mut mapped, 1).unwrap_err();
         assert!(error.contains("segment limit violation"));
         assert_eq!(cpu.state.eip, 0x0040_1000);
+    }
+
+    #[test]
+    fn mov_ds_from_gdt_selector_loads_descriptor_cache() {
+        let mut mapped = image(&[0x8e, 0xd8]); // mov ds,ax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt = 0x7fff_e000u32;
+        cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x17 };
+        // Ring-0 flat writable data descriptor at GDT index 2, selector 0x10.
+        cpu.memory.write_slice(gdt + 0x10, &[0xff, 0xff, 0x00, 0x20, 0, 0x92, 0xcf, 0]).unwrap();
+        cpu.state.eax = 0x10;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.ds.selector, 0x10);
+        assert!(cpu.ds.valid);
+        assert_eq!(cpu.ds.descriptor.base, 0x2000);
+    }
+
+    #[test]
+    fn mov_ds_rejects_selector_outside_gdt_limit() {
+        let mut mapped = image(&[0x8e, 0xd8]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_e000, limit: 0x0f };
+        cpu.state.eax = 0x10;
+        let error = cpu.run(&mut mapped, 1).unwrap_err();
+        assert!(error.contains("GDT selector exceeds GDTR limit"));
     }
 
     #[test]
