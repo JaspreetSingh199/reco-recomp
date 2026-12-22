@@ -402,3 +402,24 @@ Task-based progress only; not total opcode coverage.
 | **Overall** | **10** | **31** | **32%** |
 
 The integer/system count reflects one small system-instruction slice (SMSW); SGDT/SIDT are counted under descriptor/segmentation. This is not a claim of broad system-opcode coverage.
+
+
+## Implementation update — segment-cache model groundwork (2026-12-22)
+
+- Added explicit cached segment state for CS, DS, ES, SS, FS and GS, including visible selector, decoded descriptor and validity.
+- Added flat bootstrap code/data cache constructors matching the current ring-0 PE32 environment and Windows-style FS/GS selectors.
+- Added a cache access checker for present/valid state, execute/write permissions, limit overflow and base+offset linearization.
+- Added `segment_cache_checks_limit_permissions_and_linear_base`.
+- **Not yet integrated into all memory and instruction-fetch paths.** Existing ModRM/stack/string paths still use legacy flat/FS addressing. MOV Sreg, selector-to-GDT lookup, cache population, descriptor-table privilege validation, far transfers and precise guest exception delivery remain incomplete. Do not describe segmentation as implemented end-to-end.
+
+### Revised task progress (workstream checklist, not ISA coverage)
+
+| Workstream | Complete | Planned | Progress |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 5 | 12 | 42% |
+| x87 fidelity | 4 | 10 | 40% |
+| Integer/system coverage audit | 1 | 6 | 17% |
+| Differential testing | 1 | 5 | 20% |
+| **Overall** | **11** | **33** | **33%** |
+
+The additional segmentation item is only the cache/access-check primitive; it is not counted as memory-path integration.
