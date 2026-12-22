@@ -1,0 +1,64 @@
+# x86 reference instruction inventory — sp00nznet / pcrecomp
+
+**Reference:** `sp00nznet/pcrecomp`
+**Pinned commit:** `5c61db4c98cded9c79acb5ff98dea9b907527f4b`
+**Reference file:** `tools/lift/lift32.py`
+**Reference file blob:** `3ace1080ea9fb9a77ea353264b6f0e3b786dde8b`
+**License inspected:** MIT, copyright sp00nz 2026. Any future direct code reuse must retain required notices and be reviewed file-by-file.
+**Scope:** 145 distinct mnemonic names detected in explicit mnemonic-equality dispatch conditions in the pinned lifter source. This is a *source inventory*, not a claim that all operand forms or architectural semantics are fully supported.
+
+## Important interpretation
+
+The reference is a static x86-32-to-C lifter. Its mnemonic handlers emit code into a different global-register / generated-C execution model. Our project remains an instruction-by-instruction Rust guest interpreter. The inventory below is the reference surface to audit and reproduce semantically where appropriate; it is not a drop-in implementation list.
+
+Mnemonic mentions can include special-case, partial, compatibility-only or incomplete handling. The actual handler body and operand forms must be reviewed before marking a row supported. Conversely, helper paths and generic handling may support forms without a simple equality check. Do not infer completeness from this list alone.
+
+## Reference mnemonic set
+
+### Integer, data movement, arithmetic, logic and bit operations
+
+`adc`, `add`, `and`, `bsf`, `bswap`, `cbw`, `cdq`, `clc`, `cmc`, `cmp`, `cmpxchg`, `cmpxchg8b`, `cwd`, `cwde`, `dec`, `div`, `imul`, `inc`, `lea`, `mov`, `movd`, `movsx`, `movzx`, `mul`, `neg`, `not`, `or`, `sahf`, `sal`, `sar`, `sbb`, `shl`, `shld`, `shr`, `shrd`, `sub`, `test`, `xadd`, `xchg`, `xor`
+
+### Stack, control flow and string operations
+
+`call`, `enter`, `int`, `int1`, `int3`, `iretd`, `jecxz`, `jmp`, `jp`, `leave`, `loop`, `loope`, `pop`, `popaw`, `popf`, `push`, `pushaw`, `pushf`, `ret`, `retf`, `retn`, `scasd`, `xlat`, `xlatb`
+
+### x87 FPU
+
+`f2xm1`, `fabs`, `fadd`, `faddp`, `fbld`, `fbstp`, `fchs`, `fclex`, `fcos`, `fdecstp`, `fdiv`, `fdivp`, `fdivr`, `fdivrp`, `fild`, `fincstp`, `finit`, `fistp`, `fisubr`, `fld`, `fld1`, `fldcw`, `fldl2e`, `fldl2t`, `fldlg2`, `fldln2`, `fldpi`, `fldz`, `fmul`, `fmulp`, `fnclex`, `fninit`, `fnsave`, `fnstcw`, `fnstsw`, `fpatan`, `fprem`, `fprem1`, `fptan`, `frndint`, `frstor`, `fsave`, `fscale`, `fsin`, `fsincos`, `fsqrt`, `fst`, `fstcw`, `fstp`, `fstsw`, `fsub`, `fsubp`, `fsubr`, `fsubrp`, `ftst`, `fwait`, `fxam`, `fxch`, `fxtract`, `fyl2x`, `fyl2xp1`
+
+### System, I/O, CPU state and miscellaneous
+
+`cli`, `cpuid`, `emms`, `hlt`, `in`, `out`, `outsb`, `outsd`, `rdtsc`, `std`, `sti`, `wait`
+
+## Full sorted inventory (145 mnemonics)
+
+```text
+adc add and bsf bswap call cbw cdq clc cld cli cmc cmp cmpxchg cmpxchg8b cpuid cwd cwde dec div emms enter f2xm1 fabs fadd faddp fbld fbstp fchs fclex fcos fdecstp fdiv fdivp fdivr fdivrp fild fincstp finit fistp fisubr fld fld1 fldcw fldl2e fldl2t fldlg2 fldln2 fldpi fldz fmul fmulp fnclex fninit fnsave fnstcw fnstsw fpatan fprem fprem1 fptan frndint frstor fsave fscale fsin fsincos fsqrt fst fstcw fstp fstsw fsub fsubp fsubr fsubrp ftst fwait fxam fxch fxtract fyl2x fyl2xp1 hlt imul in inc int int1 int3 iretd jecxz jmp jp lahf lds lea leave loop loope lss mov movd movsx movzx mul neg nop not or out outsb outsd pop popaw popf push pushaw pushf rcl rcr rdtsc ret retf retn ror sahf sal sar sbb scasd shl shld shr shrd std sti sub test wait xadd xchg xlat xlatb xor
+```
+
+## Coverage ledger
+
+No per-mnemonic row is marked complete yet. Current Rust CPU source has substantial opcode-family handling, but a 1:1 comparison requires decoding the reference handler bodies and comparing operand forms/side effects. Use this status vocabulary:
+
+- `not audited`: handler and current Rust behaviour not yet compared.
+- `partial`: some forms or semantics exist, gaps known.
+- `implemented-unverified`: handler exists but no adequate tests.
+- `tested`: targeted semantic tests pass.
+- `not-applicable`: reference special case is outside our guest CPU contract, with rationale.
+- `missing`: no equivalent Rust implementation.
+
+The next audit must add per-mnemonic status, operand-form notes, reference source line ranges and Rust implementation/test references. Do not fill statuses from assumptions.
+
+## Next work
+
+1. Inspect the complete reference handler for each mnemonic, recording all operand shapes and implicit register/flag/memory effects.
+2. Map the handler to the existing Rust opcode dispatch and helpers in `runtime/src/cpu.rs`.
+3. Identify actual gaps, prioritising the retail Recoil path and shared CRT/MFC runtime.
+4. Add tests before or with each Rust semantic change.
+5. Keep a separate ledger for decoder acceptance versus execution semantics. A decoder accepting an instruction is not implementation.
+6. Include prefixes, 16/32-bit operand forms, segment/addressing cases, flags, faults, EIP and memory side effects.
+
+## Provenance note
+
+The upstream repository and file were pinned after inspecting the current `main` content. The pinned pcrecomp file blob matched the previously inspected source blob. The reference is MIT-licensed; this inventory is original documentation of mnemonic names and does not copy handler source.
