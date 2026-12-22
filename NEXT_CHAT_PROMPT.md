@@ -6977,3 +6977,17 @@ Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaini
 - Progress tracker updated: segmentation 14/20=70%, x87 4/10=40%, integer/system 1/6=17%, differential 1/5=20%; total 20/41=49%. Delta +3 planned segmentation tasks (CS fetch, stack paths, return-target validation). Checklist only, not ISA coverage.
 - No local cargo fmt/test/build and no CI. New tests are unverified.
 - Next: audit remaining direct stack and callback accesses; implement explicit segment override/default segment selection; add 67 and 16-bit addressing; far transfers and guest exception model. Continue x87 extended precision, integer/system inventory and external differential adapter.
+
+### Segment override/default SS and final identified stack reads — 2026-12-22
+
+- Routed remaining direct stack return-address reads in internal EH-prolog/provider tail-call paths and POPF/POPFD through SS-checked `pop32`.
+- 16-bit near RET/RET imm now validate targets through CS cache base/limit/execute checks.
+- Added active segment override state for ES/CS/SS/DS/FS/GS prefixes (26/2E/36/3E/64/65).
+- ModRM memory accesses select the override or default DS/SS; EBP/ESP bases and SIB EBP/ESP bases default to SS. Moffs honours the active override.
+- String source operands honour active override; string destinations remain ES.
+- Tests: `ret16_target_uses_cs_cache_limit_and_base`, `segment_override_selects_es_cache_for_modrm_access`, `ebp_based_modrm_defaults_to_ss_segment`.
+- Commits: `86056b1` (remaining SS provider/POPF paths and 16-bit RET CS), `de0d55b` (segment overrides/default SS), `8173db4` (string source override).
+- Remaining: 67 address-size override and 16-bit ModRM addressing; audit all opcode-specific memory paths; non-flat SS/expand-down semantics; far CALL/JMP/RET, call gates, TSS, LDT and privilege transitions; precise guest exception delivery and descriptor accessed-bit writes. x87 remains f64-backed with incomplete D8–DF form/exception coverage. Integer/system reference audit and executable pinned-reference differential harness are still not complete.
+- Updated checklist: segmentation 16/22=73%, x87 4/10=40%, integer/system 1/6=17%, differential 1/5=20%; overall 22/43=51%. Delta +2 segmentation items this pass, plus stack/RET closure work. Task checklist only, not x86 ISA compatibility.
+- No cargo fmt/test/build or CI was run; new tests remain unverified.
+- Next: implement 67 + 16-bit effective-address forms; add precise guest exception state and far transfers; audit opcode-specific memory paths. Then complete x87 extended precision/form matrix, system instruction inventory and a real pinned-reference adapter with complete state comparison.
