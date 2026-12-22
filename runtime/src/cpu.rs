@@ -3715,6 +3715,9 @@ impl Cpu {
         // InitInstance (+0x58), then Run (+0x5c). Resolve each target from the
         // live application's vtable and trace its actual entry/return.
         let mfc_trace = std::env::var_os("RECOIL_MFC_TRACE").is_some();
+        let manager_trace = std::env::var_os("RECOIL_MANAGER_TRACE").is_some();
+        let mut manager_trace_counts: std::collections::BTreeMap<u32, u64> =
+            std::collections::BTreeMap::new();
         let mut mfc_app_callback: Option<(u32, u32, u32, &'static str)> = None;
         let mut mfc_app_callback_entered = false;
         let mut trace_counts: std::collections::BTreeMap<u32, u64> =
@@ -3861,6 +3864,37 @@ impl Cpu {
                         );
                         mfc_app_callback = None;
                         mfc_app_callback_entered = false;
+                    }
+                }
+            }
+            if manager_trace {
+                let watched = matches!(
+                    before_eip,
+                    0x0044_2d3d | 0x0044_2d49 | 0x0044_2d4b | 0x0044_2d53
+                        | 0x0044_2d56 | 0x0044_2d72 | 0x0044_2d7c | 0x0044_2d81
+                );
+                if watched {
+                    let count = manager_trace_counts.entry(before_eip).or_default();
+                    *count += 1;
+                    if *count <= 12 || *count % 50_000 == 0 {
+                        let read = |address: u32| self.read_mem(mapped, address, 4).unwrap_or(0);
+                        let vtable = read(self.state.esi);
+                        let slot64 = read(vtable.wrapping_add(0x64));
+                        let import_target = read(0x004c_c64c);
+                        eprintln!(
+                            "MANAGER_CALLBACK_TRACE eip={before_eip:#010x} occurrence={} eax={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} ebx={:#010x} stack0={:#010x} stack4={:#010x} import_fn={import_target:#010x} manager_vtable={vtable:#010x} slot64={slot64:#010x} d0={:#010x} event={:#010x} global_56aa28={:#010x}",
+                            *count,
+                            self.state.eax,
+                            self.state.ecx,
+                            self.state.edx,
+                            self.state.esi,
+                            self.state.ebx,
+                            read(self.state.esp),
+                            read(self.state.esp.wrapping_add(4)),
+                            read(self.state.esi.wrapping_add(0xd0)),
+                            read(self.state.esi.wrapping_add(0xc4)),
+                            read(0x0056_aa28),
+                        );
                     }
                 }
             }
