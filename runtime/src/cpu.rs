@@ -3828,19 +3828,25 @@ impl Cpu {
                 let instruction_end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
                 match rm.reg_field {
                     0 | 1 => {
-                        let value = self.read_rm32(mapped, &rm, fs_override)?;
                         let old_cf = self.state.eflags & FLAG_CF;
                         let carry = self.state.eflags & FLAG_CF != 0;
-                        let (result, mut flags) = Self::compute_alu(
-                            if rm.reg_field == 0 { 0 } else { 5 },
-                            value,
-                            1,
-                            32,
-                            carry,
-                        );
-                        flags = (flags & !FLAG_CF) | old_cf;
-                        self.write_rm32(mapped, &rm, fs_override, result)?;
-                        self.apply_flags(flags);
+                        if operand_override {
+                            let value = u32::from(self.read_rm16(mapped, &rm, fs_override)?);
+                            let (result, mut flags) = Self::compute_alu(
+                                if rm.reg_field == 0 { 0 } else { 5 }, value, 1, 16, carry,
+                            );
+                            flags = (flags & !FLAG_CF) | old_cf;
+                            self.write_rm16(mapped, &rm, fs_override, result as u16)?;
+                            self.apply_flags(flags);
+                        } else {
+                            let value = self.read_rm32(mapped, &rm, fs_override)?;
+                            let (result, mut flags) = Self::compute_alu(
+                                if rm.reg_field == 0 { 0 } else { 5 }, value, 1, 32, carry,
+                            );
+                            flags = (flags & !FLAG_CF) | old_cf;
+                            self.write_rm32(mapped, &rm, fs_override, result)?;
+                            self.apply_flags(flags);
+                        }
                         self.state.eip = instruction_end;
                     }
                     2 | 4 => {
@@ -3905,7 +3911,12 @@ impl Cpu {
                                 );
                             }
                         } else {
-                            let target = self.read_rm32(mapped, &rm, fs_override)?;
+                            let target = if operand_override {
+                                let offset = u32::from(self.read_rm16(mapped, &rm, fs_override)?);
+                                self.cs_base.checked_add(offset).ok_or("indirect near target overflow")?
+                            } else {
+                                self.read_rm32(mapped, &rm, fs_override)?
+                            };
                             let is_provider = match &dispatch {
                                 Some((registry, _, _)) => registry
                                     .resolve_by_target(super::dispatch::GuestFunctionAddress(
@@ -3932,11 +3943,17 @@ impl Cpu {
                                 mapped.read_executable_va(target, 1)?;
                                 let esp_before = self.state.esp;
                                 if !is_tail_jump {
-                                    self.push(instruction_end)?;
+                                    if operand_override {
+                                        self.push16((instruction_end.wrapping_sub(self.cs_base)) as u16)?;
+                                    } else {
+                                        self.push(instruction_end)?;
+                                    }
                                 }
                                 self.state.eip = target;
                                 self.trace_control_transfer(
-                                    if is_tail_jump { "jmp_rm" } else { "call_rm" },
+                                    if operand_override {
+                                        if is_tail_jump { "jmp_rm16" } else { "call_rm16" }
+                                    } else if is_tail_jump { "jmp_rm" } else { "call_rm" },
                                     start,
                                     target,
                                     esp_before,
@@ -3952,8 +3969,13 @@ impl Cpu {
                         }
                     }
                     6 => {
-                        let value = self.read_rm32(mapped, &rm, fs_override)?;
-                        self.push(value)?;
+                        if operand_override {
+                            let value = self.read_rm16(mapped, &rm, fs_override)?;
+                            self.push16(value)?;
+                        } else {
+                            let value = self.read_rm32(mapped, &rm, fs_override)?;
+                            self.push(value)?;
+                        }
                         self.state.eip = instruction_end;
                     }
                     _ => return unsupported(start, opcode),
