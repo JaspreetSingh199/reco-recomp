@@ -455,6 +455,14 @@ fn validate_segment_load(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct TaskRegister {
+    selector: u16,
+    base: u32,
+    limit: u32,
+    valid: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct LocalDescriptorTableRegister {
     selector: u16,
     base: u32,
@@ -837,6 +845,7 @@ pub struct Cpu {
     gdtr: DescriptorTableRegister,
     idtr: DescriptorTableRegister,
     ldtr: LocalDescriptorTableRegister,
+    tr: TaskRegister,
     cr0: u32,
     cs: SegmentCache,
     ds: SegmentCache,
@@ -870,6 +879,7 @@ impl Cpu {
             gdtr: DescriptorTableRegister::default(),
             idtr: DescriptorTableRegister::default(),
             ldtr: LocalDescriptorTableRegister::default(),
+            tr: TaskRegister::default(),
             cr0: 0x8000_0011,
             cs: SegmentCache::flat_code(),
             ds: SegmentCache::flat_data(0x10),
@@ -4370,14 +4380,21 @@ impl Cpu {
                                     self.write_mem(mapped, address, 2, u32::from(self.ldtr.selector))?;
                                 }
                             }
-                            1 => return Err("STR requires a task-register model; not implemented".into()),
+                            1 => {
+                                if rm.is_reg {
+                                    self.write_reg16(rm.rm_reg, self.tr.selector);
+                                } else {
+                                    let address = self.checked_effective_address(&rm, fs_override, 2, true)?;
+                                    self.write_mem(mapped, address, 2, u32::from(self.tr.selector))?;
+                                }
+                            },
                             2 => {
                                 if (self.cs.selector & 3) != 0 {
                                     return Err("LLDT outside CPL 0 would raise #GP".into());
                                 }
                                 self.load_ldtr(selector, mapped)?;
                             }
-                            3 => return Err("LTR requires a task-register model; not implemented".into()),
+                            3 => self.load_task_register(selector, mapped)?,
                             _ => return unsupported(start, opcode),
                         }
                         self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
@@ -9300,6 +9317,41 @@ mod tests {
         assert_eq!(cpu.ds.selector, 0x000c);
         assert!(cpu.ds.valid);
         assert_eq!(cpu.ds.descriptor.base, 0x7fff_e000);
+    }
+
+    #[test]
+    fn ltr_loads_available_32_bit_tss_and_marks_descriptor_busy() {
+        let mut mapped = image(&[0x0f, 0x00, 0xd8]); // ltr ax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x18;
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x27 };
+        // Available 32-bit TSS descriptor, base 0x7fff_e000, limit 0x67.
+        cpu.memory.write_slice(0x7fff_ed18, &[0x67, 0x00, 0x00, 0xe0, 0xff, 0x89, 0x00, 0x7f]).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert!(cpu.tr.valid);
+        assert_eq!(cpu.tr.selector, 0x18);
+        assert_eq!(cpu.tr.base, 0x7fff_e000);
+        assert_eq!(cpu.tr.limit, 0x67);
+        assert_eq!(cpu.memory.read_slice(0x7fff_ed1d, 1).unwrap()[0] & 0x0f, 0x0b);
+    }
+
+    #[test]
+    fn str_stores_task_register_selector() {
+        let mut mapped = image(&[0x0f, 0x00, 0xc0]); // str ax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: 0, limit: 0x67, valid: true };
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax as u16, 0x28);
+    }
+
+    #[test]
+    fn ltr_rejects_non_available_tss_descriptor() {
+        let mut mapped = image(&[0x0f, 0x00, 0xd8]); // ltr ax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x18;
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x27 };
+        cpu.memory.write_slice(0x7fff_ed18, &[0x67, 0x00, 0x00, 0xe0, 0xff, 0x8b, 0x00, 0x7f]).unwrap();
+        assert!(cpu.step(&mut mapped).unwrap_err().contains("available"));
     }
 
     #[test]
