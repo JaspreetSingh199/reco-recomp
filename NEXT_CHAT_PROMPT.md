@@ -6470,3 +6470,16 @@ Commit: `657ca486b7b412e1a03dcc7cbfe6aed2b0eccfcd`.
 The copy under `~/Development/recoil-recomp/game/` is the best first candidate because it appears to be in a reconstructed Recoil game workspace. However, its exact retail identity/hash has not yet been verified in this turn. The Wine-prefix copies are fallback candidates only; don't assume they are byte-identical to the retail DLL.
 
 Next: user pulls and reruns. If it reaches probe, inspect preflight hashes to verify selected MSVCP50 path and compare with known retail cabinet provenance. No CI/build/probe performed by assistant.
+
+
+## Complete game-root discovery fix — 2026-12-22
+
+User reran the intro runner; MSVCP50 discovery passed, but the script selected a directory containing Recoil.exe that did not contain the required Video directory. No build or probe ran.
+
+Fixed in commit `917a4bf9f99d490e3669c5ee096330e596370372`:
+- A valid game root now requires Recoil.exe, Video/zipperlogo.avi, Video/intro_01.avi, zbd/zrdr.zbd, and zbd/m1/.
+- If the known candidate roots are incomplete, the script searches Recoil.exe locations under ~/Desktop/HW, ~/Development, ~/Games, and ~/Recoil_Extract and validates the full required tree before selecting one.
+- This avoids selecting the first partial Recoil.exe directory.
+- No build, test, or probe performed; no CI triggered.
+
+User should pull and rerun. If no complete tree is found, next action is to locate/extract the Video and root ZBD assets into the reconstructed game root, not relax the checks or fake AVI fallback.
