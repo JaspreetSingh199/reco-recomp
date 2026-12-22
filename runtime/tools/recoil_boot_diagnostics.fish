@@ -80,7 +80,7 @@ begin
     git diff --cached --stat
     echo
     git status --porcelain=v2
-} > "$OUT/02-git-state.txt" 2>&1
+end > "$OUT/02-git-state.txt" 2>&1
 
 section "3. HANDOFF DOCUMENT"
 if test -f "$REPO/NEXT_CHAT_PROMPT.md"
@@ -103,7 +103,7 @@ begin
     echo
     echo "CLI options and boot-probe argument handling:"
     rg -n -C 5 'max-steps|--module|boot-probe|trace' src
-} > "$OUT/04-source-inventory.txt" 2>&1
+end > "$OUT/04-source-inventory.txt" 2>&1
 
 section "5. NATIVE DLL DISASSEMBLY AROUND THE OBSERVED LOOP"
 if command -q objdump; and test -f "$CRT"
@@ -140,7 +140,7 @@ begin
             objdump -p "$f"
         end
     end
-} > "$OUT/07-pe-metadata.txt" 2>&1
+end > "$OUT/07-pe-metadata.txt" 2>&1
 
 section "7. BUILD/TOOLCHAIN STATE (NO BUILD OR TEST RUN)"
 begin
@@ -161,7 +161,7 @@ begin
     else
         echo "Existing release binary not found."
     end
-} > "$OUT/08-toolchain-and-binary.txt" 2>&1
+end > "$OUT/08-toolchain-and-binary.txt" 2>&1
 
 section "8. BOUNDED NATIVE MFC42 + MSVCRT BOOT PROBE"
 if not test -f "$GAME"
