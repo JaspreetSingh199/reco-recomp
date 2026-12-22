@@ -8260,20 +8260,16 @@ impl GuestCallRegistry {
                         bk_mode: 2,
                     }),
                 );
-                let rect = io.allocate(16).map_err(DispatchError::GuestIo)?;
                 let width = surface.width.min(i32::MAX as u32) as i32;
                 let height = (surface.height.min(24)).min(i32::MAX as u32) as i32;
-                let mut raw_rect = Vec::with_capacity(16);
-                for value in [0i32, 0, width, height] {
-                    raw_rect.extend_from_slice(&value.to_le_bytes());
-                }
-                io.write_bytes(rect, &raw_rect).map_err(DispatchError::GuestIo)?;
                 let mut result = Ok(());
                 // Fill the non-client strip first, then paint each actual menu
-                // caption with the existing GDI text rasterizer.
+                // caption with the existing GDI text rasterizer. A RECT pointer
+                // is only dereferenced by DrawText for DT_CALCRECT, which is not
+                // used here.
                 let blank = vec![b' '; ((width.max(0) / 8).min(4096)) as usize];
                 if !blank.is_empty() {
-                    if let Err(error) = gdi_draw_text(io, crt, hdc, &blank, (0, 0, width, height), rect, 0x20 | 0x100) {
+                    if let Err(error) = gdi_draw_text(io, crt, hdc, &blank, (0, 0, width, height), 0, 0x20 | 0x100) {
                         result = Err(error);
                     }
                 }
@@ -8291,14 +8287,15 @@ impl GuestCallRegistry {
                         let item_width = gdi_measure_text(item.text.as_bytes(), 8).saturating_add(20);
                         let left = x;
                         let right = left.saturating_add(item_width);
-                        let mut item_rect = Vec::with_capacity(16);
-                        for value in [left, 0, right, height] {
-                            item_rect.extend_from_slice(&value.to_le_bytes());
-                        }
-                        if let Err(error) = io.write_bytes(rect, &item_rect)
-                            .map_err(DispatchError::GuestIo)
-                            .and_then(|_| gdi_draw_text(io, crt, hdc, item.text.as_bytes(), (left, 0, right, height), rect, 0x20 | 0x04).map(|_| ()))
-                        {
+                        if let Err(error) = gdi_draw_text(
+                            io,
+                            crt,
+                            hdc,
+                            item.text.as_bytes(),
+                            (left, 0, right, height),
+                            0,
+                            0x20 | 0x04,
+                        ).map(|_| ()) {
                             result = Err(error);
                             break;
                         }
@@ -8306,7 +8303,6 @@ impl GuestCallRegistry {
                     }
                 }
                 crt.gdi_objects.remove(&hdc);
-                let _ = io.free(rect);
                 result?;
                 if menu_trace_enabled() {
                     eprintln!("MENU_DRAW hwnd={hwnd:#010x} menu={menu_handle:#010x} captions={} width={width} height={height}", menu.items.iter().filter(|item| item.submenu.is_some()).count());
