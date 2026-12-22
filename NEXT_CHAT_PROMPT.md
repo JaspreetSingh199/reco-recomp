@@ -5991,3 +5991,50 @@ User supplied EAT and section output for installer-bundled MSVCRT.DLL (SHA-256 e
 Next: disassemble around VA 0x78003F1C. Suggested:
 `objdump -d -Mintel --start-address=0x78003ef0 --stop-address=0x78003fa0 ~/Recoil_Extract/crt_research/Msvc_DLLs/MSVCRT.DLL`
 If symbol/function boundary is unclear, inspect a wider range and verify entry bytes from file offset (RVA 0x3F1C lies in .text: file offset 0x600 + (0x3F1C - 0x1000) = 0x351C). Record exact instruction sequence and follow direct branch targets. Do not yet implement a guessed provider.
+
+
+## Bundled MSVCRT _EH_prolog disassembly confirmed — 2026-12-22
+
+User supplied disassembly of installer-bundled MSVCRT.DLL at preferred VA 0x78003F1C (export RVA 0x3F1C). Exact implementation:
+
+    78003f1c: 6a ff                   push 0xffffffff
+    78003f1e: 50                      push eax
+    78003f1f: 64 a1 00 00 00 00       mov eax, fs:0x0
+    78003f25: 50                      push eax
+    78003f26: 8b 44 24 0c             mov eax, [esp+0xc]
+    78003f2a: 64 89 25 00 00 00 00    mov fs:0x0, esp
+    78003f31: 89 6c 24 0c             mov [esp+0xc], ebp
+    78003f35: 8d 6c 24 0c             lea ebp, [esp+0xc]
+    78003f39: 50                      push eax
+    78003f3a: c3                      ret
+
+Static stack-effect derivation, where entry ESP = S and [S] is caller return address:
+
+1. push -1: [S-4] = 0xFFFFFFFF.
+2. push EAX: [S-8] = incoming EAX.
+3. Read old FS:[0] and push it: [S-12] = previous SEH head.
+4. Load original return address from [S] into EAX.
+5. Set FS:[0] = S-12, linking this registration record.
+6. Save caller EBP at [S] (overwriting old return-address slot after saving return address in EAX).
+7. Set EBP = S.
+8. Push saved return address and RET. Caller resumes with ESP = S-12 and EBP = S.
+
+Resulting layout relative to established EBP:
+- [EBP-0x0C] = previous SEH chain head (registration record Next).
+- [EBP-0x08] = incoming EAX value.
+- [EBP-0x04] = 0xFFFFFFFF (sentinel field; do not overstate its handler semantics without further analysis).
+- [EBP+0x00] = caller's previous EBP.
+- [EBP+0x04] = first original stack argument.
+- FS:[0] points to EBP-0x0C.
+- ESP on return = EBP-0x0C. The helper leaves the 12-byte SEH record below EBP allocated.
+
+Caller correlation: MFC42's constructor caller later reads [EBP-0x0C] as the prior SEH pointer and restores it to FS:[0], matching this layout. The caller's later pushes/locals occupy addresses below the record, including its use of [EBP-0x10].
+
+Implementation implications:
+- Existing provider that returns Void without changing CPU state is demonstrably insufficient.
+- Reproduction must model guest stack writes, ESP, EBP, FS:[0], and preserve incoming EAX in the record.
+- EAX is clobbered: after setup it contains the original return address and remains that value after RET. Do not assume EAX is preserved.
+- EBX/ESI/EDI are untouched by this helper.
+- No conventional stack cleanup; return ESP = entry ESP - 12.
+
+Evidence boundary: static deductions from user-provided disassembly and observed MFC42 caller. No runtime provider implementation, unit test, or guest execution has yet validated this behavior. Next: inspect current runtime provider/CPU state abstractions and tests, implement the exact stack/SEH effects in the appropriate path, add focused unit tests for memory/register invariants, update this handoff, then run permitted local tests (no CI until 2027-01-01).
