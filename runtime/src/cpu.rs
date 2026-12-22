@@ -3537,17 +3537,31 @@ impl Cpu {
                     0xaf => {
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
                         let rm = self.decode_modrm(mapped, operand_start)?;
-                        let source = self.read_rm32(mapped, &rm, fs_override)?;
-                        let destination = self.read_reg32(rm.reg_field);
-                        let product = i64::from(destination as i32) * i64::from(source as i32);
-                        let result = product as u32;
-                        self.write_reg32(rm.reg_field, result);
-                        let overflow = i64::from(result as i32) != product;
-                        let mut flags = self.state.eflags & !(FLAG_CF | FLAG_OF | FLAG_AF);
-                        if overflow {
-                            flags |= FLAG_CF | FLAG_OF;
+                        if operand_override {
+                            let source = self.read_rm16(mapped, &rm, fs_override)? as i16 as i32;
+                            let destination = self.read_reg16(rm.reg_field) as i16 as i32;
+                            let product = source * destination;
+                            let result = product as u16;
+                            self.write_reg16(rm.reg_field, result);
+                            let overflow = i32::from(result as i16) != product;
+                            let mut flags = self.state.eflags & !(FLAG_CF | FLAG_OF | FLAG_AF);
+                            if overflow {
+                                flags |= FLAG_CF | FLAG_OF;
+                            }
+                            self.state.eflags = flags;
+                        } else {
+                            let source = self.read_rm32(mapped, &rm, fs_override)?;
+                            let destination = self.read_reg32(rm.reg_field);
+                            let product = i64::from(destination as i32) * i64::from(source as i32);
+                            let result = product as u32;
+                            self.write_reg32(rm.reg_field, result);
+                            let overflow = i64::from(result as i32) != product;
+                            let mut flags = self.state.eflags & !(FLAG_CF | FLAG_OF | FLAG_AF);
+                            if overflow {
+                                flags |= FLAG_CF | FLAG_OF;
+                            }
+                            self.state.eflags = flags;
                         }
-                        self.state.eflags = flags;
                         self.state.eip = operand_start
                             .checked_add(rm.consumed)
                             .ok_or("EIP overflow")?;
@@ -6290,6 +6304,28 @@ mod tests {
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.edx, 0xcccc_0000);
         assert_eq!(cpu.state.eip, 0x0040_1009);
+        assert_eq!(cpu.state.eflags & (FLAG_CF | FLAG_OF), FLAG_CF | FLAG_OF);
+    }
+
+    #[test]
+    fn operand_override_selects_16_bit_two_operand_imul() {
+        let mut mapped = image(&[
+            0x66, 0x0f, 0xaf, 0xc8, // imul cx, ax
+            0x66, 0x0f, 0xaf, 0xd0, // imul dx, ax
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0xaaaa_1000;
+        cpu.state.ecx = 0xbbbb_0004;
+        cpu.state.edx = 0xcccc_8000;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.ecx, 0xbbbb_4000);
+        assert_eq!(cpu.state.eip, 0x0040_1004);
+        assert_eq!(cpu.state.eflags & (FLAG_CF | FLAG_OF), 0);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.edx, 0xcccc_8000);
+        assert_eq!(cpu.state.eip, 0x0040_1008);
         assert_eq!(cpu.state.eflags & (FLAG_CF | FLAG_OF), FLAG_CF | FLAG_OF);
     }
 
