@@ -6214,3 +6214,52 @@ Therefore, for the supplied on-disk candidate before any runtime initialization 
 Do not add an ordinal-540 shim yet. The static export body is simple, but a faithful implementation still needs the guest-visible value and lifecycle of the global pointer chain, plus confirmation that the supplied MFC42 candidate is the correct compatible module. The safest next step is a read-only source/runtime audit of MFC42 module mapping, initialization order, relocation handling, and all writes/references involving `0x5F4C86BC` and `0x5F4C86C4`. If the runtime can load and execute the exact compatible MFC42 export as guest code, prefer that over a guessed provider. Otherwise implement a narrowly scoped provider only after the global's initialized value and call-site expectations are proven.
 
 No runtime source was changed by this report review. No build, test, boot probe, CI, game launch, asset write, or Wine-prefix operation was performed. Keep the no-CI-until-2027-01-01 constraint. Preserve fail-closed provider resolution.
+
+
+## Native MFC42 loading path audit — 2026-12-22
+
+Reviewed the current `runtime/v0-bootstrap` source in GitHub (including `runtime/src/cpu.rs`, `runtime/src/image.rs`, `runtime/src/compat.rs`, and `runtime/src/iat.rs`) after the ordinal-540 report. This was a source-only audit; no local build, test, probe, game launch, or CI was run.
+
+### Important finding: ordinal 540 can be tested as real guest MFC code
+
+The runtime already has a native PE32 module path. `boot-probe` accepts repeatable `--module DLL=path` arguments. The path:
+
+1. Parses and maps each supplied PE32 module.
+2. Keeps its preferred base unless it collides with the primary image or an already mapped module.
+3. If a collision exists, rebases only when a valid supported base-relocation directory is present; unsupported relocation types fail closed.
+4. Resolves native-module dependencies in dependency-first order.
+5. Binds imports using registered guest addresses and records unresolved imports as explicit unimplemented traps.
+6. Adds the module to the shared guest address space.
+7. Calls its DLL entrypoint with `DLL_PROCESS_ATTACH` before starting the primary Recoil entrypoint.
+
+The supplied MFC42 candidate has preferred ImageBase `0x5F400000`; Recoil's image base is `0x00400000` and SizeOfImage is `0x003C9000`. Those ranges do not overlap. The MFC42 data/code addresses in the ordinal-540 report (including `0x5F4C86C4`) therefore align with the existing loader's preferred-base mapping path, assuming no other supplied module collides with that range. This is a strong reason to test the native export rather than writing a Rust shim.
+
+The MFC42 candidate hash remains `f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1`. Its exact retail provenance and ABI compatibility are still not proven.
+
+### What this does and does not establish
+
+- The runtime source has a mechanism capable of mapping MFC42 at its preferred guest base and executing its DLL attach entrypoint.
+- The MFC42 export ordinal 540 can then resolve to its actual guest VA, `0x5F4032C3`, through the existing native export resolver.
+- The static pointer chain at `0x5F4C86C4 -> 0x5F4C86BC -> 0` remains only the candidate's file-image initial state. Native DLL attach and later MFC initialization may mutate it.
+- Native mapping alone does not prove the MFC candidate's imports are all satisfied. The supplied CRT and any other required dependency modules must be provided or already supported by explicit bootstrap providers. Missing imports must remain traps; do not fabricate return values.
+- Do not register a duplicate internal ordinal-540 provider when the native MFC42 module is supplied. The native export should own that import identity.
+
+### Recommended next local experiment
+
+Use the user's extracted candidate and installer-bundled CRT paths, adjusting only if their local filenames differ. From Fish:
+
+```fish
+cd ~/Desktop/HW/reco-recomp/runtime
+
+cargo run --release -- boot-probe /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe --max-steps 100000 --module mfc42.dll=/home/jaspreets/Recoil_Extract/msvc_dlls/mfc42.dll --module msvcrt.dll=/home/jaspreets/Recoil_Extract/crt_research/Msvc_DLLs/MSVCRT.DLL
+```
+
+This is a bounded diagnostic probe, not a gameplay attempt. Capture the complete output, especially:
+- Native module base/entrypoint/import counts.
+- Each DLL_PROCESS_ATTACH result.
+- The first unresolved import/trap or unsupported guest instruction.
+- EIP and all general registers, ESP/EBP, FS base, and guest memory around `0x5F4C86BC` / `0x5F4C86C4` if the probe reaches the constructor.
+
+If the loader fails before Recoil entry because MFC42's imports are unresolved, record the exact module/symbol and do not add a broad stub batch. If MFC42 attaches and the probe advances past `0x004C5BA0`, inspect the next real stop. If it reaches ordinal 540 and executes the native export, compare the resulting object field with the guest global value after DLL attach. That observation will settle whether the static zero chain was changed during initialization.
+
+No runtime source edit is recommended yet. First use the native loader path already present. After the user supplies the probe output, investigate only the first actual blocker. No CI until 2027-01-01; preserve the current branch and all local changes.
