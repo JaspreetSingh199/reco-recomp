@@ -7223,3 +7223,13 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Progress reconciled to segmentation 24/29 (5 left), x87 12/12 (0), integer/system 9/13 (4), differential 1/5 (4), overall 46/59 (13 remaining, 78%). Delta this pass +1; including previously uncounted LGDT/LIDT +2 completed and +2 planned, remaining 13 → 13. Checklist is not ISA compatibility.
 - No Cargo fmt/test/build run; no CI triggered. Tests are committed but unverified. INVLPG has no real TLB effect until a translation cache is introduced. Privilege faults still use host-side errors rather than guest exception delivery.
 - Continue with executable differential harness and architectural exception delivery; inspect live source and tracker before adding more system instructions to avoid double-counting concurrent commits. Preserve Rust interpreter architecture and branch.
+
+### MOV control-register transfers — 2026-12-23
+
+- Implemented 0F 20 MOV r32,CRn and 0F 22 MOV CRn,r32 for CR0, CR2, CR3 and CR4.
+- CPL0-only; register-direct ModRM required. Memory operands and unsupported CR indices fail explicitly.
+- Tests: `mov_from_and_to_control_registers_round_trip_cr0_cr2_cr3_cr4`, `mov_to_control_register_rejects_nonzero_privilege_level`, `mov_control_register_rejects_memory_operand`.
+- Commits: `fdb77714` (initial implementation/tests), `1416ee16` (borrow-safe dispatch and corrected CR3/CR4 test expectations).
+- Limits: CR0 writes lack reserved-bit/mode-transition side effects; CR3 has no paging/TLB implementation; CR4 bits are stored but not connected to feature semantics; CR1 and MOV DRn remain unsupported.
+- Updated checklist: segmentation 24/29 (5 left), x87 12/12 (0), integer/system 10/14 (4), differential 1/5 (4), overall 47/60 (13 left, 78%). Delta +1 completed, +1 planned; remaining 13 → 13.
+- No Cargo fmt/test/build run; no CI triggered. Tests committed but unverified. Next: validate with cargo fmt/test/build when allowed, then continue MOV DRn, architectural exceptions, task/gate transitions and executable differential harness. Preserve Rust interpreter and branch safety.
