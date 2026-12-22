@@ -5506,3 +5506,13 @@ Do not claim menu boot until those runtime conditions and the visible menu are c
 - Next priority remains: obtain a real `boot-probe` framebuffer after the AVI failure path naturally enqueues `0x004f3e70`; inspect `SCREEN_EVENT_ENQUEUE_ENTER`, `SCREEN_DISPATCH_EVENT`, selection acceptance/store, and the framebuffer. If a runtime attempt is not possible, continue source-level work and clearly label any resource-based image as static.
 
 - `ebba803239446287c73d6829985da218cea63398` adds a dedicated section to `runtime/docs/RETAIL_MENU_BOOT_PATH.md` documenting how to preserve and inspect the real raw DirectDraw framebuffer via `RECOIL_FRAMEBUFFER_OUT`. It explicitly separates raw runtime evidence from resource previews and non-black pixel counts.
+
+
+## Menu-bar rendering milestone — 2026-12-22
+
+- `47803402839ab4fe4e27d5d478abbd9709086aec` adds a USER32 `DrawMenuBar` provider. It paints the attached menu's top-level submenu captions into the primary DirectDraw framebuffer using the existing GDI text rasterizer, with a grey menu strip and clipped caption layout. It reads the current menu object, so existing guest `RemoveMenu` changes are reflected.
+- `8c6e27391a3a7ab9e39737f4489411b7ac0c1b38` adds `draw_menu_bar_rasterizes_attached_menu_captions_into_primary_surface`, checking that a real provider invocation changes framebuffer pixels and frees its temporary GDI/RECT state.
+- `894a4b52a883eb11e451a6bedf117b3c3cc9b40e` moves the provider to unique synthetic address `0x7ffe0684`; the initially chosen `0x7ffe0288` collided with the existing CRT `atoi` provider and must not be reused.
+- `20e3c4a7aea5632477b2fd790922ef111a18c604` clones the primary surface descriptor before mutating GDI state to avoid a Rust borrow conflict.
+- README and retail boot-path docs describe the narrow support. This is only source-reviewed; no compile, formatting, unit test, or retail execution was possible. The provider only runs when the guest calls DrawMenuBar; popup tracking, menu interaction, owner-draw and full frame rendering remain absent.
+- Next: source-audit this implementation for provider-address collisions, GDI colour/rectangle correctness and cleanup on every error path; add tests for missing menu/surface and removed menu captions. Then inspect retail disassembly/call sites to establish whether DrawMenuBar is called during initial window setup or menu attachment. Do not claim a visible runtime menu without a real framebuffer capture.
