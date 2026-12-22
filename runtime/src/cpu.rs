@@ -990,6 +990,51 @@ impl Cpu {
         Ok(())
     }
 
+    fn deliver_software_interrupt(
+        &mut self,
+        mapped: &mut MappedImage,
+        vector: u8,
+        return_eip: u32,
+        software: bool,
+    ) -> Result<(), String> {
+        let gate_offset = u32::from(vector) * 8;
+        if gate_offset.checked_add(7).ok_or("IDT offset overflow")? > u32::from(self.idtr.limit) {
+            return Err(format!("IDT vector {vector:#04x} exceeds IDTR limit (#GP)"));
+        }
+        let gate_address = self.idtr.base.checked_add(gate_offset).ok_or("IDT address overflow")?;
+        let low = self.read_mem(mapped, gate_address, 4)?.to_le_bytes();
+        let high = self.read_mem(mapped, gate_address + 4, 4)?.to_le_bytes();
+        let gate = [low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3]];
+        let selector = u16::from_le_bytes([gate[2], gate[3]]);
+        let attributes = gate[5];
+        let gate_type = attributes & 0x0f;
+        let gate_dpl = (attributes >> 5) & 3;
+        if attributes & 0x80 == 0 {
+            return Err(format!("IDT vector {vector:#04x} gate not present (#NP)"));
+        }
+        if software && (self.cs.selector & 3) > gate_dpl {
+            return Err(format!("software INT {vector:#04x} violates gate DPL (#GP)"));
+        }
+        if !matches!(gate_type, 0x0e | 0x0f) {
+            return Err(format!("IDT vector {vector:#04x} is not a 32-bit interrupt/trap gate"));
+        }
+        let target_offset = u32::from(u16::from_le_bytes([gate[0], gate[1]]))
+            | (u32::from(u16::from_le_bytes([gate[6], gate[7]])) << 16);
+        let target_cs = self.resolve_code_segment(selector, mapped)?;
+        let target = target_cs.check(target_offset, 1, false, true)?;
+        let old_flags = self.state.eflags | 0x2;
+        self.push32(old_flags)?;
+        self.push32(u32::from(self.cs.selector))?;
+        self.push32(return_eip)?;
+        self.cs = target_cs;
+        self.state.eip = target;
+        self.state.eflags &= !((1 << 8) | (1 << 16));
+        if gate_type == 0x0e {
+            self.state.eflags &= !(1 << 9);
+        }
+        Ok(())
+    }
+
     fn resolve_code_segment(&mut self, selector: u16, mapped: &mut MappedImage) -> Result<SegmentCache, String> {
         if selector & 0xfffc == 0 {
             return Err("far transfer through null CS selector (#GP)".into());
