@@ -208,6 +208,9 @@ begin
     echo "=== AVI / intro fallback ==="
     rg -n -i 'AVIStreamOpenFromFileA|AVIERR_|INITIAL_SCREEN_ANIMATION_GATE|intro|zipperlogo|intro_01' "$OUT/02-probe.log"
     echo
+    echo "=== Retail manager callback / polling path ==="
+    rg -n "MANAGER_CALLBACK_TRACE" "$OUT/02-probe.log"
+    echo
     echo "=== Control-flow around repeated 0x0048AE70 path ==="
     rg -n 'CF_TRANSFER.*(instruction=0x0048ae|new_eip=0x0048ae|return_address=0x0048ae)' "$OUT/02-probe.log" | tail -n 250
     echo
