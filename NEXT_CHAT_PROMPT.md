@@ -7202,3 +7202,14 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Updated tracker: segmentation 24/29 (5 left), x87 tracked subset 12/12 (0 left), integer/system 7/11 (4 left), differential 1/5 (4 left), overall 44/57 (13 left, 77%). Delta +1 completed, +1 planned; remaining 13 → 13.
 - No Cargo fmt/test/build run; no CI triggered. New tests are committed but unverified.
 - Continue with full protected-mode transition and architectural exception delivery, then executable differential harness and remaining reference-driven system opcodes. Keep the Rust interpreter architecture.
+
+### LGDT / LIDT descriptor-table loads — 2026-12-23
+
+- Implemented 0F 01 /2 LGDT and /3 LIDT, memory pseudo-descriptors only and CPL0-only.
+- Default 32-bit layout: 16-bit limit + 32-bit base. Operand-size override: 16-bit limit + 24-bit base.
+- Updates GDTR/IDTR after reading fields; register forms rejected.
+- Tests: `lgdt_and_lidt_load_32_bit_pseudo_descriptors`, `lgdt_loads_24_bit_base_with_operand_override`, `lgdt_and_lidt_reject_nonzero_privilege_level`.
+- Commit: `26145a17`.
+- Updated checklist: segmentation 24/29 (5 left), x87 12/12 (0), integer/system 7/11 (4), differential 1/5 (4), overall 44/57 (13 left, 77%). Delta +1 completed, +1 planned; remaining 13 → 13.
+- Guest #GP is still a host-side error; no architectural IDT exception delivery. Task switching, call/task gates and complete descriptor semantics remain open.
+- No Cargo fmt/test/build run; no CI triggered. Tests are committed but unverified. Next priority: executable differential harness and precise guest exception delivery, then remaining task/gate and system semantics. Keep Rust interpreter architecture.
