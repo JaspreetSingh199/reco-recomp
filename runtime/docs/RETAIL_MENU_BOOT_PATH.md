@@ -96,7 +96,7 @@ No external implementation code was copied into these runtime changes. Wine's pu
 
 ## Menu-bar framebuffer support
 
-- Added a USER32 `DrawMenuBar` provider and automatic redraw on `SetMenu`, `RemoveMenu`, and creation of the primary DirectDraw surface. When a window has an attached parsed menu and a primary surface exists, the runtime paints a grey menu strip and rasterizes actual top-level submenu captions through the existing GDI text path. Labels come from the guest's loaded PE menu resource and reflect menu mutations.
+- Added a USER32 `DrawMenuBar` provider and automatic redraw on `SetMenu`, `RemoveMenu`, creation of the primary DirectDraw surface, and after `EndPaint`. When a window has an attached parsed menu and a primary surface exists, the runtime paints a grey menu strip and rasterizes actual top-level submenu captions through the existing GDI text path. Labels come from the guest's loaded PE menu resource and reflect menu mutations.
 - The implementation clips to the primary surface, uses the current primary surface pixel format through the existing GDI window-DC conversion, and releases its temporary DC/RECT allocation on completion.
 - Provider registration uses a unique synthetic guest address (`0x7ffe06dc`); this was audited against the existing CRT/GDI/USER32 provider table.
 - Added `draw_menu_bar_rasterizes_attached_menu_captions_into_primary_surface`, a unit test that checks the provider produces framebuffer pixels and releases temporary allocations. Test authored, not executed.
