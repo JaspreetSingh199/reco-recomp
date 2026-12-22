@@ -139,8 +139,11 @@ def post(token: str, repo: str, number: int, body: str) -> None:
 def process(token: str, repo: str, issue: dict[str,Any], author: str, workspace: Path) -> bool:
     if "pull_request" in issue or issue.get("user",{}).get("login","").casefold()!=author.casefold():
         return False
+    issue_body = issue.get("body") or ""
+    if TASK_OPEN not in issue_body:
+        return False
     # Task envelope + exact author allowlist are the dispatch gate; no custom label needed.
-    task = parse_task(issue.get("body") or "")
+    task = parse_task(issue_body)
     number, task_id = int(issue["number"]), task["task_id"]
     prior = comments(token,repo,number)
     if any(CLAIM_PREFIX+task_id+" -->" in x.get("body","") for x in prior):
