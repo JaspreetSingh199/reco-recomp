@@ -763,3 +763,23 @@ Delta: +1 completed small subtask (packed-BCD malformed input/overflow fail-clos
 | **Overall** | **33** | **47** | **14** |
 
 Delta: +1 completed small task (MOVZX/MOVSX family); integer/system remaining **5 → 4**, overall remaining **15 → 14**. This is opcode-family coverage, not proof of complete integer/system semantics.
+
+
+## Implementation update — LSS / LFS / LGS far-pointer segment loads (2026-12-22)
+
+- Implemented 0F B2 LSS, 0F B4 LFS and 0F B5 LGS.
+- Each instruction reads a far pointer from memory (16-/32-bit offset followed by 16-bit selector), validates/loads the segment through the existing protected-mode segment loader, then writes the offset to the destination register.
+- Register-only ModRM forms are rejected because these opcodes require a memory far pointer.
+- Added tests for LFS+LGS and LSS with a GDT-backed data descriptor.
+- LSS currently updates SS and ESP destination but does not model the architectural interrupt-shadow/inhibition window after loading SS. Faults are still represented as runtime errors rather than delivered guest exceptions.
+
+### Progress (stable small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Segmentation/control transfers | 20 | 25 | 5 |
+| x87 tracked subset | 11 | 11 | 0 |
+| Integer/system coverage | 2 | 6 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **34** | **47** | **13** |
+
+Delta: +1 completed small task (LSS/LFS/LGS far-pointer segment-load family); segmentation remaining **6 → 5**, overall remaining **14 → 13**. This does not close LDT/LDTR, call/task gates, TSS transitions or precise guest exception delivery.
