@@ -4501,8 +4501,12 @@ impl Cpu {
                         self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
                     }
                     0x06 => {
-                        // CLTS is privileged; the user-mode guest cannot execute it.
-                        return Err(format!("privileged CLTS would raise #GP at {start:#010x}"));
+                        // CLTS clears CR0.TS. It is privileged and faults outside CPL 0.
+                        if (self.cs.selector & 3) != 0 {
+                            return Err(format!("privileged CLTS would raise #GP at {start:#010x}"));
+                        }
+                        self.cr0 &= !(1 << 3);
+                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
                     }
                     0xb0 | 0xb1 => {
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
@@ -9537,6 +9541,25 @@ mod tests {
         cpu.state.ecx = 0x18;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
+    }
+
+    #[test]
+    fn clts_clears_task_switched_bit_at_ring_zero() {
+        let mut mapped = image(&[0x0f, 0x06]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cr0 |= 1 << 3;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cr0 & (1 << 3), 0);
+    }
+
+    #[test]
+    fn clts_rejects_nonzero_privilege_level() {
+        let mut mapped = image(&[0x0f, 0x06]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs.selector = (cpu.cs.selector & !3) | 3;
+        cpu.cr0 |= 1 << 3;
+        assert!(cpu.step(&mut mapped).unwrap_err().contains("#GP"));
+        assert_ne!(cpu.cr0 & (1 << 3), 0);
     }
 
     #[test]
