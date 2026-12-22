@@ -1864,7 +1864,7 @@ impl Cpu {
         start: u32,
     ) -> Result<(), String> {
         let return_address = if is_tail_jump {
-            self.memory.read_u32(self.state.esp)?
+            self.pop32()?
         } else {
             fallthrough_return
         };
@@ -1960,7 +1960,7 @@ impl Cpu {
         let argument_count = registration.convention.argument_count();
         let callee_pops_arguments = registration.convention.callee_pops_arguments();
         let return_address = if is_tail_jump {
-            self.memory.read_u32(self.state.esp)?
+            self.pop32()?
         } else {
             fallthrough_return
         };
@@ -3416,8 +3416,7 @@ impl Cpu {
                     self.state.eflags =
                         (self.state.eflags & 0xffff_0000) | u32::from(value | 0x2);
                 } else {
-                    let value = self.memory.read_u32(self.state.esp)?;
-                    self.adjust_esp(4)?;
+                    let value = self.pop32()?;
                     self.state.eflags = value | 0x2;
                 }
                 self.state.eip = next;
@@ -3758,8 +3757,7 @@ impl Cpu {
             0xc3 => {
                 if operand_override {
                     let return_ip = self.pop16()?;
-                    let target = self.cs_base.checked_add(u32::from(return_ip)).ok_or("RET target overflow")?;
-                    mapped.read_executable_va(target, 1)?;
+                    let target = self.cs.check(u32::from(return_ip), 1, false, true)?;
                     let esp_before = self.state.esp.wrapping_sub(2);
                     self.state.eip = target;
                     self.trace_control_transfer("ret16", start, target, esp_before, self.state.esp, None, Some(target));
@@ -3803,8 +3801,7 @@ impl Cpu {
                 if operand_override {
                     let return_ip = self.pop16()?;
                     self.adjust_esp(i32::from(pop_bytes))?;
-                    let target = self.cs_base.checked_add(u32::from(return_ip)).ok_or("RET target overflow")?;
-                    mapped.read_executable_va(target, 1)?;
+                    let target = self.cs.check(u32::from(return_ip), 1, false, true)?;
                     self.state.eip = target;
                 } else {
                 let esp_before = self.state.esp;
@@ -8371,6 +8368,18 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.ss.descriptor.effective_limit = 0x100;
         cpu.state.esp = 0x7fff_f000;
+        let error = cpu.step(&mut mapped).unwrap_err();
+        assert!(error.contains("segment limit violation"));
+    }
+
+    #[test]
+    fn ret16_target_uses_cs_cache_limit_and_base() {
+        let mut mapped = image(&[0x66, 0xc3]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs.descriptor.base = 0x0040_0000;
+        cpu.cs.descriptor.effective_limit = 0x100;
+        cpu.state.esp = 0x7fff_e000;
+        cpu.memory.write_slice(0x7fff_e000, &0x200u16.to_le_bytes()).unwrap();
         let error = cpu.step(&mut mapped).unwrap_err();
         assert!(error.contains("segment limit violation"));
     }
