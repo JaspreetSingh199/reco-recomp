@@ -297,3 +297,27 @@ Validation remains pending: no local cargo fmt/test/build was run.
 - Added `x87_fimul_dword_integer_uses_signed_memory_operand` and `x87_fistp_obeys_control_word_rounding_mode`.
 
 Validation: source updates and tests are committed but not executed locally. The x87 implementation remains partial; this batch is not a complete x87 audit.
+
+
+## Implementation log — CS-relative 16-bit near control flow
+
+### Segment-aware instruction pointer
+- Added explicit `cs_base` state to the CPU execution object (initially zero for the flat PE32 bootstrap model).
+- Added `near_target`: with operand-size override, computes a 16-bit IP relative to CS base, wraps the 16-bit offset, then re-linearizes through CS base. Without override, retains 32-bit relative EIP semantics.
+- This avoids treating 16-bit near branches as a blind truncation of linear EIP.
+
+### Implemented 16-bit near forms
+- `66 E8`: near CALL rel16; pushes a 16-bit return IP.
+- `66 E9`: near JMP rel16.
+- `66 0F 80–8F`: near conditional branches with rel16 displacement.
+- `66 C3` / `66 C2 iw`: near RET and RET imm16; pop 16-bit IP through CS base.
+- `66 C9`: LEAVE uses BP and a 16-bit pop.
+- `66 FF /0,/1`: 16-bit indirect INC/DEC.
+- `66 FF /2,/4`: 16-bit indirect near CALL/JMP through CS-relative offsets.
+- `66 FF /6`: 16-bit indirect PUSH.
+
+### Tests
+- `operand_override_near_call_and_ret_use_cs_relative_ip_words`
+- `operand_override_near_jcc_uses_16_bit_ip_wrap_with_cs_base`
+
+These are source-level tests and are not executed in this environment. Far CALL/JMP/RET, privilege transitions, descriptor validation and actual non-flat CS descriptor loading remain unimplemented.
