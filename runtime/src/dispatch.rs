@@ -3701,7 +3701,7 @@ fn gdi_draw_text(
         vec![raw
             .iter()
             .map(|byte| {
-                if matches!(*byte, b'\\r' | b'\\n') {
+                if matches!(*byte, b'\r' | b'\n') {
                     b' '
                 } else {
                     *byte
@@ -3709,9 +3709,9 @@ fn gdi_draw_text(
             })
             .collect()]
     } else {
-        raw.split(|byte| *byte == b'\\n')
+        raw.split(|byte| *byte == b'\n')
             .map(|line| {
-                let line = line.strip_suffix(b"\\r").unwrap_or(line);
+                let line = line.strip_suffix(b"\r").unwrap_or(line);
                 line.to_vec()
             })
             .collect()
@@ -11792,16 +11792,6 @@ pub fn register_bootstrap_msvfw32(registry: &mut GuestCallRegistry) -> Result<()
     Ok(())
 }
 
-
-    registry.register_internal(
-        ImportIdentity::new("WINMM.dll", ImportSymbol::Name("timeGetTime".into())),
-        ProviderRegistration {
-            address: GuestFunctionAddress(0x7ffe_0810),
-            convention: CallingConvention::Stdcall { argument_count: 0 },
-            implementation: InternalProvider::WinmmTimeGetTime,
-        },
-    )
-}
 
 pub fn register_bootstrap_dsound(registry: &mut GuestCallRegistry) -> Result<(), String> {
     registry.register_internal(
