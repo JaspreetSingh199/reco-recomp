@@ -4467,10 +4467,30 @@ impl Cpu {
                                 }
                             }
                             2 | 3 => {
-                                return Err(format!(
-                                    "privileged {} would raise #GP at {start:#010x}",
-                                    if rm.reg_field == 2 { "LGDT" } else { "LIDT" }
-                                ));
+                                if (self.cs.selector & 3) != 0 {
+                                    return Err(format!(
+                                        "privileged {} would raise #GP at {start:#010x}",
+                                        if rm.reg_field == 2 { "LGDT" } else { "LIDT" }
+                                    ));
+                                }
+                                if rm.is_reg {
+                                    return Err(format!(
+                                        "{} requires a memory pseudo-descriptor at {start:#010x}",
+                                        if rm.reg_field == 2 { "LGDT" } else { "LIDT" }
+                                    ));
+                                }
+                                let limit = self.read_mem(mapped, address, 2)? as u16;
+                                let base = if operand_override {
+                                    self.read_mem(mapped, address.wrapping_add(2), 3)? & 0x00ff_ffff
+                                } else {
+                                    self.read_mem(mapped, address.wrapping_add(2), 4)?
+                                };
+                                let table = DescriptorTableRegister { base, limit };
+                                if rm.reg_field == 2 {
+                                    self.gdtr = table;
+                                } else {
+                                    self.idtr = table;
+                                }
                             }
                             4 => {
                                 let value = self.cr0 as u16;
@@ -9610,6 +9630,42 @@ mod tests {
         cpu.state.eax = 0;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_ne!(cpu.cr0 & 1, 0);
+    }
+
+    #[test]
+    fn lgdt_and_lidt_load_32_bit_pseudo_descriptors() {
+        let mut mapped = image(&[
+            0x0f, 0x01, 0x10, // lgdt [eax]
+            0x0f, 0x01, 0x18, // lidt [eax]
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x7fff_ee00;
+        cpu.memory.write_slice(0x7fff_ee00, &[0x34, 0x12, 0x78, 0x56, 0x34, 0x12]);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.gdtr, DescriptorTableRegister { limit: 0x1234, base: 0x1234_5678 });
+        cpu.memory.write_slice(0x7fff_ee00, &[0x21, 0x43, 0xef, 0xcd, 0xab, 0x90]);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.idtr, DescriptorTableRegister { limit: 0x4321, base: 0x90ab_cdef });
+    }
+
+    #[test]
+    fn lgdt_loads_24_bit_base_with_operand_override() {
+        let mut mapped = image(&[0x66, 0x0f, 0x01, 0x10]); // lgdt [eax]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x7fff_ee00;
+        cpu.memory.write_slice(0x7fff_ee00, &[0x34, 0x12, 0x78, 0x56, 0xab]);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.gdtr, DescriptorTableRegister { limit: 0x1234, base: 0x00ab_5678 });
+    }
+
+    #[test]
+    fn lgdt_and_lidt_reject_nonzero_privilege_level() {
+        let mut mapped = image(&[0x0f, 0x01, 0x10]); // lgdt [eax]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs.selector = (cpu.cs.selector & !3) | 3;
+        let before = cpu.gdtr;
+        assert!(cpu.step(&mut mapped).unwrap_err().contains("#GP"));
+        assert_eq!(cpu.gdtr, before);
     }
 
     #[test]
