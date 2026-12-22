@@ -343,6 +343,49 @@ impl SegmentDescriptor {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SegmentCache {
+    selector: u16,
+    descriptor: SegmentDescriptor,
+    valid: bool,
+}
+
+impl SegmentCache {
+    fn flat_code() -> Self {
+        Self {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode([0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]),
+            valid: true,
+        }
+    }
+
+    fn flat_data(selector: u16) -> Self {
+        Self {
+            selector,
+            descriptor: SegmentDescriptor::decode([0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]),
+            valid: true,
+        }
+    }
+
+    fn check(self, offset: u32, width: usize, write: bool, execute: bool) -> Result<u32, String> {
+        if !self.valid || !self.descriptor.present() {
+            return Err("invalid or not-present segment cache".into());
+        }
+        if execute && !self.descriptor.executable() {
+            return Err("instruction fetch through non-code segment".into());
+        }
+        if write && !self.descriptor.writable() {
+            return Err("write through non-writable segment".into());
+        }
+        let last = offset.checked_add(u32::try_from(width.saturating_sub(1)).map_err(|_| "segment access width overflow")?)
+            .ok_or("segment offset overflow")?;
+        if last > self.descriptor.effective_limit {
+            return Err(format!("segment limit violation: offset={offset:#x} width={width:#x} limit={:#x}", self.descriptor.effective_limit));
+        }
+        self.descriptor.base.checked_add(offset).ok_or_else(|| "segment linear address overflow".into())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SegmentLoadKind {
     Data,
     Stack,
@@ -608,6 +651,12 @@ pub struct Cpu {
     gdtr: DescriptorTableRegister,
     idtr: DescriptorTableRegister,
     cr0: u32,
+    cs: SegmentCache,
+    ds: SegmentCache,
+    es: SegmentCache,
+    ss: SegmentCache,
+    fs: SegmentCache,
+    gs: SegmentCache,
     tsc: u64,
     pub instructions_executed: usize,
 }
@@ -633,6 +682,12 @@ impl Cpu {
             gdtr: DescriptorTableRegister::default(),
             idtr: DescriptorTableRegister::default(),
             cr0: 0x8000_0011,
+            cs: SegmentCache::flat_code(),
+            ds: SegmentCache::flat_data(0x10),
+            es: SegmentCache::flat_data(0x10),
+            ss: SegmentCache::flat_data(0x10),
+            fs: SegmentCache::flat_data(0x30),
+            gs: SegmentCache::flat_data(0x38),
             tsc: 0,
             instructions_executed: 0,
         })
@@ -8172,6 +8227,20 @@ mod tests {
         assert!(validate_segment_load(0x1b, ring3_data, 3, SegmentLoadKind::Data).is_ok());
         assert!(validate_segment_load(0x1b, code, 3, SegmentLoadKind::Code).is_ok());
         assert!(validate_segment_load(0x0b, data, 3, SegmentLoadKind::Code).is_err());
+    }
+
+    #[test]
+    fn segment_cache_checks_limit_permissions_and_linear_base() {
+        let mut cache = SegmentCache::flat_data(0x10);
+        cache.descriptor.base = 0x1000;
+        cache.descriptor.effective_limit = 0x0fff;
+        assert_eq!(cache.check(0x20, 4, false, false).unwrap(), 0x1020);
+        assert!(cache.check(0x0fff, 2, false, false).is_err());
+        assert!(cache.check(0x20, 1, true, false).is_ok());
+
+        let code = SegmentCache::flat_code();
+        assert!(code.check(0, 1, true, false).is_err());
+        assert!(code.check(0, 1, false, true).is_ok());
     }
 
     #[test]
