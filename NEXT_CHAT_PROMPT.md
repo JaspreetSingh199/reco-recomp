@@ -7146,3 +7146,14 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Tracker: segmentation 25/30 (5 left), x87 tracked subset 11/11 (0 left), integer/system 2/6 (4 left), differential 1/5 (4 left), overall 39/52 (13 left, 75%). Delta +1 completed correctness subtask; denominator +1 and remaining unchanged.
 - No Cargo fmt/test/build run; no CI triggered. Test is committed but unverified.
 - Remaining protected-mode gaps: task switching/TSS state save-restore, task/call gates, privilege stack transitions, LSS interrupt shadow and architectural exception delivery. Continue differential runner work and reference-driven instruction audit. Keep Rust interpreter architecture.
+
+### LMSW control-register semantics — 2026-12-22
+
+- Implemented 0F 01 /6 LMSW for register and memory operands.
+- Checks CPL0, writes CR0 bits 1–3 from the operand, preserves all other bits, and preserves PE once PE=1 (LMSW cannot clear PE).
+- Added tests `lmsw_updates_cr0_protection_bits_without_clearing_pe` and `lmsw_memory_operand_updates_cr0`.
+- Commit: `025daeae`.
+- LGDT/LIDT remain fail-closed privileged operations; CLTS/INVLPG and complete control-register/paging/TLB semantics remain incomplete. Privilege violations are still runtime errors, not guest #GP delivery.
+- Tracker: segmentation 24/29 (5 left), x87 tracked subset 11/11 (0 left), integer/system 3/7 (4 left), differential 1/5 (4 left), overall 39/52 (13 left). Delta +1 completed and +1 planned; total remaining 13 → 13.
+- No Cargo fmt/test/build run; no CI triggered. Tests committed but unverified.
+- Next: implement VERR/VERW or remaining descriptor/system instructions, then protected-mode exception delivery and the runnable differential harness. Preserve existing Rust interpreter architecture.
