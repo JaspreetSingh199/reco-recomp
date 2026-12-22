@@ -5557,3 +5557,198 @@ User reran the focused test after `020cada` and exposed six compiler errors:
 - AVI trace borrowed `stream_type.to_le_bytes()` temporary through `Cow`; `dc37532...` binds the byte array before `from_utf8_lossy`.
 - Remaining reported messages were warnings for duplicate match arms/unreachable patterns and an unused assignment; not compile blockers. These warnings need cleanup only after compilation succeeds.
 - None of these fixes have been compiled. Next ask user to pull and rerun the focused test. Keep CI disabled.
+
+
+## First successful local compile and focused menu test — 2026-12-22
+
+User pulled through `f29d60a` and reported:
+- `cargo test --manifest-path runtime/Cargo.toml draw_menu_bar_rasterizes_attached_menu_captions_into_primary_surface -- --nocapture`: PASS, 1 passed / 0 failed. Trace showed `MENU_SET` and `MENU_DRAW` for two captions (`Game`, `Options`) against a 64x24 menu area.
+- `cargo build --release --manifest-path runtime/Cargo.toml`: PASS, optimized release profile completed in 11.09s.
+- Warnings remain (unreachable duplicate address patterns, one unreachable GDI case, unused assignment, dead-code warnings). Not build blockers; don't let cleanup delay runtime validation.
+
+Next validation: run the retail `boot-probe` using `runtime/target/release/recoil-runtime` with the known game directory and supplied native modules MFC42.DLL, MSVCP50.DLL, MSVCRT.DLL; enable EIP/window/AVI/MCI/menu tracing and framebuffer output to `$HOME/recoil-menu-test.ppm`. User's prior command used max steps 2,000,000 and guest path `C:\Recoil\Recoil.exe`. Capture full probe output and determine whether the runtime reaches menu creation, message loop, or a later failure. A PPM framebuffer is not automatically a screenshot until it is confirmed to contain visible pixels; inspect/convert it locally if possible. Do not claim menu boot solely from menu unit test. No CI.
+
+
+## Native DLL base-collision repair — 2026-12-22
+
+- User's live retail probe loaded the three 32-bit Wine DLLs, then failed because MSVCRT.DLL and another native module both requested `0x10000000`. The three DLLs have PE32 relocation directories: MFC42 `ImageBase=0x5f400000`, `SizeOfImage=0xed000`, reloc RVA `0xde000`, size `0xebe8`; MSVCP50 `0x780c0000`, size `0x8d000`, reloc `0x88000/0x41d4`; MSVCRT `0x10000000`, size `0x2dc000`, reloc `0xb5000/0x5040`.
+- `a2935421a613b4f4c949c3f4f658f26c52444fb0` adds bounded PE32 base relocation application to `MappedImage::relocate_to()`. It supports ABSOLUTE padding and HIGHLOW entries, checks relocation blocks and target bounds, and fails closed on unsupported relocation types.
+- `0ccb6d4327b34eba4d256d279a6ed53d6f97ed03` makes native module loading retain preferred bases when free, otherwise allocate a deterministic 16-MiB-spaced range starting at `0x60000000` and apply the module's relocation directory before binding imports/registering exports.
+- Source-level implementation only so far. No compile, tests, or retail retry yet. User should pull and rerun the same boot-probe command. Expected next output: no identical-base overlap; possible next failure may be unresolved KERNEL32 forwarders or a native DLL import/attach issue. Do not claim launch until confirmed.
+
+
+## DeepSeek second-engineer task — 2026-12-22
+
+- Added `DEEPSEEK_BOOT_TASK.md` in commit `eda2e906ac61ef958ba0483156ee4c8aed6d3d94`. It contains the exact user's retail loader failure, DLL image bases/relocation metadata, current relocation commits, branch/CI safety rules, and a concrete checklist for validating PE relocation, identifying the actual collision, resolving KERNEL32 forwarders, auditing native import binding, running tests/build, and pursuing the real retail menu.
+- No DeepSeek API/session is connected to this ChatGPT environment, so no claim that DeepSeek has been dispatched or run. User can feed the task file to their DeepSeek coding setup. Our own work can continue in parallel.
+
+
+## Recoil texture/mod-support R&D — DirectX 5 replacement seam — 2026-12-22
+
+### Evidence reviewed
+
+- Inspected sp00nznet/pcrecomp docs/GPU3D.md and runtime/gpu3d/d3d6.c at upstream commit 5c61db4c98cded9c79acb5ff98dea9b907527f4b.
+- Recoil is explicitly identified there as a DirectX 5 / GameZ title. It requests IDirectDraw2, then IDirect3D2; creates surfaces through DDSURFACEDESC; retains IDirectDrawSurface3; obtains texture handles through IDirect3DTexture2::GetHandle; and selects a bound texture using D3DRENDERSTATE_TEXTUREHANDLE.
+- The upstream D3D6 bridge tracks texture objects to their backing DirectDraw surfaces. h_tgh assigns a stable handle to each texture object. The device's d2_setrs resolves the handle back to that texture object. The GPU texture is uploaded lazily from the backing surface by texture_of().
+- Surface changes invalidate the GPU copy: writable Lock, Blt, BltFast, and GetDC call touched(); IDirect3DTexture2::Load marks the destination surface changed; palette SetEntries increments a global palette epoch. texture_of() uses surface version × 31 + palette epoch as the upload version.
+- gpu3d_texture() accepts a gpu3d_image with independent width, height, pitch, bpp and channel masks. It converts pixels, creates/recreates the D3D11 resource when dimensions change, uploads pixels and generates a full mip chain.
+- Therefore the GPU upload API itself is not fundamentally restricted to original DirectDraw dimensions. The current D3D6 adapter supplies the original surface's dimensions and pixel pointer. A replacement image could theoretically be supplied at that seam without changing the guest-visible DirectDraw surface, provided the game samples it with normalized texture coordinates and no code depends on original texel dimensions.
+
+### Proven vs inferred
+
+- Proven from source: Recoil's DirectX 5 texture-handle path and the D3D6 adapter's surface-to-GPU upload lifecycle.
+- Proven from source: GPU3D can create a GPU texture whose dimensions differ from the source image dimensions passed to it.
+- Not yet proven for Recoil: whether every texture uses normalized UVs, whether any material/renderer code reads texture dimensions, whether guest CPU code samples texture pixels, or whether all source images pass through the same DirectDraw surface upload path.
+- Not yet located: the Recoil-specific point where a ZBD member name is resolved, decoded, and associated with a created DirectDraw surface. The D3D6 layer sees surface/texture objects and handles, not a semantic ZBD member name. This is the key missing link for name-based mod overrides.
+- No code was changed and no runtime/test claims are made in this R&D entry.
+
+### Recoil patch precedent and its limit
+
+- DustTheory/recoil-patch src/patch/patch.c contains loadImageOverride(). It matches a logical image name plus render width against a static override table, reads a replacement from patch-assets, decodes it with the game's existing image decoder (FUN_0046ef70), and falls back to the original loadImage(name) on missing/failed replacement.
+- Its patch builder redirects selected calls to the original loadImage function to the override. This is a useful precedent for a name-aware fallback overlay and reusing the retail decoder.
+- Scope limit: this is a small menu/widescreen image override for named UI images, not a general ZBD texture override or a general-purpose mod loader.
+
+### Current architecture recommendation (research hypothesis, not implementation decision)
+
+1. Keep guest-visible DirectDraw surfaces and texture handles stable.
+2. Resolve a logical asset identity at the ZBD/member or retail decode layer, where the member name is still available.
+3. Store a replacement descriptor keyed by canonical logical asset identity, not by transient surface pointer or GPU handle.
+4. When the texture is uploaded, provide replacement pixels/dimensions through an adapter-side image view; preserve the original surface as fallback.
+5. Keep original UVs initially. Validate normalized UV assumptions and texture-coordinate behavior before supporting arbitrary aspect-ratio changes.
+6. Regenerate mipmaps after replacement upload. Treat alpha/key semantics, palettes, wrap/clamp mode and color-space conversion as compatibility requirements.
+7. Make overlay precedence explicit and deterministic: built-in assets < user mod packs < user-selected override, with safe relative paths and no writes into the immutable retail install.
+
+Semantic identity and replacement selection likely belong near the ZBD/decoder; GPU resource creation belongs at the existing texture upload seam. A GPU handle-to-filename map is insufficient because the handle has no proven stable asset identity.
+
+### Next R&D tasks
+
+- Trace Recoil's retail call chain from ZBD open/member lookup through texture decode and DirectDraw surface creation. Find the last function that still has the logical member name and the first function that owns the decoded pixel buffer.
+- Inspect the retail texture loader and surface descriptor creation to establish whether dimensions, pixel format and alpha/key metadata are preserved or transformed before D3D upload.
+- Inspect gpu3d_texture() failure behavior and D3D6 texture_of() built-version bookkeeping. gpu3d_texture() returns void, while texture_of() assigns e->built = v after calling it; determine whether failed GPU allocation can leave the cache falsely marked current. Do not copy this pattern blindly.
+- Establish UV normalization and material dimension assumptions from actual Recoil draw data or disassembly before enabling larger replacements.
+- Design a format-neutral replacement descriptor for retail-decoded pixels and external PNG/TGA authoring outputs without coupling runtime to zStudio project-file internals.
+- Keep zStudio as the authoring integration target: author/edit assets there, export a documented runtime-compatible pack/manifest, and let runtime consume that output. Do not make runtime depend on zStudio being installed.
+
+
+
+## Retail texture-loader reverse engineering — first name-bearing path — 2026-12-22
+
+### Input and method
+
+- Static analysis was performed against the user-uploaded retail Recoil.exe (PE32, image base 0x00400000). The file was not modified or executed.
+- Used PE section mapping, string cross-references and 32-bit disassembly. All addresses below are retail virtual addresses; interpretations are separated from direct instruction evidence.
+
+### Newly established call path
+
+- Retail function 0x004C2E33 calls 0x00455520 after obtaining a pointer from 0x004C1990. This is a concrete caller of the filename-oriented image/texture loading path.
+- Function 0x00455520 receives a filename-like string in ECX (it scans it for NUL termination and checks its length), then calls 0x004556A0 with that string and a stack output structure. The helper returns a non-null object/pointer in ESI on success.
+- The returned object is passed through a sequence of loader stages:
+  - 0x0046D420 (called with ECX=ESI and EDX from the caller's stack);
+  - 0x004808C0 (called with ECX=ESI);
+  - 0x00481FA0 (called with ECX=ESI);
+  - 0x00455350 (called with ECX from the caller's stack and EDX=ESI).
+- The stages report distinct failures using strings including “Error reading GameZ texture data” and “Error reading GameZ material data”. This is a strong candidate path for the retail image/texture loader, but the exact object type and whether 0x004556A0 resolves a ZBD member versus an ordinary file still need confirmation.
+- 0x004C2E33 is reached after a call to 0x004C1990. The latter's return value is passed as the filename to 0x00455520. Next inspect 0x004C1990 and 0x004556A0 to determine where the logical ZBD member identity is formed and whether it survives into the decoded object.
+
+### Texture registration and validation evidence
+
+- 0x0046D420 validates a count against 0x1000 (4096), allocates/initializes a 0x24-byte-stride table at 0x0053D79C, and registers entries through 0x0046D340. The registration helper compares strings and returns the matching 0x24-byte entry by index. This appears to be a name-keyed texture directory/registry, not a transient GPU-handle table.
+- Retail diagnostics and their cross-references identify texture validation in 0x004AA0F0:
+  - dimensions are read from signed 16-bit fields at descriptor +0x04 and +0x06;
+  - each dimension is checked against configured maxima at a graphics/settings object +0x148 and +0x14C;
+  - aspect ratio is constrained to no more than 8:1 in either direction;
+  - when a configuration flag is set, both dimensions are checked against the next-power-of-two helper at 0x004AD680;
+  - a palette pointer/field at descriptor +0x18 is rejected with “Texture [%s] Palettes not supported Using default texture”;
+  - errors are logged with a name pointer passed in ECX (saved in EBP), giving direct evidence that this validation layer still has the logical texture name available.
+- 0x004AA0F0 then constructs a DirectDraw surface descriptor and calls through the selected graphics interface at 0x006333D8. For one path it uses 16-bit RGB565 masks (0xF800/0x07E0/0x001F); another uses 16-bit 4:4:4:4 masks (0x0F00/0x00F0/0x000F/0xF000). It later obtains/locks the surface and copies/converts pixel rows.
+- 0x004AA600 is a surface pixel-copy/conversion routine. It copies the decoded pixels into the locked surface, with a special conversion path selected by descriptor +0x14. This supports the architecture hypothesis that the decoded image and guest-visible DirectDraw surface are distinct stages.
+- The retail error strings “dimensions too large”, “bad aspect ratio”, “palettes not supported”, and “not power of 2” are all referenced from 0x004AA0F0. These are retail constraints, not assumptions imported from another renderer.
+
+### Mod-support implications
+
+- A likely interception point exists before 0x004AA0F0: the filename/name-bearing image-loading path at 0x00455520 and its upstream caller 0x004C2E33. A replacement can be selected while a logical name is still available, before surface allocation and pixel conversion.
+- Do not assume arbitrary high-resolution replacements can pass through unchanged. The retail loader itself enforces configured maximum dimensions, an 8:1 aspect bound, optional power-of-two dimensions, and rejects palette-backed descriptors. A replacement system must either preserve these constraints for compatibility or deliberately bypass/replace the validation and surface-allocation path with a documented adapter contract.
+- The DirectDraw upload seam remains useful for GPU-side resource replacement, but the retail CPU-side loader is a better place to bind a semantic asset name to replacement content.
+- No patch or runtime code was changed. No compile, test, or runtime execution was performed. All findings are static disassembly of the uploaded retail executable.
+
+### Next exact targets
+
+1. Disassemble 0x004C1990 and all callers to establish how the filename is assembled (directory + logical name, archive member, or external path).
+2. Disassemble 0x004556A0 to identify file/archive opening, member lookup, and ownership/lifetime of the returned object.
+3. Trace where the name passed to 0x004AA0F0 originates and whether it is the canonical ZBD member name or a derived path.
+4. Inspect 0x004AA0F0's callers/indirect vtable routes and descriptor fields +0x04/+0x06/+0x0E/+0x14/+0x18 to document dimensions, format, palette, and pixel ownership.
+5. Compare the loader's max-size/power-of-two settings with the existing ZBD texture metadata and determine the safest first mod format: same dimensions first, then larger dimensions only after UV and material-dimension assumptions are proven.
+
+
+
+### Follow-up correction and ZBD container boundary — 2026-12-22
+
+Further disassembly of 0x004C1990 and 0x004556A0 narrows the interpretation above:
+
+- 0x004C1990 is an iterator over a caller-owned list: it increments a cursor at object +0x0C, bounds-checks against +0x08, fetches a pointer from object +0x20 + index*4, and passes it through 0x004C1250. It is not itself evidence of a ZBD member lookup.
+- 0x004C2E33 obtains one such returned string from 0x004C1990 and passes it to 0x00455520.
+- 0x004556A0 calls the imported fopen pointer at 0x004CC5B8 with the string in ECX and mode string at 0x004DAF54, then reads exactly 0x24 bytes into the supplied buffer. It validates the first DWORD against 0x02971222 and the DWORD at +0x04 against version 15. This is direct evidence that the input is a GameZ ZBD container file, not merely an ordinary image file.
+- 0x00455520 then runs the ZBD object's staged readers. Its first calls include 0x0046D420 (texture-directory registration), 0x004808C0 (material data), 0x00481FA0 (model-related data), and 0x00455350 (additional GameZ content). The error strings identify these as GameZ texture/material readers.
+- Consequently, the prior description of 0x00455520 as a filename-oriented image/texture loader was too broad. It is better classified as a GameZ ZBD container loader. It is a useful outer archive boundary, but not yet the per-texture member resolver.
+- The name-bearing image/surface validation at 0x004AA0F0 remains a distinct downstream stage. The missing link is now more precisely: trace how texture-directory entries registered at 0x0046D420 and texture/material records parsed by 0x004808C0 eventually select the named image/texture record that reaches 0x004AA0F0.
+- The next best targets are 0x004C1250 (string/list entry normalization), 0x0046D340 (texture-name registry lookup), 0x004808C0 (material reader and texture references), and xrefs/callers to 0x004AA0F0. Also inspect the contents and path strings passed through the ZBD loader list at 0x004C2E33 to identify which archive (image.zbd, texturemax.zbd, mission ZBD, etc.) each entry represents.
+- This follow-up remains static analysis only; no executable changes or runtime claims.
+
+
+
+### Texture registry/material linkage — 2026-12-22
+
+- 0x0046D420's caller in 0x00455520 supplies the count and parsed ZBD texture-directory data. It allocates the 0x24-byte-stride directory table at 0x0053D79C, copies the records, then normalizes/registers each record's name through 0x0046D310. Exact field offsets in the 0x24-byte record still need a full field map.
+- 0x0046D340 is not the string-comparison lookup itself: it converts a valid integer texture index to 0x0053D79C + index*0x24 (and returns NULL for -1). 0x0046D310 is called while registering the copied entries and is the next name-normalization target.
+- 0x004808C0 is the material reader. It parses an array of 0x2C-byte material records and allocates auxiliary 0x1C-byte cycle-texture records. For flagged material entries, it resolves stored texture indices through 0x0046D340 and stores the resulting texture-directory record pointer. This proves a material-to-texture-directory relationship in the retail ZBD parser.
+- This is a meaningful bridge: material records refer to the texture-directory table by index, while the texture directory itself has name-bearing records. A mod system can potentially resolve names from the directory table and associate overrides with materials without using GPU handles as identities.
+- 0x004C1990's iterator and 0x004C1250's string handling are part of a separate list/path setup used to enumerate ZBD container paths. Keep container-level and texture-member-level identities distinct.
+- Next: inspect 0x0046D310 and its callers, map the 0x24-byte texture-directory record fields from loader and renderer consumers, and locate the function that turns a directory record into the image descriptor passed to 0x004AA0F0. Also trace 0x004808C0's 0x2C-byte material fields to identify the texture-index field and whether multiple texture slots/cycle records exist.
+
+
+
+## PINNED R&D CHECKPOINT — named retail texture resource and decoder — 2026-12-22
+
+**Status:** research checkpoint only. No code implementation or runtime claims. Continue from this exact point; do not restart the investigation or prematurely choose an override architecture.
+
+### Current address-level observations
+
+- Texture-directory registry:
+  - `0x0046D310`: pointer-to-index conversion helper (exact semantics still need validation against all callers).
+  - `0x0046D340`: resolves an index to a registry record.
+  - `0x0046D420`: registry initialization/allocation.
+  - `0x0046D4D0`: name-based registry search.
+  - `0x0046D5D0`: registry cleanup.
+  - Registry records have a `0x24`-byte stride; observed maximum capacity 4096. Field ownership/meaning is not fully mapped.
+- `0x0046D900`: candidate named-resource load/resolve path. Observed call sequence includes `0x0046DD30`, fallback path `0x0046D940`, then retail image decoder `0x0046EF70`. Verify arguments and branches from disassembly before treating this as universal texture path.
+- `0x0046EF70`: retail image decoder. Input is passed through ECX as a resource object. Output object layout, pixel pointer, dimensions, pitch, pixel format and alpha semantics remain to be mapped.
+- `0x0046E3E0`: candidate named-resource registration/initialization helper. Observed reads string at `ECX+8`, calls registry name lookup `0x0046D4D0`, may call `0x0046D900`, stores a record pointer at object `+0x20`, and updates state at registry-record `+0x1C`. Its use by GameZ material textures versus UI/other image resources is not proven.
+- `0x004808C0`: retail material reader. Parses an array of `0x2C`-byte material records and allocates auxiliary `0x1C`-byte cycle-texture records. Flagged material entries resolve stored texture indices through `0x0046D340` and store the texture-directory record pointer. This establishes a material-to-texture-directory relationship, but not yet the full decode-to-GPU path.
+- `0x004AA0F0`: previously identified candidate texture image/surface creation function; exact relationship to `0x0046EF70` and the material path must be established.
+
+### Key distinction
+
+There are at least three identities to keep separate:
+1. ZBD container/path identity;
+2. logical texture-directory/member name and its registry record;
+3. runtime DirectDraw/Direct3D texture object or GPU handle.
+
+Do not use a transient GPU handle as the mod override key. The likely semantic identity lives earlier in the texture-directory/resource path, but this remains to be proven.
+
+### Next research steps (no edits to runtime code)
+
+1. Fully disassemble `0x0046EF70`: calling convention, ECX object fields, input resource type, output structure, dimensions, pitch, pixel format, alpha/key handling, allocations and ownership.
+2. Trace every caller of `0x0046E3E0` and `0x0046D900`; classify GameZ texture, UI, video, and other uses. Confirm whether GameZ materials reach these functions.
+3. Map all reads/writes of the 0x24-byte texture-directory record, especially offsets `+0x00..+0x23`, including `+0x1C`; identify name pointer, decoded image pointer, state/flags, dimensions and lifetime only where evidence supports it.
+4. Trace `0x004808C0` material fields and cycle-texture records to identify exact texture-index fields, multiple slots and animation/cycle semantics.
+5. Establish the call/data-flow bridge from a material's resolved texture-directory record to `0x004AA0F0` and then to DirectDraw surface creation / Direct3D texture handle.
+6. Compare the retail decoder output with GPU3D's upload input. Determine whether an override can substitute decoded pixels/dimensions while preserving the original guest-visible surface and material identity.
+7. Keep conclusions labelled proven / inferred / unknown. No architecture selection or implementation until the semantic identity and full call path are evidenced.
+
+### Research scope reminder
+
+User's initial modding goal is upscaled texture replacement at runtime when the recomp is playable. This is R&D only now. No general mod manager, no broad asset types, no retail ZBD repacking as the default approach, and no code changes on this checkpoint. Keep the detailed technical record on `runtime/v0-bootstrap`, the branch carrying the retail executable reverse-engineering work.
+
+## Merge checkpoint — 2026-12-22
+
+Local DeepSeek-session work (`0d29061`, retail startup Win32/file/time providers and CPU opcodes) was merged with the remote bootstrap work (`963c784`, PE32 base-relocation support, native DLL rebasing, and the ZBD/texture R&D notes above). The merge conflict was in `runtime/src/cpu.rs`; resolving it also required extracting the base-relocation byte iteration in `runtime/src/image.rs::relocate_to` into an owned `Vec<u16>` to satisfy the borrow checker (the in-place mutation of `self.bytes` could no longer coexist with the prior immutable `chunks_exact` borrow). `cargo fmt`, `cargo test`, and `git diff --check` all pass (184 tests). Pushed to `origin/runtime/v0-bootstrap`.
