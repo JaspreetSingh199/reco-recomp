@@ -198,3 +198,8 @@ The first end-to-end proof should be a texture-pack mod that:
 6. can be uninstalled without changing the original retail files.
 
 Once that works, map/mission packages can reuse the same manifest and staging machinery while declaring their larger set of required companion files.
+
+
+## Current implementation artifacts
+
+See [`MOD_AUTHORING_PIPELINE.md`](MOD_AUTHORING_PIPELINE.md) for the zStudio-driven authoring/export contract and [`schema/recoil-mod-v1.schema.json`](schema/recoil-mod-v1.schema.json) for the first declarative manifest schema. These define the offline package boundary; they do not yet implement a validator, installer, or runtime overlay.
