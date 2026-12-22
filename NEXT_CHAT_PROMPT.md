@@ -5705,3 +5705,46 @@ Further disassembly of 0x004C1990 and 0x004556A0 narrows the interpretation abov
 - 0x004C1990's iterator and 0x004C1250's string handling are part of a separate list/path setup used to enumerate ZBD container paths. Keep container-level and texture-member-level identities distinct.
 - Next: inspect 0x0046D310 and its callers, map the 0x24-byte texture-directory record fields from loader and renderer consumers, and locate the function that turns a directory record into the image descriptor passed to 0x004AA0F0. Also trace 0x004808C0's 0x2C-byte material fields to identify the texture-index field and whether multiple texture slots/cycle records exist.
 
+
+
+## PINNED R&D CHECKPOINT — named retail texture resource and decoder — 2026-12-22
+
+**Status:** research checkpoint only. No code implementation or runtime claims. Continue from this exact point; do not restart the investigation or prematurely choose an override architecture.
+
+### Current address-level observations
+
+- Texture-directory registry:
+  - `0x0046D310`: pointer-to-index conversion helper (exact semantics still need validation against all callers).
+  - `0x0046D340`: resolves an index to a registry record.
+  - `0x0046D420`: registry initialization/allocation.
+  - `0x0046D4D0`: name-based registry search.
+  - `0x0046D5D0`: registry cleanup.
+  - Registry records have a `0x24`-byte stride; observed maximum capacity 4096. Field ownership/meaning is not fully mapped.
+- `0x0046D900`: candidate named-resource load/resolve path. Observed call sequence includes `0x0046DD30`, fallback path `0x0046D940`, then retail image decoder `0x0046EF70`. Verify arguments and branches from disassembly before treating this as universal texture path.
+- `0x0046EF70`: retail image decoder. Input is passed through ECX as a resource object. Output object layout, pixel pointer, dimensions, pitch, pixel format and alpha semantics remain to be mapped.
+- `0x0046E3E0`: candidate named-resource registration/initialization helper. Observed reads string at `ECX+8`, calls registry name lookup `0x0046D4D0`, may call `0x0046D900`, stores a record pointer at object `+0x20`, and updates state at registry-record `+0x1C`. Its use by GameZ material textures versus UI/other image resources is not proven.
+- `0x004808C0`: retail material reader. Parses an array of `0x2C`-byte material records and allocates auxiliary `0x1C`-byte cycle-texture records. Flagged material entries resolve stored texture indices through `0x0046D340` and store the texture-directory record pointer. This establishes a material-to-texture-directory relationship, but not yet the full decode-to-GPU path.
+- `0x004AA0F0`: previously identified candidate texture image/surface creation function; exact relationship to `0x0046EF70` and the material path must be established.
+
+### Key distinction
+
+There are at least three identities to keep separate:
+1. ZBD container/path identity;
+2. logical texture-directory/member name and its registry record;
+3. runtime DirectDraw/Direct3D texture object or GPU handle.
+
+Do not use a transient GPU handle as the mod override key. The likely semantic identity lives earlier in the texture-directory/resource path, but this remains to be proven.
+
+### Next research steps (no edits to runtime code)
+
+1. Fully disassemble `0x0046EF70`: calling convention, ECX object fields, input resource type, output structure, dimensions, pitch, pixel format, alpha/key handling, allocations and ownership.
+2. Trace every caller of `0x0046E3E0` and `0x0046D900`; classify GameZ texture, UI, video, and other uses. Confirm whether GameZ materials reach these functions.
+3. Map all reads/writes of the 0x24-byte texture-directory record, especially offsets `+0x00..+0x23`, including `+0x1C`; identify name pointer, decoded image pointer, state/flags, dimensions and lifetime only where evidence supports it.
+4. Trace `0x004808C0` material fields and cycle-texture records to identify exact texture-index fields, multiple slots and animation/cycle semantics.
+5. Establish the call/data-flow bridge from a material's resolved texture-directory record to `0x004AA0F0` and then to DirectDraw surface creation / Direct3D texture handle.
+6. Compare the retail decoder output with GPU3D's upload input. Determine whether an override can substitute decoded pixels/dimensions while preserving the original guest-visible surface and material identity.
+7. Keep conclusions labelled proven / inferred / unknown. No architecture selection or implementation until the semantic identity and full call path are evidenced.
+
+### Research scope reminder
+
+User's initial modding goal is upscaled texture replacement at runtime when the recomp is playable. This is R&D only now. No general mod manager, no broad asset types, no retail ZBD repacking as the default approach, and no code changes on this checkpoint. Keep the detailed technical record on `runtime/v0-bootstrap`, the branch carrying the retail executable reverse-engineering work.
