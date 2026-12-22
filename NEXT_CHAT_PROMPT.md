@@ -7259,3 +7259,14 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Paging is still absent (CR3 storage only, no page walker, permission checks or #PF). Runnable differential harness against pinned reference vectors remains unimplemented.
 - Progress tracker expanded to include previously hidden scope: segmentation 24/29 (5 left), x87 12/12 (0), integer/system 11/15 (4), exception delivery 1/5 (4), task/gate transitions 0/4 (4), paging 0/4 (4), differential 1/5 (4), total 49/74 (25 left). Delta +1 completed and +13 planned; remaining 13 → 25 because new categories expose untracked work. This is a checklist, not ISA compatibility.
 - No Cargo fmt/test/build run; tests are committed but unverified. No CI triggered. Next: wire CPU-generated faults to exception entry with architectural error-code rules, then same/outer privilege gate semantics and TSS stack switching. Build a runnable vector harness only after defining stable vector schema and reference provenance. Preserve Rust interpreter and branch.
+
+### Exception error-code frame support — 2026-12-23
+
+- Extended `deliver_software_interrupt` with `error_code: Option<u32>`; optional error code is pushed after EFLAGS, CS and return EIP, giving the correct same-privilege 32-bit exception-frame order.
+- INT3 and INT imm8 pass `None`.
+- Added `exception_gate_entry_pushes_error_code_after_return_frame`, checking ESP and error-code/EIP/CS stack slots.
+- Commits: `a2160f0f` (implementation/test), `df2618d6` (test borrow cleanup).
+- This is frame plumbing only. No CPU-generated fault routing into IDT yet; #GP/#NP/#SS/#PF/#AC/#NM paths still do not uniformly become guest exceptions. Same-privilege only; no TSS stack switch, task/call gates, outer-ring IRET, paging or differential harness.
+- Progress: segmentation 24/29 (5 left), x87 12/12 (0), integer/system 11/15 (4), exception delivery 2/6 (4), task/gate transitions 0/4 (4), paging 0/4 (4), differential 1/5 (4), total 50/75 (25 left, 67%). Delta +1 completed, +1 planned; remaining 25 → 25.
+- No Cargo fmt/test/build run; no CI triggered. Tests committed but unverified.
+- Next: define a typed guest-fault result so instruction and memory helpers can distinguish guest #GP/#SS/#PF/#UD/#NM from host/runtime errors; route those through IDT with correct error-code and restart EIP semantics. Then implement ring transitions/TSS and paging. Build differential runner around a checked-in, provenance-pinned reference vector schema. Preserve Rust interpreter and branch.
