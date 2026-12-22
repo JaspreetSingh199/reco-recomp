@@ -80,14 +80,16 @@ The bridge is not considered operational until a real result from Bessy is recei
 
 ## Follow-on milestones
 
-1. Run the one-shot relay poll and verify GitHub authentication without dispatching a task.
-2. Dispatch one harmless connectivity probe and independently verify the report.
-3. Implement rootless bubblewrap isolation and validate mount/network restrictions.
-4. Add isolated, read-only repository investigation tasks.
-5. Add controlled build/test execution.
-6. Add model-driven OpenCode tasks with explicit tool permissions and sandboxing.
-7. Add patch handoff: worker produces a patch/diff; ChatGPT reviews it; applying changes is a separately authorized action.
-8. Add local research capabilities with network access only when a task explicitly requests it.
+1. Run the one-shot relay poll and verify GitHub authentication without dispatching a task. (Complete.)
+2. Dispatch one harmless connectivity probe and independently verify the report. (Complete.)
+3. Implement a read-only Bubblewrap command builder with no host-home mount and a private network namespace. (Initial library and unit tests added; local execution not yet verified.)
+4. Execute harmless commands through Bubblewrap on Bessy and verify namespace, mount, home, network, and write restrictions.
+5. Integrate the verified read-only sandbox into a dedicated task type; keep the current connectivity probe unchanged.
+6. Add isolated, read-only repository investigation tasks.
+7. Design a separate writable-worktree sandbox and approval policy; do not reuse the read-only runner for writes.
+8. Add controlled build/test execution.
+9. Add model-driven OpenCode tasks with explicit tool permissions and sandboxing.
+10. Add patch handoff: worker produces a patch/diff; ChatGPT reviews it; applying changes is a separately authorized action.
 
 ## Security notes
 
