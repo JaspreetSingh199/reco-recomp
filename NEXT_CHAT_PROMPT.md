@@ -7111,3 +7111,15 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Tracker: segmentation 21/26 (5 left), x87 tracked subset 11/11 (0 left), integer/system 2/6 (4 left), differential 1/5 (4 left), overall 35/48 (13 left, 73%). Delta +1 task; denominator expanded +1 and task completed, so total remaining stays 13.
 - Validation not run: no Cargo fmt/test/build; no CI triggered. New test is committed but unverified.
 - Remaining segmentation work includes LDT/LDTR, task gates/TSS, far-transfer privilege details, LSS interrupt shadow and architectural exception delivery. Do not overstate the 73% tracker as ISA compatibility.
+
+### LDTR and LDT-backed selector resolution — 2026-12-22
+
+- Added LDTR state (selector/base/limit/valid).
+- Implemented 0F 00 /2 LLDT and /0 SLDT, register and memory forms. LLDT null selector clears LDTR; non-null selector must reference a present LDT system descriptor in the GDT; LLDT requires CPL 0.
+- Added shared GDT/LDT descriptor lookup and changed data/code segment loading to resolve TI=1 selectors from active LDT.
+- Added tests: `lldt_loads_gdt_ldt_descriptor_and_sldt_stores_selector`, `lldt_null_selector_invalidates_ldtr`, `data_segment_load_resolves_descriptor_from_ldt`.
+- Commits: `84374d52` (LLDT/SLDT + LDTR state), `a2a18abb` (LDT descriptor lookup for segment/code loads).
+- Remaining: STR/LTR, task register/TSS, task/call gates, privilege stack transitions, LSS interrupt shadow and real guest exception delivery.
+- Updated checklist: segmentation 23/28 (5 left), x87 tracked subset 11/11 (0 left), integer/system 2/6 (4 left), differential 1/5 (4 left), overall 37/50 (13 left, 74%). Delta +2 completed subtasks; denominator +2 and remaining stays 13.
+- No Cargo fmt/test/build run; no CI triggered. Tests committed but unverified.
+- Continue with TSS/task-register semantics and gate transfers, then build the executable differential harness. Preserve Rust interpreter architecture and do not treat this tracker as ISA coverage percentage.
