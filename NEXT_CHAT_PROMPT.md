@@ -6496,3 +6496,8 @@ Updated `runtime/tools/recoil_intro_to_menu.fish` in commit `c84cdd884c60bfd90e2
 - Record the actual resolved AVI and archive paths in preflight hashes.
 
 This is a script-only correction. It has not yet been pulled or run on the user's machine. No runtime build, probe, CI, retail-file modification, or Wine-prefix modification was performed. Next action: pull `runtime/v0-bootstrap` and rerun `fish runtime/tools/recoil_intro_to_menu.fish`; inspect the new preflight result before making any runtime changes.
+
+
+### 2026-12-22 follow-up — corrected preflight block
+
+The first attempted script edit updated root discovery but failed to replace the later hard-coded validation block. User's subsequent run therefore still hit the stale `$GAME/Video` check. This was our script-edit error, not a user environment issue. Fixed the exact validation block in commit `2225cc3d5772ce27199342b84d5a90d447d9a9f3` [skip ci]. It now resolves the lowercase/case-insensitive video directory, both AVI paths, and validates `zbd/image.zbd` plus `zbd/m1/zrdr.zbd`. The script hashes the resolved files in preflight. Not yet run locally or by user; next pull and rerun.
