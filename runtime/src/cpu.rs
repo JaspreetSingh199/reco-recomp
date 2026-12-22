@@ -2626,7 +2626,12 @@ impl Cpu {
                 } else {
                     address
                 };
-                self.state.eax = self.read_mem(mapped, effective, 4)?;
+                if operand_override {
+                    let value = self.read_mem(mapped, effective, 2)? as u16;
+                    self.write_reg16(0, value);
+                } else {
+                    self.state.eax = self.read_mem(mapped, effective, 4)?;
+                }
                 self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
             }
             0xa2 => {
@@ -2647,8 +2652,11 @@ impl Cpu {
                 } else {
                     address
                 };
-                let value = self.state.eax;
-                self.write_mem(mapped, effective, 4, value)?;
+                if operand_override {
+                    self.write_mem(mapped, effective, 2, u32::from(self.read_reg16(0)))?;
+                } else {
+                    self.write_mem(mapped, effective, 4, self.state.eax)?;
+                }
                 self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
             }
             0xb8..=0xbf => {
@@ -6622,6 +6630,25 @@ mod tests {
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.eax, 0xaaaa_000a);
+        assert_eq!(cpu.state.eip, 0x0040_100c);
+    }
+
+    #[test]
+    fn operand_override_selects_16_bit_moffs_load_and_store() {
+        let mut mapped = image(&[
+            0x66, 0xa1, 0x00, 0x01, 0x00, 0x70, // mov ax, [0x70000100]
+            0x66, 0xa3, 0x02, 0x01, 0x00, 0x70, // mov [0x70000102], ax
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.write_slice(0x7000_0100, &[0x34, 0x12, 0x78, 0x56]).unwrap();
+        cpu.state.eax = 0xaaaa_beef;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xaaaa_1234);
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.memory.read_slice(0x7000_0102, 2).unwrap(), &[0x34, 0x12]);
         assert_eq!(cpu.state.eip, 0x0040_100c);
     }
 
