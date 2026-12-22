@@ -911,3 +911,30 @@ The branch's concurrently updated tracker now records the LMSW control-register 
 | **Overall** | **39** | **52** | **13** |
 
 LDTR full-width limit is included in the aggregate completed count. Delta for this pass remains +1 completed correctness subtask; total remaining remains 13 → 13. The checklist is not an ISA compatibility percentage.
+
+
+## Implementation update — LAR / LSL and VERR / VERW descriptor queries (2026-12-22)
+
+### Changes
+- Implemented 0F 02 LAR and 0F 03 LSL for register and memory selector sources.
+- LAR returns descriptor access rights and flag bits; LSL returns the effective segment limit.
+- Successful queries set ZF; invalid, absent, unsupported or privilege-inaccessible selectors clear ZF and leave the destination unchanged.
+- Implemented 0F 00 /4 VERR and /5 VERW.
+- VERR checks present readable code/data descriptors and privilege rules; VERW checks present writable data descriptors.
+- Added four regression tests for successful LAR/LSL, inaccessible selectors, successful VERR/VERW and failure cases.
+
+### Limits
+- System descriptor acceptance is a bounded type whitelist, not a complete Intel-defined LAR/LSL descriptor matrix.
+- Precise #GP/#NP/#SS delivery remains absent; query instructions intentionally report inaccessible selectors through ZF.
+- Conforming-code and unusual system-descriptor corner cases require differential validation.
+
+### Progress (stable small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Segmentation/control transfers | 24 | 29 | 5 |
+| x87 tracked subset | 11 | 11 | 0 |
+| Integer/system coverage | 5 | 9 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **41** | **54** | **13** |
+
+Delta: +2 completed small tasks (LAR/LSL and VERR/VERW); integer/system planned +2 and complete +2, remaining **4 → 4**; overall remaining **13 → 13**. This is checklist progress, not x86 compatibility.
