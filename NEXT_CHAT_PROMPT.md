@@ -6713,3 +6713,34 @@ Next manager-loop steps:
 ### Evidence / claims discipline
 
 This audit was performed by reading source files on GitHub. It did not run either implementation, compile, test, inspect a fresh runtime trace or prove API equivalence. Keep “source shows”, “probe demonstrated”, “inferred” and “unproven” distinct. Existing prior probe evidence (10M guest instructions, splash, manager loop) remains as previously documented; this audit adds no new runtime result.
+
+
+---
+
+## Rust x86 engine rewrite plan — 2026-12-22
+
+A separate design/implementation plan was added at `runtime/docs/X86_ENGINE_REWRITE_PLAN.md`.
+
+### Direction agreed
+- Continue on the existing `runtime/v0-bootstrap` branch.
+- Keep the current Rust guest runtime and instruction-by-instruction CPU execution approach.
+- Study sp00nznet/recoil-recomp and pcrecomp for instruction inventory, decode/operand techniques, semantic edge cases and validation methodology.
+- Reimplement useful x86 semantics in our Rust CPU; do not adopt native32, generated native C, pcrecomp's lifted-function execution model, or upstream provider architecture.
+- Do not copy code until licence, file-level notices and provenance have been checked. Independent Rust implementation is the default.
+- The new plan lives in `runtime/docs/X86_ENGINE_REWRITE_PLAN.md`; root handoff remains this file and must continue to be appended, never replaced.
+
+### Plan contents
+- Stage 0: pin/reference upstream provenance and licence; baseline current CPU and bounded Recoil probe.
+- Stage 1: build a per-instruction / operand-form coverage matrix.
+- Stage 2: audit and test register, flags, operand, memory and EIP semantics.
+- Stage 3: close baseline integer x86 gaps.
+- Stage 4: add x87, then MMX/SSE/SSE2 only where justified by Recoil reachability.
+- Stage 5: differential semantic tests and repeated bounded Recoil regression.
+- Stage 6: retire old handler paths only after validated replacement.
+- Prioritise Recoil-reachable instructions and semantic correctness over an unsupported claim of universal “full x86”.
+
+### Immediate next action
+Inspect the exact current `runtime/src/cpu.rs` and pin the upstream reference commit/licence. Produce the initial instruction-family coverage matrix before changing CPU implementation. Keep this work separate from the manager-loop investigation; broader ISA coverage is not presumed to fix that loop.
+
+### Constraints
+Same branch `runtime/v0-bootstrap`; never touch `main`. Preserve local work and history. No reset/rebase/force-push/destructive cleanup. No CI until 2027-01-01; use `[skip ci]`. Distinguish source inspection, tests actually run and runtime proof.
