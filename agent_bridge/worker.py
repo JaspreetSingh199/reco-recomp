@@ -139,8 +139,7 @@ def post(token: str, repo: str, number: int, body: str) -> None:
 def process(token: str, repo: str, issue: dict[str,Any], author: str, workspace: Path) -> bool:
     if "pull_request" in issue or issue.get("user",{}).get("login","").casefold()!=author.casefold():
         return False
-    if "agent-task" not in {x.get("name","") for x in issue.get("labels",[])}:
-        return False
+    # Task envelope + exact author allowlist are the dispatch gate; no custom label needed.
     task = parse_task(issue.get("body") or "")
     number, task_id = int(issue["number"]), task["task_id"]
     prior = comments(token,repo,number)
@@ -165,7 +164,8 @@ def main() -> int:
     author = required("RECO_GITHUB_ALLOWED_AUTHOR")
     workspace = Path(required("RECO_WORKSPACE")).expanduser().resolve()
     interval = max(30,min(900,int(os.environ.get("RECO_POLL_SECONDS","60"))))
-    path = f"/repos/{urllib.parse.quote(repo,safe='/')}/issues?state=open&labels=agent-task&per_page=30"
+    path = f"/repos/{urllib.parse.quote(repo,safe='/')}/issues?state=open&per_page=30"
+    once = os.environ.get("RECO_ONCE", "0") == "1"
     print(f"Reco Agent Bridge 0.1 polling {repo}; workspace={workspace}",flush=True)
     while True:
         try:
@@ -179,6 +179,8 @@ def main() -> int:
                         print(f"Rejected issue #{issue.get('number')}: {exc}",file=sys.stderr,flush=True)
         except BridgeError as exc:
             print(f"Relay error: {exc}",file=sys.stderr,flush=True)
+        if once:
+            return 0
         time.sleep(interval)
 
 if __name__ == "__main__":
