@@ -837,11 +837,24 @@ pub /// Typed architectural faults raised by guest instruction semantics.
 /// Kept separate from host/runtime failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GuestFault {
+    InvalidOpcode,
+    GeneralProtection(Option<u32>),
     DeviceNotAvailable,
 }
 impl GuestFault {
-    fn vector(self) -> u8 { match self { Self::DeviceNotAvailable => 7 } }
-    fn error_code(self) -> Option<u32> { match self { Self::DeviceNotAvailable => None } }
+    fn vector(self) -> u8 {
+        match self {
+            Self::InvalidOpcode => 6,
+            Self::GeneralProtection(_) => 13,
+            Self::DeviceNotAvailable => 7,
+        }
+    }
+    fn error_code(self) -> Option<u32> {
+        match self {
+            Self::GeneralProtection(code) => code,
+            Self::InvalidOpcode | Self::DeviceNotAvailable => None,
+        }
+    }
 }
 
 struct Cpu {
@@ -3405,7 +3418,8 @@ impl Cpu {
             0x8e => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
                 if rm.is_reg && rm.reg_field == 1 {
-                    return Err(format!("MOV CS is invalid at {start:#010x}"));
+                    self.pending_guest_fault = Some(GuestFault::InvalidOpcode);
+                    return Err(format!("MOV CS encoding raises #UD at {start:#010x}"));
                 }
                 if rm.reg_field > 5 || rm.reg_field == 1 {
                     return unsupported(start, opcode);
@@ -4497,6 +4511,10 @@ impl Cpu {
             0x0f => {
                 let second = self.fetch_u8(mapped, next)?;
                 match second {
+                    0x0b => {
+                        self.pending_guest_fault = Some(GuestFault::InvalidOpcode);
+                        return Err(format!("UD2 raised #UD at {start:#010x}"));
+                    }
                     0x00 => {
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
@@ -4636,7 +4654,8 @@ impl Cpu {
                             }
                             6 => {
                                 if (self.cs.selector & 3) != 0 {
-                                    return Err(format!("privileged LMSW would raise #GP at {start:#010x}"));
+                                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(None));
+                                    return Err(format!("privileged LMSW raised #GP at {start:#010x}"));
                                 }
                                 let source = if rm.is_reg {
                                     u32::from(self.read_reg16(rm.rm_reg))
@@ -4652,7 +4671,8 @@ impl Cpu {
                             }
                             7 => {
                                 if (self.cs.selector & 3) != 0 {
-                                    return Err(format!("privileged INVLPG would raise #GP at {start:#010x}"));
+                                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(None));
+                                    return Err(format!("privileged INVLPG raised #GP at {start:#010x}"));
                                 }
                                 if rm.is_reg {
                                     return Err(format!("INVLPG requires a memory operand at {start:#010x}"));
@@ -4677,7 +4697,8 @@ impl Cpu {
                         // MOV r32, CRn / MOV CRn, r32. Only register-direct
                         // ModRM is architecturally valid for control registers.
                         if (self.cs.selector & 3) != 0 {
-                            return Err(format!("privileged MOV CR would raise #GP at {start:#010x}"));
+                            self.pending_guest_fault = Some(GuestFault::GeneralProtection(None));
+                            return Err(format!("privileged MOV CR raised #GP at {start:#010x}"));
                         }
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
@@ -4720,7 +4741,8 @@ impl Cpu {
                     0x06 => {
                         // CLTS clears CR0.TS. It is privileged and faults outside CPL 0.
                         if (self.cs.selector & 3) != 0 {
-                            return Err(format!("privileged CLTS would raise #GP at {start:#010x}"));
+                            self.pending_guest_fault = Some(GuestFault::GeneralProtection(None));
+                            return Err(format!("privileged CLTS raised #GP at {start:#010x}"));
                         }
                         self.cr0 &= !(1 << 3);
                         self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
@@ -9777,6 +9799,43 @@ mod tests {
         cpu.cr0 |= 1 << 3;
         assert!(cpu.step(&mut mapped).unwrap_err().contains("#GP"));
         assert_ne!(cpu.cr0 & (1 << 3), 0);
+    }
+
+    #[test]
+    fn ud2_enters_invalid_opcode_handler_with_restart_eip() {
+        let mut mapped = image(&[0x0f, 0x0b, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 6 * 8 + 7 };
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+        let target = mapped.entrypoint_va + 2;
+        let gate = [target as u8, (target >> 8) as u8, 8, 0, 0, 0x8e, (target >> 16) as u8, (target >> 24) as u8];
+        cpu.memory.write_slice(0x7fff_ed00 + 6 * 8, &gate).unwrap();
+        let old_esp = cpu.state.esp;
+        let fault_eip = mapped.entrypoint_va;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, target);
+        assert_eq!(cpu.state.esp, old_esp - 12);
+        assert_eq!(cpu.memory.read_u32(old_esp - 4).unwrap(), fault_eip);
+    }
+
+    #[test]
+    fn privileged_mov_cr_at_cpl3_enters_general_protection_handler() {
+        let mut mapped = image(&[0x0f, 0x22, 0xc0]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs.selector = (cpu.cs.selector & !3) | 3;
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 13 * 8 + 7 };
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+        let target = mapped.entrypoint_va + 2;
+        let gate = [target as u8, (target >> 8) as u8, 8, 0, 0, 0x8e, (target >> 16) as u8, (target >> 24) as u8];
+        cpu.memory.write_slice(0x7fff_ed00 + 13 * 8, &gate).unwrap();
+        let old_esp = cpu.state.esp;
+        let fault_eip = mapped.entrypoint_va;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, target);
+        assert_eq!(cpu.state.esp, old_esp - 12);
+        assert_eq!(cpu.memory.read_u32(old_esp - 4).unwrap(), fault_eip);
     }
 
     #[test]
