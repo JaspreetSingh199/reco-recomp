@@ -657,6 +657,7 @@ pub struct Cpu {
     ss: SegmentCache,
     fs: SegmentCache,
     gs: SegmentCache,
+    active_segment_override: Option<u8>,
     tsc: u64,
     pub instructions_executed: usize,
 }
@@ -692,6 +693,7 @@ impl Cpu {
                 cache
             },
             gs: SegmentCache::flat_data(0x38),
+            active_segment_override: None,
             tsc: 0,
             instructions_executed: 0,
         })
@@ -1281,15 +1283,18 @@ impl Cpu {
                 rm_reg: rm,
                 offset: 0,
                 consumed: cursor - start,
+                default_ss: false,
             });
         }
         let mut offset: u32 = 0;
+        let mut default_ss = false;
         if rm == 4 {
             let sib = self.fetch_u8(mapped, cursor)?;
             cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
             let scale = sib >> 6;
             let index = (sib >> 3) & 7;
             let base = sib & 7;
+            default_ss = !(mode == 0 && base == 5) && (base == 4 || base == 5);
             if !(mode == 0 && base == 5) {
                 offset = offset.wrapping_add(self.read_reg32(base));
             }
@@ -1319,6 +1324,7 @@ impl Cpu {
             offset = self.fetch_u32(mapped, cursor)?;
             cursor = cursor.checked_add(4).ok_or("EIP overflow")?;
         } else {
+            default_ss = rm == 4 || rm == 5;
             offset = self.read_reg32(rm);
             match mode {
                 0 => {}
@@ -1341,22 +1347,40 @@ impl Cpu {
             rm_reg: rm,
             offset,
             consumed: cursor - start,
+            default_ss,
         })
     }
 
     fn checked_moffs_address(&self, offset: u32, fs_override: bool, width: usize, write: bool) -> Result<u32, String> {
-        let cache = if fs_override { self.fs } else { self.ds };
+        let cache = match self.active_segment_override {
+            Some(0) => self.es,
+            Some(1) => self.cs,
+            Some(2) => self.ss,
+            Some(3) => self.ds,
+            Some(4) => self.fs,
+            Some(5) => self.gs,
+            _ => self.ds,
+        };
         cache.check(offset, width, write, false)
     }
 
     fn checked_effective_address(
         &self,
         rm: &DecodedRm,
-        fs_override: bool,
+        _fs_override: bool,
         width: usize,
         write: bool,
     ) -> Result<u32, String> {
-        let cache = if fs_override { self.fs } else { self.ds };
+        let cache = match self.active_segment_override {
+            Some(0) => self.es,
+            Some(1) => self.cs,
+            Some(2) => self.ss,
+            Some(3) => self.ds,
+            Some(4) => self.fs,
+            Some(5) => self.gs,
+            _ if rm.default_ss => self.ss,
+            _ => self.ds,
+        };
         cache.check(rm.offset, width, write, false)
     }
 
@@ -1428,6 +1452,7 @@ struct DecodedRm {
     rm_reg: u8,
     offset: u32,
     consumed: u32,
+    default_ss: bool,
 }
 
 struct CpuGuestIo<'a> {
@@ -2683,6 +2708,7 @@ impl Cpu {
     ) -> Result<Option<StopReason>, String> {
         let start = self.state.eip;
         let mut cursor = start;
+        self.active_segment_override = None;
         let mut fs_override = false;
         let mut operand_override = false;
         let mut rep_prefix: Option<u8> = None;
@@ -2690,16 +2716,19 @@ impl Cpu {
         for _ in 0..8 {
             let byte = self.fetch_u8(mapped, cursor)?;
             match byte {
-                0x64 => {
-                    fs_override = true;
+                0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 => {
+                    self.active_segment_override = Some(match byte {
+                        0x26 => 0, // ES
+                        0x2e => 1, // CS
+                        0x36 => 2, // SS
+                        0x3e => 3, // DS
+                        0x64 => 4, // FS
+                        0x65 => 5, // GS
+                        _ => unreachable!(),
+                    });
+                    fs_override = byte == 0x64;
                     last_prefix = Some(byte);
                     cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
-                }
-                0x2e | 0x36 | 0x3e | 0x26 | 0x65 => {
-                    // These overrides are decoded but not silently treated as DS.
-                    return Err(format!(
-                        "segment override {byte:#04x} is not yet supported at {start:#010x}"
-                    ));
                 }
                 0x66 => {
                     operand_override = true;
@@ -8380,6 +8409,28 @@ mod tests {
         cpu.cs.descriptor.effective_limit = 0x100;
         cpu.state.esp = 0x7fff_e000;
         cpu.memory.write_slice(0x7fff_e000, &0x200u16.to_le_bytes()).unwrap();
+        let error = cpu.step(&mut mapped).unwrap_err();
+        assert!(error.contains("segment limit violation"));
+    }
+
+    #[test]
+    fn segment_override_selects_es_cache_for_modrm_access() {
+        let mut mapped = image(&[0x26, 0x8b, 0x00]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.es.descriptor.effective_limit = 0x10;
+        cpu.ds.descriptor.effective_limit = 0xffff;
+        cpu.state.eax = 0x20;
+        let error = cpu.step(&mut mapped).unwrap_err();
+        assert!(error.contains("segment limit violation"));
+    }
+
+    #[test]
+    fn ebp_based_modrm_defaults_to_ss_segment() {
+        let mut mapped = image(&[0x8b, 0x45, 0x00]); // mov eax,[ebp]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.ss.descriptor.effective_limit = 0x10;
+        cpu.ds.descriptor.effective_limit = 0xffff;
+        cpu.state.ebp = 0x20;
         let error = cpu.step(&mut mapped).unwrap_err();
         assert!(error.contains("segment limit violation"));
     }
