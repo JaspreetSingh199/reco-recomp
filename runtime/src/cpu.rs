@@ -3537,6 +3537,49 @@ impl Cpu {
                 self.state.eax = (self.state.eax & !0xff00) | (u32::from(status) << 8);
                 self.state.eip = next;
             }
+            0x9a | 0xea => {
+                let (target_offset, selector, end) = if operand_override {
+                    let offset = u32::from(self.fetch_u16(mapped, next)?);
+                    let selector = self.fetch_u16(mapped, next + 2)?;
+                    (offset, selector, next + 4)
+                } else {
+                    let offset = self.fetch_u32(mapped, next)?;
+                    let selector = self.fetch_u16(mapped, next + 4)?;
+                    (offset, selector, next + 6)
+                };
+                let target_cache = self.resolve_code_segment(selector, mapped)?;
+                let target = target_cache.check(target_offset, 1, false, true)?;
+                if opcode == 0x9a {
+                    if operand_override {
+                        self.push16(self.cs.selector)?;
+                        self.push16(end as u16)?;
+                    } else {
+                        self.push32(u32::from(self.cs.selector))?;
+                        self.push32(end)?;
+                    }
+                }
+                self.cs = target_cache;
+                self.state.eip = target;
+            }
+            0xcb | 0xca => {
+                let (target_offset, selector) = if operand_override {
+                    let offset = u32::from(self.pop16()?);
+                    let selector = self.pop16()?;
+                    (offset, selector)
+                } else {
+                    let offset = self.pop32()?;
+                    let selector = self.pop16()?;
+                    (offset, selector)
+                };
+                let target_cache = self.resolve_code_segment(selector, mapped)?;
+                let target = target_cache.check(target_offset, 1, false, true)?;
+                if opcode == 0xca {
+                    let extra = self.fetch_u16(mapped, next)?;
+                    self.adjust_esp(i32::from(extra))?;
+                }
+                self.cs = target_cache;
+                self.state.eip = target;
+            }
             0x9b => {
                 self.state.eip = next;
             }
