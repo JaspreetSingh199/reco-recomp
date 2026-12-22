@@ -6397,3 +6397,41 @@ If the campaign hits the 100M instruction cap or 45-minute timeout, do not just 
 The actual milestone remains a stable, visibly rendered main menu. A successful probe, created window, DirectDraw surface, or non-black framebuffer alone is insufficient. Gameplay is a later milestone and must not be claimed from menu evidence.
 
 No local tests/build/probe were performed by the assistant while writing this handoff. Preserve all existing local user changes and continue to avoid CI until 2027-01-01.
+
+
+## Intro-to-menu fallback runner — 2026-12-22
+
+Added `runtime/tools/recoil_intro_to_menu.fish` on `runtime/v0-bootstrap`.
+
+Commit: `807bffdc69eea909b79c67a559685219410d2c07`
+URL: https://github.com/JaspreetSingh199/reco-recomp/blob/runtime/v0-bootstrap/runtime/tools/recoil_intro_to_menu.fish
+
+This is the focused replacement for the older main-menu campaign invocation. It follows the newer `runtime/docs/RETAIL_MENU_BOOT_PATH.md` evidence: retail AVI open is intentionally unsupported, allowing the game's own null-controller animation fallback to enqueue the main-menu candidate naturally. It does not set screen state, call menu callbacks, inject synthetic input, or fabricate API success.
+
+### Run
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+fish runtime/tools/recoil_intro_to_menu.fish
+```
+
+Default paths:
+- Game root: `~/Desktop/HW/Recoil_Game` (fallbacks include `~/Desktop/HW/RecoilRetail`, `~/RecoilRetail`, and `~/Games/Recoil`).
+- MFC42: `~/Recoil_Extract/msvc_dlls/mfc42.dll` or game-root system32.
+- MSVCP50: `~/Recoil_Extract/msvc_dlls/MSVCP50.DLL` or game-root system32.
+- MSVCRT: `~/Recoil_Extract/crt_research/Msvc_DLLs/MSVCRT.DLL` or game-root system32.
+- Required game-root contents: `Recoil.exe`, `messages.dll`, `Video/zipperlogo.avi`, `Video/intro_01.avi`, `zbd/zrdr.zbd`, and `zbd/m1/`.
+
+Override any detected paths with `RECOIL_GAME_ROOT`, `RECOIL_MFC_DLL`, `RECOIL_MSVC_DLL`, and `RECOIL_CRT_DLL`.
+
+The script performs a local release build and one bounded 2,000,000-instruction probe (15-minute wall limit), enabling EIP, MFC, window, AVI and MCI traces and preserving the actual primary-surface PPM. Output is under `~/recoil-intro-to-menu-YYYYMMDD-HHMMSS/`. It captures AVI fallback, animation-gate, event-queue/screen transition and stop evidence.
+
+### Evidence boundary
+
+- The retail disassembly and current source document a natural AVI failure → null video controller → intro update returns zero → enqueue of candidate `0x004F3E70` path.
+- The new script has been committed but has not been run by the assistant or validated on the user's machine.
+- The PPM may still show the splash, a partial screen, or no framebuffer. Do not claim success until the captured pixels visibly show the intended retail screen.
+- If the screen remains at splash, inspect `03-analysis.txt` and `02-probe.log`: confirm AVI open returned `AVIERR_UNSUPPORTED`, the animation gate returned zero, event enqueue/acceptance occurred, and manager screen index changed. Fix the first missing natural step only.
+- No CI was triggered. Preserve local changes; never touch `main`.
+
