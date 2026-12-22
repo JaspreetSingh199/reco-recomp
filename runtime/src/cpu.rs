@@ -2751,73 +2751,131 @@ impl Cpu {
                 }
             }
             0xf6 | 0xf7 => {
-                let bits = if opcode == 0xf6 { 8 } else { 32 };
+                let bits = if opcode == 0xf6 {
+                    8
+                } else if operand_override {
+                    16
+                } else {
+                    32
+                };
                 let rm = self.decode_modrm(mapped, next)?;
                 let extension = rm.reg_field;
                 let end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
                 match extension {
                     0 => {
-                        // TEST r/m, imm
-                        if bits == 8 {
-                            let immediate = self.fetch_u8(mapped, end)?;
-                            let lhs = u32::from(self.read_rm8(mapped, &rm, fs_override)?);
-                            let (_, flags) =
-                                Self::compute_alu(4, lhs, u32::from(immediate), 8, false);
-                            self.apply_flags(flags);
-                            self.state.eip = end.checked_add(1).ok_or("EIP overflow")?;
-                        } else {
-                            let immediate = self.fetch_u32(mapped, end)?;
-                            let lhs = self.read_rm32(mapped, &rm, fs_override)?;
-                            let (_, flags) = Self::compute_alu(4, lhs, immediate, 32, false);
-                            self.apply_flags(flags);
-                            self.state.eip = end.checked_add(4).ok_or("EIP overflow")?;
-                        }
+                        // TEST r/m, immediate. The immediate is the operand width,
+                        // not the host register width.
+                        let (lhs, immediate, width, immediate_size) = match bits {
+                            8 => (
+                                u32::from(self.read_rm8(mapped, &rm, fs_override)?),
+                                u32::from(self.fetch_u8(mapped, end)?),
+                                8,
+                                1,
+                            ),
+                            16 => (
+                                u32::from(self.read_rm16(mapped, &rm, fs_override)?),
+                                u32::from(self.fetch_u16(mapped, end)?),
+                                16,
+                                2,
+                            ),
+                            _ => (
+                                self.read_rm32(mapped, &rm, fs_override)?,
+                                self.fetch_u32(mapped, end)?,
+                                32,
+                                4,
+                            ),
+                        };
+                        let (_, flags) = Self::compute_alu(4, lhs, immediate, width, false);
+                        self.apply_flags(flags);
+                        self.state.eip = end
+                            .checked_add(immediate_size)
+                            .ok_or("EIP overflow")?;
                     }
                     2 => {
-                        // NOT: no flags affected.
-                        if bits == 8 {
-                            let value = self.read_rm8(mapped, &rm, fs_override)?;
-                            self.write_rm8(mapped, &rm, fs_override, !value)?;
-                        } else {
-                            let value = self.read_rm32(mapped, &rm, fs_override)?;
-                            self.write_rm32(mapped, &rm, fs_override, !value)?;
+                        // NOT does not modify flags.
+                        match bits {
+                            8 => {
+                                let value = self.read_rm8(mapped, &rm, fs_override)?;
+                                self.write_rm8(mapped, &rm, fs_override, !value)?;
+                            }
+                            16 => {
+                                let value = self.read_rm16(mapped, &rm, fs_override)?;
+                                self.write_rm16(mapped, &rm, fs_override, !value)?;
+                            }
+                            _ => {
+                                let value = self.read_rm32(mapped, &rm, fs_override)?;
+                                self.write_rm32(mapped, &rm, fs_override, !value)?;
+                            }
                         }
                         self.state.eip = end;
                     }
                     3 => {
-                        // NEG: flags as 0 - operand.
-                        if bits == 8 {
-                            let value = u32::from(self.read_rm8(mapped, &rm, fs_override)?);
-                            let (result, flags) = Self::compute_alu(5, 0, value, 8, false);
-                            self.write_rm8(mapped, &rm, fs_override, result as u8)?;
-                            self.apply_flags(flags);
-                        } else {
-                            let value = self.read_rm32(mapped, &rm, fs_override)?;
-                            let (result, flags) = Self::compute_alu(5, 0, value, 32, false);
-                            self.write_rm32(mapped, &rm, fs_override, result)?;
-                            self.apply_flags(flags);
+                        // NEG computes zero minus the selected operand width.
+                        match bits {
+                            8 => {
+                                let value = u32::from(self.read_rm8(mapped, &rm, fs_override)?);
+                                let (result, flags) = Self::compute_alu(5, 0, value, 8, false);
+                                self.write_rm8(mapped, &rm, fs_override, result as u8)?;
+                                self.apply_flags(flags);
+                            }
+                            16 => {
+                                let value = u32::from(self.read_rm16(mapped, &rm, fs_override)?);
+                                let (result, flags) = Self::compute_alu(5, 0, value, 16, false);
+                                self.write_rm16(mapped, &rm, fs_override, result as u16)?;
+                                self.apply_flags(flags);
+                            }
+                            _ => {
+                                let value = self.read_rm32(mapped, &rm, fs_override)?;
+                                let (result, flags) = Self::compute_alu(5, 0, value, 32, false);
+                                self.write_rm32(mapped, &rm, fs_override, result)?;
+                                self.apply_flags(flags);
+                            }
                         }
                         self.state.eip = end;
                     }
                     4 | 5 => {
-                        // MUL / IMUL r/m, accumulating into EDX:EAX or AX.
+                        // One-operand MUL/IMUL. Byte forms produce AX; word forms
+                        // produce DX:AX; dword forms produce EDX:EAX.
                         if bits == 8 {
                             let operand = u32::from(self.read_rm8(mapped, &rm, fs_override)?);
                             let al = self.state.eax & 0xff;
                             let product = if extension == 4 {
                                 al * operand
                             } else {
-                                ((al as i8 as i32) * (operand as i8 as i32)) as u32
+                                (al as i8 as i32 * operand as u8 as i8 as i32) as u32
                             };
                             self.state.eax = (self.state.eax & 0xffff_0000) | (product & 0xffff);
                             let overflow = if extension == 4 {
                                 product > 0xff
                             } else {
-                                (product as i16 as i32) != (product as i32)
+                                (product as i16 as i32) != product as i32
                             };
-                            let flags = self.state.eflags & !(FLAG_CF | FLAG_OF | FLAG_AF);
-                            self.state.eflags =
-                                flags | if overflow { FLAG_CF | FLAG_OF } else { 0 };
+                            self.state.eflags &= !(FLAG_CF | FLAG_OF | FLAG_AF);
+                            if overflow {
+                                self.state.eflags |= FLAG_CF | FLAG_OF;
+                            }
+                        } else if bits == 16 {
+                            let operand = self.read_rm16(mapped, &rm, fs_override)?;
+                            let ax = self.state.eax as u16;
+                            if extension == 4 {
+                                let product = u32::from(ax) * u32::from(operand);
+                                self.write_reg16(0, product as u16);
+                                self.write_reg16(2, (product >> 16) as u16);
+                                let overflow = (product >> 16) != 0;
+                                self.state.eflags &= !(FLAG_CF | FLAG_OF | FLAG_AF);
+                                if overflow {
+                                    self.state.eflags |= FLAG_CF | FLAG_OF;
+                                }
+                            } else {
+                                let product = i32::from(ax as i16) * i32::from(operand as i16);
+                                self.write_reg16(0, product as u16);
+                                self.write_reg16(2, (product >> 16) as u16);
+                                let overflow = i32::from(product as i16) != product;
+                                self.state.eflags &= !(FLAG_CF | FLAG_OF | FLAG_AF);
+                                if overflow {
+                                    self.state.eflags |= FLAG_CF | FLAG_OF;
+                                }
+                            }
                         } else {
                             let operand = self.read_rm32(mapped, &rm, fs_override)?;
                             if extension == 4 {
@@ -2825,42 +2883,46 @@ impl Cpu {
                                 self.state.eax = product as u32;
                                 self.state.edx = (product >> 32) as u32;
                                 let overflow = self.state.edx != 0;
-                                let flags = self.state.eflags & !(FLAG_CF | FLAG_OF | FLAG_AF);
-                                self.state.eflags =
-                                    flags | if overflow { FLAG_CF | FLAG_OF } else { 0 };
+                                self.state.eflags &= !(FLAG_CF | FLAG_OF | FLAG_AF);
+                                if overflow {
+                                    self.state.eflags |= FLAG_CF | FLAG_OF;
+                                }
                             } else {
                                 let product =
                                     i64::from(self.state.eax as i32) * i64::from(operand as i32);
                                 self.state.eax = product as u32;
                                 self.state.edx = (product >> 32) as u32;
                                 let overflow = i64::from(self.state.eax as i32) != product;
-                                let flags = self.state.eflags & !(FLAG_CF | FLAG_OF | FLAG_AF);
-                                self.state.eflags =
-                                    flags | if overflow { FLAG_CF | FLAG_OF } else { 0 };
+                                self.state.eflags &= !(FLAG_CF | FLAG_OF | FLAG_AF);
+                                if overflow {
+                                    self.state.eflags |= FLAG_CF | FLAG_OF;
+                                }
                             }
                         }
                         self.state.eip = end;
                     }
                     6 | 7 => {
-                        // DIV / IDIV r/m.
+                        // DIV/IDIV. Division faults are surfaced as guest divide
+                        // errors rather than allowing host integer panics.
                         if bits == 8 {
-                            let divisor = u32::from(self.read_rm8(mapped, &rm, fs_override)?);
-                            if divisor == 0 {
+                            let divisor_raw = self.read_rm8(mapped, &rm, fs_override)?;
+                            if divisor_raw == 0 {
                                 return Err(format!("divide error at {start:#010x}"));
                             }
-                            let dividend = self.state.eax & 0xffff;
+                            let dividend = self.state.eax as u16;
                             if extension == 6 {
+                                let divisor = u16::from(divisor_raw);
                                 let quotient = dividend / divisor;
                                 let remainder = dividend % divisor;
-                                if quotient > 0xff {
+                                if quotient > u16::from(u8::MAX) {
                                     return Err(format!("divide overflow at {start:#010x}"));
                                 }
                                 self.state.eax = (self.state.eax & 0xffff_0000)
-                                    | ((remainder & 0xff) << 8)
-                                    | (quotient & 0xff);
+                                    | (u32::from(remainder) << 8)
+                                    | u32::from(quotient);
                             } else {
-                                let dividend = dividend as i16 as i32;
-                                let divisor = divisor as i8 as i32;
+                                let dividend = i32::from(dividend as i16);
+                                let divisor = i32::from(divisor_raw as i8);
                                 let quotient = dividend / divisor;
                                 let remainder = dividend % divisor;
                                 if !(-128..=127).contains(&quotient) {
@@ -2869,6 +2931,33 @@ impl Cpu {
                                 self.state.eax = (self.state.eax & 0xffff_0000)
                                     | (((remainder as u32) & 0xff) << 8)
                                     | ((quotient as u32) & 0xff);
+                            }
+                        } else if bits == 16 {
+                            let divisor_raw = self.read_rm16(mapped, &rm, fs_override)?;
+                            if divisor_raw == 0 {
+                                return Err(format!("divide error at {start:#010x}"));
+                            }
+                            let dividend =
+                                (u32::from(self.state.edx as u16) << 16) | u32::from(self.state.eax as u16);
+                            if extension == 6 {
+                                let divisor = u32::from(divisor_raw);
+                                let quotient = dividend / divisor;
+                                let remainder = dividend % divisor;
+                                if quotient > u32::from(u16::MAX) {
+                                    return Err(format!("divide overflow at {start:#010x}"));
+                                }
+                                self.write_reg16(0, quotient as u16);
+                                self.write_reg16(2, remainder as u16);
+                            } else {
+                                let dividend = dividend as i32;
+                                let divisor = i32::from(divisor_raw as i16);
+                                let quotient = dividend / divisor;
+                                let remainder = dividend % divisor;
+                                if !(-32768..=32767).contains(&quotient) {
+                                    return Err(format!("signed divide overflow at {start:#010x}"));
+                                }
+                                self.write_reg16(0, quotient as u16);
+                                self.write_reg16(2, remainder as u16);
                             }
                         } else {
                             let divisor = self.read_rm32(mapped, &rm, fs_override)?;
@@ -2893,8 +2982,7 @@ impl Cpu {
                                 }
                                 let quotient = dividend / divisor;
                                 let remainder = dividend % divisor;
-                                if quotient < i64::from(i32::MIN) || quotient > i64::from(i32::MAX)
-                                {
+                                if quotient < i64::from(i32::MIN) || quotient > i64::from(i32::MAX) {
                                     return Err(format!("signed divide overflow at {start:#010x}"));
                                 }
                                 self.state.eax = quotient as u32;
@@ -6327,6 +6415,43 @@ mod tests {
         assert_eq!(cpu.state.edx, 0xcccc_0000);
         assert_eq!(cpu.state.eip, 0x0040_1008);
         assert_eq!(cpu.state.eflags & (FLAG_CF | FLAG_OF), FLAG_CF | FLAG_OF);
+    }
+
+    #[test]
+    fn operand_override_selects_16_bit_f7_test_not_neg_mul_and_div() {
+        let mut mapped = image(&[
+            0x66, 0xf7, 0xc0, 0x00, 0x80, // test ax, 0x8000
+            0x66, 0xf7, 0xd0, // not ax
+            0x66, 0xf7, 0xd8, // neg ax
+            0x66, 0xf7, 0xe1, // mul cx
+            0x66, 0xf7, 0xf3, // div bx
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0xaaaa_0003;
+        cpu.state.ecx = 0xbbbb_0004;
+        cpu.state.ebx = 0xcccc_0003;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+        assert_eq!(cpu.state.eip, 0x0040_1005);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xaaaa_fffc);
+        assert_eq!(cpu.state.eip, 0x0040_1008);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xaaaa_0004);
+        assert_eq!(cpu.state.eip, 0x0040_100b);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xaaaa_000c);
+        assert_eq!(cpu.state.edx as u16, 0);
+        assert_eq!(cpu.state.eip, 0x0040_100e);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xaaaa_0004);
+        assert_eq!(cpu.state.edx as u16, 0);
+        assert_eq!(cpu.state.eip, 0x0040_1011);
     }
 
     #[test]
