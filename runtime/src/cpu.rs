@@ -1307,7 +1307,11 @@ impl Cpu {
             };
             default_ss = matches!(rm, 2 | 3) || (rm == 6 && mode != 0);
             offset = match mode {
-                0 if rm == 6 => u32::from(self.fetch_u16(mapped, cursor)?),
+                0 if rm == 6 => {
+                    let disp = self.fetch_u16(mapped, cursor)?;
+                    cursor = cursor.checked_add(2).ok_or("EIP overflow")?;
+                    u32::from(disp)
+                }
                 0 => base,
                 1 => {
                     let disp = self.fetch_u8(mapped, cursor)? as i8 as i16 as u16;
