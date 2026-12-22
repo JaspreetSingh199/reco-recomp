@@ -1055,3 +1055,27 @@ Delta this pass: +1 completed task (INVLPG). Reconciliation adds the previously 
 ### Limits
 - INVLPG has no actual translation-cache side effect because no TLB exists in this runtime yet.
 - Privilege faults remain host-side errors, not guest #GP delivery through IDT.
+
+
+## Implementation update — MOV control-register transfers (2026-12-23)
+
+- Implemented 0F 20 MOV r32, CRn and 0F 22 MOV CRn, r32.
+- Supports CR0, CR2, CR3 and CR4 storage.
+- Requires CPL0 and register-direct ModRM; rejects memory operands and unsupported control-register indices.
+- Added tests for CR0 read, CR2 write, CR3 read, CR4 write, privilege rejection and invalid memory operand.
+
+### Limits
+- CR0 writes are currently raw modeled-register writes; reserved-bit validation, paging/protection side effects, mode transitions and TLB invalidation are not implemented.
+- CR3 is stored but no page-table walker or TLB exists. CR4 feature enablement is stored but does not activate paging/SSE/PAE semantics.
+- CR1 is reserved and unsupported. MOV DRn transfers remain unimplemented.
+
+### Progress (stable small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 24 | 29 | 5 |
+| x87 tracked subset | 12 | 12 | 0 |
+| Integer/system coverage | 10 | 14 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **47** | **60** | **13** |
+
+Delta: +1 completed system-instruction task (MOV control-register transfers); planned +1, remaining **13 → 13**. Checklist percentage is not x86 compatibility.
