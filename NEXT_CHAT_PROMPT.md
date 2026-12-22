@@ -6789,3 +6789,14 @@ Next: inspect the pinned reference handler bodies family by family, map all oper
 - Current implementation is explicitly marked partial / selected forms only; no whole-mnemonic completeness claim.
 - Latest CPU source includes operand-size-aware 16-bit PUSH/POP, PUSH immediate, MOV immediate, PUSHF/POPF and three focused tests. All remain unvalidated locally.
 - New commits: `c57e5fa` (16-bit PUSHF/POPF), `47f27d6` (plan log), `da81b26` (handoff log), `c3338fa` (first handler comparison slice).
+
+
+### Further x86 comparison/implementation — 2026-12-22
+
+- Compared operand-size behaviour in shift and immediate IMUL dispatch against the pinned pcrecomp reference inventory.
+- Fixed `66 C1/D1/D3` shift forms to use 16-bit width; added a SHL/SHR test.
+- Implemented `66 69` / `66 6B` immediate IMUL 16-bit signed semantics, destination upper-half preservation and CF/OF overflow; added a test.
+- Updated `runtime/docs/X86_REFERENCE_INSTRUCTION_INVENTORY.md` with the second comparison slice and `runtime/docs/X86_ENGINE_REWRITE_PLAN.md` with implementation details.
+- New CPU commit: `9500c0a` (shift width); `7eec37f` (16-bit immediate IMUL). Documentation commits recorded in Git history.
+- No local cargo fmt/tests/build/CI run. These changes remain unvalidated.
+- Continue per-family comparison against pinned `sp00nznet/pcrecomp` commit `5c61db4c98cded9c79acb5ff98dea9b907527f4b`; don't mark entire mnemonics complete based on selected forms.
