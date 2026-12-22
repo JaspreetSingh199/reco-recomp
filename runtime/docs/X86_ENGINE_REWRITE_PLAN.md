@@ -595,3 +595,33 @@ Delta this pass: +2 segmentation tasks (all six common segment override selector
 | **Overall** | **24** | **45** | **53%** |
 
 Delta this pass: +2 completed work items (16-bit address-size ModRM matrix; same-privilege far control transfers). Overall checklist moves from 22/43 (51%) to 24/45 (53%). Denominator increased to include the newly tracked far-transfer work. These are engineering checklist estimates, not ISA coverage.
+
+
+## Implementation update — descriptor side effects and expand-down bounds (2026-12-22)
+
+### Changes
+- Segment access checks now implement expand-down data-segment bounds. The valid range is (effective_limit, 0xFFFF] for 16-bit stack/data segments or (effective_limit, 0xFFFFFFFF] when D/B=1; accesses crossing the upper bound fail.
+- GDT-backed segment loads now set the descriptor accessed bit (type bit 0) in guest memory when it was previously clear.
+- Far code-segment resolution also sets the accessed bit before installing the new CS cache.
+- Added regression tests for 16-bit expand-down lower/upper bounds and GDT accessed-bit writeback.
+- Updated resolver tests to use the mutable mapped image required for architectural descriptor side effects.
+
+### Remaining limitations
+- Accessed-bit writeback currently covers the GDT descriptor paths used by MOV segment loads and direct far code transfers; LDT is not implemented.
+- The descriptor accessed-bit write occurs after selector validation but before later target-offset validation in the far-transfer path; exact fault ordering should be audited.
+- Expand-down semantics are implemented in the shared SegmentCache::check path, but complete 16-/32-bit SS stack pointer wrapping and all opcode-specific memory paths still need audit.
+- No call/task gates, TSS privilege stack switch, LDT/LDTR or full conforming-code transition semantics.
+- Guest faults are still host-side errors, not IDT-dispatched architectural exceptions with error codes and restart semantics.
+- x87 remains f64-backed; full 80-bit precision, exception masks/pending exceptions and D8–DF opcode/form audit remain.
+- Integer/system reference coverage and an executable pinned-reference differential harness remain incomplete.
+
+### Progress (task checklist only; not x86 compatibility)
+| Workstream | Complete | Planned | Progress |
+|---|---:|---:|---:|
+| Protected-mode segmentation/control transfer | 19 | 25 | 76% |
+| x87 fidelity | 4 | 10 | 40% |
+| Integer/system coverage audit | 1 | 6 | 17% |
+| Differential testing | 1 | 5 | 20% |
+| **Overall** | **25** | **46** | **54%** |
+
+Delta this pass: +1 completed work item (expand-down bounds plus descriptor accessed-bit side effects). Overall moves from 24/45 (53%) to 25/46 (54%). Checklist estimate only; not ISA coverage or runtime validation.
