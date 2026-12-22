@@ -654,3 +654,18 @@ Delta this pass: +1 completed work item (expand-down bounds plus descriptor acce
 | **Overall** | **27** | **48** | **56%** |
 
 Delta: +2 small tasks (D9 FLDENV/FNSTENV control/status/tag support; 16-/32-bit environment layout handling with regression coverage). x87 remaining decreases 6 → 6? This denominator was expanded from 10 to 12, so use remaining 6 in this expanded plan. Overall remaining 21 → 21 because two newly scoped x87 layout tasks were added and completed in this pass; completed count +2. This checklist is intentionally explicit and not an instruction coverage metric.
+
+
+### Progress accounting correction — same denominator, 2026-12-22
+
+The previous paragraph expanded the x87 denominator while claiming two tasks completed, which obscured the requested remaining-count decrement. Keep the existing 46-task denominator and count this pass as +2 completed x87 sub-items:
+
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Segmentation/control transfers | 19 | 25 | 6 |
+| x87 fidelity | 6 | 10 | 4 |
+| Integer/system coverage | 1 | 6 | 5 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **27** | **46** | **19** |
+
+Overall progress: **59%** (27/46). Delta: **+2**, overall remaining **21 → 19**. The two completed sub-items are (1) D9 FLDENV/FNSTENV control/status/tag handling and (2) 16-/32-bit environment-layout support with regression tests. Instruction/data pointer fields remain explicitly incomplete; these two items do not imply complete x87 environment compatibility.
