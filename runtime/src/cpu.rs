@@ -7815,6 +7815,40 @@ mod tests {
     }
 
     #[test]
+    fn x86_reference_vectors_match_guest_state() {
+        const VECTORS: &str = include_str!("../tests/x86_reference_vectors.tsv");
+        for (line_number, line) in VECTORS.lines().enumerate() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let fields: Vec<_> = line.split('|').collect();
+            assert_eq!(fields.len(), 9, "bad vector at line {}", line_number + 1);
+            let parse = |index: usize| {
+                u32::from_str_radix(fields[index], 16)
+                    .unwrap_or_else(|_| panic!("bad hex field {} on vector line {}", index, line_number + 1))
+            };
+            let bytes: Vec<u8> = fields[1]
+                .as_bytes()
+                .chunks_exact(2)
+                .map(|pair| {
+                    let hex = std::str::from_utf8(pair).expect("ASCII hex");
+                    u8::from_str_radix(hex, 16).expect("valid instruction byte")
+                })
+                .collect();
+            assert!(!bytes.is_empty(), "empty instruction vector {}", fields[0]);
+            let mut mapped = image(&bytes);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            cpu.state.eax = parse(2);
+            cpu.state.ecx = parse(3);
+            cpu.state.edx = parse(4);
+            assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit, "{}", fields[0]);
+            assert_eq!(cpu.state.eax, parse(5), "{}: EAX", fields[0]);
+            assert_eq!(cpu.state.eip, parse(6), "{}: EIP", fields[0]);
+            assert_eq!(cpu.state.eflags & parse(7), parse(8), "{}: EFLAGS", fields[0]);
+        }
+    }
+
+    #[test]
     fn stdcall_provider_cleans_its_stack_arguments() {
         let mut mapped = dispatch_image(0x7ffe_0128);
         let mut registry = GuestCallRegistry::new();
