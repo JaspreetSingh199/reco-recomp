@@ -7029,3 +7029,13 @@ Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaini
 - Progress now tracks smaller tasks: segmentation 19/25; x87 6/12; integer/system 1/6; differential 1/5; overall 27/48=56%. Delta +2 small tasks. Expanded denominator means total remaining remains 21; x87 remaining is 6 in the newly decomposed plan. Checklist only, not ISA compatibility.
 - No Cargo tests/build run; no CI triggered. The new tests are unverified.
 - Next: add x87 instruction/data pointer tracking and complete environment fields; then 80-bit representation and conversion; audit remaining D8–DF forms and exception semantics. In parallel, add remaining system descriptor operations and executable pinned-reference runner.
+
+### Progress-count correction — 2026-12-22
+
+Use a stable 46-task denominator for the latest tracker (do not expand denominator mid-pass). This x87 environment slice is **+2 completed sub-items**, so overall remaining decreases **21 → 19**:
+- Segmentation/control transfers: 19/25, **6 left**.
+- x87 fidelity: 6/10, **4 left**.
+- Integer/system: 1/6, **5 left**.
+- Differential testing: 1/5, **4 left**.
+- Overall: 27/46, **19 left**, **59%**.
+The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environment layout with regression coverage. Instruction/data pointer environment fields, full 80-bit precision and precise exceptions remain open.
