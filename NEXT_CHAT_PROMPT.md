@@ -7157,3 +7157,9 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Tracker: segmentation 24/29 (5 left), x87 tracked subset 11/11 (0 left), integer/system 3/7 (4 left), differential 1/5 (4 left), overall 39/52 (13 left). Delta +1 completed and +1 planned; total remaining 13 → 13.
 - No Cargo fmt/test/build run; no CI triggered. Tests committed but unverified.
 - Next: implement VERR/VERW or remaining descriptor/system instructions, then protected-mode exception delivery and the runnable differential harness. Preserve existing Rust interpreter architecture.
+
+
+### Progress reconciliation for LDTR limit follow-up
+
+- The live implementation plan also contains an LMSW integer/system task committed during concurrent branch work. Use the reconciled counts: segmentation 24/29 (5 left), x87 11/11 (0), integer/system 3/7 (4), differential 1/5 (4), overall 39/52 (13 left). This preserves the aggregate and avoids double-counting the LDTR item across category rows.
+- LDTR limit implementation remains commit `778faf4d`; source and test verified by fresh fetch.
