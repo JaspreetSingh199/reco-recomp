@@ -117,3 +117,11 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - The full family remains unvalidated until the Rust test suite is actually run.
 
 - Additional F7 tests now cover unsigned and signed word-division quotient overflow, with EIP preserved at the faulting instruction. Together with prior tests, signed division, divide-by-zero and both quotient-overflow cases have source-level regression coverage; execution is pending.
+
+## Fifth handler-to-Rust comparison slice — 16-bit integer forms
+
+- INC/DEC short-register forms `66 40–4F`: implemented at 16-bit width, preserving upper register bits and CF; regression test added.
+- LEA `66 8D /r`: implemented 16-bit destination write; regression test added.
+- Main register/memory ALU opcode family `66 01/03, 09/0B, 11/13, 19/1B, 21/23, 29/2B, 31/33, 39/3B`: now selects 16-bit operand reads/writes and flags rather than incorrectly using 32-bit forms.
+- Covers ADD/OR/ADC/SBB/AND/SUB/XOR/CMP in both directions. Added a focused test covering ADD, SUB, CMP and reverse-direction ADD.
+- These are selected-form comparisons; full per-mnemonic/operand coverage is still open and unexecuted.
