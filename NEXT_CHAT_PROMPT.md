@@ -5991,3 +5991,25 @@ and
 Expected test count is 14 (the prior 11 plus three new worker tests). If imports or assertions fail, fix those first. After tests pass, run the new operation locally by importing `execute_task` and passing a `readonly_repo_snapshot` task against `~/Desktop/HW/reco-recomp`; inspect the JSON result and ensure no host checkout changes. Do not create a GitHub task issue yet.
 
 No OpenCode, Ollama model invocation, writable mount, build/test execution inside the sandbox, network access inside task execution, or arbitrary-command support has been added. Next stage after local validation is one controlled GitHub issue for `readonly_repo_snapshot`; only then plan the separate disposable writable-worktree architecture.
+
+
+### Read-only snapshot worker validation on Bessy — 2026-12-22
+
+Operator fast-forwarded the bridge worktree to commit `1ad4fc6`, ran `python3 -m py_compile agent_bridge/*.py`, and ran `python3 -m unittest discover -s agent_bridge -v`. All 14 tests passed (6 sandbox tests, 8 worker tests); syntax compilation passed.
+
+Operator then directly invoked:
+`execute_task({"task": "readonly_repo_snapshot"}, Path.home() / "Desktop/HW/reco-recomp")`.
+
+Observed result:
+- Task: `readonly_repo_snapshot`.
+- Branch: `runtime/v0-bootstrap`.
+- HEAD: `6dc9b37951eaf522203e3d9578811fef4f1ec98e`.
+- Status: `## runtime/v0-bootstrap...origin/runtime/v0-bootstrap`.
+- Dirty: false.
+- Sandbox reports read-only workspace, isolated network, and no host-home mount.
+- The fixed branch, HEAD, and status commands each returned exit code 0.
+- This was a local Bessy invocation through the worker dispatcher and actual Bubblewrap runner. No GitHub task issue has yet been dispatched for this new task type.
+
+The prior standalone Bubblewrap enforcement evidence remains: identity command success; write denial; host checkout untouched; host home invisible; empty network route table; external TCP connect result 101.
+
+Current integration state: fixed read-only snapshot task is implemented, syntax-checked, unit-tested, and locally exercised on Bessy. The GitHub relay has not yet exercised this new task type. Next step: create one dedicated GitHub issue with the exact `readonly_repo_snapshot` envelope and run the worker once on Bessy using the existing safe token configuration. Inspect the posted report for the same branch/HEAD/status. Do not start the long-running systemd service yet. Do not add write tasks, OpenCode, Ollama invocation, or network access inside Bubblewrap.
