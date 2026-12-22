@@ -328,3 +328,10 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - Implemented 0F 06 CLTS, CPL0-only; clears CR0.TS and advances EIP.
 - Added `clts_clears_task_switched_bit_at_ring_zero` and `clts_rejects_nonzero_privilege_level`.
 - Remaining integration: connect CR0.TS to guest #NM behavior on x87/MMX/SSE use and deliver #GP architecturally.
+
+## Thirty-first handler-to-Rust comparison slice — CR0.EM / CR0.TS x87 gating
+
+- x87 D8-DF dispatch now checks CR0.EM and CR0.TS before calling the FPU handler.
+- Either bit set produces a #NM-style error; FPU state and EIP remain unchanged.
+- Tests: `x87_instruction_raises_nm_when_cr0_ts_is_set`, `x87_instruction_raises_nm_when_cr0_em_is_set`.
+- Architectural IDT delivery for #NM remains unimplemented; MMX/SSE paths are not covered by this guard.
