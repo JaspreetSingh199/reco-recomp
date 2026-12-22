@@ -7213,3 +7213,13 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Updated checklist: segmentation 24/29 (5 left), x87 12/12 (0), integer/system 7/11 (4), differential 1/5 (4), overall 44/57 (13 left, 77%). Delta +1 completed, +1 planned; remaining 13 → 13.
 - Guest #GP is still a host-side error; no architectural IDT exception delivery. Task switching, call/task gates and complete descriptor semantics remain open.
 - No Cargo fmt/test/build run; no CI triggered. Tests are committed but unverified. Next priority: executable differential harness and precise guest exception delivery, then remaining task/gate and system semantics. Keep Rust interpreter architecture.
+
+### INVLPG and LGDT/LIDT progress reconciliation — 2026-12-23
+
+- Implemented INVLPG (0F 01 /7): CPL0-only, memory operand required, segmented effective address/limit checked. It is a no-op for translation state because this runtime has no TLB; EIP advances normally.
+- Tests: `invlpg_is_accepted_at_ring_zero_with_memory_operand`, `invlpg_rejects_nonzero_privilege_level`, `invlpg_rejects_register_operand`.
+- Commit: `58f5ff93`.
+- Live source also includes LGDT/LIDT (0F 01 /2,/3), with tests, in a concurrent commit after the previous LMSW handoff. Do not reimplement; verify tests when local build access is available.
+- Progress reconciled to segmentation 24/29 (5 left), x87 12/12 (0), integer/system 9/13 (4), differential 1/5 (4), overall 46/59 (13 remaining, 78%). Delta this pass +1; including previously uncounted LGDT/LIDT +2 completed and +2 planned, remaining 13 → 13. Checklist is not ISA compatibility.
+- No Cargo fmt/test/build run; no CI triggered. Tests are committed but unverified. INVLPG has no real TLB effect until a translation cache is introduced. Privilege faults still use host-side errors rather than guest exception delivery.
+- Continue with executable differential harness and architectural exception delivery; inspect live source and tracker before adding more system instructions to avoid double-counting concurrent commits. Preserve Rust interpreter architecture and branch.
