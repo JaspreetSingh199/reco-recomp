@@ -5887,3 +5887,15 @@ This handoff entry records remote source changes only. No local validation or ru
 - Commit `6dd40e7720c6541ddc77be7b8961a6bc28825e01` points the systemd user service at a separate worker worktree under `~/Development/reco-agent-bridge`, rather than the active runtime checkout.
 - Commit `5b2d0b483461d923f5073ed29d1bcbe088072580` documents creating that detached worktree and installing the systemd user service. The first read-only probe can inspect the existing checkout via `RECO_WORKSPACE`; later write-capable tasks must use a dedicated runtime worktree.
 - This remains uninstalled and untested on Bessy. No local tests or relay poll have run.
+
+
+### Bridge local unit-test validation — 2026-12-22
+
+- Operator reports that both `python3 -m py_compile agent_bridge/worker.py` and `python3 -m unittest discover -s agent_bridge -v` pass in the separate `~/Development/reco-agent-bridge` worktree.
+- This is local operator-reported evidence; no test output was supplied in chat, so preserve the distinction and do not claim a live GitHub relay or Bessy probe has succeeded.
+- Updated `agent_bridge/README.md` and `docs/AGENT_BRIDGE_DESIGN.md` to reflect this status and correct the next milestone order.
+- Documentation commits:
+  - `e76c843a8e62e8902435516c1075ccf6dd00f178` — README validation status and next milestones.
+  - `8f58a0ade314479695c01b08900516a2875ffddd` — design status and follow-on milestone order.
+- Next action: configure a fine-grained GitHub token with only repository Issues read/write permission in the private local environment file, verify `RECO_GITHUB_ALLOWED_AUTHOR` is the exact GitHub login, then run the documented `RECO_ONCE=1` poll. This poll should authenticate, list open issues, and exit without dispatching any task. Never paste the token into chat.
+- Only after a clean one-shot poll should a separate harmless connectivity-probe issue be created. The worker remains read-only and is not bubblewrap-confined; no write-capable or OpenCode task is permitted yet.
