@@ -7293,3 +7293,16 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Progress: segmentation 24/29 (5 left), x87 12/12 (0), integer/system 11/15 (4), guest exception delivery 4/8 (4), task/gate transitions 0/4 (4), paging 0/4 (4), differential 1/5 (4), total 52/82 (30 left, 63%). Delta +1 completed, +6 planned; remaining 25 → 30 due to explicitly tracking the next infrastructure milestones.
 - No Cargo fmt/test/build run; tests committed but unverified; no CI triggered.
 - Next: add typed #UD and #GP at instruction decode/privilege checks, then gate privilege transitions and TSS stack switching. Paging requires a guest linear-to-physical memory abstraction and page-table tests before enabling CR0.PG. Differential runner needs a provenance-pinned vector schema and reproducible CLI. Preserve Rust interpreter and branch.
+
+### Typed #UD/#GP propagation — 2026-12-23
+
+- Expanded typed `GuestFault`: InvalidOpcode => vector 6/no error code; GeneralProtection(u32) => vector 13/with error code; #NM remains vector 7/no error code.
+- UD2 (0F 0B) and invalid MOV CS register encoding now route typed #UD through IDT, restarting at faulting EIP.
+- CPL>0 LMSW, INVLPG, MOV CR and CLTS now route typed #GP(0). #GP always contributes an error-code dword; adjusted CPL3 MOV CR test to verify frame size and zero error code.
+- Added tests `ud2_enters_invalid_opcode_handler_with_restart_eip` and `privileged_mov_cr_at_cpl3_enters_general_protection_handler`.
+- Commits: `6486513f` (typed #UD/#GP + handlers), `107015e6` (#GP error-code semantics), `23691d3f` (test frame expectation), `1b091dcb` (same-CPL ring-3 test descriptor).
+- Important limit: only UD2/invalid MOV CS and the listed privileged-operation CPL checks produce typed #UD/#GP. Other descriptor, segment, far-transfer and invalid-opcode paths still return host errors. The #GP test uses a same-CPL ring-3 handler; privilege-changing IDT gates and TSS stack switching are still missing.
+- Paging/linear-to-physical translation and executable pinned-reference differential harness remain unimplemented. Task gates/hardware task switch/outer-ring IRET remain unimplemented.
+- Progress: segmentation 24/29 (5 left), x87 12/12 (0), integer/system 11/15 (4), exception delivery 6/10 (4), task/gate 0/4 (4), paging 0/4 (4), differential 1/5 (4), total 54/86 (32 left, 63%). Delta +2 completed fault classes, +4 planned; remaining 30 → 32 due to explicit scope expansion.
+- No Cargo fmt/test/build run; no CI triggered. Tests are committed but unverified.
+- Next: implement privilege-changing interrupt/trap gates with TSS ESP0/SS0 reads and atomic stack-frame construction; first add a proper guest-memory stack mapping model for multiple privilege stacks. Then implement task/call gates as separate system-descriptor paths. Paging requires guest linear/physical memory abstraction before CR0.PG can be enabled. Differential harness: add a pinned JSON vector corpus with provenance, deterministic CPU setup and a runner that compares registers/EFLAGS/EIP/memory/stack. Preserve Rust interpreter and branch.
