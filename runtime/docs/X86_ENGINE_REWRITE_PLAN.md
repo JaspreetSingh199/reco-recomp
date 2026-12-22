@@ -697,3 +697,30 @@ Overall progress: **59%** (27/46). Delta: **+2**, overall remaining **21 → 19*
 | **Overall** | **30** | **46** | **16** |
 
 Delta: +3 x87 sub-items; x87 remaining **4 → 1**, overall remaining **19 → 16**. The completed items are (1) DB /5 and DB /7 extended80 memory forms, (2) x87 instruction/data pointer and selector tracking in environment state, and (3) environment pointer layout round-trip coverage. This is still not full 80-bit internal precision or full x87 conformance.
+
+
+## Implementation update — packed BCD x87 forms and metadata-order correction (2026-12-22)
+
+### Changes
+- Implemented DF /4 FBLD packed-BCD load (10-byte signed packed-BCD operand).
+- Implemented DF /6 FBSTP packed-BCD store with current x87 rounding-control selection and stack pop.
+- Added packed-BCD encode/decode helpers for the 18 decimal digits and sign bit.
+- Added signed round-trip regression test.
+- Corrected x87 environment metadata initialization order so operand classification is established before recording data pointer and selector.
+
+### Limits
+- Invalid packed-BCD nibbles are currently ignored rather than raising architecturally precise invalid-operation exceptions.
+- FBSTP overflow/indefinite-result behaviour and masked/unmasked exception timing are not fully modelled.
+- x87 internal values remain f64; 80-bit precision is not implemented.
+- This closes one tracked BCD item, not complete x87 instruction coverage.
+
+### Progress (stable small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Segmentation/control transfers | 19 | 25 | 6 |
+| x87 tracked sub-items | 10 | 10 | 0 |
+| Integer/system coverage | 1 | 6 | 5 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **31** | **46** | **15** |
+
+Delta: +1 completed sub-item; x87 tracked checklist **1 → 0**, overall remaining **16 → 15**. This does not mean x87 is fully conformant: f64 internal precision, precise exceptions and unimplemented D8–DF forms remain outside this narrow checklist.
