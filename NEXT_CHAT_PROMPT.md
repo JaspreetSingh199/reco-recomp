@@ -5943,3 +5943,35 @@ file $crt
 objdump -p $crt | grep -n -B 12 -A 18 -E '(_EH_prolog|Export Address Table|Ordinal Base|Number in Export)'
 ```
 If grep doesn't show enough context, capture the full export section with `objdump -p $crt` and inspect it. Resolve ordinal 0x42 to its RVA and disassemble that address. Do not assume the export's ordinal base or RVA. No runtime code changes yet.
+
+
+## Critical import/export terminology correction and CRT fingerprint — 2026-12-22
+
+User inspected the extracted installer-bundled `~/Recoil_Extract/crt_research/Msvc_DLLs/MSVCRT.DLL`:
+
+- Size: 277,776 bytes (matches InstallShield inventory).
+- SHA-256: `e390b0529fb9ee1214bb68302a4658b578134d92ab76bc5eb48f3badd843d210`.
+- PE32, Intel i386, 5 sections.
+- Export directory timestamp: `0x345E964F`.
+- Export name: `MSVCRT.dll`.
+- Export ordinal base: 1.
+- Number of export address entries: 0x2F4.
+- Name pointer table row for `_EH_prolog`: `[66] +base[67] 0042 _EH_prolog`.
+
+**Correction:** Earlier handoff entries incorrectly called MFC42's `0x0042` value an import ordinal. In the MFC42 import-table output the columns are VMA, Ordinal, Hint, Member-Name, Bound-To, and the row is `<none> 0042 _EH_prolog`. Thus MFC42 imports `_EH_prolog` by name; `0x42` is the import hint, not an ordinal. In the CRT export name-pointer table, `0042` is likewise the hint. `+base[67]` indicates export ordinal 67 decimal (0x43), because export ordinal base is 1. The actual export RVA must be read from EAT index 66 (the row labelled `[66] +base[67]`) in the Export Address Table. Do not infer the RVA from the hint or the bound address.
+
+This corrects all prior statements that the import itself was ordinal 0x42. Keep the name-import identity and hint separate from the export ordinal.
+
+### Next commands
+
+Run with Fish:
+```fish
+set -l crt ~/Recoil_Extract/crt_research/Msvc_DLLs/MSVCRT.DLL
+objdump -p $crt | grep -n -B 3 -A 3 '\[  66\] +base\[  67\]'
+objdump -p $crt | grep -n -B 8 -A 12 '_EH_prolog'
+objdump -f $crt
+objdump -h $crt
+```
+The first command should expose the EAT entry for export ordinal 67 and its RVA. Then use `objdump -d -Mintel --start-address=0x<RVA> --stop-address=0x<RVA+length> $crt` only after confirming the CRT ImageBase and RVA. For a PE image, objdump's VMA display may use image-base-adjusted addresses depending on tool output; inspect headers/sections and use a reliable RVA-to-file/VA mapping. Capture a modest range around the function, and inspect any direct branch targets as needed.
+
+No CRT code has yet been disassembled, and no runtime implementation or tests have changed/run. This is a correction to evidence interpretation, not a code change.
