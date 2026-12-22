@@ -7090,3 +7090,15 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Updated tracker: segmentation 19/25 (6 left), x87 tracked subset 11/11 (0 left), integer/system 2/6 (4 left), differential 1/5 (4 left), overall 33/47 (14 left, 70%). Delta +1; remaining 15 → 14.
 - No Cargo fmt/test/build run and no CI triggered. New tests remain unverified.
 - Next: continue reference-driven system/descriptor opcode work and create an executable differential harness. Keep x87's f64 internal precision and exception limitations explicit despite the narrow x87 checklist being at zero.
+
+### LSS / LFS / LGS far-pointer segment loads — 2026-12-22
+
+- Implemented 0F B2 LSS, 0F B4 LFS and 0F B5 LGS.
+- Far pointer format: 16-/32-bit offset followed by 16-bit selector. Segment selector is validated by existing protected-mode `load_segment`; destination register receives the offset.
+- Register ModRM forms are rejected because these instructions require memory operands.
+- Added tests `lfs_and_lgs_load_offset_and_segment_selector` and `lss_loads_stack_pointer_and_stack_segment_from_far_pointer`.
+- Commit: `bb282f1d`.
+- LSS does not yet model the interrupt-shadow window after SS load. Guest faults still surface as runtime errors, not full architectural exception delivery.
+- Updated tracker: segmentation 20/25 (5 left), x87 tracked subset 11/11 (0 left), integer/system 2/6 (4 left), differential 1/5 (4 left), overall 34/47 (13 left, 72%). Delta +1; remaining 14 → 13.
+- No Cargo fmt/test/build run; no CI triggered. Tests are committed but unverified.
+- Next: implement remaining protected-mode descriptor/table and task-state mechanisms; continue integer/system opcode audit; build executable differential harness. Do not treat the narrow x87 tracker as full x87 conformance.
