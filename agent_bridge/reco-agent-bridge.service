@@ -1,0 +1,24 @@
+[Unit]
+Description=Reco Agent Bridge local worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/reco-agent-bridge/worker.env
+WorkingDirectory=%h/Desktop/HW/reco-recomp
+ExecStart=/usr/bin/python3 %h/Desktop/HW/reco-recomp/agent_bridge/worker.py
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.config/reco-agent-bridge
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target
