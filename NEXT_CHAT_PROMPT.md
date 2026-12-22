@@ -1315,3 +1315,12 @@ Next exact steps:
 3. Implement glyph rasterization for `DrawTextA` (and any `TextOutA`/`ExtTextOutA` reached) so menu labels and buttons draw real pixels, with a built-in deterministic bitmap font at minimum; add focused tests.
 4. Add focused regression tests for message pump, DirectDraw surface lock/blt/flip/desc/display-mode/palette, GDI DC/bitmap/blit, and `LoadBitmapA` resource parsing.
 5. Continue retail probe toward the genuine main menu; only claim menu rendered when a new `/tmp/recoil-frame.ppm`/screenshot visibly shows the menu, and preserve that evidence.
+
+
+## Concrete v1 authoring artifacts — 2026-12-22
+
+- `606094030d6b92dd0f7e35e1aac769ad1f5870e2` adds `docs/schema/recoil-mod-v1.schema.json`, a Draft 2020-12 JSON Schema for declarative, data-only mod manifests: identity, SemVer, game target, category, dependency/conflict IDs, relative payload paths, and SHA-256 hashes. No executable hooks or install commands are representable.
+- `c368bbc382eae7a947428af99b1bb62c81e7f2ba` adds `docs/MOD_AUTHORING_PIPELINE.md`: zStudio-first authoring/export pipeline, strict installer path checks beyond JSON Schema, separate disposable profiles, deterministic conflicts, install ledger/uninstall safety, and the retail-vs-recomp texture variant distinction.
+- The design preserves zStudio as the authoring tool rather than recreating its editor. High-resolution RGBA8/mipmapped variants are recomp-only until the renderer has a capability contract; retail variants must be compiled to the exact legacy pack and verified by observing the active file path in-game.
+- These are specifications, not a working installer, zStudio integration, or runtime overlay. Next implementation milestone should be a small offline validator/stager with tests, built on this schema, before touching runtime file-open behavior.
+- Work remains isolated on `research/mod-support`; do not merge into `runtime/v0-bootstrap` while DeepSeek is changing runtime startup.
