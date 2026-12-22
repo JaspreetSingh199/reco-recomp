@@ -4574,7 +4574,19 @@ impl Cpu {
                         } else {
                             let value = self.read_reg32(rm.rm_reg);
                             match rm.reg_field {
-                                0 => self.cr0 = value,
+                                0 => {
+                                    // Paging cannot be enabled unless protected mode is
+                                    // enabled. This runtime has no page-table walker yet,
+                                    // so reject PG transitions rather than silently
+                                    // claiming to run with paging semantics.
+                                    if value & (1 << 31) != 0 && value & 1 == 0 {
+                                        return Err(format!("MOV CR0 would set PG while PE is clear (#GP) at {start:#010x}"));
+                                    }
+                                    if (value ^ self.cr0) & (1 << 31) != 0 {
+                                        return Err(format!("MOV CR0 paging transition requires an unimplemented page-table walker at {start:#010x}"));
+                                    }
+                                    self.cr0 = value;
+                                }
                                 2 => self.cr2 = value,
                                 3 => self.cr3 = value,
                                 4 => self.cr4 = value,
@@ -9786,6 +9798,28 @@ mod tests {
         let mut mapped = image(&[0x0f, 0x20, 0x00]); // invalid mov eax, cr0 with memory operand
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         assert!(cpu.step(&mut mapped).unwrap_err().contains("register-direct"));
+    }
+
+    #[test]
+    fn mov_cr0_rejects_paging_without_protected_mode() {
+        let mut mapped = image(&[0x0f, 0x22, 0xc0]); // mov cr0, eax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cr0 &= !1;
+        cpu.state.eax = 1 << 31;
+        let before = cpu.cr0;
+        assert!(cpu.step(&mut mapped).unwrap_err().contains("PG while PE is clear"));
+        assert_eq!(cpu.cr0, before);
+    }
+
+    #[test]
+    fn mov_cr0_rejects_unimplemented_paging_transition() {
+        let mut mapped = image(&[0x0f, 0x22, 0xc0]); // mov cr0, eax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cr0 &= !(1 << 31);
+        cpu.state.eax = cpu.cr0 | (1 << 31);
+        let before = cpu.cr0;
+        assert!(cpu.step(&mut mapped).unwrap_err().contains("page-table walker"));
+        assert_eq!(cpu.cr0, before);
     }
 
     #[test]
