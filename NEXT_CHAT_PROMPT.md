@@ -7270,3 +7270,13 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Progress: segmentation 24/29 (5 left), x87 12/12 (0), integer/system 11/15 (4), exception delivery 2/6 (4), task/gate transitions 0/4 (4), paging 0/4 (4), differential 1/5 (4), total 50/75 (25 left, 67%). Delta +1 completed, +1 planned; remaining 25 → 25.
 - No Cargo fmt/test/build run; no CI triggered. Tests committed but unverified.
 - Next: define a typed guest-fault result so instruction and memory helpers can distinguish guest #GP/#SS/#PF/#UD/#NM from host/runtime errors; route those through IDT with correct error-code and restart EIP semantics. Then implement ring transitions/TSS and paging. Build differential runner around a checked-in, provenance-pinned reference vector schema. Preserve Rust interpreter and branch.
+
+### IDT gate descriptor validation — 2026-12-23
+
+- Tightened `deliver_software_interrupt`: reject IDT gate S=1 and null code selector before code-segment descriptor lookup.
+- Added tests `software_interrupt_rejects_null_gate_selector` and `software_interrupt_rejects_gate_with_system_bit_set`.
+- Commit: `48a29666`.
+- This improves software interrupt gate validation only. No typed guest-fault propagation or CPU-generated exception routing; do not parse host error strings as architectural faults. No privilege transition/TSS stack switch, task/call gates, paging or executable differential harness.
+- Progress: segmentation 24/29 (5 left), x87 12/12 (0), integer/system 11/15 (4), exception delivery 3/7 (4), task/gate transitions 0/4 (4), paging 0/4 (4), differential 1/5 (4), total 51/76 (25 left, 67%). Delta +1 completed, +1 planned; remaining 25 → 25.
+- No Cargo fmt/test/build run; no CI triggered. Tests are committed but unverified.
+- Next: introduce typed GuestFault propagation (separate from host/runtime errors) and route CPU exceptions through IDT with restart EIP and architectural error-code rules. Then ring transitions/TSS, paging, and a runnable pinned-reference differential harness. Preserve Rust interpreter and branch.
