@@ -5567,3 +5567,11 @@ User pulled through `f29d60a` and reported:
 - Warnings remain (unreachable duplicate address patterns, one unreachable GDI case, unused assignment, dead-code warnings). Not build blockers; don't let cleanup delay runtime validation.
 
 Next validation: run the retail `boot-probe` using `runtime/target/release/recoil-runtime` with the known game directory and supplied native modules MFC42.DLL, MSVCP50.DLL, MSVCRT.DLL; enable EIP/window/AVI/MCI/menu tracing and framebuffer output to `$HOME/recoil-menu-test.ppm`. User's prior command used max steps 2,000,000 and guest path `C:\Recoil\Recoil.exe`. Capture full probe output and determine whether the runtime reaches menu creation, message loop, or a later failure. A PPM framebuffer is not automatically a screenshot until it is confirmed to contain visible pixels; inspect/convert it locally if possible. Do not claim menu boot solely from menu unit test. No CI.
+
+
+## Native DLL base-collision repair — 2026-12-22
+
+- User's live retail probe loaded the three 32-bit Wine DLLs, then failed because MSVCRT.DLL and another native module both requested `0x10000000`. The three DLLs have PE32 relocation directories: MFC42 `ImageBase=0x5f400000`, `SizeOfImage=0xed000`, reloc RVA `0xde000`, size `0xebe8`; MSVCP50 `0x780c0000`, size `0x8d000`, reloc `0x88000/0x41d4`; MSVCRT `0x10000000`, size `0x2dc000`, reloc `0xb5000/0x5040`.
+- `a2935421a613b4f4c949c3f4f658f26c52444fb0` adds bounded PE32 base relocation application to `MappedImage::relocate_to()`. It supports ABSOLUTE padding and HIGHLOW entries, checks relocation blocks and target bounds, and fails closed on unsupported relocation types.
+- `0ccb6d4327b34eba4d256d279a6ed53d6f97ed03` makes native module loading retain preferred bases when free, otherwise allocate a deterministic 16-MiB-spaced range starting at `0x60000000` and apply the module's relocation directory before binding imports/registering exports.
+- Source-level implementation only so far. No compile, tests, or retail retry yet. User should pull and rerun the same boot-probe command. Expected next output: no identical-base overlap; possible next failure may be unresolved KERNEL32 forwarders or a native DLL import/attach issue. Do not claim launch until confirmed.
