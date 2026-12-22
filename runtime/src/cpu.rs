@@ -4562,17 +4562,24 @@ impl Cpu {
                         if !rm.is_reg {
                             return Err(format!("MOV CR requires register-direct ModRM at {start:#010x}"));
                         }
-                        let control = match rm.reg_field {
-                            0 => &mut self.cr0,
-                            2 => &mut self.cr2,
-                            3 => &mut self.cr3,
-                            4 => &mut self.cr4,
-                            index => return Err(format!("unsupported control register CR{index} at {start:#010x}")),
-                        };
                         if second == 0x20 {
-                            self.write_reg32(rm.rm_reg, *control);
+                            let value = match rm.reg_field {
+                                0 => self.cr0,
+                                2 => self.cr2,
+                                3 => self.cr3,
+                                4 => self.cr4,
+                                index => return Err(format!("unsupported control register CR{index} at {start:#010x}")),
+                            };
+                            self.write_reg32(rm.rm_reg, value);
                         } else {
-                            *control = self.read_reg32(rm.rm_reg);
+                            let value = self.read_reg32(rm.rm_reg);
+                            match rm.reg_field {
+                                0 => self.cr0 = value,
+                                2 => self.cr2 = value,
+                                3 => self.cr3 = value,
+                                4 => self.cr4 = value,
+                                index => return Err(format!("unsupported control register CR{index} at {start:#010x}")),
+                            }
                         }
                         self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
                     }
@@ -9758,9 +9765,9 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.cr2, 0x8001_003b);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.ebx, 0);
+        assert_eq!(cpu.state.ebx, 0x1234_5000);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.cr4, 0);
+        assert_eq!(cpu.cr4, 0x1234_5000);
     }
 
     #[test]
