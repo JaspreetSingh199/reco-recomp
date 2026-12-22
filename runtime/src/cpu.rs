@@ -8660,7 +8660,7 @@ mod tests {
 
     #[test]
     fn expand_down_data_segment_rejects_lower_bound_and_accepts_upper_range() {
-        let descriptor = SegmentDescriptor::decode([0xff, 0x0f, 0, 0, 0, 0x96, 0x40, 0]);
+        let descriptor = SegmentDescriptor::decode([0xff, 0x0f, 0, 0, 0, 0x96, 0x00, 0]);
         let cache = SegmentCache { selector: 0x10, descriptor, valid: true };
         assert!(cache.check(0x0fff, 1, false, false).is_err());
         assert!(cache.check(0x1000, 1, false, false).is_ok());
