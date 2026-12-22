@@ -125,3 +125,9 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - Main register/memory ALU opcode family `66 01/03, 09/0B, 11/13, 19/1B, 21/23, 29/2B, 31/33, 39/3B`: now selects 16-bit operand reads/writes and flags rather than incorrectly using 32-bit forms.
 - Covers ADD/OR/ADC/SBB/AND/SUB/XOR/CMP in both directions. Added a focused test covering ADD, SUB, CMP and reverse-direction ADD.
 - These are selected-form comparisons; full per-mnemonic/operand coverage is still open and unexecuted.
+
+### Sixth handler-to-Rust comparison slice — accumulator moffs
+- `66 A1 moffs32`: 16-bit load into AX, upper EAX preserved.
+- `66 A3 moffs32`: 16-bit store from AX.
+- Absolute address remains 32-bit in this 32-bit guest address-size mode.
+- Regression test uses mapped guest heap address `0x60000100`; test address was corrected to match the configured heap base.
