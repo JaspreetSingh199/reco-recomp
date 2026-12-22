@@ -5880,3 +5880,20 @@ All three returned the same diagnostic: "found InstallShield header. Use unshiel
 Next step: use the InstallShield-aware `unshield` utility. From the installer directory, list each cabinet (for example, `unshield l data1.cab`) and search the listing for MSVCRT.dll. Repeat for _user1.cab and _sys1.cab. Do not use cabextract absence/failure as evidence about cabinet contents.
 
 If unshield is not installed, check availability with `command -v unshield`; install the distro package providing unshield only if needed. Once located, extract the matching file to a separate research directory (never into the Wine prefix or over a system DLL), then verify its PE32 architecture, hash, timestamp/version, export ordinal 0x42 and _EH_prolog implementation. No CRT implementation has yet been identified and no runtime code has changed.
+
+
+## InstallShield cabinet confirms bundled MSVCRT.DLL — 2026-12-22
+
+The user ran `unshield l` on all three InstallShield cabinets. The full inventory establishes:
+
+- `data1.cab`: 220 files; includes `Msvc DLLs\MSVCRT.DLL`, size 277,776 bytes.
+- Same cabinet also includes MSVCRT20.DLL (253,952 bytes), msvcrtd.dll (376,320 bytes), MSVCIRT.DLL (70,656 bytes), MSVCP50.DLL (565,760 bytes), mfc42.dll (940,304 bytes), and MSVFW32.DLL.
+- `_user1.cab`: one USERSTRING resource.
+- `_sys1.cab`: four InstallShield support files.
+- Therefore the likely matching CRT candidate is the explicitly bundled `Msvc DLLs\MSVCRT.DLL` from data1.cab, and the cabinet inventory provides strong installer provenance. It has not yet been extracted, hashed, or verified as PE32 / exact dependency build. Do not conflate it with MSVCRT20.DLL or the debug CRT msvcrtd.dll.
+
+### Next step
+
+Extract only `Msvc DLLs\MSVCRT.DLL` from data1.cab to a separate research directory using InstallShield-aware extraction. Preserve the original cabinet and do not install/copy the DLL into the Wine prefix or system directories. Then record SHA-256, PE machine/optional-header details, timestamp, version resource, export table (confirm ordinal 0x42 and _EH_prolog), and disassemble the implementation at its resolved RVA/VA. Compare the DLL's export identity with the MFC42 import ordinal 0x42.
+
+No runtime implementation or tests were changed/run in this step.
