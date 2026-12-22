@@ -8675,7 +8675,7 @@ mod tests {
         cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x17 };
         cpu.memory.write_slice(gdt + 0x10, &[0xff, 0xff, 0, 0x20, 0, 0x92, 0xcf, 0]).unwrap();
         cpu.load_segment(3, 0x10, &mut mapped).unwrap();
-        assert_eq!(cpu.memory.read_u8(gdt + 0x15).unwrap() & 1, 1);
+        assert_eq!(cpu.memory.read_slice(gdt + 0x15, 1).unwrap()[0] & 1, 1);
     }
 
     #[test]
