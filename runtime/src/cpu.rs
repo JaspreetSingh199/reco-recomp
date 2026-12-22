@@ -9823,6 +9823,45 @@ mod tests {
     }
 
     #[test]
+    fn int3_delivers_through_present_32_bit_interrupt_gate_and_iret_returns() {
+        let mut mapped = image(&[
+            0xcc, // int3
+            0x90, // return site
+            0xcf, // handler: iret
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
+        // Ring-0 flat executable code descriptor at GDT index 1.
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+        // Vector 3: 32-bit interrupt gate, selector 0x08, target entrypoint+2.
+        let target = mapped.entrypoint_va + 2;
+        let gate = [
+            target as u8, (target >> 8) as u8, 0x08, 0x00,
+            0x00, 0x8e, (target >> 16) as u8, (target >> 24) as u8,
+        ];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        let original_esp = cpu.state.esp;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, target);
+        assert_eq!(cpu.state.esp, original_esp - 12);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 1);
+        assert_eq!(cpu.state.esp, original_esp);
+    }
+
+    #[test]
+    fn software_interrupt_rejects_gate_dpl_violation() {
+        let mut mapped = image(&[0xcd, 0x80]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs.selector = (cpu.cs.selector & !3) | 3;
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x80 * 8 + 7 };
+        let gate = [0, 0, 0x08, 0, 0, 0x8e, 0, 0];
+        cpu.memory.write_slice(0x7fff_ed00 + 0x80 * 8, &gate).unwrap();
+        assert!(cpu.step(&mut mapped).unwrap_err().contains("gate DPL"));
+    }
+
+    #[test]
     fn stdcall_provider_cleans_its_stack_arguments() {
         let mut mapped = dispatch_image(0x7ffe_0128);
         let mut registry = GuestCallRegistry::new();
