@@ -5873,3 +5873,10 @@ The worker now polls open issues without requiring a custom label because the re
 ```
 
 This handoff entry records remote source changes only. No local validation or runtime success is implied.
+
+
+### Bridge worker follow-up — ordinary issue filtering
+
+- Commit `cea9ecbd75db600bf0b6b866b286e171090b9295` makes the worker ignore ordinary issues before parsing the task envelope. Only issues by the configured author containing the exact task marker are considered.
+- This reduces noise from unrelated open issues and keeps the accepted input surface narrow.
+- No local test or worker execution has been performed.
