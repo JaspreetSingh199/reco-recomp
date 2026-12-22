@@ -5910,3 +5910,14 @@ This does NOT contradict the earlier `unshield l data1.cab` inventory, which exp
 Next safe diagnostic: inspect `unshield --help` / `unshield -h` and the installed version to establish supported filtering syntax. Simplest robust fallback is extracting the whole 220-file data1.cab into the already-created isolated directory `~/Recoil_Extract/crt_research`, then locate the DLL with case-insensitive find. This leaves the original cabinet and Wine prefix untouched. Before extracting, ensure the destination is the dedicated research directory and not a live game or Wine directory.
 
 After extraction, verify the resulting file size against the listing (277,776 bytes), then hash and inspect PE/export details. No CRT implementation has yet been disassembled and no runtime code changed.
+
+
+## unshield CLI syntax confirmed — 2026-12-22
+
+The user's `unshield --help` output confirms this build supports:
+`unshield x [-d DIRECTORY] CABFILE [FILENAME...]`
+and that FILENAME supports wildcards. The earlier extraction used a forward-slash path string (`Msvc DLLs/MSVCRT.DLL`) while the cabinet listing displays a backslash path (`Msvc DLLs\MSVCRT.DLL`); this may explain the zero-file match. The help output alone does not prove the exact cause.
+
+Next low-risk attempt: use a quoted basename wildcard, avoiding path separator and case matching:
+`unshield x -d ~/Recoil_Extract/crt_research data1.cab '*MSVCRT.DLL'`
+Then locate the extracted file and verify size 277,776 bytes. If still zero, extract the full cabinet into the dedicated research directory (no filename filter). Original cabinet and Wine prefix remain untouched. No runtime changes.
