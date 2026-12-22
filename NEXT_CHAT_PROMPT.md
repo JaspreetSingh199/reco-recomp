@@ -6592,3 +6592,25 @@ Inspect MANAGER_CALLBACK_TRACE:
 5. Verify MSVCRT provenance/hash; the latest selected file differs from the known REDIST DLL hash.
 
 No CI was triggered. No local test/build/probe was run by the assistant. No main or retail files were modified. The splash PPM is evidence of the current visible state; menu/gameplay remains unverified.
+
+
+---
+
+## Architecture comparison with sp00nznet/recoil-recomp — 2026-12-22
+
+A focused source-level comparison was completed and recorded in `runtime/docs/ARCHITECTURE_COMPARISON_SPOONZNET.md`.
+
+Key conclusion:
+- sp00nznet uses static recompilation: catalog/disassemble the PE, lift functions to generated C, and execute them in pcrecomp's native32 host with native Windows/game DLLs and pcrecomp graphics/input/audio integration.
+- `runtime/v0-bootstrap` uses a Rust PE32 interpreter with explicit guest CPU/memory state and fail-closed IAT provider dispatch.
+- These are different execution models. The upstream native32 bridge is not a drop-in subsystem for the interpreter; adopting it would effectively introduce another runtime backend.
+- pcrecomp `gpu3d/d3d6` is the clearest isolated subsystem to assess behind a narrow graphics adapter, but it does not explain or directly fix the current screen-manager loop.
+- The catalog/lifter is strategically valuable as a possible second backend or diagnostic oracle, but is a substantial separate milestone. No code was copied.
+
+Immediate recommended sequence:
+1. Instrument the manager loop around `0x00442D3D`: resolve `[0x004CC64C]`, record its arguments/return, record the manager vtable callback at `[ESI]+0x64` and its return, inspect `[0x0056AA28]`, and capture the `0x00443140` return. Keep records bounded.
+2. Compare only the APIs actually reached by that path against upstream host semantics.
+3. Separately inspect pcrecomp `gpu3d/d3d6` ABI, COM/vtable ownership, window/thread assumptions and build dependencies before deciding whether an adapter is feasible.
+4. Defer Indeo/video integration until trace evidence establishes it is needed; preserve the natural retail AVI-failure/menu-event path.
+
+Constraints unchanged: do not touch `main`; no CI until 2027-01-01; no forced screen state or fabricated event; no menu/gameplay claim without framebuffer and input proof. The architecture comparison is source review only; no build, tests or runtime were run for it.
