@@ -1,8 +1,10 @@
 //! Minimal PE32 image mapper for the Recoil bootstrap MVP.
 //!
 //! Maps a validated file image into a flat guest virtual-address image at its
-//! preferred base. This is not an OS loader: relocations, imports, TLS,
-//! protections and execution are deliberately not applied yet.
+//! preferred base. `relocate_to` applies the supported PE32 base relocations
+//! when a native module must move; this is still not a full OS loader: import
+//! resolution, TLS, final page protections and general process execution remain
+//! separate runtime responsibilities.
 
 use super::Pe;
 
