@@ -6483,3 +6483,16 @@ Fixed in commit `917a4bf9f99d490e3669c5ee096330e596370372`:
 - No build, test, or probe performed; no CI triggered.
 
 User should pull and rerun. If no complete tree is found, next action is to locate/extract the Video and root ZBD assets into the reconstructed game root, not relax the checks or fake AVI fallback.
+
+
+## 2026-12-22 — Installed retail game root validation
+
+User-provided filesystem inventory confirmed the installed retail game is already present at `/home/jaspreets/Games/Reco` (also a copy at `~/Desktop/HW/Recoil_Game`). The install uses lowercase `video/`, not `Video/`. Mission archives are under `zbd/m1/` through `zbd/m13/`; the retail root contains `zbd/image.zbd` and `zbd/interp.zbd`, while the Mission 1 renderer archive is `zbd/m1/zrdr.zbd`. There is no root-level `zbd/zrdr.zbd`. The previous runner's validation was therefore wrong in two ways: case-sensitive `Video/` and an incorrect root archive path.
+
+Updated `runtime/tools/recoil_intro_to_menu.fish` in commit `c84cdd884c60bfd90e27dfa631032fcbe3c581d4` [skip ci]:
+- Search `~/Games` first, then other known workspace locations.
+- Resolve the video directory and AVI filenames case-insensitively.
+- Validate `zbd/image.zbd`, `zbd/m1/`, and `zbd/m1/zrdr.zbd`.
+- Record the actual resolved AVI and archive paths in preflight hashes.
+
+This is a script-only correction. It has not yet been pulled or run on the user's machine. No runtime build, probe, CI, retail-file modification, or Wine-prefix modification was performed. Next action: pull `runtime/v0-bootstrap` and rerun `fish runtime/tools/recoil_intro_to_menu.fish`; inspect the new preflight result before making any runtime changes.
