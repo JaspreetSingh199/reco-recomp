@@ -5715,13 +5715,20 @@ pub fn probe_file(
                         ppm.push(b);
                     }
                 }
-                let path = "/tmp/recoil-frame.ppm";
-                match std::fs::write(path, &ppm) {
+                let path = std::env::var_os("RECOIL_FRAMEBUFFER_OUT")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| std::path::PathBuf::from("/tmp/recoil-frame.ppm"));
+                match std::fs::write(&path, &ppm) {
                     Ok(()) => println!(
-                        "Framebuffer: wrote {path} ({}x{}, non-black pixels={nonblack})",
-                        primary.width, primary.height
+                        "Framebuffer: wrote {} ({}x{}, non-black pixels={nonblack})",
+                        path.display(),
+                        primary.width,
+                        primary.height
                     ),
-                    Err(error) => println!("Framebuffer: failed to write {path}: {error}"),
+                    Err(error) => println!(
+                        "Framebuffer: failed to write {}: {error}",
+                        path.display()
+                    ),
                 }
             }
             Err(error) => println!("Framebuffer: primary surface read failed: {error}"),
