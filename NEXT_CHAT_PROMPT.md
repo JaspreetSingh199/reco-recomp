@@ -6744,3 +6744,20 @@ Inspect the exact current `runtime/src/cpu.rs` and pin the upstream reference co
 
 ### Constraints
 Same branch `runtime/v0-bootstrap`; never touch `main`. Preserve local work and history. No reset/rebase/force-push/destructive cleanup. No CI until 2027-01-01; use `[skip ci]`. Distinguish source inspection, tests actually run and runtime proof.
+
+
+---
+
+## Rust x86 rewrite — first implementation batch (2026-12-22)
+
+Started implementation on `runtime/v0-bootstrap`, preserving the existing Rust interpreter architecture.
+
+- Updated `runtime/src/cpu.rs` with 16-bit operand-size handling for register PUSH/POP, `PUSH imm16`, sign-extended `PUSH imm8` to 16 bits, and `MOV r16, imm16`.
+- Added two regression tests covering stack width/ESP movement, sign extension, upper register preservation and EIP.
+- Added `push16` / `pop16` helpers; existing 32-bit paths remain unchanged.
+- No pcrecomp/native32 execution path was introduced; no upstream source was copied. Upstream MIT licence was inspected at `sp00nznet/recoil-recomp` main; exact upstream commit still needs pinning before future code reuse.
+- Detailed log and next steps: `runtime/docs/X86_ENGINE_REWRITE_PLAN.md`.
+- **Not yet validated:** no local `cargo fmt`, tests or build were run in this session. Do not call this batch passing until run locally.
+- Next: audit remaining operand-size-sensitive opcode families and build coverage matrix, then validate this batch locally. Keep manager-loop diagnosis separate.
+
+Same branch `runtime/v0-bootstrap`; never touch `main`. No CI until 2027-01-01; use `[skip ci]`. Preserve existing history and local changes.
