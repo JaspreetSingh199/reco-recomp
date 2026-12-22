@@ -2621,7 +2621,15 @@ impl Cpu {
                 }
                 0xa4 | 0xa5 => {
                     let source = self.state.esi;
-                    let source_cache = if fs_override { self.fs } else { self.ds };
+                    let source_cache = match self.active_segment_override {
+                        Some(0) => self.es,
+                        Some(1) => self.cs,
+                        Some(2) => self.ss,
+                        Some(3) => self.ds,
+                        Some(4) => self.fs,
+                        Some(5) => self.gs,
+                        _ => self.ds,
+                    };
                     let source_linear = source_cache.check(source, width, false, false)?;
                     let value = self.read_mem(mapped, source_linear, width)?;
                     let destination = self.state.edi;
