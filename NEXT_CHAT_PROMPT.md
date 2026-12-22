@@ -5481,3 +5481,11 @@ Do not claim menu boot until those runtime conditions and the visible menu are c
 - `2d88b2a1d9a0e04dde86e82cb174a1f12881892e`, `af1e97d54de66fa56e0a364fd1a3661b02b7216b`, `8b35213daadd8c2c1699d17d37a4fd33b74a370c`, and `09e3d9f4fd7d04b9200b6bbf89a3e86ce5a29911` — normalize absolute AVI paths against the guest executable's install directory and add a regression case for `C:\\Recoil\\Video\\intro_01.avi`; fix the Windows separator literal and use an explicit drive-prefix count.
 
 - `db3ca4d182a9aebf838029ae70b4212604faa6f3` — use an explicit slash/backslash predicate when splitting guest Windows module paths, avoiding reliance on array-pattern support.
+
+
+## Additional event-pipeline diagnostics — 2026-12-22
+
+- `28dd10ff93ea9edb576d47039580ace4e952c860` adds `SCREEN_EVENT_ENQUEUE_ENTER` at the retail enqueue helper `0x00443160`. It records the live register set, eight guest stack DWORDs, manager event slot, screen index, and pending count. This is intended to identify the actual event-object argument from the live calling convention rather than guessing from a candidate-looking register.
+- `41a3b531b9ae33200542896a91822fe05c263d59` adds a register-only `SCREEN_EVENT_DISPATCH_ENTRY` observation at `0x00442d00`. The dispatcher prologue has not yet established the later `ESI=manager` / `EBX=event-record` values at this entry boundary, so this log deliberately avoids dereferencing them. The already-existing `SCREEN_DISPATCH_EVENT` at `0x00442dc9` is the authoritative event-record snapshot after those registers are established.
+- No queue layout was inferred for the new entry trace. The known ring-buffer head is manager `+0x124`; pending count is `+0x144`. The dispatcher event record is read at its proven `0x00442dc9` boundary via EBX.
+- These are diagnostics only. No local compile, test, runtime execution, screenshot, or CI was performed.
