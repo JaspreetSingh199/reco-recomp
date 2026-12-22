@@ -222,3 +222,10 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - Added GDT-backed code selector resolution and same-level 9A/EA/CB/CA far CALL/JMP/RET/RET imm forms for 16-/32-bit operand sizes.
 - Tests: `address_size_override_decodes_16_bit_bx_si_and_bp_forms`, `address_size_override_direct_disp16_uses_ds_not_ss`, `far_code_selector_resolution_checks_gdt_and_code_type`, `far_jmp_and_call_load_validated_code_segment`, `far_return_rejects_non_code_selector`.
 - Remaining: call gates/task gates/TSS/privilege transitions/LDT; precise guest exception delivery; segment accessed bits and expand-down semantics; special memory-path audit; x87 80-bit precision/full opcode-form audit; integer/system reference audit; executable pinned-reference differential harness.
+
+## Eighteenth handler-to-Rust comparison slice — expand-down bounds and descriptor accessed bit
+
+- SegmentCache checks now enforce expand-down data/stack bounds using D/B to select 16-bit or 32-bit upper bound.
+- GDT segment loads and direct far CS resolution set the descriptor accessed bit in guest memory.
+- Regression tests: `expand_down_data_segment_rejects_lower_bound_and_accepts_upper_range`, `segment_load_sets_descriptor_accessed_bit_in_gdt`.
+- LDT descriptor side effects, precise fault ordering, full stack pointer wrapping, privilege transitions and IDT exception delivery remain open.
