@@ -1136,3 +1136,30 @@ This is a first same-privilege software-interrupt slice, not complete architectu
 | **Overall** | **49** | **74** | **25** |
 
 Delta: +1 completed exception-delivery task; +13 planned tasks were explicitly added to expose the previously untracked exception/task-gate/paging scope. Remaining **13 → 25**. This is a more honest scope count, not a regression in implementation and not an ISA compatibility percentage.
+
+
+## Implementation update — exception error-code frame support (2026-12-23)
+
+- Extended the IDT gate-entry primitive with an optional architectural error-code parameter.
+- When present, the error code is pushed after EFLAGS, CS and return EIP, matching the 32-bit exception-frame stack order.
+- Software INT/INT3 pass no error code.
+- Added a regression test that enters vector 13 with error code 0x1234 and verifies ESP plus the error-code, EIP and CS stack slots.
+
+### Limits
+- No CPU fault source is wired to this parameter yet. #GP/#NP/#SS/#PF/#AC and selector-related exceptions still return host errors or fail elsewhere.
+- The current helper still only implements same-privilege 32-bit gate entry; privilege transitions/TSS stack switching, task/call gates and outer-privilege IRET remain absent.
+- No page walker or runnable differential harness yet.
+
+### Progress (small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 24 | 29 | 5 |
+| x87 tracked subset | 12 | 12 | 0 |
+| Integer/system coverage | 11 | 15 | 4 |
+| Guest exception delivery | 2 | 6 | 4 |
+| Task/gate transitions | 0 | 4 | 4 |
+| Paging | 0 | 4 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **50** | **75** | **25** |
+
+Delta: +1 completed exception-frame task; planned +1; remaining **25 → 25**. This is a scoped checklist, not ISA compatibility.
