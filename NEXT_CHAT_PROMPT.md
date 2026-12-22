@@ -6877,3 +6877,12 @@ Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaini
 - CPU commits: `3a4f0ba` (x87 DA/DE and string FS semantics), `16deec6` (regression tests), `6323608` (x87 FIST rounding).
 - Updated rewrite plan and reference inventory. No local cargo fmt/test/build or CI run.
 - Next work: selector state and MOV Sreg semantics only after deciding how to represent segment bases/limits; complete x87 form matrix and exception model; 16-bit near control-flow requires explicit CS base/IP semantics; then build differential harness against pinned upstream/recomp reference. Do not claim these areas complete.
+
+### 16-bit near control-flow implementation — 2026-12-22
+
+- Added explicit `cs_base` to CPU and `near_target` helper: 16-bit near offsets wrap in IP space and are re-linearized through CS base; 32-bit near control flow remains unchanged.
+- Implemented `66 E8` CALL rel16, `66 E9` JMP rel16, `66 0F 80–8F` Jcc rel16, `66 C3/C2` RET/RET imm16, `66 C9` LEAVE, and `66 FF /0,/1,/2,/4,/6` indirect word INC/DEC/CALL/JMP/PUSH.
+- Tests added: `operand_override_near_call_and_ret_use_cs_relative_ip_words`, `operand_override_near_jcc_uses_16_bit_ip_wrap_with_cs_base`.
+- CPU commits: `e60481f` (CS-relative CALL/JMP), `fea263c` (RET/LEAVE/Jcc), `3bb33d2` (tests), `cae3a0e` (FF indirect operand-size semantics).
+- Segment descriptors, selectors, far transfers and privilege/fault checks remain open. x87 is still not a complete 1:1 implementation; differential harness not yet built.
+- No local cargo fmt/test/build and no CI. All new source tests remain unexecuted.
