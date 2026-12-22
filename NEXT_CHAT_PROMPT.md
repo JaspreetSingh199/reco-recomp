@@ -6435,3 +6435,22 @@ The script performs a local release build and one bounded 2,000,000-instruction 
 - If the screen remains at splash, inspect `03-analysis.txt` and `02-probe.log`: confirm AVI open returned `AVIERR_UNSUPPORTED`, the animation gate returned zero, event enqueue/acceptance occurred, and manager screen index changed. Fix the first missing natural step only.
 - No CI was triggered. Preserve local changes; never touch `main`.
 
+
+
+## Runner path-discovery fix — 2026-12-22
+
+User's first invocation stopped at preflight because the script did not find MSVCP50.DLL under its three exact-case guesses. No build or guest probe ran.
+
+Fixed in commit `d0d1a2606028912adfa816323b8b0c39126274e4`:
+- Search case-insensitively for `msvcp50.dll` under `~/Recoil_Extract`, `~/Desktop/HW`, `~/Downloads`, and `~/Games` after checking the known direct paths.
+- Corrected output-directory visibility inside the Fish `fail` function by making `OUT` global.
+- No runtime code changed; no CI triggered; no build/probe run by assistant.
+
+User should pull and rerun:
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+fish runtime/tools/recoil_intro_to_menu.fish
+```
+
+If MSVCP50.DLL truly is not present in those folders, the script will still stop safely. The next step is to locate/extract the retail MSVCP50.DLL from the user's InstallShield `data1.cab` / recovered retail files, not substitute an arbitrary modern DLL.
