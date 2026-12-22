@@ -5838,3 +5838,30 @@ Next:
 3. If no matching CRT is bundled, record that as a provenance gap and compare clearly labelled candidates only. Do not treat Wine's system MSVCRT as the exact retail implementation without identity evidence.
 
 No runtime implementation, provider registration, local test, or runtime probe is claimed from this output.
+
+
+## CRT identity confirmed for MFC42 _EH_prolog — 2026-12-22
+
+The user supplied the full PE import-directory header and descriptor context for the installer-extracted MFC42:
+
+- MFC42 PE timestamp: Tue Jun 10 05:15:41 1997.
+- PE32/i386, ImageBase 0x5F400000, SizeOfImage 0x000ED000.
+- Import directory RVA 0x000CF840, size 0x94.
+- Import descriptor:
+  - DLL Name: MSVCRT.dll
+  - FirstThunk RVA 0x000CF000
+  - OriginalFirstThunk RVA 0x000CF900
+- IAT RVA 0x000CF06C is ordinal 0x0042, _EH_prolog, bound address 0x7801A540.
+- Therefore the import module identity is now confirmed as MSVCRT.dll. This supersedes the previous uncertainty about the DLL name.
+- The MFC42 file hash is recorded in the prior MFC42 section: f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1.
+- The user's extraction-tree search found only the extracted MFC42 DLL, not an MSVCRT DLL. The actual CRT implementation has not yet been located or inspected.
+
+### Next exact step
+
+Search the original installer cabinets for MSVCRT.dll (case-insensitive), starting with cabinet inventory/listing. The current upload set includes data1.cab, _user1.cab, _sys1.cab, and other installer archives; the user also has the original installer directory available. Do not assume the CRT is bundled until the cabinet contents confirm it.
+
+If present, extract only the matching 32-bit MSVCRT into a separate research directory, hash it, inspect PE timestamp/version/ImageBase/export directory, resolve export ordinal 0x42 and the _EH_prolog export RVA, then disassemble the actual implementation. Keep the original installer and Wine prefix untouched.
+
+If absent, record that the installer does not supply the matching CRT and compare an explicitly identified system/runtime candidate only as comparative evidence. Do not label Wine's MSVCRT as the exact retail CRT without provenance evidence.
+
+No runtime code/provider changes or test/runtime claims are associated with this update.
