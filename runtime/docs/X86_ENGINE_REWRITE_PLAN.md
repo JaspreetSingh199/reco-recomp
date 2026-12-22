@@ -871,3 +871,28 @@ Delta: +1 completed task (TR state + LTR/STR); denominator expanded by one to ex
 | **Overall** | **39** | **52** | **13** |
 
 Delta: +1 completed correctness subtask (full-width LDT limit); denominator +1, remaining stays **13 → 13**. This fixes large LDT descriptors but does not implement task switching, gates or precise exception delivery.
+
+
+## Implementation update — LMSW control-register semantics (2026-12-22)
+
+- Implemented 0F 01 /6 LMSW for register and memory operands.
+- Enforces CPL0 before changing CR0.
+- Updates CR0 bits 1–3 from the source operand while preserving all other bits.
+- Preserves CR0.PE once set; LMSW cannot clear protected mode.
+- Added tests for setting and preserving PE across repeated LMSW operations and for a memory source operand.
+
+### Limits
+- This is LMSW only. LGDT/LIDT remain fail-closed privileged operations; INVLPG and CLTS are not implemented.
+- It does not implement a complete CR0/CR3/CR4 model, paging translation, TLB invalidation or architecturally delivered #GP.
+- The instruction path currently reports privilege violations as runtime errors.
+
+### Progress (stable small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Segmentation/control transfers | 24 | 29 | 5 |
+| x87 tracked subset | 11 | 11 | 0 |
+| Integer/system coverage | 3 | 7 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **39** | **52** | **13** |
+
+Delta: +1 completed integer/system task (LMSW); integer/system remaining **4 → 4** because the denominator increased by one to explicitly track control-register semantics. Overall remaining **13 → 13**. This tracker is a bounded work plan, not an ISA compatibility percentage.
