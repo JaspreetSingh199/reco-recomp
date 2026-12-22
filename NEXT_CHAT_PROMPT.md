@@ -5975,3 +5975,19 @@ objdump -h $crt
 The first command should expose the EAT entry for export ordinal 67 and its RVA. Then use `objdump -d -Mintel --start-address=0x<RVA> --stop-address=0x<RVA+length> $crt` only after confirming the CRT ImageBase and RVA. For a PE image, objdump's VMA display may use image-base-adjusted addresses depending on tool output; inspect headers/sections and use a reliable RVA-to-file/VA mapping. Capture a modest range around the function, and inspect any direct branch targets as needed.
 
 No CRT code has yet been disassembled, and no runtime implementation or tests have changed/run. This is a correction to evidence interpretation, not a code change.
+
+
+## Bundled MSVCRT _EH_prolog export RVA resolved — 2026-12-22
+
+User supplied EAT and section output for installer-bundled MSVCRT.DLL (SHA-256 e390b0529fb9ee1214bb68302a4658b578134d92ab76bc5eb48f3badd843d210):
+
+- EAT index 66 / export ordinal 67 decimal (0x43) has RVA `0x00003F1C`.
+- Name-pointer table index 66 / hint `0x0042` maps to `_EH_prolog`.
+- PE image base inferred from section VMAs is `0x78000000`; .text begins at RVA `0x1000`, VMA `0x78001000`.
+- Therefore function VA for this preferred image base is `0x78003F1C` (RVA 0x3F1C). This is the export implementation address to disassemble, subject to normal loader relocations at runtime.
+- PE architecture i386; objdump start address `0x78001000`.
+- Section .text size 0x34A80, file offset 0x600.
+
+Next: disassemble around VA 0x78003F1C. Suggested:
+`objdump -d -Mintel --start-address=0x78003ef0 --stop-address=0x78003fa0 ~/Recoil_Extract/crt_research/Msvc_DLLs/MSVCRT.DLL`
+If symbol/function boundary is unclear, inspect a wider range and verify entry bytes from file offset (RVA 0x3F1C lies in .text: file offset 0x600 + (0x3F1C - 0x1000) = 0x351C). Record exact instruction sequence and follow direct branch targets. Do not yet implement a guessed provider.
