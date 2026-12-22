@@ -2388,6 +2388,8 @@ impl Cpu {
     ) -> Result<u32, String> {
         let rm = self.decode_modrm(mapped, next, address_override)?;
         let end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+        let extension = rm.reg_field;
+        let is_mem = !rm.is_reg;
         self.fpu.instruction_pointer = start.wrapping_sub(self.cs_base);
         self.fpu.instruction_selector = self.cs.selector;
         self.fpu.opcode = (u16::from(opcode & 7) << 8) | u16::from(rm.reg_field << 3 | rm.rm_reg);
@@ -2404,8 +2406,6 @@ impl Cpu {
                 _ => self.ds.selector,
             }
         } else { 0 };
-        let extension = rm.reg_field;
-        let is_mem = !rm.is_reg;
         let ea = self.checked_effective_address(&rm, fs_override, 1, false)?;
         let read_f32 = |cpu: &Self, mapped: &MappedImage| -> Result<f64, String> {
             let bits = cpu.read_mem(mapped, ea, 4)?;
