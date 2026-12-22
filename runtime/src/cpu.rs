@@ -8618,7 +8618,7 @@ mod tests {
 
         let data = [0xff, 0xff, 0x00, 0x20, 0, 0x92, 0xcf, 0];
         cpu.memory.write_slice(gdt + 0x10, &data).unwrap();
-        assert!(cpu.resolve_code_segment(0x10, &mapped).is_err());
+        assert!(cpu.resolve_code_segment(0x10, &mut mapped).is_err());
     }
 
     #[test]
