@@ -1331,6 +1331,11 @@ impl Cpu {
         })
     }
 
+    fn checked_moffs_address(&self, offset: u32, fs_override: bool, width: usize, write: bool) -> Result<u32, String> {
+        let cache = if fs_override { self.fs } else { self.ds };
+        cache.check(offset, width, write, false)
+    }
+
     fn checked_effective_address(
         &self,
         rm: &DecodedRm,
@@ -2676,13 +2681,16 @@ impl Cpu {
         for _ in 0..8 {
             let byte = self.fetch_u8(mapped, cursor)?;
             match byte {
-                0x64 | 0x2e | 0x36 | 0x3e | 0x26 | 0x65 => {
-                    // Flat CS/DS/ES/SS/GS bases are zero in this bootstrap
-                    // address-space model. FS is the TEB and remains the only
-                    // non-zero segment base currently modelled.
-                    fs_override = byte == 0x64;
+                0x64 => {
+                    fs_override = true;
                     last_prefix = Some(byte);
                     cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+                }
+                0x2e | 0x36 | 0x3e | 0x26 | 0x65 => {
+                    // These overrides are decoded but not silently treated as DS.
+                    return Err(format!(
+                        "segment override {byte:#04x} is not yet supported at {start:#010x}"
+                    ));
                 }
                 0x66 => {
                     operand_override = true;
@@ -2977,22 +2985,14 @@ impl Cpu {
             }
             0xa0 => {
                 let address = self.fetch_u32(mapped, next)?;
-                let effective = if fs_override {
-                    address.wrapping_add(self.state.fs_base)
-                } else {
-                    address
-                };
+                let effective = self.checked_moffs_address(address, fs_override, 1, false)?;
                 self.state.eax = (self.state.eax & !0xff)
                     | u32::from(self.read_mem(mapped, effective, 1)? as u8);
                 self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
             }
             0xa1 => {
                 let address = self.fetch_u32(mapped, next)?;
-                let effective = if fs_override {
-                    address.wrapping_add(self.state.fs_base)
-                } else {
-                    address
-                };
+                let effective = self.checked_moffs_address(address, fs_override, if operand_override { 2 } else { 4 }, false)?;
                 if operand_override {
                     let value = self.read_mem(mapped, effective, 2)? as u16;
                     self.write_reg16(0, value);
@@ -3003,22 +3003,14 @@ impl Cpu {
             }
             0xa2 => {
                 let address = self.fetch_u32(mapped, next)?;
-                let effective = if fs_override {
-                    address.wrapping_add(self.state.fs_base)
-                } else {
-                    address
-                };
+                let effective = self.checked_moffs_address(address, fs_override, 1, true)?;
                 let value = self.state.eax & 0xff;
                 self.write_mem(mapped, effective, 1, value)?;
                 self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
             }
             0xa3 => {
                 let address = self.fetch_u32(mapped, next)?;
-                let effective = if fs_override {
-                    address.wrapping_add(self.state.fs_base)
-                } else {
-                    address
-                };
+                let effective = self.checked_moffs_address(address, fs_override, if operand_override { 2 } else { 4 }, true)?;
                 if operand_override {
                     self.write_mem(mapped, effective, 2, u32::from(self.read_reg16(0)))?;
                 } else {
