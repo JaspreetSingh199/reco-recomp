@@ -155,3 +155,10 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - Added a data-driven TSV semantic vector runner comparing EAX, EIP and selected EFLAGS for four 16-bit arithmetic forms.
 - Vector file: `runtime/tests/x86_reference_vectors.tsv`.
 - Important limitations: descriptor primitives are not yet connected to segment registers or privileged descriptor instructions; x87 remains f64-backed and is not 80-bit extended precision; the vectors are manually pinned expected semantics, not output captured from running the upstream pcrecomp/native32 engine. Do not call these complete protected-mode, x87 or differential implementations.
+
+## Tenth handler-to-Rust comparison slice — x87 control/status forms
+
+- Added D9 E5 FXAM basic classification, DB E2 FNCLEX, DB E3 FNINIT and DF E0 FNSTSW AX.
+- FXCH now swaps the physical x87 tag entries together with register payloads.
+- Tests cover FNINIT state reset and FNSTSW AX/FNCLEX behaviour.
+- This is a small extension, not complete x87 coverage. Extended precision and full exception fidelity remain open.
