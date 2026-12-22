@@ -60,6 +60,35 @@ class TaskEnvelopeTests(unittest.TestCase):
         with self.assertRaises(BridgeError):
             parse_task(body)
 
+    def test_accepts_exact_runtime_bootstrap_audit_envelope(self):
+        body = """<!-- reco-agent-task:v1 -->
+{"schema_version":1,"task":"runtime_bootstrap_audit","task_id":"bessy-audit-0001"}
+<!-- /reco-agent-task -->"""
+        self.assertEqual(
+            parse_task(body),
+            {"schema_version": 1, "task": "runtime_bootstrap_audit", "task_id": "bessy-audit-0001"},
+        )
+
+    @patch("worker.run_readonly")
+    def test_audit_uses_only_fixed_bounded_git_searches(self, run):
+        run.side_effect = [
+            SimpleNamespace(returncode=0, stdout="runtime/src/main.rs\\n"),
+            SimpleNamespace(returncode=0, stdout="runtime/src/main.rs:1:fn main()\\n"),
+            SimpleNamespace(returncode=1, stdout=""),
+        ]
+        result = execute_task(
+            {"task": "runtime_bootstrap_audit"},
+            __import__("pathlib").Path("/tmp/repo"),
+        )
+        self.assertEqual(result["probe"], "runtime_bootstrap_audit")
+        self.assertIn("runtime/src", result["repository_scope"])
+        self.assertEqual(len(run.call_args_list), 3)
+        self.assertTrue(all(item.kwargs == {"timeout": 30} for item in run.call_args_list))
+        self.assertEqual(run.call_args_list[0].args[1],
+            ["/usr/bin/git", "ls-files", "--", "runtime/src", "runtime/docs"])
+        self.assertEqual(run.call_args_list[1].args[1][1:4], ["grep", "-n", "--max-count=20"])
+        self.assertEqual(run.call_args_list[2].args[1][1:4], ["grep", "-n", "--max-count=20"])
+
     @patch("worker.run_readonly")
     def test_snapshot_uses_only_fixed_git_commands_in_sandbox(self, run):
         run.side_effect = [
