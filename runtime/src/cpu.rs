@@ -9937,7 +9937,8 @@ mod tests {
         ];
         cpu.memory.write_slice(0x7fff_ed00 + 13 * 8, &gate).unwrap();
         let old_esp = cpu.state.esp;
-        cpu.deliver_software_interrupt(&mut mapped, 13, mapped.entrypoint_va, false, Some(0x1234)).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        cpu.deliver_software_interrupt(&mut mapped, 13, return_eip, false, Some(0x1234)).unwrap();
         assert_eq!(cpu.state.esp, old_esp - 16);
         assert_eq!(cpu.memory.read_u32(old_esp - 16).unwrap(), 0x1234);
         assert_eq!(cpu.memory.read_u32(old_esp - 12).unwrap(), mapped.entrypoint_va);
