@@ -236,6 +236,7 @@ pub enum InternalProvider {
     UserCallWindowProcA,
     UserLoadMenuA,
     UserSetMenu,
+    UserDrawMenuBar,
     UserRemoveMenu,
     UserGetSubMenu,
     UserCheckMenuItem,
@@ -8234,6 +8235,84 @@ impl GuestCallRegistry {
                 }
                 Ok(ProviderReturn::U32(1))
             }
+            InternalProvider::UserDrawMenuBar => {
+                let hwnd = frame.arguments[0];
+                let menu_handle = crt.window_menu.get(&hwnd).copied().unwrap_or(0);
+                let Some(menu) = crt.menus.get(&menu_handle).cloned() else {
+                    return Ok(ProviderReturn::U32(u32::from(menu_handle == 0)));
+                };
+                let Some(surface) = crt.ddraw.surfaces.get(&crt.ddraw.primary) else {
+                    return Ok(ProviderReturn::U32(1));
+                };
+                if surface.width == 0 || surface.height == 0 || surface.pixels == 0 {
+                    return Ok(ProviderReturn::U32(1));
+                }
+                let hdc = gdi_next_handle(crt);
+                crt.gdi_objects.insert(
+                    hdc,
+                    GdiObject::Dc(GdiDc {
+                        bitmap: 0,
+                        hwnd,
+                        is_window_dc: true,
+                        font: 0,
+                        text_color: 0x0000_0000,
+                        bk_color: 0x00c0_c0c0,
+                        bk_mode: 2,
+                    }),
+                );
+                let rect = io.allocate(16).map_err(DispatchError::GuestIo)?;
+                let width = surface.width.min(i32::MAX as u32) as i32;
+                let height = (surface.height.min(24)).min(i32::MAX as u32) as i32;
+                let mut raw_rect = Vec::with_capacity(16);
+                for value in [0i32, 0, width, height] {
+                    raw_rect.extend_from_slice(&value.to_le_bytes());
+                }
+                io.write_bytes(rect, &raw_rect).map_err(DispatchError::GuestIo)?;
+                let mut result = Ok(());
+                // Fill the non-client strip first, then paint each actual menu
+                // caption with the existing GDI text rasterizer.
+                let blank = vec![b' '; ((width.max(0) / 8).min(4096)) as usize];
+                if !blank.is_empty() {
+                    if let Err(error) = gdi_draw_text(io, crt, hdc, &blank, (0, 0, width, height), rect, 0x20 | 0x100) {
+                        result = Err(error);
+                    }
+                }
+                let mut x = 8i32;
+                if result.is_ok() {
+                    if let Some(GdiObject::Dc(mut dc)) = crt.gdi_objects.get(&hdc).cloned() {
+                        dc.bk_mode = 1;
+                        dc.text_color = 0x0000_0000;
+                        crt.gdi_objects.insert(hdc, GdiObject::Dc(dc));
+                    }
+                    for item in &menu.items {
+                        if item.text.is_empty() || item.submenu.is_none() {
+                            continue;
+                        }
+                        let item_width = gdi_measure_text(item.text.as_bytes(), 8).saturating_add(20);
+                        let left = x;
+                        let right = left.saturating_add(item_width);
+                        let mut item_rect = Vec::with_capacity(16);
+                        for value in [left, 0, right, height] {
+                            item_rect.extend_from_slice(&value.to_le_bytes());
+                        }
+                        if let Err(error) = io.write_bytes(rect, &item_rect)
+                            .map_err(DispatchError::GuestIo)
+                            .and_then(|_| gdi_draw_text(io, crt, hdc, item.text.as_bytes(), (left, 0, right, height), rect, 0x20 | 0x04).map(|_| ()))
+                        {
+                            result = Err(error);
+                            break;
+                        }
+                        x = right;
+                    }
+                }
+                crt.gdi_objects.remove(&hdc);
+                let _ = io.free(rect);
+                result?;
+                if menu_trace_enabled() {
+                    eprintln!("MENU_DRAW hwnd={hwnd:#010x} menu={menu_handle:#010x} captions={} width={width} height={height}", menu.items.iter().filter(|item| item.submenu.is_some()).count());
+                }
+                Ok(ProviderReturn::U32(1))
+            }
             InternalProvider::UserRemoveMenu => {
                 let menu_handle = frame.arguments[0];
                 let item = frame.arguments[1];
@@ -11157,6 +11236,12 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
             0x7ffe_027cu32,
             2usize,
             InternalProvider::UserSetMenu,
+        ),
+        (
+            "DrawMenuBar",
+            0x7ffe_0288u32,
+            1usize,
+            InternalProvider::UserDrawMenuBar,
         ),
         (
             "RemoveMenu",
