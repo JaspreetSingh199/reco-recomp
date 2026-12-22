@@ -321,3 +321,28 @@ Validation: source updates and tests are committed but not executed locally. The
 - `operand_override_near_jcc_uses_16_bit_ip_wrap_with_cs_base`
 
 These are source-level tests and are not executed in this environment. Far CALL/JMP/RET, privilege transitions, descriptor validation and actual non-flat CS descriptor loading remain unimplemented.
+
+
+## Implementation log — descriptor primitives, x87 tags/faults, and vector runner
+
+### Protected-mode descriptor groundwork
+- Added an 8-byte code/data `SegmentDescriptor` decoder for base, effective limit, access byte and flags.
+- Added accessors for present, DPL, code/data, executable, readable, writable and default-32-bit attributes.
+- Added six-byte `DescriptorTableRegister` decode/encode helpers for GDTR/IDTR pseudo-descriptors.
+- Added unit tests for descriptor base/limit/granularity/access decoding and descriptor-table round-trip.
+- **Not yet wired into CPU segment caches or instruction execution.** MOV Sreg, LGDT/LIDT, SGDT/SIDT, selector validation, privilege transitions, limit checks, #GP/#SS/#NP/#TS and far transfers remain unimplemented. These primitives must not be treated as protected-mode support.
+
+### x87 register tags and stack faults
+- Added a physical 2-bit tag for each x87 register: valid, zero, special and empty.
+- Push/set classify values; pop marks the physical register empty; tag-word serialization follows physical R0..R7 order.
+- Added stack-fault status handling for overflow/underflow (IE, SF and C1; ES/B when invalid operation is unmasked).
+- Added tests for tag-word layout and stack-fault status.
+- **Still not full x87 fidelity:** storage remains f64, not 80-bit extended precision; arithmetic rounding/precision control, full exception masks/traps, denormal/NaN payloads, FCOMI/FUCOMI, environment save/restore, FXSAVE/FXRSTOR and complete opcode forms remain open.
+
+### Data-driven semantic vector runner
+- Added `runtime/tests/x86_reference_vectors.tsv` with small 16-bit arithmetic vectors.
+- Added `x86_reference_vectors_match_guest_state` to run each byte sequence and compare EAX, EIP and selected EFLAGS.
+- These are checked-in expected semantic vectors, not yet captured by executing sp00nznet's generated native32 binary. They establish a harness format and deterministic regression runner, but do not yet constitute an executable 1:1 cross-engine differential test. Next step is to add a reference-side exporter/runner and include memory/stack/segment/FPU state snapshots.
+
+### Validation
+- No local cargo fmt, cargo test or build was executed during this session. All tests remain unverified.
