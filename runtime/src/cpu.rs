@@ -6497,6 +6497,29 @@ mod tests {
     }
 
     #[test]
+    fn operand_override_word_divide_reports_unsigned_and_signed_quotient_overflow() {
+        let mut mapped = image(&[
+            0x66, 0xf7, 0xf1, // div cx
+            0x66, 0xf7, 0xf1, // div cx
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.ecx = 1;
+        cpu.state.edx = 1;
+        cpu.state.eax = 0;
+
+        let unsigned_error = cpu.run(&mut mapped, 1).unwrap_err();
+        assert!(unsigned_error.contains("divide overflow"));
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+
+        // Signed dividend +32768 cannot fit in a signed 16-bit quotient.
+        cpu.state.edx = 0;
+        cpu.state.eax = 0x0000_8000;
+        let signed_error = cpu.run(&mut mapped, 1).unwrap_err();
+        assert!(signed_error.contains("signed divide overflow"));
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+    }
+
+    #[test]
     fn sahf_lahf_and_direction_flag_instructions_match_x86_semantics() {
         let mut mapped = image(&[0x9e, 0x9f, 0xfc, 0xfd]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
