@@ -7039,3 +7039,15 @@ Use a stable 46-task denominator for the latest tracker (do not expand denominat
 - Differential testing: 1/5, **4 left**.
 - Overall: 27/46, **19 left**, **59%**.
 The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environment layout with regression coverage. Instruction/data pointer environment fields, full 80-bit precision and precise exceptions remain open.
+
+### x87 extended memory forms and environment pointers — 2026-12-22
+
+- Added DB /5 FLD m80real and DB /7 FSTP m80real.
+- Added extended80 memory encoding/decoding for finite values, signed zero, infinity and NaN. Important: the internal register file remains f64; this is not true 80-bit precision.
+- Added x87 instruction pointer, CS selector, opcode, data pointer and data selector tracking. x87 execution records instruction and memory-operand metadata for environment saves.
+- FLDENV/FNSTENV now include tracked pointer/selector fields in 16-/32-bit layouts; corrected 16-bit layout to preserve the full selector (opcode is not preserved in 16-bit layout).
+- Tests: `x87_extended80_round_trips_representable_values`, `x87_fld_fstp_extended80_memory_forms`, `x87_environment_round_trips_instruction_and_data_pointers`, `x87_environment_16_bit_layout_preserves_full_code_selector`.
+- Commits: `738bc85d` (extended80 memory forms), `5f35faf6` (environment pointer tracking), `5e4d7ea9` (16-bit selector layout correction).
+- Updated task counts: segmentation 19/25 (6 left), x87 9/10 (1 left), integer/system 1/6 (5 left), differential 1/5 (4 left), overall 30/46 (16 left, 65%). Delta +3 x87 sub-items; x87 remaining 4 → 1 and overall 19 → 16.
+- Validation not run: no Cargo fmt/test/build available in this session; no CI triggered. New tests remain unverified.
+- Remaining x87 gap is still substantial despite the checklist: f64 internal storage, incomplete exception timing and full D8–DF form audit. Do not claim full x87 conformance.
