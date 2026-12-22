@@ -162,3 +162,12 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - FXCH now swaps the physical x87 tag entries together with register payloads.
 - Tests cover FNINIT state reset and FNSTSW AX/FNCLEX behaviour.
 - This is a small extension, not complete x87 coverage. Extended precision and full exception fidelity remain open.
+
+## Eleventh handler-to-Rust comparison slice — descriptor-table operations
+
+- Added GDTR/IDTR state and CR0 state to the CPU.
+- Implemented SGDT and SIDT memory forms plus SMSW register/memory form.
+- LGDT/LIDT/LMSW/INVLPG are explicitly rejected as privileged operations in this user-mode guest execution model; no fake privileged state changes.
+- Added segment selector validation helper for null selectors, present/type, stack writable-data, RPL/DPL/CPL, readable code and conforming code checks.
+- Added tests for SGDT/SIDT descriptor layout, LGDT fail-closed, SMSW CR0 value and selector privilege rules.
+- Segment validation is not yet wired into segment-register caches or memory accesses. This is not complete protected-mode support.
