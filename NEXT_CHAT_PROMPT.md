@@ -6184,3 +6184,33 @@ These patterns are consistent with a small embedded-object initialization helper
 
 Next: user runs the audit script and uploads its text report. Compare the PE parser's exact mapping, caller contexts, MFC relocation/global data and current provider registry. Then inspect the live boot-probe stop and runtime module mapping before deciding whether ordinal 540 needs a native guest export path or a narrow provider. Do not implement a guessed zero-writing stub. Preserve fail-closed import identity, guest-memory-only pointers, and the no-CI-until-2027-01-01 constraint.
 
+
+
+## Ordinal-540 audit report review — 2026-12-22
+
+Reviewed the user's generated `recoil-ordinal540-audit.txt` report (27.5 MB; 654,503 rendered lines). The report's Git snapshot identifies `runtime/v0-bootstrap` at `0cefd756acf576423ea62b94a1e2a822f43b5204`, with a clean tree at that captured moment. This is the report-time snapshot, not a claim about the branch head at the moment this note is committed.
+
+### Confirmed MFC42 global data
+
+The candidate MFC42 export at preferred VA `0x5F4032C3` calls a local helper that returns the address `0x5F4C86C4`, then dereferences it and writes the resulting DWORD to the object pointer supplied in ECX.
+
+The report's data dump around `0x5F4C86A0` shows:
+- DWORD at `0x5F4C86C0`: `0x5F4C86B0`
+- DWORD at `0x5F4C86C4`: `0x5F4C86BC`
+- DWORD at `0x5F4C86C8`: `0x5F4A854C`
+- DWORD at `0x5F4C86BC`: `0x00000000` in the supplied file image.
+
+Therefore, for the supplied on-disk candidate before any runtime initialization or mutation, the export's pointer chain resolves as `[0x5F4C86C4] = 0x5F4C86BC`, then `[0x5F4C86BC] = 0`. This predicts a zero DWORD write only for that static file-image state. It does **not** establish the runtime value after MFC initialization, relocation, or other writes. Do not implement a constant-zero provider from this observation.
+
+### Import thunk and caller evidence
+
+- Recoil's import thunk is at `0x004C5BA0`; it tail-jumps through IAT slot `0x004CC3C0`.
+- The report's direct-caller listing identifies a call at `0x0040702D`. Its immediate setup uses `lea ecx,[esp+0x4]`, so the supplied object address is a stack-local address.
+- Other recorded direct callers pass embedded addresses `ESI+0xE4`, `ESI+0xE8`, and `ESI+0xEC` at `0x004173BF`, `0x004173CF`, and `0x004173DF`.
+- These call patterns support the narrow description "one-DWORD embedded/stack object field initializer". They do not identify the C++ class or prove the intended runtime value.
+
+### Recommendation
+
+Do not add an ordinal-540 shim yet. The static export body is simple, but a faithful implementation still needs the guest-visible value and lifecycle of the global pointer chain, plus confirmation that the supplied MFC42 candidate is the correct compatible module. The safest next step is a read-only source/runtime audit of MFC42 module mapping, initialization order, relocation handling, and all writes/references involving `0x5F4C86BC` and `0x5F4C86C4`. If the runtime can load and execute the exact compatible MFC42 export as guest code, prefer that over a guessed provider. Otherwise implement a narrowly scoped provider only after the global's initialized value and call-site expectations are proven.
+
+No runtime source was changed by this report review. No build, test, boot probe, CI, game launch, asset write, or Wine-prefix operation was performed. Keep the no-CI-until-2027-01-01 constraint. Preserve fail-closed provider resolution.
