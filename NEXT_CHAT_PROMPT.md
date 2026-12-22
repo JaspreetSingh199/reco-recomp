@@ -6454,3 +6454,19 @@ fish runtime/tools/recoil_intro_to_menu.fish
 ```
 
 If MSVCP50.DLL truly is not present in those folders, the script will still stop safely. The next step is to locate/extract the retail MSVCP50.DLL from the user's InstallShield `data1.cab` / recovered retail files, not substitute an arbitrary modern DLL.
+
+
+## MSVCP50 candidates found — 2026-12-22
+
+User's local search found:
+- `~/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/MSVCP50.DLL`
+- `~/.wine98/drive_c/windows/syswow64/MSVCP50.DLL`
+- `~/Development/recoil-recomp/game/MSVCP50.DLL`
+
+Updated `runtime/tools/recoil_intro_to_menu.fish` to check all three explicit paths before recursive search.
+
+Commit: `657ca486b7b412e1a03dcc7cbfe6aed2b0eccfcd`.
+
+The copy under `~/Development/recoil-recomp/game/` is the best first candidate because it appears to be in a reconstructed Recoil game workspace. However, its exact retail identity/hash has not yet been verified in this turn. The Wine-prefix copies are fallback candidates only; don't assume they are byte-identical to the retail DLL.
+
+Next: user pulls and reruns. If it reaches probe, inspect preflight hashes to verify selected MSVCP50 path and compare with known retail cabinet provenance. No CI/build/probe performed by assistant.
