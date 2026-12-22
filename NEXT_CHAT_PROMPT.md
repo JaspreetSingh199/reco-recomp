@@ -5491,3 +5491,5 @@ Do not claim menu boot until those runtime conditions and the visible menu are c
 - These are diagnostics only. No local compile, test, runtime execution, screenshot, or CI was performed.
 
 - `0a8084fa58c35d41252104b38f9886cfac65a6e3` adds opt-in `RECOIL_MENU_TRACE=1`: logs the parsed MYMENU tree, SetMenu association, RemoveMenu return/result and remaining entries, and GetSubMenu selected item/result/submenu contents. This targets the unresolved retail sequence that removes root position 1, then asks for submenu position 2, then removes command `0x9c4e` from the returned handle. No menu model semantics were changed. README and `RETAIL_MENU_RESOURCE.md` document the diagnostic.
+
+- `9ab38295c0caae31128d1524b2b0cc28874af323` simplifies the new enqueue stack diagnostic to ordinary Rust `Debug` formatting; no runtime behavior changed.
