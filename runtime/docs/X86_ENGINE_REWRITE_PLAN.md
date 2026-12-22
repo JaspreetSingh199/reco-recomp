@@ -743,3 +743,23 @@ Delta: +1 completed sub-item; x87 tracked checklist **1 → 0**, overall remaini
 | **Overall** | **32** | **47** | **15** |
 
 Delta: +1 completed small subtask (packed-BCD malformed input/overflow fail-closed validation). Overall remaining stays 15 because one tracked task was added and completed in this pass. This does not close architectural x87 exception semantics, true 80-bit internal precision or the complete D8–DF audit; those remain explicit technical gaps beyond this checklist.
+
+
+## Implementation update — MOVZX / MOVSX integer extension family (2026-12-22)
+
+- Implemented 0F B6 MOVZX r16/r32, r/m8 and 0F B7 MOVZX r16/r32, r/m16.
+- Implemented 0F BE MOVSX r16/r32, r/m8 and 0F BF MOVSX r16/r32, r/m16.
+- Handles register and memory sources, operand-size override and correct zero/sign extension.
+- Added tests covering byte/word register sources and byte/word memory sources.
+- Destination width follows operand size; 16-bit writes preserve upper 16 bits of the destination register.
+
+### Progress (stable small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Segmentation/control transfers | 19 | 25 | 6 |
+| x87 tracked subset | 11 | 11 | 0 |
+| Integer/system coverage | 2 | 6 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **33** | **47** | **14** |
+
+Delta: +1 completed small task (MOVZX/MOVSX family); integer/system remaining **5 → 4**, overall remaining **15 → 14**. This is opcode-family coverage, not proof of complete integer/system semantics.
