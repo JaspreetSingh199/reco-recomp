@@ -4332,7 +4332,13 @@ impl Cpu {
                             0 | 1 if !rm.is_reg => {
                                 let table = if rm.reg_field == 0 { self.gdtr } else { self.idtr };
                                 self.write_mem(mapped, address, 2, u32::from(table.limit))?;
-                                self.write_mem(mapped, address.wrapping_add(2), 4, table.base)?;
+                                // In a 16-bit operand-size environment the legacy
+                                // pseudo-descriptor carries only a 24-bit base.
+                                if operand_override {
+                                    self.write_mem(mapped, address.wrapping_add(2), 3, table.base & 0x00ff_ffff)?;
+                                } else {
+                                    self.write_mem(mapped, address.wrapping_add(2), 4, table.base)?;
+                                }
                             }
                             2 | 3 => {
                                 return Err(format!(
@@ -9159,6 +9165,22 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.ebx, 0x7fff_f000);
         assert_eq!(cpu.ss.selector, 0x18);
+    }
+
+    #[test]
+    fn sgdt_sidt_store_24_bit_base_with_operand_override() {
+        let mut mapped = image(&[
+            0x66, 0x0f, 0x01, 0x00, // sgdt [eax]
+            0x66, 0x0f, 0x01, 0x08, // sidt [eax]
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x7fff_ee00;
+        cpu.gdtr = DescriptorTableRegister { limit: 0x1234, base: 0xabcd_5678 };
+        cpu.idtr = DescriptorTableRegister { limit: 0x4321, base: 0x9876_5432 };
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.memory.read_slice(0x7fff_ee00, 5).unwrap(), &[0x34, 0x12, 0x78, 0x56, 0xcd]);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.memory.read_slice(0x7fff_ee00, 5).unwrap(), &[0x21, 0x43, 0x32, 0x54, 0x76]);
     }
 
     #[test]
