@@ -7069,3 +7069,14 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Updated checklist: segmentation 19/25 (6 left); x87 tracked sub-items 10/10 (0 left in this narrow checklist); integer/system 1/6 (5 left); differential 1/5 (4 left); overall 31/46 (15 left, 67%). Delta +1; overall remaining 16 → 15. Do not interpret x87 checklist completion as full architectural x87 compatibility.
 - No Cargo fmt/test/build executed; no CI triggered. New test remains unverified.
 - Next: resolve packed-BCD invalid digit and overflow semantics; implement actual 80-bit internal precision or explicitly split that into tracked work; continue integer/system opcode comparison and build the executable reference differential runner.
+
+### Packed-BCD validation follow-up — 2026-12-22
+
+- Changed FBLD packed-BCD decode to return an error on any invalid digit nibble or reserved/sign-byte bits; malformed values are no longer silently coerced.
+- Changed FBSTP packed-BCD encode to fail closed on NaN, infinity and values outside the 18-digit range instead of silently writing zero.
+- Added tests: `x87_packed_bcd_rejects_invalid_digits_instead_of_silently_coercing`, `x87_packed_bcd_rejects_overflow_and_non_finite_store`.
+- Commit: `c740ca02`.
+- This does not implement architectural x87 invalid-operation/stack-fault delivery or indefinite-result semantics; it prevents incorrect silent data corruption while those are absent.
+- Updated tracked counts: segmentation 19/25 (6 left), x87 tracked subset 11/11 (0 left), integer/system 1/6 (5 left), differential 1/5 (4 left), overall 32/47 (15 left, 68%). Delta +1 completed subtask. Denominator expanded by one and the new subtask completed, so total remaining stays 15. True 80-bit internal precision, precise x87 exceptions and complete D8–DF audit remain explicit technical gaps outside this narrow checklist.
+- No Cargo fmt/test/build run; no CI triggered. Tests are committed but unverified.
+- Next: continue system/descriptor instruction coverage and protected-mode privilege/exception implementation; build executable differential harness; expand tracked checklist to include true 80-bit precision and x87 exception delivery rather than implying those are complete.
