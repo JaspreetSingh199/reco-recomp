@@ -489,6 +489,30 @@ impl Cpu {
         Ok(())
     }
 
+    /// Pushes an operand-size-selected 16-bit value without changing upper ESP.
+    fn push16(&mut self, value: u16) -> Result<(), String> {
+        let address = self
+            .state
+            .esp
+            .checked_sub(2)
+            .ok_or("guest stack underflow")?;
+        self.memory.write_slice(address, &value.to_le_bytes())?;
+        self.state.esp = address;
+        Ok(())
+    }
+
+    /// Pops a 16-bit stack value and advances the 32-bit stack pointer by two.
+    fn pop16(&mut self) -> Result<u16, String> {
+        let value = u16::from_le_bytes(
+            self.memory
+                .read_slice(self.state.esp, 2)?
+                .try_into()
+                .expect("two-byte stack read"),
+        );
+        self.adjust_esp(2)?;
+        Ok(value)
+    }
+
     fn adjust_esp(&mut self, displacement: i32) -> Result<(), String> {
         let next = if displacement >= 0 {
             self.state.esp.checked_add(displacement as u32)
@@ -2414,14 +2438,24 @@ impl Cpu {
                 self.state.eip = next;
             }
             0x50..=0x57 => {
-                let value = self.read_reg32(opcode - 0x50);
-                self.push(value)?;
+                let register = opcode - 0x50;
+                if operand_override {
+                    self.push16(self.read_reg16(register))?;
+                } else {
+                    self.push(self.read_reg32(register))?;
+                }
                 self.state.eip = next;
             }
             0x58..=0x5f => {
-                let value = self.memory.read_u32(self.state.esp)?;
-                self.adjust_esp(4)?;
-                self.write_reg32(opcode - 0x58, value);
+                let register = opcode - 0x58;
+                if operand_override {
+                    let value = self.pop16()?;
+                    self.write_reg16(register, value);
+                } else {
+                    let value = self.memory.read_u32(self.state.esp)?;
+                    self.adjust_esp(4)?;
+                    self.write_reg32(register, value);
+                }
                 self.state.eip = next;
             }
             0x40..=0x47 => {
@@ -2500,14 +2534,24 @@ impl Cpu {
                 self.state.eip = next;
             }
             0x6a => {
-                let immediate = self.fetch_u8(mapped, next)? as i8 as i32 as u32;
-                self.push(immediate)?;
+                let immediate = self.fetch_u8(mapped, next)? as i8;
+                if operand_override {
+                    self.push16(immediate as i16 as u16)?;
+                } else {
+                    self.push(immediate as i32 as u32)?;
+                }
                 self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
             }
             0x68 => {
-                let immediate = self.fetch_u32(mapped, next)?;
-                self.push(immediate)?;
-                self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
+                if operand_override {
+                    let immediate = self.fetch_u16(mapped, next)?;
+                    self.push16(immediate)?;
+                    self.state.eip = next.checked_add(2).ok_or("EIP overflow")?;
+                } else {
+                    let immediate = self.fetch_u32(mapped, next)?;
+                    self.push(immediate)?;
+                    self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
+                }
             }
             0xa8 | 0xa9 => {
                 let bits = if opcode == 0xa8 {
@@ -2585,9 +2629,16 @@ impl Cpu {
                 self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
             }
             0xb8..=0xbf => {
-                let immediate = self.fetch_u32(mapped, next)?;
-                self.write_reg32(opcode - 0xb8, immediate);
-                self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
+                let register = opcode - 0xb8;
+                if operand_override {
+                    let immediate = self.fetch_u16(mapped, next)?;
+                    self.write_reg16(register, immediate);
+                    self.state.eip = next.checked_add(2).ok_or("EIP overflow")?;
+                } else {
+                    let immediate = self.fetch_u32(mapped, next)?;
+                    self.write_reg32(register, immediate);
+                    self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
+                }
             }
             0xb0..=0xb7 => {
                 let immediate = self.fetch_u8(mapped, next)?;
@@ -6093,6 +6144,53 @@ mod tests {
         assert_eq!(cpu.state.ebp, 0xeeee_5555);
         assert_eq!(cpu.state.esi, 0xffff_6666);
         assert_eq!(cpu.state.edi, 0x9999_7777);
+    }
+
+    #[test]
+    fn operand_override_selects_16_bit_push_pop_and_preserves_upper_register_bits() {
+        let mut mapped = image(&[
+            0x66, 0x50, // push ax
+            0x66, 0x58, // pop ax
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_abcd;
+        let original_esp = cpu.state.esp;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.esp, original_esp - 2);
+        assert_eq!(
+            u16::from_le_bytes(
+                cpu.memory.read_slice(cpu.state.esp, 2).unwrap().try_into().unwrap()
+            ),
+            0xabcd
+        );
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.esp, original_esp);
+        assert_eq!(cpu.state.eax, 0x1234_abcd);
+    }
+
+    #[test]
+    fn operand_override_selects_16_bit_push_immediates_and_mov_register_immediate() {
+        let mut mapped = image(&[
+            0x66, 0x68, 0x34, 0x12, // push word 0x1234
+            0x66, 0x6a, 0x80, // push word sign-extended from -128
+            0x66, 0xb8, 0xef, 0xbe, // mov ax, 0xbeef
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0xaaaa_1111;
+        let original_esp = cpu.state.esp;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.esp, original_esp - 2);
+        assert_eq!(cpu.memory.read_slice(cpu.state.esp, 2).unwrap(), &[0x34, 0x12]);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.esp, original_esp - 4);
+        assert_eq!(cpu.memory.read_slice(cpu.state.esp, 2).unwrap(), &[0x80, 0xff]);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xaaaa_beef);
+        assert_eq!(cpu.state.eip, 0x0040_100c);
     }
 
     #[test]
