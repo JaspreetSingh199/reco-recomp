@@ -276,3 +276,24 @@ Validation remains pending: no local cargo fmt/test/build was run.
 - Added `operand_override_selects_16_bit_moffs_load_and_store`, using the guest heap region at `0x60000000`.
 - Corrected the test address to the actual configured guest heap base after checking GuestMemory construction.
 - Not locally executed.
+
+
+## Implementation log — segment prefixes, x87 integer semantics, and regression tests
+
+### Segment prefix decoding
+- Prefix scan now accepts ES/CS/SS/DS/FS/GS override bytes.
+- The current flat bootstrap memory model assigns zero base to CS/DS/ES/SS/GS; FS retains the TEB base.
+- This is prefix acceptance under the existing flat model, not a descriptor/privilege implementation. Segment selector loads, descriptor tables, limit checks and protected-mode faults remain unimplemented.
+
+### String instructions and FS source semantics
+- MOVS, LODS and CMPS now apply FS base to their source operand when an FS override is present.
+- Destination operands remain ES-based (flat/zero-base in this model).
+- Added `fs_override_applies_to_movs_source_but_not_es_destination`.
+
+### x87 integer arithmetic and stores
+- Fixed DA/DE integer-memory arithmetic so the memory operand is only read for memory forms. Register forms no longer perform an unrelated memory read before dispatch.
+- DA memory operands are signed 32-bit integers; DE memory operands are signed 16-bit integers.
+- FIST/FISTP integer stores now use x87 control-word rounding mode via `round_for_store`; qword FISTP uses the same rounding helper.
+- Added `x87_fimul_dword_integer_uses_signed_memory_operand` and `x87_fistp_obeys_control_word_rounding_mode`.
+
+Validation: source updates and tests are committed but not executed locally. The x87 implementation remains partial; this batch is not a complete x87 audit.
