@@ -6263,3 +6263,54 @@ This is a bounded diagnostic probe, not a gameplay attempt. Capture the complete
 If the loader fails before Recoil entry because MFC42's imports are unresolved, record the exact module/symbol and do not add a broad stub batch. If MFC42 attaches and the probe advances past `0x004C5BA0`, inspect the next real stop. If it reaches ordinal 540 and executes the native export, compare the resulting object field with the guest global value after DLL attach. That observation will settle whether the static zero chain was changed during initialization.
 
 No runtime source edit is recommended yet. First use the native loader path already present. After the user supplies the probe output, investigate only the first actual blocker. No CI until 2027-01-01; preserve the current branch and all local changes.
+
+
+## Native MFC42 + installer CRT probe — user-run result, 2026-12-22
+
+The user ran the previously recommended bounded probe from `runtime/v0-bootstrap` with these native guest modules:
+
+- `mfc42.dll=/home/jaspreets/Recoil_Extract/msvc_dlls/mfc42.dll`
+- `msvcrt.dll=/home/jaspreets/Recoil_Extract/crt_research/Msvc_DLLs/MSVCRT.DLL`
+- Primary executable: `/home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe`
+- Instruction budget: 100,000
+
+### Observed results
+
+- Build completed and the release executable launched. The compiler emitted 25 warnings, including several `unreachable pattern` warnings in `src/cpu.rs` and `src/dispatch.rs`; these are cleanup/audit items, not the reported runtime stop.
+- Native DLL attach succeeded:
+  - `msvcrt.dll`: entrypoint `0x78001000`, result `1`.
+  - `mfc42.dll`: entrypoint `0x5F406C92`, result `1`.
+  - `messages.dll`: entrypoint `0x10001190`, result `1`.
+- Native modules were mapped at:
+  - `msvcrt.dll`: base `0x78000000`, 142 imports.
+  - `mfc42.dll`: base `0x5F400000`, 510 imports.
+  - `messages.dll`: base `0x10000000`, 47 imports.
+- Recoil then executed 100,000 guest instructions. The probe stopped only because the instruction budget was exhausted, at EIP `0x7800347E`.
+- Reported registers/state: EAX `0x00000011`, ESP `0x7FFFE2D8`, EBP `0x004DCD4C`, FS base `0x7FFDE000`. The probe output did not include ECX, EDX, EBX, ESI, EDI, or EFLAGS.
+- 421 approved guest imports were bound (411 callable, 10 data).
+- `FindWindowA` for class `recoilclass` returned zero, followed by successful `REGCLASS` instrumentation for that class.
+- No DirectDraw primary surface exists: `surfaces=0 primary=0x0`; framebuffer reports `no primary surface`.
+- CRT diagnostic fields show `app type: None`, user math-error handler None, and x87 control word `0x0009001F`. The reported guest `_fmode`, `_commode`, and `_adjust_fdiv` values are zero. Do not infer a CRT failure from these fields alone without checking their expected initialization semantics and the live execution path.
+
+### Interpretation
+
+This is a significant positive result for native module loading: all three DLL process-attach calls returned success, and the previous MFC42 ordinal-540 import-dispatch stop did not recur. The runtime advanced well beyond the earlier 24,255-instruction stop. Do not add an ordinal-540 shim; the native MFC42 export path is now being exercised through the mapped DLL.
+
+This is **not** proof that all MFC/CRT initialization is correct, nor that Recoil has booted. The budget stop occurred in the mapped MSVCRT address range, but the available output is insufficient to determine whether execution is in a legitimate CRT routine, a repeated callback/loop, or an unintended control-flow path. No primary DirectDraw surface or framebuffer exists, so there is no rendered menu/gameplay evidence.
+
+### Next investigation — find why execution is spending its budget in MSVCRT
+
+Do not simply raise the instruction budget and call this progress. First obtain a bounded execution trace around the stop:
+
+1. Add or use a diagnostic mode that records the last ~100–200 guest instruction addresses/opcodes and CALL/RET/import-dispatch transitions, with module-relative addresses and resolved symbols/ordinals where available.
+2. Include all general registers and EFLAGS in the stop dump, plus ESP/EBP and FS base. Preserve the exact CPU state at the budget boundary.
+3. Resolve EIP `0x7800347E` against the exact supplied MSVCRT file and inspect the surrounding function/disassembly. Determine whether the address is a loop body, callback, CRT startup routine, or another code path.
+4. Check whether the trace repeatedly cycles through a small address range, and identify the caller/return address chain. If it is a legitimate long-running initialization path, establish why it has not returned; if it is a spin caused by an unsupported or incorrectly modeled API/state, identify the first divergence and fix only that demonstrated behavior.
+5. Keep the native MFC42 and MSVCRT modules loaded for this experiment. Do not replace them with speculative internal shims or bulk-register missing imports.
+6. Re-run with the same 100,000-step budget after instrumentation, then adjust the budget only if the trace proves useful forward progress.
+
+The compiler's duplicate/unreachable pattern warnings should be inspected separately after the runtime trace is captured; avoid mixing cleanup changes with the next execution diagnosis unless one warning is directly implicated.
+
+### Validation and evidence boundaries
+
+The above runtime output was supplied by the user. It establishes successful release launch, three successful DLL attach return values, 100,000 executed guest instructions, and the exact budget-stop state. It does not establish fresh tests passing, a successful boot, a stable main menu, mission load, or gameplay. No CI was triggered. Continue honoring the no-CI-until-2027-01-01 constraint, preserve local changes, and never touch `main`.
