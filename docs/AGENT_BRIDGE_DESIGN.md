@@ -1,6 +1,6 @@
 # Reco Agent Bridge — design and implementation plan
 
-Status: v0.1 read-only worker and unit tests implemented; operator reports local syntax compilation and unit tests passing. GitHub relay polling and Bessy deployment remain unverified.
+Status: v0.1 read-only worker and unit tests implemented; local syntax compilation and 11 unit tests passed on Bessy; live GitHub relay and connectivity probe completed; the standalone Bubblewrap runner has now passed live filesystem, home-visibility, and network-isolation checks on Bessy. The worker itself is not yet wired into Bubblewrap.
 
 ## Goal
 
@@ -82,9 +82,9 @@ The bridge is not considered operational until a real result from Bessy is recei
 
 1. Run the one-shot relay poll and verify GitHub authentication without dispatching a task. (Complete.)
 2. Dispatch one harmless connectivity probe and independently verify the report. (Complete.)
-3. Implement a read-only Bubblewrap command builder with no host-home mount and a private network namespace. (Initial library and unit tests added; local execution not yet verified.)
-4. Execute harmless commands through Bubblewrap on Bessy and verify namespace, mount, home, network, and write restrictions.
-5. Integrate the verified read-only sandbox into a dedicated task type; keep the current connectivity probe unchanged.
+3. Implement a read-only Bubblewrap command builder with no host-home mount and a private network namespace. (Complete; library and unit tests added.)
+4. Execute harmless commands through Bubblewrap on Bessy and verify namespace, mount, home, network, and write restrictions. (Complete on Bessy: identity command succeeded; `/workspace` write was denied; host checkout stayed untouched; host home was invisible; workspace was visible; route table was empty; TCP connect returned 101/network unreachable.)
+5. Integrate the verified read-only sandbox into a dedicated task type; keep the current connectivity probe unchanged. (Not started; worker is still not confined.)
 6. Add isolated, read-only repository investigation tasks.
 7. Design a separate writable-worktree sandbox and approval policy; do not reuse the read-only runner for writes.
 8. Add controlled build/test execution.
