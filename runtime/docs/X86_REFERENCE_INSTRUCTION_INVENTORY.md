@@ -115,3 +115,5 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - Added signed word IMUL and IDIV regression coverage, including DX:AX dividend, quotient/remainder and EIP.
 - Added a divide-by-zero test asserting the guest fault is returned without advancing EIP.
 - The full family remains unvalidated until the Rust test suite is actually run.
+
+- Additional F7 tests now cover unsigned and signed word-division quotient overflow, with EIP preserved at the faulting instruction. Together with prior tests, signed division, divide-by-zero and both quotient-overflow cases have source-level regression coverage; execution is pending.
