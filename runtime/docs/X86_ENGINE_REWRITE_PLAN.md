@@ -528,3 +528,36 @@ Checklist completion only (not ISA compatibility):
 | **Overall** | **20** | **41** | **49%** |
 
 Delta: +3 segmentation checklist items (CS fetch checks, SS-checked POP/POPA/LEAVE/RET paths, return-target CS validation); overall +3 completed tasks. Percentages are task-plan estimates; they do not represent instruction-set coverage or runtime validation.
+
+
+## Implementation update — remaining stack paths, segment overrides and default SS (2026-12-22)
+
+### Changes
+- Routed remaining direct stack return-address reads in internal EH-prolog and provider tail-call paths through SS-checked `pop32`.
+- Routed POPF/POPFD 32-bit stack read through SS-checked `pop32`.
+- Fixed 16-bit near RET and RET imm target resolution to use CS cache base/limit/execute validation rather than the separate legacy CS base.
+- Added an active segment-override selector for ES/CS/SS/DS/FS/GS prefixes (26/2E/36/3E/64/65).
+- ModRM effective-address checks now select the active override or default segment. EBP/ESP-based addressing (including SIB base EBP/ESP) defaults to SS; other forms default to DS.
+- Direct moffs accesses now honour active segment override.
+- String source operands now honour the active override; string destinations continue to use architecturally fixed ES.
+- Added tests for 16-bit RET CS limit, ES override selection and EBP default SS selection.
+
+### Limitations
+- 16-bit address-size override (67) and 16-bit ModRM addressing are not implemented.
+- The current prefix state and ModRM decoder remain 32-bit-address oriented; default SS detection is only for the supported 32-bit ModRM/SIB forms.
+- Segment override application to every less-common opcode-specific memory path still needs an audit; some special paths may call memory helpers directly.
+- Non-flat SS stack pointer semantics, expand-down segments, privilege transitions, accessed-bit updates, far transfers/call gates/TSS/LDT and precise guest fault delivery remain incomplete.
+- x87 still uses f64, and complete x87 handler/form audit is unfinished.
+- Integer/system instruction inventory is not complete.
+- No executable pinned-reference differential adapter exists yet.
+
+### Progress (task checklist, not instruction coverage)
+| Workstream | Complete | Planned | Progress |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 16 | 22 | 73% |
+| x87 fidelity | 4 | 10 | 40% |
+| Integer/system coverage audit | 1 | 6 | 17% |
+| Differential testing | 1 | 5 | 20% |
+| **Overall** | **22** | **43** | **51%** |
+
+Delta this pass: +2 segmentation tasks (all six common segment override selectors and default SS selection for supported 32-bit ModRM/SIB forms); plus completion of remaining identified direct stack-read paths and 16-bit RET CS validation. The percentage is a project checklist estimate only.
