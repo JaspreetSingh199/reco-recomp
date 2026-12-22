@@ -4487,6 +4487,23 @@ impl Cpu {
                             .checked_add(rm.consumed)
                             .ok_or("EIP overflow")?;
                     }
+                    0xb6 | 0xb7 | 0xbe | 0xbf => {
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
+                        let source = match second {
+                            0xb6 => u32::from(self.read_rm8(mapped, &rm, fs_override)?),
+                            0xb7 => u32::from(self.read_rm16(mapped, &rm, fs_override)?),
+                            0xbe => (self.read_rm8(mapped, &rm, fs_override)? as i8 as i32) as u32,
+                            0xbf => (self.read_rm16(mapped, &rm, fs_override)? as i16 as i32) as u32,
+                            _ => unreachable!(),
+                        };
+                        if operand_override {
+                            self.write_reg16(rm.reg_field, source as u16);
+                        } else {
+                            self.write_reg32(rm.reg_field, source);
+                        }
+                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                    }
                     0xaf => {
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
@@ -9045,6 +9062,43 @@ mod tests {
         assert!(FpuState::encode_packed_bcd(1.0e18).unwrap_err().contains("overflow"));
         assert!(FpuState::encode_packed_bcd(f64::INFINITY).is_err());
         assert!(FpuState::encode_packed_bcd(f64::NAN).is_err());
+    }
+
+    #[test]
+    fn movzx_and_movsx_extend_byte_and_word_operands() {
+        let mut mapped = image(&[
+            0x0f, 0xb6, 0xc1, // movzx eax, cl
+            0x0f, 0xbe, 0xc1, // movsx eax, cl
+            0x66, 0x0f, 0xb7, 0xc2, // movzx ax, dx
+            0x66, 0x0f, 0xbf, 0xc2, // movsx ax, dx
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.ecx = 0x0000_0080;
+        cpu.state.edx = 0x0000_8001;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x80);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0xffff_ff80);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax & 0xffff, 0x8001);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax & 0xffff, 0xffff_8001);
+    }
+
+    #[test]
+    fn movzx_and_movsx_read_memory_operands() {
+        let mut mapped = image(&[
+            0x0f, 0xb6, 0x00, // movzx eax, byte [eax]
+            0x0f, 0xbf, 0x08, // movsx ecx, word [eax]
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x7fff_ee00;
+        cpu.memory.write_slice(0x7fff_ee00, &[0x80, 0x80]).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x80);
+        cpu.state.eax = 0x7fff_ee00;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.ecx, 0xffff_8080);
     }
 
     #[test]
