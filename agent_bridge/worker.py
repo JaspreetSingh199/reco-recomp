@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Safe outbound-only GitHub relay worker. Version 0.1 supports only connectivity_probe."""
+"""Safe outbound-only GitHub relay worker with fixed read-only task operations."""
 from __future__ import annotations
 import json, os, platform, re, subprocess, sys, time
 import urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 from typing import Any
+
+try:
+    from .sandbox import run_readonly
+except ImportError:  # Direct execution as ``python agent_bridge/worker.py``.
+    from sandbox import run_readonly
 
 API_ROOT = "https://api.github.com"
 TASK_OPEN = "<!-- reco-agent-task:v1 -->"
@@ -111,6 +116,54 @@ def probe(workspace: Path) -> dict[str,Any]:
         "safety":{"shell_used":False,"repository_modified":False,
                   "network_used_by_probe":False,"wine_prefix_accessed":False}}
 
+
+def readonly_repo_snapshot(workspace: Path) -> dict[str,Any]:
+    """Inspect fixed Git metadata commands inside the read-only sandbox."""
+    specs = {
+        "branch": ["/usr/bin/git", "branch", "--show-current"],
+        "head": ["/usr/bin/git", "rev-parse", "HEAD"],
+        "status": ["/usr/bin/git", "status", "--short", "--branch"],
+    }
+    results: dict[str,Any] = {}
+    for name, argv in specs.items():
+        try:
+            completed = run_readonly(workspace, argv, timeout=15)
+            results[name] = {
+                "exit_code": completed.returncode,
+                "output": completed.stdout[-MAX_OUTPUT:],
+            }
+        except Exception as exc:
+            raise BridgeError(f"Sandbox operation {name} failed: {type(exc).__name__}: {str(exc)[:1000]}") from exc
+        if results[name]["exit_code"] != 0:
+            raise BridgeError(f"Sandbox operation {name} returned {results[name]['exit_code']}: {results[name]['output'][:1000]}")
+    status_lines = results["status"]["output"].splitlines()
+    return {
+        "schema_version": 1,
+        "probe": "readonly_repo_snapshot",
+        "repository": {
+            "branch": results["branch"]["output"].strip(),
+            "head": results["head"]["output"].strip(),
+            "status": results["status"]["output"].strip(),
+            "dirty": len(status_lines) > 1,
+        },
+        "sandbox": {
+            "runner": "bubblewrap",
+            "workspace_read_only": True,
+            "network_isolated": True,
+            "host_home_mounted": False,
+        },
+        "commands": results,
+    }
+
+
+def execute_task(task: dict[str,Any], workspace: Path) -> dict[str,Any]:
+    """Dispatch validated tasks to fixed implementations; never accept issue argv."""
+    if task["task"] == "connectivity_probe":
+        return probe(workspace)
+    if task["task"] == "readonly_repo_snapshot":
+        return readonly_repo_snapshot(workspace)
+    raise BridgeError("Unsupported task type")
+
 def parse_task(body: str) -> dict[str,Any]:
     start, end = body.find(TASK_OPEN), body.find(TASK_CLOSE)
     if start < 0 or end <= start:
@@ -121,8 +174,8 @@ def parse_task(body: str) -> dict[str,Any]:
         raise BridgeError(f"Task JSON invalid: {exc}") from exc
     if not isinstance(task,dict) or set(task)!={"schema_version","task","task_id"}:
         raise BridgeError("Task envelope has unknown or missing fields")
-    if task["schema_version"] != 1 or task["task"] != "connectivity_probe":
-        raise BridgeError("Only schema v1 connectivity_probe is supported")
+    if task["schema_version"] != 1 or task["task"] not in {"connectivity_probe", "readonly_repo_snapshot"}:
+        raise BridgeError("Only schema v1 connectivity_probe and readonly_repo_snapshot are supported")
     if not isinstance(task["task_id"],str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}",task["task_id"]):
         raise BridgeError("task_id must be 8-64 safe identifier characters")
     return task
@@ -153,7 +206,7 @@ def process(token: str, repo: str, issue: dict[str,Any], author: str, workspace:
     post(token,repo,number,f"{CLAIM_PREFIX}{task_id} -->\nWorker: Bessy\nState: claimed")
     started = time.monotonic()
     try:
-        result = probe(workspace)
+        result = execute_task(task, workspace)
         result.update({"task_id":task_id,"issue_number":number,
                        "duration_seconds":round(time.monotonic()-started,3)})
         body = f"{RESULT_PREFIX}{task_id} -->\nState: completed\n\n~~~json\n{json.dumps(result,indent=2,ensure_ascii=False)[:55000]}\n~~~"
