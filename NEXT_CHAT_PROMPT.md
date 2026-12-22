@@ -5938,3 +5938,28 @@ This handoff entry records remote source changes only. No local validation or ru
 - Important: this is only a library and command builder. It is not wired into the worker, has not been executed on Bessy, and does not launch OpenCode. Unit tests have not yet been run after these additions. Do not claim sandbox enforcement.
 - Next Bessy validation: update the separate bridge worktree, run the full unit suite and syntax compilation, then run a harmless fixed command through the sandbox runner. Verify that the process cannot see the host home, cannot access network, and cannot write to the mounted checkout. Capture exact output and exit status. Do not start the systemd service or grant write-capable task types yet.
 - The initial runner intentionally mounts the checkout read-only. OpenCode requires a later, separate design for a disposable writable worktree and a controlled Ollama connection; do not casually enable host networking to make the model endpoint reachable.
+
+
+### Live Bubblewrap enforcement validation — 2026-12-22
+
+Operator ran the standalone read-only runner from `~/Development/reco-agent-bridge` against the existing `~/Desktop/HW/reco-recomp` checkout. The following outputs were supplied and inspected in chat:
+
+- `/usr/bin/id` inside the sandbox: exit 0; `uid=1000(jaspreets) gid=1000(jaspreets) groups=1000(jaspreets),65534(nobody)`.
+- `/usr/bin/touch /workspace/.reco-sandbox-write-test`: exit 1; kernel returned `Read-only file system`.
+- Host-side existence check confirmed `~/Desktop/HW/reco-recomp/.reco-sandbox-write-test` did not exist (`Host checkout untouched`).
+- In-sandbox Python path check: `host_home_visible: False`, `workspace_visible: True`.
+- In-sandbox `/proc/net/route`: header only, no routes.
+- In-sandbox TCP `connect_ex(("1.1.1.1", 53))`: result `101` (network unreachable).
+
+This is live Bessy evidence that the current `run_readonly` Bubblewrap runner enforces the tested read-only mount, hides the host home, and isolates the network namespace. It is stronger than unit-test/argv evidence. Scope carefully: this validates the standalone runner only. `worker.py` still runs outside Bubblewrap and is not integrated with the sandbox. The GitHub relay requires host-side HTTPS, so future integration must keep the relay/control plane separate from sandboxed task execution and must not leak the GitHub token into the sandbox.
+
+Current branch `infra/reco-agent-bridge` received documentation updates:
+- `3ae2bcc5759c77e890b934ea2a009d5a7b3868a2` — README records the live enforcement evidence and remaining boundary.
+- `b9227f174373e9d1c21ac54e60014042e49cc0c8` — design doc updates the milestone status.
+
+Next engineering step:
+1. Design and implement a narrow worker integration for a new fixed read-only task type, leaving the existing `connectivity_probe` behavior unchanged. The GitHub API polling/commenting stays outside the sandbox; task execution must use a hard-coded command/operation mapping and `run_readonly`, never issue-supplied argv.
+2. Add tests proving the dispatcher routes only the new allowlisted task type into the runner, rejects extra fields/unknown task types, bounds runtime/output, and never passes the GitHub token or host home into the sandbox environment.
+3. Test the integrated path locally on Bessy before dispatching a GitHub issue.
+4. Do not start OpenCode, do not mount a writable workspace, do not enable network inside the task sandbox, and do not grant arbitrary-command execution.
+5. After read-only integration is proven, design a separate disposable writable worktree and approval flow. Only then consider a tightly controlled local Ollama connection; do not solve Ollama reachability by sharing the host network.
