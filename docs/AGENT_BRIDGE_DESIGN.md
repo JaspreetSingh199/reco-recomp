@@ -39,6 +39,8 @@ The human operator should not need to copy every command or intermediate log. Hu
 
 3. **Bessy worker**
    - Runs as an unprivileged user.
+   - Keeps GitHub polling/commenting in the host-side relay process; the GitHub token is not passed to Bubblewrap.
+   - Dispatches `readonly_repo_snapshot` to the fixed Bubblewrap runner; the existing connectivity probe remains unchanged.
    - Polls the relay at a conservative interval.
    - Uses a dedicated checkout/worktree and a dedicated cache/log directory.
    - Validates repository, branch, task type, paths, timeout, and task schema before execution.
@@ -84,8 +86,8 @@ The bridge is not considered operational until a real result from Bessy is recei
 2. Dispatch one harmless connectivity probe and independently verify the report. (Complete.)
 3. Implement a read-only Bubblewrap command builder with no host-home mount and a private network namespace. (Complete; library and unit tests added.)
 4. Execute harmless commands through Bubblewrap on Bessy and verify namespace, mount, home, network, and write restrictions. (Complete on Bessy: identity command succeeded; `/workspace` write was denied; host checkout stayed untouched; host home was invisible; workspace was visible; route table was empty; TCP connect returned 101/network unreachable.)
-5. Integrate the verified read-only sandbox into a dedicated task type; keep the current connectivity probe unchanged. (Not started; worker is still not confined.)
-6. Add isolated, read-only repository investigation tasks.
+5. Integrate the verified read-only sandbox into a dedicated task type; keep the current connectivity probe unchanged. (Implementation committed; local Bessy tests still pending.)
+6. Add isolated, read-only repository investigation tasks. (Initial fixed `readonly_repo_snapshot` task added: branch, HEAD, and status only; no issue-supplied argv or parameters.)
 7. Design a separate writable-worktree sandbox and approval policy; do not reuse the read-only runner for writes.
 8. Add controlled build/test execution.
 9. Add model-driven OpenCode tasks with explicit tool permissions and sandboxing.
