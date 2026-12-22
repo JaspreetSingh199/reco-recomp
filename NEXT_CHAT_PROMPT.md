@@ -6899,3 +6899,19 @@ Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaini
 - CPU commits: `f163948` (x87 tags), `005789b` (tag order test correction), `c9a10c0` (descriptor primitives), `1b577a2` (descriptor limit expectation correction), `297f2b3` (x87 stack fault status).
 - Vector commits: `af1344c` (TSV), `e653d39` (INC flags correction), `2e10a2d` (data-driven vector runner).
 - No cargo fmt/test/build or CI executed. Continue with segment-cache and privileged descriptor instruction implementation; then connect checks to all memory/control-transfer paths. After that add external reference-side vector generation and complete register/flags/memory/stack/FPU comparisons. Do not mark requested four areas complete.
+
+### x87 control/status extension and remaining-work progress — 2026-12-22
+
+- Added D9 E5 FXAM (basic class/sign condition-code reporting), DB E2 FNCLEX, DB E3 FNINIT and DF E0 FNSTSW AX.
+- Corrected FXCH to swap physical tag entries along with register values.
+- Added tests `x87_fninit_resets_control_status_top_and_tags` and `x87_fnstsw_ax_and_fnclex_update_expected_state`.
+- Commit: `a72a4cb`.
+- Added explicit remaining-work tracker (plan item counts, not total ISA encoding coverage):
+  - Protected-mode segmentation: 2/8 = 25%.
+  - x87 fidelity: 4/10 = 40%.
+  - Integer/system coverage audit: 0/6 = 0%.
+  - Differential testing: 1/5 = 20%.
+  - Aggregate: 7/29 = 24%.
+- These are project-plan task completion estimates, not instruction-set coverage metrics. Current runtime remains partial. No 80-bit extended precision, complete protected-mode segmentation, full integer/system inventory audit, or external reference executable differential adapter.
+- No local cargo fmt/test/build and no CI executed. Tests added in this session are unverified.
+- Continue by implementing selector/cache state and routing all effective addresses/control transfers through segment checks; then x87 extended-format representation and opcode matrix; then exhaustive inventory pass; then reference adapter and full-state comparison.
