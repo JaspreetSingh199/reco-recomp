@@ -833,8 +833,20 @@ struct PendingGuestCallbacks {
 }
 
 #[derive(Debug)]
-pub struct Cpu {
+pub /// Typed architectural faults raised by guest instruction semantics.
+/// Kept separate from host/runtime failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuestFault {
+    DeviceNotAvailable,
+}
+impl GuestFault {
+    fn vector(self) -> u8 { match self { Self::DeviceNotAvailable => 7 } }
+    fn error_code(self) -> Option<u32> { match self { Self::DeviceNotAvailable => None } }
+}
+
+struct Cpu {
     pub state: CpuState,
+    pending_guest_fault: Option<GuestFault>,
     memory: GuestMemory,
     stack_words: Vec<u32>,
     pending_callbacks: Vec<PendingGuestCallbacks>,
@@ -874,6 +886,7 @@ impl Cpu {
         mapped.read_executable_va(mapped.entrypoint_va, 1)?;
         Ok(Self {
             state: CpuState::at_entrypoint(mapped, stack_top),
+            pending_guest_fault: None,
             memory: GuestMemory::new(stack_top, command_line)?,
             stack_words: Vec::new(),
             pending_callbacks: Vec::new(),
@@ -3161,6 +3174,34 @@ impl Cpu {
             &mut CrtState,
         )>,
     ) -> Result<Option<StopReason>, String> {
+        match self.step_inner_unchecked(mapped, dispatch) {
+            Ok(result) => Ok(result),
+            Err(error) => {
+                if let Some(fault) = self.pending_guest_fault.take() {
+                    let fault_eip = self.state.eip;
+                    self.deliver_software_interrupt(
+                        mapped, fault.vector(), fault_eip, false, fault.error_code()
+                    ).map_err(|delivery| format!(
+                        "guest exception #{:02x} at {fault_eip:#010x} could not be delivered: {delivery}; original fault: {error}",
+                        fault.vector()
+                    ))?;
+                    Ok(None)
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    fn step_inner_unchecked(
+        &mut self,
+        mapped: &mut MappedImage,
+        dispatch: Option<(
+            &GuestCallRegistry,
+            &BTreeMap<u32, ImportIdentity>,
+            &mut CrtState,
+        )>,
+    ) -> Result<Option<StopReason>, String> {
         let start = self.state.eip;
         let mut cursor = start;
         self.active_segment_override = None;
@@ -4007,7 +4048,8 @@ impl Cpu {
                 // The current bootstrap runtime surfaces architectural faults
                 // as errors; do not mutate FPU state or advance EIP on this path.
                 if self.cr0 & ((1 << 2) | (1 << 3)) != 0 {
-                    return Err(format!("x87 instruction would raise #NM at {start:#010x} (CR0={:#010x})", self.cr0));
+                    self.pending_guest_fault = Some(GuestFault::DeviceNotAvailable);
+                    return Err(format!("x87 instruction raised #NM at {start:#010x} (CR0={:#010x})", self.cr0));
                 }
                 let end = self.exec_fpu(mapped, opcode, next, fs_override, start, address_override)?;
                 self.state.eip = end;
