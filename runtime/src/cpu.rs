@@ -3917,6 +3917,12 @@ impl Cpu {
                 self.state.eip = next;
             }
             0xd8..=0xdf => {
+                // x87 instructions raise #NM when CR0.EM or CR0.TS is set.
+                // The current bootstrap runtime surfaces architectural faults
+                // as errors; do not mutate FPU state or advance EIP on this path.
+                if self.cr0 & ((1 << 2) | (1 << 3)) != 0 {
+                    return Err(format!("x87 instruction would raise #NM at {start:#010x} (CR0={:#010x})", self.cr0));
+                }
                 let end = self.exec_fpu(mapped, opcode, next, fs_override, start, address_override)?;
                 self.state.eip = end;
             }
@@ -9560,6 +9566,28 @@ mod tests {
         cpu.cr0 |= 1 << 3;
         assert!(cpu.step(&mut mapped).unwrap_err().contains("#GP"));
         assert_ne!(cpu.cr0 & (1 << 3), 0);
+    }
+
+    #[test]
+    fn x87_instruction_raises_nm_when_cr0_ts_is_set() {
+        let mut mapped = image(&[0xd9, 0xe8]); // fld1
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cr0 |= 1 << 3;
+        let before = cpu.fpu.clone();
+        assert!(cpu.step(&mut mapped).unwrap_err().contains("#NM"));
+        assert_eq!(cpu.fpu, before);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+    }
+
+    #[test]
+    fn x87_instruction_raises_nm_when_cr0_em_is_set() {
+        let mut mapped = image(&[0xd9, 0xe8]); // fld1
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cr0 |= 1 << 2;
+        let before = cpu.fpu.clone();
+        assert!(cpu.step(&mut mapped).unwrap_err().contains("#NM"));
+        assert_eq!(cpu.fpu, before);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
     }
 
     #[test]
