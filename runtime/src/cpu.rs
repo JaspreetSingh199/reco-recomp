@@ -2951,6 +2951,9 @@ impl Cpu {
                             } else {
                                 let dividend = dividend as i32;
                                 let divisor = i32::from(divisor_raw as i16);
+                                if dividend == i32::MIN && divisor == -1 {
+                                    return Err(format!("signed divide overflow at {start:#010x}"));
+                                }
                                 let quotient = dividend / divisor;
                                 let remainder = dividend % divisor;
                                 if !(-32768..=32767).contains(&quotient) {
@@ -6403,7 +6406,7 @@ mod tests {
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.eax = 0xaaaa_1000;
-        cpu.state.ecx = 0xbbbb_0004;
+        cpu.state.ecx = 0xbbbb_0003;
         cpu.state.edx = 0xcccc_8000;
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
