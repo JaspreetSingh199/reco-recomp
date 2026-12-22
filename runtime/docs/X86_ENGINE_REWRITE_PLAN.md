@@ -1004,3 +1004,28 @@ Delta: +1 completed x87 integration task (CR0.EM/TS #NM gating); planned +1; rem
 | **Overall** | **44** | **57** | **13** |
 
 Delta: +1 completed integer/system correctness task (LMSW PE semantics); planned +1, remaining **13 → 13**. Not an ISA compatibility percentage.
+
+
+## Implementation update — LGDT / LIDT descriptor-table loads (2026-12-23)
+
+- Implemented 0F 01 /2 LGDT and /3 LIDT for memory pseudo-descriptors.
+- Both instructions enforce CPL 0 and reject register ModRM forms.
+- Default 32-bit operand-size form reads a 16-bit limit plus 32-bit base (6 bytes).
+- Operand-size override reads a 16-bit limit plus 24-bit base (5 bytes).
+- Updates GDTR or IDTR only after all pseudo-descriptor fields have been read.
+- Added tests for both 32-bit table loads, 16-bit LGDT layout, and nonzero-CPL rejection.
+
+### Limits
+- Privilege violations still return host-side #GP-style errors; guest IDT exception delivery is not implemented.
+- This does not implement task switching, gate transfers or full descriptor-fault semantics.
+
+### Progress (stable small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 24 | 29 | 5 |
+| x87 tracked subset | 12 | 12 | 0 |
+| Integer/system coverage | 7 | 11 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **44** | **57** | **13** |
+
+Delta: +1 completed system-instruction task (LGDT/LIDT); planned +1, remaining **13 → 13**. Checklist is not ISA compatibility.
