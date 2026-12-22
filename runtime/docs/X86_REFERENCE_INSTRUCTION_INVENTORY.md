@@ -280,3 +280,8 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - Supports 16-/32-bit offset width, selector validation through `load_segment`, and destination register update.
 - Tests: `lfs_and_lgs_load_offset_and_segment_selector`, `lss_loads_stack_pointer_and_stack_segment_from_far_pointer`.
 - Remaining protected-mode gaps include LDTR/LDT, call/task gates, TSS and privilege stack transitions, and architecturally delivered exceptions.
+
+## Twenty-fifth handler-to-Rust comparison slice — 16-bit SGDT / SIDT layout
+
+- SGDT/SIDT now store the legacy 16-bit operand-size pseudo-descriptor as a 16-bit limit and 24-bit base (5 bytes); default 32-bit operand size remains 6 bytes.
+- Added `sgdt_sidt_store_24_bit_base_with_operand_override` to assert exact bytes for both table registers.
