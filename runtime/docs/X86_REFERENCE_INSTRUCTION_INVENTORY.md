@@ -371,3 +371,12 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - Both rejected writes preserve CR0 and EIP.
 - Tests: `mov_cr0_rejects_paging_without_protected_mode`, `mov_cr0_rejects_unimplemented_paging_transition`.
 - Paging implementation remains out of scope for this handler slice: page tables, permissions, #PF, PAE and TLB are still missing.
+
+## Thirty-fifth handler-to-Rust comparison slice — IDT software INT and IRET
+
+- Added 32-bit IDT interrupt/trap gate lookup, IDTR limit, present and software gate-DPL checks.
+- INT3 (CC) and INT imm8 (CD ib) now enter same-privilege 32-bit gates.
+- Interrupt gate clears IF; both gate types clear TF/RF. Frame pushes EFLAGS, CS dword slot, return EIP.
+- IRET (CF) restores same-privilege 16-/32-bit EIP, CS and EFLAGS; 32-bit form consumes a full dword CS slot.
+- Tests: `int3_delivers_through_present_32_bit_interrupt_gate_and_iret_returns`, `software_interrupt_rejects_gate_dpl_violation`.
+- Not covered: CPU fault routing/error codes, ring transitions/TSS stack switch, task/call gates, outer-privilege IRET, paging/#PF and external interrupt arbitration.
