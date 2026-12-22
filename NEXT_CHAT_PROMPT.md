@@ -6539,3 +6539,56 @@ Upload the complete newest `~/recoil-intro-to-menu-*/` output directory as an ar
 5. Inspect the PPM itself and correlate it with manager state. A non-black framebuffer is not sufficient.
 
 Do not increase the budget again automatically. If the new trace still spends its time in the same path, use the recorded caller/return and stack evidence to inspect the exact retail instructions and relevant object/global writes. Make the smallest evidence-backed runtime correction. No CI until 2027-01-01; never touch `main`; preserve local changes. This update and runner commit were made through the GitHub connector; the assistant did not run the build, tests, or guest probe locally.
+
+
+## 10M intro-run result and manager callback trace — 2026-12-22
+
+User supplied recoil-intro-to-menu-20261222-184936.tar.gz.
+
+### Run facts
+
+- Branch runtime/v0-bootstrap; captured Git status was clean and aligned with origin.
+- Preflight passed. Recoil.exe SHA-256: 22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0.
+- MFC42 SHA-256: f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1.
+- MSVCP50 selected from ~/Development/recoil-recomp/game/MSVCP50.DLL, SHA-256 91cd76f9fa3b25008decb12c005c194bdf66c8d6526a954de7051bec9aae462a.
+- Selected MSVCRT SHA-256: e390b0529fb9ee1214bb68302a4658b578134d92ab76bc5eb48f3badd843d210. This differs from the known REDIST retail hash e11e3ede579dddca1f8b7507d51f4ec13bcb419b1ab9b6e993fb7acfe5200553; verify provenance before treating it as the exact retail CRT.
+- Build exit 0; probe exit 0; guest instruction budget exhausted at 10,000,000 instructions.
+- Final EIP 0x00442d3d, EAX 1, ESP 0x7fffef04, EBP 0x7fffef40.
+- Native attach succeeded for MSVCRT, MFC42, MSVCP50, and messages.dll. InitApplication and InitInstance executed; default screen/window class initialisation succeeded.
+- Primary DirectDraw surface 1024x768x16 exists. The captured PPM was inspected: it is still the red Recoil / Zipper Interactive / EA retail splash, not the menu.
+- No AVI open / animation-gate / candidate enqueue / menu acceptance evidence appears in this run.
+
+### Confirmed retail loop from the uploaded Recoil.exe
+
+Disassembly around 0x00442d00 shows:
+- 0x00442d37 loads an indirect function pointer from 0x004cc64c.
+- 0x00442d49 calls that function pointer with a pointer to manager+0x34 and four zero arguments.
+- 0x00442d4b tests EAX; on nonzero, it calls the manager vtable callback at slot +0x64 (0x00442d53).
+- 0x00442d56 tests callback EAX; nonzero loops back to 0x00442d3d.
+- When the first call returns zero, 0x00442d72 calls 0x0048ae70 with ECX=-1. That function reads global 0x0056aa28 and returns zero immediately when it is null (also observed in the earlier trace).
+- 0x00442d7c calls 0x00443140 with manager in ECX; later code continues the manager update.
+
+Trace counts: 0x00442d3d 197,134; 0x00442d72 197,126; 0x00442d7c, 0x00442d83, 0x00442d91, 0x00442d9b, and 0x00442fbc about 197,126; 0x0048ae70 197,126; 0x00443140 197,127. This confirms the repeating manager path. It does not prove DirectPlay is the root cause or justify forcing 0x0056aa28. The prior CF_TRANSFER filtered excerpt was empty even though EIP trace counts were present; do not infer absence of calls from that empty excerpt.
+
+### Diagnostic changes made after inspecting this run
+
+- Commit b5a59a9f07be890da1506dbe37230b3cbea46da8 [skip ci]: added opt-in RECOIL_MANAGER_TRACE=1 snapshots in runtime/src/cpu.rs at 0x00442d3d, 0x00442d49, 0x00442d4b, 0x00442d53, 0x00442d56, 0x00442d72, 0x00442d7c, and 0x00442d81. Logs the indirect function pointer from 0x004cc64c, manager vtable slot +0x64, registers, stack arguments, manager event/pending fields, and global 0x0056aa28. It emits the first 12 occurrences and then every 50,000 occurrences per watched address.
+- Commit 0769be8cb4afcc96444b4a8f79d88207935d9e84 [skip ci]: enables RECOIL_MANAGER_TRACE=1 in the runner and adds those records to 03-analysis.txt.
+- Both changes are diagnostics only; no runtime compatibility behaviour or game state is modified.
+
+### Next test and investigation
+
+Run in Fish:
+
+    cd ~/Desktop/HW/reco-recomp
+    git pull --ff-only origin runtime/v0-bootstrap
+    fish runtime/tools/recoil_intro_to_menu.fish
+
+Inspect MANAGER_CALLBACK_TRACE:
+1. Resolve the function pointer loaded from 0x004cc64c against the actual IAT/import identity and determine its return value.
+2. Identify the manager vtable +0x64 target and its return EAX at 0x00442d56. The first loop branch depends on this return; do not assume it is a DirectPlay callback.
+3. Compare early and periodic records for changes to manager +0xd0, +0xc4, pending count, and global 0x0056aa28.
+4. Continue from the first evidenced missing dependency. Do not patch globals or synthesize an event/screen transition.
+5. Verify MSVCRT provenance/hash; the latest selected file differs from the known REDIST DLL hash.
+
+No CI was triggered. No local test/build/probe was run by the assistant. No main or retail files were modified. The splash PPM is evidence of the current visible state; menu/gameplay remains unverified.
