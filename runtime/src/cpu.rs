@@ -9834,8 +9834,9 @@ mod tests {
         let fault_eip = mapped.entrypoint_va;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eip, target);
-        assert_eq!(cpu.state.esp, old_esp - 12);
-        assert_eq!(cpu.memory.read_u32(old_esp - 4).unwrap(), fault_eip);
+        assert_eq!(cpu.state.esp, old_esp - 16);
+        assert_eq!(cpu.memory.read_u32(old_esp - 4).unwrap(), 0); // #GP(0)
+        assert_eq!(cpu.memory.read_u32(old_esp - 8).unwrap(), fault_eip);
     }
 
     #[test]
