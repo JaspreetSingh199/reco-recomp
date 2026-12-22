@@ -175,10 +175,11 @@ else
         cd "$RUNTIME"
         echo "Starting bounded probe at "(date --iso-8601=seconds)
         echo "No CI is invoked. This is a local cargo run."
+        echo "Targeted Recoil EIP and MFC callback tracing are enabled."
         echo "Command:"
         echo "cargo run --release -- boot-probe $GAME --max-steps 1000000 --module mfc42.dll=$MFC --module msvcrt.dll=$CRT"
         echo
-        timeout 20m cargo run --release -- boot-probe "$GAME" \
+        env RECOIL_EIP_TRACE=1 RECOIL_MFC_TRACE=1 timeout 20m cargo run --release -- boot-probe "$GAME" \
             --max-steps 1000000 \
             --module "mfc42.dll=$MFC" \
             --module "msvcrt.dll=$CRT"
