@@ -3421,20 +3421,32 @@ impl Cpu {
                 );
             }
             0xc9 => {
-                let old_ebp = self.state.ebp;
-                let saved_ebp = self.memory.read_u32(old_ebp)?;
-                let new_esp = old_ebp.checked_add(4).ok_or("ESP overflow")?;
-                let stack_end = self.memory.stack_base + self.memory.stack.len() as u32;
-                if new_esp < self.memory.stack_base || new_esp > stack_end {
-                    return Err(format!(
-                        "LEAVE leaves guest stack region at {new_esp:#010x}"
-                    ));
+                if operand_override {
+                    self.state.esp = (self.state.esp & 0xffff_0000) | u32::from(self.read_reg16(5));
+                    let value = self.pop16()?;
+                    self.write_reg16(5, value);
+                } else {
+                    let old_ebp = self.state.ebp;
+                    let saved_ebp = self.memory.read_u32(old_ebp)?;
+                    let new_esp = old_ebp.checked_add(4).ok_or("ESP overflow")?;
+                    let stack_end = self.memory.stack_base + self.memory.stack.len() as u32;
+                    if new_esp < self.memory.stack_base || new_esp > stack_end {
+                        return Err(format!("LEAVE leaves guest stack region at {new_esp:#010x}"));
+                    }
+                    self.state.ebp = saved_ebp;
+                    self.state.esp = new_esp;
                 }
-                self.state.ebp = saved_ebp;
-                self.state.esp = new_esp;
                 self.state.eip = next;
             }
             0xc3 => {
+                if operand_override {
+                    let return_ip = self.pop16()?;
+                    let target = self.cs_base.checked_add(u32::from(return_ip)).ok_or("RET target overflow")?;
+                    mapped.read_executable_va(target, 1)?;
+                    let esp_before = self.state.esp.wrapping_sub(2);
+                    self.state.eip = target;
+                    self.trace_control_transfer("ret16", start, target, esp_before, self.state.esp, None, Some(target));
+                } else {
                 let return_address = self.memory.read_u32(self.state.esp)?;
                 let esp_before = self.state.esp;
                 if return_address == GUEST_CALL_RETURN_SENTINEL {
@@ -3469,9 +3481,17 @@ impl Cpu {
                         Some(return_address),
                     );
                 }
+                }
             }
             0xc2 => {
                 let pop_bytes = self.fetch_u16(mapped, next)?;
+                if operand_override {
+                    let return_ip = self.pop16()?;
+                    self.adjust_esp(i32::from(pop_bytes))?;
+                    let target = self.cs_base.checked_add(u32::from(return_ip)).ok_or("RET target overflow")?;
+                    mapped.read_executable_va(target, 1)?;
+                    self.state.eip = target;
+                } else {
                 let return_address = self.memory.read_u32(self.state.esp)?;
                 let esp_before = self.state.esp;
                 if return_address == GUEST_CALL_RETURN_SENTINEL {
@@ -3507,6 +3527,7 @@ impl Cpu {
                         None,
                         Some(return_address),
                     );
+                }
                 }
             }
             0xe0..=0xe3 => {
@@ -3761,14 +3782,15 @@ impl Cpu {
                     }
                     0x80..=0x8f => {
                         let displacement_address = next.checked_add(1).ok_or("EIP overflow")?;
-                        let displacement = self.fetch_u32(mapped, displacement_address)? as i32;
-                        let fallthrough =
-                            displacement_address.checked_add(4).ok_or("EIP overflow")?;
+                        let (displacement, fallthrough) = if operand_override {
+                            (self.fetch_u16(mapped, displacement_address)? as i16 as i32,
+                             displacement_address.checked_add(2).ok_or("EIP overflow")?)
+                        } else {
+                            (self.fetch_u32(mapped, displacement_address)? as i32,
+                             displacement_address.checked_add(4).ok_or("EIP overflow")?)
+                        };
                         let target = if self.condition(second & 0x0f) {
-                            u32::try_from(i64::from(fallthrough) + i64::from(displacement))
-                                .map_err(|_| {
-                                    "near conditional branch target outside PE32 address space"
-                                })?
+                            self.near_target(fallthrough, displacement, operand_override)?
                         } else {
                             fallthrough
                         };
