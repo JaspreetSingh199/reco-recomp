@@ -1102,3 +1102,37 @@ Delta: +1 completed system-instruction task (MOV control-register transfers); pl
 | **Overall** | **48** | **61** | **13** |
 
 Delta: +1 completed control-register correctness task; planned +1, remaining **13 → 13**. The remaining count is unchanged because this checklist tracks additional scoped work items as they are made explicit.
+
+
+## Implementation update — IDT software interrupts and IRET (2026-12-23)
+
+### Implemented
+- Added 32-bit IDT interrupt/trap gate lookup with IDTR limit validation.
+- Added gate-present validation and software-INT DPL validation.
+- Added INT3 (CC) and INT imm8 (CD ib) dispatch through the IDT.
+- Builds the same-privilege 32-bit interrupt frame (EFLAGS, CS slot, return EIP), loads the target code segment, clears TF/RF, and clears IF for interrupt gates (not trap gates).
+- Added IRET (CF) for same-privilege 16-/32-bit frames, restoring EIP, CS and EFLAGS. 32-bit IRET consumes the full 32-bit CS stack slot.
+- Added tests for INT3 -> interrupt gate -> IRET round trip and software interrupt gate-DPL rejection.
+
+### Scope boundary / not yet implemented
+This is a first same-privilege software-interrupt slice, not complete architectural exception delivery:
+- No CPU-generated #DE/#UD/#GP/#SS/#NP/#PF/#NM routing yet; existing instruction faults still return host errors.
+- No privilege-level change, TSS stack switch, copied parameter words, task gate, call gate or hardware task switch.
+- No error-code frame injection, double-fault/triple-fault handling, interrupt shadow or external interrupt arbitration.
+- IRET privilege return to an outer ring is not implemented.
+- Paging/page-table walk, page permissions and #PF delivery remain absent.
+- No executable pinned-reference differential runner yet.
+
+### Progress (small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 24 | 29 | 5 |
+| x87 tracked subset | 12 | 12 | 0 |
+| Integer/system coverage | 11 | 15 | 4 |
+| Guest exception delivery | 1 | 5 | 4 |
+| Task/gate transitions | 0 | 4 | 4 |
+| Paging | 0 | 4 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **49** | **74** | **25** |
+
+Delta: +1 completed exception-delivery task; +13 planned tasks were explicitly added to expose the previously untracked exception/task-gate/paging scope. Remaining **13 → 25**. This is a more honest scope count, not a regression in implementation and not an ISA compatibility percentage.
