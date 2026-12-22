@@ -1,62 +1,93 @@
-# Recoil Upscaled Texture Replacement — Initial Scope
+# Recoil Runtime Texture Replacement R&D
 
-Status: first modding milestone specification. No installer or runtime texture override is implemented yet.
+Status: research only. No installer, package manager, or runtime replacement hook is being implemented in this workstream yet.
 
-## Goal
+## Objective
 
-The first user-facing mod feature is deliberately narrow:
+When the recomp is playable, a user should be able to replace an existing game texture with an upscaled version **while the game is running**. The initial scope is texture replacement only.
 
-**Let a player replace existing Recoil textures with higher-resolution versions, and see those replacements in-game.**
+This is not a retail texture-pack rebuilding project. Do not make the user rebuild `textureN.zbd` / `rtextureN.zbd` for the intended recomp workflow unless research shows the runtime cannot reasonably support an override layer.
 
-Do not build a general mod platform first. No map/world editing, model replacement, animation, audio, scripts, native plugins, executable patches, dependency manager, or broad load-order UI in this milestone.
+## Desired runtime behavior
 
-## User workflow
+- The original retail assets remain immutable.
+- The runtime resolves the original logical texture identity as it does today.
+- An optional override source is checked for a replacement of that identity.
+- If a valid override exists, decode/upload it using the recomp renderer's texture path.
+- If no override exists or it fails validation, fall back to the original retail texture without breaking the game.
+- Replacement should be possible while running: define whether this means reload on file change, an explicit in-game reload command, or a dev UI action. Research the least invasive reliable option.
+- Keep the texture identity/material association stable; replacement changes pixel content and resolution, not which material references the texture.
 
-1. Start from a user-owned retail Recoil installation and identify the texture pack actually selected by the active renderer.
-2. Extract/convert the chosen source texture using the existing Recoil/zStudio tooling where possible.
-3. Upscale and edit the texture while preserving its original logical identity, dimensions metadata, alpha/transparency semantics and intended material association.
-4. Rebuild the correct retail-compatible texture archive using the matching tool/version.
-5. Install the replacement into a separate disposable game profile, never over the original game.
-6. Launch through the runtime and log the exact texture pack path selected.
-7. Confirm the upscaled texture is visibly rendered in-game.
-8. Restore the original profile cleanly by disabling/removing the replacement.
+## R&D questions to answer
 
-## First package format
+1. Where does the retail asset pipeline map material/texture names to ZBD pack members and texture codes?
+2. Which exact function/data structure becomes the stable logical texture key in the recomp renderer?
+3. At what point are decoded pixels cached, uploaded, and referenced by materials?
+4. Can a texture resource be replaced safely after upload? Which GPU resources, descriptors, dimensions, mip levels and material bindings need refresh?
+5. What happens when the replacement has a different resolution? Check UV assumptions, sampler state, atlas/packed layout assumptions and any hard-coded dimensions.
+6. Which source formats should the override accept first? Prefer a simple lossless format (PNG) for user-authored upscaled images, decoded to the renderer's canonical format.
+7. How should alpha, color space, channel order, filtering and mipmap generation be handled?
+8. How should the runtime detect updates while running without polling every frame? Consider explicit reload first, then file-watch support.
+9. What is the deterministic fallback if an override is missing, malformed, too large, or incompatible?
+10. How can a test prove the override was selected and actually changed rendered pixels?
 
-Keep the initial package minimal:
-- one manifest identifying the target retail release;
-- one or more replacement texture assets, each mapped to an existing logical texture identity;
-- the compiled replacement texture pack(s) required by the selected renderer;
-- SHA-256 hashes for every packaged file.
+## Proposed narrow architecture to investigate
 
-For the first proof, prefer a complete rebuilt texture pack over runtime member-level injection. This follows the already-demonstrated whole-ZBD replacement model and avoids inventing a new archive hook before the retail loader is understood.
+```text
+Retail ZBD / material references
+          |
+          v
+Stable logical texture key
+          |
+          v
+Texture resolver
+     /           \
+override found   no override
+   |                |
+   v                v
+decode PNG       decode retail
+   \                /
+    v              v
+ canonical renderer texture
+          |
+          v
+ GPU upload / material binding
+          |
+          v
+ in-game render
+```
 
-## Upscaling constraints
+Keep the override resolver separate from archive parsing and GPU upload. It should answer only: "Is there a valid replacement for this logical texture key?" The existing asset pipeline remains responsible for original retail decoding; the renderer remains responsible for GPU resource lifetime.
 
-- Preserve alpha/transparency and color-space behavior; do not flatten transparent textures.
-- Preserve texture identity and material/name mapping.
-- Preserve aspect ratio and avoid changing UV assumptions.
-- Keep original and upscaled source files separately so the user can revert or regenerate.
-- Avoid assuming every texture uses the same pixel format. Recoil packs include multiple encodings and alpha layouts; use format-aware conversion.
-- Verify the pack selected by the target renderer. Replacing an inactive `textureN.zbd`/ `rtextureN.zbd` is not a successful test.
-- Resolution increases should be explicit and bounded; report source and output dimensions.
-- Do not silently resample UI assets or tiny masks with the same filter used for diffuse artwork. Use per-asset review.
+## Upscaled image constraints
 
-## Retail vs recomp output
+- Preserve logical texture identity and material mapping.
+- Preserve aspect ratio unless research proves the texture is an atlas or fixed-layout resource with a different rule.
+- Preserve alpha/transparency semantics and color-space behavior.
+- Do not assume all original textures share one encoding. Existing research found multiple retail encodings, including RGB565, RGB565+alpha, palette-indexed RGB565 and L8+alpha.
+- Prefer PNG as the initial editable override source; retain original files and metadata for revert.
+- Use high-quality upscaling appropriate to the asset: pixel art/UI/masks should not automatically use the same filter as photographic/diffuse textures.
+- Treat resolution increases as a renderer capability question, not a retail ZBD format constraint. Confirm max dimensions, VRAM use, mipmaps and texture-coordinate behavior.
+- Avoid changing filtering or material parameters as part of a texture-only replacement unless needed to preserve the original visual intent.
 
-The initial goal is **retail-compatible upscaled replacement packs**. Recomp-only high-resolution GPU assets are a later optimization, not a requirement for the first milestone. Do not create a parallel modern texture format until the renderer has a stable asset/capability contract.
+## Runtime reload semantics
 
-## Acceptance test
+Research two stages separately:
 
-The first milestone is complete only when:
-- a user-created upscaled replacement is packaged;
-- its target and payload hashes validate;
-- it is staged into a separate profile;
-- runtime diagnostics prove the game opened the intended replacement pack;
-- a screenshot/frame proves the replacement texture appears in-game;
-- disabling the mod restores the unmodified base texture.
+**Stage A — startup override:** resolve override files when the game loads textures. This is the minimum viable proof and avoids GPU lifetime hazards.
 
-## Explicitly deferred
+**Stage B — live replacement:** while the game is running, explicitly reload a selected texture or reload overrides. The implementation must safely replace GPU resources and update all references, or use stable indirection/handles so materials see the new resource. Do not destroy a texture still referenced by an in-flight frame; use the renderer's existing deferred destruction/fence mechanism.
 
-All other content types and general mod-platform features are deferred. Keep the manifest extensible, but do not implement abstractions that are not needed for this texture-only workflow.
+File watching is optional and should come after explicit reload works. Avoid per-frame filesystem polling.
 
+## Research deliverables
+
+- Trace document with actual source files/functions and data flow from ZBD member to material binding.
+- Proposed logical texture key and override directory naming convention, grounded in existing identifiers.
+- Renderer resource-lifetime analysis for replacing an uploaded texture.
+- Small prototype/test plan proving an override changes rendered output.
+- Compatibility matrix for alpha, format, dimensions, mipmaps and renderer backend.
+
+## Out of scope
+
+No general mod manager, package dependency graph, script/native plugin system, map/model/audio/animation replacement, retail ZBD pack rebuilding, executable patching, or public mod distribution platform in this R&D phase.
