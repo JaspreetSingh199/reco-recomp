@@ -938,3 +938,25 @@ LDTR full-width limit is included in the aggregate completed count. Delta for th
 | **Overall** | **41** | **54** | **13** |
 
 Delta: +2 completed small tasks (LAR/LSL and VERR/VERW); integer/system planned +2 and complete +2, remaining **4 → 4**; overall remaining **13 → 13**. This is checklist progress, not x86 compatibility.
+
+
+## Implementation update — CLTS (2026-12-22)
+
+- Implemented 0F 06 CLTS: clears CR0.TS (bit 3).
+- Enforces CPL 0; nonzero CPL returns the existing #GP-style runtime error without changing CR0.
+- Advances EIP after successful execution.
+- Added ring-0 success and nonzero-CPL rejection regression tests.
+
+### Limits
+- CLTS only updates the modeled CR0.TS bit. It does not yet connect task-switched state to x87/MMX/SSE #NM delivery, and the runtime still reports privilege faults as errors rather than guest exception events.
+
+### Progress (stable small-task checklist; not ISA compatibility)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 24 | 29 | 5 |
+| x87 tracked subset | 11 | 11 | 0 |
+| Integer/system coverage | 6 | 10 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **42** | **55** | **13** |
+
+Delta: +1 completed integer/system task (CLTS); planned +1, remaining **13 → 13**. This is checklist progress, not ISA compatibility.
