@@ -373,3 +373,32 @@ This is an evidence-based implementation tracker, not a claim of full 80386 comp
 - x87: true 80-bit storage/arithmetic, complete D8–DF form matrix, exact exception masks/traps and deferred exceptions, BCD/integer conversion edge cases, environment/state save/restore, FCOMI/FUCOMI and conditional moves.
 - Integer/system: full inventory-to-handler audit, system/descriptor instruction semantics and privilege faults, undocumented/undefined behaviour policy, prefix/address-size completeness.
 - Differential testing: reference-side executable adapter, stable state serialization, compare all GPRs/EIP/EFLAGS/segments/FPU/memory/stack, reproducible mismatch minimization.
+
+
+## Implementation update — descriptor-table instructions and segment checks (2026-12-22)
+
+### CPU descriptor-table state
+- Added GDTR and IDTR state to the CPU, initialized to zeroed pseudo-descriptors.
+- Added CR0 model initialized to PE|ET|PG (`0x80000011`) for the current flat protected-mode guest environment.
+- Implemented `0F 01 /0` SGDT and `0F 01 /1` SIDT memory forms.
+- Implemented `0F 01 /4` SMSW register/memory form using the low CR0 word.
+- LGDT, LIDT, LMSW and INVLPG are rejected with explicit privileged-operation/#GP diagnostics in this user-mode guest runtime. They are not silently emulated.
+- Tests: SGDT/SIDT six-byte layout, LGDT fail-closed behaviour, SMSW CR0 value.
+
+### Segment selector validation
+- Added reusable validation for null selectors, present bit, system-vs-code/data descriptors, stack writable-data requirements, RPL/DPL/CPL checks, readable code data loads, and conforming/non-conforming code rules.
+- Added tests covering null selectors, SS privilege equality, ring-3 data and code loads, and invalid code loads.
+- **Still not connected to architectural segment-register state or memory access.** No selector/cache load instructions, hidden descriptor caches, segment-limit checks, default segment selection, far transfers or precise exception delivery.
+
+### Progress tracker revision
+Task-based progress only; not total opcode coverage.
+
+| Workstream | Completed | Planned | Progress |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 4 | 10 | 40% |
+| x87 fidelity | 4 | 10 | 40% |
+| Integer/system coverage audit | 1 | 6 | 17% |
+| Differential testing | 1 | 5 | 20% |
+| **Overall** | **10** | **31** | **32%** |
+
+The integer/system count reflects one small system-instruction slice (SMSW); SGDT/SIDT are counted under descriptor/segmentation. This is not a claim of broad system-opcode coverage.
