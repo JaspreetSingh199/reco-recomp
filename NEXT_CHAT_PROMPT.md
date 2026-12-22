@@ -7163,3 +7163,13 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 
 - The live implementation plan also contains an LMSW integer/system task committed during concurrent branch work. Use the reconciled counts: segmentation 24/29 (5 left), x87 11/11 (0), integer/system 3/7 (4), differential 1/5 (4), overall 39/52 (13 left). This preserves the aggregate and avoids double-counting the LDTR item across category rows.
 - LDTR limit implementation remains commit `778faf4d`; source and test verified by fresh fetch.
+
+### LAR / LSL / VERR / VERW descriptor-query implementation — 2026-12-22
+
+- Implemented 0F 02 LAR and 0F 03 LSL (register/memory selector source). LAR returns access rights/flags; LSL returns effective descriptor limit. Successful query sets ZF; invalid/inaccessible selector clears ZF and preserves destination.
+- Implemented 0F 00 /4 VERR and /5 VERW. VERR checks present readable code/data descriptors and privilege; VERW checks present writable data descriptors.
+- Added tests: `lar_lsl_load_access_rights_and_effective_limit_from_gdt`, `lar_lsl_clear_zf_and_preserve_destination_for_inaccessible_selector`, `verr_accepts_readable_data_segment_and_verw_requires_writable_data`, `verr_verw_clear_zf_for_inaccessible_and_read_only_selectors`.
+- Commits: `8be558a5` (LAR/LSL); `3680f4ab` (VERR/VERW).
+- Limits: LAR/LSL system descriptor whitelist is bounded, not the complete architectural descriptor matrix; conforming-code and unusual system descriptor rules require reference differential checks. Precise #GP/#NP/#SS delivery is still absent.
+- Updated checklist: segmentation 24/29 (5 left), x87 tracked subset 11/11 (0 left), integer/system 5/9 (4 left), differential 1/5 (4 left), overall 41/54 (13 left, 76%). Delta +2 completed, +2 planned; remaining 13 → 13.
+- No Cargo fmt/test/build run; no CI triggered. Tests committed but unverified. Continue with remaining system instructions, task switching/gates and executable differential harness. Preserve the Rust interpreter architecture.
