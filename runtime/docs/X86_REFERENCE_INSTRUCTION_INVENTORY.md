@@ -308,3 +308,10 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - Changed cached LDTR limit to u32 and retained the full effective descriptor limit including granularity expansion.
 - LDT selector bounds checks now compare against the full 32-bit limit.
 - Added `lldt_preserves_granular_20_bit_limit` for an effective limit above 64 KiB.
+
+## Twenty-eighth handler-to-Rust comparison slice — LMSW
+
+- Implemented 0F 01 /6 LMSW for register and memory source operands.
+- CPL0 check; updates CR0[3:1], preserves other CR0 bits and cannot clear PE once set.
+- Tests: `lmsw_updates_cr0_protection_bits_without_clearing_pe`, `lmsw_memory_operand_updates_cr0`.
+- LGDT/LIDT, CLTS, INVLPG, paging and precise guest privilege exceptions remain open.
