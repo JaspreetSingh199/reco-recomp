@@ -179,3 +179,12 @@ Started the rewrite in the existing CPU implementation while preserving the curr
 - Tests, formatting and build have **not** been run in this session; GitHub file editing/fetching was available, but no local Rust execution environment was used. Do not report this batch as passing.
 - The EIP expectation in the second regression test was corrected to account for the exact encoded instruction lengths.
 - Next: inspect all operand-size-sensitive opcode families and build the initial coverage matrix. Then run `cargo fmt --check`, focused tests and `cargo test` locally when the working checkout is available, with CI still disabled.
+
+
+## Pinned reference inventory — 2026-12-22
+
+The reference has now been pinned to `sp00nznet/pcrecomp` commit `5c61db4c98cded9c79acb5ff98dea9b907527f4b`. Its `tools/lift/lift32.py` blob is `3ace1080ea9fb9a77ea353264b6f0e3b786dde8b`; its MIT licence was inspected.
+
+A separate inventory was added at `runtime/docs/X86_REFERENCE_INSTRUCTION_INVENTORY.md`. It contains 145 distinct mnemonic names detected in explicit mnemonic-equality dispatch conditions, grouped by family and sorted. This is not yet a verified 1:1 semantic coverage result: mention in a dispatch condition does not prove all operand forms are implemented, and generic/helper paths may cover more.
+
+Next work is to inspect each reference handler and compare operand forms and observable effects against Rust. Keep status unverified until the corresponding Rust tests pass. The reference lifter's generated-C/global-register model remains out of scope; only instruction behaviour and validation ideas are being ported.
