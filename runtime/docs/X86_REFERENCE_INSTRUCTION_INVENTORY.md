@@ -195,3 +195,12 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - Unsupported ES/CS/SS/GS override prefixes fail closed instead of silently falling back to DS.
 - Tests: `push_and_pop16_obey_ss_segment_limit`, `unsupported_segment_override_is_not_silently_ignored`.
 - Remaining direct stack reads (32-bit POP/POPA/LEAVE/RET), CS fetch checks, non-flat SS semantics, full override and 16-bit addressing remain open.
+
+## Fifteenth handler-to-Rust comparison slice — CS fetch and SS stack reads
+
+- 8/16/32-bit instruction fetch helpers now validate CS cache execute permission and segment limit.
+- Added SS-checked 32-bit pop helper; routed POP register and POPA/POPAD forms through SS checks.
+- LEAVE saved-EBP read now checks SS.
+- Near RET and RET imm use SS-checked return-address reads and CS-checked return-target fetch.
+- Test: `popad_and_ret_imm_use_segment_checked_stack_reads`.
+- Remaining stack/direct accesses require a full grep-based audit. Far transfers, all segment overrides, address-size 67/16-bit addressing, precise guest faults and privilege transitions remain incomplete.
