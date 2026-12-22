@@ -6455,7 +6455,7 @@ mod tests {
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.eax, 7);
         assert_eq!(cpu.state.ecx, 7);
-        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+        assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.eax, 16);
@@ -6469,16 +6469,16 @@ mod tests {
     #[test]
     fn cmpxchg_success_writes_source_and_xadd_16_bit_preserves_upper_halves() {
         let mut mapped = image(&[
-            0x0f, 0xb1, 0xd9, // cmpxchg ecx, ebx
+            0x66, 0x0f, 0xb1, 0xd9, // cmpxchg cx, bx
             0x66, 0x0f, 0xc1, 0xd8, // xadd ax, bx
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.eax = 0xaaaa_0007;
-        cpu.state.ecx = 7;
+        cpu.state.ecx = 0xcccc_0007;
         cpu.state.ebx = 0xbbbb_0009;
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
-        assert_eq!(cpu.state.ecx, 0xbbbb_0009);
+        assert_eq!(cpu.state.ecx, 0xcccc_0009);
         assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);

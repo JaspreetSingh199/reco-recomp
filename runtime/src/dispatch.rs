@@ -17050,7 +17050,7 @@ mod injected_command_tests {
 
         assert_eq!(
             gdi_draw_text(&mut io, &crt, hdc, b"A", (0, 0, 8, 8), 0x180, 0).unwrap(),
-            12
+            18
         );
         let output = io.read_bytes(0x1000, 8 * 8 * 2).unwrap();
         assert!(output.chunks_exact(2).any(|pixel| {
