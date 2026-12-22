@@ -9085,8 +9085,12 @@ impl GuestCallRegistry {
                     let hwnd = crt.paint_contexts.remove(&hdc).unwrap_or(0);
                     crt.gdi_objects.remove(&hdc);
                     hwnd
-                } else if let Some((&first, hwnd)) = crt.paint_contexts.iter().next() {
-                    let hwnd = *hwnd;
+                } else if let Some((first, hwnd)) = crt
+                    .paint_contexts
+                    .iter()
+                    .next()
+                    .map(|(hdc, hwnd)| (*hdc, *hwnd))
+                {
                     crt.paint_contexts.remove(&first);
                     crt.gdi_objects.remove(&first);
                     hwnd
