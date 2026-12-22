@@ -154,3 +154,28 @@ Use deterministic, table-driven tests where possible. Include boundary values: z
 - No CI until 2027-01-01. Use `[skip ci]` on commits.
 - Use Fish shell syntax in user-facing commands.
 - Keep the existing root `NEXT_CHAT_PROMPT.md`; append to it, never replace it.
+
+
+## Implementation log — first semantic batch (2026-12-22)
+
+Started the rewrite in the existing CPU implementation while preserving the current interpreter and runtime boundaries.
+
+### Implemented in `runtime/src/cpu.rs`
+- Added 16-bit stack helpers that write/read exactly two guest bytes and adjust 32-bit ESP by two.
+- Added operand-size override handling (`0x66`) for register PUSH/POP (`50–5F`).
+- Added operand-size override handling for `PUSH imm16` (`66 68 iw`).
+- Added operand-size override handling for `PUSH imm8` (`66 6A ib`), including sign-extension from imm8 to 16 bits.
+- Added operand-size override handling for `MOV r16, imm16` (`66 B8+rw iw`) while preserving the upper 16 bits of the destination register.
+- Added two focused regression tests for these forms, including ESP deltas, exact stack bytes, upper-register preservation and EIP advancement.
+
+### Reference / provenance
+- Inspected the upstream `sp00nznet/recoil-recomp` `LICENSE` at the moving `main` ref. It declares MIT, copyright sp00nz 2026.
+- Inspected upstream `src/runtime/host.c`, `run_lift.py` and `README.md`; these confirm its native32/pcrecomp lifted execution architecture, which remains explicitly out of scope for our runtime.
+- This first batch is an independent Rust semantic implementation; no upstream source code was copied.
+- Upstream source was read from `main`, not yet pinned to a commit. Pin and record the exact reference commit before any future code reuse.
+
+### Validation status
+- The new regression tests are present in source.
+- Tests, formatting and build have **not** been run in this session; GitHub file editing/fetching was available, but no local Rust execution environment was used. Do not report this batch as passing.
+- The EIP expectation in the second regression test was corrected to account for the exact encoded instruction lengths.
+- Next: inspect all operand-size-sensitive opcode families and build the initial coverage matrix. Then run `cargo fmt --check`, focused tests and `cargo test` locally when the working checkout is available, with CI still disabled.
