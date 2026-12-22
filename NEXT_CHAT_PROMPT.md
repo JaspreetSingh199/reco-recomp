@@ -5899,3 +5899,26 @@ This handoff entry records remote source changes only. No local validation or ru
   - `8f58a0ade314479695c01b08900516a2875ffddd` — design status and follow-on milestone order.
 - Next action: configure a fine-grained GitHub token with only repository Issues read/write permission in the private local environment file, verify `RECO_GITHUB_ALLOWED_AUTHOR` is the exact GitHub login, then run the documented `RECO_ONCE=1` poll. This poll should authenticate, list open issues, and exit without dispatching any task. Never paste the token into chat.
 - Only after a clean one-shot poll should a separate harmless connectivity-probe issue be created. The worker remains read-only and is not bubblewrap-confined; no write-capable or OpenCode task is permitted yet.
+
+
+### First live Bessy connectivity probe — 2026-12-22
+
+- Operator corrected the fine-grained PAT repository access to select `reco-recomp` and grant Issues read/write. The next one-shot worker run succeeded.
+- GitHub issue: https://github.com/JaspreetSingh199/reco-recomp/issues/1
+- Task ID: `bessy-probe-0001`
+- Worker posted a claim and a completed JSON report. ChatGPT fetched and inspected both issue comments.
+- Host evidence:
+  - CachyOS/Linux kernel `7.3.8-1-cachyos`, x86_64.
+  - AMD Ryzen 5 5600H with Radeon Graphics, 6 cores / 12 threads.
+  - 15,328 MiB total RAM; 9,871 MiB available at probe time.
+  - NVIDIA GeForce RTX 3050 Laptop GPU, 4,096 MiB VRAM; driver `620.85.02`.
+  - Python `3.14.10`; Git `2.56.1`; Ollama `0.40.22`; OpenCode `v2.5.1`; bubblewrap `0.13.1`.
+  - All seven diagnostic commands returned exit code 0.
+- Reco workspace snapshot:
+  - `/home/jaspreets/Desktop/HW/reco-recomp`
+  - Branch `runtime/v0-bootstrap`
+  - HEAD `6dc9b37951eaf522203e3d9578811fef4f1ec98e`
+  - Clean; status `## runtime/v0-bootstrap...origin/runtime/v0-bootstrap`.
+- Worker report asserts shell was not used, repository was not modified, probe itself did not use network, and Wine prefix was not accessed. Probe duration reported: 1.547 seconds.
+- This is the first verified live relay round trip. It does not establish sandbox isolation: the worker is still not bubblewrap-confined. No write-capable tasks, OpenCode execution, build/test execution, or repository mutation are authorized.
+- Next engineering milestone: implement and test rootless bubblewrap confinement for a dedicated task workspace, with explicit mounts, no network by default, no credentials/home/Wine-prefix exposure, resource/time/output bounds, and fail-closed startup checks. Only after validating the exact sandbox policy should read-only repository investigation tasks be added.
