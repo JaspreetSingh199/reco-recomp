@@ -147,3 +147,11 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - Added 16-bit relative CALL/JMP, near Jcc, RET/RET imm16, LEAVE, and FF-group indirect INC/DEC/CALL/JMP/PUSH forms.
 - Added tests for CS-relative near CALL/RET and near Jcc.
 - This is not far-control-transfer or protected-mode support. Segment selector/descriptor state and validation remain open.
+
+## Ninth handler-to-Rust comparison slice — descriptor/x87/vector groundwork
+
+- Added 80386 8-byte segment descriptor decoder and six-byte GDTR/IDTR pseudo-descriptor codec, with tests.
+- Added x87 physical tag-word tracking (valid/zero/special/empty) and basic stack-fault status bits, with tests.
+- Added a data-driven TSV semantic vector runner comparing EAX, EIP and selected EFLAGS for four 16-bit arithmetic forms.
+- Vector file: `runtime/tests/x86_reference_vectors.tsv`.
+- Important limitations: descriptor primitives are not yet connected to segment registers or privileged descriptor instructions; x87 remains f64-backed and is not 80-bit extended precision; the vectors are manually pinned expected semantics, not output captured from running the upstream pcrecomp/native32 engine. Do not call these complete protected-mode, x87 or differential implementations.
