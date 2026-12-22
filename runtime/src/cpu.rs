@@ -599,6 +599,35 @@ impl FpuState {
     // host-side f64 register representation. This preserves the full 80-bit
     // payload on stores only to the extent representable by f64; it is not an
     // 80-bit internal arithmetic implementation.
+    fn decode_packed_bcd(bytes: [u8; 10]) -> f64 {
+        let mut value = 0.0f64;
+        let mut place = 1.0f64;
+        for byte in bytes.iter().take(9) {
+            let low = byte & 0x0f;
+            let high = byte >> 4;
+            if low <= 9 { value += f64::from(low) * place; }
+            place *= 10.0;
+            if high <= 9 { value += f64::from(high) * place; }
+            place *= 10.0;
+        }
+        if bytes[9] & 0x80 != 0 { -value } else { value }
+    }
+
+    fn encode_packed_bcd(value: f64) -> [u8; 10] {
+        let mut bytes = [0u8; 10];
+        let rounded = value.abs().round_ties_even();
+        let mut digits = if rounded.is_finite() && rounded < 1.0e18 { rounded as u64 } else { 0 };
+        for byte in bytes.iter_mut().take(9) {
+            let low = (digits % 10) as u8;
+            digits /= 10;
+            let high = (digits % 10) as u8;
+            digits /= 10;
+            *byte = low | (high << 4);
+        }
+        if value.is_sign_negative() { bytes[9] = 0x80; }
+        bytes
+    }
+
     fn decode_extended80(bytes: [u8; 10]) -> f64 {
         let significand = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
         let sign_exp = u16::from_le_bytes([bytes[8], bytes[9]]);
@@ -2755,6 +2784,26 @@ impl Cpu {
                         7 if opcode == 0xdb => {
                             let value = self.fpu.get(0)?;
                             let bytes = FpuState::encode_extended80(value);
+                            for offset in (0..10).step_by(4) {
+                                let width = (10 - offset).min(4);
+                                let mut word = [0u8; 4];
+                                word[..width].copy_from_slice(&bytes[offset..offset + width]);
+                                self.write_mem(mapped, ea.wrapping_add(offset as u32), width, u32::from_le_bytes(word))?;
+                            }
+                            self.fpu.pop()?;
+                        }
+                        4 if opcode == 0xdf => {
+                            let mut bytes = [0u8; 10];
+                            for offset in (0..10).step_by(4) {
+                                let width = (10 - offset).min(4);
+                                let word = self.read_mem(mapped, ea.wrapping_add(offset as u32), width)?;
+                                bytes[offset..offset + width].copy_from_slice(&word.to_le_bytes()[..width]);
+                            }
+                            self.fpu.push(FpuState::decode_packed_bcd(bytes))?;
+                        }
+                        6 if opcode == 0xdf => {
+                            let value = self.fpu.get(0)?;
+                            let bytes = FpuState::encode_packed_bcd(value);
                             for offset in (0..10).step_by(4) {
                                 let width = (10 - offset).min(4);
                                 let mut word = [0u8; 4];
@@ -8959,6 +9008,20 @@ mod tests {
         restored.decode_environment(&bytes, true).unwrap();
         assert_eq!(restored.instruction_selector, 0x002b);
         assert_eq!(restored.opcode, 0);
+    }
+
+    #[test]
+    fn x87_packed_bcd_load_store_round_trips_signed_value() {
+        let mut mapped = image(&[0xdf, 0x20, 0xdf, 0x30]); // fbld [eax]; fbstp [eax]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x7fff_ee00;
+        let encoded = FpuState::encode_packed_bcd(-123_456_789.0);
+        cpu.memory.write_slice(0x7fff_ee00, &encoded).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.fpu.get(0).unwrap(), -123_456_789.0);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.memory.read_slice(0x7fff_ee00, 10).unwrap(), &encoded);
+        assert_eq!(cpu.fpu.depth, 0);
     }
 
     #[test]
