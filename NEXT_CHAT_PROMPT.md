@@ -6991,3 +6991,16 @@ Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaini
 - Updated checklist: segmentation 16/22=73%, x87 4/10=40%, integer/system 1/6=17%, differential 1/5=20%; overall 22/43=51%. Delta +2 segmentation items this pass, plus stack/RET closure work. Task checklist only, not x86 ISA compatibility.
 - No cargo fmt/test/build or CI was run; new tests remain unverified.
 - Next: implement 67 + 16-bit effective-address forms; add precise guest exception state and far transfers; audit opcode-specific memory paths. Then complete x87 extended precision/form matrix, system instruction inventory and a real pinned-reference adapter with complete state comparison.
+
+### 16-bit addressing and far control transfers — 2026-12-22
+
+- Added 67 address-size override and all 16-bit ModRM effective-address forms (BX+SI, BX+DI, BP+SI, BP+DI, SI, DI, direct disp16/BP, BX), signed disp8/disp16 and 16-bit wrapping.
+- 16-bit BP-based forms default to SS; direct disp16 and non-BP forms default to DS.
+- Propagated address-size override through all ModRM decode sites, including x87 and 0F extended opcodes.
+- Added GDT-backed code selector resolver and same-privilege direct far CALL/JMP/RET/RET imm16 (9A/EA/CB/CA), supporting 16-/32-bit operand-size forms. Descriptor/type/presence/privilege and target limit/execute checks precede CS installation.
+- Tests: `address_size_override_decodes_16_bit_bx_si_and_bp_forms`, `address_size_override_direct_disp16_uses_ds_not_ss`, `far_code_selector_resolution_checks_gdt_and_code_type`, `far_jmp_and_call_load_validated_code_segment`, `far_return_rejects_non_code_selector`.
+- Commits: `dc5babac` (16-bit address decode), `f855a2a9` (direct disp16 cursor fix), `0e3eb33d` (far CS selector resolver), `5772b07a` (far transfer handlers), `edf7fbca` and `97d570a9` (address-override propagation and regression tests).
+- Important remaining gaps: far transfers only same-privilege direct code-segment transfers; no call/task gates, TSS stack switch, privilege transitions or LDT. Guest faults remain host-side errors, not architectural IDT-dispatched exceptions. Accessed-bit writes/expand-down limits and special opcode memory path audit remain. x87 is still f64-backed; 80-bit precision, full D8–DF form/exception audit remain. Integer/system reference audit and executable pinned-reference differential harness remain.
+- Updated task checklist: segmentation/control transfer 18/24=75%, x87 4/10=40%, integer/system 1/6=17%, differential 1/5=20%; overall 24/45=53%. Delta +2 completed work items; denominator expanded by two newly tracked far-transfer tasks. Checklist only, not instruction coverage.
+- No cargo fmt/test/build or CI run; added tests are unverified. The last source fetch confirms all decode_modrm call sites now pass address_override.
+- Next: implement architectural guest exception delivery and remaining descriptor/task semantics; audit special memory operands; x87 80-bit representation and D8–DF matrix; pinned integer/system vectors; real reference runner and full-state differential harness.
