@@ -195,3 +195,19 @@ Next work is to inspect each reference handler and compare operand forms and obs
 - The 16-bit path pushes/pops two bytes, updates ESP by two, forces EFLAGS bit 1, and preserves the upper 16 bits of EFLAGS on 16-bit POPF.
 - Added a targeted regression test for stack width, bytes, upper EFLAGS preservation and ESP restoration.
 - Still unvalidated locally; no cargo tests, formatting or build have been run in this session.
+
+
+## Implementation log — additional operand-size corrections
+
+### Shift group
+- Corrected `C1`, `D1` and `D3` shift width selection to use 16-bit operands when the operand-size override is present. Byte forms remain 8-bit and unprefixed forms remain 32-bit.
+- Added a regression test for `66 C1 E0 04` and `66 D1 E8`, checking result, upper EAX preservation and EIP.
+
+### Immediate IMUL group
+- Added 16-bit operand-size handling for `66 69` and `66 6B`.
+- The source operand is read as signed r/m16; imm16 is sign-extended from signed 16-bit, imm8 from signed 8-bit; the low 16 product bits are written to the destination while preserving its upper half.
+- CF/OF are set when the signed product does not fit in 16 bits; AF is cleared consistently with the existing 32-bit path.
+- Added a regression test covering a non-overflowing imm8 form and an overflowing imm16 form.
+
+### Validation
+These new tests and the earlier semantic batch have not been run locally in this session. No cargo fmt, test, build or CI result is claimed.
