@@ -5581,3 +5581,51 @@ Next validation: run the retail `boot-probe` using `runtime/target/release/recoi
 
 - Added `DEEPSEEK_BOOT_TASK.md` in commit `eda2e906ac61ef958ba0483156ee4c8aed6d3d94`. It contains the exact user's retail loader failure, DLL image bases/relocation metadata, current relocation commits, branch/CI safety rules, and a concrete checklist for validating PE relocation, identifying the actual collision, resolving KERNEL32 forwarders, auditing native import binding, running tests/build, and pursuing the real retail menu.
 - No DeepSeek API/session is connected to this ChatGPT environment, so no claim that DeepSeek has been dispatched or run. User can feed the task file to their DeepSeek coding setup. Our own work can continue in parallel.
+
+
+## Recoil texture/mod-support R&D — DirectX 5 replacement seam — 2026-12-22
+
+### Evidence reviewed
+
+- Inspected sp00nznet/pcrecomp docs/GPU3D.md and runtime/gpu3d/d3d6.c at upstream commit 5c61db4c98cded9c79acb5ff98dea9b907527f4b.
+- Recoil is explicitly identified there as a DirectX 5 / GameZ title. It requests IDirectDraw2, then IDirect3D2; creates surfaces through DDSURFACEDESC; retains IDirectDrawSurface3; obtains texture handles through IDirect3DTexture2::GetHandle; and selects a bound texture using D3DRENDERSTATE_TEXTUREHANDLE.
+- The upstream D3D6 bridge tracks texture objects to their backing DirectDraw surfaces. h_tgh assigns a stable handle to each texture object. The device's d2_setrs resolves the handle back to that texture object. The GPU texture is uploaded lazily from the backing surface by texture_of().
+- Surface changes invalidate the GPU copy: writable Lock, Blt, BltFast, and GetDC call touched(); IDirect3DTexture2::Load marks the destination surface changed; palette SetEntries increments a global palette epoch. texture_of() uses surface version × 31 + palette epoch as the upload version.
+- gpu3d_texture() accepts a gpu3d_image with independent width, height, pitch, bpp and channel masks. It converts pixels, creates/recreates the D3D11 resource when dimensions change, uploads pixels and generates a full mip chain.
+- Therefore the GPU upload API itself is not fundamentally restricted to original DirectDraw dimensions. The current D3D6 adapter supplies the original surface's dimensions and pixel pointer. A replacement image could theoretically be supplied at that seam without changing the guest-visible DirectDraw surface, provided the game samples it with normalized texture coordinates and no code depends on original texel dimensions.
+
+### Proven vs inferred
+
+- Proven from source: Recoil's DirectX 5 texture-handle path and the D3D6 adapter's surface-to-GPU upload lifecycle.
+- Proven from source: GPU3D can create a GPU texture whose dimensions differ from the source image dimensions passed to it.
+- Not yet proven for Recoil: whether every texture uses normalized UVs, whether any material/renderer code reads texture dimensions, whether guest CPU code samples texture pixels, or whether all source images pass through the same DirectDraw surface upload path.
+- Not yet located: the Recoil-specific point where a ZBD member name is resolved, decoded, and associated with a created DirectDraw surface. The D3D6 layer sees surface/texture objects and handles, not a semantic ZBD member name. This is the key missing link for name-based mod overrides.
+- No code was changed and no runtime/test claims are made in this R&D entry.
+
+### Recoil patch precedent and its limit
+
+- DustTheory/recoil-patch src/patch/patch.c contains loadImageOverride(). It matches a logical image name plus render width against a static override table, reads a replacement from patch-assets, decodes it with the game's existing image decoder (FUN_0046ef70), and falls back to the original loadImage(name) on missing/failed replacement.
+- Its patch builder redirects selected calls to the original loadImage function to the override. This is a useful precedent for a name-aware fallback overlay and reusing the retail decoder.
+- Scope limit: this is a small menu/widescreen image override for named UI images, not a general ZBD texture override or a general-purpose mod loader.
+
+### Current architecture recommendation (research hypothesis, not implementation decision)
+
+1. Keep guest-visible DirectDraw surfaces and texture handles stable.
+2. Resolve a logical asset identity at the ZBD/member or retail decode layer, where the member name is still available.
+3. Store a replacement descriptor keyed by canonical logical asset identity, not by transient surface pointer or GPU handle.
+4. When the texture is uploaded, provide replacement pixels/dimensions through an adapter-side image view; preserve the original surface as fallback.
+5. Keep original UVs initially. Validate normalized UV assumptions and texture-coordinate behavior before supporting arbitrary aspect-ratio changes.
+6. Regenerate mipmaps after replacement upload. Treat alpha/key semantics, palettes, wrap/clamp mode and color-space conversion as compatibility requirements.
+7. Make overlay precedence explicit and deterministic: built-in assets < user mod packs < user-selected override, with safe relative paths and no writes into the immutable retail install.
+
+Semantic identity and replacement selection likely belong near the ZBD/decoder; GPU resource creation belongs at the existing texture upload seam. A GPU handle-to-filename map is insufficient because the handle has no proven stable asset identity.
+
+### Next R&D tasks
+
+- Trace Recoil's retail call chain from ZBD open/member lookup through texture decode and DirectDraw surface creation. Find the last function that still has the logical member name and the first function that owns the decoded pixel buffer.
+- Inspect the retail texture loader and surface descriptor creation to establish whether dimensions, pixel format and alpha/key metadata are preserved or transformed before D3D upload.
+- Inspect gpu3d_texture() failure behavior and D3D6 texture_of() built-version bookkeeping. gpu3d_texture() returns void, while texture_of() assigns e->built = v after calling it; determine whether failed GPU allocation can leave the cache falsely marked current. Do not copy this pattern blindly.
+- Establish UV normalization and material dimension assumptions from actual Recoil draw data or disassembly before enabling larger replacements.
+- Design a format-neutral replacement descriptor for retail-decoded pixels and external PNG/TGA authoring outputs without coupling runtime to zStudio project-file internals.
+- Keep zStudio as the authoring integration target: author/edit assets there, export a documented runtime-compatible pack/manifest, and let runtime consume that output. Do not make runtime depend on zStudio being installed.
+
