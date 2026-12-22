@@ -6800,3 +6800,11 @@ Next: inspect the pinned reference handler bodies family by family, map all oper
 - New CPU commit: `9500c0a` (shift width); `7eec37f` (16-bit immediate IMUL). Documentation commits recorded in Git history.
 - No local cargo fmt/tests/build/CI run. These changes remain unvalidated.
 - Continue per-family comparison against pinned `sp00nznet/pcrecomp` commit `5c61db4c98cded9c79acb5ff98dea9b907527f4b`; don't mark entire mnemonics complete based on selected forms.
+
+### Further x86 comparison/implementation — two-operand IMUL
+
+- Added 16-bit `66 0F AF /r` signed semantics in `runtime/src/cpu.rs`: signed 16-bit operands, low-word destination, preserved upper destination bits and CF/OF overflow.
+- Added a focused regression test for fitting and overflowing results; corrected its expected low-word result after checking the arithmetic.
+- Updated the rewrite plan and reference inventory with this comparison slice.
+- CPU commits: `7459c5a` implementation; `2fe033f` test expectation correction.
+- Still no local cargo fmt/tests/build/CI. Keep validation status pending.
