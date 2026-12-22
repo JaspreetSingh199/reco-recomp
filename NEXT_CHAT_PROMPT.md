@@ -6776,3 +6776,9 @@ Same branch `runtime/v0-bootstrap`; never touch `main`. No CI until 2027-01-01; 
 - Previous Rust semantic batch remains unvalidated locally; no cargo tests/build/fmt were run in this session.
 
 Next: inspect the pinned reference handler bodies family by family, map all operand forms to Rust, and implement/test actual gaps. Continue on `runtime/v0-bootstrap`; no CI until 2027-01-01; never touch `main`.
+
+### Additional x86 implementation — 16-bit PUSHF/POPF
+
+- Added `66 9C` / `66 9D` operand-size override semantics to `runtime/src/cpu.rs`.
+- 16-bit stack width and ESP adjustment; POPF preserves upper EFLAGS and forces reserved bit 1.
+- Added a focused regression test. Not yet run locally.
