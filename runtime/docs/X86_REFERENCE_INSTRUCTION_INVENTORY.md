@@ -243,3 +243,12 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 ## Progress accounting correction — 2026-12-22
 
 Keep the 46-task plan denominator unchanged for the x87 environment subset. Count +2 completed sub-items: D9 FLDENV/FNSTENV control/status/tag handling and 16-/32-bit environment layout with tests. Updated totals: segmentation 19/25 (6 left), x87 6/10 (4 left), integer/system 1/6 (5 left), differential 1/5 (4 left), overall 27/46 (19 left, 59%). Instruction/data pointer fields and full x87 environment fidelity remain open.
+
+## Twentieth handler-to-Rust comparison slice — x87 extended memory and environment pointers
+
+- Added DB /5 FLD m80real and DB /7 FSTP m80real.
+- Added 80-bit memory format conversion helpers for finite values, signed zero, infinities and NaNs. Internal storage remains f64, so precision is not true extended precision.
+- Track x87 instruction pointer, CS, opcode, data offset and data selector for environment saves.
+- FLDENV/FNSTENV now round-trip pointer fields in the supported 16-/32-bit environment layouts; 16-bit layout preserves full CS selector and has no opcode field in this implementation.
+- Tests: `x87_extended80_round_trips_representable_values`, `x87_fld_fstp_extended80_memory_forms`, `x87_environment_round_trips_instruction_and_data_pointers`, `x87_environment_16_bit_layout_preserves_full_code_selector`.
+- Remaining x87 concerns: true 80-bit internal arithmetic, exact FPU pointer update and exception timing, full D8–DF forms and BCD/integer edge cases.
