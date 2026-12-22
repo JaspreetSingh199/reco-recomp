@@ -6951,3 +6951,16 @@ Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaini
 - Updated task checklist: segmentation 7/14=50%, x87 4/10=40%, integer/system 1/6=17%, differential 1/5=20%; total 13/35=37%. This is checklist completion, not x86 compatibility.
 - No cargo fmt/test/build or CI. Added tests are unexecuted.
 - Next: complete all segment override/default segment rules and route every memory class through segment checks; then add guest exception delivery and far transfers. Continue x87 extended precision/form audit, integer/system inventory and external reference differential harness.
+
+### Moffs, string and stack segment routing — 2026-12-22
+
+- A0–A3 moffs loads/stores now use DS/FS cache checks with the full 1/2/4-byte width.
+- String operations route source through DS/FS and destination through ES for MOVS/LODS/STOS/CMPS/SCAS. ESI/EDI advance as offsets, not linearized addresses.
+- 16/32-bit push helpers and 16-bit POP now check SS cache.
+- Unsupported ES/CS/SS/GS segment override prefixes are explicitly rejected (rather than silently treated as DS); FS remains the supported non-default override.
+- Tests: `push_and_pop16_obey_ss_segment_limit`, `unsupported_segment_override_is_not_silently_ignored`.
+- Commits: `3ec22cc` (moffs validation and override fail-closed), `99d4759` (string DS/FS/ES routing), `08605ff` (SS push/pop checks).
+- Remaining: direct 32-bit stack reads in POP/POPA/LEAVE/RET; CS-based instruction fetch; complete ES/CS/SS/GS overrides; address-size override/16-bit addressing; non-flat SS stack offsets; expand-down segments/accessed-bit semantics; precise guest exceptions; far transfers/call gates/TSS/LDT/privilege transitions.
+- Updated checklist: segmentation 11/18=61%, x87 4/10=40%, integer/system 1/6=17%, differential 1/5=20%; total 17/39=44%. Delta +4 completed checklist items, overall 40% -> 44% using this revision's denominator. This is a project-plan checklist, not x86 opcode coverage.
+- No cargo fmt/test/build or CI. New tests are unexecuted.
+- Next: finish all remaining direct stack/fetch paths and segment override/address-size handling; implement architectural fault delivery/far control transfer. Continue x87 extended precision and full instruction inventory; create external pinned-reference execution adapter and compare full snapshots.
