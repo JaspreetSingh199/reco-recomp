@@ -229,3 +229,13 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - GDT segment loads and direct far CS resolution set the descriptor accessed bit in guest memory.
 - Regression tests: `expand_down_data_segment_rejects_lower_bound_and_accepts_upper_range`, `segment_load_sets_descriptor_accessed_bit_in_gdt`.
 - LDT descriptor side effects, precise fault ordering, full stack pointer wrapping, privilege transitions and IDT exception delivery remain open.
+
+## Nineteenth handler-to-Rust comparison slice — x87 environment subset
+
+- Added D9 /4 FLDENV and D9 /6 FNSTENV.
+- Added physical tag-word decode and stack-depth reconstruction.
+- Added 14-byte 16-bit and 28-byte 32-bit environment layouts for control/status/tag fields.
+- FNSTENV masks all six x87 exceptions after storing.
+- Environment memory transfers use mapped guest read/write helpers.
+- Tests: `x87_environment_store_and_load_preserve_control_status_and_tags`, `x87_environment_16_bit_layout_is_fourteen_bytes`.
+- Not complete: instruction/data pointers/selectors/opcode environment fields are zeroed/ignored; x87 remains f64-backed; pending exceptions and complete D8–DF matrix remain open.
