@@ -585,6 +585,55 @@ impl FpuState {
         Ok(value)
     }
 
+    fn load_tag_word(&mut self, word: u16) {
+        for index in 0..8 {
+            let tag = (word >> (index * 2)) & 3;
+            self.tags[index] = match tag {
+                0 => FpuTag::Valid,
+                1 => FpuTag::Zero,
+                2 => FpuTag::Special,
+                _ => FpuTag::Empty,
+            };
+        }
+        self.depth = self.tags.iter().filter(|tag| **tag != FpuTag::Empty).count() as u8;
+    }
+
+    fn environment_size(operand_override: bool) -> usize {
+        if operand_override { 14 } else { 28 }
+    }
+
+    fn encode_environment(&self, operand_override: bool) -> Vec<u8> {
+        let mut bytes = vec![0u8; Self::environment_size(operand_override)];
+        if operand_override {
+            bytes[0..2].copy_from_slice(&self.control_word.to_le_bytes());
+            bytes[2..4].copy_from_slice(&self.status_word.to_le_bytes());
+            bytes[4..6].copy_from_slice(&self.tag_word().to_le_bytes());
+        } else {
+            bytes[0..4].copy_from_slice(&u32::from(self.control_word).to_le_bytes());
+            bytes[4..8].copy_from_slice(&u32::from(self.status_word).to_le_bytes());
+            bytes[8..12].copy_from_slice(&u32::from(self.tag_word()).to_le_bytes());
+        }
+        bytes
+    }
+
+    fn decode_environment(&mut self, bytes: &[u8], operand_override: bool) -> Result<(), String> {
+        let expected = Self::environment_size(operand_override);
+        if bytes.len() != expected {
+            return Err("invalid x87 environment size".into());
+        }
+        if operand_override {
+            self.control_word = u16::from_le_bytes([bytes[0], bytes[1]]);
+            self.status_word = u16::from_le_bytes([bytes[2], bytes[3]]);
+            self.load_tag_word(u16::from_le_bytes([bytes[4], bytes[5]]));
+        } else {
+            self.control_word = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as u16;
+            self.status_word = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as u16;
+            self.load_tag_word(u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as u16);
+        }
+        self.top = ((self.status_word >> 11) & 7) as u8;
+        Ok(())
+    }
+
     fn tag_word(&self) -> u16 {
         self.tags.iter().enumerate().fold(0u16, |word, (index, tag)| {
             word | ((*tag as u16) << (index * 2))
@@ -2327,9 +2376,19 @@ impl Cpu {
                             let value = self.fpu.pop()?;
                             write_f32(self, mapped, value)?;
                         }
+                        4 => {
+                            let size = FpuState::environment_size(operand_override);
+                            let bytes = self.memory.read_slice(ea, size)?.to_vec();
+                            self.fpu.decode_environment(&bytes, operand_override)?;
+                        }
                         5 => {
                             let word = self.read_mem(mapped, ea, 2)? as u16;
                             self.fpu.control_word = word;
+                        }
+                        6 => {
+                            let bytes = self.fpu.encode_environment(operand_override);
+                            self.memory.write_slice(ea, &bytes)?;
+                            self.fpu.control_word |= 0x003f;
                         }
                         7 => {
                             let word = self.fpu.control_word;
@@ -8676,6 +8735,45 @@ mod tests {
         cpu.memory.write_slice(gdt + 0x10, &[0xff, 0xff, 0, 0x20, 0, 0x92, 0xcf, 0]).unwrap();
         cpu.load_segment(3, 0x10, &mut mapped).unwrap();
         assert_eq!(cpu.memory.read_slice(gdt + 0x15, 1).unwrap()[0] & 1, 1);
+    }
+
+    #[test]
+    fn x87_environment_store_and_load_preserve_control_status_and_tags() {
+        let mut mapped = image(&[
+            0xd9, 0x30, // fnstenv [eax]
+            0xd9, 0x20, // fldenv [eax]
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x7fff_ee00;
+        cpu.fpu.control_word = 0x027f;
+        cpu.fpu.status_word = 0x3800;
+        cpu.fpu.push(2.5).unwrap();
+        let expected_tag = cpu.fpu.tag_word();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.fpu.control_word & 0x003f, 0x003f);
+        cpu.fpu.control_word = 0;
+        cpu.fpu.status_word = 0;
+        cpu.fpu.tags = [FpuTag::Empty; 8];
+        cpu.fpu.depth = 0;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.fpu.control_word, 0x027f);
+        assert_eq!(cpu.fpu.status_word, 0x3800);
+        assert_eq!(cpu.fpu.tag_word(), expected_tag);
+    }
+
+    #[test]
+    fn x87_environment_16_bit_layout_is_fourteen_bytes() {
+        let mut fpu = FpuState::default();
+        fpu.control_word = 0x027f;
+        fpu.status_word = 0x1800;
+        fpu.push(1.0).unwrap();
+        let bytes = fpu.encode_environment(true);
+        assert_eq!(bytes.len(), 14);
+        let mut restored = FpuState::default();
+        restored.decode_environment(&bytes, true).unwrap();
+        assert_eq!(restored.control_word, fpu.control_word);
+        assert_eq!(restored.status_word, fpu.status_word);
+        assert_eq!(restored.tag_word(), fpu.tag_word());
     }
 
     #[test]
