@@ -266,3 +266,10 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - FBSTP rejects NaN, infinity and values outside the 18-digit packed-BCD range rather than silently emitting zero.
 - Tests: `x87_packed_bcd_rejects_invalid_digits_instead_of_silently_coercing`, `x87_packed_bcd_rejects_overflow_and_non_finite_store`.
 - This is fail-closed error handling, not architectural #IA/#MF delivery or indefinite-result emulation.
+
+## Twenty-third handler-to-Rust comparison slice — MOVZX / MOVSX
+
+- Added 0F B6/B7 MOVZX and 0F BE/BF MOVSX.
+- Supports register and memory r/m sources and 16-/32-bit destination widths.
+- Tests: `movzx_and_movsx_extend_byte_and_word_operands`, `movzx_and_movsx_read_memory_operands`.
+- Remaining integer/system families include descriptor queries, remaining system opcodes and exact exception/privilege semantics.
