@@ -1324,3 +1324,8 @@ Next exact steps:
 - The design preserves zStudio as the authoring tool rather than recreating its editor. High-resolution RGBA8/mipmapped variants are recomp-only until the renderer has a capability contract; retail variants must be compiled to the exact legacy pack and verified by observing the active file path in-game.
 - These are specifications, not a working installer, zStudio integration, or runtime overlay. Next implementation milestone should be a small offline validator/stager with tests, built on this schema, before touching runtime file-open behavior.
 - Work remains isolated on `research/mod-support`; do not merge into `runtime/v0-bootstrap` while DeepSeek is changing runtime startup.
+
+
+## Mod support scope correction — 2026-12-22
+
+User explicitly narrowed the initial mod-support goal: **upscaled texture replacements only**. Do not pursue generic mod support as the first deliverable. First end-to-end milestone: create a user-authored upscaled replacement for an existing texture, rebuild the correct retail texture pack, stage it in a disposable game profile, prove the active renderer opens that replacement pack, and visually verify the changed texture in-game. Preserve texture identity/material mapping, alpha semantics, and format-specific encoding. Defer maps, models, animation, audio, scripts, native plugins, executable patches, member-level runtime injection, and broad mod-manager features. Recomp-only GPU texture variants can come later; first target is retail-compatible texture pack replacement.
