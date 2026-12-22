@@ -4596,6 +4596,46 @@ impl Cpu {
                             .checked_add(rm.consumed)
                             .ok_or("EIP overflow")?;
                     }
+                    0x02 | 0x03 => {
+                        // LAR/LSL: invalid or privilege-inaccessible selectors
+                        // clear ZF and leave the destination unchanged.
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
+                        let selector = if rm.is_reg {
+                            self.read_reg16(rm.rm_reg)
+                        } else {
+                            self.read_rm16(mapped, &rm, fs_override)?
+                        };
+                        let resolved = self.read_selector_descriptor(selector, mapped);
+                        let value = resolved.ok().and_then(|(descriptor, _)| {
+                            let rpl = (selector & 3) as u8;
+                            let privilege = ((self.cs.selector & 3) as u8).max(rpl);
+                            let allowed_type = if descriptor.is_code_or_data() {
+                                true
+                            } else {
+                                matches!(descriptor.access & 0x0f, 0x01 | 0x02 | 0x03 | 0x09 | 0x0b | 0x0c)
+                            };
+                            if !allowed_type || !descriptor.present() || privilege > descriptor.dpl() {
+                                return None;
+                            }
+                            Some(if second == 0x02 {
+                                (u32::from(descriptor.access) << 8) | (u32::from(descriptor.flags) << 20)
+                            } else {
+                                descriptor.effective_limit
+                            })
+                        });
+                        if let Some(value) = value {
+                            self.state.eflags |= FLAG_ZF;
+                            if operand_override {
+                                self.write_reg16(rm.reg_field, value as u16);
+                            } else {
+                                self.write_reg32(rm.reg_field, value);
+                            }
+                        } else {
+                            self.state.eflags &= !FLAG_ZF;
+                        }
+                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                    }
                     0xb2 | 0xb4 | 0xb5 => {
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
@@ -9402,6 +9442,40 @@ mod tests {
         cpu.cr0 = 0x8000_0011;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.cr0 & 0x0f, 0x07);
+    }
+
+    #[test]
+    fn lar_lsl_load_access_rights_and_effective_limit_from_gdt() {
+        let mut mapped = image(&[
+            0x0f, 0x02, 0xc1, // lar eax, ecx
+            0x0f, 0x03, 0xc2, // lsl eax, edx
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.ecx = 0x18;
+        cpu.state.edx = 0x18;
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x27 };
+        // Present ring-0 writable data descriptor, base 0, granular limit 0x12345fff.
+        cpu.memory.write_slice(0x7fff_ed18, &[0x45, 0x23, 0, 0, 0, 0x93, 0xc1, 0]);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+        assert_eq!(cpu.state.eax, (0x93 << 8) | (0x0c << 20));
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+        assert_eq!(cpu.state.eax, 0x1234_5fff);
+    }
+
+    #[test]
+    fn lar_lsl_clear_zf_and_preserve_destination_for_inaccessible_selector() {
+        let mut mapped = image(&[0x0f, 0x02, 0xc1]); // lar eax, ecx
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.ecx = 0x1b; // RPL 3 against DPL 0
+        cpu.state.eax = 0xfeed_beef;
+        cpu.state.eflags |= FLAG_ZF;
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x27 };
+        cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x93, 0xcf, 0]);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
+        assert_eq!(cpu.state.eax, 0xfeed_beef);
     }
 
     #[test]
