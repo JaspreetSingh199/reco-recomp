@@ -213,3 +213,12 @@ The source comparison identified concrete operand-size gaps: shift opcodes previ
 - Moffs uses active override; string source operands honour active override while destinations remain ES.
 - Tests: `ret16_target_uses_cs_cache_limit_and_base`, `segment_override_selects_es_cache_for_modrm_access`, `ebp_based_modrm_defaults_to_ss_segment`.
 - 67/16-bit addressing, opcode-specific special memory paths, non-flat stack semantics, far transfers and architectural faults remain open.
+
+## Seventeenth handler-to-Rust comparison slice — 16-bit addressing and far control transfers
+
+- Added 67 address-size override and 16-bit ModRM addressing matrix (BX/SI/DI/BP combinations, direct disp16, disp8/disp16, 16-bit wrap).
+- Correct DS/SS default segment selection for 16-bit BP-based vs direct/other forms.
+- Propagated address-size override into all ModRM decode sites, including x87 and 0F opcode paths.
+- Added GDT-backed code selector resolution and same-level 9A/EA/CB/CA far CALL/JMP/RET/RET imm forms for 16-/32-bit operand sizes.
+- Tests: `address_size_override_decodes_16_bit_bx_si_and_bp_forms`, `address_size_override_direct_disp16_uses_ds_not_ss`, `far_code_selector_resolution_checks_gdt_and_code_type`, `far_jmp_and_call_load_validated_code_segment`, `far_return_rejects_non_code_selector`.
+- Remaining: call gates/task gates/TSS/privilege transitions/LDT; precise guest exception delivery; segment accessed bits and expand-down semantics; special memory-path audit; x87 80-bit precision/full opcode-form audit; integer/system reference audit; executable pinned-reference differential harness.
