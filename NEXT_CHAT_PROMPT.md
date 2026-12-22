@@ -6849,3 +6849,12 @@ Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaini
 
 - Added `operand_override_word_divide_reports_unsigned_and_signed_quotient_overflow`, covering unsigned quotient 65536 and signed quotient +32768, with faulting EIP unchanged. CPU test commit `15a3923`.
 - Updated rewrite plan and reference inventory. F7 word divide source tests now cover normal signed division, divide-by-zero, and unsigned/signed quotient overflow. None have been executed yet.
+
+### Further integer x86 implementation — 2026-12-22
+
+- Added `inc_dec16` and operand-size-aware short-register INC/DEC (`66 40–4F`), preserving upper register bits and CF. Test: `operand_override_selects_16_bit_inc_dec_and_preserves_carry`.
+- Fixed `66 8D /r` LEA to write only the low 16-bit destination. Test: `operand_override_selects_16_bit_lea_destination`.
+- Fixed the main register/memory ALU opcode family to honour `66`: ADD/OR/ADC/SBB/AND/SUB/XOR/CMP in both directions. Test: `operand_override_selects_16_bit_register_memory_alu_forms`.
+- Updated rewrite plan and reference inventory with the fifth comparison slice.
+- CPU commits: `a0f1591` (INC/DEC and LEA), `86252d1` (register/memory ALU).
+- Still no local cargo fmt/test/build or CI. These changes are not yet validated.
