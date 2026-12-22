@@ -7080,3 +7080,13 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Updated tracked counts: segmentation 19/25 (6 left), x87 tracked subset 11/11 (0 left), integer/system 1/6 (5 left), differential 1/5 (4 left), overall 32/47 (15 left, 68%). Delta +1 completed subtask. Denominator expanded by one and the new subtask completed, so total remaining stays 15. True 80-bit internal precision, precise x87 exceptions and complete D8–DF audit remain explicit technical gaps outside this narrow checklist.
 - No Cargo fmt/test/build run; no CI triggered. Tests are committed but unverified.
 - Next: continue system/descriptor instruction coverage and protected-mode privilege/exception implementation; build executable differential harness; expand tracked checklist to include true 80-bit precision and x87 exception delivery rather than implying those are complete.
+
+### MOVZX / MOVSX integer extension family — 2026-12-22
+
+- Implemented 0F B6/B7 MOVZX and 0F BE/BF MOVSX with register and memory sources.
+- Operand-size override selects 16-bit destination and preserves upper 16 destination bits; default is 32-bit.
+- Added tests `movzx_and_movsx_extend_byte_and_word_operands` and `movzx_and_movsx_read_memory_operands`.
+- Commit: `edcaaa81`.
+- Updated tracker: segmentation 19/25 (6 left), x87 tracked subset 11/11 (0 left), integer/system 2/6 (4 left), differential 1/5 (4 left), overall 33/47 (14 left, 70%). Delta +1; remaining 15 → 14.
+- No Cargo fmt/test/build run and no CI triggered. New tests remain unverified.
+- Next: continue reference-driven system/descriptor opcode work and create an executable differential harness. Keep x87's f64 internal precision and exception limitations explicit despite the narrow x87 checklist being at zero.
