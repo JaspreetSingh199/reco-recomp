@@ -5679,3 +5679,18 @@ Semantic identity and replacement selection likely belong near the ZBD/decoder; 
 4. Inspect 0x004AA0F0's callers/indirect vtable routes and descriptor fields +0x04/+0x06/+0x0E/+0x14/+0x18 to document dimensions, format, palette, and pixel ownership.
 5. Compare the loader's max-size/power-of-two settings with the existing ZBD texture metadata and determine the safest first mod format: same dimensions first, then larger dimensions only after UV and material-dimension assumptions are proven.
 
+
+
+### Follow-up correction and ZBD container boundary — 2026-12-22
+
+Further disassembly of 0x004C1990 and 0x004556A0 narrows the interpretation above:
+
+- 0x004C1990 is an iterator over a caller-owned list: it increments a cursor at object +0x0C, bounds-checks against +0x08, fetches a pointer from object +0x20 + index*4, and passes it through 0x004C1250. It is not itself evidence of a ZBD member lookup.
+- 0x004C2E33 obtains one such returned string from 0x004C1990 and passes it to 0x00455520.
+- 0x004556A0 calls the imported fopen pointer at 0x004CC5B8 with the string in ECX and mode string at 0x004DAF54, then reads exactly 0x24 bytes into the supplied buffer. It validates the first DWORD against 0x02971222 and the DWORD at +0x04 against version 15. This is direct evidence that the input is a GameZ ZBD container file, not merely an ordinary image file.
+- 0x00455520 then runs the ZBD object's staged readers. Its first calls include 0x0046D420 (texture-directory registration), 0x004808C0 (material data), 0x00481FA0 (model-related data), and 0x00455350 (additional GameZ content). The error strings identify these as GameZ texture/material readers.
+- Consequently, the prior description of 0x00455520 as a filename-oriented image/texture loader was too broad. It is better classified as a GameZ ZBD container loader. It is a useful outer archive boundary, but not yet the per-texture member resolver.
+- The name-bearing image/surface validation at 0x004AA0F0 remains a distinct downstream stage. The missing link is now more precisely: trace how texture-directory entries registered at 0x0046D420 and texture/material records parsed by 0x004808C0 eventually select the named image/texture record that reaches 0x004AA0F0.
+- The next best targets are 0x004C1250 (string/list entry normalization), 0x0046D340 (texture-name registry lookup), 0x004808C0 (material reader and texture references), and xrefs/callers to 0x004AA0F0. Also inspect the contents and path strings passed through the ZBD loader list at 0x004C2E33 to identify which archive (image.zbd, texturemax.zbd, mission ZBD, etc.) each entry represents.
+- This follow-up remains static analysis only; no executable changes or runtime claims.
+
