@@ -6928,3 +6928,14 @@ Next work: add signed MUL/IMUL and IDIV plus divide-fault tests; compare remaini
 - Updated task-based progress (not opcode coverage): segmentation 4/10=40%, x87 4/10=40%, integer/system 1/6=17%, differential 1/5=20%; total 10/31=32%.
 - No cargo fmt/test/build or CI executed. Added tests remain unverified.
 - Next: wire segment cache/selector state into MOV Sreg and every memory path; implement segment limit and access validation with guest exception model; continue x87 format and form matrix; inventory all integer/system encodings; add reference-side execution adapter and full snapshot comparisons.
+
+### Segment cache groundwork and current progress — 2026-12-22
+
+- Added `SegmentCache` records for CS/DS/ES/SS/FS/GS, each with visible selector, descriptor cache and valid bit. Bootstrap constructors represent flat PE32 code/data and Windows-style FS/GS selectors.
+- Added segment cache access validation for present/valid, execute/write permissions, descriptor limit and base+offset linearization.
+- Test: `segment_cache_checks_limit_permissions_and_linear_base`.
+- Commit: `1d5251d`.
+- **Critical limitation:** these cache checks are not wired into all memory accesses, stack operations, string instructions or instruction fetch. MOV Sreg and GDT selector lookup/cache reload are not implemented. Far transfers and precise #GP/#SS/#NP/#PF delivery remain open.
+- Revised checklist (not instruction coverage): segmentation 5/12=42%, x87 4/10=40%, integer/system 1/6=17%, differential 1/5=20%; aggregate 11/33=33%.
+- No cargo fmt/test/build or CI. New test is unexecuted.
+- Next required implementation: route every CPU memory/fetch access through selected segment cache with correct default-segment selection and explicit override; implement MOV Sreg and descriptor lookup; add fault state; then far transfers. x87 still requires extended precision and full form audit. Differential runner still needs a real pinned reference executable adapter and full state snapshot comparison.
