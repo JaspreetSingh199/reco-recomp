@@ -19,7 +19,7 @@
 set -l REPO "$HOME/Desktop/HW/reco-recomp"
 set -l RUNTIME "$REPO/runtime"
 set -l STAMP (date "+%Y%m%d-%H%M%S")
-set -l OUT "$HOME/recoil-intro-to-menu-$STAMP"
+set -g OUT "$HOME/recoil-intro-to-menu-$STAMP"
 set -l GAME ""
 set -l MFC ""
 set -l MSVCP ""
@@ -81,8 +81,21 @@ if set -q RECOIL_MSVC_DLL
 else
     set MSVCP (first_existing_file \
         "$HOME/Recoil_Extract/msvc_dlls/MSVCP50.DLL" \
+        "$HOME/Recoil_Extract/msvc_dlls/msvcp50.dll" \
         "$GAME/system32/MSVCP50.DLL" \
-        "$GAME/MSVCP50.DLL" 2>/dev/null)
+        "$GAME/system32/msvcp50.dll" \
+        "$GAME/MSVCP50.DLL" \
+        "$GAME/msvcp50.dll" 2>/dev/null)
+    if test -z "$MSVCP"
+        for search_root in "$HOME/Recoil_Extract" "$HOME/Desktop/HW" "$HOME/Downloads" "$HOME/Games"
+            if test -d "$search_root"
+                set MSVCP (find "$search_root" -type f -iname 'msvcp50.dll' -print -quit 2>/dev/null)
+                if test -n "$MSVCP"
+                    break
+                end
+            end
+        end
+    end
 end
 if set -q RECOIL_CRT_DLL
     set CRT "$RECOIL_CRT_DLL"
