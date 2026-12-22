@@ -6614,3 +6614,102 @@ Immediate recommended sequence:
 4. Defer Indeo/video integration until trace evidence establishes it is needed; preserve the natural retail AVI-failure/menu-event path.
 
 Constraints unchanged: do not touch `main`; no CI until 2027-01-01; no forced screen state or fabricated event; no menu/gameplay claim without framebuffer and input proof. The architecture comparison is source review only; no build, tests or runtime were run for it.
+
+
+## Synthetic 1:1 runtime gap audit — 2026-12-22
+
+User requested a synthetic 1:1 comparison between our Rust runtime and sp00nznet/recoil-recomp because upstream boots while ours has not yet reached the retail main menu. This is a source-level comparison, not yet a complete instruction/API equivalence proof. Preserve the user's explicit direction: **do not switch architectures**. Keep our Rust guest runtime; use upstream as a behavioural and coverage reference only.
+
+### Sources inspected
+
+Our branch `runtime/v0-bootstrap`:
+- `runtime/src/cpu.rs`, blob SHA `55092a1bc633572e491fef0f3cc3aa50d60ad410`
+- `runtime/src/dispatch.rs`, blob SHA `58c0d539973e07d345a0e0233ef106cfc2a9f88c`
+- `runtime/src/main.rs`, blob SHA `f4f3e5c0b39cfcc1e7fc83108603a1b584820aea`
+- `runtime/docs/RETAIL_MENU_BOOT_PATH.md`, blob SHA `984228179ba08fedf38dbc574134135167b20022`
+
+Upstream `sp00nznet/recoil-recomp` main:
+- `src/runtime/host.c`, blob SHA `e1e88e6339b8d5824765cb365cec8a10b3f2e343`
+- `CMakeLists.txt`, blob SHA `0446fdf87056145352efad7d9c219eafb06f1afd`
+- `run_lift.py`, blob SHA `96ae8848eb51034e095008184911dbc8a6155767`
+- `tools/catalog.py`, blob SHA `98308ebd012f3eba6532c2bf678e9f09bfb53781`
+- `README.md`, blob SHA `818827b6b4d35d248ce1246c1ae1d32d08548fc1`
+
+### Synthetic 1:1 gap ledger
+
+Verdicts:
+- **Equivalent in purpose**: same contract appears to be provided, though implementation differs.
+- **Different model**: implementations intentionally use different execution mechanisms.
+- **Unproven**: code exists, but equivalent runtime behaviour has not been demonstrated.
+- **Known gap**: source explicitly shows missing/limited behaviour.
+- **Intentional difference**: deliberately not implemented for current boot scope.
+
+| Boundary | Our Rust runtime | Upstream | Verdict / next proof |
+|---|---|---|---|
+| PE mapping | Explicit PE parser and guest image mapping | `native32_map` at Recoil base | Equivalent in purpose; retain current loader unless a concrete loader semantic fails |
+| Import binding | Exact import identity, IAT validation, synthetic guest provider addresses, fail-closed dispatch | `native32_bind` with native imports and shims | Different model; compare exact import resolution, calling convention and error behaviour |
+| Guest code execution | `cpu.rs` describes an explicitly supported bootstrap x86 subset; instruction-by-instruction interpreter | pcrecomp catalog + `drive32.lift_image`, generated C bodies and dispatch table | **Known structural coverage gap**: upstream README reports 6,850 functions, 4,549 lifted bodies + 2,301 alias stubs, zero lift errors and zero unimplemented instructions. Ours is not yet whole-image coverage. Do not infer this is the current manager-loop cause |
+| Guest callbacks / virtual dispatch | Guest CPU state, guest vtables, synthetic provider trampolines, callback tracing | Lifted C calls through native32/recomp dispatch | Different model; compare target, args, return, stack and side effects at real callback boundaries |
+| CRT/MFC startup | Existing probe reached AfxWinMain, InitApplication and InitInstance | Native MFC42/MSVCRT path | Early startup is demonstrated on our side; compare deeper CRT/MFC contracts only where execution evidence points |
+| Win32 API behaviour | Rust providers with guest-memory access | Real Windows APIs plus targeted shims | Unproven equivalence. Compare observable return values, output structures, handles, errors, callbacks and lifetime semantics |
+| Message loop | USER32 providers and runtime-owned message queue / wait behaviour | Native `PeekMessageA` shim and Windows message infrastructure | High-priority semantic comparison; prove message queue ordering, HWND routing, dispatch, idle/wait and callback behaviour |
+| Threads / synchronization | Runtime-owned provider model; guest runtime has explicit execution state | Native Windows host threads; upstream creates watchdog, screenshot and input threads | Potential major difference; inventory Recoil-reachable thread APIs and TLS/critical-section semantics; do not assume all upstream helper threads are guest threads |
+| Window lifecycle / presentation | Rust USER32 window and message providers | DirectDraw-created game window plus pcrecomp presenter attached on the game's next PeekMessage | Unproven equivalence; compare creation, visibility, activation, WndProc, resize, focus and message delivery |
+| COM | CoInitialize/CoUninitialize; CoCreateInstance provider is explicitly `OleCoCreateInstanceUnregistered` and does not activate an unregistered class | Native `CoCreateInstance` shim / host COM activation | **Known capability gap** for requested classes not registered by our runtime. Identify exact CLSIDs Recoil requests before implementing |
+| DirectDraw / Direct3D | Explicit DirectDraw, DirectDraw2, palette and surface method providers and guest COM interfaces | `DirectDrawCreate` shim attaches pcrecomp `gpu3d/d3d6`, D3D11 backend | Different backend and substantial validation gap, not absence of our DirectDraw implementation. Compare required interface methods, HRESULTs, descriptors, cooperative level, surface loss/restore, refcounts and presentation |
+| DirectInput | Explicit Rust provider path | Native32 DirectInput with synthetic input injection | Unproven equivalence; compare device enumeration/acquisition, state formats, cooperative level, cursor and event delivery |
+| DirectSound | DSOUND ordinal provider exists | Upstream `shim_CoCreateInstance` / native DirectSound path and WAV tap | Unproven equivalence; determine whether Recoil uses DSOUND ordinal or COM CLSID route and compare actual audio output |
+| Filesystem / game identity | Guest path translation and explicit providers | Native filesystem plus shims for module path, command line, drive type, CreateFile and working directory | Different model; compare guest-visible path, CD detection, sharing flags, file handles, errors and relative path semantics |
+| Registry | Explicit ADVAPI32 providers | Native registry calls / shims | Unproven equivalence; compare exact keys, types, default values and errors |
+| AVI/video | AVI provider deliberately returns unsupported/failure to allow natural retail fallback | Upstream installs process-local Indeo 5 and plays intro/briefing movies | Intentional difference for current boot scope; not a proven blocker for manager loop |
+| Audio/video extras | Some providers deliberately fail closed | Upstream uses native libraries/codecs | Defer until execution path proves required for menu/gameplay |
+
+### Important source facts
+
+1. Upstream `tools/catalog.py` uses pcrecomp `rtti.py` and `disasm32.py`; its comments describe entry-point recursive descent, prologues, data scan for code pointers, and RTTI vtable slots as seeds.
+2. Upstream `run_lift.py` calls `drive32.lift_image` and generates `recomp_funcs.h` and `recomp_dispatch.c`.
+3. Upstream `CMakeLists.txt` requires a 32-bit MSVC/clang-cl host, links pcrecomp `native32`, `gpu3d` and presenter modules, and native Windows libraries. This is not a drop-in provider for our Rust runtime.
+4. Upstream `host.c` shims include `GetProcAddress`, `PeekMessageA`, DirectSound creation, `CoCreateInstance`, registry APIs, `DirectDrawCreate`, `CreateFileA`, module identity, command line and drive type.
+5. Upstream `DirectDrawCreate` calls native32's shim then `d3d6_attach` on success. Presenter attachment uses the DirectDraw window and hooks the game WndProc.
+6. Our `dispatch.rs` registers DirectDrawCreate and a broad set of DirectDraw/DirectDraw2/palette/surface method providers. Therefore the honest gap is backend behaviour/coverage, not simply “no DirectDraw”.
+7. Our `dispatch.rs` registers `CoCreateInstance` as `OleCoCreateInstanceUnregistered`; its comment explicitly says no COM class is fabricated or activated. This is a concrete capability difference from upstream's native COM path. Identify actual requested CLSIDs before changing it.
+8. Our AVI failure path is intentional and documented as a natural fallback strategy. Do not mislabel this as the present menu blocker.
+9. Upstream boots and reports main menu, New Game, briefing and first mission with scripted input, but its README also documents limitations (no Hor+, CD audio unresolved, classic path not tested after shared layer move, not played by a person on a real GPU). User has separately noted HUD issues. Treat upstream as a useful reference, not a gold standard.
+
+### Immediate manager-loop investigation remains highest priority
+
+Our prior 10M-instruction probe reached the splash and repeatedly executed the screen manager loop around `0x00442D3D`. It did not show an unsupported-instruction stop. Therefore interpreter coverage is a broad structural risk but is not yet established as the cause of this specific stall.
+
+Current `cpu.rs` has `RECOIL_MANAGER_TRACE` at the following EIPs:
+- `0x00442D49`: before indirect callback
+- `0x00442D4B`: after indirect callback
+- `0x00442D53`: before manager virtual callback
+- `0x00442D56`: after manager virtual callback
+- `0x00442D72`, `0x00442D7C`, `0x00442D81`: subsequent loop checks / return boundary
+
+The current trace records registers, stack words, `[0x004CC64C]`, manager vtable, slot +0x64, event fields and global `[0x0056AA28]`. Trace is captured before each instruction at `before_eip`; use the post-call EIP entries to interpret EAX and other state as post-call state. The watched list includes post-call addresses 0x00442D4B and 0x00442D56. Need inspect the actual probe log to verify it was built from a source revision containing this instrumentation before relying on its output.
+
+Next manager-loop steps:
+1. Resolve and label the exact target stored at `[0x004CC64C]`; inspect its guest code and compare its behavioural equivalent in upstream generated/lifted path if available.
+2. At 0x00442D4B record EAX and all relevant state after the indirect call; capture its arguments from the pre-call state at 0x00442D49.
+3. At 0x00442D56 record EAX after the vtable +0x64 callback; capture target and arguments at 0x00442D53.
+4. Check `[0x0056AA28]` and the return from 0x00443140 at 0x00442D81.
+5. Determine whether a missing provider/API semantic, callback side effect, guest state, or instruction semantic explains the loop. Do not assume DirectPlay is the blocker merely because a helper returns zero when a global is zero.
+6. Keep trace bounded (first 8 or 12, then every ~50k); don't flood logs.
+7. Investigate why `RECOIL_CF_TRACE` produced no lines in the earlier probe; inspect trace call sites and env activation rather than assuming it works.
+8. Only after identifying the exact target, compare that same boundary with upstream. Avoid speculative porting.
+
+### Work plan for the full 1:1 audit
+
+- Build a source-backed ledger for each *reachable* API and guest callback, not just broad subsystem labels.
+- For every boundary record: guest call site, exact API/function/slot, calling convention, arguments, return value/HRESULT, output memory, side effects, ownership/lifetime, error path, our implementation, upstream implementation, runtime evidence and status.
+- Start with screen manager callback + message loop, then thread/synchronization, COM activation, DirectDraw/Direct3D, input/audio, file/registry and finally non-boot extras.
+- Build an instruction-coverage ledger from actually reached EIPs and unsupported-instruction diagnostics. Do not compare only total ISA lists or assume upstream's lifted coverage directly maps to a runtime provider gap.
+- No wholesale native32 adoption, no architecture switch, no code copy without a demonstrated contract and a deliberate Rust-side design.
+- No forced screen transitions, fake callbacks or fabricated COM objects just to advance boot.
+- No CI until 2027-01-01. Use `[skip ci]` for commits. Preserve branch safety, never touch `main`, no reset/rebase/force push/destructive cleanup.
+- Continue to append to this root `NEXT_CHAT_PROMPT.md`; never replace the existing handoff.
+
+### Evidence / claims discipline
+
+This audit was performed by reading source files on GitHub. It did not run either implementation, compile, test, inspect a fresh runtime trace or prove API equivalence. Keep “source shows”, “probe demonstrated”, “inferred” and “unproven” distinct. Existing prior probe evidence (10M guest instructions, splash, manager loop) remains as previously documented; this audit adds no new runtime result.
