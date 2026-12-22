@@ -5629,3 +5629,53 @@ Semantic identity and replacement selection likely belong near the ZBD/decoder; 
 - Design a format-neutral replacement descriptor for retail-decoded pixels and external PNG/TGA authoring outputs without coupling runtime to zStudio project-file internals.
 - Keep zStudio as the authoring integration target: author/edit assets there, export a documented runtime-compatible pack/manifest, and let runtime consume that output. Do not make runtime depend on zStudio being installed.
 
+
+
+## Retail texture-loader reverse engineering — first name-bearing path — 2026-12-22
+
+### Input and method
+
+- Static analysis was performed against the user-uploaded retail Recoil.exe (PE32, image base 0x00400000). The file was not modified or executed.
+- Used PE section mapping, string cross-references and 32-bit disassembly. All addresses below are retail virtual addresses; interpretations are separated from direct instruction evidence.
+
+### Newly established call path
+
+- Retail function 0x004C2E33 calls 0x00455520 after obtaining a pointer from 0x004C1990. This is a concrete caller of the filename-oriented image/texture loading path.
+- Function 0x00455520 receives a filename-like string in ECX (it scans it for NUL termination and checks its length), then calls 0x004556A0 with that string and a stack output structure. The helper returns a non-null object/pointer in ESI on success.
+- The returned object is passed through a sequence of loader stages:
+  - 0x0046D420 (called with ECX=ESI and EDX from the caller's stack);
+  - 0x004808C0 (called with ECX=ESI);
+  - 0x00481FA0 (called with ECX=ESI);
+  - 0x00455350 (called with ECX from the caller's stack and EDX=ESI).
+- The stages report distinct failures using strings including “Error reading GameZ texture data” and “Error reading GameZ material data”. This is a strong candidate path for the retail image/texture loader, but the exact object type and whether 0x004556A0 resolves a ZBD member versus an ordinary file still need confirmation.
+- 0x004C2E33 is reached after a call to 0x004C1990. The latter's return value is passed as the filename to 0x00455520. Next inspect 0x004C1990 and 0x004556A0 to determine where the logical ZBD member identity is formed and whether it survives into the decoded object.
+
+### Texture registration and validation evidence
+
+- 0x0046D420 validates a count against 0x1000 (4096), allocates/initializes a 0x24-byte-stride table at 0x0053D79C, and registers entries through 0x0046D340. The registration helper compares strings and returns the matching 0x24-byte entry by index. This appears to be a name-keyed texture directory/registry, not a transient GPU-handle table.
+- Retail diagnostics and their cross-references identify texture validation in 0x004AA0F0:
+  - dimensions are read from signed 16-bit fields at descriptor +0x04 and +0x06;
+  - each dimension is checked against configured maxima at a graphics/settings object +0x148 and +0x14C;
+  - aspect ratio is constrained to no more than 8:1 in either direction;
+  - when a configuration flag is set, both dimensions are checked against the next-power-of-two helper at 0x004AD680;
+  - a palette pointer/field at descriptor +0x18 is rejected with “Texture [%s] Palettes not supported Using default texture”;
+  - errors are logged with a name pointer passed in ECX (saved in EBP), giving direct evidence that this validation layer still has the logical texture name available.
+- 0x004AA0F0 then constructs a DirectDraw surface descriptor and calls through the selected graphics interface at 0x006333D8. For one path it uses 16-bit RGB565 masks (0xF800/0x07E0/0x001F); another uses 16-bit 4:4:4:4 masks (0x0F00/0x00F0/0x000F/0xF000). It later obtains/locks the surface and copies/converts pixel rows.
+- 0x004AA600 is a surface pixel-copy/conversion routine. It copies the decoded pixels into the locked surface, with a special conversion path selected by descriptor +0x14. This supports the architecture hypothesis that the decoded image and guest-visible DirectDraw surface are distinct stages.
+- The retail error strings “dimensions too large”, “bad aspect ratio”, “palettes not supported”, and “not power of 2” are all referenced from 0x004AA0F0. These are retail constraints, not assumptions imported from another renderer.
+
+### Mod-support implications
+
+- A likely interception point exists before 0x004AA0F0: the filename/name-bearing image-loading path at 0x00455520 and its upstream caller 0x004C2E33. A replacement can be selected while a logical name is still available, before surface allocation and pixel conversion.
+- Do not assume arbitrary high-resolution replacements can pass through unchanged. The retail loader itself enforces configured maximum dimensions, an 8:1 aspect bound, optional power-of-two dimensions, and rejects palette-backed descriptors. A replacement system must either preserve these constraints for compatibility or deliberately bypass/replace the validation and surface-allocation path with a documented adapter contract.
+- The DirectDraw upload seam remains useful for GPU-side resource replacement, but the retail CPU-side loader is a better place to bind a semantic asset name to replacement content.
+- No patch or runtime code was changed. No compile, test, or runtime execution was performed. All findings are static disassembly of the uploaded retail executable.
+
+### Next exact targets
+
+1. Disassemble 0x004C1990 and all callers to establish how the filename is assembled (directory + logical name, archive member, or external path).
+2. Disassemble 0x004556A0 to identify file/archive opening, member lookup, and ownership/lifetime of the returned object.
+3. Trace where the name passed to 0x004AA0F0 originates and whether it is the canonical ZBD member name or a derived path.
+4. Inspect 0x004AA0F0's callers/indirect vtable routes and descriptor fields +0x04/+0x06/+0x0E/+0x14/+0x18 to document dimensions, format, palette, and pixel ownership.
+5. Compare the loader's max-size/power-of-two settings with the existing ZBD texture metadata and determine the safest first mod format: same dimensions first, then larger dimensions only after UV and material-dimension assumptions are proven.
+
