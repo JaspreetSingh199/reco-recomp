@@ -302,3 +302,9 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - STR stores TR selector to register or memory.
 - Tests: `ltr_loads_available_32_bit_tss_and_marks_descriptor_busy`, `str_stores_task_register_selector`, `ltr_rejects_non_available_tss_descriptor`.
 - Hardware task switching, task/call gates, TSS privilege stack switching, I/O bitmap and precise guest exceptions remain incomplete.
+
+## Twenty-eighth handler-to-Rust comparison slice — full-width LDT limit
+
+- Changed cached LDTR limit to u32 and retained the full effective descriptor limit including granularity expansion.
+- LDT selector bounds checks now compare against the full 32-bit limit.
+- Added `lldt_preserves_granular_20_bit_limit` for an effective limit above 64 KiB.
