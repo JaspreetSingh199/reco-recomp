@@ -13886,7 +13886,11 @@ mod tests {
             };
             let plan = cpu.prepare_task_switch32(&mut mapped, target, reason, 0x1005).unwrap();
             cpu.commit_task_switch_backlink(&mut mapped, &plan).unwrap();
-            assert_eq!(cpu.memory.read_u16(incoming_base).unwrap(), expected, "{reason:?}");
+            assert_eq!(
+                u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+                expected,
+                "{reason:?}"
+            );
         }
     }
 
