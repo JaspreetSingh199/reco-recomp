@@ -6046,6 +6046,7 @@ impl Cpu {
         let default_32_bit_code = !self.cs.valid || self.cs.descriptor.default_32_bit();
         let mut operand_override = !default_32_bit_code;
         let mut rep_prefix: Option<u8> = None;
+        let mut lock_prefix = false;
         let mut address_override = !default_32_bit_code;
         let mut last_prefix: Option<u8> = None;
         for _ in 0..8 {
@@ -6080,6 +6081,11 @@ impl Cpu {
                     last_prefix = Some(byte);
                     cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
                 }
+                0xf0 => {
+                    lock_prefix = true;
+                    last_prefix = Some(byte);
+                    cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+                }
                 _ => break,
             }
         }
@@ -6095,6 +6101,53 @@ impl Cpu {
                 address: start,
                 opcode: last_prefix.unwrap_or(opcode),
             }));
+        }
+        if lock_prefix {
+            if rep_prefix.is_some() {
+                return self.raise_guest_fault(
+                    GuestFault::InvalidOpcode,
+                    format!("LOCK cannot be combined with REP at {start:#010x} (#UD)"),
+                );
+            }
+            let modrm_at = if opcode == 0x0f {
+                let second = self.fetch_u8(mapped, cursor.checked_add(1).ok_or("EIP overflow")?)?;
+                if !matches!(second, 0xb0 | 0xb1 | 0xc0 | 0xc1 | 0xab | 0xb3 | 0xbb | 0xba) {
+                    return self.raise_guest_fault(
+                        GuestFault::InvalidOpcode,
+                        format!("LOCK is invalid for 0F {second:02x} at {start:#010x} (#UD)"),
+                    );
+                }
+                cursor.checked_add(2).ok_or("EIP overflow")?
+            } else if matches!(
+                opcode,
+                0x00 | 0x01 | 0x08 | 0x09 | 0x10 | 0x11 | 0x18 | 0x19
+                    | 0x20 | 0x21 | 0x28 | 0x29 | 0x30 | 0x31
+                    | 0x80 | 0x81 | 0x83 | 0x86 | 0x87 | 0xf6 | 0xf7 | 0xfe | 0xff
+            ) {
+                cursor.checked_add(1).ok_or("EIP overflow")?
+            } else {
+                return self.raise_guest_fault(
+                    GuestFault::InvalidOpcode,
+                    format!("LOCK is invalid for opcode {opcode:#04x} at {start:#010x} (#UD)"),
+                );
+            };
+            let rm = self.decode_modrm(mapped, modrm_at, address_override)?;
+            let group_valid = match opcode {
+                0x80 | 0x81 | 0x83 => rm.reg_field != 7,
+                0xf6 | 0xf7 => matches!(rm.reg_field, 2 | 3),
+                0xfe | 0xff => matches!(rm.reg_field, 0 | 1),
+                0x0f => {
+                    let second = self.fetch_u8(mapped, cursor.checked_add(1).ok_or("EIP overflow")?)?;
+                    second != 0xba || matches!(rm.reg_field, 5 | 6 | 7)
+                }
+                _ => true,
+            };
+            if rm.is_reg || !group_valid {
+                return self.raise_guest_fault(
+                    GuestFault::InvalidOpcode,
+                    format!("LOCK requires a lockable memory destination at {start:#010x} (#UD)"),
+                );
+            }
         }
         let next = cursor.checked_add(1).ok_or("EIP overflow")?;
         let unsupported =
@@ -15614,6 +15667,34 @@ mod tests {
         assert_eq!(cpu.pending_external_interrupt, None);
         assert_eq!(cpu.state.eflags & (1 << 9), 0);
         assert_eq!(cpu.instructions_executed, 2);
+    }
+
+    #[test]
+    fn lock_prefix_allows_memory_rmw_and_preserves_atomic_instruction_result() {
+        let mut mapped = image(&[
+            0xf0, 0x01, 0x05, 0x00, 0x70, 0x00, 0x00, // LOCK ADD dword [0x7000], EAX
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.write_slice(0x7fff_ee00, &5u32.to_le_bytes()).unwrap();
+        cpu.state.eax = 7;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_mem(&mut mapped, 0x7fff_ee00, 4).unwrap(), 12);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 7);
+    }
+
+    #[test]
+    fn lock_prefix_rejects_register_and_non_lockable_operands_with_ud() {
+        for bytes in [
+            &[0xf0, 0x01, 0xc8][..], // LOCK ADD EAX, ECX
+            &[0xf0, 0x90][..],       // LOCK NOP
+            &[0xf0, 0x0f, 0xa3, 0xc8][..], // LOCK BT EAX, ECX
+        ] {
+            let mut mapped = image(bytes);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+            assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
+            assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+        }
     }
 
     #[test]
