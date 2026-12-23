@@ -1594,11 +1594,15 @@ impl Cpu {
         Ok(())
     }
 
-    fn save_current_task_state32(&mut self, mapped: &mut MappedImage) -> Result<(), String> {
+    fn stage_current_task_state32(
+        &mut self,
+        mapped: &mut MappedImage,
+        saved_eip: u32,
+    ) -> Result<(TssDescriptor, TaskState32), String> {
         if !self.tr.valid {
             return self.raise_guest_fault(
                 GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)),
-                "cannot save task state without a valid TR (#TS)",
+                "cannot stage task state without a valid TR (#TS)",
             );
         }
         let descriptor = TssDescriptor {
@@ -1612,7 +1616,7 @@ impl Cpu {
         let mut task = self.read_task_state32(mapped, descriptor)?;
         for (offset, value) in [
             (28, self.cr3),
-            (32, self.state.eip),
+            (32, saved_eip),
             (36, self.state.eflags | 0x2),
             (40, self.state.eax),
             (44, self.state.ecx),
@@ -1636,6 +1640,11 @@ impl Cpu {
         ] {
             task.set_u16(offset, selector).map_err(|error| error.to_string())?;
         }
+        Ok((descriptor, task))
+    }
+
+    fn save_current_task_state32(&mut self, mapped: &mut MappedImage) -> Result<(), String> {
+        let (descriptor, task) = self.stage_current_task_state32(mapped, self.state.eip)?;
         self.write_task_state32(mapped, descriptor, &task)
     }
 
@@ -13601,6 +13610,28 @@ mod tests {
         cpu.memory.map_stack_region(second, 0x2000).unwrap();
         cpu.memory.write_u32(second, 0x1234_5678).unwrap();
         assert_eq!(cpu.memory.read_u32(second).unwrap(), 0x1234_5678);
+    }
+
+
+    #[test]
+    fn staged_current_task_state_uses_supplied_return_eip_without_writing_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1111_2222;
+        let before = cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let (descriptor, staged) = cpu.stage_current_task_state32(&mut mapped, 0x0040_1005).unwrap();
+        assert_eq!(descriptor.selector, 0x28);
+        assert_eq!(staged.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(staged.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(staged.u32_at(40).unwrap(), 0x1111_2222);
+        assert_eq!(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
     }
 
     #[test]
