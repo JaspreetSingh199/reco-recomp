@@ -8625,3 +8625,36 @@ Current freshly fetched blob fingerprints at the time of this handoff append:
 - `NEXT_CHAT_PROMPT.md` before this append: `7d5599c10cd0efba54929a832050c795ad9a8f11`.
 
 Tracked progress remains **54/86 (63%)**. Continue only on `runtime/v0-bootstrap`; never modify `main`; preserve local changes/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit message must end in `[skip ci]`; keep retail executable/assets/saves and Wine prefix read-only.
+
+
+## Ordinary far-indirect code path and post-commit documentation correction — 2026-12-23
+
+Continued the opcode-map audit after moving the FF group into the top-level decoder.
+
+### Additional changes
+
+- `FF /3` and `FF /5` now preserve the ordinary code-segment far CALL/JMP behavior when the selector is a code/data descriptor, rather than treating every non-task selector as unsupported. CALL pushes the old CS and post-instruction EIP; JMP leaves the stack unchanged.
+- Added `far_indirect_call_and_jump_to_code_segments_keep_ordinary_semantics` to cover ordinary far CALL/JMP alongside the task-switch execution test.
+- Corrected a stale `read_incoming_task_state32` comment that described a “failure-atomic plan.” Incoming TSS reads occur after metadata commit; faults in that phase belong to the incoming task and are deliberately not rolled back.
+- Updated README wording to say that far-indirect `FF /3` and `FF /5` cover both ordinary code transfers and TSS/task-gate switches.
+
+### Additional commits
+
+- `f9247e62dd68883124e7171ee38afe78adda766a` — restores ordinary far-indirect code transfers in the FF group.
+- `a3fece9b70685e1073a7ccd3fac6db4b05ab3179` — adds ordinary far CALL/JMP regression coverage.
+- `3798c92142431c08ec58afac59c318b5c29fc3b3` — corrects the incoming TSS post-commit fault-context comment.
+- `8b4b94f5cfd5e63f2e56fa0fdb6f6daa1333b17b` — clarifies README support scope.
+
+### Review notes and validation boundary
+
+The relocated top-level FF group retains its existing /0-/2-/4-/6 handling for INC/DEC, near indirect CALL/JMP, and PUSH, and adds /3-/5 far-pointer handling. The 0F FE/FF extended-opcode map now rejects those forms as unsupported. `FE /0` and `/1` are restored as byte INC/DEC. This was checked by source inspection and commit-diff review only.
+
+No Rust toolchain execution was available: the new task and ordinary-code tests are unrun; no `cargo fmt --check`, `cargo check --all-targets`, `cargo test --all-targets`, release build, reference vectors, QEMU/Bochs comparison, or retail boot is claimed. The ordinary far CALL test's 16-bit operand-size return-address semantics and the full FF group should receive local compiler/test coverage before this is treated as verified.
+
+Fresh blob fingerprints for this checkpoint:
+- `runtime/src/cpu.rs`: `8914e3bb5e5dfe9b1d7831c8beaedbfbef371d64`.
+- `runtime/src/task.rs`: `72f7f57dae8b8d233ce5c0be960239a5de018a80`.
+- `runtime/README.md`: `89bb8e72c0b5cf2625f67886e6001817bea2e37c`.
+- `NEXT_CHAT_PROMPT.md` before this append: `750225cb47e55e39ad9b6e0fbca533dbce4934ba`.
+
+Progress remains **54/86 (63%)**. Keep the branch and environment guardrails unchanged: only `runtime/v0-bootstrap`; never touch `main`; preserve local changes/stashes; no reset/rebase/force-push; no CI before 2027-01-01; all commit messages end in `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
