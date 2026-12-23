@@ -155,14 +155,23 @@ The reference_vectors.tsv corpus records 13 expected state transitions and excep
 The latest vector-parser changes reject non-ASCII/odd-length instruction encodings before byte slicing and compare ESP using architectural 32-bit wrap semantics. Tests have been added but not executed in the current environment. The historical CI result above predates these CPU changes and must not be treated as validation of this revision.
 
 
-## Task-gate and 32-bit TSS groundwork
+## 32-bit hardware task switching
 
-The runtime decodes 32-bit task-gate descriptors and validates their reserved fields, software-interrupt DPL, presence, and target GDT TSS descriptor kind/presence. LTR shares the TSS descriptor-kind parser.
+The runtime now has a first integrated 32-bit task-switch path:
 
-The raw 104-byte 32-bit TSS model now has a typed incoming-state decoder for backlink, CR3, EIP/EFLAGS, general registers, segment selectors, LDTR, debug-trap bit, and I/O-map offset. It rejects an unaligned 386 CR3 image and an LDTR selector that names an LDT rather than the GDT. The CPU has source-level helpers to read this incoming state and validate its LDTR, CS, SS, DS, ES, FS, and GS descriptors using the incoming LDT without changing the current segment caches. The validator follows the 80386 task-switch exception distinctions (#TS/#NP/#SS/#GP).
+- IDT task-gate delivery performs a nested task switch, including the incoming TSS busy transition, TR/CR0.TS update, backlink write, incoming register/segment restore, and exception error-code push onto the new task stack when supplied.
+- Far immediate CALL/JMP through a 32-bit TSS descriptor or task gate are recognized.
+- Far indirect `FF /3` CALL and `FF /5` JMP through a memory far pointer are recognized for task descriptors/task gates.
+- NT IRET reads the current TSS backlink, validates the busy 32-bit target TSS, restores that task, clears the abandoned task's busy state and saved NT bit, and preserves the backlink task's busy state.
+- Task-switch reason effects distinguish CALL, JMP, interrupt/exception task gates, and NT IRET.
+- Outgoing TSS state is staged with the post-instruction EIP and committed through the paging-aware cross-page write path.
+- Incoming TSS state is decoded from the 104-byte image. LDTR, CS, SS, DS, ES, FS, and GS descriptors are validated against the incoming GDT/LDT; accessed bits are set and the incoming EIP is checked against CS limit.
+- TSS busy-state updates preserve the rest of the descriptor access byte.
 
-The task module also models the 80386 busy-bit, NT, and backlink effects for JMP, CALL, interrupt/exception task gates, and NT IRET. The CPU now has an outgoing-phase preparation record, a staged outgoing-TSS commit, validated 32-bit TSS busy-state updates, CALL/interrupt backlink writes, and an incoming-NT EFLAGS transform. These helpers are still not orchestrated by the task-gate path; they are not yet a complete task-switch implementation.
+The implementation is deliberately limited to 32-bit TSS descriptors. 16-bit TSS task switches, VM86 task state, task debug-trap delivery, full I/O permission bitmap enforcement, and independent QEMU/Bochs differential validation remain unsupported. The CPU's existing paging profile has no TLB; CR3 changes therefore take effect immediately in the current page walker.
 
-The outgoing current-task TSS save path now has a separate staging helper that accepts the return EIP for the instruction causing the switch; staging preserves reserved TSS bytes and does not write the TSS. The existing save helper commits that staged image through the cross-page write-preflight path. This is still groundwork, not a switch transaction. None of the incoming-state/selector, staged-save, or task-effect tests have been executed in this environment. The descriptor/selector helpers are not wired into task-gate delivery; a valid task gate still stops at an explicit unsupported hardware-task-switch boundary. Actual task-switch phase ordering, descriptor busy-bit updates, backlink writes, TR/CR3/TS/NT transitions, segment-cache installation, and NT IRET remain unimplemented.
+### Task-switch validation status
 
-Architectural sequencing matters: the 80386 first validates the incoming TSS descriptor, saves the outgoing task, switches TR/marks the incoming task busy/sets TS (and writes backlink/NT for CALL or interrupt), then loads the incoming TSS state. Selector validation after that commit point faults in the incoming task context; the whole operation must not be modeled as one all-or-nothing transaction that rolls back every architectural side effect. See Intel's 80386 Programmer's Reference Manual, Chapter 7, Table 7-1 and Chapter 9, §9.8.10.
+Source-level regression tests now cover TSS field decoding, incoming selector fault classes, staged outgoing save, busy/backlink/NT effects, IDT task-gate entry, far CALL/JMP task switches, and an NT IRET round trip. **These tests have not been executed in this environment.** No Rust formatting, compilation, all-target test run, release build, reference-vector run, QEMU/Bochs comparison, or retail boot is claimed for this revision.
+
+The phase ordering follows the 80386 Programmer's Reference Manual: outgoing-context descriptor checks; save outgoing TSS; load TR/mark incoming TSS busy/set TS (and set backlink for CALL/interrupt); then load incoming TSS state. Faults in incoming-state selector validation belong to the incoming task. This is not a globally rollbackable transaction. The remaining high-risk validation work is to run the suite locally and audit fault delivery/page-fault context at every partial-commit boundary, plus verify the 80386 debug-trap and I/O-map details. See Chapter 7, §7.5 and Table 7-1, Chapter 9, §9.8.10, and the CALL/JMP/IRET operation pseudocode.
