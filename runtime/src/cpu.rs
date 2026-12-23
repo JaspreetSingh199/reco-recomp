@@ -11725,6 +11725,7 @@ mod tests {
         let return_eip = mapped.entrypoint_va;
         assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None)
             .unwrap_err().contains("reserved byte"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
         assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags), before);
     }
 
@@ -11739,7 +11740,10 @@ mod tests {
             0, 0x8e, (target >> 16) as u8, (target >> 24) as u8,
         ];
         cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
-        assert!(cpu.step(&mut mapped).unwrap_err().contains("null code selector"));
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None)
+            .unwrap_err().contains("null code selector"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
     }
 
     #[test]
@@ -11753,7 +11757,10 @@ mod tests {
             0, 0x9e, (target >> 16) as u8, (target >> 24) as u8,
         ];
         cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
-        assert!(cpu.step(&mut mapped).unwrap_err().contains("gate S bit"));
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None)
+            .unwrap_err().contains("gate S bit"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
     }
 
     #[test]
@@ -11764,7 +11771,33 @@ mod tests {
         cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x80 * 8 + 7 };
         let gate = [0, 0, 0x08, 0, 0, 0x8e, 0, 0];
         cpu.memory.write_slice(0x7fff_ed00 + 0x80 * 8, &gate).unwrap();
-        assert!(cpu.step(&mut mapped).unwrap_err().contains("gate DPL"));
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 0x80, return_eip, true, None)
+            .unwrap_err().contains("gate DPL"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x402)));
+    }
+
+    #[test]
+    fn absent_idt_gate_raises_typed_np_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        let target = mapped.entrypoint_va;
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x0e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, mapped.entrypoint_va, false, None)
+            .unwrap_err().contains("gate not present"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+    }
+
+    #[test]
+    fn idt_limit_violation_raises_typed_gp_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x17 };
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, mapped.entrypoint_va, false, None)
+            .unwrap_err().contains("exceeds IDTR limit"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
     }
 
     #[test]
