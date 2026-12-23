@@ -8724,3 +8724,23 @@ Fresh blob fingerprints:
 - `NEXT_CHAT_PROMPT.md` before this append: `3be0d5bd15e2d0ce4ab0df90dc6ef9bd1a47483e`.
 
 Progress remains **54/86 (63%)**. All previous guardrails remain: only `runtime/v0-bootstrap`; never modify `main`; preserve local changes/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit ends in `[skip ci]`; retail executable/assets/saves and Wine prefix stay read-only.
+
+
+## Incoming selector fault-context follow-through — 2026-12-23
+
+Followed the Table 7-1 fault-order correction with a partial hidden-cache load improvement. `load_incoming_task_state32` already installs incoming visible selector values before validation. `validate_incoming_task_segments` now installs the validated incoming LDTR before CS validation, then installs CS/updates `cs_base`, SS, and each data-segment cache as its own validation succeeds. This prevents a later DS/ES/FS/GS fault from discarding earlier valid CS/SS cache state before the fault is delivered.
+
+The existing successful validator test was renamed to reflect the new behavior. The execute-only DS test now asserts that CS and SS caches remain valid after the later DS #GP. This is a deliberate partial-state model, but the exact hidden-cache micro-effects still require 80386-specific validation; do not treat this as emulator-proven.
+
+Commits:
+- `e3bc20ed9dccc5904b66691372e033802d2d3e9e` — sequential incoming cache installation.
+- `df24a247ab712e20f47bd79b2b9afeee086a3dfe` — test earlier caches retained after DS fault.
+- `6e9e42bb5086e3c4ed527e19d611a5257499f240` — README partial-cache note.
+
+Fresh blob fingerprints:
+- `runtime/src/cpu.rs`: `7ca91a330286ccd71895916a2217edc88d1a69e2`.
+- `runtime/src/task.rs`: `72f7f57dae8b8d233ce5c0be960239a5de018a80`.
+- `runtime/README.md`: `3379b98294126623c227e506086cf7db1adec3e0`.
+- `NEXT_CHAT_PROMPT.md` before this append: `c7614442ae3664769e8931df664a70f1c662fe5a`.
+
+Next task-switch audit focus: incoming TSS read faults and partial GPR/segment/PDBR loads; current code still reads the full 104-byte TSS as one block before applying incoming registers. Do not claim precise incoming page-fault context until this is resolved and tested. Keep progress **54/86 (63%)**. No local Rust verification has occurred. All branch, CI, local-work and retail-data guardrails remain unchanged.
