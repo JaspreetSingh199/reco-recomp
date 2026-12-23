@@ -1317,7 +1317,15 @@ impl Cpu {
             self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
             return Err("far transfer through null CS selector (#GP)".into());
         }
-        let (mut descriptor, address) = self.read_selector_descriptor(selector, mapped)?;
+        let (mut descriptor, address) = match self.read_selector_descriptor(selector, mapped) {
+            Ok(result) => result,
+            Err(error) => {
+                if self.pending_guest_fault.is_none() && error.contains("#GP") {
+                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)));
+                }
+                return Err(error);
+            }
+        };
         let cpl = (self.cs.selector & 3) as u8;
         if !descriptor.present() {
             self.pending_guest_fault = Some(GuestFault::SegmentNotPresent(u32::from(selector & 0xfffc)));
@@ -1344,7 +1352,15 @@ impl Cpu {
             }
             SegmentCache { selector, descriptor: SegmentDescriptor::decode([0; 8]), valid: false }
         } else {
-            let (mut descriptor, address) = self.read_selector_descriptor(selector, mapped)?;
+            let (mut descriptor, address) = match self.read_selector_descriptor(selector, mapped) {
+                Ok(result) => result,
+                Err(error) => {
+                    if self.pending_guest_fault.is_none() && error.contains("#GP") {
+                        self.pending_guest_fault = Some(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)));
+                    }
+                    return Err(error);
+                }
+            };
             if !descriptor.present() {
                 let error_code = u32::from(selector & 0xfffc);
                 self.pending_guest_fault = Some(if index == 2 {
