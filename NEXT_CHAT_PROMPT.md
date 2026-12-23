@@ -9555,3 +9555,30 @@ No Cargo command or CI was run. The new test is source-only and awaits the user'
 Next Phase A task: A3, add explicit fault-precedence tests for busy/present/available incoming TSS descriptors across CALL/JMP/INT/NT-IRET. Then proceed through A4-A7. For Phase B, focus on end-to-end #PF delivery and CR3/task-switch/cross-page boundary verification rather than duplicating already implemented walker features.
 
 Guardrails unchanged: only `runtime/v0-bootstrap`; never touch `main`; preserve local work; no reset/rebase/force-push; no Cargo validation until implementation freeze and the planned DeepSeek run; no CI before 2027-01-01; every commit message ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## Phase A progress — task-switch fault precedence — 2026-12-23
+
+Added `task_switch_busy_and_presence_fault_precedence_matches_transfer_reason` in `runtime/src/cpu.rs`. It asserts the exact architectural fault for:
+- CALL to a busy TSS -> #GP(selector).
+- JMP to a busy TSS -> #GP(selector).
+- Task-gate/interrupt task switch to a busy TSS -> #TS(selector).
+- NT IRET to a non-present busy TSS -> #NP(selector).
+- NT IRET to an available rather than busy TSS -> #TS(selector).
+
+Each case also verifies TR remains on the outgoing task and the outgoing TSS bytes remain unchanged, proving descriptor validation precedes outgoing task-state save.
+
+Commit: `c5941cd9c879d5fc4be266d14adc3f33679352f6` — `test: cover task switch fault precedence [skip ci]`.
+
+This is source-only coverage; Cargo formatting/check/tests/build remain deferred. A2 and A3 now have focused regression coverage, pending the later DeepSeek validation run.
+
+Phase A/B source inventory from the current branch:
+- Existing A4 foundations: 16-bit SPn/SSn reads and 32-bit ESPn/SSn reads; ring-3 interrupt gate stack-switch test currently exercises the 32-bit TSS path. Add an integrated 16-bit TSS privilege-stack transition test.
+- Existing A5/A6 foundations: mixed-width switches, direct/indirect far CALL/JMP, task-gate/NT-IRET round-trip, backlink writes, and BUSY-bit transitions have substantial source coverage. Review VM86 and failure boundaries rather than duplicate happy paths.
+- Existing A7 foundation: incoming TSS.T debug trap is covered after task-gate error-code push; still verify remaining task-switch debug-register side effects.
+- B1-B4 are implemented and unit-tested in `paging.rs`: 386 reserved bits, U/S and R/W permissions, CR0.WP, accessed/dirty updates, including PSE large-page rules.
+- B5 has typed #PF vector/error-code delivery coverage; still add a test where a real translated guest memory access raises #PF and the execution loop delivers it through IDT.
+- B6 has `committed_task_switch_loads_incoming_registers_cr3_and_segment_caches` plus paging-disabled CR3-read coverage; review failure ordering and verify page-table context changes with an observable post-switch access.
+- B7 has cross-page scalar read and write-preflight tests, plus provider-I/O cross-page failure coverage. Expand to 4-byte/word accesses and page-boundary overflow/fault ordering if required.
+
+Next implementation task: A4 integrated ring transition using a Busy16 TSS and its SP0/SS0 fields, then B5 end-to-end page-fault delivery from a real CPU memory access. Continue to avoid duplicate work already present in the branch.
