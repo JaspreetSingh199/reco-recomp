@@ -12986,6 +12986,46 @@ mod tests {
     }
 
     #[test]
+    fn accumulator_sign_extension_instructions_cover_16_and_32_bit_forms() {
+        let mut mapped = image(&[
+            0x98,             // CWDE
+            0x66, 0x98,       // CBW
+            0x99,             // CDQ
+            0x66, 0x99,       // CWD
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x0000_8001;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0xffff_8001);
+        cpu.state.eax = 0x1234_0080;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_ff80);
+        cpu.state.eax = 0x8000_0000;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.edx, u32::MAX);
+        cpu.state.eax = 0x0000_8000;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_reg16(2), 0xffff);
+        assert_eq!(cpu.state.eip, 6);
+    }
+
+    #[test]
+    fn sahf_lahf_transfer_only_documented_status_flags() {
+        let mut mapped = image(&[0x9e, 0x9f]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let preserved = (1 << 9) | (1 << 11) | (1 << 18);
+        cpu.state.eflags = 0x2 | preserved;
+        cpu.state.eax = 0x0000_d500; // AH = SF|ZF|AF|PF|CF
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eflags & 0xd5, 0xd5);
+        assert_eq!(cpu.state.eflags & preserved, preserved);
+        cpu.state.eflags = (cpu.state.eflags & !0xd5) | 0x85;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!((cpu.state.eax >> 8) as u8, 0x87); // status bits plus fixed bit 1
+        assert_eq!(cpu.state.eip, 2);
+    }
+
+    #[test]
     fn bsf_bsr_find_bit_indices_and_preserve_destination_on_zero() {
         let mut mapped = image(&[
             0x0f, 0xbc, 0xc1, // BSF EAX, ECX
