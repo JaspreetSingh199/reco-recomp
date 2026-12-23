@@ -14467,6 +14467,9 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.memory.map_stack_region(0x0000, 0x1000).unwrap();
         cpu.memory.map_stack_region(0xf000, 0x1000).unwrap();
+        cpu.memory.map_stack_region(0x10000, 0x1000).unwrap();
+        cpu.memory.map_stack_region(0x1f000, 0x1000).unwrap();
+        cpu.es.descriptor.base = 0x10000;
         cpu.memory.write_slice(0xffff, &[0xaa]).unwrap();
         cpu.memory.write_slice(0x0000, &[0xbb]).unwrap();
         cpu.state.esi = 0x1234_ffff;
@@ -14474,8 +14477,8 @@ mod tests {
         cpu.state.ecx = 0xabcd_0002;
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
-        assert_eq!(cpu.memory.read_u8(0xffff).unwrap(), 0xaa);
-        assert_eq!(cpu.memory.read_u8(0x0000).unwrap(), 0xbb);
+        assert_eq!(cpu.memory.read_u8(0x1ffff).unwrap(), 0xaa);
+        assert_eq!(cpu.memory.read_u8(0x10000).unwrap(), 0xbb);
         assert_eq!(cpu.state.esi, 0x1234_0001);
         assert_eq!(cpu.state.edi, 0x5678_0001);
         assert_eq!(cpu.state.ecx, 0xabcd_0000);
