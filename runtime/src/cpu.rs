@@ -4977,7 +4977,7 @@ impl Cpu {
         address_override: bool,
         rep_prefix: Option<u8>,
         fs_override: bool,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let width = if matches!(opcode, 0x6c | 0x6e) {
             1usize
         } else if operand_override {
@@ -4994,7 +4994,7 @@ impl Cpu {
             self.state.ecx
         };
         if repeat && count == 0 {
-            return Ok(());
+            return Ok(true);
         }
         let mut remaining = if repeat { count } else { 1 };
         while remaining != 0 {
@@ -5051,9 +5051,13 @@ impl Cpu {
                 self.state.ecx = self.state.ecx.wrapping_sub(1);
                 remaining = self.state.ecx;
             }
+            if remaining != 0 && self.pending_data_debug_hits != 0 {
+                let _ = fs_override;
+                return Ok(false);
+            }
         }
         let _ = fs_override;
-        Ok(())
+        Ok(true)
     }
 
     fn exec_string_op(
@@ -5064,7 +5068,7 @@ impl Cpu {
         rep_prefix: Option<u8>,
         start: u32,
         _fs_override: bool,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let width = match opcode {
             0xa4 | 0xaa | 0xac | 0xae | 0xa6 => 1usize,
             0xa5 | 0xab | 0xad | 0xaf | 0xa7 => {
@@ -5089,7 +5093,7 @@ impl Cpu {
         let repeat = rep_prefix.is_some();
         let is_compare = opcode == 0xa6 || opcode == 0xa7 || opcode == 0xae || opcode == 0xaf;
         if repeat && self.state.ecx == 0 {
-            return Ok(());
+            return Ok(true);
         }
         loop {
             match opcode {
@@ -5198,9 +5202,13 @@ impl Cpu {
                     _ => {}
                 }
             }
+            if self.pending_data_debug_hits != 0 {
+                let _ = start;
+                return Ok(false);
+            }
         }
         let _ = start;
-        Ok(())
+        Ok(true)
     }
 
     /// Executes one instruction from the explicitly supported bootstrap subset.
@@ -5701,14 +5709,18 @@ impl Cpu {
                 self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
             }
             0x6c | 0x6d | 0x6e | 0x6f => {
-                self.exec_string_io(
+                let completed = self.exec_string_io(
                     mapped, opcode, operand_override, address_override, rep_prefix, fs_override,
                 )?;
-                self.state.eip = next;
+                if completed {
+                    self.state.eip = next;
+                }
             }
             0xa4 | 0xa5 | 0xa6 | 0xa7 | 0xaa | 0xab | 0xac | 0xad | 0xae | 0xaf => {
-                self.exec_string_op(mapped, opcode, operand_override, rep_prefix, start, fs_override)?;
-                self.state.eip = next;
+                let completed = self.exec_string_op(mapped, opcode, operand_override, rep_prefix, start, fs_override)?;
+                if completed {
+                    self.state.eip = next;
+                }
             }
             0x90 => {
                 if fs_override {
