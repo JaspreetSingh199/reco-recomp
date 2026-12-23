@@ -13981,6 +13981,8 @@ mod tests {
         let mut mapped = image(&[
             0x0f, 0x23, 0xf0, // mov dr6, eax
             0x0f, 0x21, 0xf0, // mov eax, dr6
+            0x0f, 0x23, 0xf8, // mov dr7, eax
+            0x0f, 0x21, 0xf8, // mov eax, dr7
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.eax = 0x0000_8001;
@@ -13988,6 +13990,12 @@ mod tests {
         assert_eq!(cpu.debug_registers[6], 0xffff_8ff1);
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.eax, 0xffff_8ff1);
+
+        cpu.state.eax = 0x0000_03ff;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[7], 0x0000_07ff);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x0000_07ff);
     }
 
     #[test]
