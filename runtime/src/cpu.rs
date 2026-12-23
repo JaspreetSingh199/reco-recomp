@@ -15736,7 +15736,8 @@ mod tests {
         cpu.cs = vm86_segment_cache(0x123, true);
         cpu.ss = vm86_segment_cache(0x456, false);
         let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss);
-        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, cpu.state.eip, true, None).is_err());
+        let return_eip = cpu.state.eip;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(3 * 8 + 2)));
         assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss), before);
     }
@@ -16411,8 +16412,8 @@ mod tests {
     fn x87_fcomip_sets_integer_flags_and_pops_once() {
         let mut mapped = image(&[0xdf, 0xf1]); // FCOMIP ST(0), ST(1)
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.fpu.push(2.0).unwrap();
         cpu.fpu.push(5.0).unwrap();
+        cpu.fpu.push(2.0).unwrap();
         cpu.state.eflags |= (1 << 7) | (1 << 11) | (1 << 4);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_ne!(cpu.state.eflags & 1, 0); // ST(0) < ST(1)
