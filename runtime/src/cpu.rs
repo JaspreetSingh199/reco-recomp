@@ -11139,6 +11139,25 @@ mod tests {
     }
 
     #[test]
+    fn absent_data_and_stack_segments_raise_distinct_typed_faults() {
+        let mut data_image = image(&[0x8e, 0xd8]); // mov ds, ax
+        let mut data_cpu = Cpu::new(&data_image, 0x7fff_f000).unwrap();
+        data_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        data_cpu.memory.write_slice(0x7fff_ec10, &[0xff,0xff,0,0,0,0x12,0xcf,0]).unwrap();
+        data_cpu.state.eax = 0x10;
+        assert!(data_cpu.step_inner_unchecked(&mut data_image, None).is_err());
+        assert_eq!(data_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x10)));
+
+        let mut stack_image = image(&[0x8e, 0xd0]); // mov ss, ax
+        let mut stack_cpu = Cpu::new(&stack_image, 0x7fff_f000).unwrap();
+        stack_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        stack_cpu.memory.write_slice(0x7fff_ec10, &[0xff,0xff,0,0,0,0x12,0xcf,0]).unwrap();
+        stack_cpu.state.eax = 0x10;
+        assert!(stack_cpu.step_inner_unchecked(&mut stack_image, None).is_err());
+        assert_eq!(stack_cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x10)));
+    }
+
+    #[test]
     fn into_traps_on_overflow_and_skips_interrupt_when_of_is_clear() {
         let mut mapped = image(&[0xce, 0x90, 0xcf]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
