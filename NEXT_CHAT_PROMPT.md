@@ -10659,3 +10659,41 @@ Subjective source implementation estimates only; not correctness claims:
 - Fetch the live branch and current SHA before further edits.
 
 Guardrails remain unchanged: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit ends with `[skip ci]`; no CI before 2027-01-01; no validation commands until implementation freeze.
+
+
+## Continued Phase C/D implementation — IDT reserved-byte fault and BSWAP — 2026-12-23
+
+A further source-only batch was committed on `runtime/v0-bootstrap`.
+
+### Phase C — IDT gate validation
+
+- `8eca145f28669f33f485c46e08dc493fb562d467` — adds `interrupt_gate_reserved_byte_faults_before_context_commit`.
+- The regression supplies a nonzero reserved byte in a 32-bit interrupt gate and checks #GP with the vector's IDT error code, while verifying EIP, ESP, EFLAGS, CS and SS remain unchanged.
+- This adds a specific gate-format fault-precedence/atomicity case. It does not close the broader IDT/TSS/descriptor/page-fault matrix or establish full exception-delivery correctness.
+
+### Phase D — BSWAP
+
+- `19ebd3ce8bf13aef47129cb5a99d03fda88ea667` — implements 0F C8–CF BSWAP r32. The opcode embeds the register number; no ModR/M byte is consumed. It reverses the four bytes and leaves EFLAGS unchanged.
+- Adds `bswap_reverses_all_four_bytes_of_register` and `bswap_selects_each_encoded_register_without_modrm`.
+- BSWAP is a 486-era extension, not an original 386 instruction.
+- `502197cc91ba904591a2e081311f691826b2be4e` — documents the BSWAP compatibility extension in the runtime README.
+
+### Reconciled progress
+
+Subjective source implementation estimates only:
+
+- Phase A — task switching: **100% source**.
+- Phase B — paging: **100% source**.
+- Phase C — exception/interrupt delivery: **90% source**. The reserved IDT gate byte fault now has a no-context-commit regression. Remaining gaps still include extensive nested-fault precedence, system-table page faults, TSS stack-switch partial commits, VM86 edge cases and independent architectural comparison.
+- Phase D — CPU instructions: **93% source**. BSWAP joins CMOVcc, MOVZX/MOVSX, BSF/BSR, LSS/LFS/LGS and the implemented x87 subset. Remaining gaps include full 80-bit x87 precision/rounding/exception semantics, further opcode families, undefined-flag details, and systematic prefix/encoding coverage.
+- Phase E — QEMU/Bochs differential verification: not performed.
+- Phase F — retail main-menu/gameplay proof: not demonstrated.
+- Validation: **deferred / 0%**. New tests have not been compiled or executed.
+
+### Latest fetched revisions
+
+- `runtime/src/cpu.rs`: `8f152bb1816eca46250e42303608b3f79337daac`
+- `runtime/README.md`: `1ba1165789a243987cf53ca2f4debacaca7b86df`
+- `NEXT_CHAT_PROMPT.md`: fetched pre-update at `82df351fe8a6c4d82742e13c769c079a3b2e0a65`; fetch again before any subsequent update.
+
+Guardrails: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit ends with `[skip ci]`; no CI before 2027-01-01; no formatting/build/test/runtime probe until implementation freeze.
