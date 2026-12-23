@@ -10312,3 +10312,50 @@ Guardrails unchanged: only `runtime/v0-bootstrap`; `main` untouched; no reset/re
 - `653d5ffcd3bbf194d98549e2fd29576e986fd2cf` — removes a duplicate MOV-SS shadow test definition, adds the missing GDT descriptors to the remaining MOV-SS test, and adds explicit tests for IF-masked pending IRQs, rejection of a second queued vector, and STI→HLT→IRQ wakeup.
 - `ebb7a8ad3b388034838e2df1de7d9095c2a07c32` — extends FE/FF regression coverage to 16-bit memory INC/DEC and 16-bit PUSH/POP, in addition to the 8-bit and 32-bit cases.
 - `35c0f541afb1e9259b862ccebeb94052635ee89f` — HLT now counts as an executed instruction before returning `StopReason::Halted`, allowing the normal step wrapper to consume the last interrupt-shadow slot.
+
+
+## Continued Phase C/D implementation — split IDT fault, 386 bit operations, LAR/LSL — 2026-12-23
+
+This batch continued source implementation on `runtime/v0-bootstrap`. It did not run Cargo, rustfmt, builds, runtime probes, reference emulators or CI.
+
+### Phase C — IDT gate partial-fetch fault coverage
+
+- `fe69f600ef04c062ed30135687d00ad4cca9bd96` — adds `second_dword_of_page_fault_gate_fetch_faults_and_escalates_to_double_fault`.
+- The fixture maps the low dword of the #PF IDT gate at linear `0x5ffc` but leaves the page containing the high dword at `0x6000` unmapped. It provides a valid #DF gate on the mapped page.
+- Expected source-level path: an instruction data access raises #PF; fetching the high dword of the #PF gate raises a second #PF; the contributory/page-fault pairing escalates to #DF; #DF is delivered through its valid gate.
+- The regression asserts CR2 is updated to `0x6000`, #DF's zero error code is on the guest stack, the original faulting EIP is retained, and delivery leaves no pending guest fault.
+- This targets the second half of the split IDT descriptor read. It does not close the full Phase C fault-priority/partial-commit matrix, especially target-descriptor faults, TSS privilege-stack reads and privilege-frame write faults.
+
+### Phase D — 386 bit-test and bit-modify instructions
+
+- `2e2b1d7d4f6600833938020a9c6a30dda4a312e9` — implements:
+  - BT r/m16,r16 and BT r/m32,r32 (`0F A3`)
+  - BTS (`0F AB`), BTR (`0F B3`) and BTC (`0F BB`) with register bit indices
+  - BT/BTS/BTR/BTC immediate group (`0F BA /4` through `/7`)
+- Register-indexed memory bit strings use signed bit offsets and select adjacent operand-sized words. Address-size override wraps 16-bit effective offsets. Register destinations use modulo-operand-width indexing.
+- Immediate group indices are masked to the operand width and do not walk adjacent words.
+- The operations update CF from the original selected bit and preserve other flags; modifying forms write through the existing segment/paging-aware helpers.
+- Invalid `0F BA` group extensions raise #UD.
+- Regressions cover register operations, memory word selection, negative signed memory offsets, immediate 16-bit operations and immediate index masking. They are authored but unexecuted.
+- `fe69f600ef04c062ed30135687d00ad4cca9bd96` also corrects the immediate-index addressing behaviour and adds the negative/split-page regression source.
+
+### Phase D — LAR and LSL
+
+- `b36cd7c7785849e5373e227d94f95f801ddac2c4` — implements `LAR` (`0F 02`) and `LSL` (`0F 03`) for 16-bit and 32-bit destinations.
+- Invalid, inaccessible or non-present selectors clear ZF and leave the destination unchanged. Descriptor-memory page faults remain typed guest faults rather than being swallowed as an invalid selector.
+- LAR returns the descriptor access byte and flags nibble; LSL returns the effective segment limit.
+- System descriptor types are filtered separately for LAR and LSL; code/data privilege checks distinguish conforming code.
+- `95bb38def67869ec27697cd07152d10c5618ae72` — corrects the LAR/LSL test descriptor's granularity flags and expected access-right/limit values.
+- The focused regression covers a present data descriptor, access-right output, granularity-expanded limit, and a null selector that clears ZF without changing the destination. It remains uncompiled/unexecuted.
+- `6d445024f6b4663d6305c5bd10c6d83c198ada1f` and `28cdada5cca2d2afb05ed70b8d71d5e9249a4043` — update runtime feature documentation for bit operations and LAR/LSL.
+
+### Status and next remaining scope
+
+- A/B remain 100% source implementation/targeted coverage, unvalidated.
+- C has additional split-IDT-page fault coverage, but remains incomplete until the remaining IDT target descriptor, TSS privilege-stack and privilege-frame write fault-order/partial-commit cases are audited.
+- D now additionally includes BT/BTS/BTR/BTC and LAR/LSL. It remains incomplete: far indirect CALL/JMP, additional instruction families, full x87 fidelity, LOCK atomicity, and a complete invalid-encoding/unsupported-opcode audit remain open.
+- E remains unperformed; independent QEMU/Bochs differential execution has not happened.
+- F remains unproven; no fresh retail main-menu/gameplay run has happened.
+- Validation remains deferred / 0%. Do not describe any source regression as passing.
+
+All work remains on `runtime/v0-bootstrap`; `main` untouched; no reset/rebase/force-push; every commit message ends in `[skip ci]`; no CI before 2027-01-01; retail executable/assets/saves and Wine prefix remain read-only.
