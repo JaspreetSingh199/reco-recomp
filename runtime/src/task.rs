@@ -150,6 +150,92 @@ impl TaskSwitchReason {
     }
 }
 
+const TSS16_BYTE_LEN: usize = 44;
+
+/// Raw 44-byte 16-bit TSS image. Static privilege-stack and LDT fields are
+/// retained so dynamic task saves can update only the processor-owned fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TaskState16 {
+    bytes: [u8; TSS16_BYTE_LEN],
+}
+
+impl TaskState16 {
+    pub(crate) const BYTE_LEN: usize = TSS16_BYTE_LEN;
+
+    pub(crate) fn from_slice(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.len() < Self::BYTE_LEN {
+            return Err("16-bit TSS image is shorter than 44 bytes");
+        }
+        let mut image = [0u8; Self::BYTE_LEN];
+        image.copy_from_slice(&bytes[..Self::BYTE_LEN]);
+        Ok(Self { bytes: image })
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8; Self::BYTE_LEN] {
+        &self.bytes
+    }
+
+    pub(crate) fn u16_at(&self, offset: usize) -> Result<u16, &'static str> {
+        let end = offset.checked_add(2).ok_or("TSS offset overflow")?;
+        let bytes = self.bytes.get(offset..end)
+            .ok_or("16-bit TSS field is out of range")?;
+        Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+    }
+
+    pub(crate) fn set_u16(&mut self, offset: usize, value: u16) -> Result<(), &'static str> {
+        let end = offset.checked_add(2).ok_or("TSS offset overflow")?;
+        let bytes = self.bytes.get_mut(offset..end)
+            .ok_or("16-bit TSS field is out of range")?;
+        bytes.copy_from_slice(&value.to_le_bytes());
+        Ok(())
+    }
+}
+
+/// Decoded dynamic state from a 16-bit TSS. The 286/386 16-bit TSS has no
+/// CR3, FS/GS, debug-trap, or I/O-map-base fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IncomingTaskState16 {
+    pub backlink: u16,
+    pub ip: u16,
+    pub flags: u16,
+    pub ax: u16,
+    pub cx: u16,
+    pub dx: u16,
+    pub bx: u16,
+    pub sp: u16,
+    pub bp: u16,
+    pub si: u16,
+    pub di: u16,
+    pub es: u16,
+    pub cs: u16,
+    pub ss: u16,
+    pub ds: u16,
+    pub ldtr: u16,
+}
+
+impl IncomingTaskState16 {
+    pub(crate) fn decode(task: &TaskState16) -> Result<Self, &'static str> {
+        Ok(Self {
+            backlink: task.u16_at(0)?,
+            ip: task.u16_at(14)?,
+            flags: task.u16_at(16)?,
+            ax: task.u16_at(18)?,
+            cx: task.u16_at(20)?,
+            dx: task.u16_at(22)?,
+            bx: task.u16_at(24)?,
+            sp: task.u16_at(26)?,
+            bp: task.u16_at(28)?,
+            si: task.u16_at(30)?,
+            di: task.u16_at(32)?,
+            es: task.u16_at(34)?,
+            cs: task.u16_at(36)?,
+            ss: task.u16_at(38)?,
+            ds: task.u16_at(40)?,
+            ldtr: task.u16_at(42)?,
+        })
+    }
+}
+
 /// Raw 104-byte 32-bit TSS image. Reserved bytes are retained verbatim so
 /// saving a task does not accidentally rewrite implementation-defined fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,6 +390,41 @@ impl IncomingTaskState32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_state16_decodes_architectural_offsets_and_preserves_static_fields() {
+        let mut raw = [0xa5u8; TaskState16::BYTE_LEN];
+        for (offset, value) in [
+            (0, 0x0018u16), (14, 0x1234), (16, 0x0202),
+            (18, 0x1111), (20, 0x2222), (22, 0x3333), (24, 0x4444),
+            (26, 0x5555), (28, 0x6666), (30, 0x7777), (32, 0x8888),
+            (34, 0x0010), (36, 0x0008), (38, 0x0010), (40, 0x0010),
+            (42, 0x0020),
+        ] {
+            raw[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        let mut task = TaskState16::from_slice(&raw).unwrap();
+        let state = IncomingTaskState16::decode(&task).unwrap();
+        assert_eq!(state.backlink, 0x0018);
+        assert_eq!(state.ip, 0x1234);
+        assert_eq!(state.flags, 0x0202);
+        assert_eq!((state.ax, state.cx, state.dx, state.bx), (0x1111, 0x2222, 0x3333, 0x4444));
+        assert_eq!((state.sp, state.bp, state.si, state.di), (0x5555, 0x6666, 0x7777, 0x8888));
+        assert_eq!((state.es, state.cs, state.ss, state.ds, state.ldtr),
+            (0x0010, 0x0008, 0x0010, 0x0010, 0x0020));
+
+        task.set_u16(14, 0xabcd).unwrap();
+        assert_eq!(task.u16_at(14).unwrap(), 0xabcd);
+        assert_eq!(task.as_bytes()[0], 0x18);
+        assert_eq!(task.as_bytes()[1], 0x00);
+    }
+
+    #[test]
+    fn task_state16_rejects_short_images_and_out_of_range_fields() {
+        assert!(TaskState16::from_slice(&[0; 43]).is_err());
+        let task = TaskState16::from_slice(&[0; TaskState16::BYTE_LEN]).unwrap();
+        assert!(task.u16_at(43).is_err());
+    }
 
     #[test]
     fn task_state32_preserves_reserved_bytes_and_round_trips_fields() {
