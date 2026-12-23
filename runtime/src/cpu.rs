@@ -1482,7 +1482,7 @@ impl Cpu {
 
     fn start_pending_guest_call(
         &mut self,
-        mapped: &MappedImage,
+        mapped: &mut MappedImage,
         target: u32,
         arguments: &[u32],
     ) -> Result<(), String> {
