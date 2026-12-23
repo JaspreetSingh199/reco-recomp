@@ -12956,6 +12956,27 @@ mod tests {
     }
 
     #[test]
+    fn daa_das_apply_high_digit_adjust_and_carry() {
+        let mut mapped = image(&[0x27, 0x2f]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+
+        cpu.state.eax = 0x9a;
+        cpu.state.eflags = 0x202;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax as u8, 0x00);
+        assert_ne!(cpu.state.eflags & FLAG_CF, 0);
+        assert_ne!(cpu.state.eflags & FLAG_AF, 0);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+
+        cpu.state.eax = 0x00;
+        cpu.state.eflags = 0x202 | FLAG_CF | FLAG_AF;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax as u8, 0x9a);
+        assert_ne!(cpu.state.eflags & FLAG_CF, 0);
+        assert_ne!(cpu.state.eflags & FLAG_AF, 0);
+    }
+
+    #[test]
     fn aam_zero_radix_raises_guest_divide_error() {
         let mut mapped = image(&[0xd4, 0x00]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
