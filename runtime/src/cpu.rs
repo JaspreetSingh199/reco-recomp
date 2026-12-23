@@ -1503,7 +1503,7 @@ impl Cpu {
             self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)));
             return Err("privilege transition requires a valid task register (#TS)".into());
         }
-        if matches!(self.tr.kind, TssDescriptorKind::Busy16 | TssDescriptorKind::Available16) {
+        if self.tr.kind == TssDescriptorKind::Busy16 {
             let sp_offset = 2u32 + u32::from(target_cpl) * 4;
             let ss_offset = sp_offset + 2;
             if self.tr.limit < ss_offset + 1 {
