@@ -16797,7 +16797,13 @@ mod tests {
         assert_eq!(cpu.state.eip, 0x1234);
         assert_eq!(cpu.state.eax, 0xffff_1111);
         assert_eq!(cpu.state.ecx, 0xffff_2222);
+        assert_eq!(cpu.state.edx, 0xffff_3333);
+        assert_eq!(cpu.state.ebx, 0xffff_4444);
         assert_eq!(cpu.state.esp, 0xffff_5000);
+        assert_eq!(cpu.state.ebp, 0xffff_6666);
+        assert_eq!(cpu.state.esi, 0xffff_7777);
+        assert_eq!(cpu.state.edi, 0xffff_8888);
+        assert_eq!(cpu.state.eflags & 0xffff_0000, 0);
         assert_eq!(cpu.cs.selector, 0x08);
         assert_eq!(cpu.cs.descriptor.flags & 0x04, 0); // CS.D/B = 0
         assert_eq!(cpu.fs.selector, 0);
