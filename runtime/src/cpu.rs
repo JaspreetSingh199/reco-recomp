@@ -16279,6 +16279,39 @@ mod tests {
     }
 
     #[test]
+    fn iret16_outer_frame_wraps_sixteen_bit_stack_pointer() {
+        let mut mapped = image(&[0x66, 0xcf]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x27 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec10, &[0xff,0xff,0,0,0,0x92,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec18, &[0xff,0xff,0,0,0,0xfa,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec20, &[0xff,0xff,0,0,0,0xf2,0xcf,0]).unwrap();
+
+        let stack_base = 0x7fff_e000;
+        cpu.ss = SegmentCache {
+            selector: 0x10,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0x00,0xe0,0xff,0x93,0x00,0x7f]),
+            valid: true,
+        };
+        let old_esp = 0x1234_fffc;
+        let target = mapped.entrypoint_va as u16;
+        let mut first = Vec::new();
+        for value in [target, 0x1bu16] { first.extend_from_slice(&value.to_le_bytes()); }
+        let mut wrapped = Vec::new();
+        for value in [0x0202u16, 0x1234u16, 0x23u16] { wrapped.extend_from_slice(&value.to_le_bytes()); }
+        cpu.memory.write_slice(stack_base + 0xfffc, &first).unwrap();
+        cpu.memory.write_slice(stack_base, &wrapped).unwrap();
+        cpu.state.esp = old_esp;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cs.selector, 0x1b);
+        assert_eq!(cpu.ss.selector, 0x23);
+        assert_eq!(cpu.state.esp, 0x1234_1234);
+        assert_eq!(cpu.current_cpl(), 3);
+    }
+
+    #[test]
     fn iret16_nonpresent_outer_stack_fault_preserves_current_context() {
         let mut mapped = image(&[0x66, 0xcf]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
