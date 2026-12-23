@@ -7792,3 +7792,13 @@ The static source audit confirms:
 - Progress remains 54/86 (63%). No CI was triggered; main remains untouched.
 
 Latest code branch head before this docs append: `3d761d2b4d2f1c5cf7b2274a7d153ac12c551a12` on `runtime/v0-bootstrap`.
+
+
+## Additional DIV/IDIV width coverage and source cleanup — 2026-12-23
+
+- `5d4623721d0eb7364fc13522598c6fee46465514` — aligns all eleven typed #DE return branches after the initial implementation.
+- `b2a666aa667db614d42a7942ac5700272c3e0c0b` — adds targeted 8-bit IDIV and 16-bit DIV quotient-overflow tests. The test checks typed vector 0 and verifies EAX/ECX/EDX/ESP/EIP are unchanged when quotient overflow occurs.
+
+The divide-error implementation now has test coverage for 32-bit divide-by-zero and signed overflow in the golden vectors, plus targeted narrow-width overflow cases in the CPU unit tests. All remain unexecuted.
+
+Latest code branch head before this docs append: `b2a666aa667db614d42a7942ac5700272c3e0c0b`. No percentage increase: keep 54/86 (63%) until local compile/test verification. No CI was triggered.
