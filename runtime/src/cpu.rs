@@ -5063,6 +5063,7 @@ impl Cpu {
         let end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
         let extension = rm.reg_field;
         let is_mem = !rm.is_reg;
+        let modrm_byte = self.fetch_u8(mapped, next)?;
         self.fpu.instruction_pointer = start.wrapping_sub(self.cs_base);
         self.fpu.instruction_selector = self.cs.selector;
         self.fpu.opcode = (u16::from(opcode & 7) << 8) | u16::from(rm.reg_field << 3 | rm.rm_reg);
@@ -5208,7 +5209,6 @@ impl Cpu {
                         }
                     }
                 } else {
-                    let modrm_byte = self.fetch_u8(mapped, next)?;
                     match modrm_byte {
                         0xc0..=0xc7 => {
                             // FLD ST(i)
