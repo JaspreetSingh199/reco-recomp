@@ -8197,3 +8197,14 @@ The CPU path permits executable guest RAM because this 386 paging profile has no
 Tests remain unexecuted; progress stays 54/86 (63%). No CI; `main` untouched.
 
 Latest code head before this handoff append: `063bee5e8dd23c9c3f69285ee454b9278ce88fdd`.
+
+
+## Guest physical region alignment and latest paging snapshot — 2026-12-23
+
+- `814afc82e1e671ad684b91f583aa00876a7f4dc9` — requires additional guest physical stack regions to have 4 KiB-aligned bases and sizes, matching the page granularity used by the translation layer. Adds rejection tests for unaligned bases/sizes. Existing callers use page-aligned regions.
+
+Current paging implementation: 32-bit non-PAE 4 KiB walk, PSE accepted for 4 KiB PDEs, large pages rejected, PAE rejected, PDE reserved bits 6/7/8 and PTE reserved bits 7/8 checked, PDE/PTE A and PTE D bits updated, U/S and R/W permission checks with CR0.WP semantics, and no TLB. Guest RAM instruction fetch is allowed (no NX in this model).
+
+Source-level tests now cover non-identity translation, permissions, A/D updates, absent PDE/PTE, reserved bits, PSE/PAE modes, cross-page accesses, and execution from a translated guest RAM page. None have been executed in this environment.
+
+Latest code head before this handoff append: `814afc82e1e671ad684b91f583aa00876a7f4dc9`. Progress remains 54/86 (63%) pending local verification. No CI; `main` untouched.
