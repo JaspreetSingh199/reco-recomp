@@ -8674,6 +8674,56 @@ impl Cpu {
                         }
                         self.state.eip = end;
                     }
+                    0xb6 | 0xb7 | 0xbe | 0xbf => {
+                        // MOVZX/MOVSX r16/r32, r/m8/r/m16.
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
+                        let source_width = if matches!(second, 0xb6 | 0xbe) { 1 } else { 2 };
+                        let raw = if source_width == 1 {
+                            u32::from(self.read_rm8(mapped, &rm, fs_override)?)
+                        } else {
+                            u32::from(self.read_rm16(mapped, &rm, fs_override)?)
+                        };
+                        let value = match second {
+                            0xb6 | 0xb7 => raw,
+                            0xbe => (raw as u8 as i8 as i32) as u32,
+                            0xbf => (raw as u16 as i16 as i32) as u32,
+                            _ => unreachable!(),
+                        };
+                        if operand_override {
+                            self.write_reg16(rm.reg_field, value as u16);
+                        } else {
+                            self.write_reg32(rm.reg_field, value);
+                        }
+                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                    }
+                    0xbc | 0xbd => {
+                        // BSF/BSR leave the destination unchanged when the
+                        // source is zero; only ZF is architecturally defined.
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
+                        let source = if operand_override {
+                            u32::from(self.read_rm16(mapped, &rm, fs_override)?)
+                        } else {
+                            self.read_rm32(mapped, &rm, fs_override)?
+                        };
+                        if source == 0 {
+                            self.state.eflags |= FLAG_ZF;
+                        } else {
+                            self.state.eflags &= !FLAG_ZF;
+                            let index = if second == 0xbc {
+                                source.trailing_zeros()
+                            } else {
+                                31 - source.leading_zeros()
+                            };
+                            if operand_override {
+                                self.write_reg16(rm.reg_field, index as u16);
+                            } else {
+                                self.write_reg32(rm.reg_field, index);
+                            }
+                        }
+                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                    }
                     0x0b => {
                         self.pending_guest_fault = Some(GuestFault::InvalidOpcode);
                         return Err(format!("UD2 raised #UD at {start:#010x}"));
