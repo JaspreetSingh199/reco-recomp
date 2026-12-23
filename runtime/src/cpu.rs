@@ -7466,7 +7466,7 @@ impl Cpu {
                     let counter = if address_override {
                         let next_counter = (self.state.ecx as u16).wrapping_sub(1);
                         self.state.ecx = (self.state.ecx & 0xffff_0000) | u32::from(next_counter);
-                        next_counter
+                        u32::from(next_counter)
                     } else {
                         self.state.ecx = self.state.ecx.wrapping_sub(1);
                         self.state.ecx
