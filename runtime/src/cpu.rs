@@ -4752,7 +4752,7 @@ impl Cpu {
                             return Err("16-bit IRET outer SS not present (#SS)".into());
                         }
                         validate_segment_load(
-                            (new_ss_selector & !3) | u16::from(new_cpl),
+                            new_ss_selector,
                             stack_descriptor,
                             new_cpl,
                             SegmentLoadKind::Stack,
@@ -4842,7 +4842,7 @@ impl Cpu {
                             return Err("IRET outer SS not present (#SS)".into());
                         }
                         validate_segment_load(
-                            (new_ss_selector & !3) | u16::from(new_cpl),
+                            new_ss_selector,
                             stack_descriptor,
                             new_cpl,
                             SegmentLoadKind::Stack,
