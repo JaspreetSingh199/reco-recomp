@@ -1685,13 +1685,16 @@ impl Cpu {
         displacement: i64,
     ) -> Result<u32, String> {
         if segment.descriptor.default_32_bit() {
-            if displacement >= 0 {
-                let delta = u32::try_from(displacement).map_err(|_| "guest stack adjustment overflow")?;
-                esp.checked_add(delta).ok_or_else(|| "guest stack adjustment overflow".into())
+            let delta = if displacement >= 0 {
+                u32::try_from(displacement).map_err(|_| "guest stack adjustment overflow")?
             } else {
-                let delta = u32::try_from(displacement.unsigned_abs()).map_err(|_| "guest stack adjustment overflow")?;
-                esp.checked_sub(delta).ok_or_else(|| "guest stack adjustment overflow".into())
-            }
+                u32::try_from(displacement.unsigned_abs())
+                    .map_err(|_| "guest stack adjustment overflow")?
+                    .wrapping_neg()
+            };
+            // A 32-bit stack pointer is an architectural 32-bit register;
+            // arithmetic wraps before SS limit checking and memory access.
+            Ok(esp.wrapping_add(delta))
         } else {
             let sp = (esp as u16).wrapping_add(displacement as u16);
             Ok((esp & 0xffff_0000) | u32::from(sp))
@@ -11814,6 +11817,21 @@ mod tests {
         assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0)));
         assert_eq!(cpu.state.esp, before_esp);
+    }
+
+    #[test]
+    fn push_and_pop_wrap_32_bit_esp_at_address_space_boundary() {
+        let mut mapped = image(&[0x50, 0x58]); // push eax; pop eax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0xffff_f000, 0x1000).unwrap();
+        cpu.state.esp = 0;
+        cpu.state.eax = 0xdead_beef;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.esp, 0xffff_fffc);
+        assert_eq!(cpu.memory.read_u32(0xffff_fffc).unwrap(), 0xdead_beef);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.esp, 0);
+        assert_eq!(cpu.state.eax, 0xdead_beef);
     }
 
     #[test]
