@@ -8945,3 +8945,59 @@ Per the agreed workflow, **do not run Cargo formatting, compilation, tests, or r
 - `NEXT_CHAT_PROMPT.md` before this append: `5769486ea77d78355e98d117583f5d6fa1a75ca5`.
 
 Progress remains **54/86 (63%)**; do not increase until the implementation is complete and the planned DeepSeek local validation resolves all failures. No Cargo commands have been run in this phase. Keep all constraints: only `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## Expanded debug/I/O support and dynamic-only outgoing TSS stores — 2026-12-23
+
+The user explicitly requested that local Cargo verification wait until the implementation is in place. Continue source work and source-level regression coverage only; do not run `cargo fmt`, `cargo check`, `cargo test`, or release builds until the user says the code is ready for the DeepSeek verification pass.
+
+### Debug breakpoints
+
+- DR0-DR3 instruction execution breakpoints compare the current linear CS:EIP and deliver #DB before execution; RF suppresses one execution-breakpoint check.
+- Scalar guest data read/write accesses observed through `read_mem`/`write_mem` match DR7 RW/LEN and set DR6.Bn; #DB is delivered after the instruction.
+- REP string instructions now stop after the matching iteration when a data breakpoint hits, preserving remaining ECX/CX, updated SI/DI/ESI/EDI, and restart EIP for the remaining iterations.
+- DR7.GD on MOV DR clears GD, sets DR6.BD and delivers #DB at the MOV DR instruction.
+- CR4.DE is now writable alongside PSE; DE controls DR4/DR5 #UD versus DR6/DR7 alias behavior and enables DR7 I/O breakpoint RW=10.
+- I/O breakpoint hits are checked for immediate/DX IN/OUT and string INS/OUTS when CR4.DE is enabled.
+- Coverage remains incomplete for memory access paths that bypass `read_mem`/`write_mem`, all generation-specific DR6/DR7 reserved semantics, and debug-event priority edge cases.
+
+### I/O instructions and permission map
+
+- Implemented immediate and DX IN/OUT byte/word/dword forms.
+- Implemented INS/OUTS byte/word/dword forms, REP, DF pointer direction, 16-bit address-size CX/SI/DI wrapping, and ES destination semantics for INS.
+- TSS I/O-map enforcement checks every port bit touched by the full operand width, handles 16-bit port-number wrap, honors CPL/IOPL and VM86 IOPL=3 bypass, and denies absent/out-of-limit bitmap bytes with #GP(0).
+- All port operations use an isolated 64K virtual port array; there is no host hardware passthrough.
+- Added tests for immediate/DX I/O, word/dword endianness, port wrap, REP INS/OUTS, I/O-map allow/deny/limit, IOPL bypass, and I/O debug breakpoints.
+
+### Outgoing TSS save correction
+
+Found a more fundamental task-switch bug: `stage_current_task_state32` read the entire current TSS and `write_task_state32` wrote all 104 bytes back. This incorrectly touched static CR3/LDT/I/O-map fields and reserved bytes, even though the processor saves only the dynamic outgoing state. Corrected this:
+
+- Staging no longer reads the current TSS; it constructs only the outgoing dynamic image.
+- Commit writes EIP, EFLAGS, GPRs, and ES/CS/SS/DS/FS/GS individually in ascending TSS-offset order.
+- Static CR3, LDT selector, I/O-map base, backlink (except the separate nested-task backlink write), and reserved bytes are preserved.
+- Individual field writes preserve visible partial-save behavior if a later TSS page faults.
+- Added a page-boundary regression test: EIP/EFLAGS/early GPR stores remain visible when the ESI field faults on the next unmapped page; later selectors and static fields remain untouched.
+- Existing task-switch commit test now asserts static CR3/LDTR/I/O-map bytes survive the outgoing save.
+
+### Commits since the previous handoff append
+
+- `9d4d69bf5cfe907c2fa4a6d083f053090fb6160b` — INS/OUTS string I/O with REP.
+- `51922cf65fd8be114b1dde3b53e87c39859adff6` — preserve REP restart state on data breakpoints.
+- `a401f7586422a304d928f86b07e2783e2a3ae72a` — REP MOVSB breakpoint partial-iteration test.
+- `4928f282f373152d1e09bc073ccbf9e54fa02786` — DR7 I/O breakpoints.
+- `8fcc6d1d0bbb2b1e77907d4f8a605a8a4f58ddea` — dynamic-only outgoing TSS saves.
+- `6e118c9d65d745e77c16abb98dfb161ad66997c5` — partial outgoing TSS page-fault test.
+- `f73ebe0a4215622d459d1dce3277fa3b3ed37e30` — README outgoing TSS dynamic-field note.
+- `bfdbd0d65a7e9639384b0c7e1110b619c74b7599` — CR4.DE support.
+- `80d638ba6565535f2f9aff58af0cac41f8e29a79` — README CR4.DE note.
+- `e6545ab9f5f933c76ed01f21c80bd3cac145c044` — word/dword/wrapping port I/O tests.
+- `72036e890ca93d5de34818eaf1a2a9df10d729fe` — binds output bytes before virtual-port iteration.
+
+### Current source fingerprints
+- `runtime/src/cpu.rs`: `6138a3654aeaaadb2d7dec2136c529a824e6eeef`.
+- `runtime/src/task.rs`: `50e3aa05c9db3eb94acefe0a9024ab82df8da945`.
+- `runtime/README.md`: `febfa75850d4cc2b153dd5de4b3b39ac1af11d71`.
+- `NEXT_CHAT_PROMPT.md` before this append: `02b577b1b3ca9e07137fd58b8b389308e52d84c9`.
+
+Progress remains **54/86 (63%)**. The added tests are not executed. No local Cargo verification has occurred in this phase, by user request. Keep branch/CI/retail-data guardrails unchanged: only `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
