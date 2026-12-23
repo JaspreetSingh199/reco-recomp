@@ -1900,9 +1900,6 @@ impl Cpu {
                 "incoming 32-bit TSS image address overflows (#TS)",
             );
         }
-        // Intel's Check_TSS_Readability precedes Store_Old_TSS. Probe the
-        // first dynamic field and final byte before any outgoing TSS write.
-        self.check_incoming_task_tss_readability32(mapped, incoming_descriptor)?;
         let (outgoing_descriptor, mut outgoing_state) =
             self.stage_current_task_state32(mapped, return_eip)?;
         if effects.outgoing_nt == super::task::NestedTaskEffect::Clear {
@@ -2073,6 +2070,10 @@ impl Cpu {
         plan: &TaskSwitchPlan32,
     ) -> Result<(), String> {
         self.commit_outgoing_task_state32(mapped, plan)?;
+        // The 80386 saves the outgoing task before checking incoming TSS
+        // readability. A fault here leaves that TSS save visible but has not
+        // yet changed BUSY state, TR, or CR0.TS.
+        self.check_incoming_task_tss_readability32(mapped, plan.incoming_descriptor)?;
         self.commit_task_switch_busy_states(mapped, plan)?;
         self.tr = TaskRegister {
             selector: plan.incoming_descriptor.selector,
@@ -14742,7 +14743,7 @@ mod tests {
     }
 
     #[test]
-    fn incoming_tss_page_fault_preflight_precedes_outgoing_save_and_commit() {
+    fn incoming_tss_page_fault_occurs_after_outgoing_save_but_before_switch_commit() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
@@ -14777,7 +14778,12 @@ mod tests {
         ).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
         assert_eq!(cpu.cr2, incoming.base + (TaskState32::BYTE_LEN as u32 - 1));
-        assert_eq!(cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(), before);
+        let saved = TaskState32::from_slice(
+            cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(),
+        ).unwrap();
+        assert_ne!(cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1234_5678);
         assert_eq!(cpu.state, old_state);
         assert_eq!(cpu.cr0, old_cr0);
         assert_eq!(cpu.tr, old_tr);
