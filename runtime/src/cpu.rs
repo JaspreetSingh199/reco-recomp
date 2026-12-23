@@ -7975,6 +7975,24 @@ impl Cpu {
             0x0f => {
                 let second = self.fetch_u8(mapped, next)?;
                 match second {
+                    0xa0 | 0xa8 => {
+                        let selector = if second == 0xa0 { self.fs.selector } else { self.gs.selector };
+                        if operand_override {
+                            self.push16_mapped(mapped, selector)?;
+                        } else {
+                            self.push_mapped(mapped, u32::from(selector))?;
+                        }
+                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                    }
+                    0xa1 | 0xa9 => {
+                        let selector = if operand_override {
+                            self.pop16_mapped(mapped)?
+                        } else {
+                            self.pop32_mapped(mapped)? as u16
+                        };
+                        self.load_segment(if second == 0xa1 { 4 } else { 5 }, selector, mapped)?;
+                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                    }
                     0x0b => {
                         self.pending_guest_fault = Some(GuestFault::InvalidOpcode);
                         return Err(format!("UD2 raised #UD at {start:#010x}"));
@@ -12795,6 +12813,38 @@ mod tests {
         assert!(error.contains("segment limit violation"));
         cpu.state.esp = 0x80;
         assert!(cpu.pop16().is_err());
+    }
+
+    #[test]
+    fn push_pop_fs_gs_honor_operand_size_and_restore_stack() {
+        let mut mapped = image(&[
+            0x0f, 0xa0,       // push fs (dword)
+            0x0f, 0xa9,       // pop gs (dword)
+            0x66, 0x0f, 0xa8, // push gs (word)
+            0x66, 0x0f, 0xa1, // pop fs (word)
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x17 };
+        cpu.memory.write_slice(0x7fff_ec10, &[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]).unwrap();
+        let data = SegmentDescriptor::decode([0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.fs = SegmentCache { selector: 0x10, descriptor: data, valid: true };
+        cpu.gs = SegmentCache { selector: 0, descriptor: SegmentDescriptor::decode([0; 8]), valid: false };
+        let original_esp = cpu.state.esp;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.esp, original_esp - 4);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0x10);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.gs.selector, 0x10);
+        assert_eq!(cpu.state.esp, original_esp);
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.esp, original_esp - 2);
+        assert_eq!(cpu.memory.read_u16(cpu.state.esp).unwrap(), 0x10);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.fs.selector, 0x10);
+        assert_eq!(cpu.state.esp, original_esp);
+        assert_eq!(cpu.state.eip, 10);
     }
 
     #[test]
