@@ -2465,10 +2465,10 @@ impl Cpu {
         self.check_incoming_task_tss_readability(mapped, plan.incoming_descriptor)?;
         let effects = plan.reason.effects();
         if effects.incoming_busy == super::task::BusyBitEffect::Set {
-            self.preflight_tss_descriptor_busy_write(mapped, plan.incoming_descriptor.selector)?;
+            self.preflight_tss_descriptor_busy_write(\n                mapped, plan.incoming_descriptor.selector, plan.incoming_descriptor.kind,\n            )?;
         }
         if effects.outgoing_busy == super::task::BusyBitEffect::Clear {
-            self.preflight_tss_descriptor_busy_write(mapped, plan.outgoing_descriptor.selector)?;
+            self.preflight_tss_descriptor_busy_write(\n                mapped, plan.outgoing_descriptor.selector, plan.outgoing_descriptor.kind,\n            )?;
         }
         // CALL/interrupt backlink is written before the TR/BUSY commit point.
         self.commit_task_switch_backlink(mapped, plan)?;
@@ -2533,9 +2533,40 @@ impl Cpu {
         &mut self,
         mapped: &mut MappedImage,
         selector: u16,
+        expected_kind: TssDescriptorKind,
     ) -> Result<(), String> {
         let selector_error = u32::from(selector & 0xfffc);
-        let (_, descriptor_address) = self.read_selector_descriptor(selector, mapped)?;
+        if selector & 0xfffc == 0 || selector & 4 != 0 {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(selector_error),
+                "TSS BUSY preflight requires a non-null GDT selector (#GP)",
+            );
+        }
+        let (raw, descriptor_address) = self.read_selector_descriptor(selector, mapped)?;
+        let descriptor = match TssDescriptor::from_fields(
+            selector, raw.base, raw.effective_limit, raw.access,
+        ) {
+            Ok(descriptor) => descriptor,
+            Err(error) => return self.raise_guest_fault(
+                GuestFault::GeneralProtection(selector_error),
+                format!("BUSY preflight target is not a TSS descriptor: {error} (#GP)"),
+            ),
+        };
+        if !descriptor.present {
+            return self.raise_guest_fault(
+                GuestFault::SegmentNotPresent(selector_error),
+                "TSS descriptor is not present during BUSY preflight (#NP)",
+            );
+        }
+        if descriptor.kind != expected_kind {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(selector_error),
+                format!(
+                    "TSS descriptor type changed before BUSY commit: expected {expected_kind:?}, found {:?} (#GP)",
+                    descriptor.kind,
+                ),
+            );
+        }
         let access_address = descriptor_address.checked_add(5).ok_or_else(|| {
             self.pending_guest_fault = Some(GuestFault::GeneralProtection(selector_error));
             "TSS descriptor access-byte address overflow (#GP)".to_string()
@@ -18455,5 +18486,52 @@ mod tests {
         assert_eq!(cpu.cr2, linear + 2);
         assert_eq!(cpu.memory.read_slice(0x3ffe, 2).unwrap(), &[0x11, 0x22]);
         assert_eq!(cpu.memory.read_slice(0x4000, 2).unwrap(), &[0x33, 0x44]);
+    }
+
+    #[test]
+    fn outgoing_tss_busy_type_mismatch_faults_before_incoming_busy_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        // The GDT says Available32 while TR still represents the active
+        // task as Busy32. Reject this stale descriptor before commit.
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_base, limit: 0x67,
+            kind: TssDescriptorKind::Busy32, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        let old_state = cpu.state;
+        let old_tr = cpu.tr;
+        let old_cr0 = cpu.cr0;
+        let incoming = TssDescriptor::from_fields(
+            0x30, incoming_base, 0x67, 0x89,
+        ).unwrap();
+        let plan = cpu.prepare_task_switch(
+            &mut mapped, incoming, TaskSwitchReason::Jump, 0x0040_1005,
+        ).unwrap();
+
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x28)));
+        assert_eq!(cpu.tr, old_tr);
+        assert_eq!(cpu.state, old_state);
+        assert_eq!(cpu.cr0 & (1 << 3), old_cr0 & (1 << 3));
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x89]);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x89]);
+        assert_eq!(cpu.memory.read_slice(incoming_base, 2).unwrap(), &[0, 0]);
+        // The outgoing task image is saved before BUSY preflight, as required
+        // by task-switch fault ordering.
+        assert_ne!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), &[0xa5; TaskState32::BYTE_LEN]);
     }
 }
