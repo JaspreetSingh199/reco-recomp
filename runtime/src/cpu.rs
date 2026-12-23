@@ -5300,7 +5300,20 @@ impl Cpu {
                 Ok(end)
             }
             0xda | 0xde => {
-                if is_mem {
+                if !is_mem && opcode == 0xda && (0xc0..=0xdf).contains(&modrm_byte) {
+                    let condition = match modrm_byte & 0xf8 {
+                        0xc0 => self.state.eflags & (1 << 0) != 0,
+                        0xc8 => self.state.eflags & (1 << 6) != 0,
+                        0xd0 => self.state.eflags & ((1 << 0) | (1 << 6)) != 0,
+                        0xd8 => self.state.eflags & (1 << 2) != 0,
+                        _ => false,
+                    };
+                    if condition {
+                        let value = self.fpu.get(rm.rm_reg)?;
+                        self.fpu.set(0, value)?;
+                    }
+                    Ok(end)
+                } else if is_mem {
                     let integer_operand = if opcode == 0xda {
                         self.read_mem(mapped, ea, 4)? as i32 as f64
                     } else {
@@ -5469,6 +5482,26 @@ impl Cpu {
                                 "unsupported x87 {opcode:#04x} /{extension} at {start:#010x}"
                             ))
                         }
+                    }
+                } else if (opcode == 0xdb || opcode == 0xdf) && (0xe8..=0xf7).contains(&modrm_byte) {
+                    // FUCOMI/FCOMI and their popping DF variants compare ST(0)
+                    // with ST(i), writing the integer condition flags.
+                    let st0 = self.fpu.get(0)?;
+                    let sti = self.fpu.get(rm.rm_reg)?;
+                    let unordered = st0.is_nan() || sti.is_nan();
+                    let mut flags = self.state.eflags & !((1 << 0) | (1 << 2) | (1 << 6) | (1 << 7) | (1 << 4) | (1 << 11));
+                    if unordered {
+                        flags |= (1 << 0) | (1 << 2) | (1 << 6);
+                    } else {
+                        match st0.partial_cmp(&sti).expect("non-NaN x87 comparison") {
+                            std::cmp::Ordering::Less => flags |= 1 << 0,
+                            std::cmp::Ordering::Equal => flags |= 1 << 6,
+                            std::cmp::Ordering::Greater => {}
+                        }
+                    }
+                    self.state.eflags = flags | 0x2;
+                    if opcode == 0xdf {
+                        self.fpu.pop()?;
                     }
                 } else {
                     if opcode == 0xdf && rm.reg_field == 4 && rm.rm_reg == 0 {
@@ -15890,6 +15923,44 @@ mod tests {
         assert_eq!(cpu.fpu.depth, 1);
         assert_eq!(cpu.fpu.get(0).unwrap(), 9.5);
         assert_eq!(cpu.state.eip, 0x4000);
+    }
+
+    #[test]
+    fn x87_fcomi_sets_integer_flags_and_clears_of_sf_af() {
+        let mut mapped = image(&[0xdb, 0xf1]); // FCOMI ST(0), ST(1)
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.fpu.push(3.0).unwrap();
+        cpu.fpu.push(5.0).unwrap();
+        cpu.state.eflags |= (1 << 7) | (1 << 11) | (1 << 4);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_ne!(cpu.state.eflags & 1, 0); // ST(0) < ST(1)
+        assert_eq!(cpu.state.eflags & ((1 << 2) | (1 << 6)), 0);
+        assert_eq!(cpu.state.eflags & ((1 << 7) | (1 << 11) | (1 << 4)), 0);
+        assert_eq!(cpu.fpu.depth, 2);
+    }
+
+    #[test]
+    fn x87_fucomip_unordered_sets_zf_pf_cf_and_pops() {
+        let mut mapped = image(&[0xdf, 0xe9]); // FUCOMIP ST(0), ST(1)
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.fpu.push(1.0).unwrap();
+        cpu.fpu.push(f64::NAN).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eflags & ((1 << 0) | (1 << 2) | (1 << 6)), (1 << 0) | (1 << 2) | (1 << 6));
+        assert_eq!(cpu.fpu.depth, 1);
+        assert_eq!(cpu.fpu.get(0).unwrap(), 1.0);
+    }
+
+    #[test]
+    fn x87_fcmovb_copies_sti_when_carry_is_set() {
+        let mut mapped = image(&[0xda, 0xc1]); // FCMOVB ST(0), ST(1)
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.fpu.push(2.0).unwrap();
+        cpu.fpu.push(9.0).unwrap();
+        cpu.state.eflags |= 1;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.fpu.get(0).unwrap(), 9.0);
+        assert_eq!(cpu.fpu.depth, 2);
     }
 
     #[test]
