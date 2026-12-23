@@ -16048,6 +16048,35 @@ mod tests {
 
 
     #[test]
+    fn vm86_incoming_task_uses_real_mode_segment_bases_and_cpl_three() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eflags |= 1 << 17;
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1234, eflags: (1 << 17) | 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x0100,
+            ebp: 0, esi: 0, edi: 0,
+            es: 0x4000, cs: 0x1234, ss: 0x2000, ds: 0x3000,
+            fs: 0x5000, gs: 0x6000, ldtr: 0,
+            debug_trap: false, iomap_base: 104,
+        };
+
+        let segments = cpu.validate_incoming_task_segments(&mut mapped, task).unwrap();
+        assert_eq!(segments.cpl, 3);
+        assert_eq!(cpu.current_cpl(), 3);
+        assert_eq!(segments.cs.selector, 0x1234);
+        assert_eq!(segments.cs.descriptor.base, 0x12340);
+        assert_eq!(segments.cs.descriptor.effective_limit, 0xffff);
+        assert!(segments.cs.descriptor.executable());
+        assert_eq!(segments.ss.descriptor.base, 0x20000);
+        assert!(segments.ss.descriptor.writable());
+        assert_eq!(segments.es.descriptor.base, 0x40000);
+        assert_eq!(segments.fs.descriptor.base, 0x50000);
+        assert_eq!(segments.gs.descriptor.base, 0x60000);
+        assert_eq!(cpu.check_segment_access(segments.cs, 0xffff, 1, false, true, false).unwrap(), 0x2233f);
+    }
+
+    #[test]
     fn incoming_task_segment_validation_loads_ldtr_cs_and_ss_in_order() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
