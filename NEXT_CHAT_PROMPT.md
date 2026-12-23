@@ -8702,3 +8702,25 @@ Fresh blob fingerprints:
 - `NEXT_CHAT_PROMPT.md` before this append: `8c43ccd8c07910970377051d4acc11e09112a7b5`.
 
 Progress remains **54/86 (63%)**. Do not claim task-switch validation complete until local `cargo fmt --check`, `cargo check --all-targets`, `cargo test --all-targets`, release build, reference vectors, and architectural comparison have run. All existing branch, CI, local-work, and retail-data guardrails remain unchanged.
+
+
+## Incoming segment-cache partial-load behavior — 2026-12-23
+
+A further incoming-fault-context audit found that `validate_incoming_task_segments` previously staged all hidden segment caches in a local `IncomingTaskSegments` value and installed them only after every selector had validated. That meant a later DS/ES/FS/GS fault could be delivered with the incoming CS/SS hidden caches still invalid, even though those earlier selectors had already passed validation.
+
+Changed the validator to install the incoming LDTR immediately after it validates, then install CS (and update `cs_base`), SS, and each data-segment cache as each descriptor passes its checks. The visible selector values are already copied from the TSS before validation; now successful earlier hidden-cache loads survive a later selector fault. The all-success return value remains available to the caller. Updated the execute-only DS test to assert that already validated CS and SS caches remain loaded when DS faults. README documents this partial-load behavior.
+
+Commits:
+- `e3bc20ed9dccc5904b66691372e033802d2d3e9e` — installs validated incoming caches in sequence.
+- `df24a247ab712e20f47bd79b2b9afeee086a3dfe` — asserts earlier CS/SS cache loads survive a later DS fault.
+- `6e9e42bb5086e3c4ed527e19d611a5257499f240` — documents the partial incoming-cache behavior.
+
+This change is source-level only. It needs tests for faults at each selector stage and actual Rust compilation before acceptance. The exact internal cache side effects at every incoming segment fault remain a high-priority 80386 validation item; the manual Table 7-1 establishes the selector check order, but it does not fully describe every hidden-cache micro-effect. Do not overstate this as hardware-verified.
+
+Fresh blob fingerprints:
+- `runtime/src/cpu.rs`: `7ca91a330286ccd71895916a2217edc88d1a69e2`.
+- `runtime/src/task.rs`: `72f7f57dae8b8d233ce5c0be960239a5de018a80`.
+- `runtime/README.md`: `3379b98294126623c227e506086cf7db1adec3e0`.
+- `NEXT_CHAT_PROMPT.md` before this append: `3be0d5bd15e2d0ce4ab0df90dc6ef9bd1a47483e`.
+
+Progress remains **54/86 (63%)**. All previous guardrails remain: only `runtime/v0-bootstrap`; never modify `main`; preserve local changes/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit ends in `[skip ci]`; retail executable/assets/saves and Wine prefix stay read-only.
