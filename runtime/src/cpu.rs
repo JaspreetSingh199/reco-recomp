@@ -4295,7 +4295,7 @@ impl Cpu {
                         return Err("IRET target is not an executable segment (#GP)".into());
                     }
                     let conforming = code_descriptor.access & 0x04 != 0;
-                    if (conforming && code_descriptor.dpl() > new_cpl)
+                    if (conforming && (new_cpl != old_cpl || code_descriptor.dpl() > old_cpl))
                         || (!conforming && code_descriptor.dpl() != new_cpl)
                     {
                         return Err("IRET target code privilege check failed (#GP)".into());
