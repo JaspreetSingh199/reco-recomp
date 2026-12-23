@@ -7680,3 +7680,14 @@ The provider adapter now uses interior mutability only at the adapter boundary; 
 - The old unpaged helpers remain for test setup and direct guest-RAM fixture access. Debug-only inspection helpers also remain unpaged by design.
 
 Current fixture still has ten pinned vectors at blob SHA `af22b0d8df3519bd2f7d1cd943fddeaec3edf4d7`. Tracked progress remains 54/86 (63%) because none of the new tests has been executed. The latest Rust source commit in this subsection is `3e27abeef5b70f4f19243581f1ef337cb8b4a90e`; the next handoff update should record the final branch head after all source edits.
+
+
+## IDT gate reserved-field validation — 2026-12-23
+
+Final gate validation addition:
+- `975f476ab0f8908cf994fae0f4ee11cad90f798c` — rejects a nonzero reserved byte in a 32-bit IDT interrupt/trap gate.
+- `59aa31ce28bfe9d67bd8c5a9ed1a7247ebbc7b5f` — fixes the test fixture's mapped-image borrow ordering by saving the return EIP before the mutable gate-delivery call.
+
+The test asserts that a malformed gate is rejected before EIP, ESP or EFLAGS changes. Current source has no stale `PagingContext.cpl` references, no duplicate derive patterns, and no remaining instruction callsites for the legacy unpaged stack helper calls. The reference TSV remains ten rows at blob SHA `af22b0d8df3519bd2f7d1cd943fddeaec3edf4d7`.
+
+Latest code commit before this documentation update: `59aa31ce28bfe9d67bd8c5a9ed1a7247ebbc7b5f`. Continue to treat all new tests as unverified until local `cargo fmt --check`, `cargo test`, release build and `diff-run` execute successfully. No CI was triggered.
