@@ -8136,6 +8136,14 @@ impl Cpu {
                         self.load_segment(if second == 0xa1 { 4 } else { 5 }, selector, mapped)?;
                         self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
                     }
+                    0x90..=0x9f => {
+                        // SETcc writes a byte result without modifying flags.
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
+                        let value = u8::from(self.condition(second & 0x0f));
+                        self.write_rm8(mapped, &rm, fs_override, value)?;
+                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                    }
                     0x0b => {
                         self.pending_guest_fault = Some(GuestFault::InvalidOpcode);
                         return Err(format!("UD2 raised #UD at {start:#010x}"));
@@ -13023,6 +13031,25 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!((cpu.state.eax >> 8) as u8, 0x87); // status bits plus fixed bit 1
         assert_eq!(cpu.state.eip, 2);
+    }
+
+    #[test]
+    fn setcc_covers_all_conditions_and_preserves_eflags() {
+        let mut code = Vec::new();
+        for condition in 0u8..16 {
+            code.extend_from_slice(&[0x0f, 0x90 + condition, 0xc0]);
+        }
+        let mut mapped = image(&code);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        for condition in 0u8..16 {
+            cpu.state.eflags = 0x202 | FLAG_CF | FLAG_ZF | FLAG_SF | FLAG_OF | FLAG_PF;
+            let before = cpu.state.eflags;
+            let expected = u8::from(cpu.condition(condition));
+            assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+            assert_eq!(cpu.read_reg8(0), expected);
+            assert_eq!(cpu.state.eflags, before);
+        }
+        assert_eq!(cpu.state.eip, 48);
     }
 
     #[test]
