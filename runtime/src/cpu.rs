@@ -610,6 +610,14 @@ struct LocalDescriptorTableRegister {
     valid: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IncomingTaskSegments {
+    ldtr: LocalDescriptorTableRegister,
+    cs: SegmentCache,
+    ss: SegmentCache,
+    cpl: u8,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct DescriptorTableRegister {
     base: u32,
@@ -1170,6 +1178,173 @@ impl Cpu {
         Ok((SegmentDescriptor::decode([
             low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3],
         ]), address))
+    }
+
+    fn read_task_selector_descriptor(
+        &mut self,
+        selector: u16,
+        mapped: &mut MappedImage,
+        incoming_ldtr: LocalDescriptorTableRegister,
+    ) -> Result<(SegmentDescriptor, u32), String> {
+        let error_code = u32::from(selector & 0xfffc);
+        if selector & 0xfffc == 0 {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(error_code),
+                "null selector has no incoming task descriptor (#TS)",
+            );
+        }
+        let offset = u32::from(selector & 0xfff8);
+        let (base, limit) = if selector & 4 == 0 {
+            (self.gdtr.base, u32::from(self.gdtr.limit))
+        } else if incoming_ldtr.valid {
+            (incoming_ldtr.base, incoming_ldtr.limit)
+        } else {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(error_code),
+                "incoming selector references an invalid LDT (#TS)",
+            );
+        };
+        if offset.checked_add(7).is_none_or(|end| end > limit) {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(error_code),
+                "incoming selector exceeds descriptor-table limit (#TS)",
+            );
+        }
+        let address = match base.checked_add(offset) {
+            Some(address) if address.checked_add(7).is_some() => address,
+            _ => return self.raise_guest_fault(
+                GuestFault::InvalidTss(error_code),
+                "incoming selector descriptor address overflows (#TS)",
+            ),
+        };
+        let low = match self.read_system_mem(mapped, address, 4) {
+            Ok(value) => value.to_le_bytes(),
+            Err(error) => {
+                if self.pending_guest_fault.is_none() {
+                    self.pending_guest_fault = Some(GuestFault::InvalidTss(error_code));
+                }
+                return Err(error);
+            }
+        };
+        let high = match self.read_system_mem(mapped, address + 4, 4) {
+            Ok(value) => value.to_le_bytes(),
+            Err(error) => {
+                if self.pending_guest_fault.is_none() {
+                    self.pending_guest_fault = Some(GuestFault::InvalidTss(error_code));
+                }
+                return Err(error);
+            }
+        };
+        Ok((SegmentDescriptor::decode([
+            low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3],
+        ]), address))
+    }
+
+    /// Validate the incoming task's LDTR, CS and SS before any task-switch
+    /// memory or architectural state is committed.
+    fn validate_incoming_task_segments(
+        &mut self,
+        mapped: &mut MappedImage,
+        task: IncomingTaskState32,
+    ) -> Result<IncomingTaskSegments, String> {
+        let ldtr_selector = task.ldtr;
+        let incoming_ldtr = if ldtr_selector & 0xfffc == 0 {
+            LocalDescriptorTableRegister::default()
+        } else {
+            let error_code = u32::from(ldtr_selector & 0xfffc);
+            if ldtr_selector & 4 != 0 {
+                return self.raise_guest_fault(
+                    GuestFault::InvalidTss(error_code),
+                    "incoming LDTR selector must reference the GDT (#TS)",
+                );
+            }
+            let offset = u32::from(ldtr_selector & 0xfff8);
+            if offset.checked_add(7).is_none_or(|end| end > u32::from(self.gdtr.limit)) {
+                return self.raise_guest_fault(
+                    GuestFault::InvalidTss(error_code),
+                    "incoming LDTR selector exceeds GDTR limit (#TS)",
+                );
+            }
+            let (descriptor, _) = match self.read_selector_descriptor(ldtr_selector, mapped) {
+                Ok(value) => value,
+                Err(error) => {
+                    if self.pending_guest_fault.is_none() {
+                        self.pending_guest_fault = Some(GuestFault::InvalidTss(error_code));
+                    }
+                    return Err(error);
+                }
+            };
+            if descriptor.is_code_or_data() || descriptor.access & 0x0f != 0x02 {
+                return self.raise_guest_fault(
+                    GuestFault::InvalidTss(error_code),
+                    "incoming LDTR does not reference an LDT descriptor (#TS)",
+                );
+            }
+            if !descriptor.present() {
+                return self.raise_guest_fault(
+                    GuestFault::SegmentNotPresent(error_code),
+                    "incoming LDT descriptor is not present (#NP)",
+                );
+            }
+            LocalDescriptorTableRegister {
+                selector: ldtr_selector,
+                base: descriptor.base,
+                limit: descriptor.effective_limit,
+                valid: true,
+            }
+        };
+
+        let cs_error = u32::from(task.cs & 0xfffc);
+        let (cs_descriptor, _) = self.read_task_selector_descriptor(task.cs, mapped, incoming_ldtr)?;
+        let cpl = (task.cs & 3) as u8;
+        if !cs_descriptor.is_code_or_data() || !cs_descriptor.executable() {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(cs_error),
+                "incoming CS is not a code-segment descriptor (#TS)",
+            );
+        }
+        let conforming = cs_descriptor.access & 0x04 != 0;
+        if (conforming && cs_descriptor.dpl() > cpl)
+            || (!conforming && cs_descriptor.dpl() != cpl)
+        {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(cs_error),
+                "incoming CS privilege does not match task CPL (#TS)",
+            );
+        }
+        if !cs_descriptor.present() {
+            return self.raise_guest_fault(
+                GuestFault::SegmentNotPresent(cs_error),
+                "incoming CS is not present (#NP)",
+            );
+        }
+
+        let ss_error = u32::from(task.ss & 0xfffc);
+        let (ss_descriptor, _) = self.read_task_selector_descriptor(task.ss, mapped, incoming_ldtr)?;
+        if !ss_descriptor.is_code_or_data()
+            || ss_descriptor.executable()
+            || !ss_descriptor.writable()
+            || ss_descriptor.dpl() != cpl
+            || (task.ss & 3) as u8 != cpl
+        {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(ss_error),
+                "incoming SS is not writable data at the new CPL (#TS)",
+            );
+        }
+        if !ss_descriptor.present() {
+            return self.raise_guest_fault(
+                GuestFault::StackSegment(ss_error),
+                "incoming SS is not present (#SS)",
+            );
+        }
+
+        Ok(IncomingTaskSegments {
+            ldtr: incoming_ldtr,
+            cs: SegmentCache { selector: task.cs, descriptor: cs_descriptor, valid: true },
+            ss: SegmentCache { selector: task.ss, descriptor: ss_descriptor, valid: true },
+            cpl,
+        })
     }
 
     /// Read the ring-specific ESPn/SSn pair from the active 32-bit TSS.
