@@ -13459,9 +13459,9 @@ mod tests {
 
     #[test]
     fn far_call_and_jump_to_tss_descriptors_switch_tasks() {
-        for (is_call, old_busy, backlink, nt_set) in [
-            (true, 0x8bu8, 0x20u16, true),
-            (false, 0x89u8, 0xaaaau16, false),
+        for (is_call, old_initial, old_final, backlink, nt_set) in [
+            (true, 0x8bu8, 0x8b, 0x20u16, true),
+            (false, 0x8bu8, 0x89, 0xaaaau16, false),
         ] {
             let bytes = if is_call {
                 vec![0x9a, 0x34, 0x12, 0, 0, 0x18, 0]
@@ -13484,7 +13484,7 @@ mod tests {
             gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
             gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
             gdt[24..32].copy_from_slice(&encode_tss(new_tss_base, 0x89));
-            gdt[32..40].copy_from_slice(&encode_tss(old_tss_base, old_busy));
+            gdt[32..40].copy_from_slice(&encode_tss(old_tss_base, old_initial));
             cpu.memory.write_slice(gdt_base, &gdt).unwrap();
             cpu.memory.write_slice(old_tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
             let mut new_tss = [0u8; TaskState32::BYTE_LEN];
@@ -13509,7 +13509,7 @@ mod tests {
                 backlink
             );
             assert_eq!(cpu.memory.read_slice(gdt_base + 0x1d, 1).unwrap(), &[0x8b]);
-            assert_eq!(cpu.memory.read_slice(gdt_base + 0x25, 1).unwrap(), &[old_busy]);
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x25, 1).unwrap(), &[old_final]);
             assert_eq!(cpu.memory.read_u32(old_tss_base + 32).unwrap(), mapped.entrypoint_va + 7);
         }
     }
