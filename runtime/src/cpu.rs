@@ -1593,21 +1593,26 @@ impl Cpu {
     /// Perform the architectural readability probe for a 32-bit incoming
     /// TSS after the outgoing save but before the TR/BUSY commit point. The
     /// 80386 checks the CR3 field and the last byte of the TSS image.
-    fn check_incoming_task_tss_readability32(
+    fn check_incoming_task_tss_readability(
         &mut self,
         mapped: &mut MappedImage,
         descriptor: TssDescriptor,
     ) -> Result<(), String> {
         let selector_error = u32::from(descriptor.selector & 0xfffc);
-        let first = descriptor.base.checked_add(28).ok_or_else(|| {
+        let (first_offset, last_offset) = match descriptor.kind {
+            TssDescriptorKind::Available16 | TssDescriptorKind::Busy16 =>
+                (14u32, (TaskState16::BYTE_LEN - 1) as u32),
+            TssDescriptorKind::Available32 | TssDescriptorKind::Busy32 =>
+                (28u32, (TaskState32::BYTE_LEN - 1) as u32),
+        };
+        let first = descriptor.base.checked_add(first_offset).ok_or_else(|| {
             self.pending_guest_fault = Some(GuestFault::InvalidTss(selector_error));
-            "incoming TSS CR3 field address overflows (#TS)".to_string()
+            "incoming TSS first dynamic field address overflows (#TS)".to_string()
         })?;
-        let last = descriptor.base.checked_add((TaskState32::BYTE_LEN - 1) as u32)
-            .ok_or_else(|| {
-                self.pending_guest_fault = Some(GuestFault::InvalidTss(selector_error));
-                "incoming TSS last-byte address overflows (#TS)".to_string()
-            })?;
+        let last = descriptor.base.checked_add(last_offset).ok_or_else(|| {
+            self.pending_guest_fault = Some(GuestFault::InvalidTss(selector_error));
+            "incoming TSS last-byte address overflows (#TS)".to_string()
+        })?;
         for address in [first, last] {
             if let Err(error) = self.read_linear_bytes_for_access(mapped, address, 1, false, false) {
                 if self.pending_guest_fault.is_none() {
@@ -2126,13 +2131,13 @@ impl Cpu {
         }
         let effects = reason.effects();
         if effects.incoming_must_already_be_busy {
-            if incoming_descriptor.kind != TssDescriptorKind::Busy32 {
+            if !matches!(incoming_descriptor.kind, TssDescriptorKind::Busy16 | TssDescriptorKind::Busy32) {
                 return self.raise_guest_fault(
                     GuestFault::InvalidTss(selector_error),
-                    "NT IRET backlink must select a busy 32-bit TSS (#TS)",
+                    "NT IRET backlink must select a busy 16-bit or 32-bit TSS (#TS)",
                 );
             }
-        } else if incoming_descriptor.kind == TssDescriptorKind::Busy32 {
+        } else if matches!(incoming_descriptor.kind, TssDescriptorKind::Busy16 | TssDescriptorKind::Busy32) {
             let fault = if reason == TaskSwitchReason::Interrupt {
                 GuestFault::InvalidTss(selector_error)
             } else {
@@ -2142,10 +2147,10 @@ impl Cpu {
                 fault,
                 "incoming task TSS is already busy (#GP/#TS by transfer type)",
             );
-        } else if incoming_descriptor.kind != TssDescriptorKind::Available32 {
+        } else if !matches!(incoming_descriptor.kind, TssDescriptorKind::Available16 | TssDescriptorKind::Available32) {
             return self.raise_guest_fault(
                 GuestFault::InvalidTss(selector_error),
-                "runtime task switching requires a 32-bit TSS (#TS)",
+                "incoming task selector is not an available TSS (#TS)",
             );
         }
         if !incoming_descriptor.present {
@@ -2154,16 +2159,20 @@ impl Cpu {
                 "incoming task TSS is not present (#NP)",
             );
         }
-        if incoming_descriptor.limit < (TaskState32::BYTE_LEN - 1) as u32 {
+        let required_tss_size = match incoming_descriptor.kind {
+            TssDescriptorKind::Available16 | TssDescriptorKind::Busy16 => TaskState16::BYTE_LEN,
+            TssDescriptorKind::Available32 | TssDescriptorKind::Busy32 => TaskState32::BYTE_LEN,
+        };
+        if incoming_descriptor.limit < (required_tss_size - 1) as u32 {
             return self.raise_guest_fault(
                 GuestFault::InvalidTss(selector_error),
-                "incoming 32-bit TSS limit is shorter than 104 bytes (#TS)",
+                format!("incoming TSS limit is shorter than {required_tss_size} bytes (#TS)"),
             );
         }
-        if incoming_descriptor.base.checked_add((TaskState32::BYTE_LEN - 1) as u32).is_none() {
+        if incoming_descriptor.base.checked_add((required_tss_size - 1) as u32).is_none() {
             return self.raise_guest_fault(
                 GuestFault::InvalidTss(selector_error),
-                "incoming 32-bit TSS image address overflows (#TS)",
+                "incoming TSS image address overflows (#TS)",
             );
         }
         let (outgoing_descriptor, mut outgoing_state, mut outgoing_state16) =
@@ -2326,7 +2335,7 @@ impl Cpu {
         // The 80386 saves the outgoing task before checking incoming TSS
         // readability. A fault here leaves that TSS save visible but has not
         // yet changed BUSY state, TR, or CR0.TS.
-        self.check_incoming_task_tss_readability32(mapped, plan.incoming_descriptor)?;
+        self.check_incoming_task_tss_readability(mapped, plan.incoming_descriptor)?;
         let effects = plan.reason.effects();
         if effects.incoming_busy == super::task::BusyBitEffect::Set {
             self.preflight_tss_descriptor_busy_write(mapped, plan.incoming_descriptor.selector)?;
