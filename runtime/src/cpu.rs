@@ -16,6 +16,7 @@ use super::{
 use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use super::task::{TaskGateDescriptor, TssDescriptor, TssDescriptorKind};
 use std::{fs, path::Path};
 
 const STACK_SIZE: usize = 0x1_0000;
@@ -1320,12 +1321,23 @@ impl Cpu {
                 return Err(error);
             }
         };
-        let descriptor_type = descriptor.access & 0x0f;
-        if descriptor.is_code_or_data() || descriptor_type != 0x09 {
+        let task_descriptor = match TssDescriptor::from_fields(
+            selector,
+            descriptor.base,
+            descriptor.effective_limit,
+            descriptor.access,
+        ) {
+            Ok(task_descriptor) => task_descriptor,
+            Err(error) => {
+                self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
+                return Err(format!("LTR requires a valid TSS descriptor: {error} (#GP)"));
+            }
+        };
+        if task_descriptor.kind != TssDescriptorKind::Available32 {
             self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
             return Err("LTR requires an available 32-bit TSS descriptor (#GP)".into());
         }
-        if !descriptor.present() {
+        if !task_descriptor.present {
             self.pending_guest_fault = Some(GuestFault::SegmentNotPresent(error_code));
             return Err("LTR TSS descriptor is not present (#NP)".into());
         }
@@ -1391,6 +1403,77 @@ impl Cpu {
         let attributes = gate[5];
         let gate_type = attributes & 0x0f;
         let gate_dpl = (attributes >> 5) & 3;
+        if gate_type == 0x05 {
+            let task_gate = match TaskGateDescriptor::decode(gate) {
+                Ok(task_gate) => task_gate,
+                Err(error) => return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(idt_error),
+                    format!("IDT vector {vector:#04x} has malformed task gate: {error} (#GP)"),
+                ),
+            };
+            if task_gate.selector & 0xfffc == 0 {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(0),
+                    format!("IDT vector {vector:#04x} task gate has a null TSS selector (#GP)"),
+                );
+            }
+            if software && (self.cs.selector & 3) > task_gate.dpl {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(idt_error),
+                    format!("software INT {vector:#04x} violates task-gate DPL (#GP)"),
+                );
+            }
+            if !task_gate.present {
+                return self.raise_guest_fault(
+                    GuestFault::SegmentNotPresent(idt_error),
+                    format!("IDT vector {vector:#04x} task gate not present (#NP)"),
+                );
+            }
+            let tss_error = u32::from(task_gate.selector & 0xfffc);
+            if task_gate.selector & 4 != 0 {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(tss_error),
+                    "task gate TSS selector must reference the GDT (#GP)",
+                );
+            }
+            let (tss_descriptor, _) = match self.read_selector_descriptor(task_gate.selector, mapped) {
+                Ok(result) => result,
+                Err(error) => {
+                    if self.pending_guest_fault.is_none() {
+                        self.pending_guest_fault = Some(GuestFault::GeneralProtection(tss_error));
+                    }
+                    return Err(error);
+                }
+            };
+            let tss_descriptor = match TssDescriptor::from_fields(
+                task_gate.selector,
+                tss_descriptor.base,
+                tss_descriptor.effective_limit,
+                tss_descriptor.access,
+            ) {
+                Ok(descriptor) => descriptor,
+                Err(error) => return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(tss_error),
+                    format!("task gate target is not a valid TSS descriptor: {error} (#GP)"),
+                ),
+            };
+            if tss_descriptor.kind != TssDescriptorKind::Available32 {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(tss_error),
+                    "task gate target must be an available 32-bit TSS (#GP)",
+                );
+            }
+            if !tss_descriptor.present {
+                return self.raise_guest_fault(
+                    GuestFault::SegmentNotPresent(tss_error),
+                    "task gate target TSS is not present (#NP)",
+                );
+            }
+            return Err(format!(
+                "valid task gate for TSS selector {:#06x} reached, but hardware task switching is not implemented",
+                task_gate.selector
+            ));
+        }
         if gate[4] != 0 {
             return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), format!("IDT vector {vector:#04x} has nonzero reserved byte (#GP)"));
         }
