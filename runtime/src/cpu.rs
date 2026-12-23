@@ -6399,9 +6399,47 @@ impl Cpu {
                     self.task_return_iret32(mapped, next)?;
                 } else {
                     if self.state.eflags & (1 << 17) != 0 {
-                        return Err("IRET executed in VM86 mode is not implemented".into());
-                    }
-                    if operand_override {
+                        let iopl = ((self.state.eflags >> 12) & 3) as u8;
+                        if iopl != 3 {
+                            return self.raise_guest_fault(
+                                GuestFault::GeneralProtection(0),
+                                "VM86 IRET requires IOPL=3 (#GP(0))",
+                            );
+                        }
+                        let old_esp = self.state.esp;
+                        let old_cpl = self.current_cpl();
+                        let width = if operand_override { 2usize } else { 4usize };
+                        let frame = self.read_stack_frame(
+                            mapped, self.ss, old_esp, width * 3, width, true,
+                        )?;
+                        let (return_eip, selector, flags) = if operand_override {
+                            (
+                                u32::from(u16::from_le_bytes([frame[0], frame[1]])),
+                                u16::from_le_bytes([frame[2], frame[3]]),
+                                u32::from(u16::from_le_bytes([frame[4], frame[5]])),
+                            )
+                        } else {
+                            (
+                                u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]),
+                                u32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]) as u16,
+                                u32::from_le_bytes([frame[8], frame[9], frame[10], frame[11]]),
+                            )
+                        };
+                        if return_eip > 0xffff {
+                            return self.raise_guest_fault(
+                                GuestFault::GeneralProtection(0),
+                                "VM86 IRET target IP exceeds 16-bit range (#GP(0))",
+                            );
+                        }
+                        self.cs = Self::vm86_segment_cache(selector, true);
+                        self.cs_base = self.cs.descriptor.base;
+                        self.state.eip = return_eip;
+                        self.state.esp = Self::adjusted_stack_pointer_for_segment(
+                            self.ss, old_esp, (width * 3) as u32,
+                        )?;
+                        self.state.eflags =
+                            self.restore_iret_flags(flags, operand_override, old_cpl) | (1 << 17);
+                    } else if operand_override {
                     let old_cpl = self.current_cpl();
                     let old_esp = self.state.esp;
                     let frame = self.read_stack_frame(mapped, self.ss, old_esp, 6, 2, old_cpl == 3)?;
