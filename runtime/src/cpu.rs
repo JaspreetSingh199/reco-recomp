@@ -10973,6 +10973,31 @@ mod tests {
     }
 
     #[test]
+    fn page_fault_guest_exception_uses_vector_14_and_error_code() {
+        let mut mapped = image(&[0x90, 0x90, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 14 * 8 + 7 };
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9b,0xcf,0]).unwrap();
+        let target = mapped.entrypoint_va + 2;
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x8e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed00 + 14 * 8, &gate).unwrap();
+        let fault = GuestFault::PageFault(0x5);
+        let old_esp = cpu.state.esp;
+        cpu.deliver_software_interrupt(
+            &mut mapped,
+            fault.vector(),
+            mapped.entrypoint_va,
+            false,
+            fault.error_code(),
+        ).unwrap();
+        assert_eq!(cpu.state.esp, old_esp - 16);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0x5);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), mapped.entrypoint_va);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), 0x08);
+    }
+
+    #[test]
     fn software_interrupt_rejects_null_gate_selector() {
         let mut mapped = image(&[0xcc]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
