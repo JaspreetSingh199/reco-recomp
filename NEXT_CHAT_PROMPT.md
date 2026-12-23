@@ -9821,3 +9821,22 @@ Current estimate (source implementation + targeted regression coverage):
 - Phase B: **100%** — source coverage now includes walker semantics, end-to-end data and instruction-fetch #PF, #DF escalation, task-switch CR3, and cross-page dword success/failure atomicity.
 - Combined A+B: **96%** (equal weighting, rounded).
 - Validation: **0% / not started**. Do not interpret implementation coverage as test pass rate; all new tests remain unexecuted pending implementation freeze and DeepSeek validation.
+
+
+## Parallel Phase A/B continuation — final mixed-width outgoing-save boundary — 2026-12-23
+
+Added `896deb1c9af1b3c0f96014d8125efb1dfd541c5f` — `test: cover partial 16-bit TSS save page fault [skip ci]`.
+
+Regression: `outgoing_16_bit_tss_partial_save_fault_keeps_earlier_field`.
+- Uses a Busy16 outgoing TSS positioned so its EIP field fits at the end of a mapped page, while the next dynamic field (EFLAGS) begins on an absent page.
+- Expects a supervisor write #PF with error code 0b010 and CR2 at the first inaccessible field.
+- Confirms the earlier EIP save remains visible, the next field remains untouched, and architectural EIP/TR remain unchanged.
+- This complements the existing 32-bit partial-save test and the incoming 16-bit TSS read-fault test.
+
+Latest Phase A/B estimate:
+- Phase A: **94%** — mixed-width partial outgoing/incoming page-fault boundaries now cover 16-bit and 32-bit directions; A6 includes JMP and NT-IRET stale-BUSY preflight; A7 includes protected-mode and VM86 TSS.T debug traps plus DR7 local/global semantics. Remaining work is a final source-level audit of nested-task IRET fault ordering and edge cases, not a missing primary path.
+- Phase B: **100%** source implementation/targeted coverage — B1-B7 are covered, including data/fetch #PF and #PF→#DF escalation.
+- Combined: **97%** (equal weighting, rounded).
+- Validation remains **0% / not started** by explicit plan. No Cargo fmt/check/test/build and no CI. Source tests are not represented as passing.
+
+Keep the phase percentages distinct from the wider Recoil macro tracker (previously 54/86, 63%). All changes stay on `runtime/v0-bootstrap`; no `main`, no reset/rebase/force-push, no CI before 2027-01-01, and every commit message ends `[skip ci]`.
