@@ -10765,10 +10765,10 @@ Guardrails: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/for
 - Audited the interrupt-delivery entry points and found that a pending hardware interrupt was delivered through the same path as CPU exceptions. That lost the architectural EXT bit in selector/IDT error codes when delivery itself raised #GP, #TS, #NP, or #SS.
 - Added a distinct deliver_external_interrupt entry point for the pending hardware-interrupt path. It delegates to the shared delivery implementation, then marks bit 0 (EXT) on selector/IDT error-code faults raised during that external event.
 - The propagation is deliberately limited to #GP/#TS/#NP/#SS. It does not modify #PF error codes, where bit 0 means P (present/protection), nor the fixed #DF error code.
-- Added a regression test comparing the same IDT-limit failure through external-interrupt and CPU-exception delivery: external delivery expects (vector << 3) | IDT | EXT, exception delivery expects (vector << 3) | IDT.
+- Added regression coverage for external IDT-limit #GP (EXT set), CPU-exception IDT-limit #GP (EXT clear), a non-present target descriptor (#NP selector code includes EXT), and a page fault while reading the IDT (PF error bit 0 remains unchanged).
 - Commits:
   - f976965dbebb110066a49f119815cc86320f1882 — preserve EXT on external-event delivery faults.
   - 07177978f3bbd38d05239fa6cb3aae1d8e5d50f5 — keep the regression focused.
 - No Cargo formatting, tests, build, CI, differential runner, or retail probe was run. The new source and test are uncompiled and unverified.
 - Phase C remains open. This closes one error-code propagation gap only; the descriptor/TSS fault-injection matrix and partial-commit review remain outstanding. Phase D remains open with broad flag/memory-fault vectors and true 80-bit x87 precision/rounding/exception behavior outstanding.
-- Latest source branch head before this documentation update: 07177978f3bbd38d05239fa6cb3aae1d8e5d50f5.
+- Follow-up regression expansion: 4a01c1131809639565350e3d7bd5f4d7df9b32e6. Latest source branch head before this documentation update: 4a01c1131809639565350e3d7bd5f4d7df9b32e6.
