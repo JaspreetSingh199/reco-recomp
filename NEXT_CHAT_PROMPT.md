@@ -7628,3 +7628,31 @@ The current fixture still contains ten vectors; its Git blob SHA remains `af22b0
 ### Current verification rule
 
 No local Rust toolchain was available in this session. The stale field reference was fixed by source inspection, not by a compiler. Do not claim `cargo fmt --check`, `cargo test`, `cargo build --release`, or `diff-run` passed. Keep the tracked progress at 54/86 (63%) until the new work is validated locally. The next available-PC session must run the commands in the earlier verification checklist and fix any failures before advancing milestone counts.
+
+
+## Continued CPU/paging integration audit — provider I/O and stack fixes — 2026-12-23
+
+Additional source changes after the previous audit checkpoint:
+
+- `0485be573a6f5db4b456f99e385217a9e8daa0e5` — makes CRT `_initterm` callback-table reads use the CPU's translated guest-memory accessor and removes a bootstrap-stack-only assumption from the MSVCRT EH frame setup.
+- `ef08c8b9e9de172901f7a0be8fdd646baa5b868b` — writes the MSVCRT EH registration frame as one preflighted translated memory operation.
+- `6bfdfed76bd3833adfb7732511d9756f1a0cf353` — changes pending guest callback return validation to use mutable mapped-image access, required by the page-aware executable check.
+- `57b18ab651372578d20976997c85176444ba89d7` — removes a duplicate derive attribute on `SegmentDescriptor`.
+- `2767530ae529248eef3b3a5c9e0ab7678803bdeb` — makes interrupt frame word counts explicit rather than relying on a bool-to-`usize` conversion.
+- `ff455919932837220b81bfa3a1120c49edbb8cd6` — adds checked address arithmetic for descriptor, IDT gate and descriptor-access-byte accesses.
+- `ea737002f7d5ba9fe14ce0f62ff1e3a93f9525de` and `1a3ab1486c4b5610a5d6daa693a33b4eaa89e9e5` — updates both `CpuGuestIo` adapters to use interior mutability so the existing shared-read `GuestIo` trait can call the paging-aware CPU read path.
+- `0fe0dc5fcc70cb2d65ef6200e1875f2aa214d21c` — adds a provider read test through non-identity page translation.
+- `37707417dc52bd02d2ff893ea1c975b91ce15495` — routes provider byte reads/writes through the bulk translated memory helpers, including cross-page write preflight.
+- `37829830a0fb681c9beb77cd2527009ef2300fc1` — tests that a provider byte write crossing into a non-present page leaves the first page unchanged.
+
+The static audit found several integration defects that would likely have been compiler failures or paging bypasses: a stale CPL test-field reference, duplicate `SegmentDescriptor` derive, mismatched mutability in callback return validation, an `_initterm` callback collector using `self` without taking `&mut self`, x87 memory-read closures using immutable CPU/mapped references after the accessor became paging-aware, and provider `GuestIo` read methods attempting to call mutable CPU accessors. These have been corrected in source. This is source inspection only, not a compiler result.
+
+Provider byte writes now use `write_linear_bytes`, so all target pages are translated and preflighted before the first byte is committed. Provider reads use `read_linear_bytes` and therefore update page-table accessed bits and CR2/fault state through the same path as CPU guest reads.
+
+The `_initterm` callback array itself is now read through `self.read_mem`; callback targets are validated through translated executable fetch. The MSVCRT EH prolog frame now uses SS limit validation and a single translated write rather than assuming that the active stack must be the bootstrap stack.
+
+### Current state
+
+Latest code commit at this point: `37829830a0fb681c9beb77cd2527009ef2300fc1`. The handoff file still needs the next update commit after this section. The reference-vector fixture remains ten rows at Git blob SHA `af22b0d8df3519bd2f7d1cd943fddeaec3edf4d7`.
+
+Do not advance the tracked 54/86 (63%) baseline until the code is actually formatted, compiled, and tested. The available tool environment has no `rustc` or `cargo`; no CI was started because the project explicitly defers CI until 2027-01-01.
