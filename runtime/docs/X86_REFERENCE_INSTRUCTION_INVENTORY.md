@@ -410,3 +410,13 @@ Keep the 46-task plan denominator unchanged for the x87 environment subset. Coun
 - Tests: `ud2_enters_invalid_opcode_handler_with_restart_eip`, `privileged_mov_cr_at_cpl3_enters_general_protection_handler`.
 - The #GP test deliberately uses a same-ring-3 gate. Ring-changing gate/TSS switching is not implemented yet.
 - Descriptor/segment #GP sources and other invalid encodings remain host errors; no blanket error-string conversion.
+
+## Fortieth handler-to-Rust comparison slice — privilege/paging boundary audit
+
+- Confirmed typed #UD/#NM/#GP are the only currently represented guest faults; current #GP sites are limited to privileged LMSW, INVLPG, MOV CR and CLTS at CPL>0.
+- Current IDT gate delivery still validates target CS with same-CPL rules and pushes the frame on current SS:ESP. No privilege transition.
+- TR metadata exists but delivery does not consume TSS ESPn/SSn.
+- GuestMemory stack bounds cover one stack allocation; no multi-region stack mapping.
+- Segmented access is not paged linear-to-physical translation; CR0.PG remains fail-closed.
+- No executable differential vector runner.
+- No compatibility percentage inferred from the checklist. This is an audit, not a completion increment.
