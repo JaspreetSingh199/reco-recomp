@@ -279,9 +279,6 @@ impl IncomingTaskState32 {
             debug_trap: task.u16_at(100)? & 1 != 0,
             iomap_base: selector(102)?,
         };
-        if state.cr3 & 0x0fff != 0 {
-            return Err("incoming 32-bit TSS CR3 is not 4 KiB aligned");
-        }
         // A non-null LDTR selector must name the GDT. The low two RPL bits
         // are ignored for table selection; TI=1 is architecturally invalid.
         if state.ldtr & 0xfffc != 0 && state.ldtr & 4 != 0 {
@@ -289,6 +286,19 @@ impl IncomingTaskState32 {
         }
         Ok(state)
     }
+    pub(crate) fn page_directory_base(
+        &self,
+        paging_enabled: bool,
+    ) -> Result<Option<u32>, &'static str> {
+        if !paging_enabled {
+            return Ok(None);
+        }
+        if self.cr3 & 0x0fff != 0 {
+            return Err("incoming 32-bit TSS CR3 is not 4 KiB aligned");
+        }
+        Ok(Some(self.cr3))
+    }
+
 }
 
 #[cfg(test)]
@@ -437,11 +447,13 @@ mod tests {
     }
 
     #[test]
-    fn incoming_task_state32_rejects_unaligned_cr3_and_ldt_selector() {
+    fn incoming_task_state32_checks_cr3_only_when_paging_is_enabled_and_rejects_bad_ldtr() {
         let mut raw = [0u8; TaskState32::BYTE_LEN];
         raw[28..32].copy_from_slice(&0x1234_5001u32.to_le_bytes());
         let task = TaskState32::from_slice(&raw).unwrap();
-        assert_eq!(IncomingTaskState32::decode(&task),
+        let state = IncomingTaskState32::decode(&task).unwrap();
+        assert_eq!(state.page_directory_base(false).unwrap(), None);
+        assert_eq!(state.page_directory_base(true),
             Err("incoming 32-bit TSS CR3 is not 4 KiB aligned"));
 
         raw[28..32].copy_from_slice(&0x1234_5000u32.to_le_bytes());
