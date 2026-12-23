@@ -7881,3 +7881,20 @@ The latest source audit finds no production references to the original bootstrap
 All tests remain unexecuted. Keep progress at 54/86 (63%) pending a local format/test/build. No CI; `main` untouched.
 
 Latest code branch head before this docs append: `7936e9b183c7ed0e5a6598cc3092e6cbefb120a1` on `runtime/v0-bootstrap`.
+
+
+## SS.B stack arithmetic completion pass and additional compile-risk fixes — 2026-12-23
+
+Further mixed stack-size integration:
+
+- `30dbcc568aa7fc98ed5f02974d287cfb45379cd0` — SS.B-aware push/pop and ESP/SP adjustment.
+- `4aee6dc03a2f2d0b6fddc3b171d57372a055e638` — applies SS.B to PUSHA16/callback stack frames and makes stack helpers accept a target SS descriptor.
+- `6d469ceaa8a6876d21cec64d59b25f770da2732b` — fixes the privilege interrupt path's previously undefined `new_ss` reference by constructing the TSS-provided SS cache before checking the destination frame; applies 16-bit stack pointer subtraction for B=0.
+- `0261e46c9cbb44e870ecc097c01ecc732cb8ef8c` — uses SS.B-aware stack offsets for same-level interrupt frames and IRET input frames.
+- `fa617758d570e0767f6f51d7965907dab77d0dcf` — uses the destination stack's B bit when validating an outer IRET stack and the active stack's B bit for EH frame checks.
+- `e3e49ee780b6f80d469f03b6043fb1c807187fdc` and `426a7039893c1e7c1a7509130a01a6eb358bc1d1` — test/correct 16-bit stack push/pop, SP wrap from zero to FFFCh, upper ESP preservation, and frame slot assertions.
+- `7936e9b183c7ed0e5a6598cc3092e6cbefb120a1` — exercises a ring-3 to ring-0 transition using a 16-bit ring-0 stack and returns with outer IRET.
+
+The stack helper refactor intentionally leaves one explicit limitation: a multi-dword callback or interrupt frame that wraps across the 16-bit SP boundary is rejected as a segment-limit violation rather than split into multiple wrapped writes. The ordinary push/pop operations do use 16-bit SP wrap semantics. This edge case needs a transactional multi-range write helper and independent CPU-reference validation.
+
+Latest code branch head before this docs append: `7936e9b183c7ed0e5a6598cc3092e6cbefb120a1`. The source-level tests are committed but unexecuted. Do not advance progress from 54/86 (63%). No CI; `main` untouched.
