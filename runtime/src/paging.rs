@@ -29,9 +29,9 @@ pub(crate) trait PhysicalMemory {
 
 /// Translate a linear address through a 32-bit, non-PAE, 4 KiB page table.
 ///
-/// CR0.PG=0 is identity translation. Large pages and PAE are deliberately
-/// rejected as reserved/unsupported rather than being interpreted as 4 KiB
-/// page tables. Permission checks combine PDE and PTE U/S and R/W bits.
+/// CR0.PG=0 is identity translation. The non-PAE 4 MiB PSE format is
+/// supported when CR4.PSE is set; PAE remains rejected. Permission checks
+/// combine PDE/PTE U/S and R/W bits and update accessed/dirty state.
 pub(crate) fn translate<M: PhysicalMemory>(
     memory: &mut M,
     context: PagingContext,
@@ -62,12 +62,40 @@ pub(crate) fn translate<M: PhysicalMemory>(
     if directory_entry & 1 == 0 {
         return Err(PageFault { linear, error_code: error });
     }
-    // In this 80386 profile PDE bits 6 and 8 are reserved. A PS entry
-    // is also rejected because 4 MiB pages are not implemented.
-    if directory_entry & ((1 << 6) | (1 << 7) | (1 << 8)) != 0 {
-        return Err(PageFault { linear, error_code: error | 1 | (1 << 3) });
+    let large_page = directory_entry & (1 << 7) != 0;
+    if large_page {
+        if context.cr4 & (1 << 4) == 0
+            || directory_entry & ((1 << 8) | 0x003f_f000) != 0
+        {
+            return Err(PageFault { linear, error_code: error | 1 | (1 << 3) });
+        }
+        if directory_entry & (1 << 5) == 0 {
+            directory_entry |= 1 << 5;
+            memory.write_u32(directory_entry_address, directory_entry)
+                .map_err(|_| PageFault { linear, error_code: error })?;
+        }
+        let user_page = directory_entry & (1 << 2) != 0;
+        let writable_page = directory_entry & (1 << 1) != 0;
+        let denied_user = access.user && !user_page;
+        let denied_write = access.write
+            && !writable_page
+            && (access.user || context.cr0 & (1 << 16) != 0);
+        if denied_user || denied_write {
+            error |= 1;
+            return Err(PageFault { linear, error_code: error });
+        }
+        if access.write && directory_entry & (1 << 6) == 0 {
+            directory_entry |= 1 << 6;
+            memory.write_u32(directory_entry_address, directory_entry)
+                .map_err(|_| PageFault { linear, error_code: error })?;
+        }
+        return Ok((directory_entry & 0xffc0_0000) | (linear & 0x003f_ffff));
     }
 
+    // In a 4 KiB PDE, bits 6-8 are reserved.
+    if directory_entry & ((1 << 6) | (1 << 8)) != 0 {
+        return Err(PageFault { linear, error_code: error | 1 | (1 << 3) });
+    }
     if directory_entry & (1 << 5) == 0 {
         directory_entry |= 1 << 5;
         memory.write_u32(directory_entry_address, directory_entry)
@@ -238,6 +266,61 @@ mod tests {
             translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
             Err(PageFault { linear, error_code: 0b1001 }),
             "unimplemented 4 MiB page raises a reserved-bit page fault"
+        );
+    }
+
+    #[test]
+    fn pse_large_page_translates_and_sets_accessed_dirty() {
+        let mut ram = Ram::default();
+        let linear = 0x0052_3456;
+        let cr3 = 0x1000;
+        let pde_address = cr3 + ((linear >> 22) & 0x3ff) * 4;
+        ram.0.insert(pde_address, 0x0080_0000 | 0x7);
+        let context = PagingContext {
+            cr0: (1 << 31) | (1 << 16),
+            cr3,
+            cr4: 1 << 4,
+        };
+
+        assert_eq!(
+            translate(&mut ram, context, linear, PageAccess { write: true, user: true }),
+            Ok(0x0080_0000 | (linear & 0x003f_ffff)),
+        );
+        assert_eq!(ram.0[&pde_address] & 0x60, 0x60);
+    }
+
+    #[test]
+    fn pse_large_page_enforces_permissions_and_reserved_bits() {
+        let mut ram = Ram::default();
+        let linear = 0x0052_3456;
+        let cr3 = 0x1000;
+        let pde_address = cr3 + ((linear >> 22) & 0x3ff) * 4;
+        let mut context = PagingContext {
+            cr0: (1 << 31) | (1 << 16),
+            cr3,
+            cr4: 1 << 4,
+        };
+        ram.0.insert(pde_address, 0x0080_0001); // supervisor, read-only large page
+        assert_eq!(
+            translate(&mut ram, context, linear, PageAccess { write: false, user: true }),
+            Err(PageFault { linear, error_code: 0b0101 }),
+        );
+        assert_eq!(
+            translate(&mut ram, context, linear, PageAccess { write: true, user: false }),
+            Err(PageFault { linear, error_code: 0b0011 }),
+        );
+        assert_eq!(ram.0[&pde_address] & (1 << 6), 0, "denied writes do not set dirty");
+
+        ram.0.insert(pde_address, 0x0080_0001 | (1 << 13));
+        assert_eq!(
+            translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
+            Err(PageFault { linear, error_code: 0b1001 }),
+        );
+        context.cr4 = 0;
+        ram.0.insert(pde_address, 0x0080_0081);
+        assert_eq!(
+            translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
+            Err(PageFault { linear, error_code: 0b1001 }),
         );
     }
 
