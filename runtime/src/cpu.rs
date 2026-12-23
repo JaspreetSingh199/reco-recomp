@@ -1402,11 +1402,12 @@ impl Cpu {
             for value in [return_eip, u32::from(old_cs), old_flags, old_esp, u32::from(old_ss)] {
                 frame.extend_from_slice(&value.to_le_bytes());
             }
-            // Preflight the complete frame, including 16-bit SP wrap, before
-            // committing any destination-stack byte.
-            let new_stack_esp = self.write_stack_frame(mapped, new_ss, new_esp, &frame, target_cpl == 3)?;
+            // Resolve descriptor accessed-bit writes before committing the
+            // stack frame. The frame writer then preflights every wrapped stack
+            // range/page before changing any destination-stack byte.
             self.mark_descriptor_accessed(mapped, stack_address, &mut stack_descriptor)?;
             self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
+            let new_stack_esp = self.write_stack_frame(mapped, new_ss, new_esp, &frame, target_cpl == 3)?;
             self.ss = SegmentCache { selector: new_ss_selector, descriptor: stack_descriptor, valid: true };
             self.state.esp = new_stack_esp;
         } else {
@@ -1419,6 +1420,7 @@ impl Cpu {
             for value in [return_eip, u32::from(old_cs), old_flags] {
                 frame.extend_from_slice(&value.to_le_bytes());
             }
+            self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
             let new_stack_esp = self.write_stack_frame(
                 mapped,
                 self.ss,
@@ -1426,7 +1428,6 @@ impl Cpu {
                 &frame,
                 old_cpl == 3,
             )?;
-            self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
             self.state.esp = new_stack_esp;
         }
         self.cs = SegmentCache { selector: target_selector, descriptor: code_descriptor, valid: true };
