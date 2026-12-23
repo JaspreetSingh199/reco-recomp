@@ -1424,12 +1424,16 @@ impl Cpu {
         Ok(u16::from_le_bytes(bytes.try_into().expect("two-byte instruction read")))
     }
 
-    fn stack_offset_for_esp(&self, esp: u32) -> u32 {
-        if self.ss.descriptor.default_32_bit() { esp } else { esp & 0xffff }
+    fn stack_offset_for_segment(segment: SegmentCache, esp: u32) -> u32 {
+        if segment.descriptor.default_32_bit() { esp } else { esp & 0xffff }
     }
 
-    fn adjusted_stack_pointer(&self, esp: u32, displacement: i64) -> Result<u32, String> {
-        if self.ss.descriptor.default_32_bit() {
+    fn adjusted_stack_pointer_for_segment(
+        segment: SegmentCache,
+        esp: u32,
+        displacement: i64,
+    ) -> Result<u32, String> {
+        if segment.descriptor.default_32_bit() {
             if displacement >= 0 {
                 let delta = u32::try_from(displacement).map_err(|_| "guest stack adjustment overflow")?;
                 esp.checked_add(delta).ok_or_else(|| "guest stack adjustment overflow".into())
@@ -1441,6 +1445,14 @@ impl Cpu {
             let sp = (esp as u16).wrapping_add(displacement as u16);
             Ok((esp & 0xffff_0000) | u32::from(sp))
         }
+    }
+
+    fn stack_offset_for_esp(&self, esp: u32) -> u32 {
+        Self::stack_offset_for_segment(self.ss, esp)
+    }
+
+    fn adjusted_stack_pointer(&self, esp: u32, displacement: i64) -> Result<u32, String> {
+        Self::adjusted_stack_pointer_for_segment(self.ss, esp, displacement)
     }
 
     fn push(&mut self, value: u32) -> Result<(), String> {
@@ -1474,10 +1486,10 @@ impl Cpu {
             .ok_or("guest callback argument frame overflow")?;
         let frame_bytes = 4u32.checked_add(argument_bytes)
             .ok_or("guest callback frame overflow")?;
-        let new_esp = self.state.esp.checked_sub(frame_bytes)
-            .ok_or("guest stack underflow")?;
+        let new_esp = self.adjusted_stack_pointer(self.state.esp, -i64::from(frame_bytes))?;
+        let stack_offset = self.stack_offset_for_esp(new_esp);
         let linear = self.ss.check(
-            new_esp,
+            stack_offset,
             usize::try_from(frame_bytes).map_err(|_| "guest callback frame too large")?,
             true,
             false,
@@ -3718,13 +3730,7 @@ impl Cpu {
                         self.read_reg16(6),
                         self.read_reg16(7),
                     ] {
-                        let address = self
-                            .state
-                            .esp
-                            .checked_sub(2)
-                            .ok_or("guest stack underflow")?;
-                        self.write_mem(mapped, address, 2, u32::from(value))?;
-                        self.state.esp = address;
+                        self.push16_mapped(mapped, value)?;
                     }
                 } else {
                     let original_esp = self.state.esp;
