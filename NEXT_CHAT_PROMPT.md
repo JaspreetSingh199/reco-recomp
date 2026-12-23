@@ -9890,3 +9890,19 @@ New source-only regressions:
 - Validation: **0% / not started**. These tests remain uncompiled and unexecuted; do not describe them as passing.
 
 No Cargo commands or CI were run. Continue alternating bounded Phase A and Phase B audits, preserve `runtime/v0-bootstrap`, do not touch `main`, do not reset/rebase/force-push, and keep `[skip ci]` on every commit.
+
+## Implementation-first mode — validation deferred by user — 2026-12-23
+
+The user explicitly chose to prioritise implementation speed over running validation during the current Phase A/B implementation push.
+
+Operating policy until the user changes it:
+- Continue implementing Phase A (task switching) and Phase B (paging) in parallel.
+- Do **not** run `cargo fmt`, `cargo fmt --check`, `cargo check`, `cargo test`, `cargo build`, runtime probes, or CI during this implementation-first phase.
+- Do not spend time writing tests as a substitute for implementation. Add tests later during the dedicated validation/coverage pass unless a test is essential to safely define a new behavior.
+- Keep a precise list of changed source files, unvalidated code paths, and known risks so validation can be performed as one planned pass after the implementation freeze.
+- Never describe unexecuted tests as passing. Validation status remains **deferred / 0%**, separate from source implementation coverage.
+- Continue using source inspection and architectural reasoning to guide changes, but label conclusions as unverified until the deferred validation pass.
+- Preserve all existing guardrails: only `runtime/v0-bootstrap`; never touch `main`; no reset, rebase, or force-push; no CI before 2027-01-01; every commit message ends with `[skip ci]`; preserve retail files/assets and Wine prefixes.
+- Keep Phase A and Phase B percentages as subjective source-implementation estimates only. Do not alter the wider Recoil macro tracker based on this work.
+
+This instruction supersedes earlier handoff notes that asked for immediate targeted tests during each implementation batch. Those tests are deferred, not cancelled.
