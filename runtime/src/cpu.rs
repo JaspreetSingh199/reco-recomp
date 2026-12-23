@@ -2277,9 +2277,9 @@ impl Cpu {
             let chunk = (width - offset).min(page_remaining);
             let physical = self.translate_linear_for_access(mapped, linear, false, execute, user_access)?;
             if self.memory.contains(physical, chunk) {
-                if execute {
-                    return Err(format!("guest RAM page at physical {physical:#010x} is not executable"));
-                }
+                // The 80386 paging format has no NX bit. Guest RAM remains
+                // executable when its linear page is present; PE section
+                // execute metadata applies only to mapped-image backing.
                 output.extend_from_slice(self.memory.read_slice(physical, chunk)?);
             } else if execute {
                 output.extend_from_slice(mapped.read_executable_va(physical, chunk)?);
@@ -11476,6 +11476,25 @@ mod tests {
         assert!(pae_cpu.step_inner_unchecked(&mut pae_image, None).is_err());
         assert_eq!(pae_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
         assert_eq!(pae_cpu.cr4, 0);
+    }
+
+    #[test]
+    fn instruction_fetch_from_guest_ram_is_executable_without_nx() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let code_physical = 0x7000_0000;
+        cpu.memory.map_stack_region(code_physical, 0x1000).unwrap();
+        cpu.memory.write_slice(code_physical, &[0xb8,0x78,0x56,0x34,0x12]).unwrap();
+        let page_directory = 0x7fff_0000;
+        let page_table = 0x7fff_1000;
+        cpu.memory.write_u32(page_directory + 4, page_table | 0x7).unwrap();
+        cpu.memory.write_u32(page_table + 4, code_physical | 0x7).unwrap();
+        cpu.cr3 = page_directory;
+        cpu.cr0 |= 1 << 31;
+        cpu.state.eip = mapped.entrypoint_va;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 5);
     }
 
     #[test]
