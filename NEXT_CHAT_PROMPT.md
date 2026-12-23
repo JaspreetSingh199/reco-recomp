@@ -8341,3 +8341,33 @@ The prior section's source line/test counts were captured before the TSS read/sa
 - Branch HEAD at this audit: `6ffd9db39cd84938a90724a9154e18a692b09478` (`runtime/v0-bootstrap`).
 
 Do not treat static scans as a Rust compiler. Next required work remains incoming task-state validation/restore, transactional busy/backlink/TR/CR3/NT/TS commit, task-gate task switch, and NT IRET. No CI; `main` untouched; progress remains 54/86 (63%) until local verification.
+
+
+## Remote continuation audit — 2026-12-23
+
+The active branch and current task-switch source were reopened through the repository connector.
+
+### Source confirmed
+
+- `runtime/src/task.rs` contains the typed task-gate descriptor decoder, available/busy 16-/32-bit TSS descriptor classifier, and raw 104-byte `TaskState32` image.
+- The raw TSS image preserves reserved bytes and supports checked little-endian field access plus ESPn/SSn accessors.
+- `runtime/src/cpu.rs` imports the task types and contains `read_task_state32`, `write_task_state32`, and `save_current_task_state32` paths, plus tests for outgoing-state offsets, reserved-byte preservation, short TSS limits, and cross-page write preflight.
+- The outgoing save helper is still not a complete task switch. The source-level handoff still identifies incoming task-state validation/restore, task-register/CR3/segment-cache transitions, busy/backlink/NT/TS semantics, task-gate entry and NT IRET as missing.
+
+### Important distinction
+
+The latest task-switch additions remain source-level work. No new `cargo fmt`, `cargo test`, `cargo build`, release build, `diff-run`, external-emulator comparison, or retail boot result was produced by this remote audit. Do not upgrade the 54/86 (63%) tracked progress figure on the basis of reading source or counting tests.
+
+### Next implementation sequence
+
+1. Extend the 32-bit TSS image model with a typed incoming task snapshot using the architectural offsets: backlink 0x00, CR3 0x1c, EIP 0x20, EFLAGS 0x24, general registers 0x28..0x44, ES/CS/SS/DS/FS/GS 0x48..0x5c, and LDTR 0x60. Validate reserved selector bits and required image/descriptor bounds before exposing a staged snapshot.
+2. Add descriptor-table resolution and privilege/presence/type validation for the incoming LDTR and segment selectors. Keep descriptor reads supervisor-checked and paging-aware; preserve any more-specific #PF instead of replacing it with #TS/#GP.
+3. Build a no-mutation task-switch plan. It must preflight the outgoing TSS save, incoming TSS read, descriptor access-byte writes, backlink write (CALL/interrupt only), and all memory writes before committing any architectural state.
+4. Encode the distinct task-switch reasons: CALL/task gate and interrupt task gate set the incoming backlink and preserve the outgoing busy state; JMP clears the outgoing busy bit and does not set backlink; IRET follows the NT backlink path and clears the outgoing busy bit. Validate the exact 386 busy-bit and NT/TS/CR3 rules against the pinned architecture reference before implementation.
+5. Commit memory and CPU state only after all validation succeeds. Add failure-atomicity tests for each later-stage fault, busy/present transitions, invalid selector/type/limit cases, and successful CALL/JMP/interrupt/IRET round trips.
+6. Wire the transaction into task-gate delivery first, then far CALL/JMP task selectors, then NT IRET. Keep ordinary privilege-stack switching separate.
+7. Only count the milestone after rustfmt, all-target tests, release build, deterministic reference vectors, and (where relevant) a retail/runtime probe have actually run. Do not trigger CI before 2027-01-01; keep commit messages ending in `[skip ci]`.
+
+### Environment note
+
+This was a repository/source audit only. No local checkout, Rust execution environment, or live retail trace was available to this session. Preserve the user's local files, stashes, and branch state; never touch `main`, retail binaries/assets, or the Wine prefix.
