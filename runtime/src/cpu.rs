@@ -16409,6 +16409,50 @@ mod tests {
     }
 
     #[test]
+    fn bswap_all_register_encodings_reverse_all_four_bytes() {
+        let mut mapped = image(&[
+            0x0f, 0xc8, // bswap eax
+            0x0f, 0xc9, // bswap ecx
+            0x0f, 0xca, // bswap edx
+            0x0f, 0xcb, // bswap ebx
+            0x0f, 0xcc, // bswap esp
+            0x0f, 0xcd, // bswap ebp
+            0x0f, 0xce, // bswap esi
+            0x0f, 0xcf, // bswap edi
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1122_3344;
+        cpu.state.ecx = 0x5566_7788;
+        cpu.state.edx = 0x90ab_cdef;
+        cpu.state.ebx = 0x0123_4567;
+        cpu.state.esp = 0x7fff_e000;
+        cpu.state.ebp = 0x89ab_cdef;
+        cpu.state.esi = 0xdead_beef;
+        cpu.state.edi = 0x0bad_f00d;
+        for _ in 0..8 { assert_eq!(cpu.step(&mut mapped).unwrap(), None); }
+        assert_eq!(cpu.state.eax, 0x4433_2211);
+        assert_eq!(cpu.state.ecx, 0x8877_6655);
+        assert_eq!(cpu.state.edx, 0xefcd_ab90);
+        assert_eq!(cpu.state.ebx, 0x6745_2301);
+        assert_eq!(cpu.state.esp, 0x00e0_ff7f);
+        assert_eq!(cpu.state.ebp, 0xefcd_ab89);
+        assert_eq!(cpu.state.esi, 0xefbe_adde);
+        assert_eq!(cpu.state.edi, 0x0df0_ad0b);
+    }
+
+    #[test]
+    fn bswap_preserves_eflags() {
+        let mut mapped = image(&[0x0f, 0xc8]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5678;
+        cpu.state.eflags = 0x0000_0ed7;
+        let flags = cpu.state.eflags;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x7856_3412);
+        assert_eq!(cpu.state.eflags, flags);
+    }
+
+    #[test]
     fn cmovz_moves_dword_when_zero_flag_is_set_and_preserves_flags() {
         let mut mapped = image(&[0x0f, 0x44, 0xc1]); // cmovz eax, ecx
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
