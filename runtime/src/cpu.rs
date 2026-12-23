@@ -2359,15 +2359,25 @@ impl Cpu {
         stack: SegmentCache,
         esp: u32,
         length: usize,
+        slot_size: usize,
         user_access: bool,
     ) -> Result<Vec<u8>, String> {
+        if slot_size == 0 || length % slot_size != 0 {
+            return self.raise_guest_fault(GuestFault::StackSegment(0), "invalid stack frame slot layout (#SS)");
+        }
         let start = Self::stack_offset_for_segment(stack, esp);
         if stack.descriptor.default_32_bit() {
             let linear = self.check_segment_access(stack, start, length, false, false, true)?;
             return self.read_linear_bytes_for_access(mapped, linear, length, false, user_access);
         }
         if length > 0x1_0000 {
-            return Err("16-bit guest stack frame exceeds one stack address space".into());
+            return self.raise_guest_fault(GuestFault::StackSegment(0), "16-bit guest stack frame exceeds one stack address space (#SS)");
+        }
+        for offset in (0..length).step_by(slot_size) {
+            let slot_start = (start as usize + offset) & 0xffff;
+            if slot_start + slot_size > 0x1_0000 {
+                return self.raise_guest_fault(GuestFault::StackSegment(0), "stack slot crosses 16-bit SS limit (#SS)");
+            }
         }
         let first_len = length.min(0x1_0000usize - start as usize);
         let first_linear = self.check_segment_access(stack, start, first_len, false, false, true)?;
@@ -2396,12 +2406,21 @@ impl Cpu {
             -i64::try_from(frame.len()).map_err(|_| "guest stack frame too large")?,
         )?;
         let start = Self::stack_offset_for_segment(stack, new_esp);
+        if frame.len() % 4 != 0 {
+            return self.raise_guest_fault(GuestFault::StackSegment(0), "invalid dword stack frame layout (#SS)");
+        }
         if stack.descriptor.default_32_bit() {
             let linear = self.check_segment_access(stack, start, frame.len(), true, false, true)?;
             self.write_linear_bytes_for_access(mapped, linear, frame, user_access)?;
         } else {
             if frame.len() > 0x1_0000 {
-                return Err("16-bit guest stack frame exceeds one stack address space".into());
+                return self.raise_guest_fault(GuestFault::StackSegment(0), "16-bit guest stack frame exceeds one stack address space (#SS)");
+            }
+            for offset in (0..frame.len()).step_by(4) {
+                let slot_start = (start as usize + offset) & 0xffff;
+                if slot_start + 4 > 0x1_0000 {
+                    return self.raise_guest_fault(GuestFault::StackSegment(0), "dword stack slot crosses 16-bit SS limit (#SS)");
+                }
             }
             let first_len = frame.len().min(0x1_0000usize - start as usize);
             let first_linear = self.check_segment_access(stack, start, first_len, true, false, true)?;
@@ -4822,7 +4841,7 @@ impl Cpu {
                 if operand_override {
                     let old_cpl = (self.cs.selector & 3) as u8;
                     let old_esp = self.state.esp;
-                    let frame = self.read_stack_frame(mapped, self.ss, old_esp, 6, old_cpl == 3)?;
+                    let frame = self.read_stack_frame(mapped, self.ss, old_esp, 6, 2, old_cpl == 3)?;
                     let return_eip = u16::from_le_bytes([frame[0], frame[1]]);
                     let selector = u16::from_le_bytes([frame[2], frame[3]]);
                     let flags = u16::from_le_bytes([frame[4], frame[5]]) as u32;
@@ -4864,7 +4883,7 @@ impl Cpu {
                         Err(error) => return self.raise_guest_fault(GuestFault::GeneralProtection(0), format!("{error} (#GP)")),
                     };
                     let outer_stack = if new_cpl > old_cpl {
-                        let outer_frame = self.read_stack_frame(mapped, self.ss, old_esp, 10, old_cpl == 3)?;
+                        let outer_frame = self.read_stack_frame(mapped, self.ss, old_esp, 10, 2, old_cpl == 3)?;
                         let new_sp = u16::from_le_bytes([outer_frame[6], outer_frame[7]]);
                         // A 16-bit IRET pops SP, not the full ESP register.
                         let new_esp = (old_esp & 0xffff_0000) | u32::from(new_sp);
@@ -4922,7 +4941,7 @@ impl Cpu {
                     // An outer-privilege return has two additional stack slots.
                     let old_esp = self.state.esp;
                     let old_cpl = (self.cs.selector & 3) as u8;
-                    let frame = self.read_stack_frame(mapped, self.ss, old_esp, 12, old_cpl == 3)?;
+                    let frame = self.read_stack_frame(mapped, self.ss, old_esp, 12, 4, old_cpl == 3)?;
                     let return_eip = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
                     let selector = u32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]) as u16;
                     let flags = u32::from_le_bytes([frame[8], frame[9], frame[10], frame[11]]);
@@ -4967,7 +4986,7 @@ impl Cpu {
                         Err(error) => return self.raise_guest_fault(GuestFault::GeneralProtection(0), format!("{error} (#GP)")),
                     };
                     let outer_stack = if new_cpl > old_cpl {
-                        let outer_frame = self.read_stack_frame(mapped, self.ss, old_esp, 20, old_cpl == 3)?;
+                        let outer_frame = self.read_stack_frame(mapped, self.ss, old_esp, 20, 4, old_cpl == 3)?;
                         let new_esp = u32::from_le_bytes([
                             outer_frame[12], outer_frame[13], outer_frame[14], outer_frame[15],
                         ]);
