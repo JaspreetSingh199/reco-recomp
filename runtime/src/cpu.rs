@@ -12592,6 +12592,69 @@ mod tests {
     }
 
     #[test]
+    fn valid_task_gate_is_decoded_and_stops_at_unimplemented_switch_boundary() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x89,0,0x7f]).unwrap();
+        cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        let error = cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).unwrap_err();
+        assert!(error.contains("hardware task switching is not implemented"));
+        assert_eq!(cpu.pending_guest_fault, None);
+        assert_eq!(cpu.state.eip, return_eip);
+    }
+
+    #[test]
+    fn task_gate_validation_reports_idt_and_target_tss_faults() {
+        let mut malformed = image(&[0x90]);
+        let mut malformed_cpu = Cpu::new(&malformed, 0x7fff_f000).unwrap();
+        malformed_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        malformed_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,1,0]).unwrap();
+        let return_eip = malformed.entrypoint_va;
+        assert!(malformed_cpu.deliver_software_interrupt(&mut malformed, 3, return_eip, false, None).is_err());
+        assert_eq!(malformed_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+
+        let mut absent = image(&[0x90]);
+        let mut absent_cpu = Cpu::new(&absent, 0x7fff_f000).unwrap();
+        absent_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        absent_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x05,0,0]).unwrap();
+        assert!(absent_cpu.deliver_software_interrupt(&mut absent, 3, return_eip, false, None).is_err());
+        assert_eq!(absent_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+
+        let mut busy = image(&[0x90]);
+        let mut busy_cpu = Cpu::new(&busy, 0x7fff_f000).unwrap();
+        busy_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        busy_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        busy_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x8b,0,0x7f]).unwrap();
+        busy_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(busy_cpu.deliver_software_interrupt(&mut busy, 3, return_eip, false, None).is_err());
+        assert_eq!(busy_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
+
+        let mut not_present_tss = image(&[0x90]);
+        let mut not_present_cpu = Cpu::new(&not_present_tss, 0x7fff_f000).unwrap();
+        not_present_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        not_present_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        not_present_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x09,0,0x7f]).unwrap();
+        not_present_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(not_present_cpu.deliver_software_interrupt(&mut not_present_tss, 3, return_eip, false, None).is_err());
+        assert_eq!(not_present_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x18)));
+    }
+
+    #[test]
+    fn task_gate_software_interrupt_enforces_gate_dpl() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.cs.selector = 0x1b;
+        cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
     fn absent_idt_gate_raises_typed_np_with_idt_error_code() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
