@@ -16986,6 +16986,48 @@ mod tests {
     }
 
     #[test]
+    fn incoming_tss_field_fault_preserves_earlier_register_loads() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let mapped_page = 0x7000_0000;
+        let tss_base = mapped_page + 0xfc0;
+        cpu.memory.map_stack_region(mapped_page, 0x1000).unwrap();
+        cpu.state.eip = 0x1111;
+        cpu.state.eax = 0x2222;
+        cpu.state.ebp = 0x3333;
+        cpu.state.esi = 0x4444;
+        cpu.state.edi = 0x5555;
+
+        let mut prefix = [0u8; 64];
+        prefix[0..4].copy_from_slice(&0x0040_1234u32.to_le_bytes()); // EIP at TSS+32
+        prefix[4..8].copy_from_slice(&0x0000_0202u32.to_le_bytes()); // EFLAGS
+        prefix[8..12].copy_from_slice(&0xaaaa_0001u32.to_le_bytes()); // EAX
+        prefix[12..16].copy_from_slice(&0xbbbb_0002u32.to_le_bytes()); // ECX
+        prefix[16..20].copy_from_slice(&0xcccc_0003u32.to_le_bytes()); // EDX
+        prefix[20..24].copy_from_slice(&0xdddd_0004u32.to_le_bytes()); // EBX
+        prefix[24..28].copy_from_slice(&0x7000_0f00u32.to_le_bytes()); // ESP
+        prefix[28..32].copy_from_slice(&0xeeee_0005u32.to_le_bytes()); // EBP
+        prefix[32..36].copy_from_slice(&0xffff_0006u32.to_le_bytes()); // ESI
+        // The TSS begins at page offset 0xfc0. The ESI field starts at the
+        // first byte of the unmapped next page, after EIP..EBP were loaded.
+        cpu.memory.write_slice(tss_base + 32, &prefix[..32]).unwrap();
+
+        let descriptor = TssDescriptor {
+            selector: 0x30, base: tss_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Busy32,
+        };
+        assert!(cpu.read_incoming_task_state32(
+            &mut mapped, descriptor, TaskSwitchReason::Call,
+        ).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.state.eip, 0x0040_1234);
+        assert_eq!(cpu.state.eax, 0xaaaa_0001);
+        assert_eq!(cpu.state.ebp, 0xeeee_0005);
+        assert_eq!(cpu.state.esi, 0x4444);
+        assert_eq!(cpu.state.edi, 0x5555);
+    }
+
+    #[test]
     fn incoming_task_state_reads_dynamic_fields_without_early_cr3_access() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
