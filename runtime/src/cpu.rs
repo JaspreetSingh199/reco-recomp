@@ -4608,8 +4608,8 @@ impl Cpu {
                         self.push16_mapped(mapped, self.cs.selector)?;
                         self.push16_mapped(mapped, end as u16)?;
                     } else {
-                        self.push32(u32::from(self.cs.selector))?;
-                        self.push32(end)?;
+                        self.push_mapped(mapped, u32::from(self.cs.selector))?;
+                        self.push_mapped(mapped, end)?;
                     }
                 }
                 self.cs = target_cache;
