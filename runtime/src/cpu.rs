@@ -2278,11 +2278,18 @@ impl Cpu {
         plan: &TaskSwitchPlan32,
     ) -> Result<(), String> {
         if plan.reason.effects().incoming_busy == super::task::BusyBitEffect::Set {
+            let (available, busy) = match plan.incoming_descriptor.kind {
+                TssDescriptorKind::Available16 => (TssDescriptorKind::Available16, TssDescriptorKind::Busy16),
+                TssDescriptorKind::Available32 => (TssDescriptorKind::Available32, TssDescriptorKind::Busy32),
+                TssDescriptorKind::Busy16 | TssDescriptorKind::Busy32 => {
+                    return self.raise_guest_fault(
+                        GuestFault::GeneralProtection(u32::from(plan.incoming_descriptor.selector & 0xfffc)),
+                        "incoming TSS is already busy at BUSY commit (#GP)",
+                    );
+                }
+            };
             self.update_tss_descriptor_busy_state(
-                mapped,
-                plan.incoming_descriptor.selector,
-                TssDescriptorKind::Available32,
-                TssDescriptorKind::Busy32,
+                mapped, plan.incoming_descriptor.selector, available, busy,
             )?;
         }
         Ok(())
@@ -2294,11 +2301,18 @@ impl Cpu {
         plan: &TaskSwitchPlan32,
     ) -> Result<(), String> {
         if plan.reason.effects().outgoing_busy == super::task::BusyBitEffect::Clear {
+            let (busy, available) = match plan.outgoing_descriptor.kind {
+                TssDescriptorKind::Busy16 => (TssDescriptorKind::Busy16, TssDescriptorKind::Available16),
+                TssDescriptorKind::Busy32 => (TssDescriptorKind::Busy32, TssDescriptorKind::Available32),
+                TssDescriptorKind::Available16 | TssDescriptorKind::Available32 => {
+                    return self.raise_guest_fault(
+                        GuestFault::GeneralProtection(u32::from(plan.outgoing_descriptor.selector & 0xfffc)),
+                        "outgoing TSS is not busy at BUSY clear commit (#GP)",
+                    );
+                }
+            };
             self.update_tss_descriptor_busy_state(
-                mapped,
-                plan.outgoing_descriptor.selector,
-                TssDescriptorKind::Busy32,
-                TssDescriptorKind::Available32,
+                mapped, plan.outgoing_descriptor.selector, busy, available,
             )?;
         }
         Ok(())
