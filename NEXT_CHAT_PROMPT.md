@@ -9514,3 +9514,13 @@ Fresh blob fingerprints:
 - `NEXT_CHAT_PROMPT.md` before this append: `f0578c616c5736aadf8f415a4805827794090761`.
 
 Progress remains **54/86 (63%)**. The user wants implementation completed first; only then should free DeepSeek run `cargo fmt --check`, `cargo check --all-targets`, `cargo test --all-targets`, and `cargo build --release`, iterating on reported issues until its token budget is exhausted. No CI before 2027-01-01. Only `runtime/v0-bootstrap`; never modify `main`; preserve local work/stashes; no reset/rebase/force-push; every commit message ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## 2026-12-23 audit follow-up — 16-bit TSS inclusive limit
+
+- Corrected the minimum 16-bit TSS descriptor limit to `TaskState16::BYTE_LEN - 1` (`0x2b`), because segment limits are inclusive and the 44-byte image occupies offsets `0x00..=0x2b`.
+- Changed the short-TSS rejection regression from limit `0x2b` to `0x2a`.
+- Added a boundary regression proving that an exactly 44-byte mapped TSS with descriptor limit `0x2b` passes the incoming readability probe.
+- Reconciled the runtime README paging summary with the existing PSE 4 MiB page implementation; PAE remains unsupported.
+- This is a source/documentation-only change. Cargo formatting, check, tests and release build remain intentionally deferred until the implementation phase is complete, per user instruction. No CI was run.
+- Next small implementation task: add focused 16-bit NT-IRET backlink selector validation tests (null selector, LDT selector, non-present descriptor, wrong TSS type/busy state), checking exact #TS/#GP/#NP error codes and that outgoing task state is not modified before the specified validation point.
