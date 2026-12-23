@@ -163,3 +163,14 @@ Work from the existing implementation; do not rewrite the exception subsystem wh
 - Commits: `ce5d65cd5f6b282ba122ca6ad94ba29166562ac8`, `a51d0698d6e7ad746817b686431a7166577ecb4c`, `369c53f4f254502cc78aba4f8e1c314695817b6d`.
 - No Cargo commands or CI run; all tests are unverified. Phase C/D estimates do not change. Remaining work includes Phase C gate/TSS fault-injection and partial commits, plus Phase D broad flag/shift vectors, memory-fault behavior, and 80-bit x87 precision/rounding/exceptions.
 
+
+
+## 2026-12-24 follow-up — external-event error-code propagation
+
+- Audited step_inner_unchecked_body and found hardware interrupts were routed through deliver_software_interrupt, making them indistinguishable from CPU-generated exceptions during delivery faults.
+- Added deliver_external_interrupt and a shared delivery wrapper. If external-event delivery fails, bit 0 (EXT) is added to #GP/#TS/#NP/#SS selector/IDT error codes. #PF is explicitly excluded because its bit 0 is the P protection/present flag; #DF keeps its fixed zero error code.
+- The pending hardware-interrupt path now uses the external entry point. Software INT and CPU exception delivery retain EXT=0.
+- Added external_interrupt_delivery_sets_ext_only_on_selector_error_codes, which checks IDT-limit #GP error-code differences between external-event and CPU-exception delivery.
+- Commits: f976965dbebb110066a49f119815cc86320f1882 and 07177978f3bbd38d05239fa6cb3aae1d8e5d50f5.
+- Validation remains deferred by request: no fmt, Cargo tests, build, CI, or runtime probe. Regression tests are unverified.
+- This is a narrow Phase C correctness fix, not phase closure. Continue with selector descriptor, TSS/task-gate, IDT gate fetch and stack-frame fault-injection cases, preserving the architecture's actual partial-commit order.
