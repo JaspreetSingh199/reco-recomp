@@ -11123,7 +11123,8 @@ mod tests {
         let gate = [target as u8,(target>>8) as u8,0x08,0,1,0x8e,(target>>16) as u8,(target>>24) as u8];
         cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
         let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags);
-        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, mapped.entrypoint_va, true, None)
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None)
             .unwrap_err().contains("reserved byte"));
         assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags), before);
     }
