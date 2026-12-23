@@ -166,6 +166,7 @@ The runtime now has a first integrated 32-bit task-switch path:
 - NT IRET reads the current TSS backlink, validates the busy 32-bit target TSS, restores that task, clears the abandoned task's busy state and saved NT bit, and preserves the backlink task's busy state.
 - Task-switch reason effects distinguish CALL, JMP, interrupt/exception task gates, and NT IRET.
 - Outgoing TSS state is staged with the post-instruction EIP and committed through the paging-aware cross-page write path.
+- The incoming 32-bit TSS readability probe checks the CR3 field and final dynamic-state byte after the outgoing save but before the TR/BUSY commit point. Descriptor access-byte writes are preflighted; CALL/interrupt backlink is written before TR installation, and outgoing BUSY clearing follows the TR/TS transition.
 - Incoming TSS state is decoded from the 104-byte image. LDTR, CS, SS, DS, ES, FS, and GS descriptors are validated against the incoming GDT/LDT; accessed bits are set and the incoming EIP is checked against CS limit. The incoming PDBR is loaded only when paging is enabled and only after segment-register loading, as specified by the 80386 task-switch sequence.
 - Incoming task selector checks preserve the 80386 Table 7-1 fault order: CS presence is checked before its DPL/CPL match, and SS presence before SS DPL/RPL checks.
 - Incoming hidden segment caches are installed as each selector validates, so a later data-selector fault retains the already validated incoming LDTR/CS/SS and earlier data caches for exception delivery in the new task context.
