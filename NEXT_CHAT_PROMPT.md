@@ -7951,3 +7951,35 @@ This supersedes the prior note that interrupt/callback frames wrapping over SP=F
 - Progress remains 54/86 (63%). No CI; `main` untouched.
 
 Latest code branch head before this docs append: `3c7a0cc5dd7840fdf5e0ac4c07fce44e658251f0` on `runtime/v0-bootstrap`.
+
+
+## Final wrapped-stack and LTR/LLDT follow-up — 2026-12-23
+
+Latest source additions since the previous handoff append:
+
+- `6737ba50939bd717b99dde4d2e1aea9a76be6911` — ensures the 16-bit ring-0 stack transition fixture executes IRET at the handler entry.
+- `cf39e1eaad59b31759bf0e27d161868248c022f2` — types LLDT/LTR privilege violations as #GP(0), selector/type/table failures as #GP(selector), and non-present LDT descriptors as #NP(selector).
+- `3c7a0cc5dd7840fdf5e0ac4c07fce44e658251f0` — tests non-present LLDT and user-mode LTR faults.
+- `dc38c2e1201a6f99100ad3763d49f5b0d287770e` — corrects the 16-bit ring-0 privilege-transition fixture to invoke the gate as a hardware interrupt (software INT from CPL3 would correctly fail a DPL0 gate).
+
+The wrapped stack-frame support is now integrated:
+- `3fa5ebdd08a050e9734b845e978f4e6f42dd75d4` — multi-region write preflight and wrapped frame writer.
+- `d7bbe204d475fe377711300b43c1bd6a672ce633` — interrupt frames use the wrapped writer.
+- `2388252b0f27a9c731f5e6c6fbbcbc9aa62c569b` — IRET uses wrapped frame reads.
+- `2af4bb79f387b332b40c5b282724a4e6da0b9095` — ring0 16-bit stack test crosses SP=FFFFh and returns via outer IRET.
+- `34bc56fd614e544ef2072ab6db7111e8ce08bd89` — callback frame test crosses SP=FFFFh.
+
+The writer preflights every region and translated page before committing any bytes. The reader reconstructs the logical frame from the stack tail and wrapped head. The 16-bit stack tests now exercise upper ESP preservation and SP wrap; they remain unexecuted.
+
+### Current source-level audit snapshot
+
+- CPU source: 12,217 lines.
+- No unresolved direct `self.method(...)` call names.
+- No production use of the original bootstrap stack allocation.
+- Stack frame writer and reader both exist; IRET has four wrapped frame-read callsites.
+- Golden vector fixture remains 13 rows, 26 columns each; runner expectation is 13.
+- LTR now has an implementation and test coverage; hardware task switching is still not implemented.
+- Typed faults include #DE/#UD/#NM/#NP/#SS/#GP/#PF; #TS/#DF and the full nested-exception matrix remain outstanding.
+- No Rust toolchain/PC was available, so there is no compile, test, format, release-build, or QEMU/Bochs validation claim. Tracked progress remains 54/86 (63%). No CI; `main` untouched.
+
+Latest code head: `dc38c2e1201a6f99100ad3763d49f5b0d287770e` on `runtime/v0-bootstrap`.
