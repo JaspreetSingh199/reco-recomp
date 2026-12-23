@@ -43,7 +43,7 @@ pub(crate) fn translate<M: PhysicalMemory>(
         return Ok(linear);
     }
 
-    let mut error = (u32::from(access.write) << 1) | (u32::from(access.user) << 2);
+    let mut error = (if access.write { 1 << 1 } else { 0 }) | (if access.user { 1 << 2 } else { 0 });
     if context.cr4 & (1 << 5) != 0 {
         return Err(PageFault { linear, error_code: error | 1 | (1 << 3) });
     }
