@@ -325,6 +325,31 @@ mod tests {
     }
 
     #[test]
+    fn page_walk_sets_directory_accessed_before_missing_or_reserved_pte_fault() {
+        let (mut ram, context, linear) = mapped_ram(0x6, 0x6);
+        let pde_address = context.cr3 + ((linear >> 22) & 0x3ff) * 4;
+        let pte_address = 0x2000 + ((linear >> 12) & 0x3ff) * 4;
+
+        // A non-present PTE is reached only after the PDE has been read.
+        ram.0.insert(pte_address, 0x9006);
+        assert_eq!(
+            translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
+            Err(PageFault { linear, error_code: 0 })
+        );
+        assert_ne!(ram.0[&pde_address] & (1 << 5), 0, "PDE accessed bit survives a later PTE fault");
+        assert_eq!(ram.0[&pte_address] & (1 << 5), 0, "non-present PTE is not marked accessed");
+
+        // A present but reserved PTE is also rejected after the PDE access.
+        ram.0.insert(pte_address, 0x9087);
+        assert_eq!(
+            translate(&mut ram, context, linear, PageAccess { write: true, user: false }),
+            Err(PageFault { linear, error_code: 0b1011 })
+        );
+        assert_ne!(ram.0[&pde_address] & (1 << 5), 0);
+        assert_eq!(ram.0[&pte_address] & (1 << 5), 0, "reserved PTE is not marked accessed");
+    }
+
+    #[test]
     fn pae_mode_is_rejected_as_reserved_page_fault() {
         let (mut ram, mut context, linear) = mapped_ram(0x6, 0x6);
         context.cr4 = 1 << 5;
