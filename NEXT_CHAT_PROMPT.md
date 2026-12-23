@@ -8420,3 +8420,36 @@ Latest source/doc commits at this checkpoint:
 - Handoff is being updated after these changes; verify branch head before continuing.
 
 Keep all prior guardrails: only `runtime/v0-bootstrap`; never touch `main`; do not reset/rebase/force-push or discard local work; no CI before 2027-01-01; every commit message ends with `[skip ci]`; retail executable/assets, saves, and Wine prefix remain read-only.
+
+
+## Outgoing TSS save staging — 2026-12-23
+
+Additional runtime source slice:
+- `3640d74` — extracts `Cpu::stage_current_task_state32(mapped, saved_eip)`. It reads the current busy 32-bit TSS, creates a staged image with current CR3/EFLAGS/GPR/segment selectors and the caller-supplied post-instruction EIP, and returns the descriptor plus image without writing the TSS. `save_current_task_state32` now delegates to this staging helper and commits through the existing paging-aware cross-page write-preflight path.
+- A source-level test checks the supplied return EIP, preserved current CPU EIP, register values, and no TSS write during staging.
+- `0f9017c` corrects the task module's test-module boundary so the incoming-state and task-effect tests remain inside `#[cfg(test)] mod tests`.
+- `5a5a172` documents the staged outgoing-save helper in `runtime/README.md`.
+
+This provides the outgoing-state staging primitive needed by a future switch phase machine. It does not yet model the architectural commit boundary, descriptor access-byte updates, incoming TSS load, TR/CR3/TS/NT changes, or segment-cache installation.
+
+### Latest verified repository reads
+
+- `runtime/src/cpu.rs` contains the outgoing staging helper, incoming TSS decoder wrapper, and incoming segment validation helpers.
+- `runtime/src/task.rs` contains the 104-byte TSS snapshot decoder and the pure JMP/CALL/interrupt/IRET BUSY/NT/backlink effect model.
+- `runtime/README.md` describes these as unintegrated groundwork.
+- Branch remains `runtime/v0-bootstrap`; do not infer compilation or test success from a successful GitHub file read.
+
+### Next concrete implementation
+
+Build the task-switch state machine in architectural phases, not as a globally rollbackable transaction:
+
+1. **Outgoing-context prechecks:** validate the switch mechanism and target TSS descriptor (GDT-only, available 32-bit TSS for JMP/CALL/task gate/interrupt; busy target is #GP; absent target is #NP; limit under 103 is #TS). For NT IRET, resolve the backlink and require a busy 32-bit TSS.
+2. **Outgoing save:** stage current TSS with the caller-provided return EIP, then write the saved outgoing TSS image.
+3. **Architectural switch commit:** apply reason-specific old/new busy bits; set new TR and CR0.TS; for CALL/interrupt, write incoming TSS backlink and set incoming NT semantics. Respect the 80386's partial-commit boundary.
+4. **Incoming state load:** load the incoming TSS image under the correct new-task fault context; update CR3 and general state; load LDTR and then validate/install segment caches. A page fault while reading/validating incoming task structures must be attributed to the new task when required by the 80386 sequencing.
+5. **Return path:** implement NT IRET from current TSS backlink, clear current busy and current NT, preserve target busy/backlink, and restore the prior task.
+6. Wire IDT task-gate delivery first, then far CALL/JMP task selectors, then NT IRET. Add phase-boundary tests for partial state changes and error context, not just success-path round trips.
+
+Do not wire the existing post-commit selector validator before the commit phase; its #TS/#NP/#SS/#GP outcomes are intended to be raised in the incoming task context. The earlier all-or-nothing preflight plan was superseded by the architecture correction section above.
+
+No tests, rustfmt, build, release build, diff vectors, external emulator run, or retail boot were executed. Progress remains **54/86 (63%)**. No CI before 2027-01-01; preserve all branch/local-work/retail-data guardrails.
