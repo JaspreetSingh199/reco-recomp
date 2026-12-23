@@ -10359,3 +10359,10 @@ This batch continued source implementation on `runtime/v0-bootstrap`. It did not
 - Validation remains deferred / 0%. Do not describe any source regression as passing.
 
 All work remains on `runtime/v0-bootstrap`; `main` untouched; no reset/rebase/force-push; every commit message ends in `[skip ci]`; no CI before 2027-01-01; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+### Additional interrupt-shadow regression
+
+- `870816cbf6d5c24859923c8f7f43a7d7e40ed67b` — adds `lss_interrupt_shadow_defers_pending_external_interrupt`, exercising a real LSS memory far-pointer load, SS cache replacement, one protected following instruction and subsequent external IRQ delivery.
+- `316e67d91b67bfee81353f080eb146fcc9d810a2` — clarifies in `runtime/README.md` that interrupt inhibition applies to STI and SS loads through MOV SS, POP SS and LSS.
+- This is targeted source coverage only; the test remains uncompiled and unexecuted.
