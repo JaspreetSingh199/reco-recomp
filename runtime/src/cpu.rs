@@ -5141,8 +5141,9 @@ impl Cpu {
                             write_f32(self, mapped, value)?;
                         }
                         3 => {
-                            let value = self.fpu.pop()?;
+                            let value = self.fpu.get(0)?;
                             write_f32(self, mapped, value)?;
+                            self.fpu.pop()?;
                         }
                         4 => {
                             let size = FpuState::environment_size(operand_override);
@@ -5458,10 +5459,10 @@ impl Cpu {
                         }
                         7 if opcode == 0xdf => {
                             let value = self.fpu.round_for_store(self.fpu.get(0)?);
-                            self.fpu.pop()?;
                             let bits = value as u64;
                             self.write_mem(mapped, ea, 4, bits as u32)?;
                             self.write_mem(mapped, ea.wrapping_add(4), 4, (bits >> 32) as u32)?;
+                            self.fpu.pop()?;
                         }
                         _ => {
                             return Err(format!(
@@ -5501,8 +5502,9 @@ impl Cpu {
                             write_f64(self, mapped, value)?;
                         }
                         3 => {
-                            let value = self.fpu.pop()?;
+                            let value = self.fpu.get(0)?;
                             write_f64(self, mapped, value)?;
+                            self.fpu.pop()?;
                         }
                         4 => {
                             let bytes = self.fpu.encode_state(operand_override);
@@ -15865,6 +15867,29 @@ mod tests {
         assert_eq!(cpu.pending_external_interrupt, None);
         assert_eq!(cpu.state.eflags & (1 << 9), 0);
         assert_eq!(cpu.instructions_executed, 2);
+    }
+
+    #[test]
+    fn x87_fstp_page_fault_does_not_pop_the_source_register() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
+        cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+        for page in 0u32..8 {
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
+        }
+        cpu.memory.write_slice(0x4000, &[0xdd, 0x1d, 0xfc, 0x7f, 0x00, 0x00]).unwrap();
+        cpu.state.eip = 0x4000;
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        cpu.fpu.push(9.5).unwrap();
+
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0x2)));
+        assert_eq!(cpu.cr2, 0x8000);
+        assert_eq!(cpu.fpu.depth, 1);
+        assert_eq!(cpu.fpu.get(0).unwrap(), 9.5);
+        assert_eq!(cpu.state.eip, 0x4000);
     }
 
     #[test]
