@@ -8184,3 +8184,16 @@ Latest code head before this handoff append: `0c8ab79273805c30dfa15f1121cd6d91c2
 The added test for guest-RAM instruction fetch and the LLDT/LTR access fault paths remains unexecuted. No Cargo fmt/test/build or emulator result is claimed. Progress remains 54/86 (63%) pending local verification. No CI; `main` untouched.
 
 Latest code head before this handoff append: `10deeed5675d29d88fe90fef8c988f4a44ab4910`.
+
+
+## 80386 paging reserved-bit validation — 2026-12-23
+
+- `063bee5e8dd23c9c3f69285ee454b9278ce88fdd` — the non-PAE walker now faults reserved PDE bits 6/7/8 and PTE bits 7/8 with #PF.P=1, RSVD=1. PSE remains valid for ordinary 4 KiB PDEs; PS=1 large PDEs remain unsupported/reserved. Added tests for each reserved-bit class.
+
+The paging walker now covers 4 KiB translation, PDE/PTE present checks, U/S and R/W permissions, CR0.WP supervisor semantics, accessed/dirty bits, reserved large-page/PAE modes, and baseline 80386 reserved PDE/PTE bits. It has no TLB and no 4 MiB/PAE support.
+
+The CPU path permits executable guest RAM because this 386 paging profile has no NX bit. Mapped PE image sections still follow the image mapper's execute metadata. This is a runtime backing policy distinction, not an NX implementation.
+
+Tests remain unexecuted; progress stays 54/86 (63%). No CI; `main` untouched.
+
+Latest code head before this handoff append: `063bee5e8dd23c9c3f69285ee454b9278ce88fdd`.
