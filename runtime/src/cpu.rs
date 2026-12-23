@@ -18463,7 +18463,7 @@ mod tests {
         ).unwrap();
         assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
-        assert_eq!(cpu.cr2, incoming.base + 16);
+        assert_eq!(cpu.cr2, incoming.base + TaskState16::MIN_LIMIT);
         assert_eq!(cpu.memory.read_u16(0x3000 + 14).unwrap(), 0x1005);
         assert_eq!(cpu.memory.read_u16(0x3000 + 18).unwrap(), 0x5678);
         assert_eq!(cpu.memory.read_u16(0x3000 + 26).unwrap(), 0x4567);
