@@ -5,6 +5,7 @@ mod iat;
 mod image;
 mod pe;
 mod paging;
+mod task;
 
 use compat::{ExportBinding, ImportRegistry, ImportSymbol, ProviderKind, ResolveError};
 use image::MappedImage;
