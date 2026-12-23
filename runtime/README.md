@@ -168,6 +168,7 @@ The runtime now has a first integrated 32-bit task-switch path:
 - Outgoing TSS state is staged with the post-instruction EIP and committed through the paging-aware cross-page write path.
 - Incoming TSS state is decoded from the 104-byte image. LDTR, CS, SS, DS, ES, FS, and GS descriptors are validated against the incoming GDT/LDT; accessed bits are set and the incoming EIP is checked against CS limit. The incoming PDBR is loaded only when paging is enabled and only after segment-register loading, as specified by the 80386 task-switch sequence.
 - Incoming task selector checks preserve the 80386 Table 7-1 fault order: CS presence is checked before its DPL/CPL match, and SS presence before SS DPL/RPL checks.
+- Incoming hidden segment caches are installed as each selector validates, so a later data-selector fault retains the already validated incoming LDTR/CS/SS and earlier data caches for exception delivery in the new task context.
 - TSS busy-state updates preserve the rest of the descriptor access byte.
 
 The implementation is deliberately limited to 32-bit TSS descriptors. 16-bit TSS task switches, VM86 task state, task debug-trap delivery, full I/O permission bitmap enforcement, and independent QEMU/Bochs differential validation remain unsupported. The CPU's existing paging profile has no TLB; CR3 changes therefore take effect immediately in the current page walker.
