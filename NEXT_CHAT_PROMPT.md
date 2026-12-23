@@ -9961,3 +9961,36 @@ The implementation-first policy remains active until the user explicitly starts 
 - Run the agreed formatting, test, build, and runtime-probe sequence only after implementation freeze; no CI before 2027-01-01.
 
 Phase A no longer has a known source implementation item outstanding in the current handoff. Preserve all existing guardrails: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit message ends with `[skip ci]`; preserve retail files/assets and Wine prefixes.
+
+
+## Remaining roadmap audit — Phases C through F — 2026-12-23
+
+The A/B source implementation pass is complete, but the wider runtime roadmap is not complete. The remaining tracks are distinct and must not be collapsed into a single “boot complete” claim:
+
+- **Phase C — exception handling:** architectural fault delivery, error-code handling, IDT gate validation, privilege transitions, nested exception delivery, #DF/triple-fault escalation, and partial-state/fault-priority semantics.
+- **Phase D — CPU execution coverage:** remaining 386 instruction families and encodings, operand/address-size overrides, segment and descriptor semantics, implicit memory accesses, breakpoint/debug interactions, string operations, and privileged-instruction fault behaviour.
+- **Phase E — independent CPU verification:** compare the supported architectural behaviour against QEMU/Bochs or equivalent independent reference execution. This is verification, not source implementation; it remains deferred under the current implementation-first policy.
+- **Phase F — retail runtime integration:** continue from the actual retail entrypoint through CRT/MFC startup, reached Win32 APIs, window/message loop, graphics/input/audio paths, and ultimately gameplay. Do not claim this phase complete until the retail guest reaches and demonstrates gameplay.
+
+### Phase D source change in this batch
+
+- `bb1343aa4f12b46a88f8ff62b7c9bf5b2ee78dfc` — corrected the NOP decoder so a segment-override prefix is ignored when the instruction performs no memory access. Added a focused regression for `FS: NOP`. The existing memory-operand segment-override rejection remains unchanged. This change is source-only and unvalidated.
+
+### Source audit observations
+
+- Phase C already has a substantial implementation foundation in `runtime/src/cpu.rs`: IDT interrupt/trap/task-gate handling; software-vs-fault DPL checks; gate and target descriptor validation; ring transitions and TSS stack selection; VM86 frame handling; error-code pushes; nested-fault classification; #PF-to-#DF escalation; and triple-fault stop behaviour. This does not establish complete architectural coverage. Remaining work is a deliberate fault-priority/partial-state audit, including faults while fetching IDT gates, target descriptors, TSS stack state, and writing old/new privilege frames.
+- Phase D remains open. The interpreter has broad instruction coverage, but still contains explicit unsupported-opcode exits and unsupported x87 forms. The current source audit found a 511-method CPU module and numerous explicit unsupported paths; that is not a coverage percentage. Continue from the retail-reached instruction stream and add semantics only where justified by the 386 contract or observed retail path. Do not silently treat an unsupported instruction as a no-op.
+- The NOP prefix correction does not change the existing rule that a segment override must be applied to memory operands; the existing `ES: MOV EAX,[EAX]` regression remains a guard against silently ignoring a meaningful override.
+
+### Status and constraints
+
+- Phase A: **100%** source implementation/targeted coverage, unvalidated.
+- Phase B: **100%** source implementation/targeted coverage, unvalidated.
+- Phase C: **substantial implementation present; not yet declared complete**. Do not invent a percentage until the remaining fault-priority and partial-commit matrix is audited.
+- Phase D: **in progress; not complete**. The interpreter still has explicit unsupported instruction families/encodings.
+- Phase E: **deferred / 0% verification** under the user's implementation-first policy. No QEMU/Bochs comparison has been run in this batch.
+- Phase F: **not complete**. No claim of retail boot, window/message loop, rendered gameplay, or playable state is made.
+- Cargo formatting/check/tests/build, runtime probes, and CI remain deferred. The new CPU source and regression are uncompiled and unexecuted.
+- Keep the wider Recoil macro tracker unchanged at **54/86 (63%)** until its own criteria are met.
+
+Next implementation push should continue C and D source work in bounded, architecture-grounded batches, using the retail-reached path to prioritize D. After an explicit implementation freeze, perform the full Rust validation pass, then independent E verification, then continue F toward demonstrated gameplay. Preserve the existing guardrails: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends with `[skip ci]`; retail EXE/assets/saves and Wine prefix remain read-only.
