@@ -5405,7 +5405,8 @@ impl Cpu {
     }
 
     fn write_io_port(&mut self, port: u16, width: usize, value: u32) {
-        for (index, byte) in value.to_le_bytes().iter().take(width).enumerate() {
+        let bytes = value.to_le_bytes();
+        for (index, byte) in bytes.iter().take(width).enumerate() {
             let address = usize::from(port.wrapping_add(index as u16));
             self.io_ports[address] = *byte;
         }
