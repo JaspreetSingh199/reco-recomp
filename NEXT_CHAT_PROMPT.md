@@ -9787,3 +9787,21 @@ The new B5 test complements existing #DF pairing, nested contributory-fault, and
 - Validation: **0% / not started by design**. Do not call these tests passing until DeepSeek runs the agreed Cargo validation after implementation freeze.
 
 Latest source audit before this note counted 312 CPU test functions; this is a textual inventory only. Continue alternating Phase A and Phase B tasks. Keep all branch/CI/retail-data guardrails unchanged.
+
+
+## Parallel Phase A/B continuation — VM86 debug trap and nested #PF escalation — 2026-12-23
+
+Additional source-only commits:
+
+- `3615683f59e0d0e49dbee7b2cd3a43d02f1e0f45` — B5: `real_page_fault_during_page_fault_gate_fetch_escalates_to_double_fault`. A real guest data #PF occurs, then the #PF gate lookup itself faults because its IDT page is absent; the #DF gate remains mapped and receives vector 8 with error code zero.
+- `a02a5a079c28d930aa7c2b6c20903abb2aab7ad8` — A7: `vm86_task_debug_trap_enters_ring_zero_with_full_vm86_frame`. Switches into a VM86 task with TSS.T set, then confirms the scheduled #DB transitions to ring 0 using ESP0/SS0, clears VM in the handler, and pushes/restores the VM86 frame including EIP, CS, EFLAGS, ESP, SS, ES, DS, FS, GS. DR6.BT remains set.
+- The earlier mixed-width incoming-TSS page-fault test's CR2 assertion was corrected in `c426e222537efb7b8068fb34c16409d8113e060c`: the TSS readability probe touches the final byte, so CR2 is the final-byte linear address.
+
+### Current source-level progress
+
+- Phase A: **90%**. A7 now includes DR7 local/global control semantics and VM86 TSS.T/#DB delivery. A6 now validates expected descriptor type/presence before BUSY commit, with a stale outgoing descriptor regression. Remaining: exhaustive task-return BUSY-clear/page-fault ordering and any uncovered mixed-width switch permutations.
+- Phase B: **99%**. Real #PF delivery, real #PF→#DF escalation, CR3 context switching, PSE/permission/accessed/dirty walker coverage, cross-page dword success and WP-denied atomic failure are covered in source. Remaining: inspect instruction-fetch fault error bits and final corner-case audit.
+- Combined A+B: **95%** (equal weighting, rounded).
+- Validation: **not started**; these are not passing-test claims. Do not run Cargo commands until implementation freeze and the planned DeepSeek validation loop.
+
+Latest source additions remain uncompiled/unexecuted. Continue with one bounded A task and one bounded B task per iteration, preserving all branch, no-CI, and retail-data constraints.
