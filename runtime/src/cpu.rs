@@ -1145,6 +1145,19 @@ impl Cpu {
         })
     }
 
+    fn vm86_segment_cache(selector: u16, executable: bool) -> SegmentCache {
+        SegmentCache {
+            selector,
+            descriptor: SegmentDescriptor {
+                base: u32::from(selector) << 4,
+                effective_limit: 0xffff,
+                access: if executable { 0xfb } else { 0xf3 },
+                flags: 0,
+            },
+            valid: true,
+        }
+    }
+
     fn current_cpl(&self) -> u8 {
         if self.state.eflags & (1 << 17) != 0 {
             3 // VM86 always executes at virtual CPL 3.
@@ -1373,22 +1386,12 @@ impl Cpu {
         if task.eflags & (1 << 17) != 0 {
             // In a VM86 task the TSS segment selectors are real-mode segment
             // values, not protected-mode descriptor selectors.
-            let vm86_cache = |selector: u16, executable: bool| SegmentCache {
-                selector,
-                descriptor: SegmentDescriptor {
-                    base: u32::from(selector) << 4,
-                    effective_limit: 0xffff,
-                    access: if executable { 0xfb } else { 0xf3 },
-                    flags: 0,
-                },
-                valid: true,
-            };
-            let es = vm86_cache(task.es, false);
-            let cs = vm86_cache(task.cs, true);
-            let ss = vm86_cache(task.ss, false);
-            let ds = vm86_cache(task.ds, false);
-            let fs = vm86_cache(task.fs, false);
-            let gs = vm86_cache(task.gs, false);
+            let es = Self::vm86_segment_cache(task.es, false);
+            let cs = Self::vm86_segment_cache(task.cs, true);
+            let ss = Self::vm86_segment_cache(task.ss, false);
+            let ds = Self::vm86_segment_cache(task.ds, false);
+            let fs = Self::vm86_segment_cache(task.fs, false);
+            let gs = Self::vm86_segment_cache(task.gs, false);
             self.es = es;
             self.cs = cs;
             self.ss = ss;
@@ -6506,7 +6509,60 @@ impl Cpu {
                     let selector = u32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]) as u16;
                     let flags = u32::from_le_bytes([frame[8], frame[9], frame[10], frame[11]]);
                     if flags & (1 << 17) != 0 {
-                        return Err("IRET to VM86 mode requires the unimplemented extended return frame".into());
+                        if old_cpl != 0 {
+                            return self.raise_guest_fault(
+                                GuestFault::GeneralProtection(0),
+                                "only CPL0 may IRET into VM86 mode (#GP(0))",
+                            );
+                        }
+                        let vm_frame = self.read_stack_frame(
+                            mapped, self.ss, old_esp, 36, 4, false,
+                        )?;
+                        let vm_eip = u32::from_le_bytes([
+                            vm_frame[0], vm_frame[1], vm_frame[2], vm_frame[3],
+                        ]);
+                        if vm_eip > 0xffff {
+                            return self.raise_guest_fault(
+                                GuestFault::GeneralProtection(0),
+                                "VM86 IRET EIP exceeds 16-bit IP range (#GP(0))",
+                            );
+                        }
+                        let vm_cs = u32::from_le_bytes([
+                            vm_frame[4], vm_frame[5], vm_frame[6], vm_frame[7],
+                        ]) as u16;
+                        let vm_flags = u32::from_le_bytes([
+                            vm_frame[8], vm_frame[9], vm_frame[10], vm_frame[11],
+                        ]);
+                        let vm_esp = u32::from_le_bytes([
+                            vm_frame[12], vm_frame[13], vm_frame[14], vm_frame[15],
+                        ]);
+                        let vm_ss = u32::from_le_bytes([
+                            vm_frame[16], vm_frame[17], vm_frame[18], vm_frame[19],
+                        ]) as u16;
+                        let vm_es = u32::from_le_bytes([
+                            vm_frame[20], vm_frame[21], vm_frame[22], vm_frame[23],
+                        ]) as u16;
+                        let vm_ds = u32::from_le_bytes([
+                            vm_frame[24], vm_frame[25], vm_frame[26], vm_frame[27],
+                        ]) as u16;
+                        let vm_fs = u32::from_le_bytes([
+                            vm_frame[28], vm_frame[29], vm_frame[30], vm_frame[31],
+                        ]) as u16;
+                        let vm_gs = u32::from_le_bytes([
+                            vm_frame[32], vm_frame[33], vm_frame[34], vm_frame[35],
+                        ]) as u16;
+                        self.cs = Self::vm86_segment_cache(vm_cs, true);
+                        self.ss = Self::vm86_segment_cache(vm_ss, false);
+                        self.es = Self::vm86_segment_cache(vm_es, false);
+                        self.ds = Self::vm86_segment_cache(vm_ds, false);
+                        self.fs = Self::vm86_segment_cache(vm_fs, false);
+                        self.gs = Self::vm86_segment_cache(vm_gs, false);
+                        self.cs_base = self.cs.descriptor.base;
+                        self.state.fs_base = self.fs.descriptor.base;
+                        self.state.eip = vm_eip;
+                        self.state.esp = vm_esp;
+                        self.state.eflags = self.restore_iret_flags(vm_flags, false, old_cpl) | (1 << 17);
+                        return Ok(None);
                     }
                     let new_cpl = (selector & 3) as u8;
                     if selector & 0xfffc == 0 {
