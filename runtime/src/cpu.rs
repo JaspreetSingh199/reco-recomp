@@ -6259,8 +6259,12 @@ impl Cpu {
                             self.read_rm32(mapped, &rm, fs_override)?
                         };
                         let mut selector_operand = rm;
-                        selector_operand.offset = selector_operand.offset.checked_add(offset_width)
-                            .ok_or("far pointer selector address overflow")?;
+                        selector_operand.offset = if address_override {
+                            selector_operand.offset.wrapping_add(offset_width) & 0xffff
+                        } else {
+                            selector_operand.offset.checked_add(offset_width)
+                                .ok_or("far pointer selector address overflow")?
+                        };
                         let selector = self.read_rm16(mapped, &selector_operand, fs_override)?;
                         let reason = if rm.reg_field == 3 {
                             TaskSwitchReason::Call
