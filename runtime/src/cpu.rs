@@ -1517,7 +1517,7 @@ impl Cpu {
         for argument in arguments.iter().rev() {
             self.push_mapped(mapped, *argument)?;
         }
-        self.push(GUEST_CALL_RETURN_SENTINEL)?;
+        self.push_mapped(mapped, GUEST_CALL_RETURN_SENTINEL)?;
         self.state.eip = target;
         self.trace_control_transfer(
             "pending_guest_call",
@@ -2673,7 +2673,7 @@ impl Cpu {
                 )
             })?;
             if !is_tail_jump {
-                self.push(fallthrough_return)?;
+                self.push_mapped(mapped, fallthrough_return)?;
             }
             self.state.eip = target;
             return Ok(());
@@ -2684,7 +2684,7 @@ impl Cpu {
         let argument_count = registration.convention.argument_count();
         let callee_pops_arguments = registration.convention.callee_pops_arguments();
         let return_address = if is_tail_jump {
-            self.pop32()?
+            self.pop32_mapped(mapped)?
         } else {
             fallthrough_return
         };
@@ -2836,9 +2836,9 @@ impl Cpu {
                 window_creation: None,
             });
             for argument in first_arguments.iter().rev() {
-                self.push(*argument)?;
+                self.push_mapped(mapped, *argument)?;
             }
-            self.push(GUEST_CALL_RETURN_SENTINEL)?;
+            self.push_mapped(mapped, GUEST_CALL_RETURN_SENTINEL)?;
             self.state.eip = first_target;
             return Ok(());
         }
@@ -3610,7 +3610,7 @@ impl Cpu {
                         self.state.esi,
                         self.state.edi,
                     ] {
-                        self.push(value)?;
+                        self.push_mapped(mapped, value)?;
                     }
                 }
                 self.state.eip = next;
@@ -3624,18 +3624,18 @@ impl Cpu {
                     }
                     self.adjust_esp(2)?; // discard saved SP
                     for register in [3, 2, 1, 0] {
-                        let value = self.pop16()?;
+                        let value = self.pop16_mapped(mapped)?;
                         self.write_reg16(register, value);
                     }
                 } else {
-                    self.state.edi = self.pop32()?;
-                    self.state.esi = self.pop32()?;
-                    self.state.ebp = self.pop32()?;
+                    self.state.edi = self.pop32_mapped(mapped)?;
+                    self.state.esi = self.pop32_mapped(mapped)?;
+                    self.state.ebp = self.pop32_mapped(mapped)?;
                     self.adjust_esp(4)?; // discard saved ESP
-                    self.state.ebx = self.pop32()?;
-                    self.state.edx = self.pop32()?;
-                    self.state.ecx = self.pop32()?;
-                    self.state.eax = self.pop32()?;
+                    self.state.ebx = self.pop32_mapped(mapped)?;
+                    self.state.edx = self.pop32_mapped(mapped)?;
+                    self.state.ecx = self.pop32_mapped(mapped)?;
+                    self.state.eax = self.pop32_mapped(mapped)?;
                 }
                 self.state.eip = next;
             }
@@ -3644,17 +3644,17 @@ impl Cpu {
                 if operand_override {
                     self.push16_mapped(mapped, self.read_reg16(register))?;
                 } else {
-                    self.push(self.read_reg32(register))?;
+                    self.push_mapped(mapped, self.read_reg32(register))?;
                 }
                 self.state.eip = next;
             }
             0x58..=0x5f => {
                 let register = opcode - 0x58;
                 if operand_override {
-                    let value = self.pop16()?;
+                    let value = self.pop16_mapped(mapped)?;
                     self.write_reg16(register, value);
                 } else {
-                    let value = self.pop32()?;
+                    let value = self.pop32_mapped(mapped)?;
                     self.write_reg32(register, value);
                 }
                 self.state.eip = next;
@@ -3770,20 +3770,20 @@ impl Cpu {
             0x6a => {
                 let immediate = self.fetch_u8(mapped, next)? as i8;
                 if operand_override {
-                    self.push16(immediate as i16 as u16)?;
+                    self.push16_mapped(mapped, immediate as i16 as u16)?;
                 } else {
-                    self.push(immediate as i32 as u32)?;
+                    self.push_mapped(mapped, immediate as i32 as u32)?;
                 }
                 self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
             }
             0x68 => {
                 if operand_override {
                     let immediate = self.fetch_u16(mapped, next)?;
-                    self.push16(immediate)?;
+                    self.push16_mapped(mapped, immediate)?;
                     self.state.eip = next.checked_add(2).ok_or("EIP overflow")?;
                 } else {
                     let immediate = self.fetch_u32(mapped, next)?;
-                    self.push(immediate)?;
+                    self.push_mapped(mapped, immediate)?;
                     self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
                 }
             }
@@ -4259,9 +4259,9 @@ impl Cpu {
             }
             0xcf => {
                 if operand_override {
-                    let return_eip = u32::from(self.pop16()?);
-                    let selector = self.pop16()?;
-                    let flags = u32::from(self.pop16()?);
+                    let return_eip = u32::from(self.pop16_mapped(mapped)?);
+                    let selector = self.pop16_mapped(mapped)?;
+                    let flags = u32::from(self.pop16_mapped(mapped)?);
                     let target_cs = self.resolve_code_segment(selector, mapped)?;
                     let target = target_cs.check(return_eip, 1, false, true)?;
                     self.cs = target_cs;
@@ -4359,19 +4359,19 @@ impl Cpu {
             }
             0x9c => {
                 if operand_override {
-                    self.push16((self.state.eflags as u16) | 0x2)?;
+                    self.push16_mapped(mapped, (self.state.eflags as u16) | 0x2)?;
                 } else {
-                    self.push(self.state.eflags | 0x2)?;
+                    self.push_mapped(mapped, self.state.eflags | 0x2)?;
                 }
                 self.state.eip = next;
             }
             0x9d => {
                 if operand_override {
-                    let value = self.pop16()?;
+                    let value = self.pop16_mapped(mapped)?;
                     self.state.eflags =
                         (self.state.eflags & 0xffff_0000) | u32::from(value | 0x2);
                 } else {
-                    let value = self.pop32()?;
+                    let value = self.pop32_mapped(mapped)?;
                     self.state.eflags = value | 0x2;
                 }
                 self.state.eip = next;
@@ -4403,8 +4403,8 @@ impl Cpu {
                 let target = target_cache.check(target_offset, 1, false, true)?;
                 if opcode == 0x9a {
                     if operand_override {
-                        self.push16(self.cs.selector)?;
-                        self.push16(end as u16)?;
+                        self.push16_mapped(mapped, self.cs.selector)?;
+                        self.push16_mapped(mapped, end as u16)?;
                     } else {
                         self.push32(u32::from(self.cs.selector))?;
                         self.push32(end)?;
@@ -4415,12 +4415,12 @@ impl Cpu {
             }
             0xcb | 0xca => {
                 let (target_offset, selector) = if operand_override {
-                    let offset = u32::from(self.pop16()?);
-                    let selector = self.pop16()?;
+                    let offset = u32::from(self.pop16_mapped(mapped)?);
+                    let selector = self.pop16_mapped(mapped)?;
                     (offset, selector)
                 } else {
-                    let offset = self.pop32()?;
-                    let selector = self.pop16()?;
+                    let offset = self.pop32_mapped(mapped)?;
+                    let selector = self.pop16_mapped(mapped)?;
                     (offset, selector)
                 };
                 let target_cache = self.resolve_code_segment(selector, mapped)?;
@@ -4698,9 +4698,9 @@ impl Cpu {
                 self.validate_executable_va(mapped, target)?;
                 let esp_before = self.state.esp;
                 if operand_override {
-                    self.push16((return_address.wrapping_sub(self.cs_base)) as u16)?;
+                    self.push16_mapped(mapped, (return_address.wrapping_sub(self.cs_base)) as u16)?;
                 } else {
-                    self.push(return_address)?;
+                    self.push_mapped(mapped, return_address)?;
                 }
                 self.state.eip = target;
                 self.trace_control_transfer(
@@ -4743,7 +4743,7 @@ impl Cpu {
             0xc9 => {
                 if operand_override {
                     self.state.esp = (self.state.esp & 0xffff_0000) | u32::from(self.read_reg16(5));
-                    let value = self.pop16()?;
+                    let value = self.pop16_mapped(mapped)?;
                     self.write_reg16(5, value);
                 } else {
                     let old_ebp = self.state.ebp;
@@ -4761,13 +4761,13 @@ impl Cpu {
             }
             0xc3 => {
                 if operand_override {
-                    let return_ip = self.pop16()?;
+                    let return_ip = self.pop16_mapped(mapped)?;
                     let target = self.cs.check(u32::from(return_ip), 1, false, true)?;
                     let esp_before = self.state.esp.wrapping_sub(2);
                     self.state.eip = target;
                     self.trace_control_transfer("ret16", start, target, esp_before, self.state.esp, None, Some(target));
                 } else {
-                let return_address = self.pop32()?;
+                let return_address = self.pop32_mapped(mapped)?;
                 let esp_before = self.state.esp;
                 if return_address == GUEST_CALL_RETURN_SENTINEL {
                                         let result = match dispatch {
@@ -4804,13 +4804,13 @@ impl Cpu {
             0xc2 => {
                 let pop_bytes = self.fetch_u16(mapped, next)?;
                 if operand_override {
-                    let return_ip = self.pop16()?;
+                    let return_ip = self.pop16_mapped(mapped)?;
                     self.adjust_esp(i32::from(pop_bytes))?;
                     let target = self.cs.check(u32::from(return_ip), 1, false, true)?;
                     self.state.eip = target;
                 } else {
                 let esp_before = self.state.esp;
-                let return_address = self.pop32()?;
+                let return_address = self.pop32_mapped(mapped)?;
                 if return_address == GUEST_CALL_RETURN_SENTINEL {
                     self.adjust_esp(i32::from(pop_bytes))?;
                     let result = match dispatch {
@@ -5502,7 +5502,7 @@ impl Cpu {
                                 self.validate_executable_va(mapped, target)?;
                                 let esp_before = self.state.esp;
                                 if !is_tail_jump {
-                                    self.push(instruction_end)?;
+                                    self.push_mapped(mapped, instruction_end)?;
                                 }
                                 self.state.eip = target;
                                 self.trace_control_transfer(
@@ -5557,9 +5557,9 @@ impl Cpu {
                                 let esp_before = self.state.esp;
                                 if !is_tail_jump {
                                     if operand_override {
-                                        self.push16((instruction_end.wrapping_sub(self.cs_base)) as u16)?;
+                                        self.push16_mapped(mapped, (instruction_end.wrapping_sub(self.cs_base)) as u16)?;
                                     } else {
-                                        self.push(instruction_end)?;
+                                        self.push_mapped(mapped, instruction_end)?;
                                     }
                                 }
                                 self.state.eip = target;
@@ -5584,10 +5584,10 @@ impl Cpu {
                     6 => {
                         if operand_override {
                             let value = self.read_rm16(mapped, &rm, fs_override)?;
-                            self.push16(value)?;
+                            self.push16_mapped(mapped, value)?;
                         } else {
                             let value = self.read_rm32(mapped, &rm, fs_override)?;
-                            self.push(value)?;
+                            self.push_mapped(mapped, value)?;
                         }
                         self.state.eip = instruction_end;
                     }
@@ -7049,9 +7049,9 @@ impl Cpu {
             })?;
         let original_esp = self.state.esp;
         for argument in arguments.iter().rev() {
-            self.push(*argument)?;
+            self.push_mapped(mapped, *argument)?;
         }
-        self.push(return_address)?;
+        self.push_mapped(mapped, return_address)?;
         self.state.eip = target;
         let stop = self.run_with_dispatch_until(
             mapped,
