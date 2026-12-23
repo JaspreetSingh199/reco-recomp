@@ -14,6 +14,7 @@ use super::{
     Pe,
 };
 use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::{fs, path::Path};
 
@@ -1604,7 +1605,7 @@ impl Cpu {
             arguments: arguments.to_vec(),
         };
         let result = {
-            let mut io = CpuGuestIo { cpu: self, mapped };
+            let mut io = CpuGuestIo { cpu: RefCell::new(self), mapped: RefCell::new(mapped) };
             registry
                 .invoke_with_io(&identity, target, &frame, crt, &mut io)
                 .map_err(|e| format!("pending provider invocation failed: {e:?}"))?
@@ -2237,48 +2238,58 @@ struct DecodedRm {
 }
 
 struct CpuGuestIo<'a> {
-    cpu: &'a mut Cpu,
-    mapped: &'a mut MappedImage,
+    // GuestIo exposes read methods through shared references. RefCell keeps
+    // that provider API stable while allowing the paging-aware CPU read path
+    // to update accessed bits and CR2/fault state.
+    cpu: RefCell<&'a mut Cpu>,
+    mapped: RefCell<&'a mut MappedImage>,
 }
 
 impl GuestIo for CpuGuestIo<'_> {
     fn read_u32(&self, address: u32) -> Result<u32, String> {
-        self.cpu.read_mem(self.mapped, address, 4)
+        let mut cpu = self.cpu.borrow_mut();
+        let mut mapped = self.mapped.borrow_mut();
+        cpu.read_mem(&mut **mapped, address, 4)
     }
     fn write_u32(&mut self, address: u32, value: u32) -> Result<(), String> {
-        self.cpu.write_mem(self.mapped, address, 4, value)
+        let mut cpu = self.cpu.borrow_mut();
+        let mut mapped = self.mapped.borrow_mut();
+        cpu.write_mem(&mut **mapped, address, 4, value)
     }
     fn write_bytes(&mut self, address: u32, bytes: &[u8]) -> Result<(), String> {
+        let mut cpu = self.cpu.borrow_mut();
+        let mut mapped = self.mapped.borrow_mut();
         for (index, byte) in bytes.iter().enumerate() {
             let target = address
                 .checked_add(u32::try_from(index).map_err(|_| "guest write overflow")?)
                 .ok_or("guest write overflow")?;
-            self.cpu
-                .write_mem(self.mapped, target, 1, u32::from(*byte))?;
+            cpu.write_mem(&mut **mapped, target, 1, u32::from(*byte))?;
         }
         Ok(())
     }
     fn read_bytes(&self, address: u32, length: usize) -> Result<Vec<u8>, String> {
+        let mut cpu = self.cpu.borrow_mut();
+        let mut mapped = self.mapped.borrow_mut();
         let mut out = Vec::with_capacity(length);
         for index in 0..length {
             let target = address
                 .checked_add(u32::try_from(index).map_err(|_| "guest read overflow")?)
                 .ok_or("guest read overflow")?;
-            out.push(self.cpu.read_mem(self.mapped, target, 1)? as u8);
+            out.push(cpu.read_mem(&mut **mapped, target, 1)? as u8);
         }
         Ok(out)
     }
     fn allocate(&mut self, size: u32) -> Result<u32, String> {
-        self.cpu.memory.allocate(size)
+        self.cpu.borrow_mut().memory.allocate(size)
     }
     fn allocate_aligned(&mut self, size: u32, alignment: u32) -> Result<u32, String> {
-        self.cpu.memory.allocate_aligned(size, alignment)
+        self.cpu.borrow_mut().memory.allocate_aligned(size, alignment)
     }
     fn free(&mut self, address: u32) -> Result<(), String> {
-        self.cpu.memory.free(address)
+        self.cpu.borrow_mut().memory.free(address)
     }
     fn allocation_size(&self, address: u32) -> Result<u32, String> {
-        self.cpu.memory.allocation_size(address)
+        self.cpu.borrow().memory.allocation_size(address)
     }
 }
 
