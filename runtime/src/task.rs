@@ -189,6 +189,28 @@ impl TaskState16 {
         bytes.copy_from_slice(&value.to_le_bytes());
         Ok(())
     }
+
+    pub(crate) fn privilege_stack(&self, cpl: u8) -> Result<(u16, u16), &'static str> {
+        if cpl > 2 {
+            return Err("16-bit TSS privilege stack index must be 0..=2");
+        }
+        let sp_offset = 2 + usize::from(cpl) * 4;
+        Ok((self.u16_at(sp_offset)?, self.u16_at(sp_offset + 2)?))
+    }
+
+    pub(crate) fn set_privilege_stack(
+        &mut self,
+        cpl: u8,
+        sp: u16,
+        ss: u16,
+    ) -> Result<(), &'static str> {
+        if cpl > 2 {
+            return Err("16-bit TSS privilege stack index must be 0..=2");
+        }
+        let sp_offset = 2 + usize::from(cpl) * 4;
+        self.set_u16(sp_offset, sp)?;
+        self.set_u16(sp_offset + 2, ss)
+    }
 }
 
 /// Decoded dynamic state from a 16-bit TSS. The 286/386 16-bit TSS has no
@@ -415,6 +437,11 @@ mod tests {
 
         task.set_u16(14, 0xabcd).unwrap();
         assert_eq!(task.u16_at(14).unwrap(), 0xabcd);
+        task.set_privilege_stack(0, 0x1234, 0x0028).unwrap();
+        task.set_privilege_stack(2, 0x5678, 0x0030).unwrap();
+        assert_eq!(task.privilege_stack(0).unwrap(), (0x1234, 0x0028));
+        assert_eq!(task.privilege_stack(2).unwrap(), (0x5678, 0x0030));
+        assert!(task.privilege_stack(3).is_err());
         assert_eq!(task.as_bytes()[0], 0x18);
         assert_eq!(task.as_bytes()[1], 0x00);
     }
