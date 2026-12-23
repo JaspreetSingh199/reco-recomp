@@ -8096,3 +8096,26 @@ Additional source work after the #DF checkpoint:
 Tests are source-level only and unexecuted. Progress remains 54/86 (63%) until local verification. No CI; `main` untouched.
 
 Latest code head before this handoff append: `212f2b82639e23abe4b9791be6c6ecf29370273e`.
+
+
+## IRET outer-return and unsupported VM86/task-return hardening — 2026-12-23
+
+Latest commits:
+
+- `3ff2a95c99ced4647ee5f29363f3c569e7ecccb3` — clears TF, NT and RF on interrupt/trap entry; fails closed on VM86 interrupt entry and IRET with NT=1.
+- `6959e36b4d1005ce2021185f65d672d237f34cfe` — fixes the VM86 test's overlapping mutable/immutable mapped-image borrow.
+- `5127d9d2eacf92f444858bc78100e50ef1f8bc24` — tests IRET NT=1 rejection.
+- `2fd19f162fd1e56769bb464d161e6f8e6e22b48f` — validates raw SS RPL in both 16-bit and 32-bit outer IRET.
+- `e0138aec3b885902dacc7aebe08fde9826732261` — types IRET CS/SS selector and descriptor failures (#GP/#NP/#SS), preserves page faults, and removes premature destination stack-pointer dereference during outer IRET.
+- `212f2b82639e23abe4b9791be6c6ecf29370273e` — tests mismatched outer IRET SS RPL: #GP(selector), no state mutation.
+- `4d451b90df28df0e1c0593ebd1aaba9a17f51ce6` — rejects IRET executed in VM86 mode and 32-bit IRET attempting to return to VM86 mode until the extra VM86 frame/segment semantics exist; adds no-mutation tests for both paths.
+
+### IRET validation status
+
+Both 16-bit and 32-bit IRET paths now validate the raw outer SS selector RPL against the destination CPL. The CS/SS descriptor faults are typed, and outer IRET loads the destination stack pointer without prematurely checking memory at that pointer. IRET with NT=1 is rejected rather than accidentally performing a normal stack return when hardware task switching is absent.
+
+VM86 entry/return remains explicitly unsupported. The runtime does not pretend to implement VM86's extended ES/DS/FS/GS frame and segment-cache transitions.
+
+All new tests remain unexecuted. No formatting/build/test/emulator result is claimed. Progress remains 54/86 (63%) pending local verification. No CI; `main` untouched.
+
+Latest code head before this handoff append: `4d451b90df28df0e1c0593ebd1aaba9a17f51ce6`.
