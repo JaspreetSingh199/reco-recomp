@@ -22650,10 +22650,11 @@ mod tests {
     #[test]
     fn external_interrupt_delivery_sets_ext_only_on_selector_error_codes() {
         let mut mapped = image(&[0x90]);
+        let return_eip = mapped.entrypoint_va;
         let mut external = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         external.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0 };
         assert!(external
-            .deliver_external_interrupt(&mut mapped, 3, mapped.entrypoint_va)
+            .deliver_external_interrupt(&mut mapped, 3, return_eip)
             .is_err());
         assert_eq!(
             external.pending_guest_fault,
@@ -22664,21 +22665,13 @@ mod tests {
         let mut exception = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         exception.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0 };
         assert!(exception
-            .deliver_software_interrupt(&mut mapped, 3, mapped.entrypoint_va, false, None)
+            .deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
             .is_err());
         assert_eq!(
             exception.pending_guest_fault,
             Some(GuestFault::GeneralProtection((3 << 3) | 2)),
             "CPU exception delivery must leave EXT clear"
         );
-
-        let mut page_fault = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        page_fault.pending_guest_fault = Some(GuestFault::PageFault(0b001));
-        page_fault.pending_guest_fault = page_fault.pending_guest_fault.map(|fault| match fault {
-            GuestFault::PageFault(code) => GuestFault::PageFault(code),
-            other => other,
-        });
-        assert_eq!(page_fault.pending_guest_fault, Some(GuestFault::PageFault(0b001)));
     }
 
     #[test]
