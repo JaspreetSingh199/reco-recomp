@@ -15568,7 +15568,7 @@ mod tests {
 
     #[test]
     fn protected_mode_16_bit_interrupt_gate_builds_16_bit_frame_and_iret_returns() {
-        let mut mapped = image(&[0x90, 0xcf]);
+        let mut mapped = image(&[0x90, 0x66, 0xcf]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
         cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
@@ -15581,7 +15581,8 @@ mod tests {
         cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
         let old_esp = cpu.state.esp;
         let old_flags = cpu.state.eflags;
-        cpu.deliver_software_interrupt(&mut mapped, 3, mapped.entrypoint_va, true, None).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).unwrap();
         assert_eq!(cpu.state.eip, target);
         assert_eq!(cpu.state.esp, old_esp - 6);
         assert_eq!(cpu.memory.read_u16(old_esp - 6).unwrap(), mapped.entrypoint_va as u16);
