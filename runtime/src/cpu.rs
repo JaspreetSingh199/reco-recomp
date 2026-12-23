@@ -21796,7 +21796,7 @@ mod tests {
             0xf0, 0xf3, 0x01, 0x08, // LOCK then REP ADD [EAX], ECX
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.state.eax = 0x0040_1800;
+        cpu.state.eax = 0x7fff_e000;
         cpu.state.ecx = 2;
         cpu.memory.write_u32(cpu.state.eax, 3).unwrap();
 
