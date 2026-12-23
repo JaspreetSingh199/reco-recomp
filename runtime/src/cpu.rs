@@ -8948,7 +8948,102 @@ impl Cpu {
                     _ => return unsupported(start, opcode),
                 }
             }
-            0xfe | 0xff => return unsupported(start, opcode),
+            0xfe | 0xff => {
+                let rm = self.decode_modrm(mapped, next, address_override)?;
+                let end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                match (opcode, rm.reg_field) {
+                    (0xfe, 0 | 1) => {
+                        let old_cf = self.state.eflags & FLAG_CF;
+                        let value = u32::from(self.read_rm8(mapped, &rm, fs_override)?);
+                        let (result, mut flags) = Self::compute_alu(
+                            if rm.reg_field == 0 { 0 } else { 5 },
+                            value,
+                            1,
+                            8,
+                            false,
+                        );
+                        flags = (flags & !FLAG_CF) | old_cf;
+                        self.write_rm8(mapped, &rm, fs_override, result as u8)?;
+                        self.apply_flags(flags);
+                    }
+                    (0xff, 0 | 1) => {
+                        let old_cf = self.state.eflags & FLAG_CF;
+                        let bits = if operand_override { 16 } else { 32 };
+                        let value = if operand_override {
+                            u32::from(self.read_rm16(mapped, &rm, fs_override)?)
+                        } else {
+                            self.read_rm32(mapped, &rm, fs_override)?
+                        };
+                        let (result, mut flags) = Self::compute_alu(
+                            if rm.reg_field == 0 { 0 } else { 5 },
+                            value,
+                            1,
+                            bits,
+                            false,
+                        );
+                        flags = (flags & !FLAG_CF) | old_cf;
+                        if operand_override {
+                            self.write_rm16(mapped, &rm, fs_override, result as u16)?;
+                        } else {
+                            self.write_rm32(mapped, &rm, fs_override, result)?;
+                        }
+                        self.apply_flags(flags);
+                    }
+                    (0xff, 2) => {
+                        let target = if operand_override {
+                            u32::from(self.read_rm16(mapped, &rm, fs_override)?)
+                        } else {
+                            self.read_rm32(mapped, &rm, fs_override)?
+                        };
+                        self.validate_code_offset(mapped, self.cs, target)?;
+                        let esp_before = self.state.esp;
+                        if operand_override {
+                            self.push16_mapped(mapped, end as u16)?;
+                        } else {
+                            self.push_mapped(mapped, end)?;
+                        }
+                        self.state.eip = target;
+                        self.trace_control_transfer(
+                            if operand_override { "call_rm16" } else { "call_rm32" },
+                            start, target, esp_before, self.state.esp, Some(target), Some(end),
+                        );
+                        return Ok(None);
+                    }
+                    (0xff, 4) => {
+                        let target = if operand_override {
+                            u32::from(self.read_rm16(mapped, &rm, fs_override)?)
+                        } else {
+                            self.read_rm32(mapped, &rm, fs_override)?
+                        };
+                        self.validate_code_offset(mapped, self.cs, target)?;
+                        let esp = self.state.esp;
+                        self.state.eip = target;
+                        self.trace_control_transfer(
+                            if operand_override { "jmp_rm16" } else { "jmp_rm32" },
+                            start, target, esp, esp, Some(target), None,
+                        );
+                        return Ok(None);
+                    }
+                    (0xff, 6) => {
+                        let value = if operand_override {
+                            u32::from(self.read_rm16(mapped, &rm, fs_override)?)
+                        } else {
+                            self.read_rm32(mapped, &rm, fs_override)?
+                        };
+                        if operand_override {
+                            self.push16_mapped(mapped, value as u16)?;
+                        } else {
+                            self.push_mapped(mapped, value)?;
+                        }
+                    }
+                    (0xff, 3 | 5) => return unsupported(start, opcode),
+                    (_, _) => {
+                        self.pending_guest_fault = Some(GuestFault::InvalidOpcode);
+                        return Err(format!("invalid FE/FF group extension /{} at {start:#010x}", rm.reg_field));
+                    }
+                }
+                self.state.eip = end;
+            },
             _ => {
                 return unsupported(
                     if fs_override { start } else { cursor },
@@ -15317,6 +15412,73 @@ mod tests {
         assert_eq!(cpu.pending_external_interrupt, None);
         assert_eq!(cpu.state.eflags & (1 << 9), 0);
         assert_eq!(cpu.instructions_executed, 2);
+    }
+
+    #[test]
+    fn fe_ff_inc_dec_preserve_carry_for_register_and_memory_operands() {
+        let mut mapped = image(&[
+            0xfe, 0xc0,             // INC AL
+            0xfe, 0xc8,             // DEC AL
+            0xff, 0x05, 0x00, 0x70, 0x00, 0x00, // INC dword [0x7000]
+            0xff, 0x0d, 0x00, 0x70, 0x00, 0x00, // DEC dword [0x7000]
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.write_reg8(0, 0xff);
+        cpu.state.eflags |= FLAG_CF;
+        cpu.memory.write_slice(0x7000, &u32::MAX.to_le_bytes()).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_reg8(0), 0);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+        assert_ne!(cpu.state.eflags & FLAG_CF, 0);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_reg8(0), 0xff);
+        assert_eq!(cpu.state.eflags & FLAG_CF, FLAG_CF);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_mem(&mut mapped, 0x7000, 4).unwrap(), 0);
+        assert_eq!(cpu.state.eflags & FLAG_CF, FLAG_CF);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_mem(&mut mapped, 0x7000, 4).unwrap(), u32::MAX);
+        assert_eq!(cpu.state.eip, 16);
+    }
+
+    #[test]
+    fn ff_indirect_call_pushes_return_and_indirect_jmp_changes_eip() {
+        let mut mapped = image(&[
+            0xff, 0xd0, // CALL EAX
+            0x90,
+            0xc3,       // target RET
+            0xff, 0xe0, // JMP EAX
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let entry = mapped.entrypoint_va;
+        let original_esp = cpu.state.esp;
+        cpu.state.eax = entry + 3;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, entry + 3);
+        assert_eq!(cpu.state.esp, original_esp - 4);
+        assert_eq!(cpu.read_mem(&mut mapped, cpu.state.esp, 4).unwrap(), entry + 2);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, entry + 2);
+        assert_eq!(cpu.state.esp, original_esp);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, entry + 3);
+        cpu.state.eax = entry + 2;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, entry + 2);
+    }
+
+    #[test]
+    fn ff_push_rm_uses_operand_width_and_stack_helpers() {
+        let mut mapped = image(&[0xff, 0xf0, 0x58]); // PUSH EAX; POP EAX
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.state.eax = 0x1234_5678;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.esp, original_esp - 4);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.state.esp, original_esp);
+        assert_eq!(cpu.state.eip, 3);
     }
 
     #[test]
