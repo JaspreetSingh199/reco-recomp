@@ -4703,6 +4703,9 @@ impl Cpu {
                 if self.state.eflags & (1 << 14) != 0 {
                     return Err("IRET with NT=1 requires unimplemented hardware task return".into());
                 }
+                if self.state.eflags & (1 << 17) != 0 {
+                    return Err("IRET executed in VM86 mode is not implemented".into());
+                }
                 if operand_override {
                     let old_cpl = (self.cs.selector & 3) as u8;
                     let old_esp = self.state.esp;
@@ -4810,6 +4813,9 @@ impl Cpu {
                     let return_eip = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
                     let selector = u32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]) as u16;
                     let flags = u32::from_le_bytes([frame[8], frame[9], frame[10], frame[11]]);
+                    if flags & (1 << 17) != 0 {
+                        return Err("IRET to VM86 mode requires the unimplemented extended return frame".into());
+                    }
                     let new_cpl = (selector & 3) as u8;
                     if selector & 0xfffc == 0 {
                         return self.raise_guest_fault(GuestFault::GeneralProtection(0), "IRET through null CS selector (#GP)");
@@ -11963,6 +11969,38 @@ mod tests {
         cpu.deliver_software_interrupt(&mut mapped, 3, target, false, None).unwrap();
         assert_eq!(cpu.state.eflags & (1 << 9), 1 << 9);
         assert_eq!(cpu.state.eflags & ((1 << 8) | (1 << 14) | (1 << 16)), 0);
+    }
+
+    #[test]
+    fn iret_from_vm86_mode_fails_closed_without_state_change() {
+        let mut mapped = image(&[0xcf]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eflags |= 1 << 17;
+        let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss);
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).unwrap_err()
+            .contains("IRET executed in VM86 mode"));
+        assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss), before);
+    }
+
+    #[test]
+    fn iret_to_vm86_mode_fails_closed_without_state_change() {
+        let mut mapped = image(&[0xcf]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x27 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec18, &[0xff,0xff,0,0,0,0xfa,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec20, &[0xff,0xff,0,0,0,0xf2,0xcf,0]).unwrap();
+        let frame = 0x7fff_ee00;
+        let mut bytes = Vec::new();
+        for value in [mapped.entrypoint_va, 0x1bu32, (1 << 17) | 0x202, 0x7fff_ee80, 0x23] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        cpu.memory.write_slice(frame, &bytes).unwrap();
+        cpu.state.esp = frame;
+        let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss);
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).unwrap_err()
+            .contains("IRET to VM86 mode"));
+        assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss), before);
     }
 
     #[test]
