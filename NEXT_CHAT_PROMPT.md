@@ -8808,3 +8808,32 @@ Fresh blob fingerprints:
 - `NEXT_CHAT_PROMPT.md` before this append: `42ec95a92f7db8fbae51129f52217856b7027d90`.
 
 Progress remains **54/86 (63%)**; no tests, formatting, compilation, release build, vector run, or emulator comparison has been executed. Continue on `runtime/v0-bootstrap` only. Preserve all local work and stashes; never touch `main`; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends with `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## DR6/DR7 task-switch state and MOV DR support — 2026-12-23
+
+Extended the task-switch debug-trap work with a minimal debug-register model:
+
+- Added CPU debug-register storage with reset defaults for DR6 (`0xffff0ff0`) and DR7 (`0x400`).
+- Added CPL0 register-direct `0F 21` / `0F 23` MOV DR handlers. DR0-DR3, DR6 and DR7 are readable/writable; DR4/DR5 alias DR6/DR7 when CR4.DE is clear and #UD when CR4.DE is set. Memory-form MOV DR raises #UD; nonzero CPL raises #GP(0).
+- DR6 writes force reserved-one bits while preserving writable status bits; DR7 writes force bit 10 to one.
+- Every task switch clears DR7 local enable bits L0-L3 and LE (`0x155` mask), retaining global enables and other bits.
+- A TSS.T task-switch trap sets DR6.BT (bit 15) and queues #DB for the next instruction-step boundary.
+- Added tests for MOV DR6/DR7 round trips, task-switch DR7 local-enable clearing, DR6.BT setting, and #DB delivery after task-gate error-code push.
+
+Commits:
+- `337ac76f626f8b9217da49c2bfc4eed2b60b8242` — adds DR6/DR7 state, MOV DR support, DR7 task-switch clearing and DR6.BT setting.
+- `b627aa4c8572ad171d0dfc0451b69eefbd3d31c9` — extends the MOV DR regression test to DR7.
+- `061b705383a1c4d4af41948b8016fc24bd4b77db` — asserts DR7 local-enable clearing and DR6.BT.
+- `dc3947a1629433862d2c89f786ca25c8f9a8ea44` — stages DR reads before GPR writes to avoid overlapping mutable/immutable borrows.
+- `5972558595676e0d50d2782b58aadbb494e3f1c1` — documents the implemented subset and remaining debug-register gaps.
+
+Remaining debug gaps: DR0-DR3 hardware breakpoint matching, full DR6/DR7 reserved-bit and write semantics across CPU generations, and precise nested debug-event priority. This does not constitute complete debug support. All new code/tests remain uncompiled and unexecuted.
+
+Fresh blob fingerprints:
+- `runtime/src/cpu.rs`: `7fae70694a499576b49fd29abb78a41740da1fde`.
+- `runtime/src/task.rs`: `72f7f57dae8b8d233ce5c0be960239a5de018a80`.
+- `runtime/README.md`: `70bef63a923879b9a88e6d73b3f9eb3f2bfc6640`.
+- `NEXT_CHAT_PROMPT.md` before this append: `27f7e9cd66f103dd65d17b11215afdd1577f1928`.
+
+Progress remains **54/86 (63%)**. No Rust formatter, compiler, test suite, release build, reference vectors, QEMU/Bochs differential run, or retail boot has been executed. Keep the project constraints: only `runtime/v0-bootstrap`; never modify `main`; preserve local changes/stashes; no reset/rebase/force-push; no CI before 2027-01-01; all commit messages end with `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
