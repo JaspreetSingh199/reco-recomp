@@ -12992,6 +12992,7 @@ mod tests {
             0x0f, 0xbd, 0xc2, // BSR EAX, EDX
             0x66, 0x0f, 0xbc, 0xc3, // BSF AX, BX
             0x0f, 0xbd, 0xc1, // BSR EAX, ECX (zero)
+            0x66, 0x0f, 0xbd, 0xc3, // BSR AX, BX
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.eax = 0xdead_beef;
@@ -13010,7 +13011,10 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eax, 0x1234_5678);
         assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
-        assert_eq!(cpu.state.eip, 14);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_reg16(0), 8);
+        assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
+        assert_eq!(cpu.state.eip, 18);
     }
 
     #[test]
