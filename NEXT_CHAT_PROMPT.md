@@ -10305,3 +10305,10 @@ The external interrupt interface is deliberately minimal: it queues one already-
 - Validation remains deferred / 0%. No rustfmt, Cargo check/test/build, runtime probe, differential emulator, or CI was run. New tests are authored source, not passing test results.
 
 Guardrails unchanged: only `runtime/v0-bootstrap`; `main` untouched; no reset/rebase/force-push; every commit message ends in `[skip ci]`; no CI before 2027-01-01; preserve retail executable/assets/saves and Wine prefix as read-only.
+
+
+### Follow-up review corrections and width coverage
+
+- `653d5ffcd3bbf194d98549e2fd29576e986fd2cf` — removes a duplicate MOV-SS shadow test definition, adds the missing GDT descriptors to the remaining MOV-SS test, and adds explicit tests for IF-masked pending IRQs, rejection of a second queued vector, and STI→HLT→IRQ wakeup.
+- `ebb7a8ad3b388034838e2df1de7d9095c2a07c32` — extends FE/FF regression coverage to 16-bit memory INC/DEC and 16-bit PUSH/POP, in addition to the 8-bit and 32-bit cases.
+- `35c0f541afb1e9259b862ccebeb94052635ee89f` — HLT now counts as an executed instruction before returning `StopReason::Halted`, allowing the normal step wrapper to consume the last interrupt-shadow slot.
