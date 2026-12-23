@@ -16114,6 +16114,61 @@ mod tests {
 
 
     #[test]
+    fn integrated_task_switch_enters_vm86_from_32_bit_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[32..36].copy_from_slice(&0x1234u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&((1 << 17) | 0x202u32).to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x0100u32.to_le_bytes());
+        for (offset, selector) in [
+            (72, 0x4000u16), (76, 0x1234), (80, 0x2000),
+            (84, 0x3000), (88, 0x5000), (92, 0x6000),
+        ] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_base, limit: 0x67, valid: true,
+        };
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(
+            &mut mapped, target, TaskSwitchReason::Jump, 0x0040_1005,
+        ).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+        cpu.check_incoming_task_eip().unwrap();
+
+        assert_ne!(cpu.state.eflags & (1 << 17), 0);
+        assert_eq!(cpu.current_cpl(), 3);
+        assert_eq!(cpu.cs.selector, 0x1234);
+        assert_eq!(cpu.cs_base, 0x12340);
+        assert_eq!(cpu.state.eip, 0x1234);
+        assert_eq!(cpu.state.esp, 0x0100);
+        assert_eq!(cpu.ss.descriptor.base, 0x20000);
+        assert_eq!(cpu.ds.descriptor.base, 0x30000);
+        assert_eq!(cpu.es.descriptor.base, 0x40000);
+    }
+
+    #[test]
     fn invalid_incoming_ldtr_faults_after_new_task_registers_are_loaded() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
