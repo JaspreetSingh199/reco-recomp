@@ -222,7 +222,7 @@ impl GuestMemory {
             }
         }
         self.stack_regions.insert(base, vec![0; size]);
-        Ok(u32::try_from(end).unwrap_or(u32::MAX))
+        Ok(base)
     }
 
     fn contains(&self, address: u32, length: usize) -> bool {
@@ -10678,7 +10678,7 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let base = 0x7000_0000;
         let top = base + 0x4000;
-        assert_eq!(cpu.memory.map_stack_region(base, 0x4000).unwrap(), top);
+        assert_eq!(cpu.memory.map_stack_region(base, 0x4000).unwrap(), base);
         cpu.memory.write_u32(top - 4, 0xfeed_beef).unwrap();
         assert_eq!(cpu.memory.read_u32(top - 4).unwrap(), 0xfeed_beef);
         assert!(cpu.memory.contains(top - 4, 4));
