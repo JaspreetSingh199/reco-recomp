@@ -7983,3 +7983,14 @@ The writer preflights every region and translated page before committing any byt
 - No Rust toolchain/PC was available, so there is no compile, test, format, release-build, or QEMU/Bochs validation claim. Tracked progress remains 54/86 (63%). No CI; `main` untouched.
 
 Latest code head: `dc38c2e1201a6f99100ad3763d49f5b0d287770e` on `runtime/v0-bootstrap`.
+
+
+## Typed invalid-TSS faults and nested-delivery cleanup — 2026-12-23
+
+- `978abbf6bde7d752aa7ddc5c5bd8a90673127419` — adds typed #TS (vector 10, selector error code) for an invalid task register, insufficient active TSS limit, and TSS field address overflow.
+- `979b166c4c96bebe676b4c803c1de563fe3dedee` — types TSS-provided SS selector failures: null/invalid selector or invalid descriptor/type/privilege as #TS(selector), and non-present SS as #SS(selector). It also clears a pending second fault if exception delivery itself fails, preventing that fault from leaking into the next guest step.
+- `c233ac1cdc557c4ce3a7847112a10fbd5b0db56a` — tests #TS from a TSS limit that does not cover ESP0/SS0 and asserts the null-SS0 transition produces #TS(0).
+
+Typed fault set now includes #TS (10) in addition to #DE, #UD, #NM, #NP, #SS, #GP and #PF. This is not complete double-fault handling: when delivery of #TS itself needs the invalid TSS stack, the runtime reports that #TS could not be delivered and clears the nested pending fault. It does not yet synthesize #DF (vector 8) or a triple-fault reset. The architectural double-fault combination matrix remains outstanding.
+
+Latest code head before this docs append: `c233ac1cdc557c4ce3a7847112a10fbd5b0db56a`. Tests are committed but unexecuted. No CI; `main` untouched; progress remains 54/86 (63%).
