@@ -1496,6 +1496,35 @@ impl Cpu {
         Ok((esp, ss))
     }
 
+    /// Perform the architectural pre-commit readability probe for a 32-bit
+    /// incoming TSS. The 80386 checks the CR3 field and the last byte before
+    /// saving the outgoing task; a page fault here must not commit the switch.
+    fn check_incoming_task_tss_readability32(
+        &mut self,
+        mapped: &mut MappedImage,
+        descriptor: TssDescriptor,
+    ) -> Result<(), String> {
+        let selector_error = u32::from(descriptor.selector & 0xfffc);
+        let first = descriptor.base.checked_add(28).ok_or_else(|| {
+            self.pending_guest_fault = Some(GuestFault::InvalidTss(selector_error));
+            "incoming TSS CR3 field address overflows (#TS)".to_string()
+        })?;
+        let last = descriptor.base.checked_add((TaskState32::BYTE_LEN - 1) as u32)
+            .ok_or_else(|| {
+                self.pending_guest_fault = Some(GuestFault::InvalidTss(selector_error));
+                "incoming TSS last-byte address overflows (#TS)".to_string()
+            })?;
+        for address in [first, last] {
+            if let Err(error) = self.read_linear_bytes_for_access(mapped, address, 1, false, false) {
+                if self.pending_guest_fault.is_none() {
+                    self.pending_guest_fault = Some(GuestFault::InvalidTss(selector_error));
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     fn read_task_state32(
         &mut self,
         mapped: &mut MappedImage,
@@ -1871,6 +1900,9 @@ impl Cpu {
                 "incoming 32-bit TSS image address overflows (#TS)",
             );
         }
+        // Intel's Check_TSS_Readability precedes Store_Old_TSS. Probe the
+        // first dynamic field and final byte before any outgoing TSS write.
+        self.check_incoming_task_tss_readability32(mapped, incoming_descriptor)?;
         let (outgoing_descriptor, mut outgoing_state) =
             self.stage_current_task_state32(mapped, return_eip)?;
         if effects.outgoing_nt == super::task::NestedTaskEffect::Clear {
