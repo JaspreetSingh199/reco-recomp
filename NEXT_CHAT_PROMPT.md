@@ -7473,3 +7473,25 @@ cargo run --release -- diff-run tests/reference_vectors.tsv
 If any test fails, inspect the exact failure and fix it on `runtime/v0-bootstrap`; do not reset, rebase, or touch `main`. Keep `[skip ci]` on commits and preserve all local user work.
 
 The tracked progress baseline remains 54/86 (63%) until these newly added architectural slices pass local validation. Do not count unverified code as completed milestones.
+
+
+## Paging and differential follow-up hardening — 2026-12-23
+
+Further commits after the prior paging checkpoint:
+
+- `1c396b49dbff522cd1b924a1ce40a34e63e0459f` — tests non-identity instruction fetch through the page walker.
+- `94b71adb7c9108a6db7953cbc7f15a870850a502` — tests PDE/PTE accessed and dirty-bit behavior on a denied write.
+- `3d0af8814462890287470f9bb86a3ef064f64df3` — separates supervisor accesses to system tables from CPL-based guest data accesses.
+- `58834021a1a03f1be731c3dc432f6f8876993cf9` — tests supervisor-only page mappings for descriptor/system access while denying a ring-3 data read.
+- `ac50f97388425d1ce60cd31c684bbcd18f45af1a` — tests that a cross-page write preflights all translations before changing the first page.
+- `355c7e5be5c48b81060a6778fdb93b43173541fd` — constrains conforming-code IRET returns to preserve the current CPL.
+- `cab082152cc9b7d5dff58ec8345be7588e571f36` — rejects empty differential-vector files and uses a conservative result check.
+- `79f31d3c436345ca12cf166f1d50518060c63bdd` — updates guest callback setup to use mutable mapped-image access for translated executable validation.
+
+System descriptor-table and TSS accesses now request supervisor page permissions even while the current guest CPL is 3. The ring-transition frame write requests permissions for the destination CPL, not the caller CPL. This matters when the OS keeps GDT/IDT/TSS and ring-0 stacks supervisor-only while user pages remain inaccessible to ring 0 only according to the page-table flags.
+
+The paging integration now splits reads and writes at 4 KiB boundaries. Multi-page writes preflight every translated destination before committing bytes. Instruction fetch uses executable-section checks on translated physical addresses; guest RAM stack regions are not executable.
+
+The differential fixture currently contains three hand-derived golden vectors. Fetch the current blob for `runtime/tests/reference_vectors.tsv` before recording its exact Git blob SHA/checksum in future handoff updates. Do not call this corpus cross-emulator differential validation until an independent reference engine's pinned outputs have been added.
+
+Verification remains pending. None of these changes has been run through `cargo fmt --check`, `cargo test`, or `cargo build --release` in this session.
