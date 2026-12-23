@@ -1269,13 +1269,6 @@ impl Cpu {
             };
             let frame_words = 5 + if error_code.is_some() { 1 } else { 0 };
             let frame_bytes = frame_words.checked_mul(4).ok_or("interrupt frame size overflow")?;
-            let new_stack_esp = Self::adjusted_stack_pointer_for_segment(
-                new_ss,
-                new_esp,
-                -i64::try_from(frame_bytes).map_err(|_| "interrupt frame too large")?,
-            )?;
-            let new_stack_offset = Self::stack_offset_for_segment(new_ss, new_stack_esp);
-            let linear = new_ss.check(new_stack_offset, frame_bytes, true, false)?;
             let mut frame = Vec::with_capacity(frame_bytes);
             if let Some(code) = error_code {
                 frame.extend_from_slice(&code.to_le_bytes());
@@ -1283,8 +1276,9 @@ impl Cpu {
             for value in [return_eip, u32::from(old_cs), old_flags, old_esp, u32::from(old_ss)] {
                 frame.extend_from_slice(&value.to_le_bytes());
             }
-            // Preflight every translated page before committing any frame byte.
-            self.write_linear_bytes_for_access(mapped, linear, &frame, target_cpl == 3)?;
+            // Preflight the complete frame, including 16-bit SP wrap, before
+            // committing any destination-stack byte.
+            let new_stack_esp = self.write_stack_frame(mapped, new_ss, new_esp, &frame, target_cpl == 3)?;
             self.mark_descriptor_accessed(mapped, stack_address, &mut stack_descriptor)?;
             self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
             self.ss = SegmentCache { selector: new_ss_selector, descriptor: stack_descriptor, valid: true };
@@ -1292,12 +1286,6 @@ impl Cpu {
         } else {
             let frame_words = 3 + if error_code.is_some() { 1 } else { 0 };
             let frame_bytes = frame_words.checked_mul(4).ok_or("interrupt frame size overflow")?;
-            let new_stack_esp = self.adjusted_stack_pointer(
-                old_esp,
-                -i64::try_from(frame_bytes).map_err(|_| "interrupt frame too large")?,
-            )?;
-            let new_stack_offset = self.stack_offset_for_esp(new_stack_esp);
-            let linear = self.ss.check(new_stack_offset, frame_bytes, true, false)?;
             let mut frame = Vec::with_capacity(frame_bytes);
             if let Some(code) = error_code {
                 frame.extend_from_slice(&code.to_le_bytes());
@@ -1305,7 +1293,13 @@ impl Cpu {
             for value in [return_eip, u32::from(old_cs), old_flags] {
                 frame.extend_from_slice(&value.to_le_bytes());
             }
-            self.write_linear_bytes(mapped, linear, &frame)?;
+            let new_stack_esp = self.write_stack_frame(
+                mapped,
+                self.ss,
+                old_esp,
+                &frame,
+                old_cpl == 3,
+            )?;
             self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
             self.state.esp = new_stack_esp;
         }
