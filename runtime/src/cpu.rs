@@ -210,7 +210,7 @@ impl GuestMemory {
             (self.stack_base, self.stack.len()),
             (self.teb_base, self.teb.len()),
             (self.crt_base, self.crt.len()),
-            (self.heap_base, self.heap.len()),
+            (self.heap_base, HEAP_MAX_CAPACITY),
         ] {
             if overlaps(other_base, other_size)? {
                 return Err(format!("guest stack region {base:#010x}+{size:#x} overlaps mapped region {other_base:#010x}+{other_size:#x}"));
