@@ -1716,6 +1716,76 @@ impl Cpu {
         })
     }
 
+    fn update_tss_descriptor_busy_state(
+        &mut self,
+        mapped: &mut MappedImage,
+        selector: u16,
+        expected_kind: TssDescriptorKind,
+        new_kind: TssDescriptorKind,
+    ) -> Result<TssDescriptor, String> {
+        let error_code = u32::from(selector & 0xfffc);
+        if selector & 0xfffc == 0 || selector & 4 != 0 {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(error_code),
+                "TSS busy-bit update requires a non-null GDT selector (#GP)",
+            );
+        }
+        if !matches!(new_kind, TssDescriptorKind::Available32 | TssDescriptorKind::Busy32) {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(error_code),
+                "TSS busy-bit update target must be a 32-bit TSS state (#GP)",
+            );
+        }
+        let (mut raw, address) = match self.read_selector_descriptor(selector, mapped) {
+            Ok(value) => value,
+            Err(error) => {
+                if self.pending_guest_fault.is_none() {
+                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
+                }
+                return Err(error);
+            }
+        };
+        let mut descriptor = match TssDescriptor::from_fields(
+            selector, raw.base, raw.effective_limit, raw.access,
+        ) {
+            Ok(descriptor) => descriptor,
+            Err(error) => return self.raise_guest_fault(
+                GuestFault::GeneralProtection(error_code),
+                format!("busy-bit update target is not a TSS descriptor: {error} (#GP)"),
+            ),
+        };
+        if !descriptor.present {
+            return self.raise_guest_fault(
+                GuestFault::SegmentNotPresent(error_code),
+                "TSS descriptor is not present during busy-bit update (#NP)",
+            );
+        }
+        if descriptor.kind != expected_kind {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(error_code),
+                "TSS descriptor busy state does not match the task-switch phase (#GP)",
+            );
+        }
+        let type_bits = match new_kind {
+            TssDescriptorKind::Available32 => 0x09,
+            TssDescriptorKind::Busy32 => 0x0b,
+            _ => unreachable!(),
+        };
+        raw.access = (raw.access & 0xf0) | type_bits;
+        let access_address = address.checked_add(5).ok_or_else(|| {
+            self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
+            "TSS descriptor access-byte address overflow (#GP)".to_string()
+        })?;
+        if let Err(error) = self.write_system_mem(mapped, access_address, 1, u32::from(raw.access)) {
+            if self.pending_guest_fault.is_none() {
+                self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
+            }
+            return Err(error);
+        }
+        descriptor.kind = new_kind;
+        Ok(descriptor)
+    }
+
     fn commit_outgoing_task_state32(
         &mut self,
         mapped: &mut MappedImage,
@@ -13721,6 +13791,47 @@ mod tests {
         assert_eq!(cpu.tr.selector, 0x28);
     }
 
+
+
+    #[test]
+    fn tss_busy_state_update_changes_only_the_descriptor_type_nibble() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let busy = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).unwrap();
+        assert_eq!(busy.kind, TssDescriptorKind::Busy32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        let available = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Busy32, TssDescriptorKind::Available32,
+        ).unwrap();
+        assert_eq!(available.kind, TssDescriptorKind::Available32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x89]);
+    }
+
+    #[test]
+    fn tss_busy_state_update_rejects_unexpected_busy_state_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let before = cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap().to_vec();
+        assert!(cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x28)));
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap(), before);
+    }
 
     #[test]
     fn task_switch_outgoing_commit_writes_the_staged_post_instruction_state() {
