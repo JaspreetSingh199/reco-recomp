@@ -17967,4 +17967,65 @@ mod tests {
         cpu.tr.valid = false;
         assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("valid task register"));
     }
+
+    #[test]
+    fn nt_iret_backlink_validation_reports_exact_faults_before_outgoing_save() {
+        for (backlink, target_access, expected_fault) in [
+            (0x0000u16, None, GuestFault::InvalidTss(0)),
+            (0x002cu16, None, GuestFault::InvalidTss(0x2c)), // TI=1: LDT selector.
+            (0x0030u16, Some(0x0b), GuestFault::SegmentNotPresent(0x30)),
+            (0x0030u16, Some(0x92), GuestFault::InvalidTss(0x30)), // Data, not TSS.
+            (0x0030u16, Some(0x09), GuestFault::InvalidTss(0x30)), // Available, not busy.
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt_base = 0x7000_0000;
+            let current_tss = 0x7100_0000;
+            let target_tss = 0x7200_0000;
+            cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(current_tss, 0x1000).unwrap();
+            cpu.memory.map_stack_region(target_tss, 0x1000).unwrap();
+            cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+
+            if let Some(access) = target_access {
+                let encode_tss = |base: u32, access: u8| [
+                    0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+                    access, 0, (base >> 24) as u8,
+                ];
+                let mut gdt = [0u8; 0x38];
+                gdt[0x30..0x38].copy_from_slice(&encode_tss(target_tss, access));
+                cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+            }
+
+            let mut current_image = [0xa5u8; TaskState16::BYTE_LEN];
+            current_image[0..2].copy_from_slice(&backlink.to_le_bytes());
+            cpu.memory.write_slice(current_tss, &current_image).unwrap();
+            cpu.tr = TaskRegister {
+                selector: 0x28,
+                base: current_tss,
+                limit: TaskState16::MIN_LIMIT,
+                kind: TssDescriptorKind::Busy16,
+                valid: true,
+            };
+            cpu.state.eax = 0x1234_5678;
+            cpu.state.esp = 0x7654_3210;
+            cpu.state.eflags = 0x202 | (1 << 14);
+            let state_before = cpu.state;
+            let tr_before = cpu.tr;
+            let tss_before = cpu.memory.read_slice(current_tss, TaskState16::BYTE_LEN).unwrap().to_vec();
+            let return_eip = mapped.entrypoint_va;
+
+            assert!(cpu.task_return_iret(&mut mapped, return_eip).is_err(),
+                "backlink {backlink:#06x}, target access {target_access:?}");
+            assert_eq!(cpu.pending_guest_fault, Some(expected_fault),
+                "backlink {backlink:#06x}, target access {target_access:?}");
+            assert_eq!(cpu.state, state_before);
+            assert_eq!(cpu.tr, tr_before);
+            assert_eq!(
+                cpu.memory.read_slice(current_tss, TaskState16::BYTE_LEN).unwrap(),
+                tss_before,
+                "invalid backlink must not save or mutate the outgoing TSS",
+            );
+        }
+    }
 }
