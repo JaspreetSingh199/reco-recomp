@@ -8144,6 +8144,74 @@ impl Cpu {
                         self.write_rm8(mapped, &rm, fs_override, value)?;
                         self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
                     }
+                    0xa4 | 0xa5 | 0xac | 0xad => {
+                        // SHLD/SHRD use a 5-bit masked count. The result for
+                        // counts greater than operand width is architecturally
+                        // undefined; this implementation gives a deterministic
+                        // concatenated-shift result while retaining CF from the
+                        // shifted-out destination bit stream.
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
+                        let bits = if operand_override { 16u32 } else { 32u32 };
+                        let count_at = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        let raw_count = if second == 0xa4 || second == 0xac {
+                            self.fetch_u8(mapped, count_at)?
+                        } else {
+                            self.state.ecx as u8
+                        };
+                        let count = u32::from(raw_count & 0x1f);
+                        let end = if second == 0xa4 || second == 0xac {
+                            count_at.checked_add(1).ok_or("EIP overflow")?
+                        } else {
+                            count_at
+                        };
+                        if count != 0 {
+                            let mask = if bits == 16 { 0xffffu64 } else { 0xffff_ffffu64 };
+                            let destination = if bits == 16 {
+                                u64::from(self.read_rm16(mapped, &rm, fs_override)?)
+                            } else {
+                                u64::from(self.read_rm32(mapped, &rm, fs_override)?)
+                            };
+                            let source = if bits == 16 {
+                                u64::from(self.read_reg16(rm.reg_field))
+                            } else {
+                                u64::from(self.read_reg32(rm.reg_field))
+                            };
+                            let result = if second == 0xa4 || second == 0xa5 {
+                                let combined = (destination << bits) | source;
+                                (combined << count) >> bits & mask
+                            } else {
+                                let combined = (source << bits) | destination;
+                                (combined >> count) & mask
+                            };
+                            let carry = if second == 0xa4 || second == 0xa5 {
+                                (destination >> (bits - count.min(bits))) & 1
+                            } else {
+                                (destination >> (count.min(bits) - 1)) & 1
+                            };
+                            let mut flags = self.state.eflags
+                                & !(FLAG_CF | FLAG_OF | FLAG_SF | FLAG_ZF | FLAG_PF);
+                            if carry != 0 { flags |= FLAG_CF; }
+                            flags |= Self::result_flags(result as u32, bits) & (FLAG_SF | FLAG_ZF | FLAG_PF);
+                            if count == 1 {
+                                let old_msb = (destination >> (bits - 1)) & 1;
+                                let new_msb = (result >> (bits - 1)) & 1;
+                                let overflow = if second == 0xa4 || second == 0xa5 {
+                                    new_msb ^ carry
+                                } else {
+                                    old_msb ^ new_msb
+                                };
+                                if overflow != 0 { flags |= FLAG_OF; }
+                            }
+                            self.state.eflags = flags;
+                            if bits == 16 {
+                                self.write_rm16(mapped, &rm, fs_override, result as u16)?;
+                            } else {
+                                self.write_rm32(mapped, &rm, fs_override, result as u32)?;
+                            }
+                        }
+                        self.state.eip = end;
+                    }
                     0x0b => {
                         self.pending_guest_fault = Some(GuestFault::InvalidOpcode);
                         return Err(format!("UD2 raised #UD at {start:#010x}"));
@@ -13031,6 +13099,45 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!((cpu.state.eax >> 8) as u8, 0x87); // status bits plus fixed bit 1
         assert_eq!(cpu.state.eip, 2);
+    }
+
+    #[test]
+    fn shld_shrd_cover_16_and_32_bit_immediate_and_cl_counts() {
+        let mut mapped = image(&[
+            0x0f, 0xa4, 0xc8, 0x04, // SHLD EAX, ECX, 4
+            0x0f, 0xac, 0xd0, 0x04, // SHRD EAX, EDX, 4
+            0x66, 0x0f, 0xa5, 0xc8, // SHLD AX, CX, CL
+            0x66, 0x0f, 0xad, 0xd0, // SHRD AX, DX, CL
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5678;
+        cpu.state.ecx = 0x0000_0004;
+        cpu.state.edx = 0x89ab_cdef;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x2345_6788);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0xf234_5678);
+        cpu.state.eax = 0x0000_1234;
+        cpu.state.ecx = 0x0000_0004;
+        cpu.state.edx = 0x0000_abcd;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_reg16(0), 0x2340);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_reg16(0), 0xd234);
+        assert_eq!(cpu.state.eip, 18);
+    }
+
+    #[test]
+    fn shld_shrd_zero_count_preserves_destination_and_flags() {
+        let mut mapped = image(&[0x0f, 0xa4, 0xc8, 0x00]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5678;
+        cpu.state.ecx = 0x8765_4321;
+        cpu.state.eflags = 0x202 | FLAG_CF | FLAG_OF | FLAG_ZF;
+        let before = cpu.state.eflags;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.state.eflags, before);
     }
 
     #[test]
