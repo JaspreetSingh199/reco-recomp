@@ -15425,6 +15425,8 @@ mod tests {
             0xfe, 0xc8,             // DEC AL
             0xff, 0x05, 0x00, 0x70, 0x00, 0x00, // INC dword [0x7000]
             0xff, 0x0d, 0x00, 0x70, 0x00, 0x00, // DEC dword [0x7000]
+            0x66, 0xff, 0x05, 0x00, 0x70, 0x00, 0x00, // INC word [0x7000]
+            0x66, 0xff, 0x0d, 0x00, 0x70, 0x00, 0x00, // DEC word [0x7000]
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.write_reg8(0, 0xff);
@@ -15442,7 +15444,11 @@ mod tests {
         assert_eq!(cpu.state.eflags & FLAG_CF, FLAG_CF);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.read_mem(&mut mapped, 0x7000, 4).unwrap(), u32::MAX);
-        assert_eq!(cpu.state.eip, 16);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_mem(&mut mapped, 0x7000, 2).unwrap(), 0);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_mem(&mut mapped, 0x7000, 2).unwrap(), 0xffff);
+        assert_eq!(cpu.state.eip, 30);
     }
 
     #[test]
@@ -15473,7 +15479,7 @@ mod tests {
 
     #[test]
     fn ff_push_rm_uses_operand_width_and_stack_helpers() {
-        let mut mapped = image(&[0xff, 0xf0, 0x58]); // PUSH EAX; POP EAX
+        let mut mapped = image(&[0xff, 0xf0, 0x58, 0x66, 0xff, 0xf0, 0x66, 0x58]); // PUSH/POP EAX, then AX
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let original_esp = cpu.state.esp;
         cpu.state.eax = 0x1234_5678;
@@ -15482,7 +15488,13 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eax, 0x1234_5678);
         assert_eq!(cpu.state.esp, original_esp);
-        assert_eq!(cpu.state.eip, 3);
+        cpu.write_reg16(0, 0x5678);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.esp, original_esp - 2);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_reg16(0), 0x5678);
+        assert_eq!(cpu.state.esp, original_esp);
+        assert_eq!(cpu.state.eip, 8);
     }
 
     #[test]
