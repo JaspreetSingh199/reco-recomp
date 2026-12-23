@@ -1320,35 +1320,24 @@ impl Cpu {
         mapped: &mut MappedImage,
         linear: u32,
     ) -> Result<(), String> {
-        let physical = self.translate_linear(mapped, linear, false, true)?;
-        if self.memory.contains(physical, 1) {
-            return Err(format!("guest code page at physical {physical:#010x} is not executable"));
-        }
-        mapped.read_executable_va(physical, 1).map(|_| ())
+        self.read_linear_bytes(mapped, linear, 1, true).map(|_| ())
     }
 
     fn fetch_u8(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u8, String> {
         let linear = self.cs.check(address, 1, false, true)?;
-        let physical = self.translate_linear(mapped, linear, false, true)?;
-        Ok(mapped.read_executable_va(physical, 1)?[0])
+        Ok(self.read_linear_bytes(mapped, linear, 1, true)?[0])
     }
 
     fn fetch_u32(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u32, String> {
         let linear = self.cs.check(address, 4, false, true)?;
-        let physical = self.translate_linear(mapped, linear, false, true)?;
-        let bytes = mapped.read_executable_va(physical, 4)?;
-        Ok(u32::from_le_bytes(
-            bytes.try_into().expect("four-byte instruction read"),
-        ))
+        let bytes = self.read_linear_bytes(mapped, linear, 4, true)?;
+        Ok(u32::from_le_bytes(bytes.try_into().expect("four-byte instruction read")))
     }
 
     fn fetch_u16(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u16, String> {
         let linear = self.cs.check(address, 2, false, true)?;
-        let physical = self.translate_linear(mapped, linear, false, true)?;
-        let bytes = mapped.read_executable_va(physical, 2)?;
-        Ok(u16::from_le_bytes(
-            bytes.try_into().expect("two-byte instruction read"),
-        ))
+        let bytes = self.read_linear_bytes(mapped, linear, 2, true)?;
+        Ok(u16::from_le_bytes(bytes.try_into().expect("two-byte instruction read")))
     }
 
     fn push(&mut self, value: u32) -> Result<(), String> {
@@ -1865,32 +1854,78 @@ impl Cpu {
         }
     }
 
-    fn read_mem(&mut self, mapped: &mut MappedImage, address: u32, width: usize) -> Result<u32, String> {
-        let physical = self.translate_linear(mapped, address, false, false)?;
-        let mut buf = [0u8; 4];
-        if self.memory.contains(physical, width) {
-            let slice = self.memory.read_slice(physical, width)?;
-            buf[..width].copy_from_slice(slice);
-        } else {
-            let slice = mapped.read_va(physical, width).map_err(|error| {
-                format!(
-                    "guest data read failed: EIP={:#010x}, address={:#010x}, width={:#x}, ESP={:#010x}, EBP={:#010x}, EAX={:#010x}, EBX={:#010x}, ECX={:#010x}, EDX={:#010x}, ESI={:#010x}, EDI={:#010x}: {}",
-                    self.state.eip,
-                    address,
-                    width,
-                    self.state.esp,
-                    self.state.ebp,
-                    self.state.eax,
-                    self.state.ebx,
-                    self.state.ecx,
-                    self.state.edx,
-                    self.state.esi,
-                    self.state.edi,
-                    error
-                )
-            })?;
-            buf[..width].copy_from_slice(slice);
+    fn read_linear_bytes(
+        &mut self,
+        mapped: &mut MappedImage,
+        address: u32,
+        width: usize,
+        execute: bool,
+    ) -> Result<Vec<u8>, String> {
+        let mut output = Vec::with_capacity(width);
+        let mut offset = 0usize;
+        while offset < width {
+            let linear = address.checked_add(u32::try_from(offset).map_err(|_| "linear read offset overflow")?)
+                .ok_or("linear read address overflow")?;
+            let page_remaining = 0x1000usize - (linear as usize & 0x0fff);
+            let chunk = (width - offset).min(page_remaining);
+            let physical = self.translate_linear(mapped, linear, false, execute)?;
+            if self.memory.contains(physical, chunk) {
+                output.extend_from_slice(self.memory.read_slice(physical, chunk)?);
+            } else if execute {
+                output.extend_from_slice(mapped.read_executable_va(physical, chunk)?);
+            } else {
+                output.extend_from_slice(mapped.read_va(physical, chunk)?);
+            }
+            offset += chunk;
         }
+        Ok(output)
+    }
+
+    fn write_linear_bytes(
+        &mut self,
+        mapped: &mut MappedImage,
+        address: u32,
+        data: &[u8],
+    ) -> Result<(), String> {
+        let mut chunks = Vec::new();
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let linear = address.checked_add(u32::try_from(offset).map_err(|_| "linear write offset overflow")?)
+                .ok_or("linear write address overflow")?;
+            let page_remaining = 0x1000usize - (linear as usize & 0x0fff);
+            let length = (data.len() - offset).min(page_remaining);
+            let physical = self.translate_linear(mapped, linear, true, false)?;
+            let guest_memory = self.memory.contains(physical, length);
+            if !guest_memory {
+                mapped.validate_write_va(physical, length)?;
+            }
+            chunks.push((physical, offset, length, guest_memory));
+            offset += length;
+        }
+        for (physical, offset, length, guest_memory) in chunks {
+            if guest_memory {
+                self.memory.write_slice(physical, &data[offset..offset + length])?;
+            } else {
+                mapped.write_va(physical, &data[offset..offset + length])?;
+            }
+        }
+        Ok(())
+    }
+
+    fn read_mem(&mut self, mapped: &mut MappedImage, address: u32, width: usize) -> Result<u32, String> {
+        if width > 4 {
+            return Err(format!("unsupported scalar guest read width {width}"));
+        }
+        let bytes = self.read_linear_bytes(mapped, address, width, false).map_err(|error| {
+            format!(
+                "guest data read failed: EIP={:#010x}, address={:#010x}, width={:#x}, ESP={:#010x}, EBP={:#010x}, EAX={:#010x}, EBX={:#010x}, ECX={:#010x}, EDX={:#010x}, ESI={:#010x}, EDI={:#010x}: {}",
+                self.state.eip, address, width, self.state.esp, self.state.ebp,
+                self.state.eax, self.state.ebx, self.state.ecx, self.state.edx,
+                self.state.esi, self.state.edi, error
+            )
+        })?;
+        let mut buf = [0u8; 4];
+        buf[..width].copy_from_slice(&bytes);
         Ok(u32::from_le_bytes(buf))
     }
 
@@ -1901,13 +1936,10 @@ impl Cpu {
         width: usize,
         value: u32,
     ) -> Result<(), String> {
-        let physical = self.translate_linear(mapped, address, true, false)?;
-        let bytes = value.to_le_bytes();
-        if self.memory.contains(physical, width) {
-            self.memory.write_slice(physical, &bytes[..width])
-        } else {
-            mapped.write_va(physical, &bytes[..width])
+        if width > 4 {
+            return Err(format!("unsupported scalar guest write width {width}"));
         }
+        self.write_linear_bytes(mapped, address, &value.to_le_bytes()[..width])
     }
 
     fn decode_modrm(&mut self, mapped: &mut MappedImage, start: u32, address_override: bool) -> Result<DecodedRm, String> {
