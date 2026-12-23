@@ -5615,13 +5615,37 @@ impl Cpu {
                             return Err(format!("unsupported x87 DD /{extension} at {start:#010x}"))
                         }
                     }
-                } else if rm.reg_field == 3 {
-                    // FSTP ST(i)
-                    let value = self.fpu.get(0)?;
-                    self.fpu.set(rm.rm_reg, value)?;
-                    self.fpu.pop()?;
                 } else {
-                    return Err(format!("unsupported x87 DD register form at {start:#010x}"));
+                    match rm.reg_field {
+                        0 => {
+                            let physical = self.fpu.st_index(rm.rm_reg)?;
+                            self.fpu.tags[physical] = FpuTag::Empty;
+                            self.fpu.depth = self.fpu.tags.iter().filter(|tag| **tag != FpuTag::Empty).count() as u8;
+                        }
+                        2 => {
+                            let value = self.fpu.get(0)?;
+                            self.fpu.set(rm.rm_reg, value)?;
+                        }
+                        3 => {
+                            let value = self.fpu.get(0)?;
+                            self.fpu.set(rm.rm_reg, value)?;
+                            self.fpu.pop()?;
+                        }
+                        4 | 5 => {
+                            let st0 = self.fpu.get(0)?;
+                            let sti = self.fpu.get(rm.rm_reg)?;
+                            let ordering = if st0.is_nan() || sti.is_nan() {
+                                None
+                            } else {
+                                Some(st0.partial_cmp(&sti).expect("non-NaN x87 comparison"))
+                            };
+                            self.fpu.set_compare(ordering);
+                            if rm.reg_field == 5 {
+                                self.fpu.pop()?;
+                            }
+                        }
+                        _ => return Err(format!("unsupported x87 DD register form at {start:#010x}")),
+                    }
                 }
                 Ok(end)
             }
@@ -15994,6 +16018,31 @@ mod tests {
         assert_eq!(cpu.fpu.depth, 1);
         assert_eq!(cpu.fpu.get(0).unwrap(), 9.5);
         assert_eq!(cpu.state.eip, 0x4000);
+    }
+
+    #[test]
+    fn x87_ffree_marks_selected_register_empty_without_moving_top() {
+        let mut mapped = image(&[0xdd, 0xc1]); // FFREE ST(1)
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.fpu.push(2.0).unwrap();
+        cpu.fpu.push(5.0).unwrap();
+        let top = cpu.fpu.top;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.fpu.depth, 1);
+        assert_eq!(cpu.fpu.top, top);
+        assert_eq!(cpu.fpu.tags[cpu.fpu.st_index(1).unwrap()], FpuTag::Empty);
+    }
+
+    #[test]
+    fn x87_fucomp_sets_condition_codes_and_pops_once() {
+        let mut mapped = image(&[0xdd, 0xe9]); // FUCOMP ST(1)
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.fpu.push(2.0).unwrap();
+        cpu.fpu.push(5.0).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.fpu.depth, 1);
+        assert_eq!(cpu.fpu.get(0).unwrap(), 2.0);
+        assert_eq!(cpu.fpu.status_word & ((1 << 8) | (1 << 10) | (1 << 14)), 1 << 8);
     }
 
     #[test]
