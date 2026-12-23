@@ -8276,6 +8276,67 @@ impl Cpu {
             0x0f => {
                 let second = self.fetch_u8(mapped, next)?;
                 match second {
+                    0x02 | 0x03 => {
+                        // LAR/LSL suppress invalid-selector and privilege
+                        // failures into ZF=0; actual descriptor-memory faults
+                        // remain architectural guest faults.
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
+                        let selector = self.read_rm16(mapped, &rm, fs_override)?;
+                        let descriptor_result = if selector & 0xfffc == 0 {
+                            None
+                        } else {
+                            match self.read_selector_descriptor(selector, mapped) {
+                                Ok((descriptor, _)) => Some(descriptor),
+                                Err(error) => {
+                                    if self.pending_guest_fault.is_some() {
+                                        return Err(error);
+                                    }
+                                    None
+                                }
+                            }
+                        };
+                        let accessible = descriptor_result.filter(|descriptor| {
+                            if !descriptor.present() {
+                                return false;
+                            }
+                            let system_type = descriptor.access & 0x0f;
+                            let system_valid = if second == 0x02 {
+                                matches!(system_type, 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 11 | 12 | 14 | 15)
+                            } else {
+                                matches!(system_type, 1 | 2 | 3 | 9 | 11)
+                            };
+                            if descriptor.is_code_or_data() {
+                                let conforming = descriptor.executable() && descriptor.access & 0x04 != 0;
+                                let privilege_ok = if conforming {
+                                    self.current_cpl() >= descriptor.dpl()
+                                } else {
+                                    self.current_cpl().max((selector & 3) as u8) <= descriptor.dpl()
+                                };
+                                privilege_ok
+                            } else {
+                                system_valid
+                                    && self.current_cpl().max((selector & 3) as u8) <= descriptor.dpl()
+                            }
+                        });
+                        if let Some(descriptor) = accessible {
+                            let value = if second == 0x02 {
+                                (u32::from(descriptor.access) << 8)
+                                    | (u32::from(descriptor.flags & 0x0f) << 16)
+                            } else {
+                                descriptor.effective_limit
+                            };
+                            if operand_override {
+                                self.write_reg16(rm.reg_field, value as u16);
+                            } else {
+                                self.write_reg32(rm.reg_field, value);
+                            }
+                            self.state.eflags |= FLAG_ZF;
+                        } else {
+                            self.state.eflags &= !FLAG_ZF;
+                        }
+                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                    }
                     0xa0 | 0xa8 => {
                         let selector = if second == 0xa0 { self.fs.selector } else { self.gs.selector };
                         if operand_override {
@@ -15490,6 +15551,35 @@ mod tests {
         assert_eq!(cpu.pending_external_interrupt, None);
         assert_eq!(cpu.state.eflags & (1 << 9), 0);
         assert_eq!(cpu.instructions_executed, 2);
+    }
+
+    #[test]
+    fn lar_lsl_load_access_rights_and_effective_limit() {
+        let mut mapped = image(&[
+            0x0f, 0x02, 0xc1, // LAR EAX, ECX
+            0x0f, 0x03, 0xc1, // LSL EAX, ECX
+            0x0f, 0x02, 0xc2, // LAR EAX, EDX (invalid selector)
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let data_descriptor = [0xff, 0x0f, 0x00, 0x10, 0x00, 0x92, 0x40, 0x00];
+        cpu.memory.write_slice(gdt_base + 0x10, &data_descriptor).unwrap();
+        cpu.state.ecx = 0x10;
+        cpu.state.edx = 0;
+        cpu.state.eax = 0xdead_beef;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x0040_9200);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x000f_ffff);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+        cpu.state.eax = 0x1234_5678;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
+        assert_eq!(cpu.state.eip, 9);
     }
 
     #[test]
