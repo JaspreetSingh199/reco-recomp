@@ -7306,3 +7306,28 @@ The +2 are D9 FLDENV/FNSTENV control/status/tag subset and 16-/32-bit environmen
 - Progress: segmentation 24/29 (5 left), x87 12/12 (0), integer/system 11/15 (4), exception delivery 6/10 (4), task/gate 0/4 (4), paging 0/4 (4), differential 1/5 (4), total 54/86 (32 left, 63%). Delta +2 completed fault classes, +4 planned; remaining 30 → 32 due to explicit scope expansion.
 - No Cargo fmt/test/build run; no CI triggered. Tests are committed but unverified.
 - Next: implement privilege-changing interrupt/trap gates with TSS ESP0/SS0 reads and atomic stack-frame construction; first add a proper guest-memory stack mapping model for multiple privilege stacks. Then implement task/call gates as separate system-descriptor paths. Paging requires guest linear/physical memory abstraction before CR0.PG can be enabled. Differential harness: add a pinned JSON vector corpus with provenance, deterministic CPU setup and a runner that compares registers/EFLAGS/EIP/memory/stack. Preserve Rust interpreter and branch.
+
+### Follow-up: privilege transition / TSS / paging / differential boundary audit — 2026-12-23
+
+Current branch remains `runtime/v0-bootstrap`.
+
+Latest verified CPU state:
+- Typed `GuestFault`: InvalidOpcode (#UD, vector 6, no code), DeviceNotAvailable (#NM, vector 7, no code), GeneralProtection(u32) (#GP, vector 13, error code).
+- #UD sites: UD2 and invalid MOV CS register encoding.
+- #GP sites: CPL>0 LMSW, INVLPG, MOV CR and CLTS, each #GP(0).
+- IDT helper still uses same-CPL `resolve_code_segment` and current SS:ESP; privilege-changing gates are not implemented.
+- TR metadata exists but gate delivery does not read TSS ESPn/SSn.
+- GuestMemory stack is a single allocation; push/adjust_esp bounds checks enforce it. Separate privilege stacks need multi-region memory/stack support.
+- `read_mem`/ `write_mem` use segmented linear addresses with GuestMemory/MappedImage; no page-table walker or linear-to-physical translation. CR0.PG remains fail-closed.
+- Pinned-reference executable differential runner still absent.
+
+This pass deliberately did not fake ring switching. Correct sequence: multi-region guest memory → validate/load 32-bit TSS and read ESPn/SSn → validate inward target CS/new SS → preflight and atomically construct old SS/ESP + EFLAGS/CS/EIP/error-code frame on new stack → implement outward IRET. Then build paging translation with CR3, PDE/PTE permissions, A/D bits, #PF/CR2 and tests. Differential runner needs pinned vector provenance/hash, deterministic setup and register/EFLAGS/EIP/memory/stack comparisons.
+
+Progress unchanged: segmentation 24/29 (5 left), x87 12/12 (0), integer/system 11/15 (4), guest exceptions 6/10 (4), task/gate 0/4 (4), paging 0/4 (4), differential 1/5 (4), total 54/86 (32 remaining, 63%). Delta +0/+0; audit only, no false increment.
+
+Commits in this continuation:
+- `7a83d491` introduced a redundant always-true helper.
+- `a13138d7` immediately removed it. Net source effect is zero; do not count either as progress.
+- Earlier in this continuation, `6486513f`, `107015e6`, `23691d3f`, `1b091dcb` contain the #UD/#GP work already described in the previous section.
+
+No Cargo fmt/test/build run; no CI triggered. No main-branch changes. Next session should begin with multi-region GuestMemory refactor and focused tests, not claim privilege transitions until a real ring-3→ring-0→ring-3 round trip passes.
