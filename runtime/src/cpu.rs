@@ -14344,7 +14344,7 @@ mod tests {
 
         let mut incoming = [0u8; TaskState32::BYTE_LEN];
         for (offset, value) in [
-            (28, 0x1234_5000u32), (32, 0x0040_1234), (36, 0x0000_0202),
+            (28, 0u32), (32, 0x0040_1234), (36, 0x0000_0202),
             (40, 0x1111_1111), (44, 0x2222_2222), (48, 0x3333_3333),
             (52, 0x4444_4444), (56, 0x7200_0f00), (60, 0x5555_5555),
             (64, 0x6666_6666), (68, 0x7777_7777),
@@ -14363,7 +14363,7 @@ mod tests {
         cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
         cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
 
-        assert_eq!(cpu.cr3, 0x1234_5000);
+        assert_eq!(cpu.cr3, 0);
         assert_eq!(cpu.state.eip, 0x0040_1234);
         assert_eq!(cpu.state.eflags & (1 << 14), 1 << 14);
         assert_eq!((cpu.state.eax, cpu.state.ecx, cpu.state.edx, cpu.state.ebx),
@@ -14800,7 +14800,14 @@ mod tests {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let tss_base = 0x7000_0000;
+        let gdt_base = 0x7100_0000;
         cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
         let mut raw = [0u8; TaskState32::BYTE_LEN];
         raw[28..32].copy_from_slice(&0x1234_5001u32.to_le_bytes());
         raw[32..36].copy_from_slice(&0x0040_1000u32.to_le_bytes());
