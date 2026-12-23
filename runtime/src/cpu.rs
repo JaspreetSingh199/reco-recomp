@@ -8632,6 +8632,14 @@ impl Cpu {
                         }
                         self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
                     }
+                    0xc8..=0xcf => {
+                        // BSWAP r32 (486+). The opcode embeds the register;
+                        // no ModR/M byte or memory operand is present.
+                        let register = second & 7;
+                        let value = self.read_reg32(register).swap_bytes();
+                        self.write_reg32(register, value);
+                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                    }
                     0x90..=0x9f => {
                         // SETcc writes a byte result without modifying flags.
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
@@ -16450,6 +16458,26 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eax, 0x7856_3412);
         assert_eq!(cpu.state.eflags, flags);
+    }
+
+    #[test]
+    fn bswap_reverses_all_four_bytes_of_register() {
+        let mut mapped = image(&[0x0f, 0xc8]); // bswap eax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5678;
+        let flags = cpu.state.eflags;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x7856_3412);
+        assert_eq!(cpu.state.eflags, flags);
+    }
+
+    #[test]
+    fn bswap_selects_each_encoded_register_without_modrm() {
+        let mut mapped = image(&[0x0f, 0xcf]); // bswap edi
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.edi = 0xa1b2_c3d4;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.edi, 0xd4c3_b2a1);
     }
 
     #[test]
