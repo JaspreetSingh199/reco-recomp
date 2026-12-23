@@ -5767,9 +5767,10 @@ impl Cpu {
             &mut CrtState,
         )>,
     ) -> Result<Option<StopReason>, String> {
+        let instructions_before = self.instructions_executed;
         match self.step_inner_unchecked(mapped, dispatch) {
             Ok(result) => {
-                if self.interrupt_shadow != 0 {
+                if self.instructions_executed != instructions_before && self.interrupt_shadow != 0 {
                     self.interrupt_shadow -= 1;
                 }
                 Ok(result)
@@ -6011,15 +6012,6 @@ impl Cpu {
             &mut CrtState,
         )>,
     ) -> Result<Option<StopReason>, String> {
-        if self.pending_external_interrupt.is_some()
-            && self.state.eflags & (1 << 9) != 0
-            && self.interrupt_shadow == 0
-        {
-            let vector = self.pending_external_interrupt.take().unwrap();
-            let return_eip = self.state.eip;
-            self.deliver_software_interrupt(mapped, vector, return_eip, false, None)?;
-            return Ok(None);
-        }
         if self.pending_task_debug_trap {
             self.pending_task_debug_trap = false;
             let trap_eip = self.state.eip;
@@ -6027,6 +6019,15 @@ impl Cpu {
             return Ok(None);
         }
         if self.check_instruction_breakpoints(mapped)? {
+            return Ok(None);
+        }
+        if self.pending_external_interrupt.is_some()
+            && self.state.eflags & (1 << 9) != 0
+            && self.interrupt_shadow == 0
+        {
+            let vector = self.pending_external_interrupt.take().unwrap();
+            let return_eip = self.state.eip;
+            self.deliver_software_interrupt(mapped, vector, return_eip, false, None)?;
             return Ok(None);
         }
         let start = self.state.eip;
@@ -15267,6 +15268,59 @@ mod tests {
         assert!(cpu.step(&mut mapped).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::BoundRange));
         assert_eq!(cpu.state.eip, 4);
+    }
+
+    #[test]
+    fn sti_interrupt_shadow_allows_one_instruction_before_external_delivery() {
+        let mut mapped = image(&[0xfb, 0x90, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let idt_base = 0x7fff_ed00;
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 0x20 * 8 + 7 };
+        let handler = mapped.entrypoint_va + 2;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 0x20 * 8, &gate).unwrap();
+        cpu.request_external_interrupt(0x20).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None); // STI
+        assert_eq!(cpu.interrupt_shadow_remaining(), 1);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 1);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None); // protected NOP
+        assert_eq!(cpu.interrupt_shadow_remaining(), 0);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 2);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None); // external interrupt
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.pending_external_interrupt, None);
+        assert_eq!(cpu.state.eflags & (1 << 9), 0);
+        assert_eq!(cpu.instructions_executed, 2);
+    }
+
+    #[test]
+    fn mov_ss_interrupt_shadow_allows_following_instruction() {
+        let mut mapped = image(&[0x8e, 0xd0, 0x90, 0x90]); // MOV SS, AX; NOP; NOP
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let idt_base = 0x7fff_ed00;
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 0x20 * 8 + 7 };
+        let handler = mapped.entrypoint_va + 3;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 0x20 * 8, &gate).unwrap();
+        cpu.state.eflags |= 1 << 9;
+        cpu.state.eax = 0x10;
+        cpu.request_external_interrupt(0x20).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None); // MOV SS
+        assert_eq!(cpu.interrupt_shadow_remaining(), 1);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None); // protected NOP
+        assert_eq!(cpu.interrupt_shadow_remaining(), 0);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 3);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None); // external interrupt
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.pending_external_interrupt, None);
     }
 
     #[test]
