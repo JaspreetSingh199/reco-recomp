@@ -1065,6 +1065,7 @@ impl GuestFault {
 struct Cpu {
     pub state: CpuState,
     pending_guest_fault: Option<GuestFault>,
+    pending_task_debug_trap: bool,
     memory: GuestMemory,
     stack_words: Vec<u32>,
     pending_callbacks: Vec<PendingGuestCallbacks>,
@@ -1105,6 +1106,7 @@ impl Cpu {
         Ok(Self {
             state: CpuState::at_entrypoint(mapped, stack_top),
             pending_guest_fault: None,
+            pending_task_debug_trap: false,
             memory: GuestMemory::new(stack_top, command_line)?,
             stack_words: Vec::new(),
             pending_callbacks: Vec::new(),
@@ -2050,6 +2052,11 @@ impl Cpu {
             })?
         {
             self.cr3 = cr3;
+        }
+        if task.debug_trap {
+            // TSS.T schedules a debug trap after the task switch, not before
+            // a task-gate error code has been pushed on the incoming stack.
+            self.pending_task_debug_trap = true;
         }
         Ok(())
     }
@@ -5159,6 +5166,12 @@ impl Cpu {
             &mut CrtState,
         )>,
     ) -> Result<Option<StopReason>, String> {
+        if self.pending_task_debug_trap {
+            self.pending_task_debug_trap = false;
+            let trap_eip = self.state.eip;
+            self.deliver_software_interrupt(mapped, 1, trap_eip, false, None)?;
+            return Ok(None);
+        }
         let start = self.state.eip;
         let mut cursor = start;
         self.active_segment_override = None;
