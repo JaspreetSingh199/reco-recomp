@@ -14909,14 +14909,25 @@ mod tests {
     }
 
     #[test]
-    fn vm86_interrupt_entry_fails_closed_without_mutating_cpu_state() {
+    fn vm86_interrupt_rejects_non_ring_zero_gate_target_without_state_change() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x1f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
+        // Present, readable, nonconforming CPL3 code segment.
+        cpu.memory.write_slice(gdt_base + 0x18, &[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x18, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 3 * 8, &gate).unwrap();
         cpu.state.eflags |= 1 << 17;
         let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss);
-        let return_eip = mapped.entrypoint_va;
-        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
-            .unwrap_err().contains("VM86 interrupt entry"));
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, mapped.entrypoint_va, false, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
         assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss), before);
     }
 
