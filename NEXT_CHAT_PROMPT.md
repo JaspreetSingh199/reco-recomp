@@ -7994,3 +7994,12 @@ Latest code head: `dc38c2e1201a6f99100ad3763d49f5b0d287770e` on `runtime/v0-boot
 Typed fault set now includes #TS (10) in addition to #DE, #UD, #NM, #NP, #SS, #GP and #PF. This is not complete double-fault handling: when delivery of #TS itself needs the invalid TSS stack, the runtime reports that #TS could not be delivered and clears the nested pending fault. It does not yet synthesize #DF (vector 8) or a triple-fault reset. The architectural double-fault combination matrix remains outstanding.
 
 Latest code head before this docs append: `c233ac1cdc557c4ce3a7847112a10fbd5b0db56a`. Tests are committed but unexecuted. No CI; `main` untouched; progress remains 54/86 (63%).
+
+
+## TSS field-access fault completion — 2026-12-23
+
+- `b5d1ff3262b3fb2fbb71ae71cc9bec8a842dc972` — if ESPn/SSn fields in the active TSS cannot be read, records #TS(TR selector) unless the memory accessor already raised a more specific typed #PF. This closes the generic-error gap for inaccessible TSS privilege-stack fields.
+
+The TSS privilege-stack path now types invalid TR state, insufficient TSS limit, TSS base+offset overflow, inaccessible TSS fields, null/invalid TSS-provided SS, and non-present TSS-provided SS. Faults raised during exception delivery still do not implement the full #DF/triple-fault matrix.
+
+No new progress points are counted. Tests remain unexecuted; no local compiler or CI. `main` untouched.
