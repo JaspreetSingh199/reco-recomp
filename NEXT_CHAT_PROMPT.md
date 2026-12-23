@@ -9445,3 +9445,23 @@ Fresh blob fingerprints:
 - `NEXT_CHAT_PROMPT.md` before this append: `a2f4b95489ed2625b76d238dc5a3fb15c3f6a01d`.
 
 Progress remains **54/86 (63%)** until deferred validation. Continue in small tasks; do not run Cargo/CI now. Only `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## Small task 4 — 16-bit task-gate error-code width assertions — 2026-12-23
+
+Strengthened `idt_task_gate_enters_16_bit_tss_and_pushes_error_code`:
+- Writes a sentinel word at `SP-4` before task-gate delivery and asserts it remains untouched after the error code is pushed at `SP-2`, proving the push is exactly 16-bit rather than a 32-bit store.
+- Asserts the incoming 16-bit TSS backlink contains the outgoing selector `0x28`.
+- Asserts the outgoing Busy32 descriptor remains busy for the nested task-gate CALL and the incoming Available16 descriptor becomes Busy16.
+
+Commit: `a7a41ce043d4392a05e3255446497b0dcb67dbdc` — `test: assert 16-bit task gate error-code push width [skip ci]`.
+
+This is source-only coverage; it has not been executed. It tightens the task-gate entry contract before the planned DeepSeek validation pass.
+
+Fresh blob fingerprints:
+- `runtime/src/cpu.rs`: `c336f0ff42c7bc9bb612f6809cebf20e9c7f0ee5`.
+- `runtime/src/task.rs`: `79c3843a383f0b364d5b7f25d59931ab3b399ba5`.
+- `runtime/README.md`: `752b761b4a461c565be7b548f3229653ef4cb692`.
+- `NEXT_CHAT_PROMPT.md` before this append: `6ab45e2c1f22c18f3ba58c868c69b37ff0868e1b`.
+
+Progress remains **54/86 (63%)**. User's validation plan is unchanged: finish implementation first, then use free DeepSeek for Cargo formatting/check/test/build and iterate on its reported issues until its token budget is exhausted. Do not run Cargo or CI during implementation. Only `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; all commits end `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
