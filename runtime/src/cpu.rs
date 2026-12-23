@@ -10342,7 +10342,7 @@ mod tests {
                 continue;
             }
             let fields: Vec<_> = line.split('|').collect();
-            assert_eq!(fields.len(), 9, "bad vector at line {}", line_number + 1);
+            assert_eq!(fields.len(), 10, "bad vector at line {}", line_number + 1);
             let parse = |index: usize| {
                 u32::from_str_radix(fields[index], 16)
                     .unwrap_or_else(|_| panic!("bad hex field {} on vector line {}", index, line_number + 1))
@@ -10367,10 +10367,11 @@ mod tests {
             cpu.state.eax = parse(2);
             cpu.state.ecx = parse(3);
             cpu.state.edx = parse(4);
+            cpu.state.eflags = parse(5) | 0x2;
             assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit, "{}", fields[0]);
-            assert_eq!(cpu.state.eax, parse(5), "{}: EAX", fields[0]);
-            assert_eq!(cpu.state.eip, parse(6), "{}: EIP", fields[0]);
-            assert_eq!(cpu.state.eflags & parse(7), parse(8), "{}: EFLAGS", fields[0]);
+            assert_eq!(cpu.state.eax, parse(6), "{}: EAX", fields[0]);
+            assert_eq!(cpu.state.eip, parse(7), "{}: EIP", fields[0]);
+            assert_eq!(cpu.state.eflags & parse(8), parse(9), "{}: EFLAGS", fields[0]);
         }
     }
 
