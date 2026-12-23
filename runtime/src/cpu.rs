@@ -9173,7 +9173,58 @@ impl Cpu {
                             self.push_mapped(mapped, value)?;
                         }
                     }
-                    (0xff, 3 | 5) => return unsupported(start, opcode),
+                    (0xff, 3 | 5) => {
+                        if rm.is_reg {
+                            self.pending_guest_fault = Some(GuestFault::InvalidOpcode);
+                            return Err(format!("far indirect CALL/JMP requires a memory pointer at {start:#010x} (#UD)"));
+                        }
+                        let operand_width = if operand_override { 2usize } else { 4usize };
+                        let pointer_width = operand_width + 2;
+                        let pointer = self.checked_effective_address(
+                            &rm, fs_override, pointer_width, false,
+                        )?;
+                        let target_offset = self.read_mem(mapped, pointer, operand_width)?;
+                        let selector_address = pointer.checked_add(operand_width as u32)
+                            .ok_or("far pointer selector address overflow")?;
+                        let selector = self.read_mem(mapped, selector_address, 2)? as u16;
+                        let reason = if rm.reg_field == 3 {
+                            TaskSwitchReason::Call
+                        } else {
+                            TaskSwitchReason::Jump
+                        };
+                        if self.state.eflags & (1 << 17) != 0 {
+                            let target_cache = Self::vm86_segment_cache(selector, true);
+                            self.validate_code_offset(mapped, target_cache, target_offset)?;
+                            if rm.reg_field == 3 {
+                                if operand_override {
+                                    self.push16_mapped(mapped, self.cs.selector)?;
+                                    self.push16_mapped(mapped, end as u16)?;
+                                } else {
+                                    self.push_mapped(mapped, u32::from(self.cs.selector))?;
+                                    self.push_mapped(mapped, end)?;
+                                }
+                            }
+                            self.cs = target_cache;
+                            self.cs_base = self.cs.descriptor.base;
+                            self.state.eip = target_offset;
+                        } else if !self.try_task_switch_selector(mapped, selector, reason, end)? {
+                            let target_cache = self.resolve_code_segment(selector, mapped)?;
+                            self.validate_code_offset(mapped, target_cache, target_offset)?;
+                            if rm.reg_field == 3 {
+                                if operand_override {
+                                    self.push16_mapped(mapped, self.cs.selector)?;
+                                    self.push16_mapped(mapped, end as u16)?;
+                                } else {
+                                    self.push_mapped(mapped, u32::from(self.cs.selector))?;
+                                    self.push_mapped(mapped, end)?;
+                                }
+                            }
+                            self.cs = target_cache;
+                            self.cs_base = self.cs.descriptor.base;
+                            self.state.eip = target_offset;
+                        }
+                        transferred = true;
+                    },
                     (_, _) => {
                         self.pending_guest_fault = Some(GuestFault::InvalidOpcode);
                         return Err(format!("invalid FE/FF group extension /{} at {start:#010x}", rm.reg_field));
@@ -15991,6 +16042,46 @@ mod tests {
         assert_eq!(cpu.state.ebp, 0x1234_5678);
         assert_eq!(cpu.state.esp, frame + 4);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va + 1);
+    }
+
+    #[test]
+    fn far_indirect_call_and_jump_use_memory_pointer_and_transfer_code_segment() {
+        for (opcode, extension, call) in [(0xffu8, 3u8, true), (0xff, 5, false)] {
+            let mut bytes = vec![opcode, (extension << 3) | 0x05];
+            bytes.extend_from_slice(&0x7000u32.to_le_bytes());
+            let mut mapped = image(&bytes);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt_base = 0x7fff_ec00;
+            cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x1f };
+            cpu.memory.write_slice(gdt_base + 8, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+            cpu.memory.write_slice(gdt_base + 16, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+            let target = mapped.entrypoint_va + 0x20;
+            cpu.memory.write_slice(0x7000, &target.to_le_bytes()).unwrap();
+            cpu.memory.write_slice(0x7004, &0x10u16.to_le_bytes()).unwrap();
+            cpu.memory.write_slice(target, &[0x90]).unwrap();
+            let old_esp = cpu.state.esp;
+            let return_eip = mapped.entrypoint_va + 6;
+
+            assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+            assert_eq!(cpu.cs.selector, 0x10);
+            assert_eq!(cpu.state.eip, target);
+            if call {
+                assert_eq!(cpu.state.esp, old_esp - 8);
+                assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), return_eip);
+                assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x08);
+            } else {
+                assert_eq!(cpu.state.esp, old_esp);
+            }
+        }
+    }
+
+    #[test]
+    fn far_indirect_register_encoding_raises_invalid_opcode() {
+        let mut mapped = image(&[0xff, 0xd8]); // CALL FAR EAX is not encodable.
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
     }
 
     #[test]
