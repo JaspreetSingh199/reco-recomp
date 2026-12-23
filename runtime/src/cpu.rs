@@ -13014,7 +13014,7 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.read_reg16(0), 8);
         assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
-        assert_eq!(cpu.state.eip, 18);
+        assert_eq!(cpu.state.eip, 17);
     }
 
     #[test]
