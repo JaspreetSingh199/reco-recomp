@@ -7837,3 +7837,22 @@ LTR now loads the task register, but this does **not** implement hardware task s
 No Cargo/Rust toolchain was available, so all newly added tests remain unexecuted. The branch progress baseline remains 54/86 (63%). No CI was triggered and `main` remains untouched.
 
 Latest code branch head before this docs append: `e44fdc4181e02c75d833ace0b9ac470fffcb8c78` on `runtime/v0-bootstrap`.
+
+
+## Additional mapped-stack audit: far CALL, LEAVE and provider callback frames — 2026-12-23
+
+The follow-up stack audit found more bootstrap-stack assumptions and one additional unresolved method call:
+
+- `81c54d5813cc8dc105c0d824e10ed2595af22313` — removes LEAVE's bootstrap-stack allocation bounds check. The SS access validates the saved EBP read; ESP may legitimately move to an independently mapped stack.
+- `fabcd0c06befe9f80f4d1f29a43347d804fcf3a5` — replaces the bootstrap-stack-only preflight in both pending guest callback paths with a single helper that validates the active SS and writes the entire callback frame through the translated memory accessor.
+- `ed9af2cfeb8f9b074b2325e5422cc6d53ba8317c` — tests callback frame order on an independent mapped stack and verifies an unmapped frame failure leaves ESP and stack-word bookkeeping unchanged.
+- `9d11bc33214d13eba50a0df8b9800c32b4a39614` — also fixed the missing `push32` helper calls in far CALL by using `push_mapped`.
+- `e9d74bbc0dc2c938e42e255d9aee4cb8e3e90089` — tests 32-bit far CALL/RETF stack frame and restoration.
+
+The callback-frame helper builds memory as return sentinel followed by arguments in call order, preflights the complete translated write, then commits ESP and diagnostic stack-word bookkeeping. This removes the previous restriction that pending callbacks had to fit inside the original bootstrap stack Vec.
+
+Static scan now finds only one remaining `memory.stack_base` reference in the CPU module, in a test that deliberately inspects the original bootstrap stack. No production callback/LEAVE path depends on the bootstrap stack allocation. A scan of direct `self.method(...)` calls found no unresolved method names after implementing LTR.
+
+All tests remain unexecuted; the above are source-level changes and committed tests only. Progress remains 54/86 (63%) pending a real local build/test. No CI; `main` untouched.
+
+Latest code branch head before this docs append: `ed9af2cfeb8f9b074b2325e5422cc6d53ba8317c` on `runtime/v0-bootstrap`.
