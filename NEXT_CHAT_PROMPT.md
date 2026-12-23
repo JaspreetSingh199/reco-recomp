@@ -10110,3 +10110,44 @@ No GitHub Actions workflow was dispatched or rerun. The pre-existing prohibition
 - Validation: still deferred / 0% in this chat; no formatting, compilation, tests, build or CI was run.
 
 All work remains on `runtime/v0-bootstrap`; `main` untouched. Every commit ends with `[skip ci]`. No reset, rebase, force-push, or retail asset/save/Wine-prefix modification.
+
+
+## Ongoing implementation push — legacy segment stack and decimal adjust instructions — 2026-12-23
+
+Continued Phase D source work in this chat; no test/build/validation commands were run.
+
+### Phase D additions
+
+- `d8e3c72739df5be8f3b5ff730422ce7b2f02e7e4` — implements legacy segment stack opcodes:
+  - PUSH ES, PUSH CS, PUSH SS, PUSH DS (`06/0E/16/1E`)
+  - POP ES, POP SS, POP DS (`07/17/1F`)
+  - 16-bit operand-size override and default 32-bit stack widths use the existing mapped stack helpers; POP uses the existing protected-mode segment loader.
+  - Adds `legacy_segment_push_pop_supports_operand_size_and_ss_load`.
+- `266bd34bc7f8ddb0bd7f2d2745136e1d99a2a49f` — implements decimal adjust instructions:
+  - DAA / DAS (`27/2F`)
+  - AAA / AAS (`37/3F`)
+  - AAM / AAD (`D4/D5`) with the encoded radix
+  - AAM with radix zero raises guest #DE rather than a host-side arithmetic exception.
+  - Adds accumulator/flag regressions and the AAM-zero #DE regression.
+- `9d5f1c1a2507571797b99842078d616b667cb50f` — corrects the AAS test expectation to include the architectural borrow into AH before masking AL.
+- `27c2cf63b4e11f0903664c695a07c7d03fb4e371` — records decimal-adjust and segment-stack instruction coverage in `runtime/README.md`.
+- `615684edba9d5d06c4d1f2c3af2664ab39ec4669` — clarifies that POP SS uses the protected-mode segment loader, while external interrupt delivery and the one-instruction interrupt inhibition after POP SS/STI remain unimplemented.
+
+### Source-level semantics and caveats
+
+- DAA/DAS update AL and documented CF/AF/SF/ZF/PF state; OF remains unchanged because it is undefined for these instructions.
+- AAA/AAS update AX and CF/AF; other status flags are left unchanged because they are undefined.
+- AAM/AAD update AX and SF/ZF/PF; other status flags are left unchanged because they are undefined.
+- The implementation remains a scoped 386-compatible subset, not a complete 80386. LOCK atomicity, x87 completeness, asynchronous external interrupt delivery, STI/POP-SS interrupt shadow, and additional instruction families remain open.
+- The segment stack operations share existing mapped push/pop and descriptor validation helpers. They have not been compiled or executed in this chat.
+
+### Current status
+
+- Phase A/B: 100% source implementation/targeted coverage; unvalidated.
+- Phase C: substantial exception delivery/task/VM86 implementation; full IDT, target descriptor, TSS stack, privilege-frame fault precedence and partial-commit matrix remains incomplete.
+- Phase D: advanced with legacy/FS/GS segment stack and decimal adjust instructions; still incomplete due unsupported families and the caveats above.
+- Phase E: not performed; independent QEMU/Bochs execution remains unavailable in this chat.
+- Phase F: not demonstrated; no fresh retail main-menu/gameplay run.
+- Validation remains deferred / 0%. No Cargo, rustfmt, test, build, runtime probe, emulator comparison, or CI was run.
+
+Keep all existing guardrails: work only on `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit message ends with `[skip ci]`; no CI before 2027-01-01; retail executable/assets/saves and Wine prefix stay read-only.
