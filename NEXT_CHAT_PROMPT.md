@@ -9906,3 +9906,22 @@ Operating policy until the user changes it:
 - Keep Phase A and Phase B percentages as subjective source-implementation estimates only. Do not alter the wider Recoil macro tracker based on this work.
 
 This instruction supersedes earlier handoff notes that asked for immediate targeted tests during each implementation batch. Those tests are deferred, not cancelled.
+
+## Implementation-first batch — shared CR3 validation — 2026-12-23
+
+The implementation-first policy above is now active. No Cargo command, test, runtime probe, or CI was run.
+
+Source changes:
+- `c763f1355e9ee894601fac8bc475ca67a8bc16a7` — added `paging::page_directory_base` as the single validator/normalizer for the 32-bit non-PAE CR3 format. It preserves PWT/PCD (bits 3-4), rejects reserved low bits with mask `0x0000_0fe7`, and returns the normalized page-directory base.
+- `6c7bee95e2d6d5ceb817a4eb1efa10b65acbc41b` — incoming 32-bit TSS CR3 validation now uses the shared paging helper while retaining the task-switch-specific #GP diagnostic.
+- `9f5685e2e4086fc57a546a3adfbbcca34b6facdd` — MOV CR3 uses the same helper, preserving its existing #GP(0) behavior for reserved bits.
+
+This is a consistency refactor across Phase A task switching and Phase B control/paging state; it does not expand the architectural feature set. The source edits are unvalidated and may still contain compile or behavior regressions.
+
+Current estimates remain:
+- Phase A: **96%** source implementation/coverage.
+- Phase B: **100%** source implementation/coverage.
+- Combined A+B: **98%** equal-weight estimate.
+- Validation: **deferred / 0%** by explicit user instruction.
+
+Next work remains parallel: finish the Phase A nested-task return/descriptor commit audit and continue Phase B address-translation/control-register edge implementation. Do not add test-only batches during this phase. Preserve all existing branch and CI guardrails.
