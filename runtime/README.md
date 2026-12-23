@@ -172,7 +172,7 @@ The runtime now has a first integrated 32-bit task-switch path:
 - Incoming hidden segment caches are installed as each selector validates, so a later data-selector fault retains the already validated incoming LDTR/CS/SS and earlier data caches for exception delivery in the new task context.
 - TSS busy-state updates preserve the rest of the descriptor access byte.
 
-The implementation is deliberately limited to 32-bit TSS descriptors. 16-bit TSS task switches, VM86 task state, task debug-trap delivery, full I/O permission bitmap enforcement, and independent QEMU/Bochs differential validation remain unsupported. The CPU's existing paging profile has no TLB; CR3 changes therefore take effect immediately in the current page walker.
+The implementation is deliberately limited to 32-bit TSS descriptors. 16-bit TSS task switches, VM86 task state, full DR6/DR7 debug-register semantics, I/O permission bitmap enforcement, and independent QEMU/Bochs differential validation remain unsupported. The incoming TSS T-bit now schedules a #DB after the task switch (and after any task-gate error code is pushed). The CPU's existing paging profile has no TLB; CR3 changes therefore take effect immediately in the current page walker.
 
 ### Task-switch validation status
 
