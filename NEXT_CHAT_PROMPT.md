@@ -9107,3 +9107,53 @@ Follow the user's verification workflow: do not run Cargo formatting, compilatio
 - Latest branch head: `57efb32469f38161d38658eed1653764ff1a592b`.
 
 Progress remains **54/86 (63%)** until the implementation is complete and the planned DeepSeek verification phase is done. No Cargo commands have been run. Keep constraints unchanged: only `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+
+## Incremental incoming 32-bit TSS field loading — 2026-12-23
+
+User clarified the validation workflow: do **not** run Cargo formatting, compilation, tests, or release builds until the implementation code is in place. Once implementation is complete, the user will use the free DeepSeek budget to run Cargo and report compiler/test issues for follow-up. Respect this explicitly; source inspection is allowed, but no Cargo commands or CI during this implementation phase.
+
+### Implementation change
+
+The previous `read_incoming_task_state32` called `read_task_state32`, which fetched the entire 104-byte TSS image into one buffer before changing any incoming register. That also read CR3 before incoming segment validation, even though the 80386 task-switch sequence loads the PDBR only after segment-register loading and does not load CR3 at all when paging is disabled.
+
+Refactored the incoming path:
+
+- Added field-width readers `read_incoming_tss_field32`, `read_incoming_tss_u16`, and `read_incoming_tss_u32`, preserving #PF from linear-memory reads and mapping descriptor/field-range failures to #TS(selector).
+- `read_incoming_task_state32` now reads the dynamic fields individually: EIP, EFLAGS, GPRs, then ES/CS/SS/DS/FS/GS and LDTR. Each successfully read value is immediately installed in CPU state / visible selector caches. A later field fault therefore retains earlier incoming register loads.
+- CR3 is read separately in `load_incoming_task_state32`, after incoming LDTR/segment validation, and only if CR0.PG is set. TSS.T is read after that and schedules the existing debug trap when set.
+- The pre-commit readability check still probes the CR3 field and final byte, matching the task-switch readability check; it does not load CR3.
+- Removed the now-obsolete whole-image `read_task_state32` helper from the incoming path. Outgoing saves remain dynamic-field-only and field-by-field.
+
+### Regression coverage added/updated (not executed)
+
+- Updated the direct incoming-state read test to assert dynamic fields are loaded while CR3 remains unread/unapplied.
+- Updated the busy-descriptor test for the new reason argument.
+- Added `incoming_tss_field_fault_preserves_earlier_register_loads`: constructs an incoming TSS beginning near a page boundary, maps only the first page, and checks that EIP/EFLAGS/EAX..EBP are installed before the ESI field read faults with #PF; ESI/EDI retain their outgoing values.
+
+### Commits
+
+- `1ac2057718a8967ab7f3d9d9b2fa8b122a1cb350` — incremental incoming TSS field reads and delayed CR3/T-bit reads.
+- `77b81816394f982538d11fcae8e8172102dea3a9` — updates incoming-state reader tests.
+- `8d56b2d5fde5c16271d79b779a7f529f7e19ff54` — partial-register-load fault test.
+- `81b04bfe69747cdd3cd1fa70c2e72ad7a1b50320` — README documents incremental loads and delayed CR3.
+- `1e855e1be7c6f8f99045e9a13be4bb92723c2c3a` — removes obsolete bulk incoming TSS reader.
+- `dc5eee7e1c90e2fb949161a85fd71626d9f45a16` — clarifies the incremental reader's fault semantics.
+
+### Source audit and fingerprints
+
+- `runtime/src/cpu.rs`: `f9140f0a39b0230a4ce155750cf9efc95c11d355` (778186 bytes; 17051 lines).
+- `runtime/src/task.rs`: `50e3aa05c9db3eb94acefe0a9024ab82df8da945`.
+- `runtime/README.md`: `aa9670501123a3b125bec9cb5107b1bbdd2a5d98`.
+- `NEXT_CHAT_PROMPT.md` before this append: `cb627329f952954ab92bdecc317652eb600b6357`.
+- The new test and all existing tests are unexecuted by design. No `cargo fmt`, `cargo check`, `cargo test`, release build, reference-vector run, QEMU/Bochs comparison, or CI was performed.
+
+### Remaining task-switch implementation gaps
+
+- 16-bit TSS task switching is still unsupported (descriptor kinds are decoded, but execution paths accept only 32-bit TSS descriptors). A complete implementation must support mixed 16/32-bit outgoing and incoming tasks, task-gate entry, far CALL/JMP, and NT IRET, including 16-bit TSS dynamic save/load, BUSY/backlink/NT effects, 16-bit EIP/FLAGS/register semantics, and null FS/GS behavior.
+- VM86 task/interrupt/IRET paths have source coverage but still need manual architecture audit and later DeepSeek compile/test feedback.
+- Incoming TSS reads are field-by-field, but exact Intel 80386 partial-state order and exception delivery at every field boundary still require manual reference/emulator review.
+- I/O map and debug-register support are implemented as documented subsets; check implicit memory paths and exact generation-specific behavior during the later validation phase.
+
+Tracked progress remains **54/86 (63%)**. Do not increase progress until implementation is complete and the user's DeepSeek validation pass has been run. Keep all guardrails: only `runtime/v0-bootstrap`; never modify `main`; preserve local changes/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
