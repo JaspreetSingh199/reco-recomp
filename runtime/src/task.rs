@@ -405,8 +405,6 @@ mod tests {
         assert!(iret.incoming_must_already_be_busy);
     }
 
-
-}
     #[test]
     fn incoming_task_state32_decodes_architectural_register_and_selector_offsets() {
         let mut raw = [0u8; TaskState32::BYTE_LEN];
@@ -460,4 +458,4 @@ mod tests {
         let task = TaskState32::from_slice(&raw).unwrap();
         assert_eq!(IncomingTaskState32::decode(&task).unwrap().ldtr, 3);
     }
-
+}
