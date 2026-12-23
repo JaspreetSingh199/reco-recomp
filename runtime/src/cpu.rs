@@ -10787,6 +10787,30 @@ mod tests {
     }
 
     #[test]
+    fn sixteen_bit_iret_restores_outer_sp_and_ss() {
+        let mut mapped = image(&[0x66, 0xcf]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x27 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec10, &[0xff,0xff,0,0,0,0x92,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec18, &[0xff,0xff,0,0,0,0xfa,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec20, &[0xff,0xff,0,0,0,0xf2,0xcf,0]).unwrap();
+        cpu.cs = SegmentCache { selector: 0x08, descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0x9a,0xcf,0]), valid: true };
+        cpu.ss = SegmentCache { selector: 0x10, descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0x92,0xcf,0]), valid: true };
+        cpu.push16(0x23).unwrap();
+        cpu.push16(0x9000).unwrap();
+        cpu.push16(0x0202).unwrap();
+        cpu.push16(0x1b).unwrap();
+        cpu.push16(0x1002).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cs.selector, 0x1b);
+        assert_eq!(cpu.ss.selector, 0x23);
+        assert_eq!(cpu.state.eip, 0x1002);
+        assert_eq!(cpu.state.esp & 0xffff, 0x9000);
+        assert_eq!(cpu.state.esp >> 16, 0x7fff);
+    }
+
+    #[test]
     fn ring3_iret_cannot_raise_iopl_or_enable_if() {
         let mut mapped = image(&[0xcf, 0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
