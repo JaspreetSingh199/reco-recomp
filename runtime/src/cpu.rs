@@ -1035,6 +1035,37 @@ impl Cpu {
         ]), address))
     }
 
+    /// Read the ring-specific ESPn/SSn pair from the active 32-bit TSS.
+    /// The caller must still validate the SS descriptor and preflight the
+    /// complete interrupt frame before changing architectural CPU state.
+    fn tss_privilege_stack(
+        &self,
+        mapped: &mut MappedImage,
+        target_cpl: u8,
+    ) -> Result<(u32, u16), String> {
+        if target_cpl > 2 {
+            return Err(format!("invalid TSS privilege stack level {target_cpl}"));
+        }
+        if !self.tr.valid {
+            return Err("privilege transition requires a valid task register (#TS)".into());
+        }
+        let esp_offset = 4u32 + u32::from(target_cpl) * 8;
+        let ss_offset = esp_offset + 4;
+        if self.tr.limit < ss_offset + 1 {
+            return Err(format!(
+                "active 32-bit TSS limit {:#x} does not cover ESP{target_cpl}/SS{target_cpl} (#TS)",
+                self.tr.limit
+            ));
+        }
+        let esp_address = self.tr.base.checked_add(esp_offset)
+            .ok_or("TSS ESP field address overflow")?;
+        let ss_address = self.tr.base.checked_add(ss_offset)
+            .ok_or("TSS SS field address overflow")?;
+        let esp = self.read_mem(mapped, esp_address, 4)?;
+        let ss = self.read_mem(mapped, ss_address, 2)? as u16;
+        Ok((esp, ss))
+    }
+
     fn load_ldtr(&mut self, selector: u16, mapped: &mut MappedImage) -> Result<(), String> {
         if selector & 0xfffc == 0 {
             self.ldtr = LocalDescriptorTableRegister::default();
@@ -10661,5 +10692,23 @@ mod tests {
         cpu.memory.map_stack_region(second, 0x2000).unwrap();
         cpu.memory.write_u32(second, 0x1234_5678).unwrap();
         assert_eq!(cpu.memory.read_u32(second).unwrap(), 0x1234_5678);
+    }
+
+    #[test]
+    fn tss_privilege_stack_reads_esp0_ss0_and_checks_limit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x18, base: 0x7fff_ed00, limit: 0x67, valid: true };
+        cpu.memory.write_u32(0x7fff_ed04, 0x7000_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed08, &0x20u16.to_le_bytes()).unwrap();
+        cpu.memory.write_u32(0x7fff_ed0c, 0x7100_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed10, &0x28u16.to_le_bytes()).unwrap();
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap(), (0x7000_4000, 0x20));
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 1).unwrap(), (0x7100_4000, 0x28));
+        assert!(cpu.tss_privilege_stack(&mut mapped, 3).is_err());
+        cpu.tr.limit = 0x09;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("does not cover"));
+        cpu.tr.valid = false;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("valid task register"));
     }
 }
