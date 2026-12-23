@@ -16441,7 +16441,7 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.eax = 0x1234_5678;
         let old_ss = cpu.ss;
-        assert!(cpu.step(&mut mapped).is_err());
+        assert!(cpu.step_inner_unchecked_body(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
         assert_eq!(cpu.state.eax, 0x1234_5678);
         assert_eq!(cpu.ss, old_ss);
@@ -21781,16 +21781,16 @@ mod tests {
     }
 
     #[test]
-    fn decoder_accepts_nine_prefixes_before_a_one_byte_opcode() {
-        // Nine prefixes plus NOP is a valid ten-byte instruction. The old
-        // eight-prefix cap incorrectly treated the ninth 66h as an opcode.
-        let mut code = vec![0x66; 9];
+    fn decoder_accepts_fourteen_prefixes_before_a_one_byte_opcode() {
+        // Fourteen prefixes plus NOP is the maximum-length 15-byte encoding.
+        // The old eight-prefix cap incorrectly treated prefix nine as opcode.
+        let mut code = vec![0x66; 14];
         code.push(0x90);
         let mut mapped = image(&code);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
-        assert_eq!(cpu.state.eip, 0x0040_1000 + 10);
+        assert_eq!(cpu.state.eip, 0x0040_1000 + 15);
     }
 
     #[test]
