@@ -5555,6 +5555,12 @@ impl Cpu {
                 "I/O permission check requires a valid TSS I/O-map base (#GP(0))",
             );
         }
+        if self.tr.kind != TssDescriptorKind::Busy32 {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(0),
+                "16-bit TSS has no I/O permission bitmap; privileged I/O is denied (#GP(0))",
+            );
+        }
         let iomap_address = self.tr.base.checked_add(102).ok_or_else(|| {
             self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
             "TSS I/O-map base address overflows (#GP(0))".to_string()
@@ -15242,6 +15248,25 @@ mod tests {
         assert_eq!(cpu.state.eip, handler);
         assert_eq!(cpu.debug_registers[6] & 1, 1);
         assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), return_eip);
+    }
+
+    #[test]
+    fn io_permission_denies_privileged_io_for_16_bit_tss_without_bitmap() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs.selector = 3; // CPL 3
+        cpu.state.eflags &= !(3 << 12); // IOPL 0
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: 0x7000_0000, limit: 0x2b,
+            kind: TssDescriptorKind::Busy16, valid: true,
+        };
+
+        assert!(cpu.check_io_permission32(&mut mapped, 0x80, 1).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+
+        cpu.state.eflags |= 3 << 12;
+        cpu.pending_guest_fault = None;
+        assert!(cpu.check_io_permission32(&mut mapped, 0x80, 1).is_ok());
     }
 
     #[test]
