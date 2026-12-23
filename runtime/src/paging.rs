@@ -27,7 +27,8 @@ pub(crate) trait PhysicalMemory {
     fn write_u32(&mut self, physical: u32, value: u32) -> Result<(), String>;
 }
 
-/// Translate a linear address through a 32-bit, non-PAE, 4 KiB page table.
+/// Translate a linear address through 32-bit non-PAE paging, including
+/// ordinary 4 KiB pages and CR4.PSE 4 MiB pages.
 ///
 /// CR0.PG=0 is identity translation. The non-PAE 4 MiB PSE format is
 /// supported when CR4.PSE is set; PAE remains rejected. Permission checks
@@ -43,9 +44,9 @@ pub(crate) fn translate<M: PhysicalMemory>(
     }
 
     let mut error = (if access.write { 1 << 1 } else { 0 }) | (if access.user { 1 << 2 } else { 0 });
-    // PAE changes the paging structure format and is unsupported. PSE
-    // itself is compatible with ordinary 4 KiB PDEs; a PS=1 PDE below is
-    // rejected because this walker does not implement 4 MiB pages.
+    // PAE changes the paging structure format and is unsupported.
+    // CR4.PSE is handled below for PS=1 4 MiB PDEs; it does not invalidate
+    // ordinary 4 KiB PDEs.
     if context.cr4 & (1 << 5) != 0 {
         return Err(PageFault { linear, error_code: error | 1 | (1 << 3) });
     }
