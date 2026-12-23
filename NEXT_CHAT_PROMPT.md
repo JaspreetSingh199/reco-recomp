@@ -8119,3 +8119,26 @@ VM86 entry/return remains explicitly unsupported. The runtime does not pretend t
 All new tests remain unexecuted. No formatting/build/test/emulator result is claimed. Progress remains 54/86 (63%) pending local verification. No CI; `main` untouched.
 
 Latest code head before this handoff append: `4d451b90df28df0e1c0593ebd1aaba9a17f51ce6`.
+
+
+## Typed protected-mode segment access across instruction/data paths — 2026-12-23
+
+Additional implementation:
+
+- `3c54e61d2137c13a1a4d9c67fdd8c47b3c4e17f1` — adds `SegmentCache::check_guest`, mapping invalid/null selectors, non-present data/stack segments, non-readable code, non-writable data, segment limits, expand-down limits and linear-address overflow to typed #GP/#NP/#SS.
+- `f8413d78d6e62af10d0b249c860f229700bd6fdb` — routes instruction fetch and ordinary effective/moffs data accesses through typed segment validation.
+- `e2b1f691d76a08fb30db8304c7759c18147caf50` — routes far CALL/JMP/RET target checks and string instruction source/destination accesses through typed validation; string source segment overrides now consistently select ES/CS/SS/DS/FS/GS.
+- `e1c8f425d6207c8b8aa77f4d45f2ce1257396559` — centralizes stack frame read/write segment checks through the same typed SS path.
+- `6e9529fdf9df741b10335fb7a62bd85cdf7c9198` — tests #NP on a non-present DS memory operand and #GP(0) on an instruction-fetch CS limit violation.
+- `07ff8452aa96c57a86be760ba8785e75deac617c` — tests typed #GP/#NP/#SS distinctions for null, non-present, read-only, execute-only and stack-limit segment access.
+- `2a33816913e15d3fc141c26c201e8bba5d83c3b4` — detects base+last-byte linear overflow for segment accesses and tests typed #GP(0).
+
+The source audit now shows only three production calls to the legacy string-returning `SegmentCache.check`, all in interrupt/IRET target-CS paths where the caller explicitly maps the error to #GP(0). Stack and data/fetch paths use typed checks. The direct `self.method(...)` scan remains clean.
+
+### Scope caveat
+
+This improves fault typing for the supported memory/fetch/string/control-transfer paths; it is not a complete segmentation conformance proof. Segment privilege-cache loading, expand-down boundaries, 16-bit address-size wrap, and all exception precedence combinations still need local test execution and independent reference checks.
+
+All tests remain unexecuted. Progress stays at 54/86 (63%). No CI; `main` untouched.
+
+Latest code head before this handoff append: `2a33816913e15d3fc141c26c201e8bba5d83c3b4`.
