@@ -10160,3 +10160,15 @@ Keep all existing guardrails: work only on `runtime/v0-bootstrap`; never touch `
 - `a527a7532f902ae923b94a9aa64cc148fe47138b` — updates `runtime/README.md` to include PUSHA/POPA coverage.
 
 These additions remain source-only and unvalidated. The PUSHA/POPA regression checks both register images and stack restoration; it has not been executed. Continue treating the Phase D instruction set as incomplete until unsupported opcodes and the execution trace are audited.
+
+
+### Continued Phase D implementation — BSF/BSR — 2026-12-23
+
+- `10f4857759bc5ce90790e37d312959036f8782bb` — implements 386 BSF and BSR (`0F BC` / `0F BD`) with 16-bit and 32-bit operand sizes. Nonzero sources set the destination to the least/most significant set-bit index and clear ZF; zero sources set ZF and leave the destination unchanged.
+- `1c484ad3f20a7ba562c360aa657d1bb4cf144c48` and `b3d21c51bd55360ea63a9f5d1470e72afd0c023f` — corrected the BSR index calculation to use the 32-bit leading-zero count consistently for both operand widths, then removed an unused width local.
+- `f9c6c1654e5580270e7693956c932b4cdd75f829` and `e5aacec5014e2d324d9cb0db93c37519ac7fafef` — extend the regression to cover 16-bit BSR and correct the instruction-stream length assertion.
+- `e0914f7c827207d8b775f36c5b9b22112155e791` — updates `runtime/README.md` to list BSF/BSR coverage.
+
+The new regression covers 32-bit BSF/BSR, 16-bit BSF/BSR, and the architectural zero-source behaviour (ZF set, destination preserved). It remains uncompiled/unexecuted under the active validation deferral.
+
+Current Phase D remains incomplete: additional instruction families and exact unsupported/invalid-encoding fault semantics remain to be audited. Phase C's complete exception fault-ordering matrix, E's independent emulator verification, and F's retail gameplay milestone remain open. No claim of validation or gameplay is made.
