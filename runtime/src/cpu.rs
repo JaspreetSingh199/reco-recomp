@@ -1211,7 +1211,7 @@ impl Cpu {
                 SegmentLoadKind::Stack,
             )?;
             let new_ss_selector = (new_ss_selector & !3) | u16::from(target_cpl);
-            let frame_words = 5 + usize::from(error_code.is_some());
+            let frame_words = 5 + if error_code.is_some() { 1 } else { 0 };
             let frame_bytes = frame_words.checked_mul(4).ok_or("interrupt frame size overflow")?;
             let new_stack_offset = new_esp.checked_sub(u32::try_from(frame_bytes).map_err(|_| "interrupt frame too large")?)
                 .ok_or("privilege-transition stack underflow (#SS)")?;
@@ -1230,7 +1230,7 @@ impl Cpu {
             self.ss = SegmentCache { selector: new_ss_selector, descriptor: stack_descriptor, valid: true };
             self.state.esp = new_stack_offset;
         } else {
-            let frame_words = 3 + usize::from(error_code.is_some());
+            let frame_words = 3 + if error_code.is_some() { 1 } else { 0 };
             let frame_bytes = frame_words.checked_mul(4).ok_or("interrupt frame size overflow")?;
             let new_stack_offset = old_esp.checked_sub(u32::try_from(frame_bytes).map_err(|_| "interrupt frame too large")?)
                 .ok_or("interrupt stack underflow (#SS)")?;
