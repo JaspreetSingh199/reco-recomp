@@ -140,3 +140,15 @@ Work from the existing implementation; do not rewrite the exception subsystem wh
 - Current honest source estimates remain C 90%, D 93%; validation deferred.
 - Remaining Phase D risk: full 15-byte accounting across opcode/ModR/M/SIB/displacement/immediate, full flag/partial-commit audit, and true extended-precision 80-bit x87 arithmetic and exception behavior. Remaining Phase C risk remains nested exception-delivery precedence and fault-injected descriptor/TSS/VM86 partial-commit coverage.
 
+
+
+## 2026-12-24 follow-up — full instruction-length accounting and fault-pair matrix
+
+- Latest implementation commits on `runtime/v0-bootstrap`:
+  - `d170c5df5d163b7fdea82f884215b3be97e8cc6b`: add an instruction-start scope to the CPU step and enforce the 15-byte limit in byte/word/dword instruction fetches. This now counts the full encoding through ModR/M, SIB, displacement and immediate fetches. Adds overlength displacement and immediate tests.
+  - `fb3fed995f4eddc42d5d5b8e56726b06def7a062`: add exhaustive pairwise checks across all modeled guest fault variants for the current #DF classification rule.
+- These changes do not close Phase C or D. Source estimates stay C 90%, D 93%; validation stays deferred / 0%.
+- No Cargo formatting, tests, build, CI, differential runner, or retail probe was run. Do not call the tests passing; they are unverified source additions.
+- Instruction-length caveat: EIP-relative wrap behavior and fault precedence when an overlength encoding also crosses an inaccessible page need independent 80386 review.
+- Next implementation focus: Phase C delivery fault-injection/partial-commit cases; Phase D flags and memory-fault partial commits. The f64-backed x87 state remains a distinct, substantial precision/rounding/exception workstream.
+

@@ -10725,3 +10725,20 @@ Guardrails: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/for
 - Validation remains deferred: no Cargo tests, formatting, build, differential runner, or retail probe. All newly added tests remain unverified.
 - Estimates remain C 90% source and D 93% source. This is targeted prefix/string correctness work, not completion of Phase C or D.
 
+
+
+## 2026-12-24 — Full instruction-length enforcement and C fault-pair matrix
+
+- Starting branch head: `fb3fed995f4eddc42d5d5b8e56726b06def7a062` on `runtime/v0-bootstrap`.
+- Phase D implementation in `runtime/src/cpu.rs` now tracks the current instruction's starting EIP around the complete decode/execute step. The shared instruction fetch helpers validate the total byte range, so the 15-byte architectural limit covers prefixes, opcode, ModR/M, SIB, displacement and immediate reads—not just the prefix train.
+- An overlong fetch raises typed `GuestFault::InvalidOpcode` (#UD) and leaves the architectural EIP at the faulting instruction start.
+- Added regressions for an overlong disp32 fetch and for an immediate that begins after the first 15 bytes. The existing 14-prefix + one-byte opcode test remains the exact 15-byte success boundary; the 15-prefix-only test remains the missing-opcode #UD case.
+- Phase C test coverage now enumerates every pair among the ten modeled `GuestFault` variants and checks the contributory/page-fault double-fault pairing rule, including benign and already-double-fault classes.
+- Commits:
+  - `d170c5df5d163b7fdea82f884215b3be97e8cc6b` — full instruction-length enforcement and regressions.
+  - `fb3fed995f4eddc42d5d5b8e56726b06def7a062` — exhaustive modeled fault-pair matrix test.
+- Validation remains deferred by instruction: no `cargo fmt`, `cargo test`, build, CI, differential runner, or retail probe was run. Treat all added tests and source changes as uncompiled and unverified.
+- Known limitation: the new length accounting uses the instruction's EIP-relative fetch addresses and deliberately rejects fetch-address wrap before the 15-byte check. Full 16-bit CS/IP wrap semantics and page-fault-versus-overlength precedence at boundary cases still need architectural review.
+- Progress estimates remain unchanged: C 90% source; D 93% source; validation 0%; E differential verification not started; F retail menu/gameplay not demonstrated. The new work is targeted coverage/correctness, not closure of either phase.
+- Next C work: fault injection at IDT gate reads, descriptor reads/writes, TSS stack reads and each frame write; assert architecturally committed partial state. Next D work: systematic flag/undefined-flag audit and memory-fault partial-commit vectors, followed by the separate true 80-bit x87 representation/rounding/exception workstream.
+
