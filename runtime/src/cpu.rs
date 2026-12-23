@@ -10,6 +10,7 @@ use super::{
         CRT_ENV_GUEST_ADDRESS, CRT_FMODE_GUEST_ADDRESS, CRT_WCMDLINE_GUEST_ADDRESS,
     },
     image::MappedImage,
+    paging::{self, PageAccess, PagingContext, PhysicalMemory},
     Pe,
 };
 use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
@@ -356,6 +357,30 @@ impl GuestMemory {
 
     fn write_u32(&mut self, address: u32, value: u32) -> Result<(), String> {
         self.write_slice(address, &value.to_le_bytes())
+    }
+}
+
+struct CpuPhysicalMemory<'a> {
+    guest: &'a mut GuestMemory,
+    mapped: &'a mut MappedImage,
+}
+
+impl PhysicalMemory for CpuPhysicalMemory<'_> {
+    fn read_u32(&mut self, physical: u32) -> Result<u32, String> {
+        if self.guest.contains(physical, 4) {
+            self.guest.read_u32(physical)
+        } else {
+            let bytes = self.mapped.read_va(physical, 4)?;
+            Ok(u32::from_le_bytes(bytes.try_into().expect("four-byte physical read")))
+        }
+    }
+
+    fn write_u32(&mut self, physical: u32, value: u32) -> Result<(), String> {
+        if self.guest.contains(physical, 4) {
+            self.guest.write_u32(physical, value)
+        } else {
+            self.mapped.write_va(physical, &value.to_le_bytes())
+        }
     }
 }
 
@@ -892,6 +917,7 @@ enum GuestFault {
     InvalidOpcode,
     GeneralProtection(u32),
     DeviceNotAvailable,
+    PageFault(u32),
 }
 impl GuestFault {
     fn vector(self) -> u8 {
@@ -899,6 +925,7 @@ impl GuestFault {
             Self::InvalidOpcode => 6,
             Self::GeneralProtection(_) => 13,
             Self::DeviceNotAvailable => 7,
+            Self::PageFault(_) => 14,
         }
     }
 
@@ -906,6 +933,7 @@ impl GuestFault {
         match self {
             Self::GeneralProtection(code) => Some(code),
             Self::InvalidOpcode | Self::DeviceNotAvailable => None,
+            Self::PageFault(code) => Some(code),
         }
     }
 }
@@ -1008,7 +1036,7 @@ impl Cpu {
     }
 
     fn read_selector_descriptor(
-        &self,
+        &mut self,
         selector: u16,
         mapped: &mut MappedImage,
     ) -> Result<(SegmentDescriptor, u32), String> {
@@ -1039,7 +1067,7 @@ impl Cpu {
     /// The caller must still validate the SS descriptor and preflight the
     /// complete interrupt frame before changing architectural CPU state.
     fn tss_privilege_stack(
-        &self,
+        &mut self,
         mapped: &mut MappedImage,
         target_cpl: u8,
     ) -> Result<(u32, u16), String> {
@@ -1286,22 +1314,25 @@ impl Cpu {
         }
     }
 
-    fn fetch_u8(&self, mapped: &MappedImage, address: u32) -> Result<u8, String> {
+    fn fetch_u8(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u8, String> {
         let linear = self.cs.check(address, 1, false, true)?;
-        Ok(mapped.read_executable_va(linear, 1)?[0])
+        let physical = self.translate_linear(mapped, linear, false, true)?;
+        Ok(mapped.read_executable_va(physical, 1)?[0])
     }
 
-    fn fetch_u32(&self, mapped: &MappedImage, address: u32) -> Result<u32, String> {
+    fn fetch_u32(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u32, String> {
         let linear = self.cs.check(address, 4, false, true)?;
-        let bytes = mapped.read_executable_va(linear, 4)?;
+        let physical = self.translate_linear(mapped, linear, false, true)?;
+        let bytes = mapped.read_executable_va(physical, 4)?;
         Ok(u32::from_le_bytes(
             bytes.try_into().expect("four-byte instruction read"),
         ))
     }
 
-    fn fetch_u16(&self, mapped: &MappedImage, address: u32) -> Result<u16, String> {
+    fn fetch_u16(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u16, String> {
         let linear = self.cs.check(address, 2, false, true)?;
-        let bytes = mapped.read_executable_va(linear, 2)?;
+        let physical = self.translate_linear(mapped, linear, false, true)?;
+        let bytes = mapped.read_executable_va(physical, 2)?;
         Ok(u16::from_le_bytes(
             bytes.try_into().expect("two-byte instruction read"),
         ))
@@ -1752,13 +1783,52 @@ impl Cpu {
         }
     }
 
-    fn read_mem(&self, mapped: &MappedImage, address: u32, width: usize) -> Result<u32, String> {
+    fn translate_linear(
+        &mut self,
+        mapped: &mut MappedImage,
+        linear: u32,
+        write: bool,
+        execute: bool,
+    ) -> Result<u32, String> {
+        if self.cr0 & (1 << 31) == 0 {
+            return Ok(linear);
+        }
+        let context = PagingContext {
+            cr0: self.cr0,
+            cr3: self.cr3,
+            cr4: self.cr4,
+            cpl: (self.cs.selector & 3) as u8,
+        };
+        let result = {
+            let mut physical = CpuPhysicalMemory { guest: &mut self.memory, mapped };
+            paging::translate(
+                &mut physical,
+                context,
+                linear,
+                PageAccess { write, user: context.cpl == 3 || execute && context.cpl == 3 },
+            )
+        };
+        match result {
+            Ok(physical) => Ok(physical),
+            Err(fault) => {
+                self.cr2 = fault.linear;
+                self.pending_guest_fault = Some(GuestFault::PageFault(fault.error_code));
+                Err(format!(
+                    "guest linear page fault at {:#010x} (error {:#x}, #PF)",
+                    fault.linear, fault.error_code
+                ))
+            }
+        }
+    }
+
+    fn read_mem(&mut self, mapped: &mut MappedImage, address: u32, width: usize) -> Result<u32, String> {
+        let physical = self.translate_linear(mapped, address, false, false)?;
         let mut buf = [0u8; 4];
-        if self.memory.contains(address, width) {
-            let slice = self.memory.read_slice(address, width)?;
+        if self.memory.contains(physical, width) {
+            let slice = self.memory.read_slice(physical, width)?;
             buf[..width].copy_from_slice(slice);
         } else {
-            let slice = mapped.read_va(address, width).map_err(|error| {
+            let slice = mapped.read_va(physical, width).map_err(|error| {
                 format!(
                     "guest data read failed: EIP={:#010x}, address={:#010x}, width={:#x}, ESP={:#010x}, EBP={:#010x}, EAX={:#010x}, EBX={:#010x}, ECX={:#010x}, EDX={:#010x}, ESI={:#010x}, EDI={:#010x}: {}",
                     self.state.eip,
@@ -1787,15 +1857,16 @@ impl Cpu {
         width: usize,
         value: u32,
     ) -> Result<(), String> {
+        let physical = self.translate_linear(mapped, address, true, false)?;
         let bytes = value.to_le_bytes();
-        if self.memory.contains(address, width) {
-            self.memory.write_slice(address, &bytes[..width])
+        if self.memory.contains(physical, width) {
+            self.memory.write_slice(physical, &bytes[..width])
         } else {
-            mapped.write_va(address, &bytes[..width])
+            mapped.write_va(physical, &bytes[..width])
         }
     }
 
-    fn decode_modrm(&self, mapped: &MappedImage, start: u32, address_override: bool) -> Result<DecodedRm, String> {
+    fn decode_modrm(&mut self, mapped: &mut MappedImage, start: u32, address_override: bool) -> Result<DecodedRm, String> {
         let mut cursor = start;
         let modrm = self.fetch_u8(mapped, cursor)?;
         cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
