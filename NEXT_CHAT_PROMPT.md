@@ -9805,3 +9805,19 @@ Additional source-only commits:
 - Validation: **not started**; these are not passing-test claims. Do not run Cargo commands until implementation freeze and the planned DeepSeek validation loop.
 
 Latest source additions remain uncompiled/unexecuted. Continue with one bounded A task and one bounded B task per iteration, preserving all branch, no-CI, and retail-data constraints.
+
+
+## Parallel Phase A/B continuation — NT IRET BUSY ordering and instruction-fetch #PF — 2026-12-23
+
+Additional source-only commits:
+
+- `985e41dfec3d3be284468ae3cd506823617b2e86` — A6: `nt_iret_outgoing_busy_mismatch_faults_before_return_task_commit`. Verifies nested-task IRET rejects a stale outgoing descriptor whose GDT type no longer matches Busy32 before the backlink task, TR, or CR0.TS is committed; outgoing task-state save remains visible in the architecturally earlier phase.
+- `b323a53a6d4339fc5ebe8033b916b646b1fa5267` — B5: `instruction_fetch_page_fault_uses_read_error_code_and_faulting_eip`. Executes from a non-present paged instruction page, verifies CR2, #PF error code 0 (386 has no instruction-fetch error bit), and saved EIP equal to the faulting instruction address.
+
+Phase A now has explicit BUSY preflight regression coverage for both JMP and NT-IRET paths, plus VM86 TSS.T debug-trap delivery. Phase B now has both data-access and instruction-fetch page-fault delivery, as well as a real nested #PF-to-#DF escalation test.
+
+Current estimate (source implementation + targeted regression coverage):
+- Phase A: **92%** — remaining work is a final review of task-return partial commits and any uncovered mixed-width direction/fault cases.
+- Phase B: **100%** — source coverage now includes walker semantics, end-to-end data and instruction-fetch #PF, #DF escalation, task-switch CR3, and cross-page dword success/failure atomicity.
+- Combined A+B: **96%** (equal weighting, rounded).
+- Validation: **0% / not started**. Do not interpret implementation coverage as test pass rate; all new tests remain unexecuted pending implementation freeze and DeepSeek validation.
