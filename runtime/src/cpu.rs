@@ -1128,6 +1128,10 @@ struct Cpu {
     fs: SegmentCache,
     gs: SegmentCache,
     active_segment_override: Option<u8>,
+    /// Start EIP of the instruction currently being decoded/executed. Fetch
+    /// helpers use this to enforce the architectural 15-byte instruction cap
+    /// across prefixes, opcode, ModR/M, SIB, displacement and immediates.
+    instruction_start: Option<u32>,
     tsc: u64,
     pub instructions_executed: usize,
 }
@@ -1179,6 +1183,7 @@ impl Cpu {
             },
             gs: SegmentCache::flat_data(0x38),
             active_segment_override: None,
+            instruction_start: None,
             tsc: 0,
             instructions_executed: 0,
         })
@@ -3317,18 +3322,44 @@ impl Cpu {
         self.validate_executable_va(mapped, linear)
     }
 
+    fn validate_instruction_fetch_length(&mut self, address: u32, width: usize) -> Result<(), String> {
+        let Some(start) = self.instruction_start else {
+            return Ok(());
+        };
+        let Some(offset) = address.checked_sub(start) else {
+            return self.raise_guest_fault(
+                GuestFault::InvalidOpcode,
+                format!("instruction fetch wrapped before its start at {start:#010x} (#UD)"),
+            );
+        };
+        let end = usize::try_from(offset)
+            .ok()
+            .and_then(|offset| offset.checked_add(width))
+            .ok_or("instruction length accounting overflow")?;
+        if end > 15 {
+            return self.raise_guest_fault(
+                GuestFault::InvalidOpcode,
+                format!("instruction at {start:#010x} exceeds the 15-byte x86 limit (#UD)"),
+            );
+        }
+        Ok(())
+    }
+
     fn fetch_u8(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u8, String> {
+        self.validate_instruction_fetch_length(address, 1)?;
         let linear = self.check_segment_access(self.cs, address, 1, false, true, false)?;
         Ok(self.read_linear_bytes(mapped, linear, 1, true)?[0])
     }
 
     fn fetch_u32(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u32, String> {
+        self.validate_instruction_fetch_length(address, 4)?;
         let linear = self.check_segment_access(self.cs, address, 4, false, true, false)?;
         let bytes = self.read_linear_bytes(mapped, linear, 4, true)?;
         Ok(u32::from_le_bytes(bytes.try_into().expect("four-byte instruction read")))
     }
 
     fn fetch_u16(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u16, String> {
+        self.validate_instruction_fetch_length(address, 2)?;
         let linear = self.check_segment_access(self.cs, address, 2, false, true, false)?;
         let bytes = self.read_linear_bytes(mapped, linear, 2, true)?;
         Ok(u16::from_le_bytes(bytes.try_into().expect("two-byte instruction read")))
@@ -6186,7 +6217,9 @@ impl Cpu {
     ) -> Result<Option<StopReason>, String> {
         self.debug_access_active = true;
         self.pending_data_debug_hits = 0;
+        self.instruction_start = Some(self.state.eip);
         let result = self.step_inner_unchecked_body(mapped, dispatch);
+        self.instruction_start = None;
         self.debug_access_active = false;
         if result.is_ok() && self.pending_data_debug_hits != 0 {
             self.debug_registers[6] |= u32::from(self.pending_data_debug_hits);
@@ -26441,6 +26474,29 @@ mod tests {
         assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x8b]);
         assert_eq!(cpu.memory.read_slice(backlink_base, 2).unwrap(), &0x30u16.to_le_bytes());
         assert_ne!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), &[0xa5; TaskState32::BYTE_LEN]);
+    }
+
+    #[test]
+    fn decoder_enforces_fifteen_byte_limit_through_displacement_and_immediate() {
+        // Ten prefixes + opcode + ModR/M + disp32 = 16 bytes. The
+        // displacement fetch itself must raise #UD rather than overrun.
+        let mut displacement_code = vec![0x66; 10];
+        displacement_code.extend_from_slice(&[0x81, 0x05, 0, 0, 0, 0]);
+        let mut mapped = image(&displacement_code);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+
+        // Nine prefixes + opcode + ModR/M + disp32 consume exactly 15 bytes;
+        // the following immediate is byte 16 and must also be rejected.
+        let mut immediate_code = vec![0x66; 9];
+        immediate_code.extend_from_slice(&[0x81, 0x05, 0, 0, 0, 0, 1, 0]);
+        let mut mapped = image(&immediate_code);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
+        assert_eq!(cpu.state.eip, 0x0040_1000);
     }
 
     #[test]
