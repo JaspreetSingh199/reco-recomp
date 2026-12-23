@@ -990,7 +990,8 @@ impl Cpu {
             idtr: DescriptorTableRegister::default(),
             ldtr: LocalDescriptorTableRegister::default(),
             tr: TaskRegister::default(),
-            cr0: 0x8000_0011,
+            // Enter protected mode with paging disabled; CR3 is not initialized yet.
+            cr0: 0x0000_0011,
             cr2: 0,
             cr3: 0,
             cr4: 0,
@@ -10388,6 +10389,27 @@ mod tests {
         let before = cpu.cr0;
         assert!(cpu.step(&mut mapped).unwrap_err().contains("page-table walker"));
         assert_eq!(cpu.cr0, before);
+    }
+
+    #[test]
+    fn paging_translation_is_used_by_cpu_and_sets_cr2_on_fault() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x4000).unwrap();
+        let linear = 0x0040_1234;
+        let pde = 0x1000 + ((linear >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((linear >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2007).unwrap();
+        cpu.memory.write_u32(pte, 0x3007).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        assert_eq!(cpu.translate_linear(&mut mapped, linear, false, false).unwrap(), 0x3234);
+        cpu.memory.write_u32(0x3234, 0xfeed_beef).unwrap();
+        assert_eq!(cpu.read_mem(&mut mapped, linear, 4).unwrap(), 0xfeed_beef);
+        cpu.memory.write_u32(pte, 0x3006).unwrap();
+        assert!(cpu.translate_linear(&mut mapped, linear, false, false).is_err());
+        assert_eq!(cpu.cr2, linear);
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
     }
 
     #[test]
