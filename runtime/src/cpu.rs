@@ -1716,6 +1716,14 @@ impl Cpu {
         })
     }
 
+    fn commit_outgoing_task_state32(
+        &mut self,
+        mapped: &mut MappedImage,
+        plan: &TaskSwitchPlan32,
+    ) -> Result<(), String> {
+        self.write_task_state32(mapped, plan.outgoing_descriptor, &plan.outgoing_state)
+    }
+
     fn save_current_task_state32(&mut self, mapped: &mut MappedImage) -> Result<(), String> {
         let (descriptor, task) = self.stage_current_task_state32(mapped, self.state.eip)?;
         self.write_task_state32(mapped, descriptor, &task)
@@ -13709,6 +13717,29 @@ mod tests {
         assert_eq!(plan.outgoing_state.u32_at(32).unwrap(), 0x0040_1005);
         assert_eq!(plan.outgoing_state.u32_at(40).unwrap(), 0x1234_5678);
         assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+
+    #[test]
+    fn task_switch_outgoing_commit_writes_the_staged_post_instruction_state() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let target = TssDescriptor {
+            selector: 0x30, base: 0x7100_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Jump, 0x0040_1005).unwrap();
+        cpu.commit_outgoing_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 40).unwrap(), 0x1234_5678);
         assert_eq!(cpu.state.eip, 0x0040_1000);
         assert_eq!(cpu.tr.selector, 0x28);
     }
