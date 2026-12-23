@@ -7856,3 +7856,28 @@ Static scan now finds only one remaining `memory.stack_base` reference in the CP
 All tests remain unexecuted; the above are source-level changes and committed tests only. Progress remains 54/86 (63%) pending a real local build/test. No CI; `main` untouched.
 
 Latest code branch head before this docs append: `ed9af2cfeb8f9b074b2325e5422cc6d53ba8317c` on `runtime/v0-bootstrap`.
+
+
+## SS.B stack-address-size handling — 2026-12-23
+
+Continued the mixed stack-size work noted in the earlier handoff:
+
+- `30dbcc568aa7fc98ed5f02974d287cfb45379cd0` — adds SS.B-aware stack offset and pointer arithmetic to push/pop helpers. A 16-bit stack uses SP and preserves the upper ESP half; a 32-bit stack uses full ESP.
+- `4aee6dc03a2f2d0b6fddc3b171d57372a055e638` — applies the same stack-size helpers to PUSHA16 and provider callback frame setup, and refactors the helper so privilege-transition stacks can use their own SS descriptor's B bit.
+- `6d469ceaa8a6876d21cec64d59b25f770da2732b` — fixes privilege-gate stack construction to create/use the TSS-provided SS cache before checking the frame; applies SS.B to new ring-stack pointer subtraction.
+- `0261e46c9cbb44e870ecc097c01ecc732cb8ef8c` — applies SS.B-aware stack offsets to same-level interrupt frames and 16-/32-bit IRET frame reads and same-level ESP restoration.
+- `fa617758d570e0767f6f51d7965907dab77d0dcf` — applies SS.B to outer IRET destination-stack validation and MSVCRT EH frame checks.
+- `e3e49ee780b6f80d469f03b6043fb1c807187fdc` and `426a7039893c1e7c1a7509130a01a6eb358bc1d1` — add/correct tests for 16-bit SS push/pop with upper ESP preservation and SP wrap from 0000h to FFFCh.
+- `7936e9b183c7ed0e5a6598cc3092e6cbefb120a1` — extends the ring-3 to ring-0 privilege-transition test to use a 16-bit ring-0 SS, preserve upper ESP during stack switch, and return through outer IRET.
+
+### SS.B coverage and limitations
+
+The CPU stack helpers, same-level interrupt frame construction, IRET frame reads, privilege-transition stack pointer calculation, PUSHA16, callback frame setup and EH frame checks now consult the active SS descriptor's B bit. The new test covers a ring-0 16-bit stack through interrupt entry and outer IRET, in addition to push/pop.
+
+This is not yet a complete mixed-size stack implementation. In particular, callback-frame bulk writes and interrupt-frame bulk writes currently require the full frame to fit contiguously within the selected stack segment; a frame that wraps across the 16-bit SP boundary is rejected rather than emitted as multiple wrapped writes. Mixed 16-bit/32-bit stack transitions and all corner cases around stack-limit wrap still need independent reference validation.
+
+The latest source audit finds no production references to the original bootstrap stack allocation; the remaining `memory.stack_base` use is in a test. No unresolved direct `self.method(...)` call names were found in the CPU module. This is static inspection only.
+
+All tests remain unexecuted. Keep progress at 54/86 (63%) pending a local format/test/build. No CI; `main` untouched.
+
+Latest code branch head before this docs append: `7936e9b183c7ed0e5a6598cc3092e6cbefb120a1` on `runtime/v0-bootstrap`.
