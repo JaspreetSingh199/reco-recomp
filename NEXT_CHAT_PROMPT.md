@@ -8073,3 +8073,26 @@ Latest commits after the preceding handoff append:
 - Do not raise the 54/86 (63%) progress ledger until the user can run local verification. No CI; `main` untouched.
 
 Latest branch head: `e99714966557e09368f8b250a383e7256b240af0` on `runtime/v0-bootstrap`.
+
+
+## IRET and interrupt flag/selector hardening — 2026-12-23
+
+Additional source work after the #DF checkpoint:
+
+- `3ff2a95c99ced4647ee5f29363f3c569e7ecccb3` — clears TF, NT and RF on interrupt/trap entry; rejects VM86 interrupt entry explicitly until its extra segment frame is supported; rejects IRET with NT=1 rather than misinterpreting a nested-task return as an ordinary stack return.
+- `6959e36b4d1005ce2021185f65d672d237f34cfe` — fixes a borrow issue in the VM86 fail-closed test.
+- `5127d9d2eacf92f444858bc78100e50ef1f8bc24` — tests that IRET with NT=1 fails closed without changing CPU state.
+- `2fd19f162fd1e56769bb464d161e6f8e6e22b48f` — validates the raw SS selector RPL on both 16-bit and 32-bit outer IRET paths instead of normalizing it before validation.
+- `e0138aec3b885902dacc7aebe08fde9826732261` — types IRET selector/descriptor faults as #GP/#NP/#SS, preserves more specific page faults, and removes premature stack-pointer memory validation from outer IRET (loading SS:ESP does not itself dereference the destination stack).
+- `212f2b82639e23abe4b9791be6c6ecf29370273e` — tests an outer IRET with mismatched SS RPL, expecting #GP(selector) and no architectural state change.
+
+### Explicit unsupported modes
+
+- VM86 interrupt entry is currently rejected as a host/runtime unsupported-mode error; the VM86-specific ES/DS/FS/GS stack frame and segment-cache transition are not implemented.
+- IRET with NT=1 is rejected as an unsupported hardware task return. Backlink TSS validation, task-state restore, and busy-bit transitions are not implemented.
+- Interrupt/trap entry clears TF, NT and RF. Interrupt gates additionally clear IF; trap gates preserve IF.
+- Both 16-bit and 32-bit outer IRET now validate the SS selector exactly as supplied, including RPL. The destination ESP/SP value is loaded without prematurely touching destination stack memory.
+
+Tests are source-level only and unexecuted. Progress remains 54/86 (63%) until local verification. No CI; `main` untouched.
+
+Latest code head before this handoff append: `212f2b82639e23abe4b9791be6c6ecf29370273e`.
