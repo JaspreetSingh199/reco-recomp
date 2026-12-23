@@ -599,6 +599,7 @@ struct TaskRegister {
     selector: u16,
     base: u32,
     limit: u32,
+    kind: TssDescriptorKind,
     valid: bool,
 }
 
@@ -1488,9 +1489,8 @@ impl Cpu {
         })
     }
 
-    /// Read the ring-specific ESPn/SSn pair from the active 32-bit TSS.
-    /// The caller must still validate the SS descriptor and preflight the
-    /// complete interrupt frame before changing architectural CPU state.
+    /// Read the ring-specific stack pair from the active 16-bit or 32-bit TSS.
+    /// The caller still validates SS and preflights the complete frame.
     fn tss_privilege_stack(
         &mut self,
         mapped: &mut MappedImage,
@@ -1502,6 +1502,32 @@ impl Cpu {
         if !self.tr.valid {
             self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)));
             return Err("privilege transition requires a valid task register (#TS)".into());
+        }
+        if matches!(self.tr.kind, TssDescriptorKind::Busy16 | TssDescriptorKind::Available16) {
+            let sp_offset = 2u32 + u32::from(target_cpl) * 4;
+            let ss_offset = sp_offset + 2;
+            if self.tr.limit < ss_offset + 1 {
+                self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)));
+                return Err(format!(
+                    "active 16-bit TSS limit {:#x} does not cover SP{target_cpl}/SS{target_cpl} (#TS)",
+                    self.tr.limit
+                ));
+            }
+            let sp_address = self.tr.base.checked_add(sp_offset).ok_or_else(|| {
+                self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)));
+                "TSS SP field address overflow (#TS)".to_string()
+            })?;
+            let ss_address = self.tr.base.checked_add(ss_offset).ok_or_else(|| {
+                self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)));
+                "TSS SS field address overflow (#TS)".to_string()
+            })?;
+            let sp = self.read_system_mem(mapped, sp_address, 2)? as u16;
+            let ss = self.read_system_mem(mapped, ss_address, 2)? as u16;
+            return Ok((u32::from(sp), ss));
+        }
+        if self.tr.kind != TssDescriptorKind::Busy32 {
+            self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)));
+            return Err("active task register does not reference a busy TSS (#TS)".into());
         }
         let esp_offset = 4u32 + u32::from(target_cpl) * 8;
         let ss_offset = esp_offset + 4;
@@ -2204,6 +2230,11 @@ impl Cpu {
             selector: plan.incoming_descriptor.selector,
             base: plan.incoming_descriptor.base,
             limit: plan.incoming_descriptor.limit,
+            kind: match plan.incoming_descriptor.kind {
+                TssDescriptorKind::Available16 => TssDescriptorKind::Busy16,
+                TssDescriptorKind::Available32 => TssDescriptorKind::Busy32,
+                other => other,
+            },
             valid: true,
         };
         self.cr0 |= 1 << 3; // CR0.TS: task switched.
@@ -2465,7 +2496,7 @@ impl Cpu {
             selector,
             base: descriptor.base,
             limit: descriptor.effective_limit,
-            valid: true,
+            kind: TssDescriptorKind::Busy32, valid: true,
         };
         Ok(())
     }
@@ -12866,7 +12897,7 @@ mod tests {
     fn str_stores_task_register_selector() {
         let mut mapped = image(&[0x0f, 0x00, 0xc0]); // str ax
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.tr = TaskRegister { selector: 0x28, base: 0, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: 0, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eax as u16, 0x28);
     }
@@ -13491,7 +13522,7 @@ mod tests {
         cpu.ss = SegmentCache { selector: 0x23, descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xf2,0xcf,0]), valid: true };
         let ring0_stack = 0x7000_0000;
         cpu.memory.map_stack_region(ring0_stack, 0x4000).unwrap();
-        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.memory.write_u32(0x7fff_eb04, ring0_stack + 0x4000).unwrap();
         cpu.memory.write_slice(0x7fff_eb08, &0x10u16.to_le_bytes()).unwrap();
         let target = mapped.entrypoint_va;
@@ -13519,7 +13550,7 @@ mod tests {
         cpu.ss = SegmentCache { selector: 0x23, descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xf2,0xcf,0]), valid: true };
         let ring0_stack = 0x7000_0000;
         cpu.memory.map_stack_region(ring0_stack, 0x4000).unwrap();
-        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.memory.write_u32(0x7fff_eb04, ring0_stack + 0x4000).unwrap();
         cpu.memory.write_slice(0x7fff_eb08, &0x13u16.to_le_bytes()).unwrap(); // SS0 with invalid RPL=3.
         let target = mapped.entrypoint_va;
@@ -13545,7 +13576,7 @@ mod tests {
         cpu.ss = SegmentCache { selector: 0x23, descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xf2,0xcf,0]), valid: true };
         let ring0_stack = 0x7000_0000;
         cpu.memory.map_stack_region(ring0_stack, 0x4000).unwrap();
-        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.memory.write_u32(0x7fff_eb04, ring0_stack + 0x4000).unwrap();
         cpu.memory.write_slice(0x7fff_eb08, &0u16.to_le_bytes()).unwrap();
         let target = mapped.entrypoint_va;
@@ -13682,7 +13713,7 @@ mod tests {
         tss[4..8].copy_from_slice(&0x7fff_ef00u32.to_le_bytes());
         tss[8..10].copy_from_slice(&0x10u16.to_le_bytes());
         cpu.memory.write_slice(tss_base, &tss).unwrap();
-        cpu.tr = TaskRegister { selector: 0x20, base: tss_base, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x20, base: tss_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
 
         let mut gdt = [0u8; 24];
         gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
@@ -13785,7 +13816,7 @@ mod tests {
         cpu.state.eflags = 0x202;
         let ring0_stack = 0x7000_0000;
         cpu.memory.map_stack_region(ring0_stack, 0x4000).unwrap();
-        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.memory.write_u32(0x7fff_eb04, ring0_stack + 0x4000).unwrap();
         cpu.memory.write_slice(0x7fff_eb08, &0x10u16.to_le_bytes()).unwrap();
         let target = mapped.entrypoint_va + 2;
@@ -14017,7 +14048,7 @@ mod tests {
         cpu.ss = SegmentCache { selector: 0x23, descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xf2,0xcf,0]), valid: true };
         let ring0_stack = 0x7000_0000;
         cpu.memory.map_stack_region(ring0_stack, 0x10000).unwrap();
-        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.memory.write_u32(0x7fff_eb04, 0x1234_0008).unwrap();
         cpu.memory.write_slice(0x7fff_eb08, &0x10u16.to_le_bytes()).unwrap();
         let target = mapped.entrypoint_va;
@@ -14578,7 +14609,7 @@ mod tests {
         new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
         cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
         cpu.memory.write_slice(0x7fff_ed18, &[0, 0, 0x18, 0, 0, 0x85, 0, 0]).unwrap();
-        cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
 
         let old_return_eip = mapped.entrypoint_va + 1;
         cpu.deliver_software_interrupt(&mut mapped, 3, old_return_eip, true, None).unwrap();
@@ -14641,7 +14672,7 @@ mod tests {
             }
             new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
             cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
-            cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+            cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
 
             assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
             assert_eq!(cpu.tr.selector, 0x18);
@@ -14698,7 +14729,7 @@ mod tests {
             }
             new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
             cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
-            cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+            cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
 
             assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
             assert_eq!(cpu.tr.selector, 0x18);
@@ -14813,7 +14844,7 @@ mod tests {
         new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
         cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
         cpu.memory.write_slice(0x7fff_ed18, &[0, 0, 0x18, 0, 0, 0x85, 0, 0]).unwrap();
-        cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
 
         let return_eip = mapped.entrypoint_va;
         cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, Some(0xdead_beef)).unwrap();
@@ -15181,7 +15212,7 @@ mod tests {
         cpu.memory.write_slice(tss_base, &[0; 0x100]).unwrap();
         cpu.memory.write_slice(tss_base + 102, &104u16.to_le_bytes()).unwrap();
         cpu.memory.write_slice(tss_base + 120, &[0x01]).unwrap(); // port 0x80 denied
-        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0xff, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0xff, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.cs.selector = 0x1b; // CPL3, IOPL0.
 
         assert!(cpu.check_io_permission32(&mut mapped, 0x80, 1).is_err());
@@ -15199,7 +15230,7 @@ mod tests {
         cpu.memory.write_slice(tss_base, &[0; 0x100]).unwrap();
         cpu.memory.write_slice(tss_base + 102, &104u16.to_le_bytes()).unwrap();
         cpu.memory.write_slice(tss_base + 121, &[0x01]).unwrap(); // port 0x88 denied
-        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0xff, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0xff, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.cs.selector = 0x1b;
 
         assert!(cpu.check_io_permission32(&mut mapped, 0x87, 2).is_err());
@@ -15225,7 +15256,7 @@ mod tests {
         cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
         cpu.memory.write_slice(tss_base, &[0; 0x100]).unwrap();
         cpu.memory.write_slice(tss_base + 102, &104u16.to_le_bytes()).unwrap();
-        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 119, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 119, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.cs.selector = 0x1b;
 
         assert!(cpu.check_io_permission32(&mut mapped, 0x80, 1).is_err());
@@ -15428,7 +15459,7 @@ mod tests {
         new_tss[100] = 1; // TSS.T: request a task-switch debug trap.
         new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
         cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
-        cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
 
         let return_eip = mapped.entrypoint_va;
         cpu.deliver_software_interrupt(
@@ -16047,7 +16078,7 @@ mod tests {
         cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
         cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
         cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
-        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.state.eip = 0x0040_1000;
         cpu.state.eax = 0x1234_5678;
         let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
@@ -16110,7 +16141,7 @@ mod tests {
         incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
         cpu.memory.write_slice(incoming_base, &incoming).unwrap();
 
-        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.debug_registers[7] = 0x0000_07ff;
         let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
         let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
@@ -16150,7 +16181,7 @@ mod tests {
         cpu.memory.write_slice(gdt_base, &gdt).unwrap();
         cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
         cpu.memory.write_slice(incoming_base, &[0x5a; TaskState32::BYTE_LEN]).unwrap();
-        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.state.eip = 0x0040_1000;
         let incoming = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
         let plan = cpu.prepare_task_switch32(&mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005).unwrap();
@@ -16187,7 +16218,7 @@ mod tests {
             cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
             cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
             cpu.memory.write_slice(incoming_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
-            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
             let target = TssDescriptor {
                 selector: 0x30, base: incoming_base, limit: 0x67,
                 dpl: 0, present: true,
@@ -16240,7 +16271,7 @@ mod tests {
             cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
             cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
             cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
-            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
             let incoming = TssDescriptor::from_fields(
                 0x30, incoming_base, 0x67, incoming_initial,
             ).unwrap();
@@ -16329,7 +16360,7 @@ mod tests {
         cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
         cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
         cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
-        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.state.eip = 0x0040_1000;
         cpu.state.eax = 0x1234_5678;
         let target = TssDescriptor {
@@ -16358,7 +16389,7 @@ mod tests {
         let outgoing_tss = 0x0080_0000;
         cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
         cpu.tr = TaskRegister {
-            selector: 0x28, base: outgoing_tss, limit: 0x67, valid: true,
+            selector: 0x28, base: outgoing_tss, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true,
         };
         cpu.state.eip = 0x0040_1000;
         cpu.state.eax = 0x1234_5678;
@@ -16428,7 +16459,7 @@ mod tests {
         incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
         cpu.memory.write_slice(0x4000, &incoming).unwrap();
         cpu.tr = TaskRegister {
-            selector: 0x28, base: outgoing_base, limit: 0x67, valid: true,
+            selector: 0x28, base: outgoing_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true,
         };
         cpu.state.eip = 0x0040_1000;
         let old_cr0 = cpu.cr0;
@@ -16458,7 +16489,7 @@ mod tests {
         cpu.cr0 |= 1 << 31;
         let outgoing_base = 0x0080_0fc0;
         cpu.tr = TaskRegister {
-            selector: 0x28, base: outgoing_base, limit: 0x67, valid: true,
+            selector: 0x28, base: outgoing_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true,
         };
         cpu.state.eip = 0x0040_1000;
         cpu.state.eflags = 0x202;
@@ -16494,7 +16525,7 @@ mod tests {
         let outgoing_base = 0x7000_0000;
         cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
         cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
-        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
         let base = TssDescriptor {
             selector: 0x30, base: 0x7100_0000, limit: 0x67,
@@ -16528,7 +16559,7 @@ mod tests {
         let tss_base = 0x7000_0000;
         cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
         cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
-        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.cr3 = 0x1234_5000;
         cpu.state.eip = 0x0040_1000;
         cpu.state.eax = 0x1111_2222;
@@ -16549,7 +16580,7 @@ mod tests {
         let tss_base = 0x7000_0000;
         cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
         cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
-        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.cr3 = 0x1234_5000;
         cpu.state.eip = 0x0040_1234;
         cpu.state.eflags = 0x0000_0246;
@@ -16713,7 +16744,7 @@ mod tests {
         incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
         cpu.memory.write_slice(incoming_base, &incoming).unwrap();
         cpu.tr = TaskRegister {
-            selector: 0x28, base: outgoing_base, limit: 0x67, valid: true,
+            selector: 0x28, base: outgoing_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true,
         };
         let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
         let plan = cpu.prepare_task_switch32(
@@ -16771,7 +16802,7 @@ mod tests {
         incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
         cpu.memory.write_slice(incoming_base, &incoming).unwrap();
         cpu.tr = TaskRegister {
-            selector: 0x20, base: outgoing_base, limit: 0x67, valid: true,
+            selector: 0x20, base: outgoing_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true,
         };
 
         let target = TssDescriptor::from_fields(0x18, incoming_base, 0x67, 0x89).unwrap();
@@ -16974,7 +17005,7 @@ mod tests {
                 present: true, kind: TssDescriptorKind::Available32,
             },
         };
-        cpu.tr = TaskRegister { selector: 0x30, base: tss_base, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x30, base: tss_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
         assert_eq!(cpu.cr3, 0);
     }
@@ -17057,7 +17088,7 @@ mod tests {
         let tss_base = 0x7000_0000;
         cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
         cpu.memory.write_slice(tss_base, &[0xa5; 0x100]).unwrap();
-        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x66, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x66, kind: TssDescriptorKind::Busy32, valid: true };
         assert!(cpu.save_current_task_state32(&mut mapped).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
         assert_eq!(cpu.memory.read_slice(tss_base, 0x100).unwrap(), &[0xa5; 0x100]);
@@ -17067,7 +17098,7 @@ mod tests {
     fn tss_privilege_stack_limit_fault_is_typed_ts() {
         let mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 8, valid: true };
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 8, kind: TssDescriptorKind::Busy32, valid: true };
         let mut mapped = mapped;
         assert!(cpu.tss_privilege_stack(&mut mapped, 0).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
@@ -17077,7 +17108,7 @@ mod tests {
     fn tss_privilege_stack_reads_esp0_ss0_and_checks_limit() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.tr = TaskRegister { selector: 0x18, base: 0x7fff_ed00, limit: 0x67, valid: true };
+        cpu.tr = TaskRegister { selector: 0x18, base: 0x7fff_ed00, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.memory.write_u32(0x7fff_ed04, 0x7000_4000).unwrap();
         cpu.memory.write_slice(0x7fff_ed08, &0x20u16.to_le_bytes()).unwrap();
         cpu.memory.write_u32(0x7fff_ed0c, 0x7100_4000).unwrap();
