@@ -10785,3 +10785,22 @@ Guardrails: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/for
 - No Cargo fmt/test/build, CI, differential runner or retail probe was run. New tests remain uncompiled/unverified as requested.
 - C is still not complete. Existing coverage includes task-switch save/load fault order, IDT second-dword fetch, target descriptor fetch, ring-transition frame preflight, TSS ESP0 faults and #DF/triple-fault paths. Remaining C closure work is independent 80386 review plus additional fault injection around IDT first-dword fetch, GDT/LDT descriptor halves, accessed/busy-bit writes and task-gate metadata commit ordering.
 - Current source-only estimate remains C 90% pending validation; do not inflate the phase percentage based on tests that have not been run.
+
+
+## 2026-12-24 — Phase C delivery-fault matrix expansion
+
+- Centralized external-event error-code transformation in GuestFault::with_external_event. The mapping is explicitly limited to selector-error faults (#GP/#TS/#NP/#SS); #PF P, #DF's fixed error code, and no-error-code faults remain unchanged.
+- Added a complete unit matrix for those fault classes and an integration test that requests a pending hardware interrupt, faults while validating its gate, then verifies the resulting #GP error code includes EXT on the guest stack.
+- Added three delivery-order regressions:
+  - TSS ESP0 read succeeds but SS0 read page-faults: #PF is raised before privilege state or old-stack bytes change.
+  - Target code descriptor is readable but its accessed-bit write faults under CR0.WP: the delivery fault escalates through #DF, and the descriptor byte remains unchanged.
+  - An LDT target descriptor straddles a mapped/unmapped page boundary: the low dword read succeeds, the high dword fetch faults, and #DF delivery succeeds through a separate GDT descriptor.
+- Commits:
+  - f656a76e50deb62515f2c3547931db0fa6ffa4ad — EXT mapping helper and fault-class matrix.
+  - a5e2e7186375834b088e2089c3e663162a7acfa9 — TSS SS0 read-fault ordering.
+  - f2b5f0f99ee548c0ff5f818b1278b6705b9e6961 — descriptor accessed-bit write fault and #DF escalation.
+  - 4eb38d20c8aaa1372a8edbe21da3f7bccb8d6d34 — pending hardware-interrupt integration regression.
+  - 40e1380afdeaac8aa9ccd07708dcb8db916e14e1 — split LDT descriptor fetch fault.
+- No Cargo fmt/test/build, CI, differential runner, or retail probe was run. All newly added tests remain uncompiled and unverified.
+- Phase C remains open. The next remaining review points are IDT first-dword fetch, GDT/LDT descriptor low/high fetch and accessed-bit writes in other load paths, task-gate backlink/BUSY metadata write failures, and an independent 80386 architectural audit. Existing task-switch tests already cover outgoing partial saves, incoming field faults, backlink ordering, busy-state changes, and TR/CR3 commit boundaries.
+- Keep C at 90% source-only until review and deferred validation; do not count added unrun tests as validated completion.
