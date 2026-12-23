@@ -174,3 +174,15 @@ Work from the existing implementation; do not rewrite the exception subsystem wh
 - Commits: f976965dbebb110066a49f119815cc86320f1882, 07177978f3bbd38d05239fa6cb3aae1d8e5d50f5, and 4a01c1131809639565350e3d7bd5f4d7df9b32e6.
 - Validation remains deferred by request: no fmt, Cargo tests, build, CI, or runtime probe. Regression tests are unverified.
 - This is a narrow Phase C correctness fix, not phase closure. Continue with selector descriptor, TSS/task-gate, IDT gate fetch and stack-frame fault-injection cases, preserving the architecture's actual partial-commit order.
+
+
+## 2026-12-24 follow-up — Phase C EXT matrix and TSS SS0 read fault
+
+- Moved external-event error-code handling to GuestFault::with_external_event, with a focused mapping matrix:
+  - #GP/#TS/#NP/#SS: set EXT bit 0.
+  - #PF: preserve P bit 0 exactly.
+  - #DF and no-error-code faults: unchanged.
+- Added ring3 interrupt delivery test with a mapped ESP0 TSS field and an unmapped SS0 TSS field. It expects #PF at 0x7000 before any privilege-state or old-stack mutation.
+- Commits: f656a76e50deb62515f2c3547931db0fa6ffa4ad and a5e2e7186375834b088e2089c3e663162a7acfa9.
+- No formatting, Cargo tests, build, CI or runtime probe. Both regressions are unverified.
+- C remains open; next targeted cases are IDT first-dword fetch, descriptor low/high dword fetch and accessed/busy-bit write failures, followed by a separate 80386 architectural review. Preserve current transaction/partial-commit semantics rather than forcing all operations to be atomic.
