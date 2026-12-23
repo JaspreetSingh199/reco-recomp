@@ -1296,7 +1296,8 @@ impl Cpu {
     fn restore_iret_flags(&self, popped: u32, operand_override: bool, old_cpl: u8) -> u32 {
         let current = self.state.eflags;
         let mut restored = if operand_override {
-            (current & 0xffff_0000) | (popped & 0xffff)
+            // A 16-bit IRET restores only FLAGS and clears RF.
+            (current & 0xffff_0000 & !(1 << 16)) | (popped & 0xffff)
         } else {
             popped
         };
@@ -4372,7 +4373,9 @@ impl Cpu {
                     let target = target_cs.check(u32::from(return_eip), 1, false, true)?;
                     let outer_stack = if new_cpl > old_cpl {
                         let outer_linear = self.ss.check(old_esp, 10, false, false)?;
-                        let new_esp = self.read_mem(mapped, outer_linear + 6, 2)? as u16;
+                        let new_sp = self.read_mem(mapped, outer_linear + 6, 2)? as u16;
+                        // A 16-bit IRET pops SP, not the full ESP register.
+                        let new_esp = (old_esp & 0xffff_0000) | u32::from(new_sp);
                         let new_ss_selector = self.read_mem(mapped, outer_linear + 8, 2)? as u16;
                         if new_ss_selector & 0xfffc == 0 {
                             return Err("16-bit IRET outer return has null SS selector (#GP)".into());
@@ -4393,8 +4396,8 @@ impl Cpu {
                             descriptor: stack_descriptor,
                             valid: true,
                         };
-                        if new_esp != 0 {
-                            stack.check(u32::from(new_esp - 1), 1, false, false)?;
+                        if new_sp != 0 {
+                            stack.check(u32::from(new_sp - 1), 1, false, false)?;
                         } else {
                             return Err("16-bit IRET outer SP is zero (#SS)".into());
                         }
