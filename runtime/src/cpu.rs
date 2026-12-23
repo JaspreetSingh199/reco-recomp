@@ -7457,22 +7457,21 @@ impl Cpu {
                 let fallthrough = next.checked_add(1).ok_or("EIP overflow")?;
                 let zf = self.state.eflags & FLAG_ZF != 0;
                 let take = if opcode == 0xe3 {
-                    if operand_override {
+                    if address_override {
                         self.state.ecx & 0xffff == 0
                     } else {
                         self.state.ecx == 0
                     }
                 } else {
-                    let counter = if operand_override {
+                    let counter = if address_override {
                         let next_counter = (self.state.ecx as u16).wrapping_sub(1);
                         self.state.ecx = (self.state.ecx & 0xffff_0000) | u32::from(next_counter);
                         next_counter
                     } else {
                         self.state.ecx = self.state.ecx.wrapping_sub(1);
-                        self.state.ecx as u16
+                        self.state.ecx
                     };
-                    let nonzero = !operand_override && self.state.ecx != 0
-                        || operand_override && counter != 0;
+                    let nonzero = counter != 0;
                     match opcode {
                         0xe0 => nonzero && !zf,
                         0xe1 => nonzero && zf,
@@ -7481,24 +7480,22 @@ impl Cpu {
                     }
                 };
                 let target = if take {
-                    u32::try_from(i64::from(fallthrough) + i64::from(displacement))
-                        .map_err(|_| "conditional branch target outside PE32 address space")?
+                    self.near_target(fallthrough, displacement, operand_override)?
                 } else {
                     fallthrough
                 };
-                self.validate_executable_va(mapped, target)?;
+                self.validate_code_offset(mapped, self.cs, target)?;
                 self.state.eip = target;
             }
             0x70..=0x7f => {
                 let displacement = self.fetch_u8(mapped, next)? as i8 as i32;
                 let fallthrough = next.checked_add(1).ok_or("EIP overflow")?;
                 let target = if self.condition(opcode & 0x0f) {
-                    u32::try_from(i64::from(fallthrough) + i64::from(displacement))
-                        .map_err(|_| "conditional branch target outside PE32 address space")?
+                    self.near_target(fallthrough, displacement, operand_override)?
                 } else {
                     fallthrough
                 };
-                self.validate_executable_va(mapped, target)?;
+                self.validate_code_offset(mapped, self.cs, target)?;
                 self.state.eip = target;
             }
             0x0f => {
@@ -8072,7 +8069,7 @@ impl Cpu {
                         } else {
                             fallthrough
                         };
-                        self.validate_executable_va(mapped, target)?;
+                        self.validate_code_offset(mapped, self.cs, target)?;
                         self.state.eip = target;
                     }
                     _ => return unsupported(start, opcode),
