@@ -8540,9 +8540,11 @@ Coverage now includes:
 
 ### Latest source/doc checkpoint
 
-- `runtime/src/cpu.rs`: latest code commit `0d087e6aa4087532747431ee6789a827b88e8188`.
-- `runtime/src/task.rs`: latest code commit `0ba35ca09a9f127ce2634e1b0806069a405ac88e`.
-- `runtime/README.md`: latest documentation commit `5551aed8bf34eaeef7957aedefae55e989e7221e`.
-- This handoff is being updated after those changes; verify the branch head before further edits.
+The branch head for this handoff update is `b8d782ced4ed16292c8cc36ab681a6d6194d24bd` (handoff documentation commit). The current file blob hashes from a fresh branch read are:
+- `runtime/src/cpu.rs`: `a9aa70c3c16276d321a86ef7b6024831ae8f71c1`.
+- `runtime/src/task.rs`: `f30a10aec6a002087453f9505a71b1da99b06a34`.
+- `runtime/README.md`: `3f598acc02a78d76bb8437597c62109a132b4298`.
+
+These are blob hashes, not commit IDs. Always fetch the current branch version before editing; do not rely on earlier per-file commit IDs in the chronological notes.
 
 Keep tracked progress at **54/86 (63%)** until local verification and the milestone criteria are met. Do not run CI before 2027-01-01. All existing constraints remain: only `runtime/v0-bootstrap`; never modify `main`; preserve local work/stashes; no reset/rebase/force-push; every commit message ends in `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
