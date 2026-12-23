@@ -1849,7 +1849,6 @@ impl Cpu {
             cr0: self.cr0,
             cr3: self.cr3,
             cr4: self.cr4,
-            cpl: (self.cs.selector & 3) as u8,
         };
         let result = {
             let mut physical = CpuPhysicalMemory { guest: &mut self.memory, mapped };
