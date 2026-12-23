@@ -7324,6 +7324,7 @@ impl Cpu {
                 }
                 self.state.eip = next;
                 self.halted = true;
+                self.instructions_executed += 1;
                 return Ok(Some(StopReason::Halted));
             }
             0xf5 => {
