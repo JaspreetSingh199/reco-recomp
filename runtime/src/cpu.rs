@@ -15563,17 +15563,17 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let gdt_base = 0x7fff_ec00;
         cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
-        let data_descriptor = [0xff, 0x0f, 0x00, 0x10, 0x00, 0x92, 0x40, 0x00];
+        let data_descriptor = [0xff, 0x0f, 0x00, 0x10, 0x00, 0x92, 0xc0, 0x00];
         cpu.memory.write_slice(gdt_base + 0x10, &data_descriptor).unwrap();
         cpu.state.ecx = 0x10;
         cpu.state.edx = 0;
         cpu.state.eax = 0xdead_beef;
 
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eax, 0x0040_9200);
+        assert_eq!(cpu.state.eax, 0x000c_9200);
         assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eax, 0x000f_ffff);
+        assert_eq!(cpu.state.eax, 0x00ff_ffff);
         assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
         cpu.state.eax = 0x1234_5678;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
