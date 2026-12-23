@@ -8584,3 +8584,13 @@ This was a remote source audit and correction only. No local Rust toolchain was 
 6. Do not increase progress until the local verification gates and agreed runtime milestone are genuinely satisfied.
 
 All guardrails remain: only `runtime/v0-bootstrap`; never modify `main`; no reset/rebase/force-push; preserve local changes and stashes; no CI before 2027-01-01; every commit message ends with `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+### Post-audit file fingerprints
+
+Fresh reads after the correction confirm:
+- `runtime/src/cpu.rs` blob: `364a010fad3210be08fa41df429b154c8f6b76c8`.
+- `runtime/src/task.rs` blob: `72f7f57dae8b8d233ce5c0be960239a5de018a80`.
+- `NEXT_CHAT_PROMPT.md` before this fingerprint append: `bbf987d636e676db995f1321fd053e340737df82`.
+
+The older “Latest source/doc checkpoint” hashes in the historical integrated-task-switch section are intentionally retained as historical snapshots; use these newer fingerprints only as the post-audit state, and always fetch current files before another edit.
