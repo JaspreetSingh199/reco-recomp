@@ -10172,3 +10172,14 @@ These additions remain source-only and unvalidated. The PUSHA/POPA regression ch
 The new regression covers 32-bit BSF/BSR, 16-bit BSF/BSR, and the architectural zero-source behaviour (ZF set, destination preserved). It remains uncompiled/unexecuted under the active validation deferral.
 
 Current Phase D remains incomplete: additional instruction families and exact unsupported/invalid-encoding fault semantics remain to be audited. Phase C's complete exception fault-ordering matrix, E's independent emulator verification, and F's retail gameplay milestone remain open. No claim of validation or gameplay is made.
+
+
+### Additional Phase D regression coverage — sign extension and status transfer — 2026-12-23
+
+- `bda8fe6e625c3c6296ab9bc049c2a1c70da4a873` — adds regression coverage for existing 386 accumulator sign-extension opcodes:
+  - CWDE / CBW (`98`) with operand-size selection and upper-register preservation.
+  - CDQ / CWD (`99`) with 32-bit and 16-bit sign propagation.
+- The same commit adds SAHF/LAHF coverage for the five documented status flags, LAHF's fixed bit 1, and preservation of unrelated EFLAGS bits.
+- `fb581818d9dfd974a6f0c4074f7a6fc838ee7f60` — updates `runtime/README.md` to record these tested-source areas.
+
+This batch strengthens targeted source coverage of implemented operations; it does not add new opcode semantics and the tests remain unexecuted. Phase D remains incomplete. No validation or runtime execution was performed.
