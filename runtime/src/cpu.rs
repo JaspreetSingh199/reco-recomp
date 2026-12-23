@@ -1138,16 +1138,99 @@ impl Cpu {
         }
         let target_offset = u32::from(u16::from_le_bytes([gate[0], gate[1]]))
             | (u32::from(u16::from_le_bytes([gate[6], gate[7]])) << 16);
-        let target_cs = self.resolve_code_segment(selector, mapped)?;
+        let (mut code_descriptor, code_address) = self.read_selector_descriptor(selector, mapped)?;
+        if !code_descriptor.present() {
+            return Err(format!("IDT vector {vector:#04x} target code segment not present (#NP)"));
+        }
+        if !code_descriptor.executable() {
+            return Err(format!("IDT vector {vector:#04x} target is not a code segment (#GP)"));
+        }
+        let old_cpl = (self.cs.selector & 3) as u8;
+        let conforming = code_descriptor.access & 0x04 != 0;
+        let target_cpl = if conforming {
+            if code_descriptor.dpl() > old_cpl {
+                return Err(format!("IDT vector {vector:#04x} conforming code DPL exceeds CPL (#GP)"));
+            }
+            old_cpl
+        } else {
+            if code_descriptor.dpl() > old_cpl {
+                return Err(format!("IDT vector {vector:#04x} target code is less privileged than caller (#GP)"));
+            }
+            code_descriptor.dpl()
+        };
+        let target_selector = (selector & !3) | u16::from(target_cpl);
+        let target_cs = SegmentCache { selector: target_selector, descriptor: code_descriptor, valid: true };
         let target = target_cs.check(target_offset, 1, false, true)?;
         let old_flags = self.state.eflags | 0x2;
-        self.push(old_flags)?;
-        self.push(u32::from(self.cs.selector))?;
-        self.push(return_eip)?;
-        if let Some(error_code) = error_code {
-            self.push(error_code)?;
+        let old_cs = self.cs.selector;
+        let old_ss = self.ss.selector;
+        let old_esp = self.state.esp;
+
+        if target_cpl < old_cpl {
+            let (new_esp, new_ss_selector) = self.tss_privilege_stack(mapped, target_cpl)?;
+            if new_ss_selector & 0xfffc == 0 {
+                return Err(format!("TSS supplied null SS{target_cpl} selector (#TS)"));
+            }
+            let (mut stack_descriptor, stack_address) =
+                self.read_selector_descriptor(new_ss_selector, mapped)?;
+            if !stack_descriptor.present() {
+                return Err(format!("TSS SS{target_cpl} segment not present (#SS)"));
+            }
+            validate_segment_load(
+                (new_ss_selector & !3) | u16::from(target_cpl),
+                stack_descriptor,
+                target_cpl,
+                SegmentLoadKind::Stack,
+            )?;
+            let new_ss_selector = (new_ss_selector & !3) | u16::from(target_cpl);
+            let new_ss = SegmentCache { selector: new_ss_selector, descriptor: stack_descriptor, valid: true };
+            let frame_words = 5 + usize::from(error_code.is_some());
+            let frame_bytes = frame_words.checked_mul(4).ok_or("interrupt frame size overflow")?;
+            let new_stack_offset = new_esp.checked_sub(u32::try_from(frame_bytes).map_err(|_| "interrupt frame too large")?)
+                .ok_or("privilege-transition stack underflow (#SS)")?;
+            let linear = new_ss.check(new_stack_offset, frame_bytes, true, false)?;
+            let mut frame = Vec::with_capacity(frame_bytes);
+            for value in [u32::from(old_ss), old_esp, old_flags, u32::from(old_cs), return_eip] {
+                frame.extend_from_slice(&value.to_le_bytes());
+            }
+            if let Some(code) = error_code {
+                frame.extend_from_slice(&code.to_le_bytes());
+            }
+            if self.memory.contains(linear, frame_bytes) {
+                // One contiguous write makes the frame atomic with respect to
+                // bounds validation; architectural state changes only after it.
+                self.memory.write_slice(linear, &frame)?;
+            } else {
+                mapped.validate_write_va(linear, frame_bytes)?;
+                mapped.write_va(linear, &frame)?;
+            }
+            self.mark_descriptor_accessed(mapped, stack_address, &mut stack_descriptor)?;
+            self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
+            self.ss = SegmentCache { selector: new_ss_selector, descriptor: stack_descriptor, valid: true };
+            self.state.esp = new_stack_offset;
+        } else {
+            let frame_words = 3 + usize::from(error_code.is_some());
+            let frame_bytes = frame_words.checked_mul(4).ok_or("interrupt frame size overflow")?;
+            let new_stack_offset = old_esp.checked_sub(u32::try_from(frame_bytes).map_err(|_| "interrupt frame too large")?)
+                .ok_or("interrupt stack underflow (#SS)")?;
+            let linear = self.ss.check(new_stack_offset, frame_bytes, true, false)?;
+            let mut frame = Vec::with_capacity(frame_bytes);
+            for value in [old_flags, u32::from(old_cs), return_eip] {
+                frame.extend_from_slice(&value.to_le_bytes());
+            }
+            if let Some(code) = error_code {
+                frame.extend_from_slice(&code.to_le_bytes());
+            }
+            if self.memory.contains(linear, frame_bytes) {
+                self.memory.write_slice(linear, &frame)?;
+            } else {
+                mapped.validate_write_va(linear, frame_bytes)?;
+                mapped.write_va(linear, &frame)?;
+            }
+            self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
+            self.state.esp = new_stack_offset;
         }
-        self.cs = target_cs;
+        self.cs = SegmentCache { selector: target_selector, descriptor: code_descriptor, valid: true };
         self.state.eip = target;
         self.state.eflags &= !((1 << 8) | (1 << 16));
         if gate_type == 0x0e {
@@ -10108,6 +10191,43 @@ mod tests {
         let before = cpu.cr0;
         assert!(cpu.step(&mut mapped).unwrap_err().contains("page-table walker"));
         assert_eq!(cpu.cr0, before);
+    }
+
+    #[test]
+    fn ring3_interrupt_gate_switches_to_tss_ring0_stack_atomically() {
+        let mut mapped = image(&[0xcc, 0x90, 0xcf]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x27 };
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        // GDT: ring-0 code/data, then ring-3 code/data.
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec10, &[0xff,0xff,0,0,0,0x92,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec18, &[0xff,0xff,0,0,0,0xfa,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec20, &[0xff,0xff,0,0,0,0xf2,0xcf,0]).unwrap();
+        cpu.cs = SegmentCache { selector: 0x1b, descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xfa,0xcf,0]), valid: true };
+        cpu.ss = SegmentCache { selector: 0x23, descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xf2,0xcf,0]), valid: true };
+        cpu.state.eflags = 0x202;
+        let ring0_stack = 0x7000_0000;
+        cpu.memory.map_stack_region(ring0_stack, 0x4000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 0x67, valid: true };
+        cpu.memory.write_u32(0x7fff_eb04, ring0_stack + 0x4000).unwrap();
+        cpu.memory.write_slice(0x7fff_eb08, &0x10u16.to_le_bytes()).unwrap();
+        let target = mapped.entrypoint_va + 2;
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x8e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        let old_esp = cpu.state.esp;
+        let old_flags = cpu.state.eflags;
+        let return_eip = mapped.entrypoint_va + 1;
+        cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).unwrap();
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.ss.selector, 0x10);
+        assert_eq!(cpu.state.eip, target);
+        assert_eq!(cpu.state.esp, ring0_stack + 0x4000 - 20);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0x23);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), old_esp);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), old_flags);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 12).unwrap(), 0x1b);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 16).unwrap(), return_eip);
     }
 
     #[test]
