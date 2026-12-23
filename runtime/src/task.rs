@@ -168,7 +168,7 @@ pub(crate) struct TaskState16 {
 impl TaskState16 {
     pub(crate) const BYTE_LEN: usize = TSS16_BYTE_LEN;
     /// Minimum architectural 16-bit TSS segment limit (286/386 format).
-    pub(crate) const MIN_LIMIT: u32 = 0x2c;
+    pub(crate) const MIN_LIMIT: u32 = (Self::BYTE_LEN - 1) as u32;
 
     pub(crate) fn from_slice(bytes: &[u8]) -> Result<Self, &'static str> {
         if bytes.len() < Self::BYTE_LEN {
