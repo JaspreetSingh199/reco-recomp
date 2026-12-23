@@ -13456,6 +13456,64 @@ mod tests {
         assert_eq!(cpu.pending_guest_fault, None);
     }
 
+
+    #[test]
+    fn far_call_and_jump_to_tss_descriptors_switch_tasks() {
+        for (is_call, old_busy, backlink, nt_set) in [
+            (true, 0x8bu8, 0x20u16, true),
+            (false, 0x89u8, 0xaaaau16, false),
+        ] {
+            let bytes = if is_call {
+                vec![0x9a, 0x34, 0x12, 0, 0, 0x18, 0]
+            } else {
+                vec![0xea, 0x34, 0x12, 0, 0, 0x18, 0]
+            };
+            let mut mapped = image(&bytes);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt_base = 0x7fff_ec00;
+            let old_tss_base = 0x7000_0000;
+            let new_tss_base = 0x7000_1000;
+            cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+            cpu.memory.map_stack_region(old_tss_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(new_tss_base, 0x1000).unwrap();
+            let encode_tss = |base: u32, access: u8| [
+                0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+                access, 0, (base >> 24) as u8,
+            ];
+            let mut gdt = [0u8; 0x28];
+            gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+            gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+            gdt[24..32].copy_from_slice(&encode_tss(new_tss_base, 0x89));
+            gdt[32..40].copy_from_slice(&encode_tss(old_tss_base, old_busy));
+            cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+            cpu.memory.write_slice(old_tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            let mut new_tss = [0u8; TaskState32::BYTE_LEN];
+            new_tss[0..2].copy_from_slice(&0xaaaau16.to_le_bytes());
+            new_tss[28..32].copy_from_slice(&0u32.to_le_bytes());
+            new_tss[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+            new_tss[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+            new_tss[56..60].copy_from_slice(&0x7fff_ef00u32.to_le_bytes());
+            for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+                new_tss[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+            }
+            new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
+            cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
+            cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+
+            assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+            assert_eq!(cpu.tr.selector, 0x18);
+            assert_eq!(cpu.state.eip, 0x0040_2000);
+            assert_eq!(cpu.state.eflags & (1 << 14) != 0, nt_set);
+            assert_eq!(
+                u16::from_le_bytes(cpu.memory.read_slice(new_tss_base, 2).unwrap().try_into().unwrap()),
+                backlink
+            );
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x1d, 1).unwrap(), &[0x8b]);
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x25, 1).unwrap(), &[old_busy]);
+            assert_eq!(cpu.memory.read_u32(old_tss_base + 32).unwrap(), mapped.entrypoint_va + 7);
+        }
+    }
+
     #[test]
     fn valid_task_gate_switches_to_incoming_32_bit_task() {
         let mut mapped = image(&[0x90]);
