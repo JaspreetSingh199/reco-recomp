@@ -11946,6 +11946,17 @@ mod tests {
         assert_eq!(wrapped_cpu.memory.read_u32(wrapped_base + 0xfffc).unwrap(), 0xaaaa_0001);
         assert_eq!(wrapped_cpu.memory.read_u32(wrapped_base).unwrap(), 0xbbbb_0002);
 
+        wrapped_cpu.state.esp = 0x1234_0002;
+        let before_tail = wrapped_cpu.memory.read_slice(wrapped_base + 0xfff6, 10).unwrap().to_vec();
+        let before_head = wrapped_cpu.memory.read_slice(wrapped_base, 2).unwrap().to_vec();
+        let before_words = wrapped_cpu.stack_words.len();
+        assert!(wrapped_cpu.push_guest_call_frame(&mut mapped, &[0xaaaa_0001, 0xbbbb_0002]).is_err());
+        assert_eq!(wrapped_cpu.pending_guest_fault, Some(GuestFault::StackSegment(0)));
+        assert_eq!(wrapped_cpu.state.esp, 0x1234_0002);
+        assert_eq!(wrapped_cpu.stack_words.len(), before_words);
+        assert_eq!(wrapped_cpu.memory.read_slice(wrapped_base + 0xfff6, 10).unwrap(), before_tail);
+        assert_eq!(wrapped_cpu.memory.read_slice(wrapped_base, 2).unwrap(), before_head);
+
         let mut failed_cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let unmapped_top = 0x7100_4000;
         failed_cpu.state.esp = unmapped_top;
