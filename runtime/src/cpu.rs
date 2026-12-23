@@ -1031,7 +1031,7 @@ impl Cpu {
     ) -> Result<(), String> {
         if descriptor.access & 1 == 0 {
             descriptor.access |= 1;
-            self.write_mem(mapped, descriptor_address + 5, 1, u32::from(descriptor.access))?;
+            self.write_system_mem(mapped, descriptor_address + 5, 1, u32::from(descriptor.access))?;
         }
         Ok(())
     }
@@ -1057,8 +1057,8 @@ impl Cpu {
             return Err(format!("{table_name} selector exceeds table limit (#GP)"));
         }
         let address = base.checked_add(offset).ok_or("selector descriptor address overflow")?;
-        let low = self.read_mem(mapped, address, 4)?.to_le_bytes();
-        let high = self.read_mem(mapped, address + 4, 4)?.to_le_bytes();
+        let low = self.read_system_mem(mapped, address, 4)?.to_le_bytes();
+        let high = self.read_system_mem(mapped, address + 4, 4)?.to_le_bytes();
         Ok((SegmentDescriptor::decode([
             low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3],
         ]), address))
@@ -1090,8 +1090,8 @@ impl Cpu {
             .ok_or("TSS ESP field address overflow")?;
         let ss_address = self.tr.base.checked_add(ss_offset)
             .ok_or("TSS SS field address overflow")?;
-        let esp = self.read_mem(mapped, esp_address, 4)?;
-        let ss = self.read_mem(mapped, ss_address, 2)? as u16;
+        let esp = self.read_system_mem(mapped, esp_address, 4)?;
+        let ss = self.read_system_mem(mapped, ss_address, 2)? as u16;
         Ok((esp, ss))
     }
 
@@ -1108,8 +1108,8 @@ impl Cpu {
             return Err("LLDT selector exceeds GDTR limit (#GP)".into());
         }
         let address = self.gdtr.base.checked_add(offset).ok_or("LDT descriptor address overflow")?;
-        let low = self.read_mem(mapped, address, 4)?.to_le_bytes();
-        let high = self.read_mem(mapped, address + 4, 4)?.to_le_bytes();
+        let low = self.read_system_mem(mapped, address, 4)?.to_le_bytes();
+        let high = self.read_system_mem(mapped, address + 4, 4)?.to_le_bytes();
         let bytes = [low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3]];
         let descriptor = SegmentDescriptor::decode(bytes);
         let system = descriptor.access & 0x10 == 0;
@@ -1142,8 +1142,8 @@ impl Cpu {
             return Err(format!("IDT vector {vector:#04x} exceeds IDTR limit (#GP)"));
         }
         let gate_address = self.idtr.base.checked_add(gate_offset).ok_or("IDT address overflow")?;
-        let low = self.read_mem(mapped, gate_address, 4)?.to_le_bytes();
-        let high = self.read_mem(mapped, gate_address + 4, 4)?.to_le_bytes();
+        let low = self.read_system_mem(mapped, gate_address, 4)?.to_le_bytes();
+        let high = self.read_system_mem(mapped, gate_address + 4, 4)?.to_le_bytes();
         let gate = [low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3]];
         let selector = u16::from_le_bytes([gate[2], gate[3]]);
         let attributes = gate[5];
@@ -1225,7 +1225,7 @@ impl Cpu {
                 frame.extend_from_slice(&value.to_le_bytes());
             }
             // Preflight every translated page before committing any frame byte.
-            self.write_linear_bytes(mapped, linear, &frame)?;
+            self.write_linear_bytes_for_access(mapped, linear, &frame, target_cpl == 3)?;
             self.mark_descriptor_accessed(mapped, stack_address, &mut stack_descriptor)?;
             self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
             self.ss = SegmentCache { selector: new_ss_selector, descriptor: stack_descriptor, valid: true };
@@ -1810,7 +1810,19 @@ impl Cpu {
         mapped: &mut MappedImage,
         linear: u32,
         write: bool,
+        execute: bool,
+    ) -> Result<u32, String> {
+        let user_access = (self.cs.selector & 3) == 3;
+        self.translate_linear_for_access(mapped, linear, write, execute, user_access)
+    }
+
+    fn translate_linear_for_access(
+        &mut self,
+        mapped: &mut MappedImage,
+        linear: u32,
+        write: bool,
         _execute: bool,
+        user_access: bool,
     ) -> Result<u32, String> {
         if self.cr0 & (1 << 31) == 0 {
             return Ok(linear);
@@ -1827,7 +1839,7 @@ impl Cpu {
                 &mut physical,
                 context,
                 linear,
-                PageAccess { write, user: context.cpl == 3 },
+                PageAccess { write, user: user_access },
             )
         };
         match result {
@@ -1850,6 +1862,18 @@ impl Cpu {
         width: usize,
         execute: bool,
     ) -> Result<Vec<u8>, String> {
+        let user_access = (self.cs.selector & 3) == 3;
+        self.read_linear_bytes_for_access(mapped, address, width, execute, user_access)
+    }
+
+    fn read_linear_bytes_for_access(
+        &mut self,
+        mapped: &mut MappedImage,
+        address: u32,
+        width: usize,
+        execute: bool,
+        user_access: bool,
+    ) -> Result<Vec<u8>, String> {
         let mut output = Vec::with_capacity(width);
         let mut offset = 0usize;
         while offset < width {
@@ -1857,7 +1881,7 @@ impl Cpu {
                 .ok_or("linear read address overflow")?;
             let page_remaining = 0x1000usize - (linear as usize & 0x0fff);
             let chunk = (width - offset).min(page_remaining);
-            let physical = self.translate_linear(mapped, linear, false, execute)?;
+            let physical = self.translate_linear_for_access(mapped, linear, false, execute, user_access)?;
             if self.memory.contains(physical, chunk) {
                 if execute {
                     return Err(format!("guest RAM page at physical {physical:#010x} is not executable"));
@@ -1879,6 +1903,17 @@ impl Cpu {
         address: u32,
         data: &[u8],
     ) -> Result<(), String> {
+        let user_access = (self.cs.selector & 3) == 3;
+        self.write_linear_bytes_for_access(mapped, address, data, user_access)
+    }
+
+    fn write_linear_bytes_for_access(
+        &mut self,
+        mapped: &mut MappedImage,
+        address: u32,
+        data: &[u8],
+        user_access: bool,
+    ) -> Result<(), String> {
         let mut chunks = Vec::new();
         let mut offset = 0usize;
         while offset < data.len() {
@@ -1886,7 +1921,7 @@ impl Cpu {
                 .ok_or("linear write address overflow")?;
             let page_remaining = 0x1000usize - (linear as usize & 0x0fff);
             let length = (data.len() - offset).min(page_remaining);
-            let physical = self.translate_linear(mapped, linear, true, false)?;
+            let physical = self.translate_linear_for_access(mapped, linear, true, false, user_access)?;
             let guest_memory = self.memory.contains(physical, length);
             if !guest_memory {
                 mapped.validate_write_va(physical, length)?;
@@ -1932,6 +1967,29 @@ impl Cpu {
             return Err(format!("unsupported scalar guest write width {width}"));
         }
         self.write_linear_bytes(mapped, address, &value.to_le_bytes()[..width])
+    }
+
+    fn read_system_mem(&mut self, mapped: &mut MappedImage, address: u32, width: usize) -> Result<u32, String> {
+        if width > 4 {
+            return Err(format!("unsupported scalar system read width {width}"));
+        }
+        let bytes = self.read_linear_bytes_for_access(mapped, address, width, false, false)?;
+        let mut buf = [0u8; 4];
+        buf[..width].copy_from_slice(&bytes);
+        Ok(u32::from_le_bytes(buf))
+    }
+
+    fn write_system_mem(
+        &mut self,
+        mapped: &mut MappedImage,
+        address: u32,
+        width: usize,
+        value: u32,
+    ) -> Result<(), String> {
+        if width > 4 {
+            return Err(format!("unsupported scalar system write width {width}"));
+        }
+        self.write_linear_bytes_for_access(mapped, address, &value.to_le_bytes()[..width], false)
     }
 
     fn decode_modrm(&mut self, mapped: &mut MappedImage, start: u32, address_override: bool) -> Result<DecodedRm, String> {
