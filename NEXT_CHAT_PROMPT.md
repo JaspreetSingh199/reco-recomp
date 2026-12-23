@@ -7340,7 +7340,7 @@ Current branch: `runtime/v0-bootstrap`.
 This continuation made concrete preparatory implementation changes for privilege-changing IDT gates:
 
 - Added `GuestMemory::stack_regions`, a collection of separately bounded writable guest stack regions keyed by guest base address. The original bootstrap stack remains unchanged.
-- Added `map_stack_region(base, size)`. It rejects empty regions, 32-bit address-space overflow, and overlap with the bootstrap stack, TEB, CRT data, heap allocation, or another mapped stack region.
+- Added `map_stack_region(base, size)`. It rejects empty regions, 32-bit address-space overflow, and overlap with the bootstrap stack, TEB, CRT data, the full reserved heap address range, or another mapped stack region.
 - Updated guest-memory `contains`, `read_slice`, and `write_slice` to recognize the additional stack regions while preserving whole-access-in-one-region bounds checks. Reads/writes crossing a region boundary remain rejected.
 - Added `guest_memory_maps_independent_bounded_stack_regions`, covering independent regions, writes/reads, boundary crossing, overlap rejection, zero-sized mapping, and address-space overflow.
 - Added `Cpu::tss_privilege_stack` to read the 32-bit TSS ESPn/SSn pair for CPL 0–2. It requires a valid TR and checks the TSS limit before reading the selected fields.
@@ -7350,6 +7350,7 @@ Commits:
 - `8476d853` — independently bounded guest stack regions.
 - `a3b664c4` — active 32-bit TSS ESPn/SSn reader and focused test.
 - `e1740fa2` — corrected the stack-region registration return value to return the mapped base.
+- `2f2bfa58` — reserved the full heap address range during stack-overlap checks so future heap growth cannot collide with a newly mapped stack.
 
 Important limits:
 - These are memory/TSS prerequisites, not privilege-changing gate delivery.
