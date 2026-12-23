@@ -10151,3 +10151,12 @@ Continued Phase D source work in this chat; no test/build/validation commands we
 - Validation remains deferred / 0%. No Cargo, rustfmt, test, build, runtime probe, emulator comparison, or CI was run.
 
 Keep all existing guardrails: work only on `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit message ends with `[skip ci]`; no CI before 2027-01-01; retail executable/assets/saves and Wine prefix stay read-only.
+
+
+### Additional Phase D batch — decimal edge coverage and PUSHA/POPA — 2026-12-23
+
+- `bf2bac5fd5be9be5ad58acfc5dc44696b423df41` — adds explicit DAA/DAS high-digit adjustment regression coverage, including CF/AF and zero-result behaviour.
+- `d07d29027e8472d1d29e043854c3ae816bf3db5c` — implements PUSHA/PUSHAD (`60`) and POPA/POPAD (`61`) for 16-bit and 32-bit operand sizes. PUSHA captures the original SP/ESP in its fifth stack slot; POPA discards that slot and restores DI/SI/BP/BX/DX/CX/AX in architectural order. Adds a round-trip regression for both widths.
+- `a527a7532f902ae923b94a9aa64cc148fe47138b` — updates `runtime/README.md` to include PUSHA/POPA coverage.
+
+These additions remain source-only and unvalidated. The PUSHA/POPA regression checks both register images and stack restoration; it has not been executed. Continue treating the Phase D instruction set as incomplete until unsupported opcodes and the execution trace are audited.
