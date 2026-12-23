@@ -15794,6 +15794,7 @@ mod tests {
         for base in [gdt_base, idt_base, old_tss, new_tss] {
             cpu.memory.map_stack_region(base, 0x1000).unwrap();
         }
+        cpu.memory.map_stack_region(0x5000, 0x1000).unwrap();
         cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
         cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
         let encode_tss = |base: u32, limit: u16, access: u8| [
