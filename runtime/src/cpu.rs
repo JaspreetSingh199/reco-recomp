@@ -16113,6 +16113,52 @@ mod tests {
     }
 
     #[test]
+    fn movzx_and_movsx_extend_byte_operands_to_dword() {
+        let mut mapped = image(&[0x0f, 0xb6, 0xc1, 0x0f, 0xbe, 0xd1]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.ecx = 0x0000_0080;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x80);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.edx, 0xffff_ff80);
+    }
+
+    #[test]
+    fn movzx_word_and_movsx_word_obey_operand_size_override() {
+        let mut mapped = image(&[0x66, 0x0f, 0xb7, 0xc1, 0x66, 0x0f, 0xbf, 0xd1]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.ecx = 0x0000_8001;
+        cpu.state.eax = 0x1234_5678;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_8001);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.edx, 0x0000_8001);
+    }
+
+    #[test]
+    fn bsf_bsr_find_lowest_and_highest_set_bits() {
+        let mut mapped = image(&[0x0f, 0xbc, 0xc1, 0x0f, 0xbd, 0xd1]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.ecx = 0x8000_0100;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 8);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.edx, 31);
+        assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
+    }
+
+    #[test]
+    fn bsf_zero_sets_zf_and_preserves_destination() {
+        let mut mapped = image(&[0x0f, 0xbc, 0xc1]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.ecx = 0;
+        cpu.state.eax = 0x1234_5678;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+    }
+
+    #[test]
     fn x87_fcomi_sets_integer_flags_and_clears_of_sf_af() {
         let mut mapped = image(&[0xdb, 0xf1]); // FCOMI ST(0), ST(1)
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
