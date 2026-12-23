@@ -11332,7 +11332,7 @@ mod tests {
         let ring0_stack = 0x7000_0000;
         cpu.memory.map_stack_region(ring0_stack, 0x10000).unwrap();
         cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 0x67, valid: true };
-        cpu.memory.write_u32(0x7fff_eb04, 0x1234_0080).unwrap();
+        cpu.memory.write_u32(0x7fff_eb04, 0x1234_0008).unwrap();
         cpu.memory.write_slice(0x7fff_eb08, &0x10u16.to_le_bytes()).unwrap();
         let target = mapped.entrypoint_va;
         let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x8e,(target>>16) as u8,(target>>24) as u8];
@@ -11341,11 +11341,11 @@ mod tests {
         let return_eip = mapped.entrypoint_va;
         cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).unwrap();
         assert_eq!(cpu.ss.selector, 0x10);
-        assert_eq!(cpu.state.esp, 0x1234_006c);
-        assert_eq!(cpu.memory.read_u32(ring0_stack + 0x6c).unwrap(), mapped.entrypoint_va);
-        assert_eq!(cpu.memory.read_u32(ring0_stack + 0x70).unwrap(), 0x1b);
-        assert_eq!(cpu.memory.read_u32(ring0_stack + 0x78).unwrap(), old_esp);
-        assert_eq!(cpu.memory.read_u32(ring0_stack + 0x7c).unwrap(), 0x23);
+        assert_eq!(cpu.state.esp, 0x1234_fff4);
+        assert_eq!(cpu.memory.read_u32(ring0_stack + 0xfff4).unwrap(), mapped.entrypoint_va);
+        assert_eq!(cpu.memory.read_u32(ring0_stack + 0xfff8).unwrap(), 0x1b);
+        assert_eq!(cpu.memory.read_u32(ring0_stack).unwrap(), old_esp);
+        assert_eq!(cpu.memory.read_u32(ring0_stack + 4).unwrap(), 0x23);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.cs.selector, 0x1b);
         assert_eq!(cpu.ss.selector, 0x23);
