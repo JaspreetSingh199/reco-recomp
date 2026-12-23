@@ -1314,6 +1314,18 @@ impl Cpu {
         }
     }
 
+    fn validate_executable_va(
+        &mut self,
+        mapped: &mut MappedImage,
+        linear: u32,
+    ) -> Result<(), String> {
+        let physical = self.translate_linear(mapped, linear, false, true)?;
+        if self.memory.contains(physical, 1) {
+            return Err(format!("guest code page at physical {physical:#010x} is not executable"));
+        }
+        mapped.read_executable_va(physical, 1).map(|_| ())
+    }
+
     fn fetch_u8(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u8, String> {
         let linear = self.cs.check(address, 1, false, true)?;
         let physical = self.translate_linear(mapped, linear, false, true)?;
@@ -1495,7 +1507,7 @@ impl Cpu {
         target: u32,
         arguments: &[u32],
     ) -> Result<(), String> {
-        mapped.read_executable_va(target, 1)?;
+        self.validate_executable_va(mapped, target)?;
         let instruction_address = self.state.eip;
         let esp_before = self.state.esp;
         let stack_needed = 4u32
@@ -1554,7 +1566,7 @@ impl Cpu {
                 .map_err(|_| "provider callback stack cleanup overflow")?;
             self.adjust_esp(cleanup)?;
         }
-        mapped.read_executable_va(frame.return_address, 1)?;
+        self.validate_executable_va(mapped, frame.return_address)?;
         self.state.eip = frame.return_address;
         self.trace_control_transfer(
             "pending_guest_return",
@@ -2558,7 +2570,7 @@ impl Cpu {
         } else {
             fallthrough_return
         };
-        mapped.read_executable_va(return_address, 1)?;
+        self.validate_executable_va(mapped, return_address)?;
         let s0 = if is_tail_jump {
             self.state.esp
         } else {
@@ -2654,7 +2666,7 @@ impl Cpu {
         } else {
             fallthrough_return
         };
-        mapped.read_executable_va(return_address, 1)?;
+        self.validate_executable_va(mapped, return_address)?;
         let argument_base = if is_tail_jump {
             self.state
                 .esp
@@ -2767,7 +2779,7 @@ impl Cpu {
         };
         if !scheduled_callbacks.is_empty() {
             let (first_target, first_arguments) = scheduled_callbacks[0].clone();
-            mapped.read_executable_va(first_target, 1)?;
+            self.validate_executable_va(mapped, first_target)?;
             let stack_needed = 4u32
                 .checked_add(
                     u32::try_from(first_arguments.len())
@@ -4660,8 +4672,8 @@ impl Cpu {
                     (displacement, next.checked_add(4).ok_or("EIP overflow")?)
                 };
                 let target = self.near_target(return_address, displacement, operand_override)?;
-                mapped.read_executable_va(return_address, 1)?;
-                mapped.read_executable_va(target, 1)?;
+                self.validate_executable_va(mapped, return_address)?;
+                self.validate_executable_va(mapped, target)?;
                 let esp_before = self.state.esp;
                 if operand_override {
                     self.push16((return_address.wrapping_sub(self.cs_base)) as u16)?;
@@ -4681,7 +4693,7 @@ impl Cpu {
                     (self.fetch_u32(mapped, next)? as i32, next.checked_add(4).ok_or("EIP overflow")?)
                 };
                 let target = self.near_target(fallthrough, displacement, operand_override)?;
-                mapped.read_executable_va(target, 1)?;
+                self.validate_executable_va(mapped, target)?;
                 let esp = self.state.esp;
                 self.state.eip = target;
                 self.trace_control_transfer(
@@ -4693,7 +4705,7 @@ impl Cpu {
                 let displacement = self.fetch_u8(mapped, next)? as i8 as i32;
                 let fallthrough = next.checked_add(1).ok_or("EIP overflow")?;
                 let target = self.near_target(fallthrough, displacement, false)?;
-                mapped.read_executable_va(target, 1)?;
+                self.validate_executable_va(mapped, target)?;
                 let esp = self.state.esp;
                 self.state.eip = target;
                 self.trace_control_transfer(
@@ -4845,7 +4857,7 @@ impl Cpu {
                 } else {
                     fallthrough
                 };
-                mapped.read_executable_va(target, 1)?;
+                self.validate_executable_va(mapped, target)?;
                 self.state.eip = target;
             }
             0x70..=0x7f => {
@@ -4857,7 +4869,7 @@ impl Cpu {
                 } else {
                     fallthrough
                 };
-                mapped.read_executable_va(target, 1)?;
+                self.validate_executable_va(mapped, target)?;
                 self.state.eip = target;
             }
             0x0f => {
@@ -5370,7 +5382,7 @@ impl Cpu {
                         } else {
                             fallthrough
                         };
-                        mapped.read_executable_va(target, 1)?;
+                        self.validate_executable_va(mapped, target)?;
                         self.state.eip = target;
                     }
                     _ => return unsupported(start, opcode),
@@ -5462,7 +5474,7 @@ impl Cpu {
                                     start,
                                 )?;
                             } else {
-                                mapped.read_executable_va(target, 1)?;
+                                self.validate_executable_va(mapped, target)?;
                                 let esp_before = self.state.esp;
                                 if !is_tail_jump {
                                     self.push(instruction_end)?;
@@ -5516,7 +5528,7 @@ impl Cpu {
                                     start,
                                 )?;
                             } else {
-                                mapped.read_executable_va(target, 1)?;
+                                self.validate_executable_va(mapped, target)?;
                                 let esp_before = self.state.esp;
                                 if !is_tail_jump {
                                     if operand_override {
