@@ -8950,6 +8950,7 @@ impl Cpu {
             }
             0xfe | 0xff => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
+                let mut transferred = false;
                 let end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
                 match (opcode, rm.reg_field) {
                     (0xfe, 0 | 1) => {
@@ -9007,7 +9008,7 @@ impl Cpu {
                             if operand_override { "call_rm16" } else { "call_rm32" },
                             start, target, esp_before, self.state.esp, Some(target), Some(end),
                         );
-                        return Ok(None);
+                        transferred = true;
                     }
                     (0xff, 4) => {
                         let target = if operand_override {
@@ -9022,7 +9023,7 @@ impl Cpu {
                             if operand_override { "jmp_rm16" } else { "jmp_rm32" },
                             start, target, esp, esp, Some(target), None,
                         );
-                        return Ok(None);
+                        transferred = true;
                     }
                     (0xff, 6) => {
                         let value = if operand_override {
@@ -9042,7 +9043,9 @@ impl Cpu {
                         return Err(format!("invalid FE/FF group extension /{} at {start:#010x}", rm.reg_field));
                     }
                 }
-                self.state.eip = end;
+                if !transferred {
+                    self.state.eip = end;
+                }
             },
             _ => {
                 return unsupported(
@@ -15445,14 +15448,14 @@ mod tests {
     fn ff_indirect_call_pushes_return_and_indirect_jmp_changes_eip() {
         let mut mapped = image(&[
             0xff, 0xd0, // CALL EAX
-            0x90,
-            0xc3,       // target RET
+            0x90,       // return site
             0xff, 0xe0, // JMP EAX
+            0xc3,       // target RET
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let entry = mapped.entrypoint_va;
         let original_esp = cpu.state.esp;
-        cpu.state.eax = entry + 3;
+        cpu.state.eax = entry + 5;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eip, entry + 3);
         assert_eq!(cpu.state.esp, original_esp - 4);
@@ -15462,9 +15465,9 @@ mod tests {
         assert_eq!(cpu.state.esp, original_esp);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eip, entry + 3);
-        cpu.state.eax = entry + 2;
+        cpu.state.eax = entry + 5;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eip, entry + 2);
+        assert_eq!(cpu.state.eip, entry + 5);
     }
 
     #[test]
