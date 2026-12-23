@@ -7802,3 +7802,16 @@ Latest code branch head before this docs append: `3d761d2b4d2f1c5cf7b2274a7d153a
 The divide-error implementation now has test coverage for 32-bit divide-by-zero and signed overflow in the golden vectors, plus targeted narrow-width overflow cases in the CPU unit tests. All remain unexecuted.
 
 Latest code branch head before this docs append: `b2a666aa667db614d42a7942ac5700272c3e0c0b`. No percentage increase: keep 54/86 (63%) until local compile/test verification. No CI was triggered.
+
+
+## Cross-page memory reference-vector coverage — 2026-12-23
+
+- `c492e4841e21577a262e493090d031ccb67a09fa` — makes the golden-vector runner map enough contiguous guest RAM for a 32-bit memory operand that crosses a 4 KiB boundary; updates the expected corpus count to 13.
+- `6b2fb9665586b4f370271cf60852b57afada8c14` — adds a MOV EAX,moffs32 golden vector reading a dword beginning at `0x50000fff`, which spans two 4 KiB pages.
+- `e0ad1c7821d3059e66dfef90df5e0da1d7df512e` — clarifies parentheses in the runner's page-span calculation.
+
+The vector has 26 columns and checks EAX plus unchanged memory. The runner now allocates a 0x2000 guest region for a four-byte scalar beginning in the final three bytes of a page; otherwise it allocates one page. The fixture now contains 13 rows, each with exactly 26 fields, and the included unit-test expectation is 13 passing vectors.
+
+This expands deterministic coverage of the scalar read path across a page boundary, but it does not replace the separate paging-enabled cross-page translation tests. All vectors remain hand-derived. No local Rust compile/test/format/build or external emulator run was possible; no progress increase is claimed.
+
+Latest code branch head before this docs append: `e0ad1c7821d3059e66dfef90df5e0da1d7df512e`. No CI; `main` untouched.
