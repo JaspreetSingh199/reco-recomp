@@ -7815,3 +7815,25 @@ The vector has 26 columns and checks EAX plus unchanged memory. The runner now a
 This expands deterministic coverage of the scalar read path across a page boundary, but it does not replace the separate paging-enabled cross-page translation tests. All vectors remain hand-derived. No local Rust compile/test/format/build or external emulator run was possible; no progress increase is claimed.
 
 Latest code branch head before this docs append: `e0ad1c7821d3059e66dfef90df5e0da1d7df512e`. No CI; `main` untouched.
+
+
+## LTR implementation and missing-method audit — 2026-12-23
+
+A source-level method audit found an actual unresolved CPU method call: the 0F 00 /3 LTR decoder invoked `load_task_register`, but no such method existed in the current `Cpu` implementation. This was a concrete compile blocker, not just a missing feature.
+
+- `9d11bc33214d13eba50a0df8b9800c32b4a39614` — replaces two unresolved `push32` calls in 32-bit far CALL with the existing paging-aware `push_mapped` helper.
+- `e2cfba23666c78b99c22d94b2eb59fa64ee486b0` — implements `load_task_register`: validates non-null GDT selector, GDT limit, available 32-bit TSS descriptor type and presence; sets the descriptor busy bit; commits TR only after the descriptor write succeeds.
+- `e44fdc4181e02c75d833ace0b9ac470fffcb8c78` — adds a test for LTR against a non-present available TSS descriptor, checking #NP(selector), unchanged TR and unchanged available descriptor type.
+- `e9d74bbc0dc2c938e42e255d9aee4cb8e3e90089` — adds a 32-bit far CALL/RETF test that checks the mapped stack frame and stack restoration.
+
+A static call/definition scan now finds no unresolved `self.method(...)` call names in `runtime/src/cpu.rs`. This scan is not a substitute for compilation and does not prove all Rust type/borrow errors are gone.
+
+### Remaining task-switch boundary
+
+LTR now loads the task register, but this does **not** implement hardware task switching. Task gates, CALL/JMP task switches, nested task state, task return via IRET, backlink/busy-bit transitions and full TSS save/restore remain unimplemented. The current TSS work is sufficient only for privilege stack selection through ESPn/SSn in the active 32-bit TSS.
+
+### Verification
+
+No Cargo/Rust toolchain was available, so all newly added tests remain unexecuted. The branch progress baseline remains 54/86 (63%). No CI was triggered and `main` remains untouched.
+
+Latest code branch head before this docs append: `e44fdc4181e02c75d833ace0b9ac470fffcb8c78` on `runtime/v0-bootstrap`.
