@@ -8856,3 +8856,29 @@ Fresh blob fingerprints:
 - `NEXT_CHAT_PROMPT.md` before this append: `716ee82b95643f3b1feb992423fa65153f8b09df`.
 
 This remains uncompiled/unexecuted. Progress remains **54/86 (63%)**. Continue with task-switch I/O-map permission behavior only if the runtime gains IN/OUT instruction semantics; currently no IN/OUT opcodes are implemented, so do not claim I/O bitmap enforcement. Full DR0-DR3 breakpoint execution and complete DR6/DR7 semantics also remain out of scope. All branch/CI/local-work/retail-data guardrails remain unchanged.
+
+
+## Incoming TSS decode and selector-validation sequencing — 2026-12-23
+
+Found and corrected another new-task fault-context issue:
+
+- `IncomingTaskState32::decode` previously rejected an LDTR selector with TI=1 before the CPU copied incoming EIP/EFLAGS/GPRs and visible selector values into the new context. That made an invalid incoming LDTR fault occur with outgoing-task registers still live.
+- The pure TSS decoder now preserves the raw LDTR selector. `load_incoming_task_state32` installs incoming GPR/EIP/EFLAGS and visible selector values first; `validate_incoming_task_segments` then validates/installs LDTR before CS/SS/data segment caches. Invalid LDTR therefore faults after the incoming register state is loaded.
+- Incoming data-selector validation order is now DS, ES, FS, GS, matching the 80386 task-switch selector-check sequence. CS and SS remain validated before data selectors.
+- Updated the task-model unit test to assert raw invalid LDTR selector preservation, and README to document the context/ordering.
+
+Commits:
+- `7a2158cc9f9fd5985b14ab8e9e46debbf90027ad` — corrects the IncomingTaskState32 decode documentation.
+- `1bc438405e3abfb573cd6995fe318ab05a42f700` — defers LDTR selector validation to CPU new-task context.
+- `dba7ec7f9b6d30d82964a4ccb5e964e337f2141f` — validates DS before ES.
+- `4dec6ed64f11e41f79ffb1d476d59c8aa08830a0` — documents the incoming selector order.
+
+This is still source-level only. Verify the exact selector/cache load ordering against Intel 80386 §7.5/Table 7-1 and an independent emulator. Tests remain unexecuted. In particular, add an integrated invalid-LDTR test that proves incoming EIP/GPRs are visible when #TS is delivered, plus a multi-invalid-selector test that proves DS fault precedence over ES.
+
+Fresh blob fingerprints:
+- `runtime/src/cpu.rs`: `3da60674152f329d7ffb4a3bb7801c358de35cc0`.
+- `runtime/src/task.rs`: `50e3aa05c9db3eb94acefe0a9024ab82df8da945`.
+- `runtime/README.md`: `0ed5763af4f0f7d0f66b8c9b297c158fbcda2464`.
+- `NEXT_CHAT_PROMPT.md` before this append: `75521d5c625fd63f9252eb63e6a8cbfe6ba5d3d6`.
+
+Progress remains **54/86 (63%)**. No local Rust formatter/compiler/test run, release build, vector run, emulator comparison, or retail boot has occurred. All previous branch, CI, local-work, and retail-data constraints remain in force.
