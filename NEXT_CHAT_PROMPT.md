@@ -9486,3 +9486,31 @@ Fresh blob fingerprints:
 - `NEXT_CHAT_PROMPT.md` before this append: `133eca6a8e0937e87af53c77318e44681febcd5b`.
 
 Progress remains **54/86 (63%)**. The user explicitly wants all implementation/source work completed before any Cargo run; afterwards free DeepSeek will run formatting/check/test/build and report issues for iterative fixes until its token budget is exhausted. Do not run Cargo or CI now. Keep all existing branch, main, local-work, CI-date, and retail-data guardrails.
+
+
+## Small task 6 — integrated 16-bit task-gate entry and NT IRET round trip — 2026-12-23
+
+The prior checkpoint already had separate tests for 16-bit task-gate entry and 16-bit-to-32-bit NT IRET. Combined them into one round-trip regression inside `idt_task_gate_enters_16_bit_tss_and_pushes_error_code`:
+
+1. Deliver an IDT task gate into an available 16-bit TSS from an active 32-bit task, including a 16-bit error-code push.
+2. Verify incoming Busy16 TR, 16-bit IP/SP, backlink to outgoing selector `0x28`, and outgoing Busy32 retention during nested task entry.
+3. Execute NT IRET from the 16-bit task and verify the original Busy32 task is restored, NT is cleared, outgoing 32-bit descriptor remains Busy32, and the abandoned 16-bit task descriptor becomes Available16.
+4. Verify the 16-bit task backlink remains `0x28` after the return.
+
+The first assertion draft expected the 16-bit descriptor to remain busy after IRET. Corrected it to `0x81` (Available16), matching the IRET outgoing-BUSY-clear rule; the 32-bit backlink task remains `0x8b` (Busy32) and is not cleared. Also corrected the restored code selector expectation to `0x08`, which is the `Cpu::new` flat code selector used by the outgoing task.
+
+Commits:
+- `6cb889ec0085c684daffb797b8a1f2b0cd89b854` — adds integrated 16-bit task-gate/NT-IRET round-trip assertions.
+- `342e2e66cece9ef4e7775e96de48af357ab16c0c` — corrects restored outgoing code selector expectation.
+- `19df4db4dcd7657ee4e746f6e97615b1ff8b5c1b` — asserts the abandoned 16-bit TSS becomes Available16 after IRET.
+- `9ca3ccd6277e58540a8019e5d863726accca5019` — documents integrated round-trip source coverage.
+
+This is a source-level test addition only. It has **not** been compiled or run, per the user's explicit plan to defer all Cargo work until implementation is complete and then use free DeepSeek for the Cargo formatting/check/test/build loop. Do not run Cargo or CI during the implementation phase. Before adding another broad feature, the next small task should inspect the 16-bit task-return implementation and add narrow tests for backlink selector validation and fault mapping (null backlink, LDT backlink, not-present/busy/available wrong-type target), avoiding duplicate coverage already present in `nt_iret_from_16_bit_task_returns_to_busy_32_bit_backlink_task`.
+
+Fresh blob fingerprints:
+- `runtime/src/cpu.rs`: `193f47ac9ea21cf4b8f2657737e5a6f42054c32f`.
+- `runtime/src/task.rs`: `79c3843a383f0b364d5b7f25d59931ab3b399ba5`.
+- `runtime/README.md`: `64044687349370239fea2afa3c16b9fe1efd4b88`.
+- `NEXT_CHAT_PROMPT.md` before this append: `f0578c616c5736aadf8f415a4805827794090761`.
+
+Progress remains **54/86 (63%)**. The user wants implementation completed first; only then should free DeepSeek run `cargo fmt --check`, `cargo check --all-targets`, `cargo test --all-targets`, and `cargo build --release`, iterating on reported issues until its token budget is exhausted. No CI before 2027-01-01. Only `runtime/v0-bootstrap`; never modify `main`; preserve local work/stashes; no reset/rebase/force-push; every commit message ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
