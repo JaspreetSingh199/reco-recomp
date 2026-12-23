@@ -6253,11 +6253,11 @@ impl Cpu {
                             );
                         }
                         let offset_width = if operand_override { 2u32 } else { 4u32 };
-                        if operand_override {
-                            let _ = self.read_rm16(mapped, &rm, fs_override)?;
+                        let target_offset = if operand_override {
+                            u32::from(self.read_rm16(mapped, &rm, fs_override)?)
                         } else {
-                            let _ = self.read_rm32(mapped, &rm, fs_override)?;
-                        }
+                            self.read_rm32(mapped, &rm, fs_override)?
+                        };
                         let mut selector_operand = rm;
                         selector_operand.offset = selector_operand.offset.checked_add(offset_width)
                             .ok_or("far pointer selector address overflow")?;
@@ -6268,7 +6268,21 @@ impl Cpu {
                             TaskSwitchReason::Jump
                         };
                         if !self.try_task_switch_selector(mapped, selector, reason, instruction_end)? {
-                            return unsupported(start, opcode);
+                            let target_cache = self.resolve_code_segment(selector, mapped)?;
+                            let target = self.check_segment_access(
+                                target_cache, target_offset, 1, false, true, false,
+                            )?;
+                            if rm.reg_field == 3 {
+                                if operand_override {
+                                    self.push16_mapped(mapped, self.cs.selector)?;
+                                    self.push16_mapped(mapped, instruction_end as u16)?;
+                                } else {
+                                    self.push_mapped(mapped, u32::from(self.cs.selector))?;
+                                    self.push_mapped(mapped, instruction_end)?;
+                                }
+                            }
+                            self.cs = target_cache;
+                            self.state.eip = target;
                         }
                     }
                     6 => {
