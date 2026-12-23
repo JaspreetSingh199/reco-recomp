@@ -4711,32 +4711,42 @@ impl Cpu {
                     let selector = u16::from_le_bytes([frame[2], frame[3]]);
                     let flags = u16::from_le_bytes([frame[4], frame[5]]) as u32;
                     if selector & 0xfffc == 0 {
-                        return Err("16-bit IRET through null CS selector (#GP)".into());
+                        return self.raise_guest_fault(GuestFault::GeneralProtection(0), "16-bit IRET through null CS selector (#GP)");
                     }
                     let new_cpl = (selector & 3) as u8;
                     if new_cpl < old_cpl {
-                        return Err("16-bit IRET cannot return to a more privileged level (#GP)".into());
+                        return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), "16-bit IRET cannot return to a more privileged level (#GP)");
                     }
-                    let (mut code_descriptor, code_address) =
-                        self.read_selector_descriptor(selector, mapped)?;
+                    let (mut code_descriptor, code_address) = match self.read_selector_descriptor(selector, mapped) {
+                        Ok(result) => result,
+                        Err(error) => {
+                            if self.pending_guest_fault.is_none() {
+                                self.pending_guest_fault = Some(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)));
+                            }
+                            return Err(error);
+                        }
+                    };
                     if !code_descriptor.present() {
-                        return Err("16-bit IRET target code segment not present (#NP)".into());
+                        return self.raise_guest_fault(GuestFault::SegmentNotPresent(u32::from(selector & 0xfffc)), "16-bit IRET target code segment not present (#NP)");
                     }
                     if !code_descriptor.executable() {
-                        return Err("16-bit IRET target is not an executable segment (#GP)".into());
+                        return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), "16-bit IRET target is not an executable segment (#GP)");
                     }
                     let conforming = code_descriptor.access & 0x04 != 0;
                     if (conforming && (new_cpl != old_cpl || code_descriptor.dpl() > old_cpl))
                         || (!conforming && code_descriptor.dpl() != new_cpl)
                     {
-                        return Err("16-bit IRET target code privilege check failed (#GP)".into());
+                        return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), "16-bit IRET target code privilege check failed (#GP)");
                     }
                     let target_cs = SegmentCache {
                         selector: (selector & !3) | u16::from(new_cpl),
                         descriptor: code_descriptor,
                         valid: true,
                     };
-                    let target = target_cs.check(u32::from(return_eip), 1, false, true)?;
+                    let target = match target_cs.check(u32::from(return_eip), 1, false, true) {
+                        Ok(target) => target,
+                        Err(error) => return self.raise_guest_fault(GuestFault::GeneralProtection(0), format!("{error} (#GP)")),
+                    };
                     let outer_stack = if new_cpl > old_cpl {
                         let outer_frame = self.read_stack_frame(mapped, self.ss, old_esp, 10, old_cpl == 3)?;
                         let new_sp = u16::from_le_bytes([outer_frame[6], outer_frame[7]]);
@@ -4744,28 +4754,30 @@ impl Cpu {
                         let new_esp = (old_esp & 0xffff_0000) | u32::from(new_sp);
                         let new_ss_selector = u16::from_le_bytes([outer_frame[8], outer_frame[9]]);
                         if new_ss_selector & 0xfffc == 0 {
-                            return Err("16-bit IRET outer return has null SS selector (#GP)".into());
+                            return self.raise_guest_fault(GuestFault::GeneralProtection(0), "16-bit IRET outer return has null SS selector (#GP)");
                         }
-                        let (mut stack_descriptor, stack_address) =
-                            self.read_selector_descriptor(new_ss_selector, mapped)?;
+                        let ss_error = u32::from(new_ss_selector & 0xfffc);
+                        let (mut stack_descriptor, stack_address) = match self.read_selector_descriptor(new_ss_selector, mapped) {
+                            Ok(result) => result,
+                            Err(error) => {
+                                if self.pending_guest_fault.is_none() {
+                                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(ss_error));
+                                }
+                                return Err(error);
+                            }
+                        };
                         if !stack_descriptor.present() {
-                            return Err("16-bit IRET outer SS not present (#SS)".into());
+                            return self.raise_guest_fault(GuestFault::StackSegment(ss_error), "16-bit IRET outer SS not present (#SS)");
                         }
-                        validate_segment_load(
-                            new_ss_selector,
-                            stack_descriptor,
-                            new_cpl,
-                            SegmentLoadKind::Stack,
-                        )?;
+                        if let Err(error) = validate_segment_load(new_ss_selector, stack_descriptor, new_cpl, SegmentLoadKind::Stack) {
+                            return self.raise_guest_fault(GuestFault::GeneralProtection(ss_error), error);
+                        }
                         let stack = SegmentCache {
                             selector: (new_ss_selector & !3) | u16::from(new_cpl),
                             descriptor: stack_descriptor,
                             valid: true,
                         };
-                        if new_sp != 0 {
-                            stack.check(u32::from(new_sp - 1), 1, false, false)?;
-                        }
-                        Some((u32::from(new_esp), stack, stack_address, stack_descriptor))
+                         Some((u32::from(new_esp), stack, stack_address, stack_descriptor))
                     } else {
                         None
                     };
@@ -4800,31 +4812,41 @@ impl Cpu {
                     let flags = u32::from_le_bytes([frame[8], frame[9], frame[10], frame[11]]);
                     let new_cpl = (selector & 3) as u8;
                     if selector & 0xfffc == 0 {
-                        return Err("IRET through null CS selector (#GP)".into());
+                        return self.raise_guest_fault(GuestFault::GeneralProtection(0), "IRET through null CS selector (#GP)");
                     }
                     if new_cpl < old_cpl {
-                        return Err("IRET cannot return to a more privileged level (#GP)".into());
+                        return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), "IRET cannot return to a more privileged level (#GP)");
                     }
-                    let (mut code_descriptor, code_address) =
-                        self.read_selector_descriptor(selector, mapped)?;
+                    let (mut code_descriptor, code_address) = match self.read_selector_descriptor(selector, mapped) {
+                        Ok(result) => result,
+                        Err(error) => {
+                            if self.pending_guest_fault.is_none() {
+                                self.pending_guest_fault = Some(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)));
+                            }
+                            return Err(error);
+                        }
+                    };
                     if !code_descriptor.present() {
-                        return Err("IRET target code segment not present (#NP)".into());
+                        return self.raise_guest_fault(GuestFault::SegmentNotPresent(u32::from(selector & 0xfffc)), "IRET target code segment not present (#NP)");
                     }
                     if !code_descriptor.executable() {
-                        return Err("IRET target is not an executable segment (#GP)".into());
+                        return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), "IRET target is not an executable segment (#GP)");
                     }
                     let conforming = code_descriptor.access & 0x04 != 0;
                     if (conforming && (new_cpl != old_cpl || code_descriptor.dpl() > old_cpl))
                         || (!conforming && code_descriptor.dpl() != new_cpl)
                     {
-                        return Err("IRET target code privilege check failed (#GP)".into());
+                        return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), "IRET target code privilege check failed (#GP)");
                     }
                     let target_cs = SegmentCache {
                         selector: (selector & !3) | u16::from(new_cpl),
                         descriptor: code_descriptor,
                         valid: true,
                     };
-                    let target = target_cs.check(return_eip, 1, false, true)?;
+                    let target = match target_cs.check(return_eip, 1, false, true) {
+                        Ok(target) => target,
+                        Err(error) => return self.raise_guest_fault(GuestFault::GeneralProtection(0), format!("{error} (#GP)")),
+                    };
                     let outer_stack = if new_cpl > old_cpl {
                         let outer_frame = self.read_stack_frame(mapped, self.ss, old_esp, 20, old_cpl == 3)?;
                         let new_esp = u32::from_le_bytes([
@@ -4834,28 +4856,29 @@ impl Cpu {
                             outer_frame[16], outer_frame[17], outer_frame[18], outer_frame[19],
                         ]) as u16;
                         if new_ss_selector & 0xfffc == 0 {
-                            return Err("IRET outer return has null SS selector (#GP)".into());
+                            return self.raise_guest_fault(GuestFault::GeneralProtection(0), "IRET outer return has null SS selector (#GP)");
                         }
-                        let (mut stack_descriptor, stack_address) =
-                            self.read_selector_descriptor(new_ss_selector, mapped)?;
+                        let ss_error = u32::from(new_ss_selector & 0xfffc);
+                        let (mut stack_descriptor, stack_address) = match self.read_selector_descriptor(new_ss_selector, mapped) {
+                            Ok(result) => result,
+                            Err(error) => {
+                                if self.pending_guest_fault.is_none() {
+                                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(ss_error));
+                                }
+                                return Err(error);
+                            }
+                        };
                         if !stack_descriptor.present() {
-                            return Err("IRET outer SS not present (#SS)".into());
+                            return self.raise_guest_fault(GuestFault::StackSegment(ss_error), "IRET outer SS not present (#SS)");
                         }
-                        validate_segment_load(
-                            new_ss_selector,
-                            stack_descriptor,
-                            new_cpl,
-                            SegmentLoadKind::Stack,
-                        )?;
+                        if let Err(error) = validate_segment_load(new_ss_selector, stack_descriptor, new_cpl, SegmentLoadKind::Stack) {
+                            return self.raise_guest_fault(GuestFault::GeneralProtection(ss_error), error);
+                        }
                         let stack = SegmentCache {
                             selector: (new_ss_selector & !3) | u16::from(new_cpl),
                             descriptor: stack_descriptor,
                             valid: true,
                         };
-                        let new_stack_offset = Self::stack_offset_for_segment(stack, new_esp);
-                        if new_stack_offset != 0 {
-                            stack.check(new_stack_offset - 1, 1, false, false)?;
-                        }
                         Some((new_esp, stack, stack_address, stack_descriptor))
                     } else {
                         None
