@@ -12945,7 +12945,7 @@ mod tests {
         cpu.state.eax = 0x0000_0100;
         cpu.state.eflags = 0x202 | FLAG_AF;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eax as u16, 0x00fa);
+        assert_eq!(cpu.state.eax as u16, 0xff0a);
 
         cpu.state.eax = 0x0000_0063;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
