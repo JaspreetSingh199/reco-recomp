@@ -22510,6 +22510,38 @@ mod tests {
     }
 
     #[test]
+    fn double_fault_pairing_covers_every_guest_fault_class_combination() {
+        let faults = [
+            GuestFault::DivideError,
+            GuestFault::BoundRange,
+            GuestFault::InvalidOpcode,
+            GuestFault::DeviceNotAvailable,
+            GuestFault::GeneralProtection(0),
+            GuestFault::InvalidTss(0),
+            GuestFault::SegmentNotPresent(0),
+            GuestFault::StackSegment(0),
+            GuestFault::PageFault(0),
+            GuestFault::DoubleFault,
+        ];
+        for first in faults {
+            for second in faults {
+                let first_class = first.class();
+                let second_class = second.class();
+                let expected = matches!(
+                    (first_class, second_class),
+                    (GuestFaultClass::Contributory, GuestFaultClass::Contributory | GuestFaultClass::PageFault)
+                        | (GuestFaultClass::PageFault, GuestFaultClass::Contributory | GuestFaultClass::PageFault)
+                );
+                assert_eq!(
+                    GuestFault::requires_double_fault(first, second),
+                    expected,
+                    "unexpected #DF pairing for {first:?} followed by {second:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn contributory_fault_during_gp_delivery_enters_double_fault_gate() {
         let mut mapped = image(&[0x8e, 0xd8, 0x90, 0xcf]); // mov ds,ax; nop; iret
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
