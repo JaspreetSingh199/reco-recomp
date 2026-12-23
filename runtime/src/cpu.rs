@@ -5153,7 +5153,7 @@ impl Cpu {
                     self.state.edi = if address_override { (self.state.edi & 0xffff_0000) | (next_destination & 0xffff) } else { next_destination };
                 }
                 0xac | 0xad => {
-                    let source = self.state.esi;
+                    let source = if address_override { self.state.esi & 0xffff } else { self.state.esi };
                     let (source_cache, source_is_stack) = match self.active_segment_override {
                         Some(0) => (self.es, false),
                         Some(1) => (self.cs, false),
@@ -5193,7 +5193,7 @@ impl Cpu {
                     } else { updated };
                 }
                 0xa6 | 0xa7 => {
-                    let source = self.state.esi;
+                    let source = if address_override { self.state.esi & 0xffff } else { self.state.esi };
                     let (source_cache, source_is_stack) = match self.active_segment_override {
                         Some(0) => (self.es, false),
                         Some(1) => (self.cs, false),
@@ -5204,7 +5204,7 @@ impl Cpu {
                         _ => (self.ds, false),
                     };
                     let source_linear = self.check_segment_access(source_cache, source, width, false, false, source_is_stack)?;
-                    let destination = self.state.edi;
+                    let destination = if address_override { self.state.edi & 0xffff } else { self.state.edi };
                     let destination_linear = self.check_segment_access(self.es, destination, width, false, false, false)?;
                     let lhs = self.read_mem(mapped, source_linear, width)?;
                     let rhs = self.read_mem(mapped, destination_linear, width)?;
