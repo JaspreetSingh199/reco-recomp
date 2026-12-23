@@ -132,7 +132,7 @@ fn main() -> Result<(), String> {
     let mut a = env::args().skip(1);
     let first = a
         .next()
-        .ok_or("usage: recoil-runtime <analyze|map-pe|plan-iat|bind-iat|boot-probe> <exe>")?;
+        .ok_or("usage: recoil-runtime <analyze|map-pe|plan-iat|bind-iat|boot-probe|diff-run> <exe>")?;
     let path = if first == "boot-probe" {
         let pe_path = a.next().ok_or(
             "usage: recoil-runtime boot-probe <exe> [--max-steps N] [--guest-path WINDOWS_PATH]",
@@ -177,6 +177,20 @@ fn main() -> Result<(), String> {
             &native_modules,
             guest_module_path.as_deref(),
         )?;
+        return Ok(());
+    } else if first == "diff-run" {
+        let vector_path = a.next().ok_or("usage: recoil-runtime diff-run <reference-vectors.tsv>")?;
+        if a.next().is_some() {
+            return Err("usage: recoil-runtime diff-run <reference-vectors.tsv>".into());
+        }
+        let (passed, failed) = cpu::run_differential_vectors(&vector_path)?;
+        println!("RECOIL CPU REFERENCE VECTORS");
+        println!("Vector file: {}", Path::new(&vector_path).display());
+        println!("Passed: {passed}");
+        println!("Failed: {failed}");
+        if failed != 0 {
+            return Err("one or more pinned CPU reference vectors failed".into());
+        }
         return Ok(());
     } else if first == "plan-iat" {
         let pe_path = a.next().ok_or("usage: recoil-runtime plan-iat <exe>")?;
