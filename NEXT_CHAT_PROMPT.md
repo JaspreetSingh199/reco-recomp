@@ -9700,3 +9700,22 @@ Added `scalar_dword_read_and_write_span_two_translated_pages` in `runtime/src/cp
 Commit: `c9d0ef78908d2d6a8fac8208fa28eb8bb7a48b42` — `test: cover dword accesses across paging boundaries [skip ci]`.
 
 Source-only and unexecuted. This broadens B7 beyond the existing two-byte scalar read/write-preflight coverage.
+
+
+## Phase A/B follow-up — mixed-width and dword page-boundary coverage — 2026-12-23
+
+Two additional source-only regressions were added after the prior batch checkpoint:
+
+- `defe1c2246ae04038f52845b07c5e2cd4d34d0aa` — `mixed_width_switch_limit_faults_preserve_16_bit_outgoing_tss`: checks both an undersized outgoing Busy16 TSS (#TS(0x28)) and an undersized incoming Available32 TSS (#TS(0x30)) in a 16-to-32-bit switch, with no outgoing TSS mutation.
+- `c9d0ef78908d2d6a8fac8208fa28eb8bb7a48b42` — `scalar_dword_read_and_write_span_two_translated_pages`: checks four-byte reads and writes across two distinct translated physical pages.
+
+Handoff commits:
+- `a556d40aff8e58eaeb70387624b781b34ade3498` — records mixed-width TSS limit fault coverage.
+- `68209cb4560f938c2e71c8c31e202af779b5b883` — records dword cross-page access coverage.
+
+Latest branch source audit:
+- `runtime/src/cpu.rs`: blob SHA `c9977d20ceff1e0355f98a20f4eea0b2c57b211b`, 18,347 lines, 308 `#[test]` functions (textual count only).
+- `NEXT_CHAT_PROMPT.md`: blob SHA `23351b4331cdf5692882e74791c056eb9ce0a989`.
+- Compare against `9ca3ccd6277e58540a8019e5d863726accca5019`: branch ahead 20, behind 0; changed paths remain CPU source, task model, README, and handoff only.
+
+No Cargo commands, test execution, release build, or CI were run. Do not mark source-only regressions as passing until DeepSeek validation executes them. Macro progress remains unchanged until that validation checkpoint. Continue Phase A5 mixed-width partial-fault matrix and A6/A7 edge audits; then review any remaining B5-B7 gaps. Preserve all branch and retail-data guardrails.
