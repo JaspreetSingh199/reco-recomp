@@ -5162,6 +5162,34 @@ impl Cpu {
         }
     }
 
+    fn check_instruction_breakpoints(
+        &mut self,
+        mapped: &mut MappedImage,
+    ) -> Result<bool, String> {
+        // RF suppresses execution breakpoints for this instruction and is
+        // consumed when the instruction begins execution.
+        if self.state.eflags & (1 << 16) != 0 {
+            self.state.eflags &= !(1 << 16);
+            return Ok(false);
+        }
+        let linear_eip = self.cs_base.wrapping_add(self.state.eip);
+        let mut hit_mask = 0u32;
+        for index in 0..4 {
+            let enable = (self.debug_registers[7] >> (index * 2)) & 0x3;
+            let rw = (self.debug_registers[7] >> (16 + index * 4)) & 0x3;
+            if enable != 0 && rw == 0 && self.debug_registers[index] == linear_eip {
+                hit_mask |= 1 << index;
+            }
+        }
+        if hit_mask == 0 {
+            return Ok(false);
+        }
+        self.debug_registers[6] |= hit_mask;
+        let fault_eip = self.state.eip;
+        self.deliver_software_interrupt(mapped, 1, fault_eip, false, None)?;
+        Ok(true)
+    }
+
     fn step_inner_unchecked(
         &mut self,
         mapped: &mut MappedImage,
@@ -5175,6 +5203,9 @@ impl Cpu {
             self.pending_task_debug_trap = false;
             let trap_eip = self.state.eip;
             self.deliver_software_interrupt(mapped, 1, trap_eip, false, None)?;
+            return Ok(None);
+        }
+        if self.check_instruction_breakpoints(mapped)? {
             return Ok(None);
         }
         let start = self.state.eip;
@@ -13975,6 +14006,64 @@ mod tests {
         );
         assert_eq!(cpu.memory.read_slice(gdt_base + 0x1d, 1).unwrap(), &[0x8b]);
         assert!(cpu.cs.valid && cpu.ss.valid && cpu.ds.valid);
+    }
+
+    #[test]
+    fn execution_breakpoint_stops_before_instruction_and_sets_dr6() {
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1; // L0, execution breakpoint.
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn resume_flag_suppresses_one_execution_breakpoint() {
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1;
+        cpu.state.eflags |= 1 << 16; // RF suppresses the matching execution breakpoint.
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 5);
+        assert_eq!(cpu.debug_registers[6] & 1, 0);
+        assert_eq!(cpu.state.eflags & (1 << 16), 0);
     }
 
     #[test]
