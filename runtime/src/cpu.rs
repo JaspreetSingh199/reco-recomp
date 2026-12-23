@@ -17336,7 +17336,7 @@ mod tests {
         };
         let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
         let short_16_bit = TssDescriptor {
-            selector: 0x30, base: 0x7100_0000, limit: 0x2b,
+            selector: 0x30, base: 0x7100_0000, limit: 0x2a,
             dpl: 0, present: true, kind: TssDescriptorKind::Available16,
         };
 
@@ -17350,6 +17350,27 @@ mod tests {
         );
         assert_eq!(cpu.tr.selector, 0x28);
         assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy32);
+    }
+
+    #[test]
+    fn incoming_16_bit_tss_accepts_exact_minimum_inclusive_limit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7100_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; TaskState16::BYTE_LEN]).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30,
+            base: tss_base,
+            limit: (TaskState16::BYTE_LEN - 1) as u32,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Available16,
+        };
+
+        assert_eq!(descriptor.limit, 0x2b);
+        assert!(cpu.check_incoming_task_tss_readability(&mut mapped, descriptor).is_ok());
+        assert_eq!(cpu.pending_guest_fault, None);
     }
 
     #[test]
