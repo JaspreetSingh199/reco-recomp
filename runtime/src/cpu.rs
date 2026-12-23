@@ -1288,8 +1288,8 @@ impl Cpu {
         Ok(SegmentCache { selector, descriptor, valid: true })
     }
 
-    /// Validate the incoming task's LDTR, CS and SS before any task-switch
-    /// memory or architectural state is committed.
+    /// Validate incoming task selectors after the architectural task-switch
+    /// commit point; faults from this phase belong to the incoming task.
     fn validate_incoming_task_segments(
         &mut self,
         mapped: &mut MappedImage,
@@ -13701,6 +13701,50 @@ mod tests {
         assert_eq!(cpu.state.esp, before.esp);
         assert!(!cpu.ldtr.valid);
         assert!(!cpu.cs.valid || cpu.cs.selector == 0x08);
+    }
+
+
+    #[test]
+    fn incoming_task_segment_validation_reports_missing_ldt_as_invalid_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x1f };
+        let mut gdt = [0u8; 32];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0x0f, 0, 0, 0, 0, 0x02, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0x18, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_rejects_execute_only_data_segment() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0x08, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x08)));
     }
 
     #[test]
