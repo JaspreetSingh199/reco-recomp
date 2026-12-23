@@ -11367,6 +11367,21 @@ mod tests {
         assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x1111_1111);
         assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), 0x2222_2222);
 
+        let mut wrapped_cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let wrapped_base = 0x7100_0000;
+        wrapped_cpu.memory.map_stack_region(wrapped_base, 0x10000).unwrap();
+        wrapped_cpu.ss = SegmentCache {
+            selector: 0x10,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0x92,0,0x71]),
+            valid: true,
+        };
+        wrapped_cpu.state.esp = 0x1234_0004;
+        wrapped_cpu.push_guest_call_frame(&mut mapped, &[0xaaaa_0001, 0xbbbb_0002]).unwrap();
+        assert_eq!(wrapped_cpu.state.esp, 0x1234_fff8);
+        assert_eq!(wrapped_cpu.memory.read_u32(wrapped_base + 0xfff8).unwrap(), GUEST_CALL_RETURN_SENTINEL);
+        assert_eq!(wrapped_cpu.memory.read_u32(wrapped_base + 0xfffc).unwrap(), 0xaaaa_0001);
+        assert_eq!(wrapped_cpu.memory.read_u32(wrapped_base).unwrap(), 0xbbbb_0002);
+
         let mut failed_cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let unmapped_top = 0x7100_4000;
         failed_cpu.state.esp = unmapped_top;
