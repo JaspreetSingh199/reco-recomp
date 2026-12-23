@@ -2001,9 +2001,16 @@ impl Cpu {
         } else {
             0
         };
-        // The 80386 loads the incoming PDBR after the segment registers.
-        // Descriptor reads above therefore use the outgoing page mapping.
-        self.cr3 = task.cr3;
+        // The 80386 loads the incoming PDBR after the segment registers,
+        // and reads it only when paging is enabled.
+        if let Some(cr3) = task.page_directory_base(self.cr0 & (1 << 31) != 0)
+            .map_err(|error| {
+                self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
+                format!("{error} (#GP(0))")
+            })?
+        {
+            self.cr3 = cr3;
+        }
         Ok(())
     }
 
@@ -14789,7 +14796,37 @@ mod tests {
     }
 
     #[test]
-    fn incoming_task_state_read_maps_invalid_cr3_to_typed_ts_without_cpu_mutation() {
+    fn incoming_task_load_ignores_tss_cr3_when_paging_is_disabled() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        let mut raw = [0u8; TaskState32::BYTE_LEN];
+        raw[28..32].copy_from_slice(&0x1234_5001u32.to_le_bytes());
+        raw[32..36].copy_from_slice(&0x0040_1000u32.to_le_bytes());
+        raw[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        raw[76..78].copy_from_slice(&0x08u16.to_le_bytes());
+        raw[80..82].copy_from_slice(&0x10u16.to_le_bytes());
+        cpu.memory.write_slice(tss_base, &raw).unwrap();
+        let plan = TaskSwitchPlan32 {
+            reason: TaskSwitchReason::Jump,
+            outgoing_descriptor: TssDescriptor {
+                selector: 0x28, base: 0x7000_1000, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Busy32,
+            },
+            outgoing_state: TaskState32::from_slice(&[0; TaskState32::BYTE_LEN]).unwrap(),
+            incoming_descriptor: TssDescriptor {
+                selector: 0x30, base: tss_base, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Available32,
+            },
+        };
+        cpu.tr = TaskRegister { selector: 0x30, base: tss_base, limit: 0x67, valid: true };
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.cr3, 0);
+    }
+
+    #[test]
+    fn incoming_task_state_read_decodes_cr3_without_applying_it_before_task_load() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let tss_base = 0x7000_0000;
@@ -14805,8 +14842,9 @@ mod tests {
             kind: TssDescriptorKind::Busy32,
         };
         let before = cpu.state;
-        assert!(cpu.read_incoming_task_state32(&mut mapped, descriptor).is_err());
-        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        let state = cpu.read_incoming_task_state32(&mut mapped, descriptor).unwrap();
+        assert_eq!(state.cr3, 0x1234_5001);
+        assert_eq!(state.page_directory_base(false).unwrap(), None);
         assert_eq!(cpu.state.eip, before.eip);
         assert_eq!(cpu.state.esp, before.esp);
         assert_eq!(cpu.cr3, 0);
