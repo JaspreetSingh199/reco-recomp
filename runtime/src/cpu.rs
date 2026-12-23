@@ -16,7 +16,7 @@ use super::{
 use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use super::task::{IncomingTaskState32, TaskGateDescriptor, TaskState32, TaskSwitchReason, TssDescriptor, TssDescriptorKind};
+use super::task::{IncomingTaskState16, IncomingTaskState32, TaskGateDescriptor, TaskState16, TaskState32, TaskSwitchReason, TssDescriptor, TssDescriptorKind};
 use std::{fs, path::Path};
 
 const STACK_SIZE: usize = 0x1_0000;
@@ -616,6 +616,7 @@ struct TaskSwitchPlan32 {
     reason: TaskSwitchReason,
     outgoing_descriptor: TssDescriptor,
     outgoing_state: TaskState32,
+    outgoing_state16: Option<TaskState16>,
     incoming_descriptor: TssDescriptor,
 }
 
@@ -1818,58 +1819,92 @@ impl Cpu {
         &mut self,
         mapped: &mut MappedImage,
         saved_eip: u32,
-    ) -> Result<(TssDescriptor, TaskState32), String> {
+    ) -> Result<(TssDescriptor, TaskState32, Option<TaskState16>), String> {
         if !self.tr.valid {
             return self.raise_guest_fault(
                 GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)),
                 "cannot stage task state without a valid TR (#TS)",
             );
         }
-        if self.tr.kind != TssDescriptorKind::Busy32 {
-            return self.raise_guest_fault(
+        match self.tr.kind {
+            TssDescriptorKind::Busy16 => {
+                if self.tr.limit < (TaskState16::BYTE_LEN - 1) as u32 {
+                    return self.raise_guest_fault(
+                        GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)),
+                        "current 16-bit TSS limit is shorter than 44 bytes (#TS)",
+                    );
+                }
+                let descriptor = TssDescriptor {
+                    selector: self.tr.selector, base: self.tr.base, limit: self.tr.limit,
+                    dpl: 0, present: true, kind: TssDescriptorKind::Busy16,
+                };
+                let mut task = TaskState16::from_slice(&[0; TaskState16::BYTE_LEN])
+                    .map_err(|error| error.to_string())?;
+                for (offset, value) in [
+                    (14, saved_eip as u16),
+                    (16, self.state.eflags as u16 | 0x2),
+                    (18, self.state.eax as u16),
+                    (20, self.state.ecx as u16),
+                    (22, self.state.edx as u16),
+                    (24, self.state.ebx as u16),
+                    (26, self.state.esp as u16),
+                    (28, self.state.ebp as u16),
+                    (30, self.state.esi as u16),
+                    (32, self.state.edi as u16),
+                    (34, self.es.selector),
+                    (36, self.cs.selector),
+                    (38, self.ss.selector),
+                    (40, self.ds.selector),
+                ] {
+                    task.set_u16(offset, value).map_err(|error| error.to_string())?;
+                }
+                let placeholder = TaskState32::from_slice(&[0; TaskState32::BYTE_LEN])
+                    .map_err(|error| error.to_string())?;
+                Ok((descriptor, placeholder, Some(task)))
+            }
+            TssDescriptorKind::Busy32 => {
+                let descriptor = TssDescriptor {
+                    selector: self.tr.selector,
+                    base: self.tr.base,
+                    limit: self.tr.limit,
+                    dpl: 0,
+                    present: true,
+                    kind: TssDescriptorKind::Busy32,
+                };
+                let mut task = TaskState32::from_slice(&[0; TaskState32::BYTE_LEN])
+                    .map_err(|error| error.to_string())?;
+                for (offset, value) in [
+                    (28, self.cr3),
+                    (32, saved_eip),
+                    (36, self.state.eflags | 0x2),
+                    (40, self.state.eax),
+                    (44, self.state.ecx),
+                    (48, self.state.edx),
+                    (52, self.state.ebx),
+                    (56, self.state.esp),
+                    (60, self.state.ebp),
+                    (64, self.state.esi),
+                    (68, self.state.edi),
+                ] {
+                    task.set_u32(offset, value).map_err(|error| error.to_string())?;
+                }
+                for (offset, selector) in [
+                    (72, self.es.selector),
+                    (76, self.cs.selector),
+                    (80, self.ss.selector),
+                    (84, self.ds.selector),
+                    (88, self.fs.selector),
+                    (92, self.gs.selector),
+                ] {
+                    task.set_u16(offset, selector).map_err(|error| error.to_string())?;
+                }
+                Ok((descriptor, task, None))
+            }
+            _ => self.raise_guest_fault(
                 GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)),
-                "32-bit task-switch save cannot serialize an active 16-bit TSS (#TS)",
-            );
+                "current task register does not reference a busy TSS (#TS)",
+            ),
         }
-        let descriptor = TssDescriptor {
-            selector: self.tr.selector,
-            base: self.tr.base,
-            limit: self.tr.limit,
-            dpl: 0,
-            present: true,
-            kind: TssDescriptorKind::Busy32,
-        };
-        // The processor stores only the dynamic task image. CR3, the LDT
-        // selector, and the I/O-map base are static TSS fields and must not
-        // be read-modify-written as part of an outgoing task save.
-        let mut task = TaskState32::from_slice(&[0; TaskState32::BYTE_LEN])
-            .map_err(|error| error.to_string())?;
-        for (offset, value) in [
-            (28, self.cr3),
-            (32, saved_eip),
-            (36, self.state.eflags | 0x2),
-            (40, self.state.eax),
-            (44, self.state.ecx),
-            (48, self.state.edx),
-            (52, self.state.ebx),
-            (56, self.state.esp),
-            (60, self.state.ebp),
-            (64, self.state.esi),
-            (68, self.state.edi),
-        ] {
-            task.set_u32(offset, value).map_err(|error| error.to_string())?;
-        }
-        for (offset, selector) in [
-            (72, self.es.selector),
-            (76, self.cs.selector),
-            (80, self.ss.selector),
-            (84, self.ds.selector),
-            (88, self.fs.selector),
-            (92, self.gs.selector),
-        ] {
-            task.set_u16(offset, selector).map_err(|error| error.to_string())?;
-        }
-        Ok((descriptor, task))
     }
 
     /// Prepare the outgoing half of a 32-bit task switch. This performs
@@ -2084,17 +2119,24 @@ impl Cpu {
                 "incoming 32-bit TSS image address overflows (#TS)",
             );
         }
-        let (outgoing_descriptor, mut outgoing_state) =
+        let (outgoing_descriptor, mut outgoing_state, mut outgoing_state16) =
             self.stage_current_task_state32(mapped, return_eip)?;
         if effects.outgoing_nt == super::task::NestedTaskEffect::Clear {
-            let saved_flags = outgoing_state.u32_at(36).map_err(|error| error.to_string())?;
-            outgoing_state.set_u32(36, saved_flags & !(1 << 14))
-                .map_err(|error| error.to_string())?;
+            if let Some(task16) = outgoing_state16.as_mut() {
+                let saved_flags = task16.u16_at(16).map_err(|error| error.to_string())?;
+                task16.set_u16(16, saved_flags & !(1 << 14))
+                    .map_err(|error| error.to_string())?;
+            } else {
+                let saved_flags = outgoing_state.u32_at(36).map_err(|error| error.to_string())?;
+                outgoing_state.set_u32(36, saved_flags & !(1 << 14))
+                    .map_err(|error| error.to_string())?;
+            }
         }
         Ok(TaskSwitchPlan32 {
             reason,
             outgoing_descriptor,
             outgoing_state,
+            outgoing_state16,
             incoming_descriptor,
         })
     }
@@ -17094,6 +17136,7 @@ mod tests {
                 present: true, kind: TssDescriptorKind::Busy32,
             },
             outgoing_state: TaskState32::from_slice(&[0; TaskState32::BYTE_LEN]).unwrap(),
+            outgoing_state16: None,
             incoming_descriptor: TssDescriptor {
                 selector: 0x30, base: tss_base, limit: 0x67, dpl: 0,
                 present: true, kind: TssDescriptorKind::Available32,
