@@ -8230,3 +8230,36 @@ Latest code head before this handoff append: `4297d844719e581f3f877d88ae0d2152e9
 The TSS stack-switch tests now cover invalid/null SS0 (#TS(0)), mismatched SS0 RPL (#TS(selector)), non-present SS0 (#SS(selector)), TSS limit (#TS(TR selector)), and successful ring-3 to ring-0 transitions including 16-bit ring-0 SS stack wrap/IRET roundtrip. Tests are committed but unexecuted.
 
 Latest code head before this handoff append: `37808851afebc641b79ef0a443bd683ed56b3efb`. Progress remains 54/86 (63%) pending local verification. No CI; `main` untouched.
+
+
+## CPU profile hardening and reference-vector corpus expansion — 2026-12-23
+
+Latest source/documentation continuation:
+
+- `38d8a00336c23a07899df13ebc14d96556dc3495` — limits CR4 to the one currently implemented feature, PSE. PAE retains its explicit unsupported #GP path; VME/PVI/TSD/DE/MCE/PGE/OSFXSR and reserved bits now fail with #GP(0) rather than being silently accepted. Added a test covering unimplemented and reserved bits and checking CR4 remains unchanged.
+- `06e2f7247f22566d6dda3d61d5844dda4c315528` — hardens the differential vector byte decoder against non-ASCII and odd-length hex before byte slicing; changes expected ESP calculation to architectural 32-bit wrapping; adds a malformed non-ASCII input test.
+- `7b863f80e1255e98817685da4be5431d85da3982` and `390fd002a27410dcad8bb7dfcae11f5c309ac342` — expand the independent x86 arithmetic fixture from four to nine vectors and add an explicit initial EFLAGS column. This allows INC/DEC tests to verify that CF is preserved from a set initial CF rather than assuming a default flag state.
+- `2d3db6cbc2b7f38c62fcfb0cd4dcc204b8e1f5de` — updates the x86 vector unit-test parser to require the ten-column schema and load the initial EFLAGS field before execution.
+- `af5bb68ba99a4816b3e849b95b85feeaa831478e` — records the initial EFLAGS vector input in the x86 reference test runner and compares the expected EAX/EIP/flag mask against the resulting guest state.
+- `20eb2f99969df244a636e438ccc0c6d7c75cdd5a` — documents the paging feature profile, exact reproducible `diff-run` command, fixture counts/provenance, and independent emulator-validation gap in `runtime/README.md`.
+
+### Current reproducible CPU fixtures
+
+- `runtime/tests/reference_vectors.tsv`: 13 rows, 26 fields per row, hand-derived state/fault expectations; executable via the `diff-run` CLI.
+- `runtime/tests/x86_reference_vectors.tsv`: 9 rows, 10 fields per row, explicit initial EFLAGS; consumed by a CPU unit test.
+- Both fixtures are deterministic and version-controlled, but their expected values are manual architectural vectors, not captured outputs from QEMU/Bochs. Do not describe them as an independent emulator differential pass.
+
+### Paging/CR4 profile
+
+- 32-bit non-PAE, 4 KiB paging; PDE/PTE presence, U/S, R/W, CR0.WP, A/D bits and reserved-bit validation.
+- CR4.PSE is the only implemented CR4 feature bit; PAE, other feature bits and reserved bits fail closed with #GP(0).
+- No TLB; INVLPG remains a no-op because translations are not cached.
+- Page-fault error-code/CR2 paths and cross-page atomic writes have source-level tests.
+
+### Verification state and next implementation sequence
+
+No Rust toolchain was available to this session. Do not claim the new tests pass or that rustfmt/build/release/diff-run was executed. Historical CI recorded in README predates this branch state. No CI was triggered; `main` remains untouched.
+
+Next, audit and implement the hardware task-switch path in bounded slices: first centralize 16-/32-bit TSS descriptor parsing and task-gate decoding; then implement a validated task-state image read/write transaction; only then wire CALL/JMP/interrupt task gates and NT IRET with busy/backlink/CR3/TS semantics. Keep task-switching separate from the already implemented privilege-stack switch using ESPn/SSn. Add tests for invalid TSS descriptors, task-gate DPL/presence, busy-state transitions, and failure atomicity before counting any architectural milestone.
+
+Latest code branch head before this handoff append: `af5bb68ba99a4816b3e849b95b85feeaa831478e` on `runtime/v0-bootstrap`. Progress remains 54/86 (63%) until local verification and tracked milestone completion. No CI; `main` untouched.
