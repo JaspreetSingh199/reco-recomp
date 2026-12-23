@@ -18343,4 +18343,44 @@ mod tests {
         assert_eq!(cpu.memory.read_slice(0x3ffe, 2).unwrap(), &[0xaa, 0xbb]);
         assert_eq!(cpu.memory.read_slice(0x4000, 2).unwrap(), &[0xcc, 0xdd]);
     }
+
+    #[test]
+    fn task_switch_clears_local_debug_enables_but_preserves_global_controls() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_base, limit: 0x67,
+            kind: TssDescriptorKind::Busy32, valid: true,
+        };
+
+        // Local enable bits L0/L1/L2/L3 and LE must clear. Global enables,
+        // GD, and the RW/LEN control fields must survive the task switch.
+        let initial_dr7 = 0x0001_23ff;
+        cpu.debug_registers[7] = initial_dr7;
+        let incoming = TssDescriptor::from_fields(
+            0x30, incoming_base, 0x67, 0x89,
+        ).unwrap();
+        let plan = cpu.prepare_task_switch(
+            &mut mapped, incoming, TaskSwitchReason::Jump, 0x0040_1005,
+        ).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+
+        assert_eq!(cpu.debug_registers[7], initial_dr7 & !0x0000_0155);
+        assert_eq!(cpu.debug_registers[7] & 0x0000_02aa, 0x0000_02aa);
+        assert_ne!(cpu.debug_registers[7] & (1 << 13), 0); // GD preserved.
+        assert_ne!(cpu.debug_registers[7] & 0x0001_0000, 0); // RW/LEN preserved.
+    }
 }
