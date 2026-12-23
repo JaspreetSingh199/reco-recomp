@@ -8882,3 +8882,25 @@ Fresh blob fingerprints:
 - `NEXT_CHAT_PROMPT.md` before this append: `75521d5c625fd63f9252eb63e6a8cbfe6ba5d3d6`.
 
 Progress remains **54/86 (63%)**. No local Rust formatter/compiler/test run, release build, vector run, emulator comparison, or retail boot has occurred. All previous branch, CI, local-work, and retail-data constraints remain in force.
+
+
+## Incoming LDTR and DS/ES fault-order regression tests — 2026-12-23
+
+Added integrated coverage for the selector-context corrections:
+
+- `invalid_incoming_ldtr_faults_after_new_task_registers_are_loaded` builds a real 32-bit task switch with an incoming LDTR selector using TI=1. It commits the task switch, then verifies #TS(selector) occurs with incoming TR, EIP, EAX and visible LDTR/CS selectors already loaded, while the invalid LDTR cache remains invalid.
+- `incoming_task_data_selector_fault_order_checks_ds_before_es` gives both DS and ES invalid execute-only code descriptors and verifies the DS #GP(selector) wins, proving DS is validated before ES.
+
+Commits:
+- `1887753516913593e42edf668b701d534f601286` — integrated invalid-LDTR new-task-context test.
+- `ba5ba24d5d83d00ed7c935df908bcf99a491254c` — DS-before-ES fault-order test.
+
+These tests are source-only and unexecuted. The integrated invalid-LDTR test is especially important because it exercises metadata commit, incoming register load, and fault context together. Confirm its assumptions with a local test run and Bochs/QEMU comparison.
+
+Fresh blob fingerprints:
+- `runtime/src/cpu.rs`: `bfd13bc897f1d1bf9a8cdbf875f66d6cf59a5acd`.
+- `runtime/src/task.rs`: `50e3aa05c9db3eb94acefe0a9024ab82df8da945`.
+- `runtime/README.md`: `0ed5763af4f0f7d0f66b8c9b297c158fbcda2464`.
+- `NEXT_CHAT_PROMPT.md` before this append: `8b6e97c854745002fec7cdb22fc07be69c0b7837`.
+
+Progress remains **54/86 (63%)**. No formatting, compile, tests, release build, reference vectors, independent emulator comparison, or retail boot has been run. All branch, CI, local-work, and retail-data guardrails remain unchanged.
