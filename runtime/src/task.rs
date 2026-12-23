@@ -76,9 +76,120 @@ impl TssDescriptor {
     }
 }
 
+/// Raw 104-byte 32-bit TSS image. Reserved bytes are retained verbatim so
+/// saving a task does not accidentally rewrite implementation-defined fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TaskState32 {
+    bytes: [u8; Self::BYTE_LEN],
+}
+
+impl TaskState32 {
+    pub(crate) const BYTE_LEN: usize = 104;
+
+    pub(crate) fn from_slice(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.len() < Self::BYTE_LEN {
+            return Err("32-bit TSS image is shorter than 104 bytes");
+        }
+        let mut image = [0u8; Self::BYTE_LEN];
+        image.copy_from_slice(&bytes[..Self::BYTE_LEN]);
+        Ok(Self { bytes: image })
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8; Self::BYTE_LEN] {
+        &self.bytes
+    }
+
+    pub(crate) fn u16_at(&self, offset: usize) -> Result<u16, &'static str> {
+        let bytes = self.bytes.get(offset..offset.checked_add(2).ok_or("TSS offset overflow")?)
+            .ok_or("TSS 16-bit field is out of range")?;
+        Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+    }
+
+    pub(crate) fn u32_at(&self, offset: usize) -> Result<u32, &'static str> {
+        let bytes = self.bytes.get(offset..offset.checked_add(4).ok_or("TSS offset overflow")?)
+            .ok_or("TSS 32-bit field is out of range")?;
+        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+
+    pub(crate) fn set_u16(&mut self, offset: usize, value: u16) -> Result<(), &'static str> {
+        let end = offset.checked_add(2).ok_or("TSS offset overflow")?;
+        let bytes = self.bytes.get_mut(offset..end).ok_or("TSS 16-bit field is out of range")?;
+        bytes.copy_from_slice(&value.to_le_bytes());
+        Ok(())
+    }
+
+    pub(crate) fn set_u32(&mut self, offset: usize, value: u32) -> Result<(), &'static str> {
+        let end = offset.checked_add(4).ok_or("TSS offset overflow")?;
+        let bytes = self.bytes.get_mut(offset..end).ok_or("TSS 32-bit field is out of range")?;
+        bytes.copy_from_slice(&value.to_le_bytes());
+        Ok(())
+    }
+
+    pub(crate) fn privilege_stack(&self, cpl: u8) -> Result<(u32, u16), &'static str> {
+        if cpl > 2 {
+            return Err("32-bit TSS privilege stack index must be 0..=2");
+        }
+        let esp_offset = 4 + usize::from(cpl) * 8;
+        Ok((self.u32_at(esp_offset)?, self.u16_at(esp_offset + 4)?))
+    }
+
+    pub(crate) fn set_privilege_stack(
+        &mut self,
+        cpl: u8,
+        esp: u32,
+        ss: u16,
+    ) -> Result<(), &'static str> {
+        if cpl > 2 {
+            return Err("32-bit TSS privilege stack index must be 0..=2");
+        }
+        let esp_offset = 4 + usize::from(cpl) * 8;
+        self.set_u32(esp_offset, esp)?;
+        self.set_u16(esp_offset + 4, ss)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_state32_preserves_reserved_bytes_and_round_trips_fields() {
+        let mut raw = [0xa5u8; TaskState32::BYTE_LEN];
+        raw[0..2].copy_from_slice(&0x1234u16.to_le_bytes());
+        raw[28..32].copy_from_slice(&0x1122_3344u32.to_le_bytes());
+        raw[32..36].copy_from_slice(&0x5566_7788u32.to_le_bytes());
+        let mut task = TaskState32::from_slice(&raw).unwrap();
+        assert_eq!(task.u16_at(0).unwrap(), 0x1234);
+        assert_eq!(task.u32_at(28).unwrap(), 0x1122_3344);
+        assert_eq!(task.u32_at(32).unwrap(), 0x5566_7788);
+        task.set_u32(28, 0xaabb_ccdd).unwrap();
+        assert_eq!(task.u32_at(28).unwrap(), 0xaabb_ccdd);
+        assert_eq!(task.as_bytes()[10], 0xa5, "reserved byte must be preserved");
+        assert_eq!(task.as_bytes()[104 - 1], 0xa5);
+    }
+
+    #[test]
+    fn task_state32_reads_and_writes_ring_stack_pairs_at_architectural_offsets() {
+        let mut task = TaskState32::from_slice(&[0; TaskState32::BYTE_LEN]).unwrap();
+        for (cpl, esp, ss) in [
+            (0, 0x1000_0000, 0x10),
+            (1, 0x2000_0000, 0x19),
+            (2, 0x3000_0000, 0x22),
+        ] {
+            task.set_privilege_stack(cpl, esp, ss).unwrap();
+            assert_eq!(task.privilege_stack(cpl).unwrap(), (esp, ss));
+        }
+        assert!(task.privilege_stack(3).is_err());
+        assert!(task.set_privilege_stack(3, 0, 0).is_err());
+    }
+
+    #[test]
+    fn task_state32_rejects_truncated_images_and_out_of_range_fields() {
+        assert!(TaskState32::from_slice(&[0; 103]).is_err());
+        let task = TaskState32::from_slice(&[0; TaskState32::BYTE_LEN]).unwrap();
+        assert!(task.u32_at(102).is_err());
+        assert!(task.u16_at(103).is_err());
+    }
 
     #[test]
     fn task_gate_decodes_selector_privilege_and_presence() {
