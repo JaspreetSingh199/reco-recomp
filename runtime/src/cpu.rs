@@ -2962,7 +2962,7 @@ impl Cpu {
             }
         } else { 0 };
         let ea = self.checked_effective_address(&rm, fs_override, 1, false)?;
-        let read_f32 = |cpu: &Self, mapped: &MappedImage| -> Result<f64, String> {
+        let read_f32 = |cpu: &mut Self, mapped: &mut MappedImage| -> Result<f64, String> {
             let bits = cpu.read_mem(mapped, ea, 4)?;
             Ok(f64::from(f32::from_bits(bits)))
         };
