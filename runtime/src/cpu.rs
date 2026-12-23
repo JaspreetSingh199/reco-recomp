@@ -1652,6 +1652,58 @@ impl Cpu {
     /// only outgoing-context checks and stages the outgoing TSS image; it
     /// deliberately does not read the incoming TSS or mutate architectural
     /// state, because incoming-state faults occur after the switch commit.
+    fn task_return_iret32(
+        &mut self,
+        mapped: &mut MappedImage,
+        return_eip: u32,
+    ) -> Result<(), String> {
+        if !self.tr.valid {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)),
+                "NT IRET requires a valid current task register (#TS)",
+            );
+        }
+        if self.tr.limit < 1 {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)),
+                "current TSS limit does not cover its backlink selector (#TS)",
+            );
+        }
+        let backlink = self.read_system_mem(mapped, self.tr.base, 2)? as u16;
+        let backlink_error = u32::from(backlink & 0xfffc);
+        if backlink & 0xfffc == 0 || backlink & 4 != 0 {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(backlink_error),
+                "NT IRET backlink must be a non-null GDT selector (#TS)",
+            );
+        }
+        let (descriptor, _) = match self.read_selector_descriptor(backlink, mapped) {
+            Ok(value) => value,
+            Err(error) => {
+                if self.pending_guest_fault.is_none() {
+                    self.pending_guest_fault = Some(GuestFault::InvalidTss(backlink_error));
+                }
+                return Err(error);
+            }
+        };
+        let target = TssDescriptor::from_fields(
+            backlink, descriptor.base, descriptor.effective_limit, descriptor.access,
+        ).map_err(|error| {
+            self.pending_guest_fault = Some(GuestFault::InvalidTss(backlink_error));
+            format!("NT IRET backlink does not identify a TSS: {error} (#TS)")
+        })?;
+        if target.kind != TssDescriptorKind::Busy32 {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(backlink_error),
+                "NT IRET backlink target is not a busy 32-bit TSS (#TS)",
+            );
+        }
+        let plan = self.prepare_task_switch32(mapped, target, TaskSwitchReason::Iret, return_eip)?;
+        self.commit_task_switch_metadata(mapped, &plan)?;
+        self.load_incoming_task_state32(mapped, &plan)?;
+        self.check_incoming_task_eip()
+    }
+
     fn try_task_switch_selector(
         &mut self,
         mapped: &mut MappedImage,
@@ -1766,18 +1818,12 @@ impl Cpu {
                 "task switch target must be a non-null GDT TSS selector (#GP)",
             );
         }
-        if !incoming_descriptor.present {
-            return self.raise_guest_fault(
-                GuestFault::SegmentNotPresent(selector_error),
-                "incoming task TSS is not present (#NP)",
-            );
-        }
         let effects = reason.effects();
         if effects.incoming_must_already_be_busy {
             if incoming_descriptor.kind != TssDescriptorKind::Busy32 {
                 return self.raise_guest_fault(
-                    GuestFault::GeneralProtection(selector_error),
-                    "NT IRET backlink must select a busy 32-bit TSS (#GP)",
+                    GuestFault::InvalidTss(selector_error),
+                    "NT IRET backlink must select a busy 32-bit TSS (#TS)",
                 );
             }
         } else if incoming_descriptor.kind == TssDescriptorKind::Busy32 {
@@ -1789,6 +1835,12 @@ impl Cpu {
             return self.raise_guest_fault(
                 GuestFault::InvalidTss(selector_error),
                 "runtime task switching requires a 32-bit TSS (#TS)",
+            );
+        }
+        if !incoming_descriptor.present {
+            return self.raise_guest_fault(
+                GuestFault::SegmentNotPresent(selector_error),
+                "incoming task TSS is not present (#NP)",
             );
         }
         if incoming_descriptor.limit < (TaskState32::BYTE_LEN - 1) as u32 {
@@ -5760,12 +5812,12 @@ impl Cpu {
             }
             0xcf => {
                 if self.state.eflags & (1 << 14) != 0 {
-                    return Err("IRET with NT=1 requires unimplemented hardware task return".into());
-                }
-                if self.state.eflags & (1 << 17) != 0 {
-                    return Err("IRET executed in VM86 mode is not implemented".into());
-                }
-                if operand_override {
+                    self.task_return_iret32(mapped, next)?;
+                } else {
+                    if self.state.eflags & (1 << 17) != 0 {
+                        return Err("IRET executed in VM86 mode is not implemented".into());
+                    }
+                    if operand_override {
                     let old_cpl = (self.cs.selector & 3) as u8;
                     let old_esp = self.state.esp;
                     let frame = self.read_stack_frame(mapped, self.ss, old_esp, 6, 2, old_cpl == 3)?;
@@ -5974,6 +6026,7 @@ impl Cpu {
                     }
                     self.state.eflags = self.restore_iret_flags(flags, false, old_cpl);
                     self.state.eip = target;
+                    }
                 }
             }
             0x9c => {
@@ -14457,7 +14510,7 @@ mod tests {
         cpu.pending_guest_fault = None;
         let available_backlink = TssDescriptor { kind: TssDescriptorKind::Available32, ..base };
         assert!(cpu.prepare_task_switch32(&mut mapped, available_backlink, TaskSwitchReason::Iret, 0x1005).is_err());
-        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x30)));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
         assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
     }
 
