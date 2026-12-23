@@ -8744,3 +8744,40 @@ Fresh blob fingerprints:
 - `NEXT_CHAT_PROMPT.md` before this append: `c7614442ae3664769e8931df664a70f1c662fe5a`.
 
 Next task-switch audit focus: incoming TSS read faults and partial GPR/segment/PDBR loads; current code still reads the full 104-byte TSS as one block before applying incoming registers. Do not claim precise incoming page-fault context until this is resolved and tested. Keep progress **54/86 (63%)**. No local Rust verification has occurred. All branch, CI, local-work and retail-data guardrails remain unchanged.
+
+
+## Task-switch pre-commit access checks and commit ordering — 2026-12-23
+
+Cross-checked the current implementation against the Intel SDM task-switch pseudocode and the 80386 reference. The integrated coordinator now follows these source-level phases:
+
+1. Stage and save the outgoing TSS using the post-instruction EIP.
+2. Check incoming 32-bit TSS readability by probing the CR3 field byte (offset 28) and the last byte of the 104-byte dynamic image (offset 103). A page fault here leaves the outgoing TSS save visible but does not change BUSY state, TR, or CR0.TS.
+3. Preflight the GDT access-byte write for the incoming TSS when its BUSY bit must be set, and for the outgoing TSS when its BUSY bit must be cleared.
+4. Write the CALL/interrupt backlink before the TR/BUSY commit point.
+5. Set incoming BUSY as required, install TR and CR0.TS, then clear outgoing BUSY for JMP/IRET as required.
+6. Load incoming TSS state and validate incoming LDTR/segment selectors in the new task context.
+
+Added `check_incoming_task_tss_readability32` and descriptor writeability preflight. Split incoming/outgoing BUSY commits so the execution coordinator can preserve the above order; the combined helper remains for focused unit tests. Added two fault-boundary tests:
+- `incoming_tss_page_fault_occurs_after_outgoing_save_but_before_switch_commit`: incoming TSS crosses a page boundary whose second page is absent; verifies #PF, saved outgoing EIP/GPR, and unchanged TR/TS.
+- `incoming_tss_descriptor_write_fault_precedes_backlink_and_tr_commit`: incoming descriptor page is supervisor read-only with CR0.WP set; verifies #PF before backlink, BUSY updates, and TR/TS, while the outgoing TSS save remains visible.
+
+Commits:
+- `24b7b4479d426a8d3f812c7dbcab2cc232038d19` — adds incoming TSS readability probe.
+- `c5339592c04231b7684dfd4d9bcd1a8e27f6aa51` — updates direct preparation tests to map their incoming TSS images.
+- `645dc3377d3b3f7acb68018fbb133e65df6ea017` — places readability check after outgoing save and before metadata commit.
+- `c2282df8cf6cc88d6e79d3ed4ceae85a4b990dd4` — exercises the TSS readability page-fault boundary.
+- `175c0ba7dea2f4c31e14d426b8e0cb89950ac096` — moves CALL/interrupt backlink write before TR commit.
+- `c24a4fea9ad5249a1abd1eb1aecb17db33efbcbf` — preflights descriptor writeability and orders incoming/outgoing BUSY commits around TR.
+- `af10966f196c54b306f95e1de371d711d48a1dd1` — adds descriptor-write page-fault boundary test.
+- `69450b835ea8655dba718dbdb5a175326143cbbe` — fixes the readability-probe phase comment.
+- `28be7ccadefcc9c6415a6057b7f5906d56fefe42` — documents the phase ordering in README.
+
+References reviewed: Intel SDM `Task_Switch`, `Check_TSS_Readability`, and `Check_Task_Descriptor_Writeability`; Intel 80386 Programmer's Reference Manual §7.5. The Intel pseudocode places `Check_TSS_Readability` after `Store_Old_TSS`, performs descriptor writeability checks before the linkage/commit sequence, writes the backlink before loading TR, then performs BUSY/TR/TS updates. The tests and code remain source-only and unexecuted. Review the exact legacy 80386 vs modern Intel pseudocode compatibility and any paging-model differences before treating the implementation as hardware-accurate.
+
+Fresh blob fingerprints:
+- `runtime/src/cpu.rs`: `5d07cb9b4ad99196b61581c289c445e9477efead`.
+- `runtime/src/task.rs`: `72f7f57dae8b8d233ce5c0be960239a5de018a80`.
+- `runtime/README.md`: `99af446aaac59bc2f95367af6ca82dd13e2e44af`.
+- `NEXT_CHAT_PROMPT.md` before this append: `65e99a07ba1b990f7040bdd2c771e27e01253dc8`.
+
+Progress remains **54/86 (63%)**. No Rust toolchain was available, so none of the new tests, formatting, compile, release, vectors, or emulator comparisons are verified. Keep all existing guardrails: only `runtime/v0-bootstrap`; never touch `main`; preserve local changes/stashes; no reset/rebase/force-push; no CI before 2027-01-01; all commits end in `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
