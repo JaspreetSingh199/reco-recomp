@@ -8142,3 +8142,26 @@ This improves fault typing for the supported memory/fetch/string/control-transfe
 All tests remain unexecuted. Progress stays at 54/86 (63%). No CI; `main` untouched.
 
 Latest code head before this handoff append: `2a33816913e15d3fc141c26c201e8bba5d83c3b4`.
+
+
+## Typed segment, IRET and system-descriptor follow-up — 2026-12-23
+
+Latest code changes:
+
+- `5ef129ab9e5b1f7380a78d7ba050692abdbb4466` — corrects the IDT gate's null target selector fault code to #GP(0). Malformed IDT entry faults retain IDT-form error codes; a null target code selector is a null selector fault.
+- `3c54e61d2137c13a1a4d9c67fdd8c47b3c4e17f1` — adds typed segment access checking for invalid/null, non-present, non-readable, non-writable, limit, expand-down and linear-address overflow cases.
+- `f8413d78d6e62af10d0b249c860f229700bd6fdb` — applies typed checks to instruction fetch and normal data/moffs accesses.
+- `e2b1f691d76a08fb30db8304c7759c18147caf50` — applies typed checks to far control transfers and string operations, including all source segment override choices.
+- `e1c8f425d6207c8b8aa77f4d45f2ce1257396559` — centralizes stack-frame segment checks through typed #SS handling.
+- `6e9529fdf9df741b10335fb7a62bd85cdf7c9198` — tests DS not-present #NP and instruction fetch limit #GP(0).
+- `07ff8452aa96c57a86be760ba8785e75deac617c` — tests #GP/#NP/#SS segment access fault distinctions.
+- `2a33816913e15d3fc141c26c201e8bba5d83c3b4` — detects segment base + final-byte linear overflow and types it as #GP(0)/#SS(0).
+- `0c8ab79273805c30dfa15f1121cd6d91c20d8b40` — types LLDT descriptor address/read failures and LTR descriptor read/access-byte write failures as #GP(selector), while preserving a more specific pending #PF.
+
+### Current audit
+
+Only the three interrupt/IRET target-CS checks retain the legacy `SegmentCache.check` API; each explicitly maps the result to typed #GP(0). Instruction fetch, data operands, string operations, stack access, callback frames and EH frames use typed segment checks. Direct method-call scan is clean.
+
+Tests added for the typed access paths and descriptor fault cases are source-only and have not been executed. No Cargo formatting/build/test or emulator result is claimed. Progress remains 54/86 (63%) pending local verification. No CI; `main` untouched.
+
+Latest code head before this handoff append: `0c8ab79273805c30dfa15f1121cd6d91c20d8b40`.
