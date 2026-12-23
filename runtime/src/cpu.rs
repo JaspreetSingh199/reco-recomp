@@ -2866,6 +2866,52 @@ impl Cpu {
         software: bool,
         error_code: Option<u32>,
     ) -> Result<(), String> {
+        self.deliver_interrupt_event(mapped, vector, return_eip, software, error_code, false)
+    }
+
+    fn deliver_external_interrupt(
+        &mut self,
+        mapped: &mut MappedImage,
+        vector: u8,
+        return_eip: u32,
+    ) -> Result<(), String> {
+        self.deliver_interrupt_event(mapped, vector, return_eip, false, None, true)
+    }
+
+    fn deliver_interrupt_event(
+        &mut self,
+        mapped: &mut MappedImage,
+        vector: u8,
+        return_eip: u32,
+        software: bool,
+        error_code: Option<u32>,
+        external_event: bool,
+    ) -> Result<(), String> {
+        let result = self.deliver_software_interrupt_inner(
+            mapped, vector, return_eip, software, error_code
+        );
+        if external_event && result.is_err() {
+            // EXT is bit 0 of selector/IDT error codes. Page-fault bit 0 is
+            // the present/protection bit and must never be changed here.
+            self.pending_guest_fault = self.pending_guest_fault.map(|fault| match fault {
+                GuestFault::GeneralProtection(code) => GuestFault::GeneralProtection(code | 1),
+                GuestFault::InvalidTss(code) => GuestFault::InvalidTss(code | 1),
+                GuestFault::SegmentNotPresent(code) => GuestFault::SegmentNotPresent(code | 1),
+                GuestFault::StackSegment(code) => GuestFault::StackSegment(code | 1),
+                other => other,
+            });
+        }
+        result
+    }
+
+    fn deliver_software_interrupt_inner(
+        &mut self,
+        mapped: &mut MappedImage,
+        vector: u8,
+        return_eip: u32,
+        software: bool,
+        error_code: Option<u32>,
+    ) -> Result<(), String> {
         let idt_error = (u32::from(vector) << 3) | 2;
         let gate_offset = u32::from(vector) * 8;
         if gate_offset.checked_add(7).is_none_or(|end| end > u32::from(self.idtr.limit)) {
@@ -6291,7 +6337,7 @@ impl Cpu {
             let vector = self.pending_external_interrupt.take().unwrap();
             let return_eip = self.state.eip;
             self.halted = false;
-            self.deliver_software_interrupt(mapped, vector, return_eip, false, None)?;
+            self.deliver_external_interrupt(mapped, vector, return_eip)?;
             return Ok(None);
         }
         if self.halted {
@@ -22599,6 +22645,40 @@ mod tests {
         assert_eq!(GuestFault::BoundRange.class(), GuestFaultClass::Benign);
         assert_eq!(GuestFault::DoubleFault.vector(), 8);
         assert_eq!(GuestFault::DoubleFault.error_code(), Some(0));
+    }
+
+    #[test]
+    fn external_interrupt_delivery_sets_ext_only_on_selector_error_codes() {
+        let mut mapped = image(&[0x90]);
+        let mut external = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        external.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0 };
+        assert!(external
+            .deliver_external_interrupt(&mut mapped, 3, mapped.entrypoint_va)
+            .is_err());
+        assert_eq!(
+            external.pending_guest_fault,
+            Some(GuestFault::GeneralProtection((3 << 3) | 2 | 1)),
+            "external-event delivery must set EXT in an IDT selector error code"
+        );
+
+        let mut exception = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        exception.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0 };
+        assert!(exception
+            .deliver_software_interrupt(&mut mapped, 3, mapped.entrypoint_va, false, None)
+            .is_err());
+        assert_eq!(
+            exception.pending_guest_fault,
+            Some(GuestFault::GeneralProtection((3 << 3) | 2)),
+            "CPU exception delivery must leave EXT clear"
+        );
+
+        let mut page_fault = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        page_fault.pending_guest_fault = Some(GuestFault::PageFault(0b001));
+        page_fault.pending_guest_fault = page_fault.pending_guest_fault.map(|fault| match fault {
+            GuestFault::PageFault(code) => GuestFault::PageFault(code),
+            other => other,
+        });
+        assert_eq!(page_fault.pending_guest_fault, Some(GuestFault::PageFault(0b001)));
     }
 
     #[test]
