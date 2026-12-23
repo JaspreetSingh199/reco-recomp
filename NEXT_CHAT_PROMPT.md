@@ -10804,3 +10804,14 @@ Guardrails: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/for
 - No Cargo fmt/test/build, CI, differential runner, or retail probe was run. All newly added tests remain uncompiled and unverified.
 - Phase C remains open. The next remaining review points are IDT first-dword fetch, GDT/LDT descriptor low/high fetch and accessed-bit writes in other load paths, task-gate backlink/BUSY metadata write failures, and an independent 80386 architectural audit. Existing task-switch tests already cover outgoing partial saves, incoming field faults, backlink ordering, busy-state changes, and TR/CR3 commit boundaries.
 - Keep C at 90% source-only until review and deferred validation; do not count added unrun tests as validated completion.
+
+
+## 2026-12-24 — Task-switch backlink write fault boundary (Phase C)
+
+- Added a task-switch CALL regression where the outgoing TSS is writable, the incoming TSS is readable but supervisor read-only, and the GDT remains writable.
+- The outgoing task save must commit first. The incoming TSS backlink write then raises #PF(3) before incoming BUSY, TR, or CR0.TS commit.
+- Assertions cover CR2, unchanged TR/TS, committed outgoing EIP save, unchanged incoming backlink, and unchanged incoming/outgoing descriptor BUSY bytes.
+- Commits:
+  - 10f0c918ad4859cf1e766d4c2ed6d7b7129ded39 — introduced the backlink-write fault vector.
+  - d3863ab927ca63c2cb6e029fcf9d94c834770225 — removed an accidentally duplicated copy; exactly one test remains.
+- No Cargo validation or CI. The test is uncompiled and unverified.
