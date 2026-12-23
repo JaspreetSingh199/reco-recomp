@@ -5746,43 +5746,43 @@ impl Cpu {
         match self.step_inner_unchecked(mapped, dispatch) {
             Ok(result) => Ok(result),
             Err(error) => {
-                if let Some(fault) = self.pending_guest_fault.take() {
-                    let fault_eip = self.state.eip;
-                    if let Err(delivery) = self.deliver_software_interrupt(
+                let Some(mut fault) = self.pending_guest_fault.take() else {
+                    return Err(error);
+                };
+                let fault_eip = self.state.eip;
+                let mut previous_delivery_error = error;
+                loop {
+                    match self.deliver_software_interrupt(
                         mapped, fault.vector(), fault_eip, false, fault.error_code()
                     ) {
-                        let second_fault = self.pending_guest_fault.take();
-                        if fault == GuestFault::DoubleFault {
-                            self.pending_guest_fault = None;
-                            return Err(format!(
-                                "triple fault while delivering #DF at {fault_eip:#010x}: {delivery}; original fault: {error}"
-                            ));
-                        }
-                        if second_fault.is_some_and(|second| GuestFault::requires_double_fault(fault, second)) {
-                            let double_fault = GuestFault::DoubleFault;
-                            if let Err(double_delivery) = self.deliver_software_interrupt(
-                                mapped,
-                                double_fault.vector(),
-                                fault_eip,
-                                false,
-                                double_fault.error_code(),
-                            ) {
+                        Ok(()) => return Ok(None),
+                        Err(delivery) => {
+                            let second_fault = self.pending_guest_fault.take();
+                            if fault == GuestFault::DoubleFault {
                                 self.pending_guest_fault = None;
                                 return Err(format!(
-                                    "triple fault: #DF delivery failed at {fault_eip:#010x}: {double_delivery}; first delivery failure: {delivery}; original fault: {error}"
+                                    "triple fault while delivering #DF at {fault_eip:#010x}: {delivery}; prior fault: {previous_delivery_error}"
                                 ));
                             }
-                            return Ok(None);
+                            let Some(second) = second_fault else {
+                                return Err(format!(
+                                    "guest exception #{:02x} at {fault_eip:#010x} could not be delivered: {delivery}; prior fault: {previous_delivery_error}",
+                                    fault.vector()
+                                ));
+                            };
+                            // A contributory/page fault pair escalates to #DF.
+                            // Otherwise the exception raised during delivery
+                            // replaces the original event and must itself be
+                            // delivered; simply returning a host error here
+                            // would drop a guest-visible architectural fault.
+                            fault = if GuestFault::requires_double_fault(fault, second) {
+                                GuestFault::DoubleFault
+                            } else {
+                                second
+                            };
+                            previous_delivery_error = delivery;
                         }
-                        self.pending_guest_fault = None;
-                        return Err(format!(
-                            "guest exception #{:02x} at {fault_eip:#010x} could not be delivered: {delivery}; original fault: {error}",
-                            fault.vector()
-                        ));
                     }
-                    Ok(None)
-                } else {
-                    Err(error)
                 }
             }
         }
