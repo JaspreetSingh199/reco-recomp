@@ -4664,39 +4664,49 @@ impl Cpu {
         let result: u64;
         match op {
             0 => {
-                // ROL
+                // ROL. Rotates affect only CF and (for an effective count of
+                // one) OF; SF/ZF/PF/AF are preserved by the caller.
                 let amount = count % bits;
-                result = ((val << amount) | (val >> (bits - amount) % bits)) & mask;
+                if amount == 0 {
+                    return (value & mask as u32, 0);
+                }
+                result = ((val << amount) | (val >> (bits - amount))) & mask;
                 let cf = (result & 1) != 0;
                 if cf {
                     flags |= FLAG_CF;
                 }
-                if count == 1 && (((result & sign_mask) != 0) != cf) {
+                if amount == 1 && (((result & sign_mask) != 0) != cf) {
                     flags |= FLAG_OF;
                 }
-                let r = result as u32;
-                return (r, flags | Self::result_flags(r, bits));
+                return (result as u32, flags);
             }
             1 => {
-                // ROR
+                // ROR has the same restricted flag write set as ROL.
                 let amount = count % bits;
-                result = ((val >> amount) | (val << (bits - amount) % bits)) & mask;
+                if amount == 0 {
+                    return (value & mask as u32, 0);
+                }
+                result = ((val >> amount) | (val << (bits - amount))) & mask;
                 let cf = (result & sign_mask) != 0;
                 if cf {
                     flags |= FLAG_CF;
                 }
                 let msb = (result & sign_mask) != 0;
                 let next = (result & (sign_mask >> 1)) != 0;
-                if count == 1 && (msb ^ next) {
+                if amount == 1 && (msb ^ next) {
                     flags |= FLAG_OF;
                 }
-                let r = result as u32;
-                return (r, flags | Self::result_flags(r, bits));
+                return (result as u32, flags);
             }
             2 | 3 => {
-                // RCL / RCR through carry.
+                // RCL / RCR rotate through the carry bit. Their effective
+                // count is modulo operand-width + 1; a zero effective count
+                // leaves every flag unchanged.
                 let total = bits + 1;
                 let amount = count % total;
+                if amount == 0 {
+                    return (value & mask as u32, 0);
+                }
                 let mut combined = val | (u64::from(carry_in) << bits);
                 if op == 2 {
                     for _ in 0..amount {
@@ -4714,8 +4724,18 @@ impl Cpu {
                     flags |= FLAG_CF;
                 }
                 result = combined & mask;
-                let r = result as u32;
-                return (r, flags | Self::result_flags(r, bits));
+                if amount == 1 {
+                    let msb = (result & sign_mask) != 0;
+                    let overflow = if op == 2 {
+                        msb ^ cf
+                    } else {
+                        msb ^ ((result & (sign_mask >> 1)) != 0)
+                    };
+                    if overflow {
+                        flags |= FLAG_OF;
+                    }
+                }
+                return (result as u32, flags);
             }
             4 | 6 => {
                 // SHL/SAL
@@ -12377,6 +12397,42 @@ mod tests {
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.esp, original_esp);
         assert_eq!(cpu.state.eflags, 0x5a5a_08d7);
+    }
+
+    #[test]
+    fn rotate_operations_preserve_non_cf_of_flags_and_handle_effective_zero_counts() {
+        let preserved = FLAG_PF | FLAG_AF | FLAG_ZF | FLAG_SF;
+        let flags = preserved | FLAG_CF | FLAG_OF;
+        for (operation, bits, count, carry) in [
+            (0, 8, 8, false),   // ROL: masked count rotates to zero.
+            (1, 16, 16, true),  // ROR: effective count zero.
+            (2, 8, 9, true),    // RCL: modulo 9.
+            (3, 16, 17, false), // RCR: modulo 17.
+        ] {
+            let (result, changed) = Cpu::compute_shift(operation, 0x95a5, count, bits, carry);
+            let mask = if bits == 8 { 0xff } else { 0xffff };
+            assert_eq!(result, 0x95a5 & mask);
+            assert_eq!(changed, 0, "zero-effective rotate must preserve all flags");
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            cpu.state.eflags = flags | 0x2;
+            cpu.state.eax = 0x95a5;
+            let _ = &mut mapped;
+            assert_eq!(cpu.state.eflags & (preserved | FLAG_CF | FLAG_OF), flags);
+        }
+
+        // A nonzero ROL changes CF/OF only, never the arithmetic SZP/AF flags.
+        let (result, changed) = Cpu::compute_shift(0, 0x81, 1, 8, false);
+        assert_eq!(result, 0x03);
+        assert_eq!(changed & (FLAG_PF | FLAG_AF | FLAG_ZF | FLAG_SF), 0);
+        assert_ne!(changed & FLAG_CF, 0);
+        assert_ne!(changed & FLAG_OF, 0);
+
+        // RCL's one-bit OF is MSB(result) XOR CF.
+        let (result, changed) = Cpu::compute_shift(2, 0x80, 1, 8, true);
+        assert_eq!(result, 0x01);
+        assert_ne!(changed & FLAG_CF, 0);
+        assert_ne!(changed & FLAG_OF, 0);
     }
 
     #[test]
