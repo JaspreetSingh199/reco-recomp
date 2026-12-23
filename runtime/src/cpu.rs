@@ -4341,6 +4341,16 @@ impl Cpu {
                 let return_eip = next.checked_add(1).ok_or("EIP overflow")?;
                 self.deliver_software_interrupt(mapped, vector, return_eip, true, None)?;
             }
+            0xce => {
+                // INTO is a one-byte conditional trap. Its return address is
+                // the following instruction, and the IDT gate is not subject
+                // to the software-INT DPL check.
+                if self.state.eflags & FLAG_OF != 0 {
+                    self.deliver_software_interrupt(mapped, 4, next, false, None)?;
+                } else {
+                    self.state.eip = next;
+                }
+            }
             0xcf => {
                 if operand_override {
                     let old_cpl = (self.cs.selector & 3) as u8;
@@ -11075,6 +11085,34 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va + 1);
         assert_eq!(cpu.state.esp, original_esp);
+    }
+
+    #[test]
+    fn into_traps_on_overflow_and_skips_interrupt_when_of_is_clear() {
+        let mut mapped = image(&[0xce, 0x90, 0xcf]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 4 * 8 + 7 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9b,0xcf,0]).unwrap();
+        let target = mapped.entrypoint_va + 2;
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x8e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed00 + 4 * 8, &gate).unwrap();
+
+        let old_esp = cpu.state.esp;
+        cpu.state.eflags = 0x802; // OF=1.
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, target);
+        assert_eq!(cpu.state.esp, old_esp - 12);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), mapped.entrypoint_va + 1);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None); // IRET.
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 1);
+        assert_eq!(cpu.state.esp, old_esp);
+
+        cpu.state.eip = mapped.entrypoint_va;
+        cpu.state.eflags &= !FLAG_OF;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 1);
+        assert_eq!(cpu.state.esp, old_esp);
     }
 
     #[test]
