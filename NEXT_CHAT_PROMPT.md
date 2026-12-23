@@ -9524,3 +9524,34 @@ Progress remains **54/86 (63%)**. The user wants implementation completed first;
 - Reconciled the runtime README paging summary with the existing PSE 4 MiB page implementation; PAE remains unsupported.
 - This is a source/documentation-only change. Cargo formatting, check, tests and release build remain intentionally deferred until the implementation phase is complete, per user instruction. No CI was run.
 - Next small implementation task: add focused 16-bit NT-IRET backlink selector validation tests (null selector, LDT selector, non-present descriptor, wrong TSS type/busy state), checking exact #TS/#GP/#NP error codes and that outgoing task state is not modified before the specified validation point.
+
+
+## Phase A progress — NT IRET backlink validation regressions — 2026-12-23
+
+Added `nt_iret_backlink_validation_reports_exact_faults_before_outgoing_save` in `runtime/src/cpu.rs`. The source-only regression covers five 16-bit NT-IRET backlink cases:
+
+- Null backlink selector -> #TS(0).
+- LDT/TI backlink selector -> #TS(selector).
+- Non-present busy 32-bit TSS backlink -> #NP(selector).
+- GDT data descriptor instead of a TSS -> #TS(selector).
+- Available (not busy) TSS backlink -> #TS(selector).
+
+For every case it asserts the exact typed guest fault, unchanged architectural CPU state and TR, and byte-for-byte preservation of the outgoing 16-bit TSS. This exercises the validation boundary before task-return metadata or outgoing task state is committed.
+
+Commit: `08cc589616c8c92c489dcdbe1cdaa016937fd156` — `test: cover NT IRET backlink validation faults [skip ci]`.
+
+No Cargo command or CI was run. The new test is source-only and awaits the user's planned DeepSeek validation pass.
+
+### Phase A/B audit snapshot
+
+- A1 (16-bit TSS inclusive minimum limit): implemented and regression added.
+- A2 (NT-IRET backlink selector validation): focused source regression added; still requires compilation/runtime validation.
+- B1 (reserved-bit faults), B2 (U/S and R/W), B3 (CR0.WP), and B4 (accessed/dirty bits): the non-PAE walker already contains these behaviours and unit coverage.
+- B5 (page-fault exception delivery): typed #PF delivery path and vector/error-code coverage exist; end-to-end fault-trigger-to-IDT coverage still needs review.
+- B6 (CR3 on task switch): incoming 32-bit TSS CR3 is loaded after segment validation when paging is enabled; verify switching semantics with focused tests.
+- B7 (cross-page accesses): scalar reads span translated pages; writes preflight all translations before mutation; guest-I/O writes have corresponding cross-page fault coverage.
+- CR4.PSE 4 MiB pages are implemented in `paging.rs`; PAE remains unsupported. Do not reimplement PSE. The paging test `pse_mode_allows_4k_pages_but_rejects_large_pdes` currently rejects a large PDE with reserved bit 13 set (0x2087), which is correct; its name/message should be clarified to say it rejects reserved large-page bits, not all large pages.
+
+Next Phase A task: A3, add explicit fault-precedence tests for busy/present/available incoming TSS descriptors across CALL/JMP/INT/NT-IRET. Then proceed through A4-A7. For Phase B, focus on end-to-end #PF delivery and CR3/task-switch/cross-page boundary verification rather than duplicating already implemented walker features.
+
+Guardrails unchanged: only `runtime/v0-bootstrap`; never touch `main`; preserve local work; no reset/rebase/force-push; no Cargo validation until implementation freeze and the planned DeepSeek run; no CI before 2027-01-01; every commit message ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
