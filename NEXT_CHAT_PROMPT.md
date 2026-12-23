@@ -9840,3 +9840,27 @@ Latest Phase A/B estimate:
 - Validation remains **0% / not started** by explicit plan. No Cargo fmt/check/test/build and no CI. Source tests are not represented as passing.
 
 Keep the phase percentages distinct from the wider Recoil macro tracker (previously 54/86, 63%). All changes stay on `runtime/v0-bootstrap`; no `main`, no reset/rebase/force-push, no CI before 2027-01-01, and every commit message ends `[skip ci]`.
+
+
+## Parallel Phase A/B continuation — nested IRET backlink fault and paging A-bit boundary — 2026-12-23
+
+Additional source-only commits:
+
+- `4c850c7fbfbc3edb429c6f02d608423d97d931b6` — Phase A: `nt_iret_backlink_page_fault_precedes_outgoing_tss_save`.
+  - Exercises the actual NT-IRET path with paging enabled and the current TSS backlink page absent.
+  - Verifies the backlink read raises a non-present supervisor #PF at CR2=0x8000 before the outgoing TSS save or any TR/CPU/CR0.TS mutation.
+  - This fills a fault-ordering gap before `prepare_task_switch`, complementing the existing invalid-backlink and outgoing BUSY preflight cases.
+
+- `aa39b2dead04538f4775282b88359dd85d4ea1f4` — Phase B: `page_walk_sets_directory_accessed_before_missing_or_reserved_pte_fault`.
+  - Verifies the PDE accessed bit is retained when a later PTE lookup faults as non-present or reserved.
+  - Verifies the non-present/reserved PTE itself is not marked accessed.
+  - Confirms reserved-PTE page-fault error bits include P=1, W/R=1, RSVD=1 for a supervisor write.
+
+### Current estimates (source implementation + targeted regression coverage only)
+
+- Phase A: **95%** — adds direct NT-IRET backlink-read #PF ordering coverage before outgoing save. Remaining work is final fault-precedence review and source-level completeness review; no claim of architectural validation.
+- Phase B: **100%** — adds a focused PDE/PTE accessed-bit fault-boundary regression on top of the existing paging and end-to-end #PF coverage.
+- Combined A+B: **98%** (equal-weight rounded estimate).
+- Validation: **0% / not started**. No Cargo formatting, check, tests, release build, or CI was run.
+
+The new tests are source-only and unexecuted. Keep the implementation/validation percentages separate. Continue the final Phase A fault-ordering audit alongside Phase B final paging-walker review. Preserve branch `runtime/v0-bootstrap`, no `main`, no reset/rebase/force-push, no CI before 2027-01-01, and `[skip ci]` on every commit.
