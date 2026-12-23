@@ -18675,4 +18675,51 @@ mod tests {
         assert_eq!(cpu.memory.read_u32(cpu.state.esp + 32).unwrap(), 0x6000);
         assert_ne!(cpu.debug_registers[6] & (1 << 15), 0); // DR6.BT survives delivery.
     }
+
+    #[test]
+    fn nt_iret_outgoing_busy_mismatch_faults_before_return_task_commit() {
+        let mut mapped = image(&[0xcf]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let backlink_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, backlink_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        // Current TR claims Busy32 but the descriptor was changed to Available32.
+        gdt[0x28..0x30].copy_from_slice(&[0x67,0,0,0,0,0x89,0,0]);
+        gdt[0x30..0x38].copy_from_slice(&[0x67,0,0,0,0,0x8b,0,0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        let mut backlink_task = [0u8; TaskState32::BYTE_LEN];
+        backlink_task[0..2].copy_from_slice(&0x30u16.to_le_bytes());
+        cpu.memory.write_slice(backlink_base, &backlink_task).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_base, limit: 0x67,
+            kind: TssDescriptorKind::Busy32, valid: true,
+        };
+        cpu.state.eip = 0x0040_2000;
+        cpu.state.eflags |= 1 << 14; // NT selects nested-task IRET.
+        let old_state = cpu.state;
+        let old_tr = cpu.tr;
+        let old_cr0 = cpu.cr0;
+        let incoming = TssDescriptor::from_fields(
+            0x30, backlink_base, 0x67, 0x8b,
+        ).unwrap();
+        let plan = cpu.prepare_task_switch(
+            &mut mapped, incoming, TaskSwitchReason::Iret, 0x0040_2001,
+        ).unwrap();
+
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x28)));
+        assert_eq!(cpu.tr, old_tr);
+        assert_eq!(cpu.state, old_state);
+        assert_eq!(cpu.cr0 & (1 << 3), old_cr0 & (1 << 3));
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x89]);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(backlink_base, 2).unwrap(), &0x30u16.to_le_bytes());
+        assert_ne!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), &[0xa5; TaskState32::BYTE_LEN]);
+    }
 }
