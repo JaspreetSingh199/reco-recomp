@@ -2797,7 +2797,7 @@ impl Cpu {
             .ok_or("EH prolog frame address underflow")?;
         // Validate the active SS range; translated writes below validate
         // backing and page permissions rather than assuming the bootstrap stack.
-        let frame_linear = self.ss.check(new_frame, 16, true, false)?;
+        let frame_linear = self.ss.check(self.stack_offset_for_esp(new_frame), 16, true, false)?;
         let old_fs0 = self.read_mem(mapped, self.state.fs_base, 4)?;
         let handler = self.state.eax;
         let mut frame = Vec::with_capacity(16);
@@ -4570,8 +4570,9 @@ impl Cpu {
                             descriptor: stack_descriptor,
                             valid: true,
                         };
-                        if new_esp != 0 {
-                            stack.check(new_esp - 1, 1, false, false)?;
+                        let new_stack_offset = Self::stack_offset_for_segment(stack, new_esp);
+                        if new_stack_offset != 0 {
+                            stack.check(new_stack_offset - 1, 1, false, false)?;
                         }
                         Some((new_esp, stack, stack_address, stack_descriptor))
                     } else {
