@@ -15727,6 +15727,47 @@ mod tests {
     }
 
     #[test]
+    fn outgoing_tss_partial_save_fault_keeps_earlier_dynamic_fields_only() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap(); // PDE for 0x0080_0000
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // only first TSS page
+        cpu.memory.write_slice(0x3000, &[0xa5; 0x1000]).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        let outgoing_base = 0x0080_0fc0;
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_base, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eflags = 0x202;
+        cpu.state.eax = 0x1111_1111;
+        cpu.state.ecx = 0x2222_2222;
+        cpu.state.edx = 0x3333_3333;
+        cpu.state.ebx = 0x4444_4444;
+        cpu.state.esp = 0x5555_5555;
+        cpu.state.ebp = 0x6666_6666;
+        cpu.state.esi = 0x7777_7777;
+        let incoming = TssDescriptor {
+            selector: 0x30, base: 0x7100_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(
+            &mut mapped, incoming, TaskSwitchReason::Jump, 0x0040_1005,
+        ).unwrap();
+
+        assert!(cpu.commit_outgoing_task_state32(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(2)));
+        assert_eq!(cpu.memory.read_u32(0x3fe0).unwrap(), 0x0040_1005);
+        assert_eq!(cpu.memory.read_u32(0x3fe4).unwrap(), 0x202);
+        assert_eq!(cpu.memory.read_u32(0x3fe8).unwrap(), 0x1111_1111);
+        assert_eq!(cpu.memory.read_u32(0x3ffc).unwrap(), 0x5555_5555);
+        assert_eq!(cpu.memory.read_u32(0x3000 + 64).unwrap(), 0xa5a5_a5a5);
+        assert_eq!(cpu.memory.read_u16(0x3000 + 72).unwrap(), 0xa5a5);
+    }
+
+    #[test]
     fn task_switch_preparation_checks_busy_present_and_limit_faults_before_outgoing_save() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
