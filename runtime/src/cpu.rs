@@ -8612,6 +8612,26 @@ impl Cpu {
                         self.load_segment(if second == 0xa1 { 4 } else { 5 }, selector, mapped)?;
                         self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
                     }
+                    0x40..=0x4f => {
+                        // CMOVcc r16/r32, r/m16/r/m32. Read the source
+                        // operand even when the condition is false; only the
+                        // destination register update is conditional.
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
+                        let value = if operand_override {
+                            u32::from(self.read_rm16(mapped, &rm, fs_override)?)
+                        } else {
+                            self.read_rm32(mapped, &rm, fs_override)?
+                        };
+                        if self.condition(second & 0x0f) {
+                            if operand_override {
+                                self.write_reg16(rm.reg_field, value as u16);
+                            } else {
+                                self.write_reg32(rm.reg_field, value);
+                            }
+                        }
+                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                    }
                     0x90..=0x9f => {
                         // SETcc writes a byte result without modifying flags.
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
