@@ -78,6 +78,12 @@ pub(crate) fn translate<M: PhysicalMemory>(
         return Err(PageFault { linear, error_code: error });
     }
 
+    if table_entry & (1 << 5) == 0 {
+        table_entry |= 1 << 5;
+        memory.write_u32(table_entry_address, table_entry)
+            .map_err(|_| PageFault { linear, error_code: error })?;
+    }
+
     let user_page = directory_entry & table_entry & (1 << 2) != 0;
     let writable_page = directory_entry & table_entry & (1 << 1) != 0;
     let denied_user = access.user && !user_page;
@@ -89,14 +95,11 @@ pub(crate) fn translate<M: PhysicalMemory>(
         return Err(PageFault { linear, error_code: error });
     }
 
-    if table_entry & (1 << 5) == 0 {
-        table_entry |= 1 << 5;
-    }
-    if access.write {
+    if access.write && table_entry & (1 << 6) == 0 {
         table_entry |= 1 << 6;
+        memory.write_u32(table_entry_address, table_entry)
+            .map_err(|_| PageFault { linear, error_code: error })?;
     }
-    memory.write_u32(table_entry_address, table_entry)
-        .map_err(|_| PageFault { linear, error_code: error })?;
 
     Ok((table_entry & 0xffff_f000) | (linear & 0x0fff))
 }
