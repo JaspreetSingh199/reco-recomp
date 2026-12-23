@@ -7767,3 +7767,28 @@ Typed architectural fault variants now include:
 This does not mean every possible instruction/segment/system-table failure is yet translated into the correct typed exception. Some descriptor-table lookup failures, IRET validation failures, and exception-delivery failures still return runtime errors rather than the complete architectural fault sequence. #TS/#DF, nested-task handling and triple-fault behavior are still outstanding. Do not overstate exception coverage.
 
 Latest code branch head before this docs append: `3d761d2b4d2f1c5cf7b2274a7d153ac12c551a12`. Tests are committed but unexecuted; progress remains 54/86 (63%). No CI was triggered; `main` untouched.
+
+
+## INTO overflow trap and typed segment-fault delivery — 2026-12-23
+
+Further exception work:
+
+- `022fc5850c1c9753ec070b3aa8f4b5033afa6099` — implements INTO (0xCE): with OF set, enter IDT vector 4 and return to the following instruction; with OF clear, fall through without touching the stack.
+- `967175ed86418d75f158af4e468b20b07b7344fa` — rejects empty or duplicate golden-vector IDs and expected fault vectors outside 0..=31.
+- `68e30cce4d056a478a6d06895648f26fa5857085` — adds typed #NP (vector 11) and #SS (vector 12), maps absent data/stack segment loads to their correct distinct fault classes, and types far code-transfer null/not-present/invalid segment cases as #GP/#NP.
+- `7633e81379df380da1141f92abcff89350f0f87c` — tests absent data and stack segment fault type/error code.
+- `3d761d2b4d2f1c5cf7b2274a7d153ac12c551a12` — tests an absent data segment load entering IDT vector 11 and constructing the exception frame.
+
+These changes extend typed exceptions but do not complete all segment/system fault paths. In particular, descriptor-table limit failures, IRET descriptor validation, TSS validation, and faults raised while delivering another exception still need correct typed propagation and #DF/triple-fault handling. The current step wrapper does not implement the full architectural double-fault matrix. Treat this as an explicit remaining milestone.
+
+### Verification
+
+The static source audit confirms:
+- INTO test exercises both OF=1 trap entry/IRET and OF=0 fallthrough.
+- MOV DS non-present descriptor produces #NP(selector) and enters vector 11 in the new test.
+- MOV SS non-present descriptor produces #SS(selector) in the typed-fault unit test.
+- The reference runner still has 12 golden rows, each with 26 fields; expected values are hand-derived.
+- Tests remain unexecuted; no cargo fmt, cargo test, release build, or independent-emulator comparison is claimed.
+- Progress remains 54/86 (63%). No CI was triggered; main remains untouched.
+
+Latest code branch head before this docs append: `3d761d2b4d2f1c5cf7b2274a7d153ac12c551a12` on `runtime/v0-bootstrap`.
