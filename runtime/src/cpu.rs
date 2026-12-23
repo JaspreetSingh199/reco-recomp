@@ -14353,6 +14353,34 @@ mod tests {
     }
 
     #[test]
+    fn word_dword_port_io_and_port_number_wrap_are_little_endian() {
+        let mut mapped = image(&[
+            0x66, 0xe5, 0x80, // in ax,80h
+            0x66, 0xe7, 0x82, // out 82h,ax
+            0xe5, 0x84,       // in eax,84h
+            0xe7, 0x88,       // out 88h,eax
+            0x66, 0xe5, 0xff, // in ax,ffffh (second byte wraps to port 0)
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.io_ports[0x80] = 0x34;
+        cpu.io_ports[0x81] = 0x12;
+        cpu.io_ports[0x84..0x88].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
+        cpu.io_ports[0xffff] = 0x78;
+        cpu.io_ports[0] = 0x56;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax as u16, 0x1234);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(&cpu.io_ports[0x82..0x84], &[0x34, 0x12]);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x7856_3412);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(&cpu.io_ports[0x88..0x8c], &[0x12, 0x34, 0x56, 0x78]);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax as u16, 0x5678);
+    }
+
+    #[test]
     fn rep_insb_writes_virtual_port_value_to_es_memory() {
         let mut mapped = image(&[0xf3, 0x6c, 0x90]); // rep insb
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
