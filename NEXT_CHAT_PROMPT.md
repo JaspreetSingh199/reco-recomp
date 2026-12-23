@@ -8294,3 +8294,25 @@ Task-gate parsing and TSS descriptor classification are groundwork only. The run
 - `main` untouched; no CI triggered. Keep progress at 54/86 (63%) pending local verification and milestone completion.
 
 Latest code branch head before this handoff append: `d8c880d8d3966ff2dc384306a03e8f6629adab6d` on `runtime/v0-bootstrap`.
+
+
+## 32-bit TSS image model foundation — 2026-12-23
+
+- `6a1d969434bf0d093409b48e058060fce2968b27` adds the task descriptor module; `a72032f2e8b6b0e14af9ea4c10a80de2a0218988` registers it.
+- `12035c1b165acf59667faf7e55a45ff3fd640e50` shares the TSS descriptor classifier with LTR and validates task-gate descriptors/targets before stopping at the explicit not-yet-implemented task-switch boundary.
+- `d8c880d8d3966ff2dc384306a03e8f6629adab6d` covers task-gate decoding, reserved bytes, gate DPL/presence and TSS available/busy/presence checks.
+- `1db208c911a50f3eaeee746ab9d9bdd4bcda5652` adds the raw 104-byte 32-bit TSS image model. It retains reserved bytes verbatim, offers checked little-endian field access, and reads/writes ESPn/SSn at the architectural offsets. Tests cover field round-trips, reserved-byte preservation, ring stack offsets and truncated/out-of-range access.
+- `8a7527821e298cde3628b1632f3d6ac692769a4b` moves the TSS image byte count to a module constant to avoid relying on an associated const in the struct field type.
+
+The TSS image model is currently a tested data-layout foundation, not yet wired into task switching. The active privilege-stack path still reads ESPn/SSn directly from the active TSS because it is valid to use a TSS whose limit only covers the requested ring-stack fields; do not force a full 104-byte read for ordinary privilege stack switching.
+
+Latest source-level audit at this checkpoint:
+- `runtime/src/cpu.rs`: 13,226 lines, 222 test functions.
+- `runtime/src/task.rs`: 239 lines, 7 test functions.
+- Direct `self.method(...)` name scan: no unresolved method names.
+- The 13-row/26-field main vector corpus and 9-row/10-field x86 arithmetic corpus remain unchanged.
+- No tests/build/format run is claimed; no local compiler or CI was available. Keep tracked progress at 54/86 (63%) until local verification and milestone completion.
+
+Next task-switch slice: use the raw TSS image model to implement a supervisor-checked, limit-checked TSS read/write transaction and a separate preflighted current-task save operation. Do not yet mutate TR, CR3, busy bits, backlink, NT, or segment caches until all target-state validation has succeeded. Then add task-gate entry for available 32-bit TSS and only after that implement task return via NT IRET. `main` untouched; no CI.
+
+Latest code branch head before this handoff append: `8a7527821e298cde3628b1632f3d6ac692769a4b` on `runtime/v0-bootstrap`.
