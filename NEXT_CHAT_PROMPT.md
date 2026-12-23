@@ -10815,3 +10815,14 @@ Guardrails: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/for
   - 10f0c918ad4859cf1e766d4c2ed6d7b7129ded39 — introduced the backlink-write fault vector.
   - d3863ab927ca63c2cb6e029fcf9d94c834770225 — removed an accidentally duplicated copy; exactly one test remains.
 - No Cargo validation or CI. The test is uncompiled and unverified.
+
+
+## 2026-12-24 — Phase C/D continuation: first-dword IDT fault coverage
+
+- Starting source revision: `runtime/src/cpu.rs` blob `3c0ffea2ecc67c9aedc47cfa77de6f98b4077083`.
+- Phase C: added `first_dword_of_page_fault_gate_fetch_faults_and_escalates_to_double_fault`. It maps the #DF gate but places the #PF gate's first dword on an absent page. The regression checks CR2=`0x6008`, successful #DF delivery, the pushed #DF error code and original fault EIP/CS frame.
+- Commit: `b8bf1552e6f796111081bd823053d0deec5a3e2c`.
+- Phase D was reviewed for the existing LOCK/REP/prefix and instruction-length work. The source already contains targeted LOCK register/non-lockable rejection tests, last-Group-1-prefix tests, REP string tests, and full 15-byte fetch accounting. No further D source change is recorded in this batch; the remaining D work is substantive, especially 16-bit CS:IP wrap/fetch-fault precedence, broad flag and memory-fault commit vectors, and replacing f64-backed x87 state with a true extended80 representation and architectural rounding/exception behaviour.
+- C remains open: task-gate-specific backlink/BUSY metadata fault injection, first/second descriptor dword and accessed-bit write cases across segment-load paths, frame read/write fault ordering, VM86 boundaries, and an independent 80386 review remain.
+- No Cargo formatting, tests, build, differential verification, CI, or retail probe was run. All new and previously deferred regressions remain uncompiled/unverified.
+- Progress remains C **90% source-only**, D **93% source-only**, validation **0%**, differential verification not started, retail gameplay not demonstrated. These are not correctness claims.
