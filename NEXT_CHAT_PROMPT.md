@@ -8221,3 +8221,12 @@ The 32-bit stack pointer now wraps like a 32-bit register; subsequent segment-li
 These are source-level tests, not executed tests. Keep the progress ledger at 54/86 (63%) until local verification. No CI; `main` untouched.
 
 Latest code head before this handoff append: `4297d844719e581f3f877d88ae0d2152e932a1b2`.
+
+
+## TSS selector and stack fault coverage — 2026-12-23
+
+- `37808851afebc641b79ef0a443bd683ed56b3efb` — adds a privilege-transition test for a non-present TSS-provided SS0 descriptor. Expected result is #SS(selector), with ring-3 CS/SS/EIP/ESP and destination stack bytes unchanged.
+
+The TSS stack-switch tests now cover invalid/null SS0 (#TS(0)), mismatched SS0 RPL (#TS(selector)), non-present SS0 (#SS(selector)), TSS limit (#TS(TR selector)), and successful ring-3 to ring-0 transitions including 16-bit ring-0 SS stack wrap/IRET roundtrip. Tests are committed but unexecuted.
+
+Latest code head before this handoff append: `37808851afebc641b79ef0a443bd683ed56b3efb`. Progress remains 54/86 (63%) pending local verification. No CI; `main` untouched.
