@@ -916,6 +916,7 @@ enum GuestFault {
     DivideError,
     InvalidOpcode,
     GeneralProtection(u32),
+    InvalidTss(u32),
     SegmentNotPresent(u32),
     StackSegment(u32),
     DeviceNotAvailable,
@@ -927,6 +928,7 @@ impl GuestFault {
             Self::DivideError => 0,
             Self::InvalidOpcode => 6,
             Self::GeneralProtection(_) => 13,
+            Self::InvalidTss(_) => 10,
             Self::SegmentNotPresent(_) => 11,
             Self::StackSegment(_) => 12,
             Self::DeviceNotAvailable => 7,
@@ -937,6 +939,7 @@ impl GuestFault {
     fn error_code(self) -> Option<u32> {
         match self {
             Self::GeneralProtection(code)
+            | Self::InvalidTss(code)
             | Self::SegmentNotPresent(code)
             | Self::StackSegment(code) => Some(code),
             Self::DivideError | Self::InvalidOpcode | Self::DeviceNotAvailable => None,
@@ -1086,20 +1089,32 @@ impl Cpu {
             return Err(format!("invalid TSS privilege stack level {target_cpl}"));
         }
         if !self.tr.valid {
+            self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)));
             return Err("privilege transition requires a valid task register (#TS)".into());
         }
         let esp_offset = 4u32 + u32::from(target_cpl) * 8;
         let ss_offset = esp_offset + 4;
         if self.tr.limit < ss_offset + 1 {
+            self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)));
             return Err(format!(
                 "active 32-bit TSS limit {:#x} does not cover ESP{target_cpl}/SS{target_cpl} (#TS)",
                 self.tr.limit
             ));
         }
-        let esp_address = self.tr.base.checked_add(esp_offset)
-            .ok_or("TSS ESP field address overflow")?;
-        let ss_address = self.tr.base.checked_add(ss_offset)
-            .ok_or("TSS SS field address overflow")?;
+        let esp_address = match self.tr.base.checked_add(esp_offset) {
+            Some(address) => address,
+            None => {
+                self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)));
+                return Err("TSS ESP field address overflow (#TS)".into());
+            }
+        };
+        let ss_address = match self.tr.base.checked_add(ss_offset) {
+            Some(address) => address,
+            None => {
+                self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)));
+                return Err("TSS SS field address overflow (#TS)".into());
+            }
+        };
         let esp = self.read_system_mem(mapped, esp_address, 4)?;
         let ss = self.read_system_mem(mapped, ss_address, 2)? as u16;
         Ok((esp, ss))
