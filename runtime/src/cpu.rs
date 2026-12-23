@@ -14363,6 +14363,45 @@ mod tests {
     }
 
     #[test]
+    fn rep_movsb_data_breakpoint_preserves_remaining_count_and_restart_eip() {
+        let mut mapped = image(&[0xf3, 0xa4, 0x90]); // rep movsb
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.memory.map_stack_region(0x2000, 0x1000).unwrap();
+        cpu.memory.map_stack_region(0x3000, 0x1000).unwrap();
+        cpu.memory.write_slice(0x2000, &[0x41, 0x42]).unwrap();
+        cpu.state.esi = 0x2000;
+        cpu.state.edi = 0x3000;
+        cpu.state.ecx = 2;
+        cpu.debug_registers[0] = 0x2000;
+        cpu.debug_registers[7] = 1 | (3 << 16);
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.memory.read_u8(0x3000).unwrap(), 0x41);
+        assert_eq!(cpu.memory.read_u8(0x3001).unwrap(), 0);
+        assert_eq!(cpu.state.esi, 0x2001);
+        assert_eq!(cpu.state.edi, 0x3001);
+        assert_eq!(cpu.state.ecx, 1);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+    }
+
+    #[test]
     fn data_write_breakpoint_traps_after_store_and_sets_dr6() {
         let mut mapped = image(&[0xa3, 0x00, 0x10, 0x00, 0x00, 0x90]); // mov [0x1000],eax
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
