@@ -7398,3 +7398,78 @@ Next implementation order:
 5. Run formatting, all tests, release build, and focused guest probes on a PC when available. Until then, mark code as committed but unverified.
 
 Progress accounting remains unchanged until architectural milestones pass. The tracked baseline is 54/86 (63%); this preparatory gate implementation does not yet earn the complete task checkbox.
+
+
+## Continuation: outer-privilege IRET, 32-bit paging, and reference-vector runner — 2026-12-23
+
+Additional implementation commits on `runtime/v0-bootstrap`:
+
+- `c4dc7503da3783581dcfd204e149e0883b013549` — IRET now reads and validates a full outer-privilege return frame and restores SS:ESP when returning to a less privileged ring.
+- `cdd4034ddcf86870d54ab51c3bf96b8a434e57fd` — corrects interrupt frame memory order and extends the ring-3 gate test through IRET.
+- `b7a7e781adee68a45f867ef24d016612b8a40128` — adds `runtime/src/paging.rs`, a 32-bit non-PAE 4 KiB page-table walker.
+- `c978774980ee85e95f65c933978e38ef15d58e17` — wires the paging module into the runtime.
+- `cab01ee4e74cc71921d430ba7f2ad7b703e9ebba` and follow-ups — routes scalar guest memory reads/writes, instruction fetch, control-flow target validation, stack operations, descriptor/TSS accesses, and interrupt-frame writes through linear-to-physical translation.
+- `c73ed7ea58b9d1c0c0f848ba69464645409ae459` — starts the guest CPU in protected mode with paging disabled until CR3/page tables are configured.
+- `00f62c14c0b699eab5fc0e92f9e02d4a363223d9` — permits CR0.PG enablement when CR0.PE is set and rejects unsupported PSE/PAE CR4 feature bits.
+- `457d0bc9064c448e29f5b0f5e12379bd4d38d0dd` — adds a deterministic reference-vector runner in the CPU module.
+- `308e75ace052d0b3092f014022c948ec63f63bc3` — pins initial CPU reference vectors in `runtime/tests/reference_vectors.tsv`.
+- `1baa79c14917eed889ab2a641bda876e52e3d0b7` — adds the `diff-run` CLI command.
+- `0de6326ae90153175ae8af1dd2aed77651b5913f`, `79d1c1cae276ef989405afb7b5589cb3d356f72d`, `d3b4520d1b564341ca2e44426613041576e3be4c`, `0aba5a4b565292da809450de523d3264ce3e7ea6`, `3a56c757944ba9558a6a888aa369e78380bd8c28`, `60207bf9fcc6dc3f6ce0a23f38b87a90c6593e5c`, `3a5ed20d85fbaa2eedff7e8515bb54dadff03610`, `98f335e625d11eea4d2ffa61d4a5c814f1c5a733`, `ceed13c0aabfc76aa2530b631405262a762dad27`, `93f33199189240bedfae3c4991c835c219e6e96f`, `c1c6a73e17363b60945cdbb1a643a858d82e332e`, `d96e58dba49883919de9aa0bc95106910dfc9d59` — paging integration hardening, typed #GP/#PF codes, cross-page memory handling, and stack/IRET preflight follow-ups.
+
+### IRET and interrupt-frame layout
+
+The frame is now written in architectural memory order (lowest address first):
+- Same-CPL interrupt: return EIP, old CS, EFLAGS, optional error code at the lowest address.
+- Privilege-changing interrupt: return EIP, old CS, EFLAGS, old ESP, old SS, optional error code at the lowest address.
+
+The outer-privilege IRET path reads the candidate frame without first mutating ESP, validates target CS and the restored SS, checks the restored stack pointer against the segment, marks descriptors accessed, and only then commits the CPU state. The ring-3 test now enters ring 0 using the TSS stack and executes IRET back to ring 3. Keep testing malformed CS/SS selectors, not-present descriptors, invalid stack pointers, and unchanged state on failed returns.
+
+### Paging implementation
+
+`runtime/src/paging.rs` currently implements:
+- CR0.PG=0 identity translation.
+- 32-bit non-PAE 4 KiB PDE/PTE walk using CR3.
+- Present checks and combined PDE/PTE U/S and R/W permissions.
+- Supervisor write-protect behavior through CR0.WP.
+- PDE/PTE accessed bits and PTE dirty bit.
+- CR2 update and typed #PF error-code propagation through GuestFault vector 14.
+- Reserved-bit faults for unsupported PAE/large-page encodings.
+- No TLB; every access walks page tables, so INVLPG remains a correct no-op for this implementation.
+
+Core CPU fetch/data/stack/descriptor/TSS and interrupt-frame paths have been redirected through the translation layer, including chunking scalar/frame accesses at page boundaries. The default CPU state now has CR0.PG clear; enabling paging requires protected mode. MOV CR4 rejects PSE/PAE feature bits that this profile does not implement.
+
+Remaining paging work:
+- Verify all instruction paths and compatibility-provider guest-memory helpers are covered by translation; public raw debug readers are not guest instruction accesses.
+- Add page-fault delivery tests with a valid IDT, including supervisor/user read/write protection and error-code frame layout.
+- Add page-directory/table boundary and physical backing failure tests.
+- Decide whether the target requires PSE/4 MiB pages; current implementation deliberately rejects them.
+- No TLB is present; do not claim TLB invalidation behavior beyond direct-walk semantics.
+- The code has NOT been built or tested in this session.
+
+### Pinned CPU reference vectors
+
+New command (run from `runtime/`):
+```fish
+cargo run --release -- diff-run tests/reference_vectors.tsv
+```
+
+The runner creates a synthetic executable page for each vector, initializes CPU state, executes exactly one instruction, and compares the full general-register set, EFLAGS, EIP delta, and ESP delta. A matching unit test loads the same pinned fixture using `include_str!`.
+
+The initial TSV pins three vectors: MOV EAX,imm32; ADD EAX,1 with signed overflow; and SUB EAX,1 with borrow. The fixture identifies the Intel 80386 Programmer's Reference Manual (1986) instruction semantics as its reference basis. These first expected results are hand-derived golden values, not outputs captured from a second emulator. The runner is reproducible and deterministic, but this is not yet a full independent-engine differential corpus. Add pinned QEMU/Bochs or another independent reference-engine outputs, memory snapshots, fault cases, source/version identifiers, and checksums before describing the corpus as fully differential.
+
+### Verification and progress
+
+No local Rust toolchain was available during this continuation. Do NOT state that formatting, tests, or release builds passed. All changes above are committed but unverified. On a PC, first run:
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+cd runtime
+cargo fmt --check
+cargo test
+cargo build --release
+cargo run --release -- diff-run tests/reference_vectors.tsv
+```
+
+If any test fails, inspect the exact failure and fix it on `runtime/v0-bootstrap`; do not reset, rebase, or touch `main`. Keep `[skip ci]` on commits and preserve all local user work.
+
+The tracked progress baseline remains 54/86 (63%) until these newly added architectural slices pass local validation. Do not count unverified code as completed milestones.
