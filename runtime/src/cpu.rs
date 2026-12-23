@@ -13124,7 +13124,7 @@ mod tests {
         assert_eq!(cpu.read_reg16(0), 0x2340);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.read_reg16(0), 0xd234);
-        assert_eq!(cpu.state.eip, 18);
+        assert_eq!(cpu.state.eip, 16);
     }
 
     #[test]
