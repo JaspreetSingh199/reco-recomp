@@ -1155,6 +1155,9 @@ impl Cpu {
         let attributes = gate[5];
         let gate_type = attributes & 0x0f;
         let gate_dpl = (attributes >> 5) & 3;
+        if gate[4] != 0 {
+            return Err(format!("IDT vector {vector:#04x} has nonzero reserved byte (#GP)"));
+        }
         // IDT interrupt/trap gates are system descriptors (S=0).
         if attributes & 0x10 != 0 {
             return Err(format!("IDT vector {vector:#04x} has invalid gate S bit (#GP)"));
@@ -11107,6 +11110,22 @@ mod tests {
         assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0x5);
         assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), mapped.entrypoint_va);
         assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), 0x08);
+    }
+
+    #[test]
+    fn software_interrupt_rejects_nonzero_reserved_gate_byte() {
+        let mut mapped = image(&[0xcc, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9b,0xcf,0]).unwrap();
+        let target = mapped.entrypoint_va + 1;
+        let gate = [target as u8,(target>>8) as u8,0x08,0,1,0x8e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags);
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, mapped.entrypoint_va, true, None)
+            .unwrap_err().contains("reserved byte"));
+        assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags), before);
     }
 
     #[test]
