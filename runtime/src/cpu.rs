@@ -2983,11 +2983,23 @@ impl Cpu {
         if software && self.current_cpl() > gate_dpl {
             return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), format!("software INT {vector:#04x} violates gate DPL (#GP)"));
         }
-        if !matches!(gate_type, 0x0e | 0x0f) {
-            return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), format!("IDT vector {vector:#04x} is not a 32-bit interrupt/trap gate (#GP)"));
+        let gate_32_bit = matches!(gate_type, 0x0e | 0x0f);
+        let gate_16_bit = matches!(gate_type, 0x06 | 0x07);
+        if !gate_16_bit && !gate_32_bit {
+            return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), format!("IDT vector {vector:#04x} is not a supported 16-bit or 32-bit interrupt/trap gate (#GP)"));
         }
-        let target_offset = u32::from(u16::from_le_bytes([gate[0], gate[1]]))
-            | (u32::from(u16::from_le_bytes([gate[6], gate[7]])) << 16);
+        if gate_16_bit && self.state.eflags & (1 << 17) != 0 {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(idt_error),
+                "VM86 interrupt delivery requires a 32-bit gate in this runtime (#GP)",
+            );
+        }
+        let target_offset = if gate_32_bit {
+            u32::from(u16::from_le_bytes([gate[0], gate[1]]))
+                | (u32::from(u16::from_le_bytes([gate[6], gate[7]])) << 16)
+        } else {
+            u32::from(u16::from_le_bytes([gate[0], gate[1]]))
+        };
         let (mut code_descriptor, code_address) = match self.read_selector_descriptor(selector, mapped) {
             Ok(result) => result,
             Err(error) => {
@@ -3078,19 +3090,31 @@ impl Cpu {
                 descriptor: stack_descriptor,
                 valid: true,
             };
-            let frame_words = (if from_vm86 { 9 } else { 5 })
-                + if error_code.is_some() { 1 } else { 0 };
-            let frame_bytes = frame_words.checked_mul(4).ok_or("interrupt frame size overflow")?;
-            let mut frame = Vec::with_capacity(frame_bytes);
-            if let Some(code) = error_code {
-                frame.extend_from_slice(&code.to_le_bytes());
-            }
-            for value in [return_eip, u32::from(old_cs), old_flags, old_esp, u32::from(old_ss)] {
-                frame.extend_from_slice(&value.to_le_bytes());
-            }
-            if from_vm86 {
-                for selector in [self.es.selector, self.ds.selector, self.fs.selector, self.gs.selector] {
-                    frame.extend_from_slice(&u32::from(selector).to_le_bytes());
+            let mut frame = Vec::new();
+            if gate_32_bit {
+                if let Some(code) = error_code {
+                    frame.extend_from_slice(&code.to_le_bytes());
+                }
+                for value in [return_eip, u32::from(old_cs), old_flags, old_esp, u32::from(old_ss)] {
+                    frame.extend_from_slice(&value.to_le_bytes());
+                }
+                if from_vm86 {
+                    for selector in [self.es.selector, self.ds.selector, self.fs.selector, self.gs.selector] {
+                        frame.extend_from_slice(&u32::from(selector).to_le_bytes());
+                    }
+                }
+            } else {
+                if let Some(code) = error_code {
+                    frame.extend_from_slice(&(code as u16).to_le_bytes());
+                }
+                for value in [
+                    return_eip as u16,
+                    old_cs,
+                    old_flags as u16,
+                    old_esp as u16,
+                    old_ss,
+                ] {
+                    frame.extend_from_slice(&value.to_le_bytes());
                 }
             }
             // Resolve descriptor accessed-bit writes before committing the
@@ -3114,14 +3138,21 @@ impl Cpu {
                 self.state.fs_base = 0;
             }
         } else {
-            let frame_words = 3 + if error_code.is_some() { 1 } else { 0 };
-            let frame_bytes = frame_words.checked_mul(4).ok_or("interrupt frame size overflow")?;
-            let mut frame = Vec::with_capacity(frame_bytes);
-            if let Some(code) = error_code {
-                frame.extend_from_slice(&code.to_le_bytes());
-            }
-            for value in [return_eip, u32::from(old_cs), old_flags] {
-                frame.extend_from_slice(&value.to_le_bytes());
+            let mut frame = Vec::new();
+            if gate_32_bit {
+                if let Some(code) = error_code {
+                    frame.extend_from_slice(&code.to_le_bytes());
+                }
+                for value in [return_eip, u32::from(old_cs), old_flags] {
+                    frame.extend_from_slice(&value.to_le_bytes());
+                }
+            } else {
+                if let Some(code) = error_code {
+                    frame.extend_from_slice(&(code as u16).to_le_bytes());
+                }
+                for value in [return_eip as u16, old_cs, old_flags as u16] {
+                    frame.extend_from_slice(&value.to_le_bytes());
+                }
             }
             self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
             let new_stack_esp = self.write_stack_frame(
@@ -3142,7 +3173,7 @@ impl Cpu {
         if from_vm86 {
             self.state.eflags &= !(1 << 17);
         }
-        if gate_type == 0x0e {
+        if matches!(gate_type, 0x06 | 0x0e) {
             self.state.eflags &= !(1 << 9);
         }
         Ok(())
@@ -15533,6 +15564,33 @@ mod tests {
         assert_eq!(cpu.cr2, 0x8000);
         assert_eq!((cpu.cs.selector, cpu.ss.selector, cpu.state.eip, cpu.state.esp), before);
         assert_eq!(cpu.memory.read_u32(0x7ff0).unwrap(), 0x1357_9bdf);
+    }
+
+    #[test]
+    fn protected_mode_16_bit_interrupt_gate_builds_16_bit_frame_and_iret_returns() {
+        let mut mapped = image(&[0x90, 0xcf]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9b,0x0f,0]).unwrap();
+        let target = mapped.entrypoint_va + 1;
+        let gate = [
+            target as u8, (target >> 8) as u8, 0x08, 0,
+            0, 0x86, 0, 0,
+        ];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        let old_esp = cpu.state.esp;
+        let old_flags = cpu.state.eflags;
+        cpu.deliver_software_interrupt(&mut mapped, 3, mapped.entrypoint_va, true, None).unwrap();
+        assert_eq!(cpu.state.eip, target);
+        assert_eq!(cpu.state.esp, old_esp - 6);
+        assert_eq!(cpu.memory.read_u16(old_esp - 6).unwrap(), mapped.entrypoint_va as u16);
+        assert_eq!(cpu.memory.read_u16(old_esp - 4).unwrap(), 0x08);
+        assert_eq!(cpu.memory.read_u16(old_esp - 2).unwrap(), old_flags as u16);
+        assert_eq!(cpu.state.eflags & (1 << 9), 0);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+        assert_eq!(cpu.state.esp, old_esp);
     }
 
     #[test]
