@@ -1267,6 +1267,9 @@ impl Cpu {
         software: bool,
         error_code: Option<u32>,
     ) -> Result<(), String> {
+        if self.state.eflags & (1 << 17) != 0 {
+            return Err("VM86 interrupt entry requires the unimplemented virtual-8086 frame path".into());
+        }
         let idt_error = (u32::from(vector) << 3) | 2;
         let gate_offset = u32::from(vector) * 8;
         if gate_offset.checked_add(7).is_none_or(|end| end > u32::from(self.idtr.limit)) {
@@ -1432,7 +1435,9 @@ impl Cpu {
         }
         self.cs = SegmentCache { selector: target_selector, descriptor: code_descriptor, valid: true };
         self.state.eip = target;
-        self.state.eflags &= !((1 << 8) | (1 << 16));
+        // Interrupt/trap entry clears TF, NT and RF. VM is rejected
+        // above until the extra VM86 segment frame is implemented.
+        self.state.eflags &= !((1 << 8) | (1 << 14) | (1 << 16));
         if gate_type == 0x0e {
             self.state.eflags &= !(1 << 9);
         }
@@ -4695,6 +4700,9 @@ impl Cpu {
                 }
             }
             0xcf => {
+                if self.state.eflags & (1 << 14) != 0 {
+                    return Err("IRET with NT=1 requires unimplemented hardware task return".into());
+                }
                 if operand_override {
                     let old_cpl = (self.cs.selector & 3) as u8;
                     let old_esp = self.state.esp;
@@ -11916,6 +11924,33 @@ mod tests {
         assert!(cpu.deliver_software_interrupt(&mut mapped, 0x80, return_eip, true, None)
             .unwrap_err().contains("gate DPL"));
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x402)));
+    }
+
+    #[test]
+    fn trap_gate_entry_clears_tf_nt_and_rf_but_preserves_if() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        let target = mapped.entrypoint_va;
+        let trap_gate = [target as u8,(target>>8) as u8,0x08,0,0,0x8f,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed18, &trap_gate).unwrap();
+        cpu.state.eflags = 0x2 | (1 << 9) | (1 << 8) | (1 << 14) | (1 << 16);
+        cpu.deliver_software_interrupt(&mut mapped, 3, target, false, None).unwrap();
+        assert_eq!(cpu.state.eflags & (1 << 9), 1 << 9);
+        assert_eq!(cpu.state.eflags & ((1 << 8) | (1 << 14) | (1 << 16)), 0);
+    }
+
+    #[test]
+    fn vm86_interrupt_entry_fails_closed_without_mutating_cpu_state() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eflags |= 1 << 17;
+        let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss);
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, mapped.entrypoint_va, false, None)
+            .unwrap_err().contains("VM86 interrupt entry"));
+        assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss), before);
     }
 
     #[test]
