@@ -13534,6 +13534,28 @@ mod tests {
     }
 
     #[test]
+    fn x87_fucompp_compares_and_pops_two_registers() {
+        // FLD1; FLDZ; FUCOMPP. ST(0)=0 is less than ST(1)=1.
+        let mut mapped = image(&[0xd9, 0xe8, 0xd9, 0xee, 0xda, 0xe9]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let initial_top = cpu.fpu.top;
+        assert_eq!(cpu.run(&mut mapped, 3).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.fpu.top, (initial_top + 2) & 7);
+        assert_eq!(cpu.fpu.status_word & ((1 << 8) | (1 << 10) | (1 << 14)), 1 << 8);
+    }
+
+    #[test]
+    fn x87_fucompp_sets_unordered_condition_for_nan() {
+        let mut mapped = image(&[0xd9, 0xe8, 0xd9, 0xee, 0xda, 0xe9]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.fpu.set(0, f64::NAN).unwrap();
+        assert_eq!(cpu.run(&mut mapped, 3).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.fpu.status_word & ((1 << 8) | (1 << 10) | (1 << 14)),
+            (1 << 8) | (1 << 10) | (1 << 14));
+        assert_eq!(cpu.fpu.top, 2);
+    }
+
+    #[test]
     fn x87_fistp_obeys_control_word_rounding_mode() {
         // FLD m32real; FISTP m32int.
         let mut mapped = image(&[0xd9, 0x00, 0xdb, 0x18]);
