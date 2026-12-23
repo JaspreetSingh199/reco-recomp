@@ -1498,22 +1498,20 @@ impl Cpu {
             .ok_or("guest callback argument frame overflow")?;
         let frame_bytes = 4u32.checked_add(argument_bytes)
             .ok_or("guest callback frame overflow")?;
-        let new_esp = self.adjusted_stack_pointer(self.state.esp, -i64::from(frame_bytes))?;
-        let stack_offset = self.stack_offset_for_esp(new_esp);
-        let linear = self.ss.check(
-            stack_offset,
-            usize::try_from(frame_bytes).map_err(|_| "guest callback frame too large")?,
-            true,
-            false,
-        )?;
         let mut frame = Vec::with_capacity(frame_bytes as usize);
         frame.extend_from_slice(&GUEST_CALL_RETURN_SENTINEL.to_le_bytes());
         for argument in arguments {
             frame.extend_from_slice(&argument.to_le_bytes());
         }
-        // The entire callback frame is translated and preflighted before ESP
-        // or any stack byte is committed.
-        self.write_linear_bytes(mapped, linear, &frame)?;
+        // The entire callback frame, including 16-bit SP wrap, is translated
+        // and preflighted before ESP or any stack byte is committed.
+        let new_esp = self.write_stack_frame(
+            mapped,
+            self.ss,
+            self.state.esp,
+            &frame,
+            (self.cs.selector & 3) == 3,
+        )?;
         self.state.esp = new_esp;
         for argument in arguments.iter().rev() {
             self.stack_words.push(*argument);
@@ -2040,29 +2038,33 @@ impl Cpu {
         self.write_linear_bytes_for_access(mapped, address, data, user_access)
     }
 
-    fn write_linear_bytes_for_access(
+    fn write_linear_regions_for_access(
         &mut self,
         mapped: &mut MappedImage,
-        address: u32,
-        data: &[u8],
+        regions: &[(u32, &[u8])],
         user_access: bool,
     ) -> Result<(), String> {
         let mut chunks = Vec::new();
-        let mut offset = 0usize;
-        while offset < data.len() {
-            let linear = address.checked_add(u32::try_from(offset).map_err(|_| "linear write offset overflow")?)
-                .ok_or("linear write address overflow")?;
-            let page_remaining = 0x1000usize - (linear as usize & 0x0fff);
-            let length = (data.len() - offset).min(page_remaining);
-            let physical = self.translate_linear_for_access(mapped, linear, true, false, user_access)?;
-            let guest_memory = self.memory.contains(physical, length);
-            if !guest_memory {
-                mapped.validate_write_va(physical, length)?;
+        for (region_index, (address, data)) in regions.iter().enumerate() {
+            let mut offset = 0usize;
+            while offset < data.len() {
+                let linear = address.checked_add(u32::try_from(offset).map_err(|_| "linear write offset overflow")?)
+                    .ok_or("linear write address overflow")?;
+                let page_remaining = 0x1000usize - (linear as usize & 0x0fff);
+                let length = (data.len() - offset).min(page_remaining);
+                let physical = self.translate_linear_for_access(mapped, linear, true, false, user_access)?;
+                let guest_memory = self.memory.contains(physical, length);
+                if !guest_memory {
+                    mapped.validate_write_va(physical, length)?;
+                }
+                chunks.push((physical, region_index, offset, length, guest_memory));
+                offset += length;
             }
-            chunks.push((physical, offset, length, guest_memory));
-            offset += length;
         }
-        for (physical, offset, length, guest_memory) in chunks {
+        // All page translations and backing ranges across every region have
+        // succeeded. Only now commit the first byte.
+        for (physical, region_index, offset, length, guest_memory) in chunks {
+            let data = regions[region_index].1;
             if guest_memory {
                 self.memory.write_slice(physical, &data[offset..offset + length])?;
             } else {
@@ -2070,6 +2072,54 @@ impl Cpu {
             }
         }
         Ok(())
+    }
+
+    fn write_linear_bytes_for_access(
+        &mut self,
+        mapped: &mut MappedImage,
+        address: u32,
+        data: &[u8],
+        user_access: bool,
+    ) -> Result<(), String> {
+        self.write_linear_regions_for_access(mapped, &[(address, data)], user_access)
+    }
+
+    fn write_stack_frame(
+        &mut self,
+        mapped: &mut MappedImage,
+        stack: SegmentCache,
+        old_esp: u32,
+        frame: &[u8],
+        user_access: bool,
+    ) -> Result<u32, String> {
+        let new_esp = Self::adjusted_stack_pointer_for_segment(
+            stack,
+            old_esp,
+            -i64::try_from(frame.len()).map_err(|_| "guest stack frame too large")?,
+        )?;
+        let start = Self::stack_offset_for_segment(stack, new_esp);
+        if stack.descriptor.default_32_bit() {
+            let linear = stack.check(start, frame.len(), true, false)?;
+            self.write_linear_bytes_for_access(mapped, linear, frame, user_access)?;
+        } else {
+            if frame.len() > 0x1_0000 {
+                return Err("16-bit guest stack frame exceeds one stack address space".into());
+            }
+            let first_len = frame.len().min(0x1_0000usize - start as usize);
+            let first_linear = stack.check(start, first_len, true, false)?;
+            if first_len == frame.len() {
+                self.write_linear_bytes_for_access(mapped, first_linear, frame, user_access)?;
+            } else {
+                let second = &frame[first_len..];
+                let second_linear = stack.check(0, second.len(), true, false)?;
+                self.write_linear_regions_for_access(
+                    mapped,
+                    &[(first_linear, &frame[..first_len]), (second_linear, second)],
+                    user_access,
+                )?;
+            }
+        }
+        Ok(new_esp)
     }
 
     fn read_mem(&mut self, mapped: &mut MappedImage, address: u32, width: usize) -> Result<u32, String> {
