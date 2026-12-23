@@ -921,7 +921,17 @@ enum GuestFault {
     StackSegment(u32),
     DeviceNotAvailable,
     PageFault(u32),
+    DoubleFault,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuestFaultClass {
+    Benign,
+    Contributory,
+    PageFault,
+    DoubleFault,
+}
+
 impl GuestFault {
     fn vector(self) -> u8 {
         match self {
@@ -933,6 +943,7 @@ impl GuestFault {
             Self::StackSegment(_) => 12,
             Self::DeviceNotAvailable => 7,
             Self::PageFault(_) => 14,
+            Self::DoubleFault => 8,
         }
     }
 
@@ -941,10 +952,31 @@ impl GuestFault {
             Self::GeneralProtection(code)
             | Self::InvalidTss(code)
             | Self::SegmentNotPresent(code)
-            | Self::StackSegment(code) => Some(code),
+            | Self::StackSegment(code)
+            | Self::PageFault(code) => Some(code),
+            Self::DoubleFault => Some(0),
             Self::DivideError | Self::InvalidOpcode | Self::DeviceNotAvailable => None,
-            Self::PageFault(code) => Some(code),
         }
+    }
+
+    fn class(self) -> GuestFaultClass {
+        match self {
+            Self::GeneralProtection(_)
+            | Self::InvalidTss(_)
+            | Self::SegmentNotPresent(_)
+            | Self::StackSegment(_) => GuestFaultClass::Contributory,
+            Self::PageFault(_) => GuestFaultClass::PageFault,
+            Self::DoubleFault => GuestFaultClass::DoubleFault,
+            Self::DivideError | Self::InvalidOpcode | Self::DeviceNotAvailable => GuestFaultClass::Benign,
+        }
+    }
+
+    fn requires_double_fault(first: Self, second: Self) -> bool {
+        use GuestFaultClass::{Contributory, PageFault};
+        matches!(
+            (first.class(), second.class()),
+            (Contributory, Contributory | PageFault) | (PageFault, Contributory | PageFault)
+        )
     }
 }
 
@@ -3848,8 +3880,29 @@ impl Cpu {
                     if let Err(delivery) = self.deliver_software_interrupt(
                         mapped, fault.vector(), fault_eip, false, fault.error_code()
                     ) {
-                        // Do not leak a second fault raised while trying to
-                        // deliver the first one into the next guest step.
+                        let second_fault = self.pending_guest_fault.take();
+                        if fault == GuestFault::DoubleFault {
+                            self.pending_guest_fault = None;
+                            return Err(format!(
+                                "triple fault while delivering #DF at {fault_eip:#010x}: {delivery}; original fault: {error}"
+                            ));
+                        }
+                        if second_fault.is_some_and(|second| GuestFault::requires_double_fault(fault, second)) {
+                            let double_fault = GuestFault::DoubleFault;
+                            if let Err(double_delivery) = self.deliver_software_interrupt(
+                                mapped,
+                                double_fault.vector(),
+                                fault_eip,
+                                false,
+                                double_fault.error_code(),
+                            ) {
+                                self.pending_guest_fault = None;
+                                return Err(format!(
+                                    "triple fault: #DF delivery failed at {fault_eip:#010x}: {double_delivery}; first delivery failure: {delivery}; original fault: {error}"
+                                ));
+                            }
+                            return Ok(None);
+                        }
                         self.pending_guest_fault = None;
                         return Err(format!(
                             "guest exception #{:02x} at {fault_eip:#010x} could not be delivered: {delivery}; original fault: {error}",
