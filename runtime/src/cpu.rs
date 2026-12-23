@@ -7057,6 +7057,7 @@ impl Cpu {
                 let instruction_end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
                 match rm.reg_field {
                     3 | 5 => {
+                        let far_operation = rm.reg_field;
                         if rm.is_reg {
                             return self.raise_guest_fault(
                                 GuestFault::InvalidOpcode,
@@ -7073,7 +7074,7 @@ impl Cpu {
                         selector_operand.offset = selector_operand.offset.checked_add(offset_width)
                             .ok_or("far pointer selector address overflow")?;
                         let selector = self.read_rm16(mapped, &selector_operand, fs_override)?;
-                        let reason = if rm.reg_field == 3 {
+                        let reason = if far_operation == 3 {
                             TaskSwitchReason::Call
                         } else {
                             TaskSwitchReason::Jump
