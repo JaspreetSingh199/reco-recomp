@@ -5483,6 +5483,18 @@ impl Cpu {
                             ))
                         }
                     }
+                } else if opcode == 0xdb && (0xc0..=0xdf).contains(&modrm_byte) {
+                    let condition = match modrm_byte & 0xf8 {
+                        0xc0 => self.state.eflags & (1 << 0) == 0, // FCMOVNB
+                        0xc8 => self.state.eflags & (1 << 6) == 0, // FCMOVNE
+                        0xd0 => self.state.eflags & ((1 << 0) | (1 << 6)) == 0, // FCMOVNBE
+                        0xd8 => self.state.eflags & (1 << 2) == 0, // FCMOVNU
+                        _ => false,
+                    };
+                    if condition {
+                        let value = self.fpu.get(rm.rm_reg)?;
+                        self.fpu.set(0, value)?;
+                    }
                 } else if (opcode == 0xdb || opcode == 0xdf) && (0xe8..=0xf7).contains(&modrm_byte) {
                     // FUCOMI/FCOMI and their popping DF variants compare ST(0)
                     // with ST(i), writing the integer condition flags.
@@ -15949,6 +15961,17 @@ mod tests {
         assert_eq!(cpu.state.eflags & ((1 << 0) | (1 << 2) | (1 << 6)), (1 << 0) | (1 << 2) | (1 << 6));
         assert_eq!(cpu.fpu.depth, 1);
         assert_eq!(cpu.fpu.get(0).unwrap(), 1.0);
+    }
+
+    #[test]
+    fn x87_fcmovnb_does_not_move_when_carry_is_set() {
+        let mut mapped = image(&[0xdb, 0xc1]); // FCMOVNB ST(0), ST(1)
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.fpu.push(2.0).unwrap();
+        cpu.fpu.push(9.0).unwrap();
+        cpu.state.eflags |= 1;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.fpu.get(0).unwrap(), 2.0);
     }
 
     #[test]
