@@ -16943,7 +16943,7 @@ mod tests {
             selector: 0x30, base: 0x7000_0000, limit: 0x67,
             dpl: 0, present: true, kind: TssDescriptorKind::Available32,
         };
-        assert!(cpu.read_incoming_task_state32(&mut mapped, descriptor).is_err());
+        assert!(cpu.read_incoming_task_state32(&mut mapped, descriptor, TaskSwitchReason::Call).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
         assert!(!cpu.tr.valid);
     }
@@ -16986,13 +16986,15 @@ mod tests {
     }
 
     #[test]
-    fn incoming_task_state_read_decodes_cr3_without_applying_it_before_task_load() {
+    fn incoming_task_state_reads_dynamic_fields_without_early_cr3_access() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let tss_base = 0x7000_0000;
         cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
         cpu.memory.write_slice(tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
         cpu.memory.write_u32(tss_base + 28, 0x1234_5001).unwrap();
+        cpu.memory.write_u32(tss_base + 32, 0x0040_1234).unwrap();
+        cpu.memory.write_u32(tss_base + 56, 0x7000_0f00).unwrap();
         let descriptor = TssDescriptor {
             selector: 0x30,
             base: tss_base,
@@ -17001,12 +17003,13 @@ mod tests {
             present: true,
             kind: TssDescriptorKind::Busy32,
         };
-        let before = cpu.state;
-        let state = cpu.read_incoming_task_state32(&mut mapped, descriptor).unwrap();
-        assert_eq!(state.cr3, 0x1234_5001);
+        let state = cpu.read_incoming_task_state32(
+            &mut mapped, descriptor, TaskSwitchReason::Call,
+        ).unwrap();
+        assert_eq!(state.cr3, 0);
         assert_eq!(state.page_directory_base(false).unwrap(), None);
-        assert_eq!(cpu.state.eip, before.eip);
-        assert_eq!(cpu.state.esp, before.esp);
+        assert_eq!(cpu.state.eip, 0x0040_1234);
+        assert_eq!(cpu.state.esp, 0x7000_0f00);
         assert_eq!(cpu.cr3, 0);
         assert!(!cpu.tr.valid);
     }
