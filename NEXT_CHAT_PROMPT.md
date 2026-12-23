@@ -7691,3 +7691,28 @@ Final gate validation addition:
 The test asserts that a malformed gate is rejected before EIP, ESP or EFLAGS changes. Current source has no stale `PagingContext.cpl` references, no duplicate derive patterns, and no remaining instruction callsites for the legacy unpaged stack helper calls. The reference TSV remains ten rows at blob SHA `af22b0d8df3519bd2f7d1cd943fddeaec3edf4d7`.
 
 Latest code commit before this documentation update: `59aa31ce28bfe9d67bd8c5a9ed1a7247ebbc7b5f`. Continue to treat all new tests as unverified until local `cargo fmt --check`, `cargo test`, release build and `diff-run` execute successfully. No CI was triggered.
+
+
+## Typed divide-error delivery and PSE paging guard — 2026-12-23
+
+New source changes:
+
+- `dde2643a1f1153987eca29c70c89f549489e6373` — adds `GuestFault::DivideError` (vector 0, no error code) and marks every implemented DIV/IDIV divide-by-zero and quotient-overflow exit as a typed guest fault. This covers 8-, 16- and 32-bit DIV/IDIV forms, including signed overflow.
+- `59ee85de623f33e8e820df84ae17072e1ec32b98` — extends `runtime/tests/reference_vectors.tsv` with two independent expected cases: 32-bit DIV by zero and 32-bit IDIV signed quotient overflow. Fixture now has 12 vectors, all 26 fields per row; blob SHA `c6a9b20d3b21d26bf797056c1009705504ec3ca4`.
+- `d813e05d7d1a51039c96596c1e72ba5b75818d72` — updates the pinned-vector unit test to expect 12 vectors.
+- `ca9ca3b7a87776d48c60b04c184e27b778c77fa7` — adds an end-to-end CPU test where DIV ECX with ECX=0 delivers #DE through IDT vector 0 and returns through IRET.
+- `2cb6abe2d57245e16e37a8ace8b9db0291575c2c` — rejects CR4.PSE as well as CR4.PAE in the 4 KiB-only paging walker, rather than permitting a mode whose 4 MiB PDE interpretation is not implemented. Adds a PSE-specific reserved-page-fault test.
+
+The reference corpus remains hand-derived from the Intel 80386 Programmer's Reference Manual; the two #DE rows are deterministic golden vectors, not independently captured QEMU/Bochs outputs. Do not describe the runner as cross-emulator differential testing until independent-engine outputs and provenance are pinned.
+
+### Source audit after this slice
+
+- All 12 TSV rows have exactly 26 fields.
+- The CPU runner's unit-test expectation is 12 vectors.
+- `GuestFault::DivideError` maps to vector 0 with no error code.
+- All eleven DIV/IDIV divide-by-zero and quotient-overflow exits set the typed #DE state before returning.
+- PSE and PAE are both rejected by the paging walker; large pages remain unsupported.
+- No Rust compiler, formatter, or Cargo execution was available. The new tests remain unexecuted. Keep the milestone baseline at 54/86 (63%).
+- No CI was triggered.
+
+Latest source branch head at this handoff addition: `2cb6abe2d57245e16e37a8ace8b9db0291575c2c` on `runtime/v0-bootstrap`. `main` remains untouched.
