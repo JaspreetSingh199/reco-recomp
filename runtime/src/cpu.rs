@@ -5008,6 +5008,7 @@ impl Cpu {
                 };
                 let linear = self.check_segment_access(self.es, offset, width, true, false, false)?;
                 let value = self.read_io_port(port, width);
+                self.record_io_breakpoint_hits(port, width);
                 self.write_mem(mapped, linear, width, value)?;
                 let next = if decrement { offset.wrapping_sub(delta) } else { offset.wrapping_add(delta) };
                 if address_override {
@@ -5033,6 +5034,7 @@ impl Cpu {
                 let linear = self.check_segment_access(source_cache, offset, width, false, false, source_is_stack)?;
                 let value = self.read_mem(mapped, linear, width)?;
                 self.write_io_port(port, width, value);
+                self.record_io_breakpoint_hits(port, width);
                 let next = if decrement { offset.wrapping_sub(delta) } else { offset.wrapping_add(delta) };
                 if address_override {
                     self.state.esi = (self.state.esi & 0xffff_0000) | (next & 0xffff);
@@ -5351,6 +5353,35 @@ impl Cpu {
         Ok(())
     }
 
+    fn record_io_breakpoint_hits(&mut self, port: u16, width: usize) {
+        if self.cr4 & (1 << 3) == 0 {
+            return;
+        }
+        for index in 0..4 {
+            let enable = (self.debug_registers[7] >> (index * 2)) & 0x3;
+            let rw = (self.debug_registers[7] >> (16 + index * 4)) & 0x3;
+            let len_code = (self.debug_registers[7] >> (18 + index * 4)) & 0x3;
+            let breakpoint_len = match len_code {
+                0 => 1u16,
+                1 => 2,
+                3 => 4,
+                _ => continue,
+            };
+            if enable == 0 || rw != 2 {
+                continue;
+            }
+            let breakpoint_start = self.debug_registers[index] as u16;
+            for byte_index in 0..width {
+                let current_port = port.wrapping_add(byte_index as u16);
+                let distance = current_port.wrapping_sub(breakpoint_start);
+                if distance < breakpoint_len {
+                    self.pending_data_debug_hits |= 1 << index;
+                    break;
+                }
+            }
+        }
+    }
+
     fn read_io_port(&mut self, port: u16, width: usize) -> u32 {
         let mut bytes = [0u8; 4];
         for (index, byte) in bytes.iter_mut().take(width).enumerate() {
@@ -5511,6 +5542,7 @@ impl Cpu {
                 };
                 self.check_io_permission32(mapped, port, width)?;
                 let value = self.read_io_port(port, width);
+                self.record_io_breakpoint_hits(port, width);
                 match width {
                     1 => self.write_reg8(0, value as u8),
                     2 => self.write_reg16(0, value as u16),
@@ -5542,6 +5574,7 @@ impl Cpu {
                     _ => self.state.eax,
                 };
                 self.write_io_port(port, width, value);
+                self.record_io_breakpoint_hits(port, width);
                 self.state.eip = if matches!(opcode, 0xe6 | 0xe7) {
                     next.checked_add(1).ok_or("EIP overflow")?
                 } else {
@@ -14433,7 +14466,13382 @@ mod tests {
     }
 
     #[test]
+    fn io_breakpoint_traps_after_port_read_when_cr4_de_is_enabled() {
+        let mut mapped = image(&[0xed, 0x90]); // in eax,dx
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.state.edx = 0x80;
+        cpu.io_ports[0x80] = 0x1234_5678;
+        cpu.cr4 |= 1 << 3; // CR4.DE enables I/O breakpoints.
+        cpu.debug_registers[0] = 0x80;
+        cpu.debug_registers[7] = 1 | (2 << 16); // L0, I/O breakpoint.
+        let return_eip = mapped.entrypoint_va + 1;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), return_eip);
+    }
+
+    #[test]
     fn io_privilege_level_three_bypasses_tss_bitmap() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs.selector = 0x1b;
+        cpu.state.eflags |= 3 << 12; // IOPL=3.
+        assert!(cpu.check_io_permission32(&mut mapped, 0xffff, 4).is_ok());
+        assert!(cpu.pending_guest_fault.is_none());
+    }
+
+    #[test]
+    fn tss_io_bitmap_denies_set_bits_and_allows_clear_bits() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; 0x100]).unwrap();
+        cpu.memory.write_slice(tss_base + 102, &104u16.to_le_bytes()).unwrap();
+        cpu.memory.write_slice(tss_base + 120, &[0x01]).unwrap(); // port 0x80 denied
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0xff, valid: true };
+        cpu.cs.selector = 0x1b; // CPL3, IOPL0.
+
+        assert!(cpu.check_io_permission32(&mut mapped, 0x80, 1).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+        cpu.pending_guest_fault = None;
+        assert!(cpu.check_io_permission32(&mut mapped, 0x81, 1).is_ok());
+    }
+
+    #[test]
+    fn tss_io_bitmap_limit_overrun_denies_port_access() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; 0x100]).unwrap();
+        cpu.memory.write_slice(tss_base + 102, &104u16.to_le_bytes()).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 119, valid: true };
+        cpu.cs.selector = 0x1b;
+
+        assert!(cpu.check_io_permission32(&mut mapped, 0x80, 1).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+    }
+
+    #[test]
+    fn execution_breakpoint_stops_before_instruction_and_sets_dr6() {
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1; // L0, execution breakpoint.
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn debug_register_general_detect_traps_mov_dr_and_clears_gd() {
+        let mut mapped = image(&[0x0f, 0x21, 0xf0, 0x90]); // mov eax, dr6
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[7] |= 1 << 13; // GD
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[7] & (1 << 13), 0);
+        assert_ne!(cpu.debug_registers[6] & (1 << 13), 0); // DR6.BD
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn data_read_breakpoint_traps_after_instruction_and_sets_dr6() {
+        let mut mapped = image(&[0xa1, 0x00, 0x10, 0x00, 0x00, 0x90]); // mov eax,[0x1000]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x1000).unwrap();
+        cpu.memory.write_u32(0x1000, 0xdec0_adde).unwrap();
+        cpu.debug_registers[0] = 0x1000;
+        cpu.debug_registers[7] = 1 | (3 << 16);
+        let return_eip = mapped.entrypoint_va + 5;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0xdec0_adde);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), return_eip);
+    }
+
+    #[test]
+    fn resume_flag_suppresses_one_execution_breakpoint() {
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1;
+        cpu.state.eflags |= 1 << 16; // RF suppresses the matching execution breakpoint.
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 5);
+        assert_eq!(cpu.debug_registers[6] & 1, 0);
+        assert_eq!(cpu.state.eflags & (1 << 16), 0);
+    }
+
+    #[test]
+    fn mov_debug_registers_round_trip_dr6_and_dr7() {
+        let mut mapped = image(&[
+            0x0f, 0x23, 0xf0, // mov dr6, eax
+            0x0f, 0x21, 0xf0, // mov eax, dr6
+            0x0f, 0x23, 0xf8, // mov dr7, eax
+            0x0f, 0x21, 0xf8, // mov eax, dr7
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x0000_8001;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[6], 0xffff_8ff1);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xffff_8ff1);
+
+        cpu.state.eax = 0x0000_03ff;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[7], 0x0000_07ff);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x0000_07ff);
+    }
+
+    #[test]
+    fn incoming_tss_debug_trap_is_delivered_after_task_gate_error_code_push() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        let old_tss_base = 0x7000_0000;
+        let new_tss_base = 0x7000_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
+        cpu.memory.map_stack_region(old_tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(new_tss_base, 0x1000).unwrap();
+
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(new_tss_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(old_tss_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(old_tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let handler = 0x0040_3000u32;
+        let debug_gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &debug_gate).unwrap();
+        cpu.memory.write_slice(idt_base + 24, &[0, 0, 0x18, 0, 0, 0x85, 0, 0]).unwrap();
+
+        let mut new_tss = [0u8; TaskState32::BYTE_LEN];
+        new_tss[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        new_tss[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        new_tss[56..60].copy_from_slice(&0x7fff_ef00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            new_tss[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        new_tss[100] = 1; // TSS.T: request a task-switch debug trap.
+        new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
+        cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+
+        let return_eip = mapped.entrypoint_va;
+        cpu.deliver_software_interrupt(
+            &mut mapped, 3, return_eip, false, Some(0xdead_beef),
+        ).unwrap();
+        assert!(cpu.pending_task_debug_trap);
+        assert_ne!(cpu.debug_registers[6] & (1 << 15), 0); // DR6.BT
+        assert_eq!(cpu.state.eip, 0x0040_2000);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), 0xdead_beef);
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert!(!cpu.pending_task_debug_trap);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 12).unwrap(), 0xdead_beef);
+    }
+
+    #[test]
+    fn task_gate_validation_reports_idt_and_target_tss_faults() {
+        let mut malformed = image(&[0x90]);
+        let mut malformed_cpu = Cpu::new(&malformed, 0x7fff_f000).unwrap();
+        malformed_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        malformed_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,1,0]).unwrap();
+        let return_eip = malformed.entrypoint_va;
+        assert!(malformed_cpu.deliver_software_interrupt(&mut malformed, 3, return_eip, false, None).is_err());
+        assert_eq!(malformed_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+
+        let mut absent = image(&[0x90]);
+        let mut absent_cpu = Cpu::new(&absent, 0x7fff_f000).unwrap();
+        absent_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        absent_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x05,0,0]).unwrap();
+        assert!(absent_cpu.deliver_software_interrupt(&mut absent, 3, return_eip, false, None).is_err());
+        assert_eq!(absent_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+
+        let mut busy = image(&[0x90]);
+        let mut busy_cpu = Cpu::new(&busy, 0x7fff_f000).unwrap();
+        busy_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        busy_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        busy_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x8b,0,0x7f]).unwrap();
+        busy_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(busy_cpu.deliver_software_interrupt(&mut busy, 3, return_eip, false, None).is_err());
+        assert_eq!(busy_cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+
+        let mut not_present_tss = image(&[0x90]);
+        let mut not_present_cpu = Cpu::new(&not_present_tss, 0x7fff_f000).unwrap();
+        not_present_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        not_present_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        not_present_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x09,0,0x7f]).unwrap();
+        not_present_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(not_present_cpu.deliver_software_interrupt(&mut not_present_tss, 3, return_eip, false, None).is_err());
+        assert_eq!(not_present_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x18)));
+    }
+
+    #[test]
+    fn task_gate_software_interrupt_enforces_gate_dpl() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.cs.selector = 0x1b;
+        cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
+    fn absent_idt_gate_raises_typed_np_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        let target = mapped.entrypoint_va;
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x0e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
+            .unwrap_err().contains("gate not present"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+    }
+
+    #[test]
+    fn idt_limit_violation_raises_typed_gp_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x17 };
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
+            .unwrap_err().contains("exceeds IDTR limit"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
+    fn stdcall_provider_cleans_its_stack_arguments() {
+        let mut mapped = dispatch_image(0x7ffe_0128);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "KERNEL32.dll",
+            super::super::compat::ImportSymbol::Name("lstrlenA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let string_address = 0x7fff_ee00u32;
+        cpu.memory.write_slice(string_address, b"abc\0").unwrap();
+        cpu.push(string_address).unwrap();
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eax, 3);
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.esp, original_esp + 4);
+    }
+
+    #[test]
+    fn directdraw_create_populates_guest_com_object_and_returns_ddraw_ok() {
+        let mut mapped = dispatch_image(0x7ffe_0248);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("DirectDrawCreate".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let storage = 0x7fff_ee00u32;
+        cpu.memory.write_u32(storage, 0).unwrap();
+        cpu.push(0).unwrap(); // pUnkOuter
+        cpu.push(storage).unwrap(); // lplpDD
+        cpu.push(0).unwrap(); // lpGUID
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 12);
+        let object = cpu.read_guest_u32(storage).unwrap();
+        assert_ne!(object, 0);
+        let vtable = cpu.read_guest_u32(object).unwrap();
+        assert_eq!(cpu.read_guest_u32(object + 4).unwrap(), 1);
+        for index in [0usize, 11, 20, 23] {
+            assert_eq!(
+                cpu.read_guest_u32(vtable + index as u32 * 4).unwrap(),
+                super::super::dispatch::ddraw_method_provider_address(index)
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_instruction_fetch_from_non_executable_section() {
+        let mut mapped = image(&[0x90]);
+        mapped.sections[0].executable = false;
+        assert!(Cpu::new(&mapped, 0x7fff_f000).is_err());
+    }
+
+    #[test]
+    fn window_creation_reevaluates_wndproc_and_honors_nccreate_failure() {
+        let mut mapped = image(&[0x90; 0x60]);
+        let registry = GuestCallRegistry::new();
+        let mut crt = CrtState::default();
+        let hwnd = 0x7000_0000u32;
+        let hook = 0x0040_1020u32;
+        let old_proc = 0x0040_1030u32;
+        let new_proc = 0x0040_1040u32;
+        let return_address = 0x0040_1050u32;
+        crt.window_proc.insert(hwnd, old_proc);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let make_frame =
+            |phase: WindowPhase, hook_state: Option<(u32, Vec<u32>)>| PendingGuestCallbacks {
+                return_address,
+                cleanup_bytes: 0,
+                callbacks: Vec::new(),
+                next_index: 0,
+                final_eax: None,
+                window_creation: Some(WindowCreationState {
+                    hwnd,
+                    create_struct: 0x1234_0000,
+                    phase,
+                    hook: hook_state,
+                }),
+            };
+        let frame = make_frame(WindowPhase::Start, Some((hook, vec![3, hwnd, 0x1234])));
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, hook);
+        assert_eq!(cpu.pending_callbacks.len(), 1);
+        // The hook subclasses the window before returning.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, new_proc);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 4).unwrap(), hwnd);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 8).unwrap(), 0x81);
+        // WM_NCCREATE returning FALSE destroys the window and returns NULL.
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.state.eax = 0;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
+        assert!(cpu.pending_callbacks.is_empty());
+        // WM_CREATE returning zero succeeds and returns the HWND.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = 0;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, hwnd);
+        // WM_CREATE returning -1 fails and destroys the window.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = u32::MAX;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
+    }
+
+    #[test]
+    fn cbw_sign_extends_al_into_ax_only() {
+        let mut mapped = image(&[0x66, 0x98, 0x66, 0x98, 0x98]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5680;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0x1234_ff80);
+        cpu.state.eax = 0xdead_007f;
+        cpu.state.eip = 0x0040_1002;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xdead_007f);
+        cpu.state.eax = 0x0000_8001;
+        cpu.state.eip = 0x0040_1004;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xffff_8001);
+    }
+
+    #[test]
+    fn get_username_reports_required_size_and_writes_guest_buffer() {
+        let mut mapped = dispatch_image(0x7ffe_03c0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_advapi32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "ADVAPI32.dll",
+            super::super::compat::ImportSymbol::Name("GetUserNameA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let buffer = 0x7fff_ee00u32;
+        let size_ptr = 0x7fff_eef0u32;
+        cpu.memory.write_u32(size_ptr, 32).unwrap();
+        cpu.push(size_ptr).unwrap();
+        cpu.push(buffer).unwrap();
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.memory.read_u32(size_ptr).unwrap(), 7);
+        assert_eq!(&cpu.memory.read_slice(buffer, 7).unwrap(), b"Recoil\0");
+
+        let mut small_mapped = dispatch_image(0x7ffe_03c0);
+        let mut small_cpu = Cpu::new(&small_mapped, 0x7fff_f000).unwrap();
+        let small_buffer = 0x7fff_ed00u32;
+        let small_size = 0x7fff_edf0u32;
+        small_cpu.memory.write_u32(small_size, 3).unwrap();
+        small_cpu.push(small_size).unwrap();
+        small_cpu.push(small_buffer).unwrap();
+        let mut small_crt = CrtState::default();
+        small_cpu
+            .run_with_dispatch(&mut small_mapped, 1, &registry, &slots, &mut small_crt)
+            .unwrap();
+        assert_eq!(small_cpu.state.eax, 0);
+        assert_eq!(small_cpu.memory.read_u32(small_size).unwrap(), 7);
+        assert_eq!(small_crt.last_error, 122);
+    }
+
+    #[test]
+    fn system_parameters_info_writes_work_area_rect() {
+        let mut mapped = dispatch_image(0x7ffe_02e0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_user32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "USER32.dll",
+            super::super::compat::ImportSymbol::Name("SystemParametersInfoA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let rect = 0x7fff_ee00u32;
+        cpu.push(0).unwrap();
+        cpu.push(rect).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(0x30).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        assert_eq!(cpu.memory.read_u32(rect).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 4).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 8).unwrap(), 1024);
+        assert_eq!(cpu.memory.read_u32(rect + 12).unwrap(), 768);
+    }
+
+    #[test]
+    fn directdraw_create_surface_creates_guest_surface_object() {
+        let target = super::super::dispatch::ddraw_method_provider_address(6);
+        let mut mapped = dispatch_image(target);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("__com_IDirectDraw_CreateSurface".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let description = 0x7fff_ee00u32;
+        let output = 0x7fff_eef0u32;
+        // DDSURFACEDESC: 640x480 16-bit offscreen plain surface.
+        cpu.memory.write_u32(description, 120).unwrap();
+        cpu.memory
+            .write_u32(description + 4, 0x0001 | 0x0002 | 0x0004 | 0x1000)
+            .unwrap();
+        cpu.memory.write_u32(description + 72, 32).unwrap();
+        cpu.memory.write_u32(description + 8, 480).unwrap();
+        cpu.memory.write_u32(description + 12, 640).unwrap();
+        cpu.memory.write_u32(description + 76, 0x40).unwrap();
+        cpu.memory.write_u32(description + 84, 16).unwrap();
+        cpu.memory.write_u32(description + 104, 0x40).unwrap();
+        cpu.memory.write_u32(output, 0).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(output).unwrap();
+        cpu.push(description).unwrap();
+        cpu.push(0x7000_0000).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        let surface = cpu.read_guest_u32(output).unwrap();
+        assert_ne!(surface, 0);
+        let vtable = cpu.read_guest_u32(surface).unwrap();
+        assert_eq!(cpu.read_guest_u32(surface + 4).unwrap(), 1);
+        assert_eq!(
+            cpu.read_guest_u32(vtable).unwrap(),
+            super::super::dispatch::ddraw_surface_method_provider_address(0)
+        );
+        let created = crt.ddraw.surfaces.get(&surface).unwrap();
+        assert_eq!((created.width, created.height, created.bpp), (640, 480, 16));
+        assert_eq!(created.pitch, 1280);
+        assert_ne!(created.pixels, 0);
+    }
+
+    fn eh_prolog_dispatch() -> (
+        MappedImage,
+        GuestCallRegistry,
+        BTreeMap<u32, ImportIdentity>,
+        CrtState,
+    ) {
+        let mapped = dispatch_image(0x7ffe_007c);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            super::super::compat::ImportSymbol::Name("_EH_prolog".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        (mapped, registry, slots, CrtState::default())
+    }
+
+    #[test]
+    fn eh_prolog_call_builds_retail_seh_frame_and_returns_to_callsite() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 16;
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ebp, entry_esp - 4);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+        assert_eq!(cpu.read_guest_u32(entry_esp).unwrap(), outer_return);
+    }
+
+    #[test]
+    fn eh_prolog_tail_jump_builds_same_seh_frame_and_returns_to_thunk_caller() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        mapped.bytes[0x1001] = 0x25; // FF 25 disp32: import thunk tail jump.
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let return_address = 0x0040_1060u32;
+        cpu.push(return_address).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x2233_4455u32;
+        let old_fs0 = 0x6677_8899u32;
+        let handler = 0x0040_1070u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 12;
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, return_address);
+        assert_eq!(cpu.state.ebp, entry_esp);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+    }
+
+    #[test]
+    fn eh_prolog_rejects_guest_stack_boundary_without_mutation() {
+        for tail_jump in [false, true] {
+            let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+            if tail_jump {
+                mapped.bytes[0x1001] = 0x25;
+            }
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let stack_base = cpu.memory.stack_base;
+            if tail_jump {
+                cpu.memory.write_u32(stack_base + 8, 0x0040_1060).unwrap();
+                cpu.state.esp = stack_base + 8;
+            } else {
+                cpu.state.esp = stack_base + 12;
+            }
+            let old_ebp = 0x1234_5678u32;
+            let old_fs0 = 0x9abc_def0u32;
+            let handler = 0x0040_1040u32;
+            let start_eip = cpu.state.eip;
+            cpu.state.ebp = old_ebp;
+            cpu.state.eax = handler;
+            cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+            let stack_before = cpu.memory.read_slice(stack_base, 32).unwrap().to_vec();
+
+            let error = cpu
+                .run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap_err();
+            assert!(
+                error.contains("leaves guest stack"),
+                "tail={tail_jump}: {error}"
+            );
+            assert_eq!(cpu.state.eip, start_eip);
+            assert_eq!(cpu.state.eax, handler);
+            assert_eq!(cpu.state.ebp, old_ebp);
+            assert_eq!(
+                cpu.state.esp,
+                if tail_jump {
+                    stack_base + 8
+                } else {
+                    stack_base + 12
+                }
+            );
+            assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+            assert_eq!(cpu.memory.read_slice(stack_base, 32).unwrap(), stack_before);
+            assert_eq!(cpu.instructions_executed, 0);
+        }
+    }
+
+    #[test]
+    fn eh_prolog_epilogue_restores_fs0_ebp_and_esp() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let epilogue = [
+            0x8b, 0x4d, 0xf4, // mov ecx, [ebp-0xc]
+            0x64, 0x89, 0x0d, 0x00, 0x00, 0x00, 0x00, // mov fs:[0], ecx
+            0x8b, 0xe5, // mov esp, ebp
+            0x5d, // pop ebp
+            0xc3, // ret
+        ];
+        mapped.bytes[0x1006..0x1006 + epilogue.len()].copy_from_slice(&epilogue);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 6, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        assert_eq!(cpu.instructions_executed, 6);
+        assert_eq!(cpu.state.eip, outer_return);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ecx, old_fs0);
+        assert_eq!(cpu.state.ebp, old_ebp);
+        assert_eq!(cpu.state.esp, entry_esp + 4);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+    }
+
+    #[test]
+    fn guest_heap_aligned_allocations_honor_64k_granularity() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let first = cpu.memory.allocate(0x18).unwrap();
+        assert_eq!(first, 0x6000_0000);
+        assert_eq!(cpu.memory.allocation_size(first).unwrap(), 0x18);
+
+        let aligned = cpu.memory.allocate_aligned(0x2001, 0x10000).unwrap();
+        assert_eq!(aligned, 0x6001_0000);
+        assert_eq!(aligned & 0xffff, 0);
+        assert_eq!(cpu.memory.allocation_size(aligned).unwrap(), 0x2001);
+        cpu.memory.write_u32(aligned + 0x1ffd, 0xdead_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(aligned + 0x1ffd).unwrap(), 0xdead_beef);
+
+        let second = cpu.memory.allocate_aligned(0x1000, 0x10000).unwrap();
+        assert_eq!(second, 0x6002_0000);
+        assert!(second >= aligned + 0x2001);
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 0).unwrap_err(),
+            "invalid guest heap alignment 0x0"
+        );
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 3).unwrap_err(),
+            "invalid guest heap alignment 0x3"
+        );
+        cpu.memory.free(aligned).unwrap();
+        assert_eq!(
+            cpu.memory.allocation_size(aligned).unwrap_err(),
+            format!("unknown guest heap allocation at {aligned:#010x}")
+        );
+    }
+
+    #[test]
+    fn stack_pointer_adjustment_supports_independent_privilege_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        cpu.memory.map_stack_region(base, 0x4000).unwrap();
+        cpu.state.esp = top - 4;
+        cpu.adjust_esp(4).unwrap();
+        assert_eq!(cpu.state.esp, top);
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, top - 4);
+        // Pointer arithmetic itself is legal; dereferencing unmapped memory is not.
+        cpu.state.esp = 0x7100_0000;
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, 0x70ff_fffc);
+        assert!(cpu.memory.read_u32(cpu.state.esp).is_err());
+    }
+
+    #[test]
+    fn guest_memory_maps_independent_bounded_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        assert_eq!(cpu.memory.map_stack_region(base, 0x4000).unwrap(), base);
+        cpu.memory.write_u32(top - 4, 0xfeed_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(top - 4).unwrap(), 0xfeed_beef);
+        assert!(cpu.memory.contains(top - 4, 4));
+        assert!(!cpu.memory.contains(top - 2, 4));
+        assert!(cpu.memory.read_u32(top - 2).is_err());
+        assert!(cpu.memory.map_stack_region(base + 0x1000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(TEB_BASE, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0xffff_f000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0001, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0x1001).is_err());
+        let second = 0x7100_0000;
+        cpu.memory.map_stack_region(second, 0x2000).unwrap();
+        cpu.memory.write_u32(second, 0x1234_5678).unwrap();
+        assert_eq!(cpu.memory.read_u32(second).unwrap(), 0x1234_5678);
+    }
+
+
+
+    #[test]
+    fn task_switch_preparation_stages_outgoing_state_and_validates_target_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let target = TssDescriptor {
+            selector: 0x30, base: incoming_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        assert_eq!(plan.reason, TaskSwitchReason::Call);
+        assert_eq!(plan.outgoing_descriptor.selector, 0x28);
+        assert_eq!(plan.incoming_descriptor.selector, 0x30);
+        assert_eq!(plan.outgoing_state.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(plan.outgoing_state.u32_at(40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+
+
+
+
+
+
+    #[test]
+    fn committed_task_switch_loads_incoming_registers_cr3_and_segment_caches() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        for (offset, value) in [
+            (28, 0u32), (32, 0x0040_1234), (36, 0x0000_0202),
+            (40, 0x1111_1111), (44, 0x2222_2222), (48, 0x3333_3333),
+            (52, 0x4444_4444), (56, 0x7200_0f00), (60, 0x5555_5555),
+            (64, 0x6666_6666), (68, 0x7777_7777),
+        ] {
+            incoming[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.debug_registers[7] = 0x0000_07ff;
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+
+        assert_eq!(cpu.cr3, 0);
+        assert_eq!(cpu.state.eip, 0x0040_1234);
+        assert_eq!(cpu.state.eflags & (1 << 14), 1 << 14);
+        assert_eq!((cpu.state.eax, cpu.state.ecx, cpu.state.edx, cpu.state.ebx),
+            (0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444));
+        assert_eq!((cpu.state.esp, cpu.state.ebp, cpu.state.esi, cpu.state.edi),
+            (0x7200_0f00, 0x5555_5555, 0x6666_6666, 0x7777_7777));
+        assert_eq!((cpu.cs.selector, cpu.ss.selector, cpu.ds.selector, cpu.es.selector),
+            (0x08, 0x10, 0x10, 0x10));
+        assert!(cpu.cs.valid && cpu.ss.valid && cpu.ds.valid && cpu.es.valid);
+        assert_eq!(cpu.cs_base, 0);
+        assert_eq!(cpu.state.fs_base, 0);
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.debug_registers[7], 0x0000_06aa);
+    }
+
+    #[test]
+    fn task_switch_metadata_commit_saves_old_task_and_installs_new_tr_and_ts() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        let incoming = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.tr.base, incoming_base);
+        assert!(cpu.tr.valid);
+        assert_ne!(cpu.cr0 & (1 << 3), 0);
+        assert_eq!(cpu.memory.read_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(
+            u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+            0x28
+        );
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x8b]);
+    }
+
+    #[test]
+    fn task_switch_backlink_is_written_only_for_call_and_interrupt_reasons() {
+        for (reason, expected) in [
+            (TaskSwitchReason::Call, 0x28u16),
+            (TaskSwitchReason::Interrupt, 0x28u16),
+            (TaskSwitchReason::Jump, 0xa5a5u16),
+            (TaskSwitchReason::Iret, 0xa5a5u16),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let outgoing_base = 0x7000_0000;
+            let incoming_base = 0x7100_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let target = TssDescriptor {
+                selector: 0x30, base: incoming_base, limit: 0x67,
+                dpl: 0, present: true,
+                kind: if reason == TaskSwitchReason::Iret {
+                    TssDescriptorKind::Busy32
+                } else {
+                    TssDescriptorKind::Available32
+                },
+            };
+            let plan = cpu.prepare_task_switch32(&mut mapped, target, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_backlink(&mut mapped, &plan).unwrap();
+            assert_eq!(
+                u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+                expected,
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn incoming_task_nt_flag_follows_task_switch_reason_table() {
+        let original = 0x0000_0202u32;
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Call), original | (1 << 14));
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Interrupt), original | (1 << 14));
+        let with_nt = original | (1 << 14);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Iret), with_nt);
+    }
+
+    #[test]
+    fn task_switch_busy_commit_applies_call_jump_and_iret_effects() {
+        for (reason, incoming_initial, incoming_final, outgoing_final) in [
+            (TaskSwitchReason::Call, 0x89u8, 0x8b, 0x8b),
+            (TaskSwitchReason::Jump, 0x89u8, 0x8b, 0x89),
+            (TaskSwitchReason::Iret, 0x8bu8, 0x8b, 0x89),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt_base = 0x7000_0000;
+            cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+            cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+            let mut gdt = [0u8; 0x38];
+            gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+            gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, incoming_initial, 0, 0]);
+            cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+            let outgoing_base = 0x7100_0000;
+            let incoming_base = 0x7200_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let incoming = TssDescriptor::from_fields(
+                0x30, incoming_base, 0x67, incoming_initial,
+            ).unwrap();
+            let plan = cpu.prepare_task_switch32(&mut mapped, incoming, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_busy_states(&mut mapped, &plan).unwrap();
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[outgoing_final], "{reason:?}");
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[incoming_final], "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn tss_busy_state_update_changes_only_the_descriptor_type_nibble() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let busy = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).unwrap();
+        assert_eq!(busy.kind, TssDescriptorKind::Busy32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        let available = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Busy32, TssDescriptorKind::Available32,
+        ).unwrap();
+        assert_eq!(available.kind, TssDescriptorKind::Available32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x89]);
+    }
+
+    #[test]
+    fn tss_busy_state_update_rejects_unexpected_busy_state_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let before = cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap().to_vec();
+        assert!(cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x28)));
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap(), before);
+    }
+
+    #[test]
+    fn task_switch_outgoing_commit_writes_the_staged_post_instruction_state() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let target = TssDescriptor {
+            selector: 0x30, base: incoming_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Jump, 0x0040_1005).unwrap();
+        cpu.commit_outgoing_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+    #[test]
+    fn incoming_tss_page_fault_occurs_after_outgoing_save_but_before_switch_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        // Map only the first page of the incoming TSS's two-page span.
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap(); // PDE for 0x0080_0000
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // first TSS page
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+
+        let outgoing_tss = 0x0080_0000;
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_tss, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let incoming = TssDescriptor {
+            selector: 0x30,
+            base: outgoing_tss + 0x0fc0,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Available32,
+        };
+        let old_state = cpu.state;
+        let old_cr0 = cpu.cr0;
+        let old_tr = cpu.tr;
+
+        let plan = cpu.prepare_task_switch32(
+            &mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005,
+        ).unwrap();
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, incoming.base + (TaskState32::BYTE_LEN as u32 - 1));
+        let saved = TaskState32::from_slice(
+            cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(),
+        ).unwrap();
+        assert_ne!(cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state, old_state);
+        assert_eq!(cpu.cr0, old_cr0);
+        assert_eq!(cpu.tr, old_tr);
+    }
+
+    #[test]
+    fn incoming_tss_descriptor_write_fault_precedes_backlink_and_tr_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x5000).unwrap();
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap();
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // outgoing TSS, writable
+        cpu.memory.write_u32(0x2004, 0x4007).unwrap(); // incoming TSS, writable
+        cpu.memory.write_u32(0x2008, 0x5001).unwrap(); // GDT page, supervisor read-only
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= (1 << 31) | (1 << 16); // PG + WP
+
+        let gdt_base = 0x0080_2000;
+        let outgoing_base = 0x0080_0000;
+        let incoming_base = 0x0080_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(0x5000, &gdt).unwrap();
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[0..2].copy_from_slice(&0xa5a5u16.to_le_bytes());
+        incoming[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x0080_0f00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(0x4000, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_base, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        let old_cr0 = cpu.cr0;
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b011)));
+        assert_eq!(cpu.cr2, gdt_base + 0x35);
+        assert_eq!(cpu.tr.selector, 0x28);
+        assert_eq!(cpu.cr0 & (1 << 3), old_cr0 & (1 << 3));
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x35, 1).unwrap(), &[0x89]);
+        assert_eq!(cpu.memory.read_slice(0x4000, 2).unwrap(), &0xa5a5u16.to_le_bytes());
+        assert_eq!(cpu.memory.read_u32(0x3000 + 32).unwrap(), 0x0040_1005);
+    }
+
+    #[test]
+    fn task_switch_preparation_checks_busy_present_and_limit_faults_before_outgoing_save() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let base = TssDescriptor {
+            selector: 0x30, base: 0x7100_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Busy32,
+        };
+        assert!(cpu.prepare_task_switch32(&mut mapped, base, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+
+        cpu.pending_guest_fault = None;
+        let absent = TssDescriptor { present: false, kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, absent, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let short = TssDescriptor { present: true, kind: TssDescriptorKind::Available32, limit: 0x66, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, short, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let available_backlink = TssDescriptor { kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, available_backlink, TaskSwitchReason::Iret, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+    }
+
+    #[test]
+    fn staged_current_task_state_uses_supplied_return_eip_without_writing_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1111_2222;
+        let before = cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let (descriptor, staged) = cpu.stage_current_task_state32(&mut mapped, 0x0040_1005).unwrap();
+        assert_eq!(descriptor.selector, 0x28);
+        assert_eq!(staged.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(staged.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(staged.u32_at(40).unwrap(), 0x1111_2222);
+        assert_eq!(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+    }
+
+    #[test]
+    fn current_task_save_writes_architectural_state_and_preserves_reserved_bytes() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1234;
+        cpu.state.eflags = 0x0000_0246;
+        cpu.state.eax = 0x1111_1111;
+        cpu.state.ecx = 0x2222_2222;
+        cpu.state.edx = 0x3333_3333;
+        cpu.state.ebx = 0x4444_4444;
+        cpu.state.esp = 0x5555_5555;
+        cpu.state.ebp = 0x6666_6666;
+        cpu.state.esi = 0x7777_7777;
+        cpu.state.edi = 0x8888_8888;
+        cpu.cs.selector = 0x08;
+        cpu.ss.selector = 0x10;
+        cpu.ds.selector = 0x18;
+        cpu.es.selector = 0x20;
+        cpu.fs.selector = 0x28;
+        cpu.gs.selector = 0x30;
+        cpu.ldtr.selector = 0x38;
+        cpu.save_current_task_state32(&mut mapped).unwrap();
+        let saved = TaskState32::from_slice(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap()).unwrap();
+        assert_eq!(saved.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1234);
+        assert_eq!(saved.u32_at(36).unwrap(), 0x0000_0246);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1111_1111);
+        assert_eq!(saved.u32_at(56).unwrap(), 0x5555_5555);
+        assert_eq!(saved.u32_at(68).unwrap(), 0x8888_8888);
+        assert_eq!(saved.u16_at(72).unwrap(), 0x20);
+        assert_eq!(saved.u16_at(76).unwrap(), 0x08);
+        assert_eq!(saved.u16_at(80).unwrap(), 0x10);
+        assert_eq!(saved.u16_at(96).unwrap(), 0x38);
+        assert_eq!(saved.as_bytes()[2], 0xa5);
+        assert_eq!(saved.as_bytes()[100], 0xa5);
+    }
+
+    #[test]
+    fn task_state_write_preflights_all_pages_before_mutating_first_page() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        let linear_base = 0x0080_0fc0;
+        let pde = 0x1000 + ((linear_base >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((linear_base >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2007).unwrap();
+        cpu.memory.write_u32(pte, 0x3007).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        let descriptor = TssDescriptor {
+            selector: 0x28,
+            base: linear_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let task = TaskState32::from_slice(&[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        assert!(cpu.write_task_state32(&mut mapped, descriptor, &task).is_err());
+        assert_eq!(cpu.memory.read_slice(0x3fc0, 64).unwrap(), &[0; 64]);
+        assert_eq!(cpu.cr2, linear_base + 64);
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b010)));
+    }
+
+
+
+    #[test]
+    fn incoming_task_segment_validation_loads_ldtr_cs_and_ss_in_order() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0,
+            cr3: 0,
+            eip: 0x0040_1000,
+            eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0,
+            esp: 0x7000_3000, ebp: 0, esi: 0, edi: 0,
+            es: 0, cs: 0x08, ss: 0x10, ds: 0, fs: 0, gs: 0,
+            ldtr: 0,
+            debug_trap: false,
+            iomap_base: 104,
+        };
+        let before = cpu.state;
+        let segments = cpu.validate_incoming_task_segments(&mut mapped, task).unwrap();
+        assert_eq!(segments.cpl, 0);
+        assert!(segments.cs.valid);
+        assert!(segments.ss.valid);
+        assert!(!segments.ldtr.valid);
+        assert_eq!(cpu.state.eip, before.eip);
+        assert_eq!(cpu.state.esp, before.esp);
+        assert!(!cpu.ldtr.valid); // The test uses a null LDTR selector.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
+    }
+
+
+    #[test]
+    fn invalid_incoming_ldtr_faults_after_new_task_registers_are_loaded() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[32..36].copy_from_slice(&0x0040_2345u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[40..44].copy_from_slice(&0x1122_3344u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x7200_0f00u32.to_le_bytes());
+        for (offset, selector) in [
+            (72, 0x10u16), (76, 0x08), (80, 0x10),
+            (84, 0x10), (88, 0x10), (92, 0x10), (96, 0x1c),
+        ] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x20, base: outgoing_base, limit: 0x67, valid: true,
+        };
+
+        let target = TssDescriptor::from_fields(0x18, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert!(cpu.load_incoming_task_state32(&mut mapped, &plan).is_err());
+
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x1c)));
+        assert_eq!(cpu.tr.selector, 0x18);
+        assert_eq!(cpu.state.eip, 0x0040_2345);
+        assert_eq!(cpu.state.eax, 0x1122_3344);
+        assert_eq!(cpu.ldtr.selector, 0x1c);
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert!(!cpu.cs.valid);
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_reports_missing_ldt_as_invalid_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x1f };
+        let mut gdt = [0u8; 32];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0x0f, 0, 0, 0, 0, 0x02, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0x18, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_rejects_execute_only_data_segment() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0x08, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x08)));
+        // CS and SS were already validated and loaded before the DS fault.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
+    }
+
+    #[test]
+    fn incoming_task_data_selector_fault_order_checks_ds_before_es() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // DS execute-only
+        gdt[32..40].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // ES execute-only
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0,
+            es: 0x20, cs: 0x08, ss: 0x10, ds: 0x18,
+            fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
+        assert_eq!(cpu.ds.selector, 0x18);
+        assert!(!cpu.ds.valid);
+        assert_eq!(cpu.es.selector, 0x20);
+        assert!(!cpu.es.valid);
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_types_absent_cs_and_invalid_ss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x08)));
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.ss.selector, 0x10);
+    }
+
+
+    #[test]
+    fn incoming_task_segment_fault_precedence_checks_presence_before_privilege() {
+        // CS presence (#NP) precedes the task-switch CS DPL check (#TS).
+        let mut cs_mapped = image(&[0x90]);
+        let mut cs_cpu = Cpu::new(&cs_mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cs_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cs_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0]); // non-present DPL0 code
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cs_cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let cs_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cs_cpu.validate_incoming_task_segments(&mut cs_mapped, cs_task).is_err());
+        assert_eq!(cs_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x08)));
+
+        // SS presence (#SS) precedes both SS DPL (#SS) and RPL (#GP) checks.
+        let mut ss_mapped = image(&[0x90]);
+        let mut ss_cpu = Cpu::new(&ss_mapped, 0x7fff_f000).unwrap();
+        ss_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        ss_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut ss_gdt = [0u8; 24];
+        ss_gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]); // present DPL3 code
+        ss_gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x12, 0xcf, 0]); // non-present DPL0 writable data
+        ss_cpu.memory.write_slice(gdt_base, &ss_gdt).unwrap();
+        let ss_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(ss_cpu.validate_incoming_task_segments(&mut ss_mapped, ss_task).is_err());
+        assert_eq!(ss_cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x10)));
+    }
+
+    #[test]
+    fn incoming_task_state_read_requires_busy_descriptor_after_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30, base: 0x7000_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        assert!(cpu.read_incoming_task_state32(&mut mapped, descriptor).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert!(!cpu.tr.valid);
+    }
+
+    #[test]
+    fn incoming_task_load_ignores_tss_cr3_when_paging_is_disabled() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        let gdt_base = 0x7100_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let mut raw = [0u8; TaskState32::BYTE_LEN];
+        raw[28..32].copy_from_slice(&0x1234_5001u32.to_le_bytes());
+        raw[32..36].copy_from_slice(&0x0040_1000u32.to_le_bytes());
+        raw[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        raw[76..78].copy_from_slice(&0x08u16.to_le_bytes());
+        raw[80..82].copy_from_slice(&0x10u16.to_le_bytes());
+        cpu.memory.write_slice(tss_base, &raw).unwrap();
+        let plan = TaskSwitchPlan32 {
+            reason: TaskSwitchReason::Jump,
+            outgoing_descriptor: TssDescriptor {
+                selector: 0x28, base: 0x7000_1000, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Busy32,
+            },
+            outgoing_state: TaskState32::from_slice(&[0; TaskState32::BYTE_LEN]).unwrap(),
+            incoming_descriptor: TssDescriptor {
+                selector: 0x30, base: tss_base, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Available32,
+            },
+        };
+        cpu.tr = TaskRegister { selector: 0x30, base: tss_base, limit: 0x67, valid: true };
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.cr3, 0);
+    }
+
+    #[test]
+    fn incoming_task_state_read_decodes_cr3_without_applying_it_before_task_load() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_u32(tss_base + 28, 0x1234_5001).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30,
+            base: tss_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let before = cpu.state;
+        let state = cpu.read_incoming_task_state32(&mut mapped, descriptor).unwrap();
+        assert_eq!(state.cr3, 0x1234_5001);
+        assert_eq!(state.page_directory_base(false).unwrap(), None);
+        assert_eq!(cpu.state.eip, before.eip);
+        assert_eq!(cpu.state.esp, before.esp);
+        assert_eq!(cpu.cr3, 0);
+        assert!(!cpu.tr.valid);
+    }
+
+    #[test]
+    fn current_task_save_rejects_short_tss_without_writing_memory() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; 0x100]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x66, valid: true };
+        assert!(cpu.save_current_task_state32(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+        assert_eq!(cpu.memory.read_slice(tss_base, 0x100).unwrap(), &[0xa5; 0x100]);
+    }
+
+    #[test]
+    fn tss_privilege_stack_limit_fault_is_typed_ts() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 8, valid: true };
+        let mut mapped = mapped;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+    }
+
+    #[test]
+    fn tss_privilege_stack_reads_esp0_ss0_and_checks_limit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x18, base: 0x7fff_ed00, limit: 0x67, valid: true };
+        cpu.memory.write_u32(0x7fff_ed04, 0x7000_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed08, &0x20u16.to_le_bytes()).unwrap();
+        cpu.memory.write_u32(0x7fff_ed0c, 0x7100_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed10, &0x28u16.to_le_bytes()).unwrap();
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap(), (0x7000_4000, 0x20));
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 1).unwrap(), (0x7100_4000, 0x28));
+        assert!(cpu.tss_privilege_stack(&mut mapped, 3).is_err());
+        cpu.tr.limit = 0x09;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("does not cover"));
+        cpu.tr.valid = false;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("valid task register"));
+    }
+}
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1; // L0, execution breakpoint.
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn debug_register_general_detect_traps_mov_dr_and_clears_gd() {
+        let mut mapped = image(&[0x0f, 0x21, 0xf0, 0x90]); // mov eax, dr6
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[7] |= 1 << 13; // GD
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[7] & (1 << 13), 0);
+        assert_ne!(cpu.debug_registers[6] & (1 << 13), 0); // DR6.BD
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn data_read_breakpoint_traps_after_instruction_and_sets_dr6() {
+        let mut mapped = image(&[0xa1, 0x00, 0x10, 0x00, 0x00, 0x90]); // mov eax,[0x1000]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x1000).unwrap();
+        cpu.memory.write_u32(0x1000, 0xdec0_adde).unwrap();
+        cpu.debug_registers[0] = 0x1000;
+        cpu.debug_registers[7] = 1 | (3 << 16);
+        let return_eip = mapped.entrypoint_va + 5;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0xdec0_adde);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), return_eip);
+    }
+
+    #[test]
+    fn resume_flag_suppresses_one_execution_breakpoint() {
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1;
+        cpu.state.eflags |= 1 << 16; // RF suppresses the matching execution breakpoint.
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 5);
+        assert_eq!(cpu.debug_registers[6] & 1, 0);
+        assert_eq!(cpu.state.eflags & (1 << 16), 0);
+    }
+
+    #[test]
+    fn mov_debug_registers_round_trip_dr6_and_dr7() {
+        let mut mapped = image(&[
+            0x0f, 0x23, 0xf0, // mov dr6, eax
+            0x0f, 0x21, 0xf0, // mov eax, dr6
+            0x0f, 0x23, 0xf8, // mov dr7, eax
+            0x0f, 0x21, 0xf8, // mov eax, dr7
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x0000_8001;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[6], 0xffff_8ff1);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xffff_8ff1);
+
+        cpu.state.eax = 0x0000_03ff;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[7], 0x0000_07ff);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x0000_07ff);
+    }
+
+    #[test]
+    fn incoming_tss_debug_trap_is_delivered_after_task_gate_error_code_push() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        let old_tss_base = 0x7000_0000;
+        let new_tss_base = 0x7000_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
+        cpu.memory.map_stack_region(old_tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(new_tss_base, 0x1000).unwrap();
+
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(new_tss_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(old_tss_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(old_tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let handler = 0x0040_3000u32;
+        let debug_gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &debug_gate).unwrap();
+        cpu.memory.write_slice(idt_base + 24, &[0, 0, 0x18, 0, 0, 0x85, 0, 0]).unwrap();
+
+        let mut new_tss = [0u8; TaskState32::BYTE_LEN];
+        new_tss[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        new_tss[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        new_tss[56..60].copy_from_slice(&0x7fff_ef00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            new_tss[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        new_tss[100] = 1; // TSS.T: request a task-switch debug trap.
+        new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
+        cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+
+        let return_eip = mapped.entrypoint_va;
+        cpu.deliver_software_interrupt(
+            &mut mapped, 3, return_eip, false, Some(0xdead_beef),
+        ).unwrap();
+        assert!(cpu.pending_task_debug_trap);
+        assert_ne!(cpu.debug_registers[6] & (1 << 15), 0); // DR6.BT
+        assert_eq!(cpu.state.eip, 0x0040_2000);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), 0xdead_beef);
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert!(!cpu.pending_task_debug_trap);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 12).unwrap(), 0xdead_beef);
+    }
+
+    #[test]
+    fn task_gate_validation_reports_idt_and_target_tss_faults() {
+        let mut malformed = image(&[0x90]);
+        let mut malformed_cpu = Cpu::new(&malformed, 0x7fff_f000).unwrap();
+        malformed_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        malformed_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,1,0]).unwrap();
+        let return_eip = malformed.entrypoint_va;
+        assert!(malformed_cpu.deliver_software_interrupt(&mut malformed, 3, return_eip, false, None).is_err());
+        assert_eq!(malformed_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+
+        let mut absent = image(&[0x90]);
+        let mut absent_cpu = Cpu::new(&absent, 0x7fff_f000).unwrap();
+        absent_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        absent_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x05,0,0]).unwrap();
+        assert!(absent_cpu.deliver_software_interrupt(&mut absent, 3, return_eip, false, None).is_err());
+        assert_eq!(absent_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+
+        let mut busy = image(&[0x90]);
+        let mut busy_cpu = Cpu::new(&busy, 0x7fff_f000).unwrap();
+        busy_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        busy_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        busy_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x8b,0,0x7f]).unwrap();
+        busy_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(busy_cpu.deliver_software_interrupt(&mut busy, 3, return_eip, false, None).is_err());
+        assert_eq!(busy_cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+
+        let mut not_present_tss = image(&[0x90]);
+        let mut not_present_cpu = Cpu::new(&not_present_tss, 0x7fff_f000).unwrap();
+        not_present_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        not_present_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        not_present_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x09,0,0x7f]).unwrap();
+        not_present_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(not_present_cpu.deliver_software_interrupt(&mut not_present_tss, 3, return_eip, false, None).is_err());
+        assert_eq!(not_present_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x18)));
+    }
+
+    #[test]
+    fn task_gate_software_interrupt_enforces_gate_dpl() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.cs.selector = 0x1b;
+        cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
+    fn absent_idt_gate_raises_typed_np_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        let target = mapped.entrypoint_va;
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x0e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
+            .unwrap_err().contains("gate not present"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+    }
+
+    #[test]
+    fn idt_limit_violation_raises_typed_gp_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x17 };
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
+            .unwrap_err().contains("exceeds IDTR limit"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
+    fn stdcall_provider_cleans_its_stack_arguments() {
+        let mut mapped = dispatch_image(0x7ffe_0128);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "KERNEL32.dll",
+            super::super::compat::ImportSymbol::Name("lstrlenA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let string_address = 0x7fff_ee00u32;
+        cpu.memory.write_slice(string_address, b"abc\0").unwrap();
+        cpu.push(string_address).unwrap();
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eax, 3);
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.esp, original_esp + 4);
+    }
+
+    #[test]
+    fn directdraw_create_populates_guest_com_object_and_returns_ddraw_ok() {
+        let mut mapped = dispatch_image(0x7ffe_0248);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("DirectDrawCreate".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let storage = 0x7fff_ee00u32;
+        cpu.memory.write_u32(storage, 0).unwrap();
+        cpu.push(0).unwrap(); // pUnkOuter
+        cpu.push(storage).unwrap(); // lplpDD
+        cpu.push(0).unwrap(); // lpGUID
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 12);
+        let object = cpu.read_guest_u32(storage).unwrap();
+        assert_ne!(object, 0);
+        let vtable = cpu.read_guest_u32(object).unwrap();
+        assert_eq!(cpu.read_guest_u32(object + 4).unwrap(), 1);
+        for index in [0usize, 11, 20, 23] {
+            assert_eq!(
+                cpu.read_guest_u32(vtable + index as u32 * 4).unwrap(),
+                super::super::dispatch::ddraw_method_provider_address(index)
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_instruction_fetch_from_non_executable_section() {
+        let mut mapped = image(&[0x90]);
+        mapped.sections[0].executable = false;
+        assert!(Cpu::new(&mapped, 0x7fff_f000).is_err());
+    }
+
+    #[test]
+    fn window_creation_reevaluates_wndproc_and_honors_nccreate_failure() {
+        let mut mapped = image(&[0x90; 0x60]);
+        let registry = GuestCallRegistry::new();
+        let mut crt = CrtState::default();
+        let hwnd = 0x7000_0000u32;
+        let hook = 0x0040_1020u32;
+        let old_proc = 0x0040_1030u32;
+        let new_proc = 0x0040_1040u32;
+        let return_address = 0x0040_1050u32;
+        crt.window_proc.insert(hwnd, old_proc);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let make_frame =
+            |phase: WindowPhase, hook_state: Option<(u32, Vec<u32>)>| PendingGuestCallbacks {
+                return_address,
+                cleanup_bytes: 0,
+                callbacks: Vec::new(),
+                next_index: 0,
+                final_eax: None,
+                window_creation: Some(WindowCreationState {
+                    hwnd,
+                    create_struct: 0x1234_0000,
+                    phase,
+                    hook: hook_state,
+                }),
+            };
+        let frame = make_frame(WindowPhase::Start, Some((hook, vec![3, hwnd, 0x1234])));
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, hook);
+        assert_eq!(cpu.pending_callbacks.len(), 1);
+        // The hook subclasses the window before returning.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, new_proc);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 4).unwrap(), hwnd);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 8).unwrap(), 0x81);
+        // WM_NCCREATE returning FALSE destroys the window and returns NULL.
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.state.eax = 0;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
+        assert!(cpu.pending_callbacks.is_empty());
+        // WM_CREATE returning zero succeeds and returns the HWND.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = 0;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, hwnd);
+        // WM_CREATE returning -1 fails and destroys the window.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = u32::MAX;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
+    }
+
+    #[test]
+    fn cbw_sign_extends_al_into_ax_only() {
+        let mut mapped = image(&[0x66, 0x98, 0x66, 0x98, 0x98]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5680;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0x1234_ff80);
+        cpu.state.eax = 0xdead_007f;
+        cpu.state.eip = 0x0040_1002;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xdead_007f);
+        cpu.state.eax = 0x0000_8001;
+        cpu.state.eip = 0x0040_1004;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xffff_8001);
+    }
+
+    #[test]
+    fn get_username_reports_required_size_and_writes_guest_buffer() {
+        let mut mapped = dispatch_image(0x7ffe_03c0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_advapi32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "ADVAPI32.dll",
+            super::super::compat::ImportSymbol::Name("GetUserNameA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let buffer = 0x7fff_ee00u32;
+        let size_ptr = 0x7fff_eef0u32;
+        cpu.memory.write_u32(size_ptr, 32).unwrap();
+        cpu.push(size_ptr).unwrap();
+        cpu.push(buffer).unwrap();
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.memory.read_u32(size_ptr).unwrap(), 7);
+        assert_eq!(&cpu.memory.read_slice(buffer, 7).unwrap(), b"Recoil\0");
+
+        let mut small_mapped = dispatch_image(0x7ffe_03c0);
+        let mut small_cpu = Cpu::new(&small_mapped, 0x7fff_f000).unwrap();
+        let small_buffer = 0x7fff_ed00u32;
+        let small_size = 0x7fff_edf0u32;
+        small_cpu.memory.write_u32(small_size, 3).unwrap();
+        small_cpu.push(small_size).unwrap();
+        small_cpu.push(small_buffer).unwrap();
+        let mut small_crt = CrtState::default();
+        small_cpu
+            .run_with_dispatch(&mut small_mapped, 1, &registry, &slots, &mut small_crt)
+            .unwrap();
+        assert_eq!(small_cpu.state.eax, 0);
+        assert_eq!(small_cpu.memory.read_u32(small_size).unwrap(), 7);
+        assert_eq!(small_crt.last_error, 122);
+    }
+
+    #[test]
+    fn system_parameters_info_writes_work_area_rect() {
+        let mut mapped = dispatch_image(0x7ffe_02e0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_user32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "USER32.dll",
+            super::super::compat::ImportSymbol::Name("SystemParametersInfoA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let rect = 0x7fff_ee00u32;
+        cpu.push(0).unwrap();
+        cpu.push(rect).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(0x30).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        assert_eq!(cpu.memory.read_u32(rect).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 4).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 8).unwrap(), 1024);
+        assert_eq!(cpu.memory.read_u32(rect + 12).unwrap(), 768);
+    }
+
+    #[test]
+    fn directdraw_create_surface_creates_guest_surface_object() {
+        let target = super::super::dispatch::ddraw_method_provider_address(6);
+        let mut mapped = dispatch_image(target);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("__com_IDirectDraw_CreateSurface".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let description = 0x7fff_ee00u32;
+        let output = 0x7fff_eef0u32;
+        // DDSURFACEDESC: 640x480 16-bit offscreen plain surface.
+        cpu.memory.write_u32(description, 120).unwrap();
+        cpu.memory
+            .write_u32(description + 4, 0x0001 | 0x0002 | 0x0004 | 0x1000)
+            .unwrap();
+        cpu.memory.write_u32(description + 72, 32).unwrap();
+        cpu.memory.write_u32(description + 8, 480).unwrap();
+        cpu.memory.write_u32(description + 12, 640).unwrap();
+        cpu.memory.write_u32(description + 76, 0x40).unwrap();
+        cpu.memory.write_u32(description + 84, 16).unwrap();
+        cpu.memory.write_u32(description + 104, 0x40).unwrap();
+        cpu.memory.write_u32(output, 0).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(output).unwrap();
+        cpu.push(description).unwrap();
+        cpu.push(0x7000_0000).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        let surface = cpu.read_guest_u32(output).unwrap();
+        assert_ne!(surface, 0);
+        let vtable = cpu.read_guest_u32(surface).unwrap();
+        assert_eq!(cpu.read_guest_u32(surface + 4).unwrap(), 1);
+        assert_eq!(
+            cpu.read_guest_u32(vtable).unwrap(),
+            super::super::dispatch::ddraw_surface_method_provider_address(0)
+        );
+        let created = crt.ddraw.surfaces.get(&surface).unwrap();
+        assert_eq!((created.width, created.height, created.bpp), (640, 480, 16));
+        assert_eq!(created.pitch, 1280);
+        assert_ne!(created.pixels, 0);
+    }
+
+    fn eh_prolog_dispatch() -> (
+        MappedImage,
+        GuestCallRegistry,
+        BTreeMap<u32, ImportIdentity>,
+        CrtState,
+    ) {
+        let mapped = dispatch_image(0x7ffe_007c);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            super::super::compat::ImportSymbol::Name("_EH_prolog".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        (mapped, registry, slots, CrtState::default())
+    }
+
+    #[test]
+    fn eh_prolog_call_builds_retail_seh_frame_and_returns_to_callsite() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 16;
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ebp, entry_esp - 4);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+        assert_eq!(cpu.read_guest_u32(entry_esp).unwrap(), outer_return);
+    }
+
+    #[test]
+    fn eh_prolog_tail_jump_builds_same_seh_frame_and_returns_to_thunk_caller() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        mapped.bytes[0x1001] = 0x25; // FF 25 disp32: import thunk tail jump.
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let return_address = 0x0040_1060u32;
+        cpu.push(return_address).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x2233_4455u32;
+        let old_fs0 = 0x6677_8899u32;
+        let handler = 0x0040_1070u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 12;
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, return_address);
+        assert_eq!(cpu.state.ebp, entry_esp);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+    }
+
+    #[test]
+    fn eh_prolog_rejects_guest_stack_boundary_without_mutation() {
+        for tail_jump in [false, true] {
+            let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+            if tail_jump {
+                mapped.bytes[0x1001] = 0x25;
+            }
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let stack_base = cpu.memory.stack_base;
+            if tail_jump {
+                cpu.memory.write_u32(stack_base + 8, 0x0040_1060).unwrap();
+                cpu.state.esp = stack_base + 8;
+            } else {
+                cpu.state.esp = stack_base + 12;
+            }
+            let old_ebp = 0x1234_5678u32;
+            let old_fs0 = 0x9abc_def0u32;
+            let handler = 0x0040_1040u32;
+            let start_eip = cpu.state.eip;
+            cpu.state.ebp = old_ebp;
+            cpu.state.eax = handler;
+            cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+            let stack_before = cpu.memory.read_slice(stack_base, 32).unwrap().to_vec();
+
+            let error = cpu
+                .run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap_err();
+            assert!(
+                error.contains("leaves guest stack"),
+                "tail={tail_jump}: {error}"
+            );
+            assert_eq!(cpu.state.eip, start_eip);
+            assert_eq!(cpu.state.eax, handler);
+            assert_eq!(cpu.state.ebp, old_ebp);
+            assert_eq!(
+                cpu.state.esp,
+                if tail_jump {
+                    stack_base + 8
+                } else {
+                    stack_base + 12
+                }
+            );
+            assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+            assert_eq!(cpu.memory.read_slice(stack_base, 32).unwrap(), stack_before);
+            assert_eq!(cpu.instructions_executed, 0);
+        }
+    }
+
+    #[test]
+    fn eh_prolog_epilogue_restores_fs0_ebp_and_esp() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let epilogue = [
+            0x8b, 0x4d, 0xf4, // mov ecx, [ebp-0xc]
+            0x64, 0x89, 0x0d, 0x00, 0x00, 0x00, 0x00, // mov fs:[0], ecx
+            0x8b, 0xe5, // mov esp, ebp
+            0x5d, // pop ebp
+            0xc3, // ret
+        ];
+        mapped.bytes[0x1006..0x1006 + epilogue.len()].copy_from_slice(&epilogue);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 6, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        assert_eq!(cpu.instructions_executed, 6);
+        assert_eq!(cpu.state.eip, outer_return);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ecx, old_fs0);
+        assert_eq!(cpu.state.ebp, old_ebp);
+        assert_eq!(cpu.state.esp, entry_esp + 4);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+    }
+
+    #[test]
+    fn guest_heap_aligned_allocations_honor_64k_granularity() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let first = cpu.memory.allocate(0x18).unwrap();
+        assert_eq!(first, 0x6000_0000);
+        assert_eq!(cpu.memory.allocation_size(first).unwrap(), 0x18);
+
+        let aligned = cpu.memory.allocate_aligned(0x2001, 0x10000).unwrap();
+        assert_eq!(aligned, 0x6001_0000);
+        assert_eq!(aligned & 0xffff, 0);
+        assert_eq!(cpu.memory.allocation_size(aligned).unwrap(), 0x2001);
+        cpu.memory.write_u32(aligned + 0x1ffd, 0xdead_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(aligned + 0x1ffd).unwrap(), 0xdead_beef);
+
+        let second = cpu.memory.allocate_aligned(0x1000, 0x10000).unwrap();
+        assert_eq!(second, 0x6002_0000);
+        assert!(second >= aligned + 0x2001);
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 0).unwrap_err(),
+            "invalid guest heap alignment 0x0"
+        );
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 3).unwrap_err(),
+            "invalid guest heap alignment 0x3"
+        );
+        cpu.memory.free(aligned).unwrap();
+        assert_eq!(
+            cpu.memory.allocation_size(aligned).unwrap_err(),
+            format!("unknown guest heap allocation at {aligned:#010x}")
+        );
+    }
+
+    #[test]
+    fn stack_pointer_adjustment_supports_independent_privilege_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        cpu.memory.map_stack_region(base, 0x4000).unwrap();
+        cpu.state.esp = top - 4;
+        cpu.adjust_esp(4).unwrap();
+        assert_eq!(cpu.state.esp, top);
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, top - 4);
+        // Pointer arithmetic itself is legal; dereferencing unmapped memory is not.
+        cpu.state.esp = 0x7100_0000;
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, 0x70ff_fffc);
+        assert!(cpu.memory.read_u32(cpu.state.esp).is_err());
+    }
+
+    #[test]
+    fn guest_memory_maps_independent_bounded_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        assert_eq!(cpu.memory.map_stack_region(base, 0x4000).unwrap(), base);
+        cpu.memory.write_u32(top - 4, 0xfeed_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(top - 4).unwrap(), 0xfeed_beef);
+        assert!(cpu.memory.contains(top - 4, 4));
+        assert!(!cpu.memory.contains(top - 2, 4));
+        assert!(cpu.memory.read_u32(top - 2).is_err());
+        assert!(cpu.memory.map_stack_region(base + 0x1000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(TEB_BASE, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0xffff_f000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0001, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0x1001).is_err());
+        let second = 0x7100_0000;
+        cpu.memory.map_stack_region(second, 0x2000).unwrap();
+        cpu.memory.write_u32(second, 0x1234_5678).unwrap();
+        assert_eq!(cpu.memory.read_u32(second).unwrap(), 0x1234_5678);
+    }
+
+
+
+    #[test]
+    fn task_switch_preparation_stages_outgoing_state_and_validates_target_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let target = TssDescriptor {
+            selector: 0x30, base: incoming_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        assert_eq!(plan.reason, TaskSwitchReason::Call);
+        assert_eq!(plan.outgoing_descriptor.selector, 0x28);
+        assert_eq!(plan.incoming_descriptor.selector, 0x30);
+        assert_eq!(plan.outgoing_state.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(plan.outgoing_state.u32_at(40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+
+
+
+
+
+
+    #[test]
+    fn committed_task_switch_loads_incoming_registers_cr3_and_segment_caches() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        for (offset, value) in [
+            (28, 0u32), (32, 0x0040_1234), (36, 0x0000_0202),
+            (40, 0x1111_1111), (44, 0x2222_2222), (48, 0x3333_3333),
+            (52, 0x4444_4444), (56, 0x7200_0f00), (60, 0x5555_5555),
+            (64, 0x6666_6666), (68, 0x7777_7777),
+        ] {
+            incoming[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.debug_registers[7] = 0x0000_07ff;
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+
+        assert_eq!(cpu.cr3, 0);
+        assert_eq!(cpu.state.eip, 0x0040_1234);
+        assert_eq!(cpu.state.eflags & (1 << 14), 1 << 14);
+        assert_eq!((cpu.state.eax, cpu.state.ecx, cpu.state.edx, cpu.state.ebx),
+            (0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444));
+        assert_eq!((cpu.state.esp, cpu.state.ebp, cpu.state.esi, cpu.state.edi),
+            (0x7200_0f00, 0x5555_5555, 0x6666_6666, 0x7777_7777));
+        assert_eq!((cpu.cs.selector, cpu.ss.selector, cpu.ds.selector, cpu.es.selector),
+            (0x08, 0x10, 0x10, 0x10));
+        assert!(cpu.cs.valid && cpu.ss.valid && cpu.ds.valid && cpu.es.valid);
+        assert_eq!(cpu.cs_base, 0);
+        assert_eq!(cpu.state.fs_base, 0);
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.debug_registers[7], 0x0000_06aa);
+    }
+
+    #[test]
+    fn task_switch_metadata_commit_saves_old_task_and_installs_new_tr_and_ts() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        let incoming = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.tr.base, incoming_base);
+        assert!(cpu.tr.valid);
+        assert_ne!(cpu.cr0 & (1 << 3), 0);
+        assert_eq!(cpu.memory.read_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(
+            u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+            0x28
+        );
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x8b]);
+    }
+
+    #[test]
+    fn task_switch_backlink_is_written_only_for_call_and_interrupt_reasons() {
+        for (reason, expected) in [
+            (TaskSwitchReason::Call, 0x28u16),
+            (TaskSwitchReason::Interrupt, 0x28u16),
+            (TaskSwitchReason::Jump, 0xa5a5u16),
+            (TaskSwitchReason::Iret, 0xa5a5u16),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let outgoing_base = 0x7000_0000;
+            let incoming_base = 0x7100_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let target = TssDescriptor {
+                selector: 0x30, base: incoming_base, limit: 0x67,
+                dpl: 0, present: true,
+                kind: if reason == TaskSwitchReason::Iret {
+                    TssDescriptorKind::Busy32
+                } else {
+                    TssDescriptorKind::Available32
+                },
+            };
+            let plan = cpu.prepare_task_switch32(&mut mapped, target, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_backlink(&mut mapped, &plan).unwrap();
+            assert_eq!(
+                u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+                expected,
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn incoming_task_nt_flag_follows_task_switch_reason_table() {
+        let original = 0x0000_0202u32;
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Call), original | (1 << 14));
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Interrupt), original | (1 << 14));
+        let with_nt = original | (1 << 14);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Iret), with_nt);
+    }
+
+    #[test]
+    fn task_switch_busy_commit_applies_call_jump_and_iret_effects() {
+        for (reason, incoming_initial, incoming_final, outgoing_final) in [
+            (TaskSwitchReason::Call, 0x89u8, 0x8b, 0x8b),
+            (TaskSwitchReason::Jump, 0x89u8, 0x8b, 0x89),
+            (TaskSwitchReason::Iret, 0x8bu8, 0x8b, 0x89),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt_base = 0x7000_0000;
+            cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+            cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+            let mut gdt = [0u8; 0x38];
+            gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+            gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, incoming_initial, 0, 0]);
+            cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+            let outgoing_base = 0x7100_0000;
+            let incoming_base = 0x7200_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let incoming = TssDescriptor::from_fields(
+                0x30, incoming_base, 0x67, incoming_initial,
+            ).unwrap();
+            let plan = cpu.prepare_task_switch32(&mut mapped, incoming, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_busy_states(&mut mapped, &plan).unwrap();
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[outgoing_final], "{reason:?}");
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[incoming_final], "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn tss_busy_state_update_changes_only_the_descriptor_type_nibble() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let busy = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).unwrap();
+        assert_eq!(busy.kind, TssDescriptorKind::Busy32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        let available = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Busy32, TssDescriptorKind::Available32,
+        ).unwrap();
+        assert_eq!(available.kind, TssDescriptorKind::Available32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x89]);
+    }
+
+    #[test]
+    fn tss_busy_state_update_rejects_unexpected_busy_state_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let before = cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap().to_vec();
+        assert!(cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x28)));
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap(), before);
+    }
+
+    #[test]
+    fn task_switch_outgoing_commit_writes_the_staged_post_instruction_state() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let target = TssDescriptor {
+            selector: 0x30, base: incoming_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Jump, 0x0040_1005).unwrap();
+        cpu.commit_outgoing_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+    #[test]
+    fn incoming_tss_page_fault_occurs_after_outgoing_save_but_before_switch_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        // Map only the first page of the incoming TSS's two-page span.
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap(); // PDE for 0x0080_0000
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // first TSS page
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+
+        let outgoing_tss = 0x0080_0000;
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_tss, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let incoming = TssDescriptor {
+            selector: 0x30,
+            base: outgoing_tss + 0x0fc0,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Available32,
+        };
+        let old_state = cpu.state;
+        let old_cr0 = cpu.cr0;
+        let old_tr = cpu.tr;
+
+        let plan = cpu.prepare_task_switch32(
+            &mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005,
+        ).unwrap();
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, incoming.base + (TaskState32::BYTE_LEN as u32 - 1));
+        let saved = TaskState32::from_slice(
+            cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(),
+        ).unwrap();
+        assert_ne!(cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state, old_state);
+        assert_eq!(cpu.cr0, old_cr0);
+        assert_eq!(cpu.tr, old_tr);
+    }
+
+    #[test]
+    fn incoming_tss_descriptor_write_fault_precedes_backlink_and_tr_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x5000).unwrap();
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap();
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // outgoing TSS, writable
+        cpu.memory.write_u32(0x2004, 0x4007).unwrap(); // incoming TSS, writable
+        cpu.memory.write_u32(0x2008, 0x5001).unwrap(); // GDT page, supervisor read-only
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= (1 << 31) | (1 << 16); // PG + WP
+
+        let gdt_base = 0x0080_2000;
+        let outgoing_base = 0x0080_0000;
+        let incoming_base = 0x0080_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(0x5000, &gdt).unwrap();
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[0..2].copy_from_slice(&0xa5a5u16.to_le_bytes());
+        incoming[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x0080_0f00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(0x4000, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_base, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        let old_cr0 = cpu.cr0;
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b011)));
+        assert_eq!(cpu.cr2, gdt_base + 0x35);
+        assert_eq!(cpu.tr.selector, 0x28);
+        assert_eq!(cpu.cr0 & (1 << 3), old_cr0 & (1 << 3));
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x35, 1).unwrap(), &[0x89]);
+        assert_eq!(cpu.memory.read_slice(0x4000, 2).unwrap(), &0xa5a5u16.to_le_bytes());
+        assert_eq!(cpu.memory.read_u32(0x3000 + 32).unwrap(), 0x0040_1005);
+    }
+
+    #[test]
+    fn task_switch_preparation_checks_busy_present_and_limit_faults_before_outgoing_save() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let base = TssDescriptor {
+            selector: 0x30, base: 0x7100_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Busy32,
+        };
+        assert!(cpu.prepare_task_switch32(&mut mapped, base, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+
+        cpu.pending_guest_fault = None;
+        let absent = TssDescriptor { present: false, kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, absent, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let short = TssDescriptor { present: true, kind: TssDescriptorKind::Available32, limit: 0x66, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, short, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let available_backlink = TssDescriptor { kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, available_backlink, TaskSwitchReason::Iret, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+    }
+
+    #[test]
+    fn staged_current_task_state_uses_supplied_return_eip_without_writing_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1111_2222;
+        let before = cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let (descriptor, staged) = cpu.stage_current_task_state32(&mut mapped, 0x0040_1005).unwrap();
+        assert_eq!(descriptor.selector, 0x28);
+        assert_eq!(staged.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(staged.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(staged.u32_at(40).unwrap(), 0x1111_2222);
+        assert_eq!(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+    }
+
+    #[test]
+    fn current_task_save_writes_architectural_state_and_preserves_reserved_bytes() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1234;
+        cpu.state.eflags = 0x0000_0246;
+        cpu.state.eax = 0x1111_1111;
+        cpu.state.ecx = 0x2222_2222;
+        cpu.state.edx = 0x3333_3333;
+        cpu.state.ebx = 0x4444_4444;
+        cpu.state.esp = 0x5555_5555;
+        cpu.state.ebp = 0x6666_6666;
+        cpu.state.esi = 0x7777_7777;
+        cpu.state.edi = 0x8888_8888;
+        cpu.cs.selector = 0x08;
+        cpu.ss.selector = 0x10;
+        cpu.ds.selector = 0x18;
+        cpu.es.selector = 0x20;
+        cpu.fs.selector = 0x28;
+        cpu.gs.selector = 0x30;
+        cpu.ldtr.selector = 0x38;
+        cpu.save_current_task_state32(&mut mapped).unwrap();
+        let saved = TaskState32::from_slice(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap()).unwrap();
+        assert_eq!(saved.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1234);
+        assert_eq!(saved.u32_at(36).unwrap(), 0x0000_0246);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1111_1111);
+        assert_eq!(saved.u32_at(56).unwrap(), 0x5555_5555);
+        assert_eq!(saved.u32_at(68).unwrap(), 0x8888_8888);
+        assert_eq!(saved.u16_at(72).unwrap(), 0x20);
+        assert_eq!(saved.u16_at(76).unwrap(), 0x08);
+        assert_eq!(saved.u16_at(80).unwrap(), 0x10);
+        assert_eq!(saved.u16_at(96).unwrap(), 0x38);
+        assert_eq!(saved.as_bytes()[2], 0xa5);
+        assert_eq!(saved.as_bytes()[100], 0xa5);
+    }
+
+    #[test]
+    fn task_state_write_preflights_all_pages_before_mutating_first_page() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        let linear_base = 0x0080_0fc0;
+        let pde = 0x1000 + ((linear_base >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((linear_base >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2007).unwrap();
+        cpu.memory.write_u32(pte, 0x3007).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        let descriptor = TssDescriptor {
+            selector: 0x28,
+            base: linear_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let task = TaskState32::from_slice(&[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        assert!(cpu.write_task_state32(&mut mapped, descriptor, &task).is_err());
+        assert_eq!(cpu.memory.read_slice(0x3fc0, 64).unwrap(), &[0; 64]);
+        assert_eq!(cpu.cr2, linear_base + 64);
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b010)));
+    }
+
+
+
+    #[test]
+    fn incoming_task_segment_validation_loads_ldtr_cs_and_ss_in_order() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0,
+            cr3: 0,
+            eip: 0x0040_1000,
+            eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0,
+            esp: 0x7000_3000, ebp: 0, esi: 0, edi: 0,
+            es: 0, cs: 0x08, ss: 0x10, ds: 0, fs: 0, gs: 0,
+            ldtr: 0,
+            debug_trap: false,
+            iomap_base: 104,
+        };
+        let before = cpu.state;
+        let segments = cpu.validate_incoming_task_segments(&mut mapped, task).unwrap();
+        assert_eq!(segments.cpl, 0);
+        assert!(segments.cs.valid);
+        assert!(segments.ss.valid);
+        assert!(!segments.ldtr.valid);
+        assert_eq!(cpu.state.eip, before.eip);
+        assert_eq!(cpu.state.esp, before.esp);
+        assert!(!cpu.ldtr.valid); // The test uses a null LDTR selector.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
+    }
+
+
+    #[test]
+    fn invalid_incoming_ldtr_faults_after_new_task_registers_are_loaded() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[32..36].copy_from_slice(&0x0040_2345u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[40..44].copy_from_slice(&0x1122_3344u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x7200_0f00u32.to_le_bytes());
+        for (offset, selector) in [
+            (72, 0x10u16), (76, 0x08), (80, 0x10),
+            (84, 0x10), (88, 0x10), (92, 0x10), (96, 0x1c),
+        ] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x20, base: outgoing_base, limit: 0x67, valid: true,
+        };
+
+        let target = TssDescriptor::from_fields(0x18, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert!(cpu.load_incoming_task_state32(&mut mapped, &plan).is_err());
+
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x1c)));
+        assert_eq!(cpu.tr.selector, 0x18);
+        assert_eq!(cpu.state.eip, 0x0040_2345);
+        assert_eq!(cpu.state.eax, 0x1122_3344);
+        assert_eq!(cpu.ldtr.selector, 0x1c);
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert!(!cpu.cs.valid);
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_reports_missing_ldt_as_invalid_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x1f };
+        let mut gdt = [0u8; 32];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0x0f, 0, 0, 0, 0, 0x02, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0x18, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_rejects_execute_only_data_segment() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0x08, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x08)));
+        // CS and SS were already validated and loaded before the DS fault.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
+    }
+
+    #[test]
+    fn incoming_task_data_selector_fault_order_checks_ds_before_es() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // DS execute-only
+        gdt[32..40].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // ES execute-only
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0,
+            es: 0x20, cs: 0x08, ss: 0x10, ds: 0x18,
+            fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
+        assert_eq!(cpu.ds.selector, 0x18);
+        assert!(!cpu.ds.valid);
+        assert_eq!(cpu.es.selector, 0x20);
+        assert!(!cpu.es.valid);
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_types_absent_cs_and_invalid_ss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x08)));
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.ss.selector, 0x10);
+    }
+
+
+    #[test]
+    fn incoming_task_segment_fault_precedence_checks_presence_before_privilege() {
+        // CS presence (#NP) precedes the task-switch CS DPL check (#TS).
+        let mut cs_mapped = image(&[0x90]);
+        let mut cs_cpu = Cpu::new(&cs_mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cs_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cs_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0]); // non-present DPL0 code
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cs_cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let cs_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cs_cpu.validate_incoming_task_segments(&mut cs_mapped, cs_task).is_err());
+        assert_eq!(cs_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x08)));
+
+        // SS presence (#SS) precedes both SS DPL (#SS) and RPL (#GP) checks.
+        let mut ss_mapped = image(&[0x90]);
+        let mut ss_cpu = Cpu::new(&ss_mapped, 0x7fff_f000).unwrap();
+        ss_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        ss_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut ss_gdt = [0u8; 24];
+        ss_gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]); // present DPL3 code
+        ss_gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x12, 0xcf, 0]); // non-present DPL0 writable data
+        ss_cpu.memory.write_slice(gdt_base, &ss_gdt).unwrap();
+        let ss_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(ss_cpu.validate_incoming_task_segments(&mut ss_mapped, ss_task).is_err());
+        assert_eq!(ss_cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x10)));
+    }
+
+    #[test]
+    fn incoming_task_state_read_requires_busy_descriptor_after_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30, base: 0x7000_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        assert!(cpu.read_incoming_task_state32(&mut mapped, descriptor).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert!(!cpu.tr.valid);
+    }
+
+    #[test]
+    fn incoming_task_load_ignores_tss_cr3_when_paging_is_disabled() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        let gdt_base = 0x7100_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let mut raw = [0u8; TaskState32::BYTE_LEN];
+        raw[28..32].copy_from_slice(&0x1234_5001u32.to_le_bytes());
+        raw[32..36].copy_from_slice(&0x0040_1000u32.to_le_bytes());
+        raw[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        raw[76..78].copy_from_slice(&0x08u16.to_le_bytes());
+        raw[80..82].copy_from_slice(&0x10u16.to_le_bytes());
+        cpu.memory.write_slice(tss_base, &raw).unwrap();
+        let plan = TaskSwitchPlan32 {
+            reason: TaskSwitchReason::Jump,
+            outgoing_descriptor: TssDescriptor {
+                selector: 0x28, base: 0x7000_1000, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Busy32,
+            },
+            outgoing_state: TaskState32::from_slice(&[0; TaskState32::BYTE_LEN]).unwrap(),
+            incoming_descriptor: TssDescriptor {
+                selector: 0x30, base: tss_base, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Available32,
+            },
+        };
+        cpu.tr = TaskRegister { selector: 0x30, base: tss_base, limit: 0x67, valid: true };
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.cr3, 0);
+    }
+
+    #[test]
+    fn incoming_task_state_read_decodes_cr3_without_applying_it_before_task_load() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_u32(tss_base + 28, 0x1234_5001).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30,
+            base: tss_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let before = cpu.state;
+        let state = cpu.read_incoming_task_state32(&mut mapped, descriptor).unwrap();
+        assert_eq!(state.cr3, 0x1234_5001);
+        assert_eq!(state.page_directory_base(false).unwrap(), None);
+        assert_eq!(cpu.state.eip, before.eip);
+        assert_eq!(cpu.state.esp, before.esp);
+        assert_eq!(cpu.cr3, 0);
+        assert!(!cpu.tr.valid);
+    }
+
+    #[test]
+    fn current_task_save_rejects_short_tss_without_writing_memory() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; 0x100]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x66, valid: true };
+        assert!(cpu.save_current_task_state32(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+        assert_eq!(cpu.memory.read_slice(tss_base, 0x100).unwrap(), &[0xa5; 0x100]);
+    }
+
+    #[test]
+    fn tss_privilege_stack_limit_fault_is_typed_ts() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 8, valid: true };
+        let mut mapped = mapped;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+    }
+
+    #[test]
+    fn tss_privilege_stack_reads_esp0_ss0_and_checks_limit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x18, base: 0x7fff_ed00, limit: 0x67, valid: true };
+        cpu.memory.write_u32(0x7fff_ed04, 0x7000_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed08, &0x20u16.to_le_bytes()).unwrap();
+        cpu.memory.write_u32(0x7fff_ed0c, 0x7100_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed10, &0x28u16.to_le_bytes()).unwrap();
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap(), (0x7000_4000, 0x20));
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 1).unwrap(), (0x7100_4000, 0x28));
+        assert!(cpu.tss_privilege_stack(&mut mapped, 3).is_err());
+        cpu.tr.limit = 0x09;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("does not cover"));
+        cpu.tr.valid = false;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("valid task register"));
+    }
+}
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; 0x100]).unwrap();
+        cpu.memory.write_slice(tss_base + 102, &104u16.to_le_bytes()).unwrap();
+        cpu.memory.write_slice(tss_base + 120, &[0x01]).unwrap(); // port 0x80 denied
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0xff, valid: true };
+        cpu.cs.selector = 0x1b; // CPL3, IOPL0.
+
+        assert!(cpu.check_io_permission32(&mut mapped, 0x80, 1).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+        cpu.pending_guest_fault = None;
+        assert!(cpu.check_io_permission32(&mut mapped, 0x81, 1).is_ok());
+    }
+
+    #[test]
+    fn tss_io_bitmap_limit_overrun_denies_port_access() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; 0x100]).unwrap();
+        cpu.memory.write_slice(tss_base + 102, &104u16.to_le_bytes()).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 119, valid: true };
+        cpu.cs.selector = 0x1b;
+
+        assert!(cpu.check_io_permission32(&mut mapped, 0x80, 1).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+    }
+
+    #[test]
+    fn execution_breakpoint_stops_before_instruction_and_sets_dr6() {
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1; // L0, execution breakpoint.
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn debug_register_general_detect_traps_mov_dr_and_clears_gd() {
+        let mut mapped = image(&[0x0f, 0x21, 0xf0, 0x90]); // mov eax, dr6
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[7] |= 1 << 13; // GD
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[7] & (1 << 13), 0);
+        assert_ne!(cpu.debug_registers[6] & (1 << 13), 0); // DR6.BD
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn data_read_breakpoint_traps_after_instruction_and_sets_dr6() {
+        let mut mapped = image(&[0xa1, 0x00, 0x10, 0x00, 0x00, 0x90]); // mov eax,[0x1000]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x1000).unwrap();
+        cpu.memory.write_u32(0x1000, 0xdec0_adde).unwrap();
+        cpu.debug_registers[0] = 0x1000;
+        cpu.debug_registers[7] = 1 | (3 << 16);
+        let return_eip = mapped.entrypoint_va + 5;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0xdec0_adde);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), return_eip);
+    }
+
+    #[test]
+    fn resume_flag_suppresses_one_execution_breakpoint() {
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1;
+        cpu.state.eflags |= 1 << 16; // RF suppresses the matching execution breakpoint.
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 5);
+        assert_eq!(cpu.debug_registers[6] & 1, 0);
+        assert_eq!(cpu.state.eflags & (1 << 16), 0);
+    }
+
+    #[test]
+    fn mov_debug_registers_round_trip_dr6_and_dr7() {
+        let mut mapped = image(&[
+            0x0f, 0x23, 0xf0, // mov dr6, eax
+            0x0f, 0x21, 0xf0, // mov eax, dr6
+            0x0f, 0x23, 0xf8, // mov dr7, eax
+            0x0f, 0x21, 0xf8, // mov eax, dr7
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x0000_8001;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[6], 0xffff_8ff1);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xffff_8ff1);
+
+        cpu.state.eax = 0x0000_03ff;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[7], 0x0000_07ff);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x0000_07ff);
+    }
+
+    #[test]
+    fn incoming_tss_debug_trap_is_delivered_after_task_gate_error_code_push() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        let old_tss_base = 0x7000_0000;
+        let new_tss_base = 0x7000_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
+        cpu.memory.map_stack_region(old_tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(new_tss_base, 0x1000).unwrap();
+
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(new_tss_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(old_tss_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(old_tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let handler = 0x0040_3000u32;
+        let debug_gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &debug_gate).unwrap();
+        cpu.memory.write_slice(idt_base + 24, &[0, 0, 0x18, 0, 0, 0x85, 0, 0]).unwrap();
+
+        let mut new_tss = [0u8; TaskState32::BYTE_LEN];
+        new_tss[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        new_tss[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        new_tss[56..60].copy_from_slice(&0x7fff_ef00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            new_tss[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        new_tss[100] = 1; // TSS.T: request a task-switch debug trap.
+        new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
+        cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+
+        let return_eip = mapped.entrypoint_va;
+        cpu.deliver_software_interrupt(
+            &mut mapped, 3, return_eip, false, Some(0xdead_beef),
+        ).unwrap();
+        assert!(cpu.pending_task_debug_trap);
+        assert_ne!(cpu.debug_registers[6] & (1 << 15), 0); // DR6.BT
+        assert_eq!(cpu.state.eip, 0x0040_2000);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), 0xdead_beef);
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert!(!cpu.pending_task_debug_trap);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 12).unwrap(), 0xdead_beef);
+    }
+
+    #[test]
+    fn task_gate_validation_reports_idt_and_target_tss_faults() {
+        let mut malformed = image(&[0x90]);
+        let mut malformed_cpu = Cpu::new(&malformed, 0x7fff_f000).unwrap();
+        malformed_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        malformed_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,1,0]).unwrap();
+        let return_eip = malformed.entrypoint_va;
+        assert!(malformed_cpu.deliver_software_interrupt(&mut malformed, 3, return_eip, false, None).is_err());
+        assert_eq!(malformed_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+
+        let mut absent = image(&[0x90]);
+        let mut absent_cpu = Cpu::new(&absent, 0x7fff_f000).unwrap();
+        absent_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        absent_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x05,0,0]).unwrap();
+        assert!(absent_cpu.deliver_software_interrupt(&mut absent, 3, return_eip, false, None).is_err());
+        assert_eq!(absent_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+
+        let mut busy = image(&[0x90]);
+        let mut busy_cpu = Cpu::new(&busy, 0x7fff_f000).unwrap();
+        busy_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        busy_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        busy_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x8b,0,0x7f]).unwrap();
+        busy_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(busy_cpu.deliver_software_interrupt(&mut busy, 3, return_eip, false, None).is_err());
+        assert_eq!(busy_cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+
+        let mut not_present_tss = image(&[0x90]);
+        let mut not_present_cpu = Cpu::new(&not_present_tss, 0x7fff_f000).unwrap();
+        not_present_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        not_present_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        not_present_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x09,0,0x7f]).unwrap();
+        not_present_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(not_present_cpu.deliver_software_interrupt(&mut not_present_tss, 3, return_eip, false, None).is_err());
+        assert_eq!(not_present_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x18)));
+    }
+
+    #[test]
+    fn task_gate_software_interrupt_enforces_gate_dpl() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.cs.selector = 0x1b;
+        cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
+    fn absent_idt_gate_raises_typed_np_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        let target = mapped.entrypoint_va;
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x0e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
+            .unwrap_err().contains("gate not present"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+    }
+
+    #[test]
+    fn idt_limit_violation_raises_typed_gp_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x17 };
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
+            .unwrap_err().contains("exceeds IDTR limit"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
+    fn stdcall_provider_cleans_its_stack_arguments() {
+        let mut mapped = dispatch_image(0x7ffe_0128);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "KERNEL32.dll",
+            super::super::compat::ImportSymbol::Name("lstrlenA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let string_address = 0x7fff_ee00u32;
+        cpu.memory.write_slice(string_address, b"abc\0").unwrap();
+        cpu.push(string_address).unwrap();
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eax, 3);
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.esp, original_esp + 4);
+    }
+
+    #[test]
+    fn directdraw_create_populates_guest_com_object_and_returns_ddraw_ok() {
+        let mut mapped = dispatch_image(0x7ffe_0248);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("DirectDrawCreate".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let storage = 0x7fff_ee00u32;
+        cpu.memory.write_u32(storage, 0).unwrap();
+        cpu.push(0).unwrap(); // pUnkOuter
+        cpu.push(storage).unwrap(); // lplpDD
+        cpu.push(0).unwrap(); // lpGUID
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 12);
+        let object = cpu.read_guest_u32(storage).unwrap();
+        assert_ne!(object, 0);
+        let vtable = cpu.read_guest_u32(object).unwrap();
+        assert_eq!(cpu.read_guest_u32(object + 4).unwrap(), 1);
+        for index in [0usize, 11, 20, 23] {
+            assert_eq!(
+                cpu.read_guest_u32(vtable + index as u32 * 4).unwrap(),
+                super::super::dispatch::ddraw_method_provider_address(index)
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_instruction_fetch_from_non_executable_section() {
+        let mut mapped = image(&[0x90]);
+        mapped.sections[0].executable = false;
+        assert!(Cpu::new(&mapped, 0x7fff_f000).is_err());
+    }
+
+    #[test]
+    fn window_creation_reevaluates_wndproc_and_honors_nccreate_failure() {
+        let mut mapped = image(&[0x90; 0x60]);
+        let registry = GuestCallRegistry::new();
+        let mut crt = CrtState::default();
+        let hwnd = 0x7000_0000u32;
+        let hook = 0x0040_1020u32;
+        let old_proc = 0x0040_1030u32;
+        let new_proc = 0x0040_1040u32;
+        let return_address = 0x0040_1050u32;
+        crt.window_proc.insert(hwnd, old_proc);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let make_frame =
+            |phase: WindowPhase, hook_state: Option<(u32, Vec<u32>)>| PendingGuestCallbacks {
+                return_address,
+                cleanup_bytes: 0,
+                callbacks: Vec::new(),
+                next_index: 0,
+                final_eax: None,
+                window_creation: Some(WindowCreationState {
+                    hwnd,
+                    create_struct: 0x1234_0000,
+                    phase,
+                    hook: hook_state,
+                }),
+            };
+        let frame = make_frame(WindowPhase::Start, Some((hook, vec![3, hwnd, 0x1234])));
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, hook);
+        assert_eq!(cpu.pending_callbacks.len(), 1);
+        // The hook subclasses the window before returning.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, new_proc);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 4).unwrap(), hwnd);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 8).unwrap(), 0x81);
+        // WM_NCCREATE returning FALSE destroys the window and returns NULL.
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.state.eax = 0;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
+        assert!(cpu.pending_callbacks.is_empty());
+        // WM_CREATE returning zero succeeds and returns the HWND.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = 0;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, hwnd);
+        // WM_CREATE returning -1 fails and destroys the window.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = u32::MAX;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
+    }
+
+    #[test]
+    fn cbw_sign_extends_al_into_ax_only() {
+        let mut mapped = image(&[0x66, 0x98, 0x66, 0x98, 0x98]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5680;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0x1234_ff80);
+        cpu.state.eax = 0xdead_007f;
+        cpu.state.eip = 0x0040_1002;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xdead_007f);
+        cpu.state.eax = 0x0000_8001;
+        cpu.state.eip = 0x0040_1004;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xffff_8001);
+    }
+
+    #[test]
+    fn get_username_reports_required_size_and_writes_guest_buffer() {
+        let mut mapped = dispatch_image(0x7ffe_03c0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_advapi32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "ADVAPI32.dll",
+            super::super::compat::ImportSymbol::Name("GetUserNameA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let buffer = 0x7fff_ee00u32;
+        let size_ptr = 0x7fff_eef0u32;
+        cpu.memory.write_u32(size_ptr, 32).unwrap();
+        cpu.push(size_ptr).unwrap();
+        cpu.push(buffer).unwrap();
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.memory.read_u32(size_ptr).unwrap(), 7);
+        assert_eq!(&cpu.memory.read_slice(buffer, 7).unwrap(), b"Recoil\0");
+
+        let mut small_mapped = dispatch_image(0x7ffe_03c0);
+        let mut small_cpu = Cpu::new(&small_mapped, 0x7fff_f000).unwrap();
+        let small_buffer = 0x7fff_ed00u32;
+        let small_size = 0x7fff_edf0u32;
+        small_cpu.memory.write_u32(small_size, 3).unwrap();
+        small_cpu.push(small_size).unwrap();
+        small_cpu.push(small_buffer).unwrap();
+        let mut small_crt = CrtState::default();
+        small_cpu
+            .run_with_dispatch(&mut small_mapped, 1, &registry, &slots, &mut small_crt)
+            .unwrap();
+        assert_eq!(small_cpu.state.eax, 0);
+        assert_eq!(small_cpu.memory.read_u32(small_size).unwrap(), 7);
+        assert_eq!(small_crt.last_error, 122);
+    }
+
+    #[test]
+    fn system_parameters_info_writes_work_area_rect() {
+        let mut mapped = dispatch_image(0x7ffe_02e0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_user32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "USER32.dll",
+            super::super::compat::ImportSymbol::Name("SystemParametersInfoA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let rect = 0x7fff_ee00u32;
+        cpu.push(0).unwrap();
+        cpu.push(rect).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(0x30).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        assert_eq!(cpu.memory.read_u32(rect).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 4).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 8).unwrap(), 1024);
+        assert_eq!(cpu.memory.read_u32(rect + 12).unwrap(), 768);
+    }
+
+    #[test]
+    fn directdraw_create_surface_creates_guest_surface_object() {
+        let target = super::super::dispatch::ddraw_method_provider_address(6);
+        let mut mapped = dispatch_image(target);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("__com_IDirectDraw_CreateSurface".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let description = 0x7fff_ee00u32;
+        let output = 0x7fff_eef0u32;
+        // DDSURFACEDESC: 640x480 16-bit offscreen plain surface.
+        cpu.memory.write_u32(description, 120).unwrap();
+        cpu.memory
+            .write_u32(description + 4, 0x0001 | 0x0002 | 0x0004 | 0x1000)
+            .unwrap();
+        cpu.memory.write_u32(description + 72, 32).unwrap();
+        cpu.memory.write_u32(description + 8, 480).unwrap();
+        cpu.memory.write_u32(description + 12, 640).unwrap();
+        cpu.memory.write_u32(description + 76, 0x40).unwrap();
+        cpu.memory.write_u32(description + 84, 16).unwrap();
+        cpu.memory.write_u32(description + 104, 0x40).unwrap();
+        cpu.memory.write_u32(output, 0).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(output).unwrap();
+        cpu.push(description).unwrap();
+        cpu.push(0x7000_0000).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        let surface = cpu.read_guest_u32(output).unwrap();
+        assert_ne!(surface, 0);
+        let vtable = cpu.read_guest_u32(surface).unwrap();
+        assert_eq!(cpu.read_guest_u32(surface + 4).unwrap(), 1);
+        assert_eq!(
+            cpu.read_guest_u32(vtable).unwrap(),
+            super::super::dispatch::ddraw_surface_method_provider_address(0)
+        );
+        let created = crt.ddraw.surfaces.get(&surface).unwrap();
+        assert_eq!((created.width, created.height, created.bpp), (640, 480, 16));
+        assert_eq!(created.pitch, 1280);
+        assert_ne!(created.pixels, 0);
+    }
+
+    fn eh_prolog_dispatch() -> (
+        MappedImage,
+        GuestCallRegistry,
+        BTreeMap<u32, ImportIdentity>,
+        CrtState,
+    ) {
+        let mapped = dispatch_image(0x7ffe_007c);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            super::super::compat::ImportSymbol::Name("_EH_prolog".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        (mapped, registry, slots, CrtState::default())
+    }
+
+    #[test]
+    fn eh_prolog_call_builds_retail_seh_frame_and_returns_to_callsite() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 16;
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ebp, entry_esp - 4);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+        assert_eq!(cpu.read_guest_u32(entry_esp).unwrap(), outer_return);
+    }
+
+    #[test]
+    fn eh_prolog_tail_jump_builds_same_seh_frame_and_returns_to_thunk_caller() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        mapped.bytes[0x1001] = 0x25; // FF 25 disp32: import thunk tail jump.
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let return_address = 0x0040_1060u32;
+        cpu.push(return_address).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x2233_4455u32;
+        let old_fs0 = 0x6677_8899u32;
+        let handler = 0x0040_1070u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 12;
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, return_address);
+        assert_eq!(cpu.state.ebp, entry_esp);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+    }
+
+    #[test]
+    fn eh_prolog_rejects_guest_stack_boundary_without_mutation() {
+        for tail_jump in [false, true] {
+            let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+            if tail_jump {
+                mapped.bytes[0x1001] = 0x25;
+            }
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let stack_base = cpu.memory.stack_base;
+            if tail_jump {
+                cpu.memory.write_u32(stack_base + 8, 0x0040_1060).unwrap();
+                cpu.state.esp = stack_base + 8;
+            } else {
+                cpu.state.esp = stack_base + 12;
+            }
+            let old_ebp = 0x1234_5678u32;
+            let old_fs0 = 0x9abc_def0u32;
+            let handler = 0x0040_1040u32;
+            let start_eip = cpu.state.eip;
+            cpu.state.ebp = old_ebp;
+            cpu.state.eax = handler;
+            cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+            let stack_before = cpu.memory.read_slice(stack_base, 32).unwrap().to_vec();
+
+            let error = cpu
+                .run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap_err();
+            assert!(
+                error.contains("leaves guest stack"),
+                "tail={tail_jump}: {error}"
+            );
+            assert_eq!(cpu.state.eip, start_eip);
+            assert_eq!(cpu.state.eax, handler);
+            assert_eq!(cpu.state.ebp, old_ebp);
+            assert_eq!(
+                cpu.state.esp,
+                if tail_jump {
+                    stack_base + 8
+                } else {
+                    stack_base + 12
+                }
+            );
+            assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+            assert_eq!(cpu.memory.read_slice(stack_base, 32).unwrap(), stack_before);
+            assert_eq!(cpu.instructions_executed, 0);
+        }
+    }
+
+    #[test]
+    fn eh_prolog_epilogue_restores_fs0_ebp_and_esp() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let epilogue = [
+            0x8b, 0x4d, 0xf4, // mov ecx, [ebp-0xc]
+            0x64, 0x89, 0x0d, 0x00, 0x00, 0x00, 0x00, // mov fs:[0], ecx
+            0x8b, 0xe5, // mov esp, ebp
+            0x5d, // pop ebp
+            0xc3, // ret
+        ];
+        mapped.bytes[0x1006..0x1006 + epilogue.len()].copy_from_slice(&epilogue);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 6, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        assert_eq!(cpu.instructions_executed, 6);
+        assert_eq!(cpu.state.eip, outer_return);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ecx, old_fs0);
+        assert_eq!(cpu.state.ebp, old_ebp);
+        assert_eq!(cpu.state.esp, entry_esp + 4);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+    }
+
+    #[test]
+    fn guest_heap_aligned_allocations_honor_64k_granularity() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let first = cpu.memory.allocate(0x18).unwrap();
+        assert_eq!(first, 0x6000_0000);
+        assert_eq!(cpu.memory.allocation_size(first).unwrap(), 0x18);
+
+        let aligned = cpu.memory.allocate_aligned(0x2001, 0x10000).unwrap();
+        assert_eq!(aligned, 0x6001_0000);
+        assert_eq!(aligned & 0xffff, 0);
+        assert_eq!(cpu.memory.allocation_size(aligned).unwrap(), 0x2001);
+        cpu.memory.write_u32(aligned + 0x1ffd, 0xdead_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(aligned + 0x1ffd).unwrap(), 0xdead_beef);
+
+        let second = cpu.memory.allocate_aligned(0x1000, 0x10000).unwrap();
+        assert_eq!(second, 0x6002_0000);
+        assert!(second >= aligned + 0x2001);
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 0).unwrap_err(),
+            "invalid guest heap alignment 0x0"
+        );
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 3).unwrap_err(),
+            "invalid guest heap alignment 0x3"
+        );
+        cpu.memory.free(aligned).unwrap();
+        assert_eq!(
+            cpu.memory.allocation_size(aligned).unwrap_err(),
+            format!("unknown guest heap allocation at {aligned:#010x}")
+        );
+    }
+
+    #[test]
+    fn stack_pointer_adjustment_supports_independent_privilege_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        cpu.memory.map_stack_region(base, 0x4000).unwrap();
+        cpu.state.esp = top - 4;
+        cpu.adjust_esp(4).unwrap();
+        assert_eq!(cpu.state.esp, top);
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, top - 4);
+        // Pointer arithmetic itself is legal; dereferencing unmapped memory is not.
+        cpu.state.esp = 0x7100_0000;
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, 0x70ff_fffc);
+        assert!(cpu.memory.read_u32(cpu.state.esp).is_err());
+    }
+
+    #[test]
+    fn guest_memory_maps_independent_bounded_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        assert_eq!(cpu.memory.map_stack_region(base, 0x4000).unwrap(), base);
+        cpu.memory.write_u32(top - 4, 0xfeed_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(top - 4).unwrap(), 0xfeed_beef);
+        assert!(cpu.memory.contains(top - 4, 4));
+        assert!(!cpu.memory.contains(top - 2, 4));
+        assert!(cpu.memory.read_u32(top - 2).is_err());
+        assert!(cpu.memory.map_stack_region(base + 0x1000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(TEB_BASE, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0xffff_f000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0001, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0x1001).is_err());
+        let second = 0x7100_0000;
+        cpu.memory.map_stack_region(second, 0x2000).unwrap();
+        cpu.memory.write_u32(second, 0x1234_5678).unwrap();
+        assert_eq!(cpu.memory.read_u32(second).unwrap(), 0x1234_5678);
+    }
+
+
+
+    #[test]
+    fn task_switch_preparation_stages_outgoing_state_and_validates_target_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let target = TssDescriptor {
+            selector: 0x30, base: incoming_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        assert_eq!(plan.reason, TaskSwitchReason::Call);
+        assert_eq!(plan.outgoing_descriptor.selector, 0x28);
+        assert_eq!(plan.incoming_descriptor.selector, 0x30);
+        assert_eq!(plan.outgoing_state.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(plan.outgoing_state.u32_at(40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+
+
+
+
+
+
+    #[test]
+    fn committed_task_switch_loads_incoming_registers_cr3_and_segment_caches() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        for (offset, value) in [
+            (28, 0u32), (32, 0x0040_1234), (36, 0x0000_0202),
+            (40, 0x1111_1111), (44, 0x2222_2222), (48, 0x3333_3333),
+            (52, 0x4444_4444), (56, 0x7200_0f00), (60, 0x5555_5555),
+            (64, 0x6666_6666), (68, 0x7777_7777),
+        ] {
+            incoming[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.debug_registers[7] = 0x0000_07ff;
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+
+        assert_eq!(cpu.cr3, 0);
+        assert_eq!(cpu.state.eip, 0x0040_1234);
+        assert_eq!(cpu.state.eflags & (1 << 14), 1 << 14);
+        assert_eq!((cpu.state.eax, cpu.state.ecx, cpu.state.edx, cpu.state.ebx),
+            (0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444));
+        assert_eq!((cpu.state.esp, cpu.state.ebp, cpu.state.esi, cpu.state.edi),
+            (0x7200_0f00, 0x5555_5555, 0x6666_6666, 0x7777_7777));
+        assert_eq!((cpu.cs.selector, cpu.ss.selector, cpu.ds.selector, cpu.es.selector),
+            (0x08, 0x10, 0x10, 0x10));
+        assert!(cpu.cs.valid && cpu.ss.valid && cpu.ds.valid && cpu.es.valid);
+        assert_eq!(cpu.cs_base, 0);
+        assert_eq!(cpu.state.fs_base, 0);
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.debug_registers[7], 0x0000_06aa);
+    }
+
+    #[test]
+    fn task_switch_metadata_commit_saves_old_task_and_installs_new_tr_and_ts() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        let incoming = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.tr.base, incoming_base);
+        assert!(cpu.tr.valid);
+        assert_ne!(cpu.cr0 & (1 << 3), 0);
+        assert_eq!(cpu.memory.read_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(
+            u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+            0x28
+        );
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x8b]);
+    }
+
+    #[test]
+    fn task_switch_backlink_is_written_only_for_call_and_interrupt_reasons() {
+        for (reason, expected) in [
+            (TaskSwitchReason::Call, 0x28u16),
+            (TaskSwitchReason::Interrupt, 0x28u16),
+            (TaskSwitchReason::Jump, 0xa5a5u16),
+            (TaskSwitchReason::Iret, 0xa5a5u16),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let outgoing_base = 0x7000_0000;
+            let incoming_base = 0x7100_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let target = TssDescriptor {
+                selector: 0x30, base: incoming_base, limit: 0x67,
+                dpl: 0, present: true,
+                kind: if reason == TaskSwitchReason::Iret {
+                    TssDescriptorKind::Busy32
+                } else {
+                    TssDescriptorKind::Available32
+                },
+            };
+            let plan = cpu.prepare_task_switch32(&mut mapped, target, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_backlink(&mut mapped, &plan).unwrap();
+            assert_eq!(
+                u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+                expected,
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn incoming_task_nt_flag_follows_task_switch_reason_table() {
+        let original = 0x0000_0202u32;
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Call), original | (1 << 14));
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Interrupt), original | (1 << 14));
+        let with_nt = original | (1 << 14);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Iret), with_nt);
+    }
+
+    #[test]
+    fn task_switch_busy_commit_applies_call_jump_and_iret_effects() {
+        for (reason, incoming_initial, incoming_final, outgoing_final) in [
+            (TaskSwitchReason::Call, 0x89u8, 0x8b, 0x8b),
+            (TaskSwitchReason::Jump, 0x89u8, 0x8b, 0x89),
+            (TaskSwitchReason::Iret, 0x8bu8, 0x8b, 0x89),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt_base = 0x7000_0000;
+            cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+            cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+            let mut gdt = [0u8; 0x38];
+            gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+            gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, incoming_initial, 0, 0]);
+            cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+            let outgoing_base = 0x7100_0000;
+            let incoming_base = 0x7200_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let incoming = TssDescriptor::from_fields(
+                0x30, incoming_base, 0x67, incoming_initial,
+            ).unwrap();
+            let plan = cpu.prepare_task_switch32(&mut mapped, incoming, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_busy_states(&mut mapped, &plan).unwrap();
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[outgoing_final], "{reason:?}");
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[incoming_final], "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn tss_busy_state_update_changes_only_the_descriptor_type_nibble() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let busy = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).unwrap();
+        assert_eq!(busy.kind, TssDescriptorKind::Busy32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        let available = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Busy32, TssDescriptorKind::Available32,
+        ).unwrap();
+        assert_eq!(available.kind, TssDescriptorKind::Available32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x89]);
+    }
+
+    #[test]
+    fn tss_busy_state_update_rejects_unexpected_busy_state_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let before = cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap().to_vec();
+        assert!(cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x28)));
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap(), before);
+    }
+
+    #[test]
+    fn task_switch_outgoing_commit_writes_the_staged_post_instruction_state() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let target = TssDescriptor {
+            selector: 0x30, base: incoming_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Jump, 0x0040_1005).unwrap();
+        cpu.commit_outgoing_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+    #[test]
+    fn incoming_tss_page_fault_occurs_after_outgoing_save_but_before_switch_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        // Map only the first page of the incoming TSS's two-page span.
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap(); // PDE for 0x0080_0000
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // first TSS page
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+
+        let outgoing_tss = 0x0080_0000;
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_tss, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let incoming = TssDescriptor {
+            selector: 0x30,
+            base: outgoing_tss + 0x0fc0,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Available32,
+        };
+        let old_state = cpu.state;
+        let old_cr0 = cpu.cr0;
+        let old_tr = cpu.tr;
+
+        let plan = cpu.prepare_task_switch32(
+            &mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005,
+        ).unwrap();
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, incoming.base + (TaskState32::BYTE_LEN as u32 - 1));
+        let saved = TaskState32::from_slice(
+            cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(),
+        ).unwrap();
+        assert_ne!(cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state, old_state);
+        assert_eq!(cpu.cr0, old_cr0);
+        assert_eq!(cpu.tr, old_tr);
+    }
+
+    #[test]
+    fn incoming_tss_descriptor_write_fault_precedes_backlink_and_tr_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x5000).unwrap();
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap();
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // outgoing TSS, writable
+        cpu.memory.write_u32(0x2004, 0x4007).unwrap(); // incoming TSS, writable
+        cpu.memory.write_u32(0x2008, 0x5001).unwrap(); // GDT page, supervisor read-only
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= (1 << 31) | (1 << 16); // PG + WP
+
+        let gdt_base = 0x0080_2000;
+        let outgoing_base = 0x0080_0000;
+        let incoming_base = 0x0080_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(0x5000, &gdt).unwrap();
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[0..2].copy_from_slice(&0xa5a5u16.to_le_bytes());
+        incoming[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x0080_0f00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(0x4000, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_base, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        let old_cr0 = cpu.cr0;
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b011)));
+        assert_eq!(cpu.cr2, gdt_base + 0x35);
+        assert_eq!(cpu.tr.selector, 0x28);
+        assert_eq!(cpu.cr0 & (1 << 3), old_cr0 & (1 << 3));
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x35, 1).unwrap(), &[0x89]);
+        assert_eq!(cpu.memory.read_slice(0x4000, 2).unwrap(), &0xa5a5u16.to_le_bytes());
+        assert_eq!(cpu.memory.read_u32(0x3000 + 32).unwrap(), 0x0040_1005);
+    }
+
+    #[test]
+    fn task_switch_preparation_checks_busy_present_and_limit_faults_before_outgoing_save() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let base = TssDescriptor {
+            selector: 0x30, base: 0x7100_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Busy32,
+        };
+        assert!(cpu.prepare_task_switch32(&mut mapped, base, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+
+        cpu.pending_guest_fault = None;
+        let absent = TssDescriptor { present: false, kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, absent, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let short = TssDescriptor { present: true, kind: TssDescriptorKind::Available32, limit: 0x66, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, short, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let available_backlink = TssDescriptor { kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, available_backlink, TaskSwitchReason::Iret, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+    }
+
+    #[test]
+    fn staged_current_task_state_uses_supplied_return_eip_without_writing_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1111_2222;
+        let before = cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let (descriptor, staged) = cpu.stage_current_task_state32(&mut mapped, 0x0040_1005).unwrap();
+        assert_eq!(descriptor.selector, 0x28);
+        assert_eq!(staged.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(staged.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(staged.u32_at(40).unwrap(), 0x1111_2222);
+        assert_eq!(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+    }
+
+    #[test]
+    fn current_task_save_writes_architectural_state_and_preserves_reserved_bytes() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1234;
+        cpu.state.eflags = 0x0000_0246;
+        cpu.state.eax = 0x1111_1111;
+        cpu.state.ecx = 0x2222_2222;
+        cpu.state.edx = 0x3333_3333;
+        cpu.state.ebx = 0x4444_4444;
+        cpu.state.esp = 0x5555_5555;
+        cpu.state.ebp = 0x6666_6666;
+        cpu.state.esi = 0x7777_7777;
+        cpu.state.edi = 0x8888_8888;
+        cpu.cs.selector = 0x08;
+        cpu.ss.selector = 0x10;
+        cpu.ds.selector = 0x18;
+        cpu.es.selector = 0x20;
+        cpu.fs.selector = 0x28;
+        cpu.gs.selector = 0x30;
+        cpu.ldtr.selector = 0x38;
+        cpu.save_current_task_state32(&mut mapped).unwrap();
+        let saved = TaskState32::from_slice(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap()).unwrap();
+        assert_eq!(saved.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1234);
+        assert_eq!(saved.u32_at(36).unwrap(), 0x0000_0246);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1111_1111);
+        assert_eq!(saved.u32_at(56).unwrap(), 0x5555_5555);
+        assert_eq!(saved.u32_at(68).unwrap(), 0x8888_8888);
+        assert_eq!(saved.u16_at(72).unwrap(), 0x20);
+        assert_eq!(saved.u16_at(76).unwrap(), 0x08);
+        assert_eq!(saved.u16_at(80).unwrap(), 0x10);
+        assert_eq!(saved.u16_at(96).unwrap(), 0x38);
+        assert_eq!(saved.as_bytes()[2], 0xa5);
+        assert_eq!(saved.as_bytes()[100], 0xa5);
+    }
+
+    #[test]
+    fn task_state_write_preflights_all_pages_before_mutating_first_page() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        let linear_base = 0x0080_0fc0;
+        let pde = 0x1000 + ((linear_base >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((linear_base >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2007).unwrap();
+        cpu.memory.write_u32(pte, 0x3007).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        let descriptor = TssDescriptor {
+            selector: 0x28,
+            base: linear_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let task = TaskState32::from_slice(&[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        assert!(cpu.write_task_state32(&mut mapped, descriptor, &task).is_err());
+        assert_eq!(cpu.memory.read_slice(0x3fc0, 64).unwrap(), &[0; 64]);
+        assert_eq!(cpu.cr2, linear_base + 64);
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b010)));
+    }
+
+
+
+    #[test]
+    fn incoming_task_segment_validation_loads_ldtr_cs_and_ss_in_order() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0,
+            cr3: 0,
+            eip: 0x0040_1000,
+            eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0,
+            esp: 0x7000_3000, ebp: 0, esi: 0, edi: 0,
+            es: 0, cs: 0x08, ss: 0x10, ds: 0, fs: 0, gs: 0,
+            ldtr: 0,
+            debug_trap: false,
+            iomap_base: 104,
+        };
+        let before = cpu.state;
+        let segments = cpu.validate_incoming_task_segments(&mut mapped, task).unwrap();
+        assert_eq!(segments.cpl, 0);
+        assert!(segments.cs.valid);
+        assert!(segments.ss.valid);
+        assert!(!segments.ldtr.valid);
+        assert_eq!(cpu.state.eip, before.eip);
+        assert_eq!(cpu.state.esp, before.esp);
+        assert!(!cpu.ldtr.valid); // The test uses a null LDTR selector.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
+    }
+
+
+    #[test]
+    fn invalid_incoming_ldtr_faults_after_new_task_registers_are_loaded() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[32..36].copy_from_slice(&0x0040_2345u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[40..44].copy_from_slice(&0x1122_3344u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x7200_0f00u32.to_le_bytes());
+        for (offset, selector) in [
+            (72, 0x10u16), (76, 0x08), (80, 0x10),
+            (84, 0x10), (88, 0x10), (92, 0x10), (96, 0x1c),
+        ] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x20, base: outgoing_base, limit: 0x67, valid: true,
+        };
+
+        let target = TssDescriptor::from_fields(0x18, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert!(cpu.load_incoming_task_state32(&mut mapped, &plan).is_err());
+
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x1c)));
+        assert_eq!(cpu.tr.selector, 0x18);
+        assert_eq!(cpu.state.eip, 0x0040_2345);
+        assert_eq!(cpu.state.eax, 0x1122_3344);
+        assert_eq!(cpu.ldtr.selector, 0x1c);
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert!(!cpu.cs.valid);
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_reports_missing_ldt_as_invalid_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x1f };
+        let mut gdt = [0u8; 32];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0x0f, 0, 0, 0, 0, 0x02, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0x18, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_rejects_execute_only_data_segment() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0x08, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x08)));
+        // CS and SS were already validated and loaded before the DS fault.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
+    }
+
+    #[test]
+    fn incoming_task_data_selector_fault_order_checks_ds_before_es() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // DS execute-only
+        gdt[32..40].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // ES execute-only
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0,
+            es: 0x20, cs: 0x08, ss: 0x10, ds: 0x18,
+            fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
+        assert_eq!(cpu.ds.selector, 0x18);
+        assert!(!cpu.ds.valid);
+        assert_eq!(cpu.es.selector, 0x20);
+        assert!(!cpu.es.valid);
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_types_absent_cs_and_invalid_ss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x08)));
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.ss.selector, 0x10);
+    }
+
+
+    #[test]
+    fn incoming_task_segment_fault_precedence_checks_presence_before_privilege() {
+        // CS presence (#NP) precedes the task-switch CS DPL check (#TS).
+        let mut cs_mapped = image(&[0x90]);
+        let mut cs_cpu = Cpu::new(&cs_mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cs_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cs_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0]); // non-present DPL0 code
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cs_cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let cs_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cs_cpu.validate_incoming_task_segments(&mut cs_mapped, cs_task).is_err());
+        assert_eq!(cs_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x08)));
+
+        // SS presence (#SS) precedes both SS DPL (#SS) and RPL (#GP) checks.
+        let mut ss_mapped = image(&[0x90]);
+        let mut ss_cpu = Cpu::new(&ss_mapped, 0x7fff_f000).unwrap();
+        ss_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        ss_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut ss_gdt = [0u8; 24];
+        ss_gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]); // present DPL3 code
+        ss_gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x12, 0xcf, 0]); // non-present DPL0 writable data
+        ss_cpu.memory.write_slice(gdt_base, &ss_gdt).unwrap();
+        let ss_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(ss_cpu.validate_incoming_task_segments(&mut ss_mapped, ss_task).is_err());
+        assert_eq!(ss_cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x10)));
+    }
+
+    #[test]
+    fn incoming_task_state_read_requires_busy_descriptor_after_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30, base: 0x7000_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        assert!(cpu.read_incoming_task_state32(&mut mapped, descriptor).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert!(!cpu.tr.valid);
+    }
+
+    #[test]
+    fn incoming_task_load_ignores_tss_cr3_when_paging_is_disabled() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        let gdt_base = 0x7100_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let mut raw = [0u8; TaskState32::BYTE_LEN];
+        raw[28..32].copy_from_slice(&0x1234_5001u32.to_le_bytes());
+        raw[32..36].copy_from_slice(&0x0040_1000u32.to_le_bytes());
+        raw[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        raw[76..78].copy_from_slice(&0x08u16.to_le_bytes());
+        raw[80..82].copy_from_slice(&0x10u16.to_le_bytes());
+        cpu.memory.write_slice(tss_base, &raw).unwrap();
+        let plan = TaskSwitchPlan32 {
+            reason: TaskSwitchReason::Jump,
+            outgoing_descriptor: TssDescriptor {
+                selector: 0x28, base: 0x7000_1000, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Busy32,
+            },
+            outgoing_state: TaskState32::from_slice(&[0; TaskState32::BYTE_LEN]).unwrap(),
+            incoming_descriptor: TssDescriptor {
+                selector: 0x30, base: tss_base, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Available32,
+            },
+        };
+        cpu.tr = TaskRegister { selector: 0x30, base: tss_base, limit: 0x67, valid: true };
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.cr3, 0);
+    }
+
+    #[test]
+    fn incoming_task_state_read_decodes_cr3_without_applying_it_before_task_load() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_u32(tss_base + 28, 0x1234_5001).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30,
+            base: tss_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let before = cpu.state;
+        let state = cpu.read_incoming_task_state32(&mut mapped, descriptor).unwrap();
+        assert_eq!(state.cr3, 0x1234_5001);
+        assert_eq!(state.page_directory_base(false).unwrap(), None);
+        assert_eq!(cpu.state.eip, before.eip);
+        assert_eq!(cpu.state.esp, before.esp);
+        assert_eq!(cpu.cr3, 0);
+        assert!(!cpu.tr.valid);
+    }
+
+    #[test]
+    fn current_task_save_rejects_short_tss_without_writing_memory() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; 0x100]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x66, valid: true };
+        assert!(cpu.save_current_task_state32(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+        assert_eq!(cpu.memory.read_slice(tss_base, 0x100).unwrap(), &[0xa5; 0x100]);
+    }
+
+    #[test]
+    fn tss_privilege_stack_limit_fault_is_typed_ts() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 8, valid: true };
+        let mut mapped = mapped;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+    }
+
+    #[test]
+    fn tss_privilege_stack_reads_esp0_ss0_and_checks_limit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x18, base: 0x7fff_ed00, limit: 0x67, valid: true };
+        cpu.memory.write_u32(0x7fff_ed04, 0x7000_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed08, &0x20u16.to_le_bytes()).unwrap();
+        cpu.memory.write_u32(0x7fff_ed0c, 0x7100_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed10, &0x28u16.to_le_bytes()).unwrap();
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap(), (0x7000_4000, 0x20));
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 1).unwrap(), (0x7100_4000, 0x28));
+        assert!(cpu.tss_privilege_stack(&mut mapped, 3).is_err());
+        cpu.tr.limit = 0x09;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("does not cover"));
+        cpu.tr.valid = false;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("valid task register"));
+    }
+}
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1; // L0, execution breakpoint.
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn debug_register_general_detect_traps_mov_dr_and_clears_gd() {
+        let mut mapped = image(&[0x0f, 0x21, 0xf0, 0x90]); // mov eax, dr6
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[7] |= 1 << 13; // GD
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[7] & (1 << 13), 0);
+        assert_ne!(cpu.debug_registers[6] & (1 << 13), 0); // DR6.BD
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn data_read_breakpoint_traps_after_instruction_and_sets_dr6() {
+        let mut mapped = image(&[0xa1, 0x00, 0x10, 0x00, 0x00, 0x90]); // mov eax,[0x1000]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x1000).unwrap();
+        cpu.memory.write_u32(0x1000, 0xdec0_adde).unwrap();
+        cpu.debug_registers[0] = 0x1000;
+        cpu.debug_registers[7] = 1 | (3 << 16);
+        let return_eip = mapped.entrypoint_va + 5;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0xdec0_adde);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), return_eip);
+    }
+
+    #[test]
+    fn resume_flag_suppresses_one_execution_breakpoint() {
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1;
+        cpu.state.eflags |= 1 << 16; // RF suppresses the matching execution breakpoint.
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 5);
+        assert_eq!(cpu.debug_registers[6] & 1, 0);
+        assert_eq!(cpu.state.eflags & (1 << 16), 0);
+    }
+
+    #[test]
+    fn mov_debug_registers_round_trip_dr6_and_dr7() {
+        let mut mapped = image(&[
+            0x0f, 0x23, 0xf0, // mov dr6, eax
+            0x0f, 0x21, 0xf0, // mov eax, dr6
+            0x0f, 0x23, 0xf8, // mov dr7, eax
+            0x0f, 0x21, 0xf8, // mov eax, dr7
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x0000_8001;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[6], 0xffff_8ff1);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xffff_8ff1);
+
+        cpu.state.eax = 0x0000_03ff;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[7], 0x0000_07ff);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x0000_07ff);
+    }
+
+    #[test]
+    fn incoming_tss_debug_trap_is_delivered_after_task_gate_error_code_push() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        let old_tss_base = 0x7000_0000;
+        let new_tss_base = 0x7000_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
+        cpu.memory.map_stack_region(old_tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(new_tss_base, 0x1000).unwrap();
+
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(new_tss_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(old_tss_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(old_tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let handler = 0x0040_3000u32;
+        let debug_gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &debug_gate).unwrap();
+        cpu.memory.write_slice(idt_base + 24, &[0, 0, 0x18, 0, 0, 0x85, 0, 0]).unwrap();
+
+        let mut new_tss = [0u8; TaskState32::BYTE_LEN];
+        new_tss[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        new_tss[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        new_tss[56..60].copy_from_slice(&0x7fff_ef00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            new_tss[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        new_tss[100] = 1; // TSS.T: request a task-switch debug trap.
+        new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
+        cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+
+        let return_eip = mapped.entrypoint_va;
+        cpu.deliver_software_interrupt(
+            &mut mapped, 3, return_eip, false, Some(0xdead_beef),
+        ).unwrap();
+        assert!(cpu.pending_task_debug_trap);
+        assert_ne!(cpu.debug_registers[6] & (1 << 15), 0); // DR6.BT
+        assert_eq!(cpu.state.eip, 0x0040_2000);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), 0xdead_beef);
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert!(!cpu.pending_task_debug_trap);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 12).unwrap(), 0xdead_beef);
+    }
+
+    #[test]
+    fn task_gate_validation_reports_idt_and_target_tss_faults() {
+        let mut malformed = image(&[0x90]);
+        let mut malformed_cpu = Cpu::new(&malformed, 0x7fff_f000).unwrap();
+        malformed_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        malformed_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,1,0]).unwrap();
+        let return_eip = malformed.entrypoint_va;
+        assert!(malformed_cpu.deliver_software_interrupt(&mut malformed, 3, return_eip, false, None).is_err());
+        assert_eq!(malformed_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+
+        let mut absent = image(&[0x90]);
+        let mut absent_cpu = Cpu::new(&absent, 0x7fff_f000).unwrap();
+        absent_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        absent_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x05,0,0]).unwrap();
+        assert!(absent_cpu.deliver_software_interrupt(&mut absent, 3, return_eip, false, None).is_err());
+        assert_eq!(absent_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+
+        let mut busy = image(&[0x90]);
+        let mut busy_cpu = Cpu::new(&busy, 0x7fff_f000).unwrap();
+        busy_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        busy_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        busy_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x8b,0,0x7f]).unwrap();
+        busy_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(busy_cpu.deliver_software_interrupt(&mut busy, 3, return_eip, false, None).is_err());
+        assert_eq!(busy_cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+
+        let mut not_present_tss = image(&[0x90]);
+        let mut not_present_cpu = Cpu::new(&not_present_tss, 0x7fff_f000).unwrap();
+        not_present_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        not_present_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        not_present_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x09,0,0x7f]).unwrap();
+        not_present_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(not_present_cpu.deliver_software_interrupt(&mut not_present_tss, 3, return_eip, false, None).is_err());
+        assert_eq!(not_present_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x18)));
+    }
+
+    #[test]
+    fn task_gate_software_interrupt_enforces_gate_dpl() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.cs.selector = 0x1b;
+        cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
+    fn absent_idt_gate_raises_typed_np_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        let target = mapped.entrypoint_va;
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x0e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
+            .unwrap_err().contains("gate not present"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+    }
+
+    #[test]
+    fn idt_limit_violation_raises_typed_gp_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x17 };
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
+            .unwrap_err().contains("exceeds IDTR limit"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
+    fn stdcall_provider_cleans_its_stack_arguments() {
+        let mut mapped = dispatch_image(0x7ffe_0128);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "KERNEL32.dll",
+            super::super::compat::ImportSymbol::Name("lstrlenA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let string_address = 0x7fff_ee00u32;
+        cpu.memory.write_slice(string_address, b"abc\0").unwrap();
+        cpu.push(string_address).unwrap();
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eax, 3);
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.esp, original_esp + 4);
+    }
+
+    #[test]
+    fn directdraw_create_populates_guest_com_object_and_returns_ddraw_ok() {
+        let mut mapped = dispatch_image(0x7ffe_0248);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("DirectDrawCreate".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let storage = 0x7fff_ee00u32;
+        cpu.memory.write_u32(storage, 0).unwrap();
+        cpu.push(0).unwrap(); // pUnkOuter
+        cpu.push(storage).unwrap(); // lplpDD
+        cpu.push(0).unwrap(); // lpGUID
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 12);
+        let object = cpu.read_guest_u32(storage).unwrap();
+        assert_ne!(object, 0);
+        let vtable = cpu.read_guest_u32(object).unwrap();
+        assert_eq!(cpu.read_guest_u32(object + 4).unwrap(), 1);
+        for index in [0usize, 11, 20, 23] {
+            assert_eq!(
+                cpu.read_guest_u32(vtable + index as u32 * 4).unwrap(),
+                super::super::dispatch::ddraw_method_provider_address(index)
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_instruction_fetch_from_non_executable_section() {
+        let mut mapped = image(&[0x90]);
+        mapped.sections[0].executable = false;
+        assert!(Cpu::new(&mapped, 0x7fff_f000).is_err());
+    }
+
+    #[test]
+    fn window_creation_reevaluates_wndproc_and_honors_nccreate_failure() {
+        let mut mapped = image(&[0x90; 0x60]);
+        let registry = GuestCallRegistry::new();
+        let mut crt = CrtState::default();
+        let hwnd = 0x7000_0000u32;
+        let hook = 0x0040_1020u32;
+        let old_proc = 0x0040_1030u32;
+        let new_proc = 0x0040_1040u32;
+        let return_address = 0x0040_1050u32;
+        crt.window_proc.insert(hwnd, old_proc);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let make_frame =
+            |phase: WindowPhase, hook_state: Option<(u32, Vec<u32>)>| PendingGuestCallbacks {
+                return_address,
+                cleanup_bytes: 0,
+                callbacks: Vec::new(),
+                next_index: 0,
+                final_eax: None,
+                window_creation: Some(WindowCreationState {
+                    hwnd,
+                    create_struct: 0x1234_0000,
+                    phase,
+                    hook: hook_state,
+                }),
+            };
+        let frame = make_frame(WindowPhase::Start, Some((hook, vec![3, hwnd, 0x1234])));
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, hook);
+        assert_eq!(cpu.pending_callbacks.len(), 1);
+        // The hook subclasses the window before returning.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, new_proc);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 4).unwrap(), hwnd);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 8).unwrap(), 0x81);
+        // WM_NCCREATE returning FALSE destroys the window and returns NULL.
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.state.eax = 0;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
+        assert!(cpu.pending_callbacks.is_empty());
+        // WM_CREATE returning zero succeeds and returns the HWND.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = 0;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, hwnd);
+        // WM_CREATE returning -1 fails and destroys the window.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = u32::MAX;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
+    }
+
+    #[test]
+    fn cbw_sign_extends_al_into_ax_only() {
+        let mut mapped = image(&[0x66, 0x98, 0x66, 0x98, 0x98]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5680;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0x1234_ff80);
+        cpu.state.eax = 0xdead_007f;
+        cpu.state.eip = 0x0040_1002;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xdead_007f);
+        cpu.state.eax = 0x0000_8001;
+        cpu.state.eip = 0x0040_1004;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xffff_8001);
+    }
+
+    #[test]
+    fn get_username_reports_required_size_and_writes_guest_buffer() {
+        let mut mapped = dispatch_image(0x7ffe_03c0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_advapi32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "ADVAPI32.dll",
+            super::super::compat::ImportSymbol::Name("GetUserNameA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let buffer = 0x7fff_ee00u32;
+        let size_ptr = 0x7fff_eef0u32;
+        cpu.memory.write_u32(size_ptr, 32).unwrap();
+        cpu.push(size_ptr).unwrap();
+        cpu.push(buffer).unwrap();
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.memory.read_u32(size_ptr).unwrap(), 7);
+        assert_eq!(&cpu.memory.read_slice(buffer, 7).unwrap(), b"Recoil\0");
+
+        let mut small_mapped = dispatch_image(0x7ffe_03c0);
+        let mut small_cpu = Cpu::new(&small_mapped, 0x7fff_f000).unwrap();
+        let small_buffer = 0x7fff_ed00u32;
+        let small_size = 0x7fff_edf0u32;
+        small_cpu.memory.write_u32(small_size, 3).unwrap();
+        small_cpu.push(small_size).unwrap();
+        small_cpu.push(small_buffer).unwrap();
+        let mut small_crt = CrtState::default();
+        small_cpu
+            .run_with_dispatch(&mut small_mapped, 1, &registry, &slots, &mut small_crt)
+            .unwrap();
+        assert_eq!(small_cpu.state.eax, 0);
+        assert_eq!(small_cpu.memory.read_u32(small_size).unwrap(), 7);
+        assert_eq!(small_crt.last_error, 122);
+    }
+
+    #[test]
+    fn system_parameters_info_writes_work_area_rect() {
+        let mut mapped = dispatch_image(0x7ffe_02e0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_user32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "USER32.dll",
+            super::super::compat::ImportSymbol::Name("SystemParametersInfoA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let rect = 0x7fff_ee00u32;
+        cpu.push(0).unwrap();
+        cpu.push(rect).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(0x30).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        assert_eq!(cpu.memory.read_u32(rect).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 4).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 8).unwrap(), 1024);
+        assert_eq!(cpu.memory.read_u32(rect + 12).unwrap(), 768);
+    }
+
+    #[test]
+    fn directdraw_create_surface_creates_guest_surface_object() {
+        let target = super::super::dispatch::ddraw_method_provider_address(6);
+        let mut mapped = dispatch_image(target);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("__com_IDirectDraw_CreateSurface".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let description = 0x7fff_ee00u32;
+        let output = 0x7fff_eef0u32;
+        // DDSURFACEDESC: 640x480 16-bit offscreen plain surface.
+        cpu.memory.write_u32(description, 120).unwrap();
+        cpu.memory
+            .write_u32(description + 4, 0x0001 | 0x0002 | 0x0004 | 0x1000)
+            .unwrap();
+        cpu.memory.write_u32(description + 72, 32).unwrap();
+        cpu.memory.write_u32(description + 8, 480).unwrap();
+        cpu.memory.write_u32(description + 12, 640).unwrap();
+        cpu.memory.write_u32(description + 76, 0x40).unwrap();
+        cpu.memory.write_u32(description + 84, 16).unwrap();
+        cpu.memory.write_u32(description + 104, 0x40).unwrap();
+        cpu.memory.write_u32(output, 0).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(output).unwrap();
+        cpu.push(description).unwrap();
+        cpu.push(0x7000_0000).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        let surface = cpu.read_guest_u32(output).unwrap();
+        assert_ne!(surface, 0);
+        let vtable = cpu.read_guest_u32(surface).unwrap();
+        assert_eq!(cpu.read_guest_u32(surface + 4).unwrap(), 1);
+        assert_eq!(
+            cpu.read_guest_u32(vtable).unwrap(),
+            super::super::dispatch::ddraw_surface_method_provider_address(0)
+        );
+        let created = crt.ddraw.surfaces.get(&surface).unwrap();
+        assert_eq!((created.width, created.height, created.bpp), (640, 480, 16));
+        assert_eq!(created.pitch, 1280);
+        assert_ne!(created.pixels, 0);
+    }
+
+    fn eh_prolog_dispatch() -> (
+        MappedImage,
+        GuestCallRegistry,
+        BTreeMap<u32, ImportIdentity>,
+        CrtState,
+    ) {
+        let mapped = dispatch_image(0x7ffe_007c);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            super::super::compat::ImportSymbol::Name("_EH_prolog".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        (mapped, registry, slots, CrtState::default())
+    }
+
+    #[test]
+    fn eh_prolog_call_builds_retail_seh_frame_and_returns_to_callsite() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 16;
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ebp, entry_esp - 4);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+        assert_eq!(cpu.read_guest_u32(entry_esp).unwrap(), outer_return);
+    }
+
+    #[test]
+    fn eh_prolog_tail_jump_builds_same_seh_frame_and_returns_to_thunk_caller() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        mapped.bytes[0x1001] = 0x25; // FF 25 disp32: import thunk tail jump.
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let return_address = 0x0040_1060u32;
+        cpu.push(return_address).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x2233_4455u32;
+        let old_fs0 = 0x6677_8899u32;
+        let handler = 0x0040_1070u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 12;
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, return_address);
+        assert_eq!(cpu.state.ebp, entry_esp);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+    }
+
+    #[test]
+    fn eh_prolog_rejects_guest_stack_boundary_without_mutation() {
+        for tail_jump in [false, true] {
+            let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+            if tail_jump {
+                mapped.bytes[0x1001] = 0x25;
+            }
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let stack_base = cpu.memory.stack_base;
+            if tail_jump {
+                cpu.memory.write_u32(stack_base + 8, 0x0040_1060).unwrap();
+                cpu.state.esp = stack_base + 8;
+            } else {
+                cpu.state.esp = stack_base + 12;
+            }
+            let old_ebp = 0x1234_5678u32;
+            let old_fs0 = 0x9abc_def0u32;
+            let handler = 0x0040_1040u32;
+            let start_eip = cpu.state.eip;
+            cpu.state.ebp = old_ebp;
+            cpu.state.eax = handler;
+            cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+            let stack_before = cpu.memory.read_slice(stack_base, 32).unwrap().to_vec();
+
+            let error = cpu
+                .run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap_err();
+            assert!(
+                error.contains("leaves guest stack"),
+                "tail={tail_jump}: {error}"
+            );
+            assert_eq!(cpu.state.eip, start_eip);
+            assert_eq!(cpu.state.eax, handler);
+            assert_eq!(cpu.state.ebp, old_ebp);
+            assert_eq!(
+                cpu.state.esp,
+                if tail_jump {
+                    stack_base + 8
+                } else {
+                    stack_base + 12
+                }
+            );
+            assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+            assert_eq!(cpu.memory.read_slice(stack_base, 32).unwrap(), stack_before);
+            assert_eq!(cpu.instructions_executed, 0);
+        }
+    }
+
+    #[test]
+    fn eh_prolog_epilogue_restores_fs0_ebp_and_esp() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let epilogue = [
+            0x8b, 0x4d, 0xf4, // mov ecx, [ebp-0xc]
+            0x64, 0x89, 0x0d, 0x00, 0x00, 0x00, 0x00, // mov fs:[0], ecx
+            0x8b, 0xe5, // mov esp, ebp
+            0x5d, // pop ebp
+            0xc3, // ret
+        ];
+        mapped.bytes[0x1006..0x1006 + epilogue.len()].copy_from_slice(&epilogue);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 6, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        assert_eq!(cpu.instructions_executed, 6);
+        assert_eq!(cpu.state.eip, outer_return);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ecx, old_fs0);
+        assert_eq!(cpu.state.ebp, old_ebp);
+        assert_eq!(cpu.state.esp, entry_esp + 4);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+    }
+
+    #[test]
+    fn guest_heap_aligned_allocations_honor_64k_granularity() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let first = cpu.memory.allocate(0x18).unwrap();
+        assert_eq!(first, 0x6000_0000);
+        assert_eq!(cpu.memory.allocation_size(first).unwrap(), 0x18);
+
+        let aligned = cpu.memory.allocate_aligned(0x2001, 0x10000).unwrap();
+        assert_eq!(aligned, 0x6001_0000);
+        assert_eq!(aligned & 0xffff, 0);
+        assert_eq!(cpu.memory.allocation_size(aligned).unwrap(), 0x2001);
+        cpu.memory.write_u32(aligned + 0x1ffd, 0xdead_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(aligned + 0x1ffd).unwrap(), 0xdead_beef);
+
+        let second = cpu.memory.allocate_aligned(0x1000, 0x10000).unwrap();
+        assert_eq!(second, 0x6002_0000);
+        assert!(second >= aligned + 0x2001);
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 0).unwrap_err(),
+            "invalid guest heap alignment 0x0"
+        );
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 3).unwrap_err(),
+            "invalid guest heap alignment 0x3"
+        );
+        cpu.memory.free(aligned).unwrap();
+        assert_eq!(
+            cpu.memory.allocation_size(aligned).unwrap_err(),
+            format!("unknown guest heap allocation at {aligned:#010x}")
+        );
+    }
+
+    #[test]
+    fn stack_pointer_adjustment_supports_independent_privilege_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        cpu.memory.map_stack_region(base, 0x4000).unwrap();
+        cpu.state.esp = top - 4;
+        cpu.adjust_esp(4).unwrap();
+        assert_eq!(cpu.state.esp, top);
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, top - 4);
+        // Pointer arithmetic itself is legal; dereferencing unmapped memory is not.
+        cpu.state.esp = 0x7100_0000;
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, 0x70ff_fffc);
+        assert!(cpu.memory.read_u32(cpu.state.esp).is_err());
+    }
+
+    #[test]
+    fn guest_memory_maps_independent_bounded_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        assert_eq!(cpu.memory.map_stack_region(base, 0x4000).unwrap(), base);
+        cpu.memory.write_u32(top - 4, 0xfeed_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(top - 4).unwrap(), 0xfeed_beef);
+        assert!(cpu.memory.contains(top - 4, 4));
+        assert!(!cpu.memory.contains(top - 2, 4));
+        assert!(cpu.memory.read_u32(top - 2).is_err());
+        assert!(cpu.memory.map_stack_region(base + 0x1000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(TEB_BASE, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0xffff_f000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0001, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0x1001).is_err());
+        let second = 0x7100_0000;
+        cpu.memory.map_stack_region(second, 0x2000).unwrap();
+        cpu.memory.write_u32(second, 0x1234_5678).unwrap();
+        assert_eq!(cpu.memory.read_u32(second).unwrap(), 0x1234_5678);
+    }
+
+
+
+    #[test]
+    fn task_switch_preparation_stages_outgoing_state_and_validates_target_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let target = TssDescriptor {
+            selector: 0x30, base: incoming_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        assert_eq!(plan.reason, TaskSwitchReason::Call);
+        assert_eq!(plan.outgoing_descriptor.selector, 0x28);
+        assert_eq!(plan.incoming_descriptor.selector, 0x30);
+        assert_eq!(plan.outgoing_state.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(plan.outgoing_state.u32_at(40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+
+
+
+
+
+
+    #[test]
+    fn committed_task_switch_loads_incoming_registers_cr3_and_segment_caches() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        for (offset, value) in [
+            (28, 0u32), (32, 0x0040_1234), (36, 0x0000_0202),
+            (40, 0x1111_1111), (44, 0x2222_2222), (48, 0x3333_3333),
+            (52, 0x4444_4444), (56, 0x7200_0f00), (60, 0x5555_5555),
+            (64, 0x6666_6666), (68, 0x7777_7777),
+        ] {
+            incoming[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.debug_registers[7] = 0x0000_07ff;
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+
+        assert_eq!(cpu.cr3, 0);
+        assert_eq!(cpu.state.eip, 0x0040_1234);
+        assert_eq!(cpu.state.eflags & (1 << 14), 1 << 14);
+        assert_eq!((cpu.state.eax, cpu.state.ecx, cpu.state.edx, cpu.state.ebx),
+            (0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444));
+        assert_eq!((cpu.state.esp, cpu.state.ebp, cpu.state.esi, cpu.state.edi),
+            (0x7200_0f00, 0x5555_5555, 0x6666_6666, 0x7777_7777));
+        assert_eq!((cpu.cs.selector, cpu.ss.selector, cpu.ds.selector, cpu.es.selector),
+            (0x08, 0x10, 0x10, 0x10));
+        assert!(cpu.cs.valid && cpu.ss.valid && cpu.ds.valid && cpu.es.valid);
+        assert_eq!(cpu.cs_base, 0);
+        assert_eq!(cpu.state.fs_base, 0);
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.debug_registers[7], 0x0000_06aa);
+    }
+
+    #[test]
+    fn task_switch_metadata_commit_saves_old_task_and_installs_new_tr_and_ts() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        let incoming = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.tr.base, incoming_base);
+        assert!(cpu.tr.valid);
+        assert_ne!(cpu.cr0 & (1 << 3), 0);
+        assert_eq!(cpu.memory.read_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(
+            u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+            0x28
+        );
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x8b]);
+    }
+
+    #[test]
+    fn task_switch_backlink_is_written_only_for_call_and_interrupt_reasons() {
+        for (reason, expected) in [
+            (TaskSwitchReason::Call, 0x28u16),
+            (TaskSwitchReason::Interrupt, 0x28u16),
+            (TaskSwitchReason::Jump, 0xa5a5u16),
+            (TaskSwitchReason::Iret, 0xa5a5u16),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let outgoing_base = 0x7000_0000;
+            let incoming_base = 0x7100_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let target = TssDescriptor {
+                selector: 0x30, base: incoming_base, limit: 0x67,
+                dpl: 0, present: true,
+                kind: if reason == TaskSwitchReason::Iret {
+                    TssDescriptorKind::Busy32
+                } else {
+                    TssDescriptorKind::Available32
+                },
+            };
+            let plan = cpu.prepare_task_switch32(&mut mapped, target, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_backlink(&mut mapped, &plan).unwrap();
+            assert_eq!(
+                u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+                expected,
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn incoming_task_nt_flag_follows_task_switch_reason_table() {
+        let original = 0x0000_0202u32;
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Call), original | (1 << 14));
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Interrupt), original | (1 << 14));
+        let with_nt = original | (1 << 14);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Iret), with_nt);
+    }
+
+    #[test]
+    fn task_switch_busy_commit_applies_call_jump_and_iret_effects() {
+        for (reason, incoming_initial, incoming_final, outgoing_final) in [
+            (TaskSwitchReason::Call, 0x89u8, 0x8b, 0x8b),
+            (TaskSwitchReason::Jump, 0x89u8, 0x8b, 0x89),
+            (TaskSwitchReason::Iret, 0x8bu8, 0x8b, 0x89),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt_base = 0x7000_0000;
+            cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+            cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+            let mut gdt = [0u8; 0x38];
+            gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+            gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, incoming_initial, 0, 0]);
+            cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+            let outgoing_base = 0x7100_0000;
+            let incoming_base = 0x7200_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let incoming = TssDescriptor::from_fields(
+                0x30, incoming_base, 0x67, incoming_initial,
+            ).unwrap();
+            let plan = cpu.prepare_task_switch32(&mut mapped, incoming, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_busy_states(&mut mapped, &plan).unwrap();
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[outgoing_final], "{reason:?}");
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[incoming_final], "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn tss_busy_state_update_changes_only_the_descriptor_type_nibble() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let busy = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).unwrap();
+        assert_eq!(busy.kind, TssDescriptorKind::Busy32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        let available = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Busy32, TssDescriptorKind::Available32,
+        ).unwrap();
+        assert_eq!(available.kind, TssDescriptorKind::Available32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x89]);
+    }
+
+    #[test]
+    fn tss_busy_state_update_rejects_unexpected_busy_state_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let before = cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap().to_vec();
+        assert!(cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x28)));
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap(), before);
+    }
+
+    #[test]
+    fn task_switch_outgoing_commit_writes_the_staged_post_instruction_state() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let target = TssDescriptor {
+            selector: 0x30, base: incoming_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Jump, 0x0040_1005).unwrap();
+        cpu.commit_outgoing_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+    #[test]
+    fn incoming_tss_page_fault_occurs_after_outgoing_save_but_before_switch_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        // Map only the first page of the incoming TSS's two-page span.
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap(); // PDE for 0x0080_0000
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // first TSS page
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+
+        let outgoing_tss = 0x0080_0000;
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_tss, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let incoming = TssDescriptor {
+            selector: 0x30,
+            base: outgoing_tss + 0x0fc0,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Available32,
+        };
+        let old_state = cpu.state;
+        let old_cr0 = cpu.cr0;
+        let old_tr = cpu.tr;
+
+        let plan = cpu.prepare_task_switch32(
+            &mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005,
+        ).unwrap();
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, incoming.base + (TaskState32::BYTE_LEN as u32 - 1));
+        let saved = TaskState32::from_slice(
+            cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(),
+        ).unwrap();
+        assert_ne!(cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state, old_state);
+        assert_eq!(cpu.cr0, old_cr0);
+        assert_eq!(cpu.tr, old_tr);
+    }
+
+    #[test]
+    fn incoming_tss_descriptor_write_fault_precedes_backlink_and_tr_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x5000).unwrap();
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap();
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // outgoing TSS, writable
+        cpu.memory.write_u32(0x2004, 0x4007).unwrap(); // incoming TSS, writable
+        cpu.memory.write_u32(0x2008, 0x5001).unwrap(); // GDT page, supervisor read-only
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= (1 << 31) | (1 << 16); // PG + WP
+
+        let gdt_base = 0x0080_2000;
+        let outgoing_base = 0x0080_0000;
+        let incoming_base = 0x0080_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(0x5000, &gdt).unwrap();
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[0..2].copy_from_slice(&0xa5a5u16.to_le_bytes());
+        incoming[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x0080_0f00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(0x4000, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_base, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        let old_cr0 = cpu.cr0;
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b011)));
+        assert_eq!(cpu.cr2, gdt_base + 0x35);
+        assert_eq!(cpu.tr.selector, 0x28);
+        assert_eq!(cpu.cr0 & (1 << 3), old_cr0 & (1 << 3));
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x35, 1).unwrap(), &[0x89]);
+        assert_eq!(cpu.memory.read_slice(0x4000, 2).unwrap(), &0xa5a5u16.to_le_bytes());
+        assert_eq!(cpu.memory.read_u32(0x3000 + 32).unwrap(), 0x0040_1005);
+    }
+
+    #[test]
+    fn task_switch_preparation_checks_busy_present_and_limit_faults_before_outgoing_save() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let base = TssDescriptor {
+            selector: 0x30, base: 0x7100_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Busy32,
+        };
+        assert!(cpu.prepare_task_switch32(&mut mapped, base, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+
+        cpu.pending_guest_fault = None;
+        let absent = TssDescriptor { present: false, kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, absent, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let short = TssDescriptor { present: true, kind: TssDescriptorKind::Available32, limit: 0x66, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, short, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let available_backlink = TssDescriptor { kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, available_backlink, TaskSwitchReason::Iret, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+    }
+
+    #[test]
+    fn staged_current_task_state_uses_supplied_return_eip_without_writing_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1111_2222;
+        let before = cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let (descriptor, staged) = cpu.stage_current_task_state32(&mut mapped, 0x0040_1005).unwrap();
+        assert_eq!(descriptor.selector, 0x28);
+        assert_eq!(staged.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(staged.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(staged.u32_at(40).unwrap(), 0x1111_2222);
+        assert_eq!(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+    }
+
+    #[test]
+    fn current_task_save_writes_architectural_state_and_preserves_reserved_bytes() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1234;
+        cpu.state.eflags = 0x0000_0246;
+        cpu.state.eax = 0x1111_1111;
+        cpu.state.ecx = 0x2222_2222;
+        cpu.state.edx = 0x3333_3333;
+        cpu.state.ebx = 0x4444_4444;
+        cpu.state.esp = 0x5555_5555;
+        cpu.state.ebp = 0x6666_6666;
+        cpu.state.esi = 0x7777_7777;
+        cpu.state.edi = 0x8888_8888;
+        cpu.cs.selector = 0x08;
+        cpu.ss.selector = 0x10;
+        cpu.ds.selector = 0x18;
+        cpu.es.selector = 0x20;
+        cpu.fs.selector = 0x28;
+        cpu.gs.selector = 0x30;
+        cpu.ldtr.selector = 0x38;
+        cpu.save_current_task_state32(&mut mapped).unwrap();
+        let saved = TaskState32::from_slice(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap()).unwrap();
+        assert_eq!(saved.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1234);
+        assert_eq!(saved.u32_at(36).unwrap(), 0x0000_0246);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1111_1111);
+        assert_eq!(saved.u32_at(56).unwrap(), 0x5555_5555);
+        assert_eq!(saved.u32_at(68).unwrap(), 0x8888_8888);
+        assert_eq!(saved.u16_at(72).unwrap(), 0x20);
+        assert_eq!(saved.u16_at(76).unwrap(), 0x08);
+        assert_eq!(saved.u16_at(80).unwrap(), 0x10);
+        assert_eq!(saved.u16_at(96).unwrap(), 0x38);
+        assert_eq!(saved.as_bytes()[2], 0xa5);
+        assert_eq!(saved.as_bytes()[100], 0xa5);
+    }
+
+    #[test]
+    fn task_state_write_preflights_all_pages_before_mutating_first_page() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        let linear_base = 0x0080_0fc0;
+        let pde = 0x1000 + ((linear_base >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((linear_base >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2007).unwrap();
+        cpu.memory.write_u32(pte, 0x3007).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        let descriptor = TssDescriptor {
+            selector: 0x28,
+            base: linear_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let task = TaskState32::from_slice(&[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        assert!(cpu.write_task_state32(&mut mapped, descriptor, &task).is_err());
+        assert_eq!(cpu.memory.read_slice(0x3fc0, 64).unwrap(), &[0; 64]);
+        assert_eq!(cpu.cr2, linear_base + 64);
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b010)));
+    }
+
+
+
+    #[test]
+    fn incoming_task_segment_validation_loads_ldtr_cs_and_ss_in_order() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0,
+            cr3: 0,
+            eip: 0x0040_1000,
+            eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0,
+            esp: 0x7000_3000, ebp: 0, esi: 0, edi: 0,
+            es: 0, cs: 0x08, ss: 0x10, ds: 0, fs: 0, gs: 0,
+            ldtr: 0,
+            debug_trap: false,
+            iomap_base: 104,
+        };
+        let before = cpu.state;
+        let segments = cpu.validate_incoming_task_segments(&mut mapped, task).unwrap();
+        assert_eq!(segments.cpl, 0);
+        assert!(segments.cs.valid);
+        assert!(segments.ss.valid);
+        assert!(!segments.ldtr.valid);
+        assert_eq!(cpu.state.eip, before.eip);
+        assert_eq!(cpu.state.esp, before.esp);
+        assert!(!cpu.ldtr.valid); // The test uses a null LDTR selector.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
+    }
+
+
+    #[test]
+    fn invalid_incoming_ldtr_faults_after_new_task_registers_are_loaded() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[32..36].copy_from_slice(&0x0040_2345u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[40..44].copy_from_slice(&0x1122_3344u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x7200_0f00u32.to_le_bytes());
+        for (offset, selector) in [
+            (72, 0x10u16), (76, 0x08), (80, 0x10),
+            (84, 0x10), (88, 0x10), (92, 0x10), (96, 0x1c),
+        ] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x20, base: outgoing_base, limit: 0x67, valid: true,
+        };
+
+        let target = TssDescriptor::from_fields(0x18, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert!(cpu.load_incoming_task_state32(&mut mapped, &plan).is_err());
+
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x1c)));
+        assert_eq!(cpu.tr.selector, 0x18);
+        assert_eq!(cpu.state.eip, 0x0040_2345);
+        assert_eq!(cpu.state.eax, 0x1122_3344);
+        assert_eq!(cpu.ldtr.selector, 0x1c);
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert!(!cpu.cs.valid);
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_reports_missing_ldt_as_invalid_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x1f };
+        let mut gdt = [0u8; 32];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0x0f, 0, 0, 0, 0, 0x02, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0x18, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_rejects_execute_only_data_segment() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0x08, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x08)));
+        // CS and SS were already validated and loaded before the DS fault.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
+    }
+
+    #[test]
+    fn incoming_task_data_selector_fault_order_checks_ds_before_es() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // DS execute-only
+        gdt[32..40].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // ES execute-only
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0,
+            es: 0x20, cs: 0x08, ss: 0x10, ds: 0x18,
+            fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
+        assert_eq!(cpu.ds.selector, 0x18);
+        assert!(!cpu.ds.valid);
+        assert_eq!(cpu.es.selector, 0x20);
+        assert!(!cpu.es.valid);
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_types_absent_cs_and_invalid_ss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x08)));
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.ss.selector, 0x10);
+    }
+
+
+    #[test]
+    fn incoming_task_segment_fault_precedence_checks_presence_before_privilege() {
+        // CS presence (#NP) precedes the task-switch CS DPL check (#TS).
+        let mut cs_mapped = image(&[0x90]);
+        let mut cs_cpu = Cpu::new(&cs_mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cs_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cs_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0]); // non-present DPL0 code
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cs_cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let cs_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cs_cpu.validate_incoming_task_segments(&mut cs_mapped, cs_task).is_err());
+        assert_eq!(cs_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x08)));
+
+        // SS presence (#SS) precedes both SS DPL (#SS) and RPL (#GP) checks.
+        let mut ss_mapped = image(&[0x90]);
+        let mut ss_cpu = Cpu::new(&ss_mapped, 0x7fff_f000).unwrap();
+        ss_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        ss_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut ss_gdt = [0u8; 24];
+        ss_gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]); // present DPL3 code
+        ss_gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x12, 0xcf, 0]); // non-present DPL0 writable data
+        ss_cpu.memory.write_slice(gdt_base, &ss_gdt).unwrap();
+        let ss_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(ss_cpu.validate_incoming_task_segments(&mut ss_mapped, ss_task).is_err());
+        assert_eq!(ss_cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x10)));
+    }
+
+    #[test]
+    fn incoming_task_state_read_requires_busy_descriptor_after_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30, base: 0x7000_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        assert!(cpu.read_incoming_task_state32(&mut mapped, descriptor).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert!(!cpu.tr.valid);
+    }
+
+    #[test]
+    fn incoming_task_load_ignores_tss_cr3_when_paging_is_disabled() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        let gdt_base = 0x7100_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let mut raw = [0u8; TaskState32::BYTE_LEN];
+        raw[28..32].copy_from_slice(&0x1234_5001u32.to_le_bytes());
+        raw[32..36].copy_from_slice(&0x0040_1000u32.to_le_bytes());
+        raw[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        raw[76..78].copy_from_slice(&0x08u16.to_le_bytes());
+        raw[80..82].copy_from_slice(&0x10u16.to_le_bytes());
+        cpu.memory.write_slice(tss_base, &raw).unwrap();
+        let plan = TaskSwitchPlan32 {
+            reason: TaskSwitchReason::Jump,
+            outgoing_descriptor: TssDescriptor {
+                selector: 0x28, base: 0x7000_1000, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Busy32,
+            },
+            outgoing_state: TaskState32::from_slice(&[0; TaskState32::BYTE_LEN]).unwrap(),
+            incoming_descriptor: TssDescriptor {
+                selector: 0x30, base: tss_base, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Available32,
+            },
+        };
+        cpu.tr = TaskRegister { selector: 0x30, base: tss_base, limit: 0x67, valid: true };
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.cr3, 0);
+    }
+
+    #[test]
+    fn incoming_task_state_read_decodes_cr3_without_applying_it_before_task_load() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_u32(tss_base + 28, 0x1234_5001).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30,
+            base: tss_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let before = cpu.state;
+        let state = cpu.read_incoming_task_state32(&mut mapped, descriptor).unwrap();
+        assert_eq!(state.cr3, 0x1234_5001);
+        assert_eq!(state.page_directory_base(false).unwrap(), None);
+        assert_eq!(cpu.state.eip, before.eip);
+        assert_eq!(cpu.state.esp, before.esp);
+        assert_eq!(cpu.cr3, 0);
+        assert!(!cpu.tr.valid);
+    }
+
+    #[test]
+    fn current_task_save_rejects_short_tss_without_writing_memory() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; 0x100]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x66, valid: true };
+        assert!(cpu.save_current_task_state32(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+        assert_eq!(cpu.memory.read_slice(tss_base, 0x100).unwrap(), &[0xa5; 0x100]);
+    }
+
+    #[test]
+    fn tss_privilege_stack_limit_fault_is_typed_ts() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 8, valid: true };
+        let mut mapped = mapped;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+    }
+
+    #[test]
+    fn tss_privilege_stack_reads_esp0_ss0_and_checks_limit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x18, base: 0x7fff_ed00, limit: 0x67, valid: true };
+        cpu.memory.write_u32(0x7fff_ed04, 0x7000_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed08, &0x20u16.to_le_bytes()).unwrap();
+        cpu.memory.write_u32(0x7fff_ed0c, 0x7100_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed10, &0x28u16.to_le_bytes()).unwrap();
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap(), (0x7000_4000, 0x20));
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 1).unwrap(), (0x7100_4000, 0x28));
+        assert!(cpu.tss_privilege_stack(&mut mapped, 3).is_err());
+        cpu.tr.limit = 0x09;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("does not cover"));
+        cpu.tr.valid = false;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("valid task register"));
+    }
+}
+        let mut mapped = image(&[
+            0xe4, 0x80, // in al,80h
+            0xe6, 0x81, // out 81h,al
+            0xba, 0x82, 0x00, 0x00, 0x00, // mov edx,82h
+            0xec, // in al,dx
+            0xee, // out dx,al
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.io_ports[0x80] = 0x42;
+        cpu.io_ports[0x82] = 0x73;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.read_reg8(0), 0x42);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.io_ports[0x81], 0x42);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.read_reg8(0), 0x73);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.io_ports[0x82], 0x73);
+    }
+
+    #[test]
+    fn data_write_breakpoint_traps_after_store_and_sets_dr6() {
+        let mut mapped = image(&[0xa3, 0x00, 0x10, 0x00, 0x00, 0x90]); // mov [0x1000],eax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x1000).unwrap();
+        cpu.state.eax = 0x1234_5678;
+        cpu.debug_registers[0] = 0x1000;
+        cpu.debug_registers[7] = 1 | (1 << 16); // L0, write-only data breakpoint.
+        let return_eip = mapped.entrypoint_va + 5;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.memory.read_u32(0x1000).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), return_eip);
+    }
+
+    #[test]
+    fn io_privilege_level_three_bypasses_tss_bitmap() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs.selector = 0x1b;
+        cpu.state.eflags |= 3 << 12; // IOPL=3.
+        assert!(cpu.check_io_permission32(&mut mapped, 0xffff, 4).is_ok());
+        assert!(cpu.pending_guest_fault.is_none());
+    }
+
+    #[test]
+    fn tss_io_bitmap_denies_set_bits_and_allows_clear_bits() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; 0x100]).unwrap();
+        cpu.memory.write_slice(tss_base + 102, &104u16.to_le_bytes()).unwrap();
+        cpu.memory.write_slice(tss_base + 120, &[0x01]).unwrap(); // port 0x80 denied
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0xff, valid: true };
+        cpu.cs.selector = 0x1b; // CPL3, IOPL0.
+
+        assert!(cpu.check_io_permission32(&mut mapped, 0x80, 1).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+        cpu.pending_guest_fault = None;
+        assert!(cpu.check_io_permission32(&mut mapped, 0x81, 1).is_ok());
+    }
+
+    #[test]
+    fn tss_io_bitmap_limit_overrun_denies_port_access() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; 0x100]).unwrap();
+        cpu.memory.write_slice(tss_base + 102, &104u16.to_le_bytes()).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 119, valid: true };
+        cpu.cs.selector = 0x1b;
+
+        assert!(cpu.check_io_permission32(&mut mapped, 0x80, 1).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+    }
+
+    #[test]
+    fn execution_breakpoint_stops_before_instruction_and_sets_dr6() {
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1; // L0, execution breakpoint.
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn debug_register_general_detect_traps_mov_dr_and_clears_gd() {
+        let mut mapped = image(&[0x0f, 0x21, 0xf0, 0x90]); // mov eax, dr6
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[7] |= 1 << 13; // GD
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[7] & (1 << 13), 0);
+        assert_ne!(cpu.debug_registers[6] & (1 << 13), 0); // DR6.BD
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn data_read_breakpoint_traps_after_instruction_and_sets_dr6() {
+        let mut mapped = image(&[0xa1, 0x00, 0x10, 0x00, 0x00, 0x90]); // mov eax,[0x1000]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x1000).unwrap();
+        cpu.memory.write_u32(0x1000, 0xdec0_adde).unwrap();
+        cpu.debug_registers[0] = 0x1000;
+        cpu.debug_registers[7] = 1 | (3 << 16);
+        let return_eip = mapped.entrypoint_va + 5;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0xdec0_adde);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), return_eip);
+    }
+
+    #[test]
+    fn resume_flag_suppresses_one_execution_breakpoint() {
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1;
+        cpu.state.eflags |= 1 << 16; // RF suppresses the matching execution breakpoint.
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 5);
+        assert_eq!(cpu.debug_registers[6] & 1, 0);
+        assert_eq!(cpu.state.eflags & (1 << 16), 0);
+    }
+
+    #[test]
+    fn mov_debug_registers_round_trip_dr6_and_dr7() {
+        let mut mapped = image(&[
+            0x0f, 0x23, 0xf0, // mov dr6, eax
+            0x0f, 0x21, 0xf0, // mov eax, dr6
+            0x0f, 0x23, 0xf8, // mov dr7, eax
+            0x0f, 0x21, 0xf8, // mov eax, dr7
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x0000_8001;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[6], 0xffff_8ff1);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xffff_8ff1);
+
+        cpu.state.eax = 0x0000_03ff;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[7], 0x0000_07ff);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x0000_07ff);
+    }
+
+    #[test]
+    fn incoming_tss_debug_trap_is_delivered_after_task_gate_error_code_push() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        let old_tss_base = 0x7000_0000;
+        let new_tss_base = 0x7000_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
+        cpu.memory.map_stack_region(old_tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(new_tss_base, 0x1000).unwrap();
+
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(new_tss_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(old_tss_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(old_tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let handler = 0x0040_3000u32;
+        let debug_gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &debug_gate).unwrap();
+        cpu.memory.write_slice(idt_base + 24, &[0, 0, 0x18, 0, 0, 0x85, 0, 0]).unwrap();
+
+        let mut new_tss = [0u8; TaskState32::BYTE_LEN];
+        new_tss[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        new_tss[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        new_tss[56..60].copy_from_slice(&0x7fff_ef00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            new_tss[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        new_tss[100] = 1; // TSS.T: request a task-switch debug trap.
+        new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
+        cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+
+        let return_eip = mapped.entrypoint_va;
+        cpu.deliver_software_interrupt(
+            &mut mapped, 3, return_eip, false, Some(0xdead_beef),
+        ).unwrap();
+        assert!(cpu.pending_task_debug_trap);
+        assert_ne!(cpu.debug_registers[6] & (1 << 15), 0); // DR6.BT
+        assert_eq!(cpu.state.eip, 0x0040_2000);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), 0xdead_beef);
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert!(!cpu.pending_task_debug_trap);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 12).unwrap(), 0xdead_beef);
+    }
+
+    #[test]
+    fn task_gate_validation_reports_idt_and_target_tss_faults() {
+        let mut malformed = image(&[0x90]);
+        let mut malformed_cpu = Cpu::new(&malformed, 0x7fff_f000).unwrap();
+        malformed_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        malformed_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,1,0]).unwrap();
+        let return_eip = malformed.entrypoint_va;
+        assert!(malformed_cpu.deliver_software_interrupt(&mut malformed, 3, return_eip, false, None).is_err());
+        assert_eq!(malformed_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+
+        let mut absent = image(&[0x90]);
+        let mut absent_cpu = Cpu::new(&absent, 0x7fff_f000).unwrap();
+        absent_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        absent_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x05,0,0]).unwrap();
+        assert!(absent_cpu.deliver_software_interrupt(&mut absent, 3, return_eip, false, None).is_err());
+        assert_eq!(absent_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+
+        let mut busy = image(&[0x90]);
+        let mut busy_cpu = Cpu::new(&busy, 0x7fff_f000).unwrap();
+        busy_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        busy_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        busy_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x8b,0,0x7f]).unwrap();
+        busy_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(busy_cpu.deliver_software_interrupt(&mut busy, 3, return_eip, false, None).is_err());
+        assert_eq!(busy_cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+
+        let mut not_present_tss = image(&[0x90]);
+        let mut not_present_cpu = Cpu::new(&not_present_tss, 0x7fff_f000).unwrap();
+        not_present_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        not_present_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        not_present_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x09,0,0x7f]).unwrap();
+        not_present_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(not_present_cpu.deliver_software_interrupt(&mut not_present_tss, 3, return_eip, false, None).is_err());
+        assert_eq!(not_present_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x18)));
+    }
+
+    #[test]
+    fn task_gate_software_interrupt_enforces_gate_dpl() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.cs.selector = 0x1b;
+        cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
+    fn absent_idt_gate_raises_typed_np_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        let target = mapped.entrypoint_va;
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x0e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
+            .unwrap_err().contains("gate not present"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+    }
+
+    #[test]
+    fn idt_limit_violation_raises_typed_gp_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x17 };
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
+            .unwrap_err().contains("exceeds IDTR limit"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
+    fn stdcall_provider_cleans_its_stack_arguments() {
+        let mut mapped = dispatch_image(0x7ffe_0128);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "KERNEL32.dll",
+            super::super::compat::ImportSymbol::Name("lstrlenA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let string_address = 0x7fff_ee00u32;
+        cpu.memory.write_slice(string_address, b"abc\0").unwrap();
+        cpu.push(string_address).unwrap();
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eax, 3);
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.esp, original_esp + 4);
+    }
+
+    #[test]
+    fn directdraw_create_populates_guest_com_object_and_returns_ddraw_ok() {
+        let mut mapped = dispatch_image(0x7ffe_0248);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("DirectDrawCreate".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let storage = 0x7fff_ee00u32;
+        cpu.memory.write_u32(storage, 0).unwrap();
+        cpu.push(0).unwrap(); // pUnkOuter
+        cpu.push(storage).unwrap(); // lplpDD
+        cpu.push(0).unwrap(); // lpGUID
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 12);
+        let object = cpu.read_guest_u32(storage).unwrap();
+        assert_ne!(object, 0);
+        let vtable = cpu.read_guest_u32(object).unwrap();
+        assert_eq!(cpu.read_guest_u32(object + 4).unwrap(), 1);
+        for index in [0usize, 11, 20, 23] {
+            assert_eq!(
+                cpu.read_guest_u32(vtable + index as u32 * 4).unwrap(),
+                super::super::dispatch::ddraw_method_provider_address(index)
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_instruction_fetch_from_non_executable_section() {
+        let mut mapped = image(&[0x90]);
+        mapped.sections[0].executable = false;
+        assert!(Cpu::new(&mapped, 0x7fff_f000).is_err());
+    }
+
+    #[test]
+    fn window_creation_reevaluates_wndproc_and_honors_nccreate_failure() {
+        let mut mapped = image(&[0x90; 0x60]);
+        let registry = GuestCallRegistry::new();
+        let mut crt = CrtState::default();
+        let hwnd = 0x7000_0000u32;
+        let hook = 0x0040_1020u32;
+        let old_proc = 0x0040_1030u32;
+        let new_proc = 0x0040_1040u32;
+        let return_address = 0x0040_1050u32;
+        crt.window_proc.insert(hwnd, old_proc);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let make_frame =
+            |phase: WindowPhase, hook_state: Option<(u32, Vec<u32>)>| PendingGuestCallbacks {
+                return_address,
+                cleanup_bytes: 0,
+                callbacks: Vec::new(),
+                next_index: 0,
+                final_eax: None,
+                window_creation: Some(WindowCreationState {
+                    hwnd,
+                    create_struct: 0x1234_0000,
+                    phase,
+                    hook: hook_state,
+                }),
+            };
+        let frame = make_frame(WindowPhase::Start, Some((hook, vec![3, hwnd, 0x1234])));
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, hook);
+        assert_eq!(cpu.pending_callbacks.len(), 1);
+        // The hook subclasses the window before returning.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, new_proc);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 4).unwrap(), hwnd);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 8).unwrap(), 0x81);
+        // WM_NCCREATE returning FALSE destroys the window and returns NULL.
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.state.eax = 0;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
+        assert!(cpu.pending_callbacks.is_empty());
+        // WM_CREATE returning zero succeeds and returns the HWND.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = 0;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, hwnd);
+        // WM_CREATE returning -1 fails and destroys the window.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = u32::MAX;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
+    }
+
+    #[test]
+    fn cbw_sign_extends_al_into_ax_only() {
+        let mut mapped = image(&[0x66, 0x98, 0x66, 0x98, 0x98]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5680;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0x1234_ff80);
+        cpu.state.eax = 0xdead_007f;
+        cpu.state.eip = 0x0040_1002;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xdead_007f);
+        cpu.state.eax = 0x0000_8001;
+        cpu.state.eip = 0x0040_1004;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xffff_8001);
+    }
+
+    #[test]
+    fn get_username_reports_required_size_and_writes_guest_buffer() {
+        let mut mapped = dispatch_image(0x7ffe_03c0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_advapi32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "ADVAPI32.dll",
+            super::super::compat::ImportSymbol::Name("GetUserNameA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let buffer = 0x7fff_ee00u32;
+        let size_ptr = 0x7fff_eef0u32;
+        cpu.memory.write_u32(size_ptr, 32).unwrap();
+        cpu.push(size_ptr).unwrap();
+        cpu.push(buffer).unwrap();
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.memory.read_u32(size_ptr).unwrap(), 7);
+        assert_eq!(&cpu.memory.read_slice(buffer, 7).unwrap(), b"Recoil\0");
+
+        let mut small_mapped = dispatch_image(0x7ffe_03c0);
+        let mut small_cpu = Cpu::new(&small_mapped, 0x7fff_f000).unwrap();
+        let small_buffer = 0x7fff_ed00u32;
+        let small_size = 0x7fff_edf0u32;
+        small_cpu.memory.write_u32(small_size, 3).unwrap();
+        small_cpu.push(small_size).unwrap();
+        small_cpu.push(small_buffer).unwrap();
+        let mut small_crt = CrtState::default();
+        small_cpu
+            .run_with_dispatch(&mut small_mapped, 1, &registry, &slots, &mut small_crt)
+            .unwrap();
+        assert_eq!(small_cpu.state.eax, 0);
+        assert_eq!(small_cpu.memory.read_u32(small_size).unwrap(), 7);
+        assert_eq!(small_crt.last_error, 122);
+    }
+
+    #[test]
+    fn system_parameters_info_writes_work_area_rect() {
+        let mut mapped = dispatch_image(0x7ffe_02e0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_user32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "USER32.dll",
+            super::super::compat::ImportSymbol::Name("SystemParametersInfoA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let rect = 0x7fff_ee00u32;
+        cpu.push(0).unwrap();
+        cpu.push(rect).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(0x30).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        assert_eq!(cpu.memory.read_u32(rect).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 4).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 8).unwrap(), 1024);
+        assert_eq!(cpu.memory.read_u32(rect + 12).unwrap(), 768);
+    }
+
+    #[test]
+    fn directdraw_create_surface_creates_guest_surface_object() {
+        let target = super::super::dispatch::ddraw_method_provider_address(6);
+        let mut mapped = dispatch_image(target);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("__com_IDirectDraw_CreateSurface".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let description = 0x7fff_ee00u32;
+        let output = 0x7fff_eef0u32;
+        // DDSURFACEDESC: 640x480 16-bit offscreen plain surface.
+        cpu.memory.write_u32(description, 120).unwrap();
+        cpu.memory
+            .write_u32(description + 4, 0x0001 | 0x0002 | 0x0004 | 0x1000)
+            .unwrap();
+        cpu.memory.write_u32(description + 72, 32).unwrap();
+        cpu.memory.write_u32(description + 8, 480).unwrap();
+        cpu.memory.write_u32(description + 12, 640).unwrap();
+        cpu.memory.write_u32(description + 76, 0x40).unwrap();
+        cpu.memory.write_u32(description + 84, 16).unwrap();
+        cpu.memory.write_u32(description + 104, 0x40).unwrap();
+        cpu.memory.write_u32(output, 0).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(output).unwrap();
+        cpu.push(description).unwrap();
+        cpu.push(0x7000_0000).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        let surface = cpu.read_guest_u32(output).unwrap();
+        assert_ne!(surface, 0);
+        let vtable = cpu.read_guest_u32(surface).unwrap();
+        assert_eq!(cpu.read_guest_u32(surface + 4).unwrap(), 1);
+        assert_eq!(
+            cpu.read_guest_u32(vtable).unwrap(),
+            super::super::dispatch::ddraw_surface_method_provider_address(0)
+        );
+        let created = crt.ddraw.surfaces.get(&surface).unwrap();
+        assert_eq!((created.width, created.height, created.bpp), (640, 480, 16));
+        assert_eq!(created.pitch, 1280);
+        assert_ne!(created.pixels, 0);
+    }
+
+    fn eh_prolog_dispatch() -> (
+        MappedImage,
+        GuestCallRegistry,
+        BTreeMap<u32, ImportIdentity>,
+        CrtState,
+    ) {
+        let mapped = dispatch_image(0x7ffe_007c);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            super::super::compat::ImportSymbol::Name("_EH_prolog".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        (mapped, registry, slots, CrtState::default())
+    }
+
+    #[test]
+    fn eh_prolog_call_builds_retail_seh_frame_and_returns_to_callsite() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 16;
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ebp, entry_esp - 4);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+        assert_eq!(cpu.read_guest_u32(entry_esp).unwrap(), outer_return);
+    }
+
+    #[test]
+    fn eh_prolog_tail_jump_builds_same_seh_frame_and_returns_to_thunk_caller() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        mapped.bytes[0x1001] = 0x25; // FF 25 disp32: import thunk tail jump.
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let return_address = 0x0040_1060u32;
+        cpu.push(return_address).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x2233_4455u32;
+        let old_fs0 = 0x6677_8899u32;
+        let handler = 0x0040_1070u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 12;
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, return_address);
+        assert_eq!(cpu.state.ebp, entry_esp);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+    }
+
+    #[test]
+    fn eh_prolog_rejects_guest_stack_boundary_without_mutation() {
+        for tail_jump in [false, true] {
+            let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+            if tail_jump {
+                mapped.bytes[0x1001] = 0x25;
+            }
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let stack_base = cpu.memory.stack_base;
+            if tail_jump {
+                cpu.memory.write_u32(stack_base + 8, 0x0040_1060).unwrap();
+                cpu.state.esp = stack_base + 8;
+            } else {
+                cpu.state.esp = stack_base + 12;
+            }
+            let old_ebp = 0x1234_5678u32;
+            let old_fs0 = 0x9abc_def0u32;
+            let handler = 0x0040_1040u32;
+            let start_eip = cpu.state.eip;
+            cpu.state.ebp = old_ebp;
+            cpu.state.eax = handler;
+            cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+            let stack_before = cpu.memory.read_slice(stack_base, 32).unwrap().to_vec();
+
+            let error = cpu
+                .run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap_err();
+            assert!(
+                error.contains("leaves guest stack"),
+                "tail={tail_jump}: {error}"
+            );
+            assert_eq!(cpu.state.eip, start_eip);
+            assert_eq!(cpu.state.eax, handler);
+            assert_eq!(cpu.state.ebp, old_ebp);
+            assert_eq!(
+                cpu.state.esp,
+                if tail_jump {
+                    stack_base + 8
+                } else {
+                    stack_base + 12
+                }
+            );
+            assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+            assert_eq!(cpu.memory.read_slice(stack_base, 32).unwrap(), stack_before);
+            assert_eq!(cpu.instructions_executed, 0);
+        }
+    }
+
+    #[test]
+    fn eh_prolog_epilogue_restores_fs0_ebp_and_esp() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let epilogue = [
+            0x8b, 0x4d, 0xf4, // mov ecx, [ebp-0xc]
+            0x64, 0x89, 0x0d, 0x00, 0x00, 0x00, 0x00, // mov fs:[0], ecx
+            0x8b, 0xe5, // mov esp, ebp
+            0x5d, // pop ebp
+            0xc3, // ret
+        ];
+        mapped.bytes[0x1006..0x1006 + epilogue.len()].copy_from_slice(&epilogue);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 6, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        assert_eq!(cpu.instructions_executed, 6);
+        assert_eq!(cpu.state.eip, outer_return);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ecx, old_fs0);
+        assert_eq!(cpu.state.ebp, old_ebp);
+        assert_eq!(cpu.state.esp, entry_esp + 4);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+    }
+
+    #[test]
+    fn guest_heap_aligned_allocations_honor_64k_granularity() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let first = cpu.memory.allocate(0x18).unwrap();
+        assert_eq!(first, 0x6000_0000);
+        assert_eq!(cpu.memory.allocation_size(first).unwrap(), 0x18);
+
+        let aligned = cpu.memory.allocate_aligned(0x2001, 0x10000).unwrap();
+        assert_eq!(aligned, 0x6001_0000);
+        assert_eq!(aligned & 0xffff, 0);
+        assert_eq!(cpu.memory.allocation_size(aligned).unwrap(), 0x2001);
+        cpu.memory.write_u32(aligned + 0x1ffd, 0xdead_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(aligned + 0x1ffd).unwrap(), 0xdead_beef);
+
+        let second = cpu.memory.allocate_aligned(0x1000, 0x10000).unwrap();
+        assert_eq!(second, 0x6002_0000);
+        assert!(second >= aligned + 0x2001);
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 0).unwrap_err(),
+            "invalid guest heap alignment 0x0"
+        );
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 3).unwrap_err(),
+            "invalid guest heap alignment 0x3"
+        );
+        cpu.memory.free(aligned).unwrap();
+        assert_eq!(
+            cpu.memory.allocation_size(aligned).unwrap_err(),
+            format!("unknown guest heap allocation at {aligned:#010x}")
+        );
+    }
+
+    #[test]
+    fn stack_pointer_adjustment_supports_independent_privilege_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        cpu.memory.map_stack_region(base, 0x4000).unwrap();
+        cpu.state.esp = top - 4;
+        cpu.adjust_esp(4).unwrap();
+        assert_eq!(cpu.state.esp, top);
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, top - 4);
+        // Pointer arithmetic itself is legal; dereferencing unmapped memory is not.
+        cpu.state.esp = 0x7100_0000;
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, 0x70ff_fffc);
+        assert!(cpu.memory.read_u32(cpu.state.esp).is_err());
+    }
+
+    #[test]
+    fn guest_memory_maps_independent_bounded_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        assert_eq!(cpu.memory.map_stack_region(base, 0x4000).unwrap(), base);
+        cpu.memory.write_u32(top - 4, 0xfeed_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(top - 4).unwrap(), 0xfeed_beef);
+        assert!(cpu.memory.contains(top - 4, 4));
+        assert!(!cpu.memory.contains(top - 2, 4));
+        assert!(cpu.memory.read_u32(top - 2).is_err());
+        assert!(cpu.memory.map_stack_region(base + 0x1000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(TEB_BASE, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0xffff_f000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0001, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0x1001).is_err());
+        let second = 0x7100_0000;
+        cpu.memory.map_stack_region(second, 0x2000).unwrap();
+        cpu.memory.write_u32(second, 0x1234_5678).unwrap();
+        assert_eq!(cpu.memory.read_u32(second).unwrap(), 0x1234_5678);
+    }
+
+
+
+    #[test]
+    fn task_switch_preparation_stages_outgoing_state_and_validates_target_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let target = TssDescriptor {
+            selector: 0x30, base: incoming_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        assert_eq!(plan.reason, TaskSwitchReason::Call);
+        assert_eq!(plan.outgoing_descriptor.selector, 0x28);
+        assert_eq!(plan.incoming_descriptor.selector, 0x30);
+        assert_eq!(plan.outgoing_state.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(plan.outgoing_state.u32_at(40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+
+
+
+
+
+
+    #[test]
+    fn committed_task_switch_loads_incoming_registers_cr3_and_segment_caches() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        for (offset, value) in [
+            (28, 0u32), (32, 0x0040_1234), (36, 0x0000_0202),
+            (40, 0x1111_1111), (44, 0x2222_2222), (48, 0x3333_3333),
+            (52, 0x4444_4444), (56, 0x7200_0f00), (60, 0x5555_5555),
+            (64, 0x6666_6666), (68, 0x7777_7777),
+        ] {
+            incoming[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.debug_registers[7] = 0x0000_07ff;
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+
+        assert_eq!(cpu.cr3, 0);
+        assert_eq!(cpu.state.eip, 0x0040_1234);
+        assert_eq!(cpu.state.eflags & (1 << 14), 1 << 14);
+        assert_eq!((cpu.state.eax, cpu.state.ecx, cpu.state.edx, cpu.state.ebx),
+            (0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444));
+        assert_eq!((cpu.state.esp, cpu.state.ebp, cpu.state.esi, cpu.state.edi),
+            (0x7200_0f00, 0x5555_5555, 0x6666_6666, 0x7777_7777));
+        assert_eq!((cpu.cs.selector, cpu.ss.selector, cpu.ds.selector, cpu.es.selector),
+            (0x08, 0x10, 0x10, 0x10));
+        assert!(cpu.cs.valid && cpu.ss.valid && cpu.ds.valid && cpu.es.valid);
+        assert_eq!(cpu.cs_base, 0);
+        assert_eq!(cpu.state.fs_base, 0);
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.debug_registers[7], 0x0000_06aa);
+    }
+
+    #[test]
+    fn task_switch_metadata_commit_saves_old_task_and_installs_new_tr_and_ts() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        let incoming = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.tr.base, incoming_base);
+        assert!(cpu.tr.valid);
+        assert_ne!(cpu.cr0 & (1 << 3), 0);
+        assert_eq!(cpu.memory.read_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(
+            u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+            0x28
+        );
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x8b]);
+    }
+
+    #[test]
+    fn task_switch_backlink_is_written_only_for_call_and_interrupt_reasons() {
+        for (reason, expected) in [
+            (TaskSwitchReason::Call, 0x28u16),
+            (TaskSwitchReason::Interrupt, 0x28u16),
+            (TaskSwitchReason::Jump, 0xa5a5u16),
+            (TaskSwitchReason::Iret, 0xa5a5u16),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let outgoing_base = 0x7000_0000;
+            let incoming_base = 0x7100_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let target = TssDescriptor {
+                selector: 0x30, base: incoming_base, limit: 0x67,
+                dpl: 0, present: true,
+                kind: if reason == TaskSwitchReason::Iret {
+                    TssDescriptorKind::Busy32
+                } else {
+                    TssDescriptorKind::Available32
+                },
+            };
+            let plan = cpu.prepare_task_switch32(&mut mapped, target, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_backlink(&mut mapped, &plan).unwrap();
+            assert_eq!(
+                u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+                expected,
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn incoming_task_nt_flag_follows_task_switch_reason_table() {
+        let original = 0x0000_0202u32;
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Call), original | (1 << 14));
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Interrupt), original | (1 << 14));
+        let with_nt = original | (1 << 14);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Iret), with_nt);
+    }
+
+    #[test]
+    fn task_switch_busy_commit_applies_call_jump_and_iret_effects() {
+        for (reason, incoming_initial, incoming_final, outgoing_final) in [
+            (TaskSwitchReason::Call, 0x89u8, 0x8b, 0x8b),
+            (TaskSwitchReason::Jump, 0x89u8, 0x8b, 0x89),
+            (TaskSwitchReason::Iret, 0x8bu8, 0x8b, 0x89),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt_base = 0x7000_0000;
+            cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+            cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+            let mut gdt = [0u8; 0x38];
+            gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+            gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, incoming_initial, 0, 0]);
+            cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+            let outgoing_base = 0x7100_0000;
+            let incoming_base = 0x7200_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let incoming = TssDescriptor::from_fields(
+                0x30, incoming_base, 0x67, incoming_initial,
+            ).unwrap();
+            let plan = cpu.prepare_task_switch32(&mut mapped, incoming, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_busy_states(&mut mapped, &plan).unwrap();
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[outgoing_final], "{reason:?}");
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[incoming_final], "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn tss_busy_state_update_changes_only_the_descriptor_type_nibble() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let busy = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).unwrap();
+        assert_eq!(busy.kind, TssDescriptorKind::Busy32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        let available = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Busy32, TssDescriptorKind::Available32,
+        ).unwrap();
+        assert_eq!(available.kind, TssDescriptorKind::Available32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x89]);
+    }
+
+    #[test]
+    fn tss_busy_state_update_rejects_unexpected_busy_state_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let before = cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap().to_vec();
+        assert!(cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x28)));
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap(), before);
+    }
+
+    #[test]
+    fn task_switch_outgoing_commit_writes_the_staged_post_instruction_state() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let target = TssDescriptor {
+            selector: 0x30, base: incoming_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Jump, 0x0040_1005).unwrap();
+        cpu.commit_outgoing_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+    #[test]
+    fn incoming_tss_page_fault_occurs_after_outgoing_save_but_before_switch_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        // Map only the first page of the incoming TSS's two-page span.
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap(); // PDE for 0x0080_0000
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // first TSS page
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+
+        let outgoing_tss = 0x0080_0000;
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_tss, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let incoming = TssDescriptor {
+            selector: 0x30,
+            base: outgoing_tss + 0x0fc0,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Available32,
+        };
+        let old_state = cpu.state;
+        let old_cr0 = cpu.cr0;
+        let old_tr = cpu.tr;
+
+        let plan = cpu.prepare_task_switch32(
+            &mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005,
+        ).unwrap();
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, incoming.base + (TaskState32::BYTE_LEN as u32 - 1));
+        let saved = TaskState32::from_slice(
+            cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(),
+        ).unwrap();
+        assert_ne!(cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state, old_state);
+        assert_eq!(cpu.cr0, old_cr0);
+        assert_eq!(cpu.tr, old_tr);
+    }
+
+    #[test]
+    fn incoming_tss_descriptor_write_fault_precedes_backlink_and_tr_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x5000).unwrap();
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap();
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // outgoing TSS, writable
+        cpu.memory.write_u32(0x2004, 0x4007).unwrap(); // incoming TSS, writable
+        cpu.memory.write_u32(0x2008, 0x5001).unwrap(); // GDT page, supervisor read-only
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= (1 << 31) | (1 << 16); // PG + WP
+
+        let gdt_base = 0x0080_2000;
+        let outgoing_base = 0x0080_0000;
+        let incoming_base = 0x0080_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(0x5000, &gdt).unwrap();
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[0..2].copy_from_slice(&0xa5a5u16.to_le_bytes());
+        incoming[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x0080_0f00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(0x4000, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_base, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        let old_cr0 = cpu.cr0;
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b011)));
+        assert_eq!(cpu.cr2, gdt_base + 0x35);
+        assert_eq!(cpu.tr.selector, 0x28);
+        assert_eq!(cpu.cr0 & (1 << 3), old_cr0 & (1 << 3));
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x35, 1).unwrap(), &[0x89]);
+        assert_eq!(cpu.memory.read_slice(0x4000, 2).unwrap(), &0xa5a5u16.to_le_bytes());
+        assert_eq!(cpu.memory.read_u32(0x3000 + 32).unwrap(), 0x0040_1005);
+    }
+
+    #[test]
+    fn task_switch_preparation_checks_busy_present_and_limit_faults_before_outgoing_save() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let base = TssDescriptor {
+            selector: 0x30, base: 0x7100_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Busy32,
+        };
+        assert!(cpu.prepare_task_switch32(&mut mapped, base, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+
+        cpu.pending_guest_fault = None;
+        let absent = TssDescriptor { present: false, kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, absent, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let short = TssDescriptor { present: true, kind: TssDescriptorKind::Available32, limit: 0x66, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, short, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let available_backlink = TssDescriptor { kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, available_backlink, TaskSwitchReason::Iret, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+    }
+
+    #[test]
+    fn staged_current_task_state_uses_supplied_return_eip_without_writing_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1111_2222;
+        let before = cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let (descriptor, staged) = cpu.stage_current_task_state32(&mut mapped, 0x0040_1005).unwrap();
+        assert_eq!(descriptor.selector, 0x28);
+        assert_eq!(staged.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(staged.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(staged.u32_at(40).unwrap(), 0x1111_2222);
+        assert_eq!(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+    }
+
+    #[test]
+    fn current_task_save_writes_architectural_state_and_preserves_reserved_bytes() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1234;
+        cpu.state.eflags = 0x0000_0246;
+        cpu.state.eax = 0x1111_1111;
+        cpu.state.ecx = 0x2222_2222;
+        cpu.state.edx = 0x3333_3333;
+        cpu.state.ebx = 0x4444_4444;
+        cpu.state.esp = 0x5555_5555;
+        cpu.state.ebp = 0x6666_6666;
+        cpu.state.esi = 0x7777_7777;
+        cpu.state.edi = 0x8888_8888;
+        cpu.cs.selector = 0x08;
+        cpu.ss.selector = 0x10;
+        cpu.ds.selector = 0x18;
+        cpu.es.selector = 0x20;
+        cpu.fs.selector = 0x28;
+        cpu.gs.selector = 0x30;
+        cpu.ldtr.selector = 0x38;
+        cpu.save_current_task_state32(&mut mapped).unwrap();
+        let saved = TaskState32::from_slice(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap()).unwrap();
+        assert_eq!(saved.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1234);
+        assert_eq!(saved.u32_at(36).unwrap(), 0x0000_0246);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1111_1111);
+        assert_eq!(saved.u32_at(56).unwrap(), 0x5555_5555);
+        assert_eq!(saved.u32_at(68).unwrap(), 0x8888_8888);
+        assert_eq!(saved.u16_at(72).unwrap(), 0x20);
+        assert_eq!(saved.u16_at(76).unwrap(), 0x08);
+        assert_eq!(saved.u16_at(80).unwrap(), 0x10);
+        assert_eq!(saved.u16_at(96).unwrap(), 0x38);
+        assert_eq!(saved.as_bytes()[2], 0xa5);
+        assert_eq!(saved.as_bytes()[100], 0xa5);
+    }
+
+    #[test]
+    fn task_state_write_preflights_all_pages_before_mutating_first_page() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        let linear_base = 0x0080_0fc0;
+        let pde = 0x1000 + ((linear_base >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((linear_base >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2007).unwrap();
+        cpu.memory.write_u32(pte, 0x3007).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        let descriptor = TssDescriptor {
+            selector: 0x28,
+            base: linear_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let task = TaskState32::from_slice(&[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        assert!(cpu.write_task_state32(&mut mapped, descriptor, &task).is_err());
+        assert_eq!(cpu.memory.read_slice(0x3fc0, 64).unwrap(), &[0; 64]);
+        assert_eq!(cpu.cr2, linear_base + 64);
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b010)));
+    }
+
+
+
+    #[test]
+    fn incoming_task_segment_validation_loads_ldtr_cs_and_ss_in_order() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0,
+            cr3: 0,
+            eip: 0x0040_1000,
+            eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0,
+            esp: 0x7000_3000, ebp: 0, esi: 0, edi: 0,
+            es: 0, cs: 0x08, ss: 0x10, ds: 0, fs: 0, gs: 0,
+            ldtr: 0,
+            debug_trap: false,
+            iomap_base: 104,
+        };
+        let before = cpu.state;
+        let segments = cpu.validate_incoming_task_segments(&mut mapped, task).unwrap();
+        assert_eq!(segments.cpl, 0);
+        assert!(segments.cs.valid);
+        assert!(segments.ss.valid);
+        assert!(!segments.ldtr.valid);
+        assert_eq!(cpu.state.eip, before.eip);
+        assert_eq!(cpu.state.esp, before.esp);
+        assert!(!cpu.ldtr.valid); // The test uses a null LDTR selector.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
+    }
+
+
+    #[test]
+    fn invalid_incoming_ldtr_faults_after_new_task_registers_are_loaded() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[32..36].copy_from_slice(&0x0040_2345u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[40..44].copy_from_slice(&0x1122_3344u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x7200_0f00u32.to_le_bytes());
+        for (offset, selector) in [
+            (72, 0x10u16), (76, 0x08), (80, 0x10),
+            (84, 0x10), (88, 0x10), (92, 0x10), (96, 0x1c),
+        ] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x20, base: outgoing_base, limit: 0x67, valid: true,
+        };
+
+        let target = TssDescriptor::from_fields(0x18, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert!(cpu.load_incoming_task_state32(&mut mapped, &plan).is_err());
+
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x1c)));
+        assert_eq!(cpu.tr.selector, 0x18);
+        assert_eq!(cpu.state.eip, 0x0040_2345);
+        assert_eq!(cpu.state.eax, 0x1122_3344);
+        assert_eq!(cpu.ldtr.selector, 0x1c);
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert!(!cpu.cs.valid);
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_reports_missing_ldt_as_invalid_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x1f };
+        let mut gdt = [0u8; 32];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0x0f, 0, 0, 0, 0, 0x02, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0x18, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_rejects_execute_only_data_segment() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0x08, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x08)));
+        // CS and SS were already validated and loaded before the DS fault.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
+    }
+
+    #[test]
+    fn incoming_task_data_selector_fault_order_checks_ds_before_es() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // DS execute-only
+        gdt[32..40].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // ES execute-only
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0,
+            es: 0x20, cs: 0x08, ss: 0x10, ds: 0x18,
+            fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
+        assert_eq!(cpu.ds.selector, 0x18);
+        assert!(!cpu.ds.valid);
+        assert_eq!(cpu.es.selector, 0x20);
+        assert!(!cpu.es.valid);
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_types_absent_cs_and_invalid_ss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x08)));
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.ss.selector, 0x10);
+    }
+
+
+    #[test]
+    fn incoming_task_segment_fault_precedence_checks_presence_before_privilege() {
+        // CS presence (#NP) precedes the task-switch CS DPL check (#TS).
+        let mut cs_mapped = image(&[0x90]);
+        let mut cs_cpu = Cpu::new(&cs_mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cs_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cs_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0]); // non-present DPL0 code
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cs_cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let cs_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cs_cpu.validate_incoming_task_segments(&mut cs_mapped, cs_task).is_err());
+        assert_eq!(cs_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x08)));
+
+        // SS presence (#SS) precedes both SS DPL (#SS) and RPL (#GP) checks.
+        let mut ss_mapped = image(&[0x90]);
+        let mut ss_cpu = Cpu::new(&ss_mapped, 0x7fff_f000).unwrap();
+        ss_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        ss_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut ss_gdt = [0u8; 24];
+        ss_gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]); // present DPL3 code
+        ss_gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x12, 0xcf, 0]); // non-present DPL0 writable data
+        ss_cpu.memory.write_slice(gdt_base, &ss_gdt).unwrap();
+        let ss_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(ss_cpu.validate_incoming_task_segments(&mut ss_mapped, ss_task).is_err());
+        assert_eq!(ss_cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x10)));
+    }
+
+    #[test]
+    fn incoming_task_state_read_requires_busy_descriptor_after_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30, base: 0x7000_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        assert!(cpu.read_incoming_task_state32(&mut mapped, descriptor).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert!(!cpu.tr.valid);
+    }
+
+    #[test]
+    fn incoming_task_load_ignores_tss_cr3_when_paging_is_disabled() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        let gdt_base = 0x7100_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let mut raw = [0u8; TaskState32::BYTE_LEN];
+        raw[28..32].copy_from_slice(&0x1234_5001u32.to_le_bytes());
+        raw[32..36].copy_from_slice(&0x0040_1000u32.to_le_bytes());
+        raw[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        raw[76..78].copy_from_slice(&0x08u16.to_le_bytes());
+        raw[80..82].copy_from_slice(&0x10u16.to_le_bytes());
+        cpu.memory.write_slice(tss_base, &raw).unwrap();
+        let plan = TaskSwitchPlan32 {
+            reason: TaskSwitchReason::Jump,
+            outgoing_descriptor: TssDescriptor {
+                selector: 0x28, base: 0x7000_1000, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Busy32,
+            },
+            outgoing_state: TaskState32::from_slice(&[0; TaskState32::BYTE_LEN]).unwrap(),
+            incoming_descriptor: TssDescriptor {
+                selector: 0x30, base: tss_base, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Available32,
+            },
+        };
+        cpu.tr = TaskRegister { selector: 0x30, base: tss_base, limit: 0x67, valid: true };
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.cr3, 0);
+    }
+
+    #[test]
+    fn incoming_task_state_read_decodes_cr3_without_applying_it_before_task_load() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_u32(tss_base + 28, 0x1234_5001).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30,
+            base: tss_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let before = cpu.state;
+        let state = cpu.read_incoming_task_state32(&mut mapped, descriptor).unwrap();
+        assert_eq!(state.cr3, 0x1234_5001);
+        assert_eq!(state.page_directory_base(false).unwrap(), None);
+        assert_eq!(cpu.state.eip, before.eip);
+        assert_eq!(cpu.state.esp, before.esp);
+        assert_eq!(cpu.cr3, 0);
+        assert!(!cpu.tr.valid);
+    }
+
+    #[test]
+    fn current_task_save_rejects_short_tss_without_writing_memory() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; 0x100]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x66, valid: true };
+        assert!(cpu.save_current_task_state32(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+        assert_eq!(cpu.memory.read_slice(tss_base, 0x100).unwrap(), &[0xa5; 0x100]);
+    }
+
+    #[test]
+    fn tss_privilege_stack_limit_fault_is_typed_ts() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 8, valid: true };
+        let mut mapped = mapped;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+    }
+
+    #[test]
+    fn tss_privilege_stack_reads_esp0_ss0_and_checks_limit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x18, base: 0x7fff_ed00, limit: 0x67, valid: true };
+        cpu.memory.write_u32(0x7fff_ed04, 0x7000_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed08, &0x20u16.to_le_bytes()).unwrap();
+        cpu.memory.write_u32(0x7fff_ed0c, 0x7100_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed10, &0x28u16.to_le_bytes()).unwrap();
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap(), (0x7000_4000, 0x20));
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 1).unwrap(), (0x7100_4000, 0x28));
+        assert!(cpu.tss_privilege_stack(&mut mapped, 3).is_err());
+        cpu.tr.limit = 0x09;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("does not cover"));
+        cpu.tr.valid = false;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("valid task register"));
+    }
+}
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1; // L0, execution breakpoint.
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn debug_register_general_detect_traps_mov_dr_and_clears_gd() {
+        let mut mapped = image(&[0x0f, 0x21, 0xf0, 0x90]); // mov eax, dr6
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[7] |= 1 << 13; // GD
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[7] & (1 << 13), 0);
+        assert_ne!(cpu.debug_registers[6] & (1 << 13), 0); // DR6.BD
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn data_read_breakpoint_traps_after_instruction_and_sets_dr6() {
+        let mut mapped = image(&[0xa1, 0x00, 0x10, 0x00, 0x00, 0x90]); // mov eax,[0x1000]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x1000).unwrap();
+        cpu.memory.write_u32(0x1000, 0xdec0_adde).unwrap();
+        cpu.debug_registers[0] = 0x1000;
+        cpu.debug_registers[7] = 1 | (3 << 16);
+        let return_eip = mapped.entrypoint_va + 5;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0xdec0_adde);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), return_eip);
+    }
+
+    #[test]
+    fn resume_flag_suppresses_one_execution_breakpoint() {
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1;
+        cpu.state.eflags |= 1 << 16; // RF suppresses the matching execution breakpoint.
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 5);
+        assert_eq!(cpu.debug_registers[6] & 1, 0);
+        assert_eq!(cpu.state.eflags & (1 << 16), 0);
+    }
+
+    #[test]
+    fn mov_debug_registers_round_trip_dr6_and_dr7() {
+        let mut mapped = image(&[
+            0x0f, 0x23, 0xf0, // mov dr6, eax
+            0x0f, 0x21, 0xf0, // mov eax, dr6
+            0x0f, 0x23, 0xf8, // mov dr7, eax
+            0x0f, 0x21, 0xf8, // mov eax, dr7
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x0000_8001;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[6], 0xffff_8ff1);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xffff_8ff1);
+
+        cpu.state.eax = 0x0000_03ff;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[7], 0x0000_07ff);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x0000_07ff);
+    }
+
+    #[test]
+    fn incoming_tss_debug_trap_is_delivered_after_task_gate_error_code_push() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        let old_tss_base = 0x7000_0000;
+        let new_tss_base = 0x7000_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
+        cpu.memory.map_stack_region(old_tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(new_tss_base, 0x1000).unwrap();
+
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(new_tss_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(old_tss_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(old_tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let handler = 0x0040_3000u32;
+        let debug_gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &debug_gate).unwrap();
+        cpu.memory.write_slice(idt_base + 24, &[0, 0, 0x18, 0, 0, 0x85, 0, 0]).unwrap();
+
+        let mut new_tss = [0u8; TaskState32::BYTE_LEN];
+        new_tss[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        new_tss[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        new_tss[56..60].copy_from_slice(&0x7fff_ef00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            new_tss[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        new_tss[100] = 1; // TSS.T: request a task-switch debug trap.
+        new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
+        cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+
+        let return_eip = mapped.entrypoint_va;
+        cpu.deliver_software_interrupt(
+            &mut mapped, 3, return_eip, false, Some(0xdead_beef),
+        ).unwrap();
+        assert!(cpu.pending_task_debug_trap);
+        assert_ne!(cpu.debug_registers[6] & (1 << 15), 0); // DR6.BT
+        assert_eq!(cpu.state.eip, 0x0040_2000);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), 0xdead_beef);
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert!(!cpu.pending_task_debug_trap);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 12).unwrap(), 0xdead_beef);
+    }
+
+    #[test]
+    fn task_gate_validation_reports_idt_and_target_tss_faults() {
+        let mut malformed = image(&[0x90]);
+        let mut malformed_cpu = Cpu::new(&malformed, 0x7fff_f000).unwrap();
+        malformed_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        malformed_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,1,0]).unwrap();
+        let return_eip = malformed.entrypoint_va;
+        assert!(malformed_cpu.deliver_software_interrupt(&mut malformed, 3, return_eip, false, None).is_err());
+        assert_eq!(malformed_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+
+        let mut absent = image(&[0x90]);
+        let mut absent_cpu = Cpu::new(&absent, 0x7fff_f000).unwrap();
+        absent_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        absent_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x05,0,0]).unwrap();
+        assert!(absent_cpu.deliver_software_interrupt(&mut absent, 3, return_eip, false, None).is_err());
+        assert_eq!(absent_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+
+        let mut busy = image(&[0x90]);
+        let mut busy_cpu = Cpu::new(&busy, 0x7fff_f000).unwrap();
+        busy_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        busy_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        busy_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x8b,0,0x7f]).unwrap();
+        busy_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(busy_cpu.deliver_software_interrupt(&mut busy, 3, return_eip, false, None).is_err());
+        assert_eq!(busy_cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+
+        let mut not_present_tss = image(&[0x90]);
+        let mut not_present_cpu = Cpu::new(&not_present_tss, 0x7fff_f000).unwrap();
+        not_present_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        not_present_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        not_present_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x09,0,0x7f]).unwrap();
+        not_present_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(not_present_cpu.deliver_software_interrupt(&mut not_present_tss, 3, return_eip, false, None).is_err());
+        assert_eq!(not_present_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x18)));
+    }
+
+    #[test]
+    fn task_gate_software_interrupt_enforces_gate_dpl() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.cs.selector = 0x1b;
+        cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
+    fn absent_idt_gate_raises_typed_np_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        let target = mapped.entrypoint_va;
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x0e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
+            .unwrap_err().contains("gate not present"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+    }
+
+    #[test]
+    fn idt_limit_violation_raises_typed_gp_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x17 };
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
+            .unwrap_err().contains("exceeds IDTR limit"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
+    fn stdcall_provider_cleans_its_stack_arguments() {
+        let mut mapped = dispatch_image(0x7ffe_0128);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "KERNEL32.dll",
+            super::super::compat::ImportSymbol::Name("lstrlenA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let string_address = 0x7fff_ee00u32;
+        cpu.memory.write_slice(string_address, b"abc\0").unwrap();
+        cpu.push(string_address).unwrap();
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eax, 3);
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.esp, original_esp + 4);
+    }
+
+    #[test]
+    fn directdraw_create_populates_guest_com_object_and_returns_ddraw_ok() {
+        let mut mapped = dispatch_image(0x7ffe_0248);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("DirectDrawCreate".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let storage = 0x7fff_ee00u32;
+        cpu.memory.write_u32(storage, 0).unwrap();
+        cpu.push(0).unwrap(); // pUnkOuter
+        cpu.push(storage).unwrap(); // lplpDD
+        cpu.push(0).unwrap(); // lpGUID
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 12);
+        let object = cpu.read_guest_u32(storage).unwrap();
+        assert_ne!(object, 0);
+        let vtable = cpu.read_guest_u32(object).unwrap();
+        assert_eq!(cpu.read_guest_u32(object + 4).unwrap(), 1);
+        for index in [0usize, 11, 20, 23] {
+            assert_eq!(
+                cpu.read_guest_u32(vtable + index as u32 * 4).unwrap(),
+                super::super::dispatch::ddraw_method_provider_address(index)
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_instruction_fetch_from_non_executable_section() {
+        let mut mapped = image(&[0x90]);
+        mapped.sections[0].executable = false;
+        assert!(Cpu::new(&mapped, 0x7fff_f000).is_err());
+    }
+
+    #[test]
+    fn window_creation_reevaluates_wndproc_and_honors_nccreate_failure() {
+        let mut mapped = image(&[0x90; 0x60]);
+        let registry = GuestCallRegistry::new();
+        let mut crt = CrtState::default();
+        let hwnd = 0x7000_0000u32;
+        let hook = 0x0040_1020u32;
+        let old_proc = 0x0040_1030u32;
+        let new_proc = 0x0040_1040u32;
+        let return_address = 0x0040_1050u32;
+        crt.window_proc.insert(hwnd, old_proc);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let make_frame =
+            |phase: WindowPhase, hook_state: Option<(u32, Vec<u32>)>| PendingGuestCallbacks {
+                return_address,
+                cleanup_bytes: 0,
+                callbacks: Vec::new(),
+                next_index: 0,
+                final_eax: None,
+                window_creation: Some(WindowCreationState {
+                    hwnd,
+                    create_struct: 0x1234_0000,
+                    phase,
+                    hook: hook_state,
+                }),
+            };
+        let frame = make_frame(WindowPhase::Start, Some((hook, vec![3, hwnd, 0x1234])));
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, hook);
+        assert_eq!(cpu.pending_callbacks.len(), 1);
+        // The hook subclasses the window before returning.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, new_proc);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 4).unwrap(), hwnd);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 8).unwrap(), 0x81);
+        // WM_NCCREATE returning FALSE destroys the window and returns NULL.
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.state.eax = 0;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
+        assert!(cpu.pending_callbacks.is_empty());
+        // WM_CREATE returning zero succeeds and returns the HWND.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = 0;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, hwnd);
+        // WM_CREATE returning -1 fails and destroys the window.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = u32::MAX;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
+    }
+
+    #[test]
+    fn cbw_sign_extends_al_into_ax_only() {
+        let mut mapped = image(&[0x66, 0x98, 0x66, 0x98, 0x98]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5680;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0x1234_ff80);
+        cpu.state.eax = 0xdead_007f;
+        cpu.state.eip = 0x0040_1002;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xdead_007f);
+        cpu.state.eax = 0x0000_8001;
+        cpu.state.eip = 0x0040_1004;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xffff_8001);
+    }
+
+    #[test]
+    fn get_username_reports_required_size_and_writes_guest_buffer() {
+        let mut mapped = dispatch_image(0x7ffe_03c0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_advapi32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "ADVAPI32.dll",
+            super::super::compat::ImportSymbol::Name("GetUserNameA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let buffer = 0x7fff_ee00u32;
+        let size_ptr = 0x7fff_eef0u32;
+        cpu.memory.write_u32(size_ptr, 32).unwrap();
+        cpu.push(size_ptr).unwrap();
+        cpu.push(buffer).unwrap();
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.memory.read_u32(size_ptr).unwrap(), 7);
+        assert_eq!(&cpu.memory.read_slice(buffer, 7).unwrap(), b"Recoil\0");
+
+        let mut small_mapped = dispatch_image(0x7ffe_03c0);
+        let mut small_cpu = Cpu::new(&small_mapped, 0x7fff_f000).unwrap();
+        let small_buffer = 0x7fff_ed00u32;
+        let small_size = 0x7fff_edf0u32;
+        small_cpu.memory.write_u32(small_size, 3).unwrap();
+        small_cpu.push(small_size).unwrap();
+        small_cpu.push(small_buffer).unwrap();
+        let mut small_crt = CrtState::default();
+        small_cpu
+            .run_with_dispatch(&mut small_mapped, 1, &registry, &slots, &mut small_crt)
+            .unwrap();
+        assert_eq!(small_cpu.state.eax, 0);
+        assert_eq!(small_cpu.memory.read_u32(small_size).unwrap(), 7);
+        assert_eq!(small_crt.last_error, 122);
+    }
+
+    #[test]
+    fn system_parameters_info_writes_work_area_rect() {
+        let mut mapped = dispatch_image(0x7ffe_02e0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_user32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "USER32.dll",
+            super::super::compat::ImportSymbol::Name("SystemParametersInfoA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let rect = 0x7fff_ee00u32;
+        cpu.push(0).unwrap();
+        cpu.push(rect).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(0x30).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        assert_eq!(cpu.memory.read_u32(rect).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 4).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 8).unwrap(), 1024);
+        assert_eq!(cpu.memory.read_u32(rect + 12).unwrap(), 768);
+    }
+
+    #[test]
+    fn directdraw_create_surface_creates_guest_surface_object() {
+        let target = super::super::dispatch::ddraw_method_provider_address(6);
+        let mut mapped = dispatch_image(target);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("__com_IDirectDraw_CreateSurface".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let description = 0x7fff_ee00u32;
+        let output = 0x7fff_eef0u32;
+        // DDSURFACEDESC: 640x480 16-bit offscreen plain surface.
+        cpu.memory.write_u32(description, 120).unwrap();
+        cpu.memory
+            .write_u32(description + 4, 0x0001 | 0x0002 | 0x0004 | 0x1000)
+            .unwrap();
+        cpu.memory.write_u32(description + 72, 32).unwrap();
+        cpu.memory.write_u32(description + 8, 480).unwrap();
+        cpu.memory.write_u32(description + 12, 640).unwrap();
+        cpu.memory.write_u32(description + 76, 0x40).unwrap();
+        cpu.memory.write_u32(description + 84, 16).unwrap();
+        cpu.memory.write_u32(description + 104, 0x40).unwrap();
+        cpu.memory.write_u32(output, 0).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(output).unwrap();
+        cpu.push(description).unwrap();
+        cpu.push(0x7000_0000).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        let surface = cpu.read_guest_u32(output).unwrap();
+        assert_ne!(surface, 0);
+        let vtable = cpu.read_guest_u32(surface).unwrap();
+        assert_eq!(cpu.read_guest_u32(surface + 4).unwrap(), 1);
+        assert_eq!(
+            cpu.read_guest_u32(vtable).unwrap(),
+            super::super::dispatch::ddraw_surface_method_provider_address(0)
+        );
+        let created = crt.ddraw.surfaces.get(&surface).unwrap();
+        assert_eq!((created.width, created.height, created.bpp), (640, 480, 16));
+        assert_eq!(created.pitch, 1280);
+        assert_ne!(created.pixels, 0);
+    }
+
+    fn eh_prolog_dispatch() -> (
+        MappedImage,
+        GuestCallRegistry,
+        BTreeMap<u32, ImportIdentity>,
+        CrtState,
+    ) {
+        let mapped = dispatch_image(0x7ffe_007c);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            super::super::compat::ImportSymbol::Name("_EH_prolog".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        (mapped, registry, slots, CrtState::default())
+    }
+
+    #[test]
+    fn eh_prolog_call_builds_retail_seh_frame_and_returns_to_callsite() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 16;
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ebp, entry_esp - 4);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+        assert_eq!(cpu.read_guest_u32(entry_esp).unwrap(), outer_return);
+    }
+
+    #[test]
+    fn eh_prolog_tail_jump_builds_same_seh_frame_and_returns_to_thunk_caller() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        mapped.bytes[0x1001] = 0x25; // FF 25 disp32: import thunk tail jump.
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let return_address = 0x0040_1060u32;
+        cpu.push(return_address).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x2233_4455u32;
+        let old_fs0 = 0x6677_8899u32;
+        let handler = 0x0040_1070u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 12;
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, return_address);
+        assert_eq!(cpu.state.ebp, entry_esp);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+    }
+
+    #[test]
+    fn eh_prolog_rejects_guest_stack_boundary_without_mutation() {
+        for tail_jump in [false, true] {
+            let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+            if tail_jump {
+                mapped.bytes[0x1001] = 0x25;
+            }
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let stack_base = cpu.memory.stack_base;
+            if tail_jump {
+                cpu.memory.write_u32(stack_base + 8, 0x0040_1060).unwrap();
+                cpu.state.esp = stack_base + 8;
+            } else {
+                cpu.state.esp = stack_base + 12;
+            }
+            let old_ebp = 0x1234_5678u32;
+            let old_fs0 = 0x9abc_def0u32;
+            let handler = 0x0040_1040u32;
+            let start_eip = cpu.state.eip;
+            cpu.state.ebp = old_ebp;
+            cpu.state.eax = handler;
+            cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+            let stack_before = cpu.memory.read_slice(stack_base, 32).unwrap().to_vec();
+
+            let error = cpu
+                .run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap_err();
+            assert!(
+                error.contains("leaves guest stack"),
+                "tail={tail_jump}: {error}"
+            );
+            assert_eq!(cpu.state.eip, start_eip);
+            assert_eq!(cpu.state.eax, handler);
+            assert_eq!(cpu.state.ebp, old_ebp);
+            assert_eq!(
+                cpu.state.esp,
+                if tail_jump {
+                    stack_base + 8
+                } else {
+                    stack_base + 12
+                }
+            );
+            assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+            assert_eq!(cpu.memory.read_slice(stack_base, 32).unwrap(), stack_before);
+            assert_eq!(cpu.instructions_executed, 0);
+        }
+    }
+
+    #[test]
+    fn eh_prolog_epilogue_restores_fs0_ebp_and_esp() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let epilogue = [
+            0x8b, 0x4d, 0xf4, // mov ecx, [ebp-0xc]
+            0x64, 0x89, 0x0d, 0x00, 0x00, 0x00, 0x00, // mov fs:[0], ecx
+            0x8b, 0xe5, // mov esp, ebp
+            0x5d, // pop ebp
+            0xc3, // ret
+        ];
+        mapped.bytes[0x1006..0x1006 + epilogue.len()].copy_from_slice(&epilogue);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 6, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        assert_eq!(cpu.instructions_executed, 6);
+        assert_eq!(cpu.state.eip, outer_return);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ecx, old_fs0);
+        assert_eq!(cpu.state.ebp, old_ebp);
+        assert_eq!(cpu.state.esp, entry_esp + 4);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+    }
+
+    #[test]
+    fn guest_heap_aligned_allocations_honor_64k_granularity() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let first = cpu.memory.allocate(0x18).unwrap();
+        assert_eq!(first, 0x6000_0000);
+        assert_eq!(cpu.memory.allocation_size(first).unwrap(), 0x18);
+
+        let aligned = cpu.memory.allocate_aligned(0x2001, 0x10000).unwrap();
+        assert_eq!(aligned, 0x6001_0000);
+        assert_eq!(aligned & 0xffff, 0);
+        assert_eq!(cpu.memory.allocation_size(aligned).unwrap(), 0x2001);
+        cpu.memory.write_u32(aligned + 0x1ffd, 0xdead_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(aligned + 0x1ffd).unwrap(), 0xdead_beef);
+
+        let second = cpu.memory.allocate_aligned(0x1000, 0x10000).unwrap();
+        assert_eq!(second, 0x6002_0000);
+        assert!(second >= aligned + 0x2001);
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 0).unwrap_err(),
+            "invalid guest heap alignment 0x0"
+        );
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 3).unwrap_err(),
+            "invalid guest heap alignment 0x3"
+        );
+        cpu.memory.free(aligned).unwrap();
+        assert_eq!(
+            cpu.memory.allocation_size(aligned).unwrap_err(),
+            format!("unknown guest heap allocation at {aligned:#010x}")
+        );
+    }
+
+    #[test]
+    fn stack_pointer_adjustment_supports_independent_privilege_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        cpu.memory.map_stack_region(base, 0x4000).unwrap();
+        cpu.state.esp = top - 4;
+        cpu.adjust_esp(4).unwrap();
+        assert_eq!(cpu.state.esp, top);
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, top - 4);
+        // Pointer arithmetic itself is legal; dereferencing unmapped memory is not.
+        cpu.state.esp = 0x7100_0000;
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, 0x70ff_fffc);
+        assert!(cpu.memory.read_u32(cpu.state.esp).is_err());
+    }
+
+    #[test]
+    fn guest_memory_maps_independent_bounded_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        assert_eq!(cpu.memory.map_stack_region(base, 0x4000).unwrap(), base);
+        cpu.memory.write_u32(top - 4, 0xfeed_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(top - 4).unwrap(), 0xfeed_beef);
+        assert!(cpu.memory.contains(top - 4, 4));
+        assert!(!cpu.memory.contains(top - 2, 4));
+        assert!(cpu.memory.read_u32(top - 2).is_err());
+        assert!(cpu.memory.map_stack_region(base + 0x1000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(TEB_BASE, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0xffff_f000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0001, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0x1001).is_err());
+        let second = 0x7100_0000;
+        cpu.memory.map_stack_region(second, 0x2000).unwrap();
+        cpu.memory.write_u32(second, 0x1234_5678).unwrap();
+        assert_eq!(cpu.memory.read_u32(second).unwrap(), 0x1234_5678);
+    }
+
+
+
+    #[test]
+    fn task_switch_preparation_stages_outgoing_state_and_validates_target_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let target = TssDescriptor {
+            selector: 0x30, base: incoming_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        assert_eq!(plan.reason, TaskSwitchReason::Call);
+        assert_eq!(plan.outgoing_descriptor.selector, 0x28);
+        assert_eq!(plan.incoming_descriptor.selector, 0x30);
+        assert_eq!(plan.outgoing_state.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(plan.outgoing_state.u32_at(40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+
+
+
+
+
+
+    #[test]
+    fn committed_task_switch_loads_incoming_registers_cr3_and_segment_caches() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        for (offset, value) in [
+            (28, 0u32), (32, 0x0040_1234), (36, 0x0000_0202),
+            (40, 0x1111_1111), (44, 0x2222_2222), (48, 0x3333_3333),
+            (52, 0x4444_4444), (56, 0x7200_0f00), (60, 0x5555_5555),
+            (64, 0x6666_6666), (68, 0x7777_7777),
+        ] {
+            incoming[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.debug_registers[7] = 0x0000_07ff;
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+
+        assert_eq!(cpu.cr3, 0);
+        assert_eq!(cpu.state.eip, 0x0040_1234);
+        assert_eq!(cpu.state.eflags & (1 << 14), 1 << 14);
+        assert_eq!((cpu.state.eax, cpu.state.ecx, cpu.state.edx, cpu.state.ebx),
+            (0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444));
+        assert_eq!((cpu.state.esp, cpu.state.ebp, cpu.state.esi, cpu.state.edi),
+            (0x7200_0f00, 0x5555_5555, 0x6666_6666, 0x7777_7777));
+        assert_eq!((cpu.cs.selector, cpu.ss.selector, cpu.ds.selector, cpu.es.selector),
+            (0x08, 0x10, 0x10, 0x10));
+        assert!(cpu.cs.valid && cpu.ss.valid && cpu.ds.valid && cpu.es.valid);
+        assert_eq!(cpu.cs_base, 0);
+        assert_eq!(cpu.state.fs_base, 0);
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.debug_registers[7], 0x0000_06aa);
+    }
+
+    #[test]
+    fn task_switch_metadata_commit_saves_old_task_and_installs_new_tr_and_ts() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        let incoming = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.tr.base, incoming_base);
+        assert!(cpu.tr.valid);
+        assert_ne!(cpu.cr0 & (1 << 3), 0);
+        assert_eq!(cpu.memory.read_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(
+            u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+            0x28
+        );
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x8b]);
+    }
+
+    #[test]
+    fn task_switch_backlink_is_written_only_for_call_and_interrupt_reasons() {
+        for (reason, expected) in [
+            (TaskSwitchReason::Call, 0x28u16),
+            (TaskSwitchReason::Interrupt, 0x28u16),
+            (TaskSwitchReason::Jump, 0xa5a5u16),
+            (TaskSwitchReason::Iret, 0xa5a5u16),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let outgoing_base = 0x7000_0000;
+            let incoming_base = 0x7100_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let target = TssDescriptor {
+                selector: 0x30, base: incoming_base, limit: 0x67,
+                dpl: 0, present: true,
+                kind: if reason == TaskSwitchReason::Iret {
+                    TssDescriptorKind::Busy32
+                } else {
+                    TssDescriptorKind::Available32
+                },
+            };
+            let plan = cpu.prepare_task_switch32(&mut mapped, target, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_backlink(&mut mapped, &plan).unwrap();
+            assert_eq!(
+                u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+                expected,
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn incoming_task_nt_flag_follows_task_switch_reason_table() {
+        let original = 0x0000_0202u32;
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Call), original | (1 << 14));
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Interrupt), original | (1 << 14));
+        let with_nt = original | (1 << 14);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Iret), with_nt);
+    }
+
+    #[test]
+    fn task_switch_busy_commit_applies_call_jump_and_iret_effects() {
+        for (reason, incoming_initial, incoming_final, outgoing_final) in [
+            (TaskSwitchReason::Call, 0x89u8, 0x8b, 0x8b),
+            (TaskSwitchReason::Jump, 0x89u8, 0x8b, 0x89),
+            (TaskSwitchReason::Iret, 0x8bu8, 0x8b, 0x89),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt_base = 0x7000_0000;
+            cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+            cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+            let mut gdt = [0u8; 0x38];
+            gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+            gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, incoming_initial, 0, 0]);
+            cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+            let outgoing_base = 0x7100_0000;
+            let incoming_base = 0x7200_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let incoming = TssDescriptor::from_fields(
+                0x30, incoming_base, 0x67, incoming_initial,
+            ).unwrap();
+            let plan = cpu.prepare_task_switch32(&mut mapped, incoming, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_busy_states(&mut mapped, &plan).unwrap();
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[outgoing_final], "{reason:?}");
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[incoming_final], "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn tss_busy_state_update_changes_only_the_descriptor_type_nibble() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let busy = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).unwrap();
+        assert_eq!(busy.kind, TssDescriptorKind::Busy32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        let available = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Busy32, TssDescriptorKind::Available32,
+        ).unwrap();
+        assert_eq!(available.kind, TssDescriptorKind::Available32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x89]);
+    }
+
+    #[test]
+    fn tss_busy_state_update_rejects_unexpected_busy_state_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let before = cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap().to_vec();
+        assert!(cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x28)));
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap(), before);
+    }
+
+    #[test]
+    fn task_switch_outgoing_commit_writes_the_staged_post_instruction_state() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let target = TssDescriptor {
+            selector: 0x30, base: incoming_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Jump, 0x0040_1005).unwrap();
+        cpu.commit_outgoing_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+    #[test]
+    fn incoming_tss_page_fault_occurs_after_outgoing_save_but_before_switch_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        // Map only the first page of the incoming TSS's two-page span.
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap(); // PDE for 0x0080_0000
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // first TSS page
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+
+        let outgoing_tss = 0x0080_0000;
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_tss, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let incoming = TssDescriptor {
+            selector: 0x30,
+            base: outgoing_tss + 0x0fc0,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Available32,
+        };
+        let old_state = cpu.state;
+        let old_cr0 = cpu.cr0;
+        let old_tr = cpu.tr;
+
+        let plan = cpu.prepare_task_switch32(
+            &mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005,
+        ).unwrap();
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, incoming.base + (TaskState32::BYTE_LEN as u32 - 1));
+        let saved = TaskState32::from_slice(
+            cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(),
+        ).unwrap();
+        assert_ne!(cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state, old_state);
+        assert_eq!(cpu.cr0, old_cr0);
+        assert_eq!(cpu.tr, old_tr);
+    }
+
+    #[test]
+    fn incoming_tss_descriptor_write_fault_precedes_backlink_and_tr_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x5000).unwrap();
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap();
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // outgoing TSS, writable
+        cpu.memory.write_u32(0x2004, 0x4007).unwrap(); // incoming TSS, writable
+        cpu.memory.write_u32(0x2008, 0x5001).unwrap(); // GDT page, supervisor read-only
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= (1 << 31) | (1 << 16); // PG + WP
+
+        let gdt_base = 0x0080_2000;
+        let outgoing_base = 0x0080_0000;
+        let incoming_base = 0x0080_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(0x5000, &gdt).unwrap();
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[0..2].copy_from_slice(&0xa5a5u16.to_le_bytes());
+        incoming[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x0080_0f00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(0x4000, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_base, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        let old_cr0 = cpu.cr0;
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b011)));
+        assert_eq!(cpu.cr2, gdt_base + 0x35);
+        assert_eq!(cpu.tr.selector, 0x28);
+        assert_eq!(cpu.cr0 & (1 << 3), old_cr0 & (1 << 3));
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x35, 1).unwrap(), &[0x89]);
+        assert_eq!(cpu.memory.read_slice(0x4000, 2).unwrap(), &0xa5a5u16.to_le_bytes());
+        assert_eq!(cpu.memory.read_u32(0x3000 + 32).unwrap(), 0x0040_1005);
+    }
+
+    #[test]
+    fn task_switch_preparation_checks_busy_present_and_limit_faults_before_outgoing_save() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let base = TssDescriptor {
+            selector: 0x30, base: 0x7100_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Busy32,
+        };
+        assert!(cpu.prepare_task_switch32(&mut mapped, base, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+
+        cpu.pending_guest_fault = None;
+        let absent = TssDescriptor { present: false, kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, absent, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let short = TssDescriptor { present: true, kind: TssDescriptorKind::Available32, limit: 0x66, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, short, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let available_backlink = TssDescriptor { kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, available_backlink, TaskSwitchReason::Iret, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+    }
+
+    #[test]
+    fn staged_current_task_state_uses_supplied_return_eip_without_writing_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1111_2222;
+        let before = cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let (descriptor, staged) = cpu.stage_current_task_state32(&mut mapped, 0x0040_1005).unwrap();
+        assert_eq!(descriptor.selector, 0x28);
+        assert_eq!(staged.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(staged.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(staged.u32_at(40).unwrap(), 0x1111_2222);
+        assert_eq!(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+    }
+
+    #[test]
+    fn current_task_save_writes_architectural_state_and_preserves_reserved_bytes() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1234;
+        cpu.state.eflags = 0x0000_0246;
+        cpu.state.eax = 0x1111_1111;
+        cpu.state.ecx = 0x2222_2222;
+        cpu.state.edx = 0x3333_3333;
+        cpu.state.ebx = 0x4444_4444;
+        cpu.state.esp = 0x5555_5555;
+        cpu.state.ebp = 0x6666_6666;
+        cpu.state.esi = 0x7777_7777;
+        cpu.state.edi = 0x8888_8888;
+        cpu.cs.selector = 0x08;
+        cpu.ss.selector = 0x10;
+        cpu.ds.selector = 0x18;
+        cpu.es.selector = 0x20;
+        cpu.fs.selector = 0x28;
+        cpu.gs.selector = 0x30;
+        cpu.ldtr.selector = 0x38;
+        cpu.save_current_task_state32(&mut mapped).unwrap();
+        let saved = TaskState32::from_slice(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap()).unwrap();
+        assert_eq!(saved.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1234);
+        assert_eq!(saved.u32_at(36).unwrap(), 0x0000_0246);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1111_1111);
+        assert_eq!(saved.u32_at(56).unwrap(), 0x5555_5555);
+        assert_eq!(saved.u32_at(68).unwrap(), 0x8888_8888);
+        assert_eq!(saved.u16_at(72).unwrap(), 0x20);
+        assert_eq!(saved.u16_at(76).unwrap(), 0x08);
+        assert_eq!(saved.u16_at(80).unwrap(), 0x10);
+        assert_eq!(saved.u16_at(96).unwrap(), 0x38);
+        assert_eq!(saved.as_bytes()[2], 0xa5);
+        assert_eq!(saved.as_bytes()[100], 0xa5);
+    }
+
+    #[test]
+    fn task_state_write_preflights_all_pages_before_mutating_first_page() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        let linear_base = 0x0080_0fc0;
+        let pde = 0x1000 + ((linear_base >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((linear_base >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2007).unwrap();
+        cpu.memory.write_u32(pte, 0x3007).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        let descriptor = TssDescriptor {
+            selector: 0x28,
+            base: linear_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let task = TaskState32::from_slice(&[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        assert!(cpu.write_task_state32(&mut mapped, descriptor, &task).is_err());
+        assert_eq!(cpu.memory.read_slice(0x3fc0, 64).unwrap(), &[0; 64]);
+        assert_eq!(cpu.cr2, linear_base + 64);
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b010)));
+    }
+
+
+
+    #[test]
+    fn incoming_task_segment_validation_loads_ldtr_cs_and_ss_in_order() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0,
+            cr3: 0,
+            eip: 0x0040_1000,
+            eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0,
+            esp: 0x7000_3000, ebp: 0, esi: 0, edi: 0,
+            es: 0, cs: 0x08, ss: 0x10, ds: 0, fs: 0, gs: 0,
+            ldtr: 0,
+            debug_trap: false,
+            iomap_base: 104,
+        };
+        let before = cpu.state;
+        let segments = cpu.validate_incoming_task_segments(&mut mapped, task).unwrap();
+        assert_eq!(segments.cpl, 0);
+        assert!(segments.cs.valid);
+        assert!(segments.ss.valid);
+        assert!(!segments.ldtr.valid);
+        assert_eq!(cpu.state.eip, before.eip);
+        assert_eq!(cpu.state.esp, before.esp);
+        assert!(!cpu.ldtr.valid); // The test uses a null LDTR selector.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
+    }
+
+
+    #[test]
+    fn invalid_incoming_ldtr_faults_after_new_task_registers_are_loaded() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[32..36].copy_from_slice(&0x0040_2345u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[40..44].copy_from_slice(&0x1122_3344u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x7200_0f00u32.to_le_bytes());
+        for (offset, selector) in [
+            (72, 0x10u16), (76, 0x08), (80, 0x10),
+            (84, 0x10), (88, 0x10), (92, 0x10), (96, 0x1c),
+        ] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x20, base: outgoing_base, limit: 0x67, valid: true,
+        };
+
+        let target = TssDescriptor::from_fields(0x18, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert!(cpu.load_incoming_task_state32(&mut mapped, &plan).is_err());
+
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x1c)));
+        assert_eq!(cpu.tr.selector, 0x18);
+        assert_eq!(cpu.state.eip, 0x0040_2345);
+        assert_eq!(cpu.state.eax, 0x1122_3344);
+        assert_eq!(cpu.ldtr.selector, 0x1c);
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert!(!cpu.cs.valid);
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_reports_missing_ldt_as_invalid_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x1f };
+        let mut gdt = [0u8; 32];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0x0f, 0, 0, 0, 0, 0x02, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0x18, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_rejects_execute_only_data_segment() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0x08, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x08)));
+        // CS and SS were already validated and loaded before the DS fault.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
+    }
+
+    #[test]
+    fn incoming_task_data_selector_fault_order_checks_ds_before_es() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // DS execute-only
+        gdt[32..40].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // ES execute-only
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0,
+            es: 0x20, cs: 0x08, ss: 0x10, ds: 0x18,
+            fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
+        assert_eq!(cpu.ds.selector, 0x18);
+        assert!(!cpu.ds.valid);
+        assert_eq!(cpu.es.selector, 0x20);
+        assert!(!cpu.es.valid);
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_types_absent_cs_and_invalid_ss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x08)));
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.ss.selector, 0x10);
+    }
+
+
+    #[test]
+    fn incoming_task_segment_fault_precedence_checks_presence_before_privilege() {
+        // CS presence (#NP) precedes the task-switch CS DPL check (#TS).
+        let mut cs_mapped = image(&[0x90]);
+        let mut cs_cpu = Cpu::new(&cs_mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cs_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cs_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0]); // non-present DPL0 code
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cs_cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let cs_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cs_cpu.validate_incoming_task_segments(&mut cs_mapped, cs_task).is_err());
+        assert_eq!(cs_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x08)));
+
+        // SS presence (#SS) precedes both SS DPL (#SS) and RPL (#GP) checks.
+        let mut ss_mapped = image(&[0x90]);
+        let mut ss_cpu = Cpu::new(&ss_mapped, 0x7fff_f000).unwrap();
+        ss_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        ss_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut ss_gdt = [0u8; 24];
+        ss_gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]); // present DPL3 code
+        ss_gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x12, 0xcf, 0]); // non-present DPL0 writable data
+        ss_cpu.memory.write_slice(gdt_base, &ss_gdt).unwrap();
+        let ss_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(ss_cpu.validate_incoming_task_segments(&mut ss_mapped, ss_task).is_err());
+        assert_eq!(ss_cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x10)));
+    }
+
+    #[test]
+    fn incoming_task_state_read_requires_busy_descriptor_after_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30, base: 0x7000_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        assert!(cpu.read_incoming_task_state32(&mut mapped, descriptor).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert!(!cpu.tr.valid);
+    }
+
+    #[test]
+    fn incoming_task_load_ignores_tss_cr3_when_paging_is_disabled() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        let gdt_base = 0x7100_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let mut raw = [0u8; TaskState32::BYTE_LEN];
+        raw[28..32].copy_from_slice(&0x1234_5001u32.to_le_bytes());
+        raw[32..36].copy_from_slice(&0x0040_1000u32.to_le_bytes());
+        raw[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        raw[76..78].copy_from_slice(&0x08u16.to_le_bytes());
+        raw[80..82].copy_from_slice(&0x10u16.to_le_bytes());
+        cpu.memory.write_slice(tss_base, &raw).unwrap();
+        let plan = TaskSwitchPlan32 {
+            reason: TaskSwitchReason::Jump,
+            outgoing_descriptor: TssDescriptor {
+                selector: 0x28, base: 0x7000_1000, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Busy32,
+            },
+            outgoing_state: TaskState32::from_slice(&[0; TaskState32::BYTE_LEN]).unwrap(),
+            incoming_descriptor: TssDescriptor {
+                selector: 0x30, base: tss_base, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Available32,
+            },
+        };
+        cpu.tr = TaskRegister { selector: 0x30, base: tss_base, limit: 0x67, valid: true };
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.cr3, 0);
+    }
+
+    #[test]
+    fn incoming_task_state_read_decodes_cr3_without_applying_it_before_task_load() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_u32(tss_base + 28, 0x1234_5001).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30,
+            base: tss_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let before = cpu.state;
+        let state = cpu.read_incoming_task_state32(&mut mapped, descriptor).unwrap();
+        assert_eq!(state.cr3, 0x1234_5001);
+        assert_eq!(state.page_directory_base(false).unwrap(), None);
+        assert_eq!(cpu.state.eip, before.eip);
+        assert_eq!(cpu.state.esp, before.esp);
+        assert_eq!(cpu.cr3, 0);
+        assert!(!cpu.tr.valid);
+    }
+
+    #[test]
+    fn current_task_save_rejects_short_tss_without_writing_memory() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; 0x100]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x66, valid: true };
+        assert!(cpu.save_current_task_state32(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+        assert_eq!(cpu.memory.read_slice(tss_base, 0x100).unwrap(), &[0xa5; 0x100]);
+    }
+
+    #[test]
+    fn tss_privilege_stack_limit_fault_is_typed_ts() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 8, valid: true };
+        let mut mapped = mapped;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+    }
+
+    #[test]
+    fn tss_privilege_stack_reads_esp0_ss0_and_checks_limit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x18, base: 0x7fff_ed00, limit: 0x67, valid: true };
+        cpu.memory.write_u32(0x7fff_ed04, 0x7000_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed08, &0x20u16.to_le_bytes()).unwrap();
+        cpu.memory.write_u32(0x7fff_ed0c, 0x7100_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed10, &0x28u16.to_le_bytes()).unwrap();
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap(), (0x7000_4000, 0x20));
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 1).unwrap(), (0x7100_4000, 0x28));
+        assert!(cpu.tss_privilege_stack(&mut mapped, 3).is_err());
+        cpu.tr.limit = 0x09;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("does not cover"));
+        cpu.tr.valid = false;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("valid task register"));
+    }
+}
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; 0x100]).unwrap();
+        cpu.memory.write_slice(tss_base + 102, &104u16.to_le_bytes()).unwrap();
+        cpu.memory.write_slice(tss_base + 120, &[0x01]).unwrap(); // port 0x80 denied
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0xff, valid: true };
+        cpu.cs.selector = 0x1b; // CPL3, IOPL0.
+
+        assert!(cpu.check_io_permission32(&mut mapped, 0x80, 1).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+        cpu.pending_guest_fault = None;
+        assert!(cpu.check_io_permission32(&mut mapped, 0x81, 1).is_ok());
+    }
+
+    #[test]
+    fn tss_io_bitmap_limit_overrun_denies_port_access() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; 0x100]).unwrap();
+        cpu.memory.write_slice(tss_base + 102, &104u16.to_le_bytes()).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 119, valid: true };
+        cpu.cs.selector = 0x1b;
+
+        assert!(cpu.check_io_permission32(&mut mapped, 0x80, 1).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+    }
+
+    #[test]
+    fn execution_breakpoint_stops_before_instruction_and_sets_dr6() {
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1; // L0, execution breakpoint.
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn debug_register_general_detect_traps_mov_dr_and_clears_gd() {
+        let mut mapped = image(&[0x0f, 0x21, 0xf0, 0x90]); // mov eax, dr6
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[7] |= 1 << 13; // GD
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[7] & (1 << 13), 0);
+        assert_ne!(cpu.debug_registers[6] & (1 << 13), 0); // DR6.BD
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn data_read_breakpoint_traps_after_instruction_and_sets_dr6() {
+        let mut mapped = image(&[0xa1, 0x00, 0x10, 0x00, 0x00, 0x90]); // mov eax,[0x1000]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x1000).unwrap();
+        cpu.memory.write_u32(0x1000, 0xdec0_adde).unwrap();
+        cpu.debug_registers[0] = 0x1000;
+        cpu.debug_registers[7] = 1 | (3 << 16);
+        let return_eip = mapped.entrypoint_va + 5;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0xdec0_adde);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), return_eip);
+    }
+
+    #[test]
+    fn resume_flag_suppresses_one_execution_breakpoint() {
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1;
+        cpu.state.eflags |= 1 << 16; // RF suppresses the matching execution breakpoint.
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 5);
+        assert_eq!(cpu.debug_registers[6] & 1, 0);
+        assert_eq!(cpu.state.eflags & (1 << 16), 0);
+    }
+
+    #[test]
+    fn mov_debug_registers_round_trip_dr6_and_dr7() {
+        let mut mapped = image(&[
+            0x0f, 0x23, 0xf0, // mov dr6, eax
+            0x0f, 0x21, 0xf0, // mov eax, dr6
+            0x0f, 0x23, 0xf8, // mov dr7, eax
+            0x0f, 0x21, 0xf8, // mov eax, dr7
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x0000_8001;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[6], 0xffff_8ff1);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xffff_8ff1);
+
+        cpu.state.eax = 0x0000_03ff;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[7], 0x0000_07ff);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x0000_07ff);
+    }
+
+    #[test]
+    fn incoming_tss_debug_trap_is_delivered_after_task_gate_error_code_push() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        let old_tss_base = 0x7000_0000;
+        let new_tss_base = 0x7000_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
+        cpu.memory.map_stack_region(old_tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(new_tss_base, 0x1000).unwrap();
+
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(new_tss_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(old_tss_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(old_tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let handler = 0x0040_3000u32;
+        let debug_gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &debug_gate).unwrap();
+        cpu.memory.write_slice(idt_base + 24, &[0, 0, 0x18, 0, 0, 0x85, 0, 0]).unwrap();
+
+        let mut new_tss = [0u8; TaskState32::BYTE_LEN];
+        new_tss[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        new_tss[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        new_tss[56..60].copy_from_slice(&0x7fff_ef00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            new_tss[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        new_tss[100] = 1; // TSS.T: request a task-switch debug trap.
+        new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
+        cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+
+        let return_eip = mapped.entrypoint_va;
+        cpu.deliver_software_interrupt(
+            &mut mapped, 3, return_eip, false, Some(0xdead_beef),
+        ).unwrap();
+        assert!(cpu.pending_task_debug_trap);
+        assert_ne!(cpu.debug_registers[6] & (1 << 15), 0); // DR6.BT
+        assert_eq!(cpu.state.eip, 0x0040_2000);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), 0xdead_beef);
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert!(!cpu.pending_task_debug_trap);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 12).unwrap(), 0xdead_beef);
+    }
+
+    #[test]
+    fn task_gate_validation_reports_idt_and_target_tss_faults() {
+        let mut malformed = image(&[0x90]);
+        let mut malformed_cpu = Cpu::new(&malformed, 0x7fff_f000).unwrap();
+        malformed_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        malformed_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,1,0]).unwrap();
+        let return_eip = malformed.entrypoint_va;
+        assert!(malformed_cpu.deliver_software_interrupt(&mut malformed, 3, return_eip, false, None).is_err());
+        assert_eq!(malformed_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+
+        let mut absent = image(&[0x90]);
+        let mut absent_cpu = Cpu::new(&absent, 0x7fff_f000).unwrap();
+        absent_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        absent_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x05,0,0]).unwrap();
+        assert!(absent_cpu.deliver_software_interrupt(&mut absent, 3, return_eip, false, None).is_err());
+        assert_eq!(absent_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+
+        let mut busy = image(&[0x90]);
+        let mut busy_cpu = Cpu::new(&busy, 0x7fff_f000).unwrap();
+        busy_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        busy_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        busy_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x8b,0,0x7f]).unwrap();
+        busy_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(busy_cpu.deliver_software_interrupt(&mut busy, 3, return_eip, false, None).is_err());
+        assert_eq!(busy_cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+
+        let mut not_present_tss = image(&[0x90]);
+        let mut not_present_cpu = Cpu::new(&not_present_tss, 0x7fff_f000).unwrap();
+        not_present_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        not_present_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        not_present_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x09,0,0x7f]).unwrap();
+        not_present_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(not_present_cpu.deliver_software_interrupt(&mut not_present_tss, 3, return_eip, false, None).is_err());
+        assert_eq!(not_present_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x18)));
+    }
+
+    #[test]
+    fn task_gate_software_interrupt_enforces_gate_dpl() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.cs.selector = 0x1b;
+        cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
+    fn absent_idt_gate_raises_typed_np_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        let target = mapped.entrypoint_va;
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x0e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
+            .unwrap_err().contains("gate not present"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+    }
+
+    #[test]
+    fn idt_limit_violation_raises_typed_gp_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x17 };
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
+            .unwrap_err().contains("exceeds IDTR limit"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
+    fn stdcall_provider_cleans_its_stack_arguments() {
+        let mut mapped = dispatch_image(0x7ffe_0128);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "KERNEL32.dll",
+            super::super::compat::ImportSymbol::Name("lstrlenA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let string_address = 0x7fff_ee00u32;
+        cpu.memory.write_slice(string_address, b"abc\0").unwrap();
+        cpu.push(string_address).unwrap();
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eax, 3);
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.esp, original_esp + 4);
+    }
+
+    #[test]
+    fn directdraw_create_populates_guest_com_object_and_returns_ddraw_ok() {
+        let mut mapped = dispatch_image(0x7ffe_0248);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("DirectDrawCreate".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let storage = 0x7fff_ee00u32;
+        cpu.memory.write_u32(storage, 0).unwrap();
+        cpu.push(0).unwrap(); // pUnkOuter
+        cpu.push(storage).unwrap(); // lplpDD
+        cpu.push(0).unwrap(); // lpGUID
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 12);
+        let object = cpu.read_guest_u32(storage).unwrap();
+        assert_ne!(object, 0);
+        let vtable = cpu.read_guest_u32(object).unwrap();
+        assert_eq!(cpu.read_guest_u32(object + 4).unwrap(), 1);
+        for index in [0usize, 11, 20, 23] {
+            assert_eq!(
+                cpu.read_guest_u32(vtable + index as u32 * 4).unwrap(),
+                super::super::dispatch::ddraw_method_provider_address(index)
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_instruction_fetch_from_non_executable_section() {
+        let mut mapped = image(&[0x90]);
+        mapped.sections[0].executable = false;
+        assert!(Cpu::new(&mapped, 0x7fff_f000).is_err());
+    }
+
+    #[test]
+    fn window_creation_reevaluates_wndproc_and_honors_nccreate_failure() {
+        let mut mapped = image(&[0x90; 0x60]);
+        let registry = GuestCallRegistry::new();
+        let mut crt = CrtState::default();
+        let hwnd = 0x7000_0000u32;
+        let hook = 0x0040_1020u32;
+        let old_proc = 0x0040_1030u32;
+        let new_proc = 0x0040_1040u32;
+        let return_address = 0x0040_1050u32;
+        crt.window_proc.insert(hwnd, old_proc);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let make_frame =
+            |phase: WindowPhase, hook_state: Option<(u32, Vec<u32>)>| PendingGuestCallbacks {
+                return_address,
+                cleanup_bytes: 0,
+                callbacks: Vec::new(),
+                next_index: 0,
+                final_eax: None,
+                window_creation: Some(WindowCreationState {
+                    hwnd,
+                    create_struct: 0x1234_0000,
+                    phase,
+                    hook: hook_state,
+                }),
+            };
+        let frame = make_frame(WindowPhase::Start, Some((hook, vec![3, hwnd, 0x1234])));
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, hook);
+        assert_eq!(cpu.pending_callbacks.len(), 1);
+        // The hook subclasses the window before returning.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, new_proc);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 4).unwrap(), hwnd);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 8).unwrap(), 0x81);
+        // WM_NCCREATE returning FALSE destroys the window and returns NULL.
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.state.eax = 0;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
+        assert!(cpu.pending_callbacks.is_empty());
+        // WM_CREATE returning zero succeeds and returns the HWND.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = 0;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, hwnd);
+        // WM_CREATE returning -1 fails and destroys the window.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = u32::MAX;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
+    }
+
+    #[test]
+    fn cbw_sign_extends_al_into_ax_only() {
+        let mut mapped = image(&[0x66, 0x98, 0x66, 0x98, 0x98]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5680;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0x1234_ff80);
+        cpu.state.eax = 0xdead_007f;
+        cpu.state.eip = 0x0040_1002;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xdead_007f);
+        cpu.state.eax = 0x0000_8001;
+        cpu.state.eip = 0x0040_1004;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xffff_8001);
+    }
+
+    #[test]
+    fn get_username_reports_required_size_and_writes_guest_buffer() {
+        let mut mapped = dispatch_image(0x7ffe_03c0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_advapi32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "ADVAPI32.dll",
+            super::super::compat::ImportSymbol::Name("GetUserNameA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let buffer = 0x7fff_ee00u32;
+        let size_ptr = 0x7fff_eef0u32;
+        cpu.memory.write_u32(size_ptr, 32).unwrap();
+        cpu.push(size_ptr).unwrap();
+        cpu.push(buffer).unwrap();
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.memory.read_u32(size_ptr).unwrap(), 7);
+        assert_eq!(&cpu.memory.read_slice(buffer, 7).unwrap(), b"Recoil\0");
+
+        let mut small_mapped = dispatch_image(0x7ffe_03c0);
+        let mut small_cpu = Cpu::new(&small_mapped, 0x7fff_f000).unwrap();
+        let small_buffer = 0x7fff_ed00u32;
+        let small_size = 0x7fff_edf0u32;
+        small_cpu.memory.write_u32(small_size, 3).unwrap();
+        small_cpu.push(small_size).unwrap();
+        small_cpu.push(small_buffer).unwrap();
+        let mut small_crt = CrtState::default();
+        small_cpu
+            .run_with_dispatch(&mut small_mapped, 1, &registry, &slots, &mut small_crt)
+            .unwrap();
+        assert_eq!(small_cpu.state.eax, 0);
+        assert_eq!(small_cpu.memory.read_u32(small_size).unwrap(), 7);
+        assert_eq!(small_crt.last_error, 122);
+    }
+
+    #[test]
+    fn system_parameters_info_writes_work_area_rect() {
+        let mut mapped = dispatch_image(0x7ffe_02e0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_user32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "USER32.dll",
+            super::super::compat::ImportSymbol::Name("SystemParametersInfoA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let rect = 0x7fff_ee00u32;
+        cpu.push(0).unwrap();
+        cpu.push(rect).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(0x30).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        assert_eq!(cpu.memory.read_u32(rect).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 4).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 8).unwrap(), 1024);
+        assert_eq!(cpu.memory.read_u32(rect + 12).unwrap(), 768);
+    }
+
+    #[test]
+    fn directdraw_create_surface_creates_guest_surface_object() {
+        let target = super::super::dispatch::ddraw_method_provider_address(6);
+        let mut mapped = dispatch_image(target);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("__com_IDirectDraw_CreateSurface".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let description = 0x7fff_ee00u32;
+        let output = 0x7fff_eef0u32;
+        // DDSURFACEDESC: 640x480 16-bit offscreen plain surface.
+        cpu.memory.write_u32(description, 120).unwrap();
+        cpu.memory
+            .write_u32(description + 4, 0x0001 | 0x0002 | 0x0004 | 0x1000)
+            .unwrap();
+        cpu.memory.write_u32(description + 72, 32).unwrap();
+        cpu.memory.write_u32(description + 8, 480).unwrap();
+        cpu.memory.write_u32(description + 12, 640).unwrap();
+        cpu.memory.write_u32(description + 76, 0x40).unwrap();
+        cpu.memory.write_u32(description + 84, 16).unwrap();
+        cpu.memory.write_u32(description + 104, 0x40).unwrap();
+        cpu.memory.write_u32(output, 0).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(output).unwrap();
+        cpu.push(description).unwrap();
+        cpu.push(0x7000_0000).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        let surface = cpu.read_guest_u32(output).unwrap();
+        assert_ne!(surface, 0);
+        let vtable = cpu.read_guest_u32(surface).unwrap();
+        assert_eq!(cpu.read_guest_u32(surface + 4).unwrap(), 1);
+        assert_eq!(
+            cpu.read_guest_u32(vtable).unwrap(),
+            super::super::dispatch::ddraw_surface_method_provider_address(0)
+        );
+        let created = crt.ddraw.surfaces.get(&surface).unwrap();
+        assert_eq!((created.width, created.height, created.bpp), (640, 480, 16));
+        assert_eq!(created.pitch, 1280);
+        assert_ne!(created.pixels, 0);
+    }
+
+    fn eh_prolog_dispatch() -> (
+        MappedImage,
+        GuestCallRegistry,
+        BTreeMap<u32, ImportIdentity>,
+        CrtState,
+    ) {
+        let mapped = dispatch_image(0x7ffe_007c);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            super::super::compat::ImportSymbol::Name("_EH_prolog".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        (mapped, registry, slots, CrtState::default())
+    }
+
+    #[test]
+    fn eh_prolog_call_builds_retail_seh_frame_and_returns_to_callsite() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 16;
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ebp, entry_esp - 4);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+        assert_eq!(cpu.read_guest_u32(entry_esp).unwrap(), outer_return);
+    }
+
+    #[test]
+    fn eh_prolog_tail_jump_builds_same_seh_frame_and_returns_to_thunk_caller() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        mapped.bytes[0x1001] = 0x25; // FF 25 disp32: import thunk tail jump.
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let return_address = 0x0040_1060u32;
+        cpu.push(return_address).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x2233_4455u32;
+        let old_fs0 = 0x6677_8899u32;
+        let handler = 0x0040_1070u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 12;
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, return_address);
+        assert_eq!(cpu.state.ebp, entry_esp);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+    }
+
+    #[test]
+    fn eh_prolog_rejects_guest_stack_boundary_without_mutation() {
+        for tail_jump in [false, true] {
+            let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+            if tail_jump {
+                mapped.bytes[0x1001] = 0x25;
+            }
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let stack_base = cpu.memory.stack_base;
+            if tail_jump {
+                cpu.memory.write_u32(stack_base + 8, 0x0040_1060).unwrap();
+                cpu.state.esp = stack_base + 8;
+            } else {
+                cpu.state.esp = stack_base + 12;
+            }
+            let old_ebp = 0x1234_5678u32;
+            let old_fs0 = 0x9abc_def0u32;
+            let handler = 0x0040_1040u32;
+            let start_eip = cpu.state.eip;
+            cpu.state.ebp = old_ebp;
+            cpu.state.eax = handler;
+            cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+            let stack_before = cpu.memory.read_slice(stack_base, 32).unwrap().to_vec();
+
+            let error = cpu
+                .run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap_err();
+            assert!(
+                error.contains("leaves guest stack"),
+                "tail={tail_jump}: {error}"
+            );
+            assert_eq!(cpu.state.eip, start_eip);
+            assert_eq!(cpu.state.eax, handler);
+            assert_eq!(cpu.state.ebp, old_ebp);
+            assert_eq!(
+                cpu.state.esp,
+                if tail_jump {
+                    stack_base + 8
+                } else {
+                    stack_base + 12
+                }
+            );
+            assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+            assert_eq!(cpu.memory.read_slice(stack_base, 32).unwrap(), stack_before);
+            assert_eq!(cpu.instructions_executed, 0);
+        }
+    }
+
+    #[test]
+    fn eh_prolog_epilogue_restores_fs0_ebp_and_esp() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let epilogue = [
+            0x8b, 0x4d, 0xf4, // mov ecx, [ebp-0xc]
+            0x64, 0x89, 0x0d, 0x00, 0x00, 0x00, 0x00, // mov fs:[0], ecx
+            0x8b, 0xe5, // mov esp, ebp
+            0x5d, // pop ebp
+            0xc3, // ret
+        ];
+        mapped.bytes[0x1006..0x1006 + epilogue.len()].copy_from_slice(&epilogue);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 6, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        assert_eq!(cpu.instructions_executed, 6);
+        assert_eq!(cpu.state.eip, outer_return);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ecx, old_fs0);
+        assert_eq!(cpu.state.ebp, old_ebp);
+        assert_eq!(cpu.state.esp, entry_esp + 4);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+    }
+
+    #[test]
+    fn guest_heap_aligned_allocations_honor_64k_granularity() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let first = cpu.memory.allocate(0x18).unwrap();
+        assert_eq!(first, 0x6000_0000);
+        assert_eq!(cpu.memory.allocation_size(first).unwrap(), 0x18);
+
+        let aligned = cpu.memory.allocate_aligned(0x2001, 0x10000).unwrap();
+        assert_eq!(aligned, 0x6001_0000);
+        assert_eq!(aligned & 0xffff, 0);
+        assert_eq!(cpu.memory.allocation_size(aligned).unwrap(), 0x2001);
+        cpu.memory.write_u32(aligned + 0x1ffd, 0xdead_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(aligned + 0x1ffd).unwrap(), 0xdead_beef);
+
+        let second = cpu.memory.allocate_aligned(0x1000, 0x10000).unwrap();
+        assert_eq!(second, 0x6002_0000);
+        assert!(second >= aligned + 0x2001);
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 0).unwrap_err(),
+            "invalid guest heap alignment 0x0"
+        );
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 3).unwrap_err(),
+            "invalid guest heap alignment 0x3"
+        );
+        cpu.memory.free(aligned).unwrap();
+        assert_eq!(
+            cpu.memory.allocation_size(aligned).unwrap_err(),
+            format!("unknown guest heap allocation at {aligned:#010x}")
+        );
+    }
+
+    #[test]
+    fn stack_pointer_adjustment_supports_independent_privilege_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        cpu.memory.map_stack_region(base, 0x4000).unwrap();
+        cpu.state.esp = top - 4;
+        cpu.adjust_esp(4).unwrap();
+        assert_eq!(cpu.state.esp, top);
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, top - 4);
+        // Pointer arithmetic itself is legal; dereferencing unmapped memory is not.
+        cpu.state.esp = 0x7100_0000;
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, 0x70ff_fffc);
+        assert!(cpu.memory.read_u32(cpu.state.esp).is_err());
+    }
+
+    #[test]
+    fn guest_memory_maps_independent_bounded_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        assert_eq!(cpu.memory.map_stack_region(base, 0x4000).unwrap(), base);
+        cpu.memory.write_u32(top - 4, 0xfeed_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(top - 4).unwrap(), 0xfeed_beef);
+        assert!(cpu.memory.contains(top - 4, 4));
+        assert!(!cpu.memory.contains(top - 2, 4));
+        assert!(cpu.memory.read_u32(top - 2).is_err());
+        assert!(cpu.memory.map_stack_region(base + 0x1000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(TEB_BASE, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0xffff_f000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0001, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0x1001).is_err());
+        let second = 0x7100_0000;
+        cpu.memory.map_stack_region(second, 0x2000).unwrap();
+        cpu.memory.write_u32(second, 0x1234_5678).unwrap();
+        assert_eq!(cpu.memory.read_u32(second).unwrap(), 0x1234_5678);
+    }
+
+
+
+    #[test]
+    fn task_switch_preparation_stages_outgoing_state_and_validates_target_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let target = TssDescriptor {
+            selector: 0x30, base: incoming_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        assert_eq!(plan.reason, TaskSwitchReason::Call);
+        assert_eq!(plan.outgoing_descriptor.selector, 0x28);
+        assert_eq!(plan.incoming_descriptor.selector, 0x30);
+        assert_eq!(plan.outgoing_state.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(plan.outgoing_state.u32_at(40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+
+
+
+
+
+
+    #[test]
+    fn committed_task_switch_loads_incoming_registers_cr3_and_segment_caches() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        for (offset, value) in [
+            (28, 0u32), (32, 0x0040_1234), (36, 0x0000_0202),
+            (40, 0x1111_1111), (44, 0x2222_2222), (48, 0x3333_3333),
+            (52, 0x4444_4444), (56, 0x7200_0f00), (60, 0x5555_5555),
+            (64, 0x6666_6666), (68, 0x7777_7777),
+        ] {
+            incoming[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.debug_registers[7] = 0x0000_07ff;
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+
+        assert_eq!(cpu.cr3, 0);
+        assert_eq!(cpu.state.eip, 0x0040_1234);
+        assert_eq!(cpu.state.eflags & (1 << 14), 1 << 14);
+        assert_eq!((cpu.state.eax, cpu.state.ecx, cpu.state.edx, cpu.state.ebx),
+            (0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444));
+        assert_eq!((cpu.state.esp, cpu.state.ebp, cpu.state.esi, cpu.state.edi),
+            (0x7200_0f00, 0x5555_5555, 0x6666_6666, 0x7777_7777));
+        assert_eq!((cpu.cs.selector, cpu.ss.selector, cpu.ds.selector, cpu.es.selector),
+            (0x08, 0x10, 0x10, 0x10));
+        assert!(cpu.cs.valid && cpu.ss.valid && cpu.ds.valid && cpu.es.valid);
+        assert_eq!(cpu.cs_base, 0);
+        assert_eq!(cpu.state.fs_base, 0);
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.debug_registers[7], 0x0000_06aa);
+    }
+
+    #[test]
+    fn task_switch_metadata_commit_saves_old_task_and_installs_new_tr_and_ts() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        let incoming = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.tr.base, incoming_base);
+        assert!(cpu.tr.valid);
+        assert_ne!(cpu.cr0 & (1 << 3), 0);
+        assert_eq!(cpu.memory.read_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(
+            u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+            0x28
+        );
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x8b]);
+    }
+
+    #[test]
+    fn task_switch_backlink_is_written_only_for_call_and_interrupt_reasons() {
+        for (reason, expected) in [
+            (TaskSwitchReason::Call, 0x28u16),
+            (TaskSwitchReason::Interrupt, 0x28u16),
+            (TaskSwitchReason::Jump, 0xa5a5u16),
+            (TaskSwitchReason::Iret, 0xa5a5u16),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let outgoing_base = 0x7000_0000;
+            let incoming_base = 0x7100_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let target = TssDescriptor {
+                selector: 0x30, base: incoming_base, limit: 0x67,
+                dpl: 0, present: true,
+                kind: if reason == TaskSwitchReason::Iret {
+                    TssDescriptorKind::Busy32
+                } else {
+                    TssDescriptorKind::Available32
+                },
+            };
+            let plan = cpu.prepare_task_switch32(&mut mapped, target, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_backlink(&mut mapped, &plan).unwrap();
+            assert_eq!(
+                u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+                expected,
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn incoming_task_nt_flag_follows_task_switch_reason_table() {
+        let original = 0x0000_0202u32;
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Call), original | (1 << 14));
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Interrupt), original | (1 << 14));
+        let with_nt = original | (1 << 14);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Iret), with_nt);
+    }
+
+    #[test]
+    fn task_switch_busy_commit_applies_call_jump_and_iret_effects() {
+        for (reason, incoming_initial, incoming_final, outgoing_final) in [
+            (TaskSwitchReason::Call, 0x89u8, 0x8b, 0x8b),
+            (TaskSwitchReason::Jump, 0x89u8, 0x8b, 0x89),
+            (TaskSwitchReason::Iret, 0x8bu8, 0x8b, 0x89),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt_base = 0x7000_0000;
+            cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+            cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+            let mut gdt = [0u8; 0x38];
+            gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+            gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, incoming_initial, 0, 0]);
+            cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+            let outgoing_base = 0x7100_0000;
+            let incoming_base = 0x7200_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let incoming = TssDescriptor::from_fields(
+                0x30, incoming_base, 0x67, incoming_initial,
+            ).unwrap();
+            let plan = cpu.prepare_task_switch32(&mut mapped, incoming, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_busy_states(&mut mapped, &plan).unwrap();
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[outgoing_final], "{reason:?}");
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[incoming_final], "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn tss_busy_state_update_changes_only_the_descriptor_type_nibble() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let busy = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).unwrap();
+        assert_eq!(busy.kind, TssDescriptorKind::Busy32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        let available = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Busy32, TssDescriptorKind::Available32,
+        ).unwrap();
+        assert_eq!(available.kind, TssDescriptorKind::Available32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x89]);
+    }
+
+    #[test]
+    fn tss_busy_state_update_rejects_unexpected_busy_state_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let before = cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap().to_vec();
+        assert!(cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x28)));
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap(), before);
+    }
+
+    #[test]
+    fn task_switch_outgoing_commit_writes_the_staged_post_instruction_state() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let target = TssDescriptor {
+            selector: 0x30, base: incoming_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Jump, 0x0040_1005).unwrap();
+        cpu.commit_outgoing_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+    #[test]
+    fn incoming_tss_page_fault_occurs_after_outgoing_save_but_before_switch_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        // Map only the first page of the incoming TSS's two-page span.
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap(); // PDE for 0x0080_0000
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // first TSS page
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+
+        let outgoing_tss = 0x0080_0000;
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_tss, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let incoming = TssDescriptor {
+            selector: 0x30,
+            base: outgoing_tss + 0x0fc0,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Available32,
+        };
+        let old_state = cpu.state;
+        let old_cr0 = cpu.cr0;
+        let old_tr = cpu.tr;
+
+        let plan = cpu.prepare_task_switch32(
+            &mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005,
+        ).unwrap();
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, incoming.base + (TaskState32::BYTE_LEN as u32 - 1));
+        let saved = TaskState32::from_slice(
+            cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(),
+        ).unwrap();
+        assert_ne!(cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state, old_state);
+        assert_eq!(cpu.cr0, old_cr0);
+        assert_eq!(cpu.tr, old_tr);
+    }
+
+    #[test]
+    fn incoming_tss_descriptor_write_fault_precedes_backlink_and_tr_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x5000).unwrap();
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap();
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // outgoing TSS, writable
+        cpu.memory.write_u32(0x2004, 0x4007).unwrap(); // incoming TSS, writable
+        cpu.memory.write_u32(0x2008, 0x5001).unwrap(); // GDT page, supervisor read-only
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= (1 << 31) | (1 << 16); // PG + WP
+
+        let gdt_base = 0x0080_2000;
+        let outgoing_base = 0x0080_0000;
+        let incoming_base = 0x0080_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(0x5000, &gdt).unwrap();
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[0..2].copy_from_slice(&0xa5a5u16.to_le_bytes());
+        incoming[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x0080_0f00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(0x4000, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_base, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        let old_cr0 = cpu.cr0;
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b011)));
+        assert_eq!(cpu.cr2, gdt_base + 0x35);
+        assert_eq!(cpu.tr.selector, 0x28);
+        assert_eq!(cpu.cr0 & (1 << 3), old_cr0 & (1 << 3));
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x35, 1).unwrap(), &[0x89]);
+        assert_eq!(cpu.memory.read_slice(0x4000, 2).unwrap(), &0xa5a5u16.to_le_bytes());
+        assert_eq!(cpu.memory.read_u32(0x3000 + 32).unwrap(), 0x0040_1005);
+    }
+
+    #[test]
+    fn task_switch_preparation_checks_busy_present_and_limit_faults_before_outgoing_save() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let base = TssDescriptor {
+            selector: 0x30, base: 0x7100_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Busy32,
+        };
+        assert!(cpu.prepare_task_switch32(&mut mapped, base, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+
+        cpu.pending_guest_fault = None;
+        let absent = TssDescriptor { present: false, kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, absent, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let short = TssDescriptor { present: true, kind: TssDescriptorKind::Available32, limit: 0x66, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, short, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let available_backlink = TssDescriptor { kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, available_backlink, TaskSwitchReason::Iret, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+    }
+
+    #[test]
+    fn staged_current_task_state_uses_supplied_return_eip_without_writing_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1111_2222;
+        let before = cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let (descriptor, staged) = cpu.stage_current_task_state32(&mut mapped, 0x0040_1005).unwrap();
+        assert_eq!(descriptor.selector, 0x28);
+        assert_eq!(staged.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(staged.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(staged.u32_at(40).unwrap(), 0x1111_2222);
+        assert_eq!(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+    }
+
+    #[test]
+    fn current_task_save_writes_architectural_state_and_preserves_reserved_bytes() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1234;
+        cpu.state.eflags = 0x0000_0246;
+        cpu.state.eax = 0x1111_1111;
+        cpu.state.ecx = 0x2222_2222;
+        cpu.state.edx = 0x3333_3333;
+        cpu.state.ebx = 0x4444_4444;
+        cpu.state.esp = 0x5555_5555;
+        cpu.state.ebp = 0x6666_6666;
+        cpu.state.esi = 0x7777_7777;
+        cpu.state.edi = 0x8888_8888;
+        cpu.cs.selector = 0x08;
+        cpu.ss.selector = 0x10;
+        cpu.ds.selector = 0x18;
+        cpu.es.selector = 0x20;
+        cpu.fs.selector = 0x28;
+        cpu.gs.selector = 0x30;
+        cpu.ldtr.selector = 0x38;
+        cpu.save_current_task_state32(&mut mapped).unwrap();
+        let saved = TaskState32::from_slice(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap()).unwrap();
+        assert_eq!(saved.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1234);
+        assert_eq!(saved.u32_at(36).unwrap(), 0x0000_0246);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1111_1111);
+        assert_eq!(saved.u32_at(56).unwrap(), 0x5555_5555);
+        assert_eq!(saved.u32_at(68).unwrap(), 0x8888_8888);
+        assert_eq!(saved.u16_at(72).unwrap(), 0x20);
+        assert_eq!(saved.u16_at(76).unwrap(), 0x08);
+        assert_eq!(saved.u16_at(80).unwrap(), 0x10);
+        assert_eq!(saved.u16_at(96).unwrap(), 0x38);
+        assert_eq!(saved.as_bytes()[2], 0xa5);
+        assert_eq!(saved.as_bytes()[100], 0xa5);
+    }
+
+    #[test]
+    fn task_state_write_preflights_all_pages_before_mutating_first_page() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        let linear_base = 0x0080_0fc0;
+        let pde = 0x1000 + ((linear_base >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((linear_base >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2007).unwrap();
+        cpu.memory.write_u32(pte, 0x3007).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        let descriptor = TssDescriptor {
+            selector: 0x28,
+            base: linear_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let task = TaskState32::from_slice(&[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        assert!(cpu.write_task_state32(&mut mapped, descriptor, &task).is_err());
+        assert_eq!(cpu.memory.read_slice(0x3fc0, 64).unwrap(), &[0; 64]);
+        assert_eq!(cpu.cr2, linear_base + 64);
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b010)));
+    }
+
+
+
+    #[test]
+    fn incoming_task_segment_validation_loads_ldtr_cs_and_ss_in_order() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0,
+            cr3: 0,
+            eip: 0x0040_1000,
+            eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0,
+            esp: 0x7000_3000, ebp: 0, esi: 0, edi: 0,
+            es: 0, cs: 0x08, ss: 0x10, ds: 0, fs: 0, gs: 0,
+            ldtr: 0,
+            debug_trap: false,
+            iomap_base: 104,
+        };
+        let before = cpu.state;
+        let segments = cpu.validate_incoming_task_segments(&mut mapped, task).unwrap();
+        assert_eq!(segments.cpl, 0);
+        assert!(segments.cs.valid);
+        assert!(segments.ss.valid);
+        assert!(!segments.ldtr.valid);
+        assert_eq!(cpu.state.eip, before.eip);
+        assert_eq!(cpu.state.esp, before.esp);
+        assert!(!cpu.ldtr.valid); // The test uses a null LDTR selector.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
+    }
+
+
+    #[test]
+    fn invalid_incoming_ldtr_faults_after_new_task_registers_are_loaded() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[32..36].copy_from_slice(&0x0040_2345u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[40..44].copy_from_slice(&0x1122_3344u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x7200_0f00u32.to_le_bytes());
+        for (offset, selector) in [
+            (72, 0x10u16), (76, 0x08), (80, 0x10),
+            (84, 0x10), (88, 0x10), (92, 0x10), (96, 0x1c),
+        ] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x20, base: outgoing_base, limit: 0x67, valid: true,
+        };
+
+        let target = TssDescriptor::from_fields(0x18, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert!(cpu.load_incoming_task_state32(&mut mapped, &plan).is_err());
+
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x1c)));
+        assert_eq!(cpu.tr.selector, 0x18);
+        assert_eq!(cpu.state.eip, 0x0040_2345);
+        assert_eq!(cpu.state.eax, 0x1122_3344);
+        assert_eq!(cpu.ldtr.selector, 0x1c);
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert!(!cpu.cs.valid);
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_reports_missing_ldt_as_invalid_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x1f };
+        let mut gdt = [0u8; 32];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0x0f, 0, 0, 0, 0, 0x02, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0x18, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_rejects_execute_only_data_segment() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0x08, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x08)));
+        // CS and SS were already validated and loaded before the DS fault.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
+    }
+
+    #[test]
+    fn incoming_task_data_selector_fault_order_checks_ds_before_es() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // DS execute-only
+        gdt[32..40].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // ES execute-only
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0,
+            es: 0x20, cs: 0x08, ss: 0x10, ds: 0x18,
+            fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
+        assert_eq!(cpu.ds.selector, 0x18);
+        assert!(!cpu.ds.valid);
+        assert_eq!(cpu.es.selector, 0x20);
+        assert!(!cpu.es.valid);
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_types_absent_cs_and_invalid_ss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x08)));
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.ss.selector, 0x10);
+    }
+
+
+    #[test]
+    fn incoming_task_segment_fault_precedence_checks_presence_before_privilege() {
+        // CS presence (#NP) precedes the task-switch CS DPL check (#TS).
+        let mut cs_mapped = image(&[0x90]);
+        let mut cs_cpu = Cpu::new(&cs_mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cs_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cs_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0]); // non-present DPL0 code
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cs_cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let cs_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cs_cpu.validate_incoming_task_segments(&mut cs_mapped, cs_task).is_err());
+        assert_eq!(cs_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x08)));
+
+        // SS presence (#SS) precedes both SS DPL (#SS) and RPL (#GP) checks.
+        let mut ss_mapped = image(&[0x90]);
+        let mut ss_cpu = Cpu::new(&ss_mapped, 0x7fff_f000).unwrap();
+        ss_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        ss_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut ss_gdt = [0u8; 24];
+        ss_gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]); // present DPL3 code
+        ss_gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x12, 0xcf, 0]); // non-present DPL0 writable data
+        ss_cpu.memory.write_slice(gdt_base, &ss_gdt).unwrap();
+        let ss_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(ss_cpu.validate_incoming_task_segments(&mut ss_mapped, ss_task).is_err());
+        assert_eq!(ss_cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x10)));
+    }
+
+    #[test]
+    fn incoming_task_state_read_requires_busy_descriptor_after_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30, base: 0x7000_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        assert!(cpu.read_incoming_task_state32(&mut mapped, descriptor).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert!(!cpu.tr.valid);
+    }
+
+    #[test]
+    fn incoming_task_load_ignores_tss_cr3_when_paging_is_disabled() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        let gdt_base = 0x7100_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let mut raw = [0u8; TaskState32::BYTE_LEN];
+        raw[28..32].copy_from_slice(&0x1234_5001u32.to_le_bytes());
+        raw[32..36].copy_from_slice(&0x0040_1000u32.to_le_bytes());
+        raw[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        raw[76..78].copy_from_slice(&0x08u16.to_le_bytes());
+        raw[80..82].copy_from_slice(&0x10u16.to_le_bytes());
+        cpu.memory.write_slice(tss_base, &raw).unwrap();
+        let plan = TaskSwitchPlan32 {
+            reason: TaskSwitchReason::Jump,
+            outgoing_descriptor: TssDescriptor {
+                selector: 0x28, base: 0x7000_1000, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Busy32,
+            },
+            outgoing_state: TaskState32::from_slice(&[0; TaskState32::BYTE_LEN]).unwrap(),
+            incoming_descriptor: TssDescriptor {
+                selector: 0x30, base: tss_base, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Available32,
+            },
+        };
+        cpu.tr = TaskRegister { selector: 0x30, base: tss_base, limit: 0x67, valid: true };
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.cr3, 0);
+    }
+
+    #[test]
+    fn incoming_task_state_read_decodes_cr3_without_applying_it_before_task_load() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_u32(tss_base + 28, 0x1234_5001).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30,
+            base: tss_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let before = cpu.state;
+        let state = cpu.read_incoming_task_state32(&mut mapped, descriptor).unwrap();
+        assert_eq!(state.cr3, 0x1234_5001);
+        assert_eq!(state.page_directory_base(false).unwrap(), None);
+        assert_eq!(cpu.state.eip, before.eip);
+        assert_eq!(cpu.state.esp, before.esp);
+        assert_eq!(cpu.cr3, 0);
+        assert!(!cpu.tr.valid);
+    }
+
+    #[test]
+    fn current_task_save_rejects_short_tss_without_writing_memory() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; 0x100]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x66, valid: true };
+        assert!(cpu.save_current_task_state32(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+        assert_eq!(cpu.memory.read_slice(tss_base, 0x100).unwrap(), &[0xa5; 0x100]);
+    }
+
+    #[test]
+    fn tss_privilege_stack_limit_fault_is_typed_ts() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 8, valid: true };
+        let mut mapped = mapped;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+    }
+
+    #[test]
+    fn tss_privilege_stack_reads_esp0_ss0_and_checks_limit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x18, base: 0x7fff_ed00, limit: 0x67, valid: true };
+        cpu.memory.write_u32(0x7fff_ed04, 0x7000_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed08, &0x20u16.to_le_bytes()).unwrap();
+        cpu.memory.write_u32(0x7fff_ed0c, 0x7100_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed10, &0x28u16.to_le_bytes()).unwrap();
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap(), (0x7000_4000, 0x20));
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 1).unwrap(), (0x7100_4000, 0x28));
+        assert!(cpu.tss_privilege_stack(&mut mapped, 3).is_err());
+        cpu.tr.limit = 0x09;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("does not cover"));
+        cpu.tr.valid = false;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("valid task register"));
+    }
+}
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1; // L0, execution breakpoint.
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn debug_register_general_detect_traps_mov_dr_and_clears_gd() {
+        let mut mapped = image(&[0x0f, 0x21, 0xf0, 0x90]); // mov eax, dr6
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[7] |= 1 << 13; // GD
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[7] & (1 << 13), 0);
+        assert_ne!(cpu.debug_registers[6] & (1 << 13), 0); // DR6.BD
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn data_read_breakpoint_traps_after_instruction_and_sets_dr6() {
+        let mut mapped = image(&[0xa1, 0x00, 0x10, 0x00, 0x00, 0x90]); // mov eax,[0x1000]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x1000).unwrap();
+        cpu.memory.write_u32(0x1000, 0xdec0_adde).unwrap();
+        cpu.debug_registers[0] = 0x1000;
+        cpu.debug_registers[7] = 1 | (3 << 16);
+        let return_eip = mapped.entrypoint_va + 5;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0xdec0_adde);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), return_eip);
+    }
+
+    #[test]
+    fn resume_flag_suppresses_one_execution_breakpoint() {
+        let mut mapped = image(&[0xb8, 0x78, 0x56, 0x34, 0x12, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[0] = mapped.entrypoint_va;
+        cpu.debug_registers[7] = 1;
+        cpu.state.eflags |= 1 << 16; // RF suppresses the matching execution breakpoint.
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 5);
+        assert_eq!(cpu.debug_registers[6] & 1, 0);
+        assert_eq!(cpu.state.eflags & (1 << 16), 0);
+    }
+
+    #[test]
+    fn mov_debug_registers_round_trip_dr6_and_dr7() {
+        let mut mapped = image(&[
+            0x0f, 0x23, 0xf0, // mov dr6, eax
+            0x0f, 0x21, 0xf0, // mov eax, dr6
+            0x0f, 0x23, 0xf8, // mov dr7, eax
+            0x0f, 0x21, 0xf8, // mov eax, dr7
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x0000_8001;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[6], 0xffff_8ff1);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xffff_8ff1);
+
+        cpu.state.eax = 0x0000_03ff;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[7], 0x0000_07ff);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x0000_07ff);
+    }
+
+    #[test]
+    fn incoming_tss_debug_trap_is_delivered_after_task_gate_error_code_push() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        let old_tss_base = 0x7000_0000;
+        let new_tss_base = 0x7000_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
+        cpu.memory.map_stack_region(old_tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(new_tss_base, 0x1000).unwrap();
+
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(new_tss_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(old_tss_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(old_tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let handler = 0x0040_3000u32;
+        let debug_gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &debug_gate).unwrap();
+        cpu.memory.write_slice(idt_base + 24, &[0, 0, 0x18, 0, 0, 0x85, 0, 0]).unwrap();
+
+        let mut new_tss = [0u8; TaskState32::BYTE_LEN];
+        new_tss[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        new_tss[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        new_tss[56..60].copy_from_slice(&0x7fff_ef00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            new_tss[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        new_tss[100] = 1; // TSS.T: request a task-switch debug trap.
+        new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
+        cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+
+        let return_eip = mapped.entrypoint_va;
+        cpu.deliver_software_interrupt(
+            &mut mapped, 3, return_eip, false, Some(0xdead_beef),
+        ).unwrap();
+        assert!(cpu.pending_task_debug_trap);
+        assert_ne!(cpu.debug_registers[6] & (1 << 15), 0); // DR6.BT
+        assert_eq!(cpu.state.eip, 0x0040_2000);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), 0xdead_beef);
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert!(!cpu.pending_task_debug_trap);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 12).unwrap(), 0xdead_beef);
+    }
+
+    #[test]
+    fn task_gate_validation_reports_idt_and_target_tss_faults() {
+        let mut malformed = image(&[0x90]);
+        let mut malformed_cpu = Cpu::new(&malformed, 0x7fff_f000).unwrap();
+        malformed_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        malformed_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,1,0]).unwrap();
+        let return_eip = malformed.entrypoint_va;
+        assert!(malformed_cpu.deliver_software_interrupt(&mut malformed, 3, return_eip, false, None).is_err());
+        assert_eq!(malformed_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+
+        let mut absent = image(&[0x90]);
+        let mut absent_cpu = Cpu::new(&absent, 0x7fff_f000).unwrap();
+        absent_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        absent_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x05,0,0]).unwrap();
+        assert!(absent_cpu.deliver_software_interrupt(&mut absent, 3, return_eip, false, None).is_err());
+        assert_eq!(absent_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+
+        let mut busy = image(&[0x90]);
+        let mut busy_cpu = Cpu::new(&busy, 0x7fff_f000).unwrap();
+        busy_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        busy_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        busy_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x8b,0,0x7f]).unwrap();
+        busy_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(busy_cpu.deliver_software_interrupt(&mut busy, 3, return_eip, false, None).is_err());
+        assert_eq!(busy_cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+
+        let mut not_present_tss = image(&[0x90]);
+        let mut not_present_cpu = Cpu::new(&not_present_tss, 0x7fff_f000).unwrap();
+        not_present_cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        not_present_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        not_present_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x09,0,0x7f]).unwrap();
+        not_present_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        assert!(not_present_cpu.deliver_software_interrupt(&mut not_present_tss, 3, return_eip, false, None).is_err());
+        assert_eq!(not_present_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x18)));
+    }
+
+    #[test]
+    fn task_gate_software_interrupt_enforces_gate_dpl() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.cs.selector = 0x1b;
+        cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
+    fn absent_idt_gate_raises_typed_np_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        let target = mapped.entrypoint_va;
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x0e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
+            .unwrap_err().contains("gate not present"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
+    }
+
+    #[test]
+    fn idt_limit_violation_raises_typed_gp_with_idt_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x17 };
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
+            .unwrap_err().contains("exceeds IDTR limit"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
+    fn stdcall_provider_cleans_its_stack_arguments() {
+        let mut mapped = dispatch_image(0x7ffe_0128);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "KERNEL32.dll",
+            super::super::compat::ImportSymbol::Name("lstrlenA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let string_address = 0x7fff_ee00u32;
+        cpu.memory.write_slice(string_address, b"abc\0").unwrap();
+        cpu.push(string_address).unwrap();
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eax, 3);
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.esp, original_esp + 4);
+    }
+
+    #[test]
+    fn directdraw_create_populates_guest_com_object_and_returns_ddraw_ok() {
+        let mut mapped = dispatch_image(0x7ffe_0248);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("DirectDrawCreate".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let storage = 0x7fff_ee00u32;
+        cpu.memory.write_u32(storage, 0).unwrap();
+        cpu.push(0).unwrap(); // pUnkOuter
+        cpu.push(storage).unwrap(); // lplpDD
+        cpu.push(0).unwrap(); // lpGUID
+        let original_esp = cpu.state.esp;
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 12);
+        let object = cpu.read_guest_u32(storage).unwrap();
+        assert_ne!(object, 0);
+        let vtable = cpu.read_guest_u32(object).unwrap();
+        assert_eq!(cpu.read_guest_u32(object + 4).unwrap(), 1);
+        for index in [0usize, 11, 20, 23] {
+            assert_eq!(
+                cpu.read_guest_u32(vtable + index as u32 * 4).unwrap(),
+                super::super::dispatch::ddraw_method_provider_address(index)
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_instruction_fetch_from_non_executable_section() {
+        let mut mapped = image(&[0x90]);
+        mapped.sections[0].executable = false;
+        assert!(Cpu::new(&mapped, 0x7fff_f000).is_err());
+    }
+
+    #[test]
+    fn window_creation_reevaluates_wndproc_and_honors_nccreate_failure() {
+        let mut mapped = image(&[0x90; 0x60]);
+        let registry = GuestCallRegistry::new();
+        let mut crt = CrtState::default();
+        let hwnd = 0x7000_0000u32;
+        let hook = 0x0040_1020u32;
+        let old_proc = 0x0040_1030u32;
+        let new_proc = 0x0040_1040u32;
+        let return_address = 0x0040_1050u32;
+        crt.window_proc.insert(hwnd, old_proc);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let make_frame =
+            |phase: WindowPhase, hook_state: Option<(u32, Vec<u32>)>| PendingGuestCallbacks {
+                return_address,
+                cleanup_bytes: 0,
+                callbacks: Vec::new(),
+                next_index: 0,
+                final_eax: None,
+                window_creation: Some(WindowCreationState {
+                    hwnd,
+                    create_struct: 0x1234_0000,
+                    phase,
+                    hook: hook_state,
+                }),
+            };
+        let frame = make_frame(WindowPhase::Start, Some((hook, vec![3, hwnd, 0x1234])));
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, hook);
+        assert_eq!(cpu.pending_callbacks.len(), 1);
+        // The hook subclasses the window before returning.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, new_proc);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 4).unwrap(), hwnd);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 8).unwrap(), 0x81);
+        // WM_NCCREATE returning FALSE destroys the window and returns NULL.
+        let frame = cpu.pending_callbacks.pop().unwrap();
+        cpu.state.eax = 0;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
+        assert!(cpu.pending_callbacks.is_empty());
+        // WM_CREATE returning zero succeeds and returns the HWND.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = 0;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, hwnd);
+        // WM_CREATE returning -1 fails and destroys the window.
+        crt.window_proc.insert(hwnd, new_proc);
+        let frame = make_frame(WindowPhase::AfterCreate, None);
+        cpu.state.eax = u32::MAX;
+        cpu.advance_window_creation(&mut mapped, &registry, &mut crt, frame)
+            .unwrap();
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, 0);
+        assert!(!crt.window_proc.contains_key(&hwnd));
+    }
+
+    #[test]
+    fn cbw_sign_extends_al_into_ax_only() {
+        let mut mapped = image(&[0x66, 0x98, 0x66, 0x98, 0x98]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5680;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0x1234_ff80);
+        cpu.state.eax = 0xdead_007f;
+        cpu.state.eip = 0x0040_1002;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xdead_007f);
+        cpu.state.eax = 0x0000_8001;
+        cpu.state.eip = 0x0040_1004;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.state.eax, 0xffff_8001);
+    }
+
+    #[test]
+    fn get_username_reports_required_size_and_writes_guest_buffer() {
+        let mut mapped = dispatch_image(0x7ffe_03c0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_advapi32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "ADVAPI32.dll",
+            super::super::compat::ImportSymbol::Name("GetUserNameA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let buffer = 0x7fff_ee00u32;
+        let size_ptr = 0x7fff_eef0u32;
+        cpu.memory.write_u32(size_ptr, 32).unwrap();
+        cpu.push(size_ptr).unwrap();
+        cpu.push(buffer).unwrap();
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.memory.read_u32(size_ptr).unwrap(), 7);
+        assert_eq!(&cpu.memory.read_slice(buffer, 7).unwrap(), b"Recoil\0");
+
+        let mut small_mapped = dispatch_image(0x7ffe_03c0);
+        let mut small_cpu = Cpu::new(&small_mapped, 0x7fff_f000).unwrap();
+        let small_buffer = 0x7fff_ed00u32;
+        let small_size = 0x7fff_edf0u32;
+        small_cpu.memory.write_u32(small_size, 3).unwrap();
+        small_cpu.push(small_size).unwrap();
+        small_cpu.push(small_buffer).unwrap();
+        let mut small_crt = CrtState::default();
+        small_cpu
+            .run_with_dispatch(&mut small_mapped, 1, &registry, &slots, &mut small_crt)
+            .unwrap();
+        assert_eq!(small_cpu.state.eax, 0);
+        assert_eq!(small_cpu.memory.read_u32(small_size).unwrap(), 7);
+        assert_eq!(small_crt.last_error, 122);
+    }
+
+    #[test]
+    fn system_parameters_info_writes_work_area_rect() {
+        let mut mapped = dispatch_image(0x7ffe_02e0);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_user32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "USER32.dll",
+            super::super::compat::ImportSymbol::Name("SystemParametersInfoA".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let rect = 0x7fff_ee00u32;
+        cpu.push(0).unwrap();
+        cpu.push(rect).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(0x30).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        assert_eq!(cpu.memory.read_u32(rect).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 4).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(rect + 8).unwrap(), 1024);
+        assert_eq!(cpu.memory.read_u32(rect + 12).unwrap(), 768);
+    }
+
+    #[test]
+    fn directdraw_create_surface_creates_guest_surface_object() {
+        let target = super::super::dispatch::ddraw_method_provider_address(6);
+        let mut mapped = dispatch_image(target);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_ddraw(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            super::super::compat::ImportSymbol::Name("__com_IDirectDraw_CreateSurface".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let description = 0x7fff_ee00u32;
+        let output = 0x7fff_eef0u32;
+        // DDSURFACEDESC: 640x480 16-bit offscreen plain surface.
+        cpu.memory.write_u32(description, 120).unwrap();
+        cpu.memory
+            .write_u32(description + 4, 0x0001 | 0x0002 | 0x0004 | 0x1000)
+            .unwrap();
+        cpu.memory.write_u32(description + 72, 32).unwrap();
+        cpu.memory.write_u32(description + 8, 480).unwrap();
+        cpu.memory.write_u32(description + 12, 640).unwrap();
+        cpu.memory.write_u32(description + 76, 0x40).unwrap();
+        cpu.memory.write_u32(description + 84, 16).unwrap();
+        cpu.memory.write_u32(description + 104, 0x40).unwrap();
+        cpu.memory.write_u32(output, 0).unwrap();
+        cpu.push(0).unwrap();
+        cpu.push(output).unwrap();
+        cpu.push(description).unwrap();
+        cpu.push(0x7000_0000).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+            .unwrap();
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.esp, original_esp + 16);
+        let surface = cpu.read_guest_u32(output).unwrap();
+        assert_ne!(surface, 0);
+        let vtable = cpu.read_guest_u32(surface).unwrap();
+        assert_eq!(cpu.read_guest_u32(surface + 4).unwrap(), 1);
+        assert_eq!(
+            cpu.read_guest_u32(vtable).unwrap(),
+            super::super::dispatch::ddraw_surface_method_provider_address(0)
+        );
+        let created = crt.ddraw.surfaces.get(&surface).unwrap();
+        assert_eq!((created.width, created.height, created.bpp), (640, 480, 16));
+        assert_eq!(created.pitch, 1280);
+        assert_ne!(created.pixels, 0);
+    }
+
+    fn eh_prolog_dispatch() -> (
+        MappedImage,
+        GuestCallRegistry,
+        BTreeMap<u32, ImportIdentity>,
+        CrtState,
+    ) {
+        let mapped = dispatch_image(0x7ffe_007c);
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            super::super::compat::ImportSymbol::Name("_EH_prolog".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        (mapped, registry, slots, CrtState::default())
+    }
+
+    #[test]
+    fn eh_prolog_call_builds_retail_seh_frame_and_returns_to_callsite() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 16;
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ebp, entry_esp - 4);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+        assert_eq!(cpu.read_guest_u32(entry_esp).unwrap(), outer_return);
+    }
+
+    #[test]
+    fn eh_prolog_tail_jump_builds_same_seh_frame_and_returns_to_thunk_caller() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        mapped.bytes[0x1001] = 0x25; // FF 25 disp32: import thunk tail jump.
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let return_address = 0x0040_1060u32;
+        cpu.push(return_address).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x2233_4455u32;
+        let old_fs0 = 0x6677_8899u32;
+        let handler = 0x0040_1070u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        let frame = entry_esp - 12;
+        assert_eq!(cpu.state.eip, return_address);
+        assert_eq!(cpu.state.eax, return_address);
+        assert_eq!(cpu.state.ebp, entry_esp);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), frame);
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), old_fs0);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), handler);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), u32::MAX);
+        assert_eq!(cpu.read_guest_u32(frame + 12).unwrap(), old_ebp);
+    }
+
+    #[test]
+    fn eh_prolog_rejects_guest_stack_boundary_without_mutation() {
+        for tail_jump in [false, true] {
+            let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+            if tail_jump {
+                mapped.bytes[0x1001] = 0x25;
+            }
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let stack_base = cpu.memory.stack_base;
+            if tail_jump {
+                cpu.memory.write_u32(stack_base + 8, 0x0040_1060).unwrap();
+                cpu.state.esp = stack_base + 8;
+            } else {
+                cpu.state.esp = stack_base + 12;
+            }
+            let old_ebp = 0x1234_5678u32;
+            let old_fs0 = 0x9abc_def0u32;
+            let handler = 0x0040_1040u32;
+            let start_eip = cpu.state.eip;
+            cpu.state.ebp = old_ebp;
+            cpu.state.eax = handler;
+            cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+            let stack_before = cpu.memory.read_slice(stack_base, 32).unwrap().to_vec();
+
+            let error = cpu
+                .run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap_err();
+            assert!(
+                error.contains("leaves guest stack"),
+                "tail={tail_jump}: {error}"
+            );
+            assert_eq!(cpu.state.eip, start_eip);
+            assert_eq!(cpu.state.eax, handler);
+            assert_eq!(cpu.state.ebp, old_ebp);
+            assert_eq!(
+                cpu.state.esp,
+                if tail_jump {
+                    stack_base + 8
+                } else {
+                    stack_base + 12
+                }
+            );
+            assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+            assert_eq!(cpu.memory.read_slice(stack_base, 32).unwrap(), stack_before);
+            assert_eq!(cpu.instructions_executed, 0);
+        }
+    }
+
+    #[test]
+    fn eh_prolog_epilogue_restores_fs0_ebp_and_esp() {
+        let (mut mapped, registry, slots, mut crt) = eh_prolog_dispatch();
+        let epilogue = [
+            0x8b, 0x4d, 0xf4, // mov ecx, [ebp-0xc]
+            0x64, 0x89, 0x0d, 0x00, 0x00, 0x00, 0x00, // mov fs:[0], ecx
+            0x8b, 0xe5, // mov esp, ebp
+            0x5d, // pop ebp
+            0xc3, // ret
+        ];
+        mapped.bytes[0x1006..0x1006 + epilogue.len()].copy_from_slice(&epilogue);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outer_return = 0x0040_1080u32;
+        cpu.push(outer_return).unwrap();
+        let entry_esp = cpu.state.esp;
+        let old_ebp = 0x1122_3344u32;
+        let old_fs0 = 0x5566_7788u32;
+        let handler = 0x0040_1040u32;
+        cpu.state.ebp = old_ebp;
+        cpu.state.eax = handler;
+        cpu.memory.write_u32(TEB_BASE, old_fs0).unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 6, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+
+        assert_eq!(cpu.instructions_executed, 6);
+        assert_eq!(cpu.state.eip, outer_return);
+        assert_eq!(cpu.state.eax, 0x0040_1006);
+        assert_eq!(cpu.state.ecx, old_fs0);
+        assert_eq!(cpu.state.ebp, old_ebp);
+        assert_eq!(cpu.state.esp, entry_esp + 4);
+        assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+    }
+
+    #[test]
+    fn guest_heap_aligned_allocations_honor_64k_granularity() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let first = cpu.memory.allocate(0x18).unwrap();
+        assert_eq!(first, 0x6000_0000);
+        assert_eq!(cpu.memory.allocation_size(first).unwrap(), 0x18);
+
+        let aligned = cpu.memory.allocate_aligned(0x2001, 0x10000).unwrap();
+        assert_eq!(aligned, 0x6001_0000);
+        assert_eq!(aligned & 0xffff, 0);
+        assert_eq!(cpu.memory.allocation_size(aligned).unwrap(), 0x2001);
+        cpu.memory.write_u32(aligned + 0x1ffd, 0xdead_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(aligned + 0x1ffd).unwrap(), 0xdead_beef);
+
+        let second = cpu.memory.allocate_aligned(0x1000, 0x10000).unwrap();
+        assert_eq!(second, 0x6002_0000);
+        assert!(second >= aligned + 0x2001);
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 0).unwrap_err(),
+            "invalid guest heap alignment 0x0"
+        );
+        assert_eq!(
+            cpu.memory.allocate_aligned(0x1000, 3).unwrap_err(),
+            "invalid guest heap alignment 0x3"
+        );
+        cpu.memory.free(aligned).unwrap();
+        assert_eq!(
+            cpu.memory.allocation_size(aligned).unwrap_err(),
+            format!("unknown guest heap allocation at {aligned:#010x}")
+        );
+    }
+
+    #[test]
+    fn stack_pointer_adjustment_supports_independent_privilege_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        cpu.memory.map_stack_region(base, 0x4000).unwrap();
+        cpu.state.esp = top - 4;
+        cpu.adjust_esp(4).unwrap();
+        assert_eq!(cpu.state.esp, top);
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, top - 4);
+        // Pointer arithmetic itself is legal; dereferencing unmapped memory is not.
+        cpu.state.esp = 0x7100_0000;
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, 0x70ff_fffc);
+        assert!(cpu.memory.read_u32(cpu.state.esp).is_err());
+    }
+
+    #[test]
+    fn guest_memory_maps_independent_bounded_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        assert_eq!(cpu.memory.map_stack_region(base, 0x4000).unwrap(), base);
+        cpu.memory.write_u32(top - 4, 0xfeed_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(top - 4).unwrap(), 0xfeed_beef);
+        assert!(cpu.memory.contains(top - 4, 4));
+        assert!(!cpu.memory.contains(top - 2, 4));
+        assert!(cpu.memory.read_u32(top - 2).is_err());
+        assert!(cpu.memory.map_stack_region(base + 0x1000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(TEB_BASE, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0xffff_f000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0001, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0x1001).is_err());
+        let second = 0x7100_0000;
+        cpu.memory.map_stack_region(second, 0x2000).unwrap();
+        cpu.memory.write_u32(second, 0x1234_5678).unwrap();
+        assert_eq!(cpu.memory.read_u32(second).unwrap(), 0x1234_5678);
+    }
+
+
+
+    #[test]
+    fn task_switch_preparation_stages_outgoing_state_and_validates_target_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let target = TssDescriptor {
+            selector: 0x30, base: incoming_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        assert_eq!(plan.reason, TaskSwitchReason::Call);
+        assert_eq!(plan.outgoing_descriptor.selector, 0x28);
+        assert_eq!(plan.incoming_descriptor.selector, 0x30);
+        assert_eq!(plan.outgoing_state.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(plan.outgoing_state.u32_at(40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+
+
+
+
+
+
+    #[test]
+    fn committed_task_switch_loads_incoming_registers_cr3_and_segment_caches() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        for (offset, value) in [
+            (28, 0u32), (32, 0x0040_1234), (36, 0x0000_0202),
+            (40, 0x1111_1111), (44, 0x2222_2222), (48, 0x3333_3333),
+            (52, 0x4444_4444), (56, 0x7200_0f00), (60, 0x5555_5555),
+            (64, 0x6666_6666), (68, 0x7777_7777),
+        ] {
+            incoming[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.debug_registers[7] = 0x0000_07ff;
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+
+        assert_eq!(cpu.cr3, 0);
+        assert_eq!(cpu.state.eip, 0x0040_1234);
+        assert_eq!(cpu.state.eflags & (1 << 14), 1 << 14);
+        assert_eq!((cpu.state.eax, cpu.state.ecx, cpu.state.edx, cpu.state.ebx),
+            (0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444));
+        assert_eq!((cpu.state.esp, cpu.state.ebp, cpu.state.esi, cpu.state.edi),
+            (0x7200_0f00, 0x5555_5555, 0x6666_6666, 0x7777_7777));
+        assert_eq!((cpu.cs.selector, cpu.ss.selector, cpu.ds.selector, cpu.es.selector),
+            (0x08, 0x10, 0x10, 0x10));
+        assert!(cpu.cs.valid && cpu.ss.valid && cpu.ds.valid && cpu.es.valid);
+        assert_eq!(cpu.cs_base, 0);
+        assert_eq!(cpu.state.fs_base, 0);
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.debug_registers[7], 0x0000_06aa);
+    }
+
+    #[test]
+    fn task_switch_metadata_commit_saves_old_task_and_installs_new_tr_and_ts() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        let incoming = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.tr.base, incoming_base);
+        assert!(cpu.tr.valid);
+        assert_ne!(cpu.cr0 & (1 << 3), 0);
+        assert_eq!(cpu.memory.read_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(
+            u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+            0x28
+        );
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x8b]);
+    }
+
+    #[test]
+    fn task_switch_backlink_is_written_only_for_call_and_interrupt_reasons() {
+        for (reason, expected) in [
+            (TaskSwitchReason::Call, 0x28u16),
+            (TaskSwitchReason::Interrupt, 0x28u16),
+            (TaskSwitchReason::Jump, 0xa5a5u16),
+            (TaskSwitchReason::Iret, 0xa5a5u16),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let outgoing_base = 0x7000_0000;
+            let incoming_base = 0x7100_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let target = TssDescriptor {
+                selector: 0x30, base: incoming_base, limit: 0x67,
+                dpl: 0, present: true,
+                kind: if reason == TaskSwitchReason::Iret {
+                    TssDescriptorKind::Busy32
+                } else {
+                    TssDescriptorKind::Available32
+                },
+            };
+            let plan = cpu.prepare_task_switch32(&mut mapped, target, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_backlink(&mut mapped, &plan).unwrap();
+            assert_eq!(
+                u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+                expected,
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn incoming_task_nt_flag_follows_task_switch_reason_table() {
+        let original = 0x0000_0202u32;
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Call), original | (1 << 14));
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Interrupt), original | (1 << 14));
+        let with_nt = original | (1 << 14);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Iret), with_nt);
+    }
+
+    #[test]
+    fn task_switch_busy_commit_applies_call_jump_and_iret_effects() {
+        for (reason, incoming_initial, incoming_final, outgoing_final) in [
+            (TaskSwitchReason::Call, 0x89u8, 0x8b, 0x8b),
+            (TaskSwitchReason::Jump, 0x89u8, 0x8b, 0x89),
+            (TaskSwitchReason::Iret, 0x8bu8, 0x8b, 0x89),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt_base = 0x7000_0000;
+            cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+            cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+            let mut gdt = [0u8; 0x38];
+            gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+            gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, incoming_initial, 0, 0]);
+            cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+            let outgoing_base = 0x7100_0000;
+            let incoming_base = 0x7200_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let incoming = TssDescriptor::from_fields(
+                0x30, incoming_base, 0x67, incoming_initial,
+            ).unwrap();
+            let plan = cpu.prepare_task_switch32(&mut mapped, incoming, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_busy_states(&mut mapped, &plan).unwrap();
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[outgoing_final], "{reason:?}");
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[incoming_final], "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn tss_busy_state_update_changes_only_the_descriptor_type_nibble() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let busy = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).unwrap();
+        assert_eq!(busy.kind, TssDescriptorKind::Busy32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        let available = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Busy32, TssDescriptorKind::Available32,
+        ).unwrap();
+        assert_eq!(available.kind, TssDescriptorKind::Available32);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x89]);
+    }
+
+    #[test]
+    fn tss_busy_state_update_rejects_unexpected_busy_state_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x2f };
+        let mut gdt = [0u8; 0x30];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let before = cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap().to_vec();
+        assert!(cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x28, TssDescriptorKind::Available32, TssDescriptorKind::Busy32,
+        ).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x28)));
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap(), before);
+    }
+
+    #[test]
+    fn task_switch_outgoing_commit_writes_the_staged_post_instruction_state() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let target = TssDescriptor {
+            selector: 0x30, base: incoming_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Jump, 0x0040_1005).unwrap();
+        cpu.commit_outgoing_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(cpu.read_guest_u32(outgoing_base + 40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+    #[test]
+    fn incoming_tss_page_fault_occurs_after_outgoing_save_but_before_switch_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        // Map only the first page of the incoming TSS's two-page span.
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap(); // PDE for 0x0080_0000
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // first TSS page
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+
+        let outgoing_tss = 0x0080_0000;
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_tss, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let incoming = TssDescriptor {
+            selector: 0x30,
+            base: outgoing_tss + 0x0fc0,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Available32,
+        };
+        let old_state = cpu.state;
+        let old_cr0 = cpu.cr0;
+        let old_tr = cpu.tr;
+
+        let plan = cpu.prepare_task_switch32(
+            &mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005,
+        ).unwrap();
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, incoming.base + (TaskState32::BYTE_LEN as u32 - 1));
+        let saved = TaskState32::from_slice(
+            cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(),
+        ).unwrap();
+        assert_ne!(cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.state, old_state);
+        assert_eq!(cpu.cr0, old_cr0);
+        assert_eq!(cpu.tr, old_tr);
+    }
+
+    #[test]
+    fn incoming_tss_descriptor_write_fault_precedes_backlink_and_tr_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x5000).unwrap();
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap();
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // outgoing TSS, writable
+        cpu.memory.write_u32(0x2004, 0x4007).unwrap(); // incoming TSS, writable
+        cpu.memory.write_u32(0x2008, 0x5001).unwrap(); // GDT page, supervisor read-only
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= (1 << 31) | (1 << 16); // PG + WP
+
+        let gdt_base = 0x0080_2000;
+        let outgoing_base = 0x0080_0000;
+        let incoming_base = 0x0080_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(0x5000, &gdt).unwrap();
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[0..2].copy_from_slice(&0xa5a5u16.to_le_bytes());
+        incoming[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x0080_0f00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(0x4000, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_base, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        let old_cr0 = cpu.cr0;
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b011)));
+        assert_eq!(cpu.cr2, gdt_base + 0x35);
+        assert_eq!(cpu.tr.selector, 0x28);
+        assert_eq!(cpu.cr0 & (1 << 3), old_cr0 & (1 << 3));
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x35, 1).unwrap(), &[0x89]);
+        assert_eq!(cpu.memory.read_slice(0x4000, 2).unwrap(), &0xa5a5u16.to_le_bytes());
+        assert_eq!(cpu.memory.read_u32(0x3000 + 32).unwrap(), 0x0040_1005);
+    }
+
+    #[test]
+    fn task_switch_preparation_checks_busy_present_and_limit_faults_before_outgoing_save() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let base = TssDescriptor {
+            selector: 0x30, base: 0x7100_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Busy32,
+        };
+        assert!(cpu.prepare_task_switch32(&mut mapped, base, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+
+        cpu.pending_guest_fault = None;
+        let absent = TssDescriptor { present: false, kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, absent, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let short = TssDescriptor { present: true, kind: TssDescriptorKind::Available32, limit: 0x66, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, short, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let available_backlink = TssDescriptor { kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, available_backlink, TaskSwitchReason::Iret, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+    }
+
+    #[test]
+    fn staged_current_task_state_uses_supplied_return_eip_without_writing_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1111_2222;
+        let before = cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let (descriptor, staged) = cpu.stage_current_task_state32(&mut mapped, 0x0040_1005).unwrap();
+        assert_eq!(descriptor.selector, 0x28);
+        assert_eq!(staged.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(staged.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(staged.u32_at(40).unwrap(), 0x1111_2222);
+        assert_eq!(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+    }
+
+    #[test]
+    fn current_task_save_writes_architectural_state_and_preserves_reserved_bytes() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1234;
+        cpu.state.eflags = 0x0000_0246;
+        cpu.state.eax = 0x1111_1111;
+        cpu.state.ecx = 0x2222_2222;
+        cpu.state.edx = 0x3333_3333;
+        cpu.state.ebx = 0x4444_4444;
+        cpu.state.esp = 0x5555_5555;
+        cpu.state.ebp = 0x6666_6666;
+        cpu.state.esi = 0x7777_7777;
+        cpu.state.edi = 0x8888_8888;
+        cpu.cs.selector = 0x08;
+        cpu.ss.selector = 0x10;
+        cpu.ds.selector = 0x18;
+        cpu.es.selector = 0x20;
+        cpu.fs.selector = 0x28;
+        cpu.gs.selector = 0x30;
+        cpu.ldtr.selector = 0x38;
+        cpu.save_current_task_state32(&mut mapped).unwrap();
+        let saved = TaskState32::from_slice(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap()).unwrap();
+        assert_eq!(saved.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1234);
+        assert_eq!(saved.u32_at(36).unwrap(), 0x0000_0246);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1111_1111);
+        assert_eq!(saved.u32_at(56).unwrap(), 0x5555_5555);
+        assert_eq!(saved.u32_at(68).unwrap(), 0x8888_8888);
+        assert_eq!(saved.u16_at(72).unwrap(), 0x20);
+        assert_eq!(saved.u16_at(76).unwrap(), 0x08);
+        assert_eq!(saved.u16_at(80).unwrap(), 0x10);
+        assert_eq!(saved.u16_at(96).unwrap(), 0x38);
+        assert_eq!(saved.as_bytes()[2], 0xa5);
+        assert_eq!(saved.as_bytes()[100], 0xa5);
+    }
+
+    #[test]
+    fn task_state_write_preflights_all_pages_before_mutating_first_page() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        let linear_base = 0x0080_0fc0;
+        let pde = 0x1000 + ((linear_base >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((linear_base >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2007).unwrap();
+        cpu.memory.write_u32(pte, 0x3007).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        let descriptor = TssDescriptor {
+            selector: 0x28,
+            base: linear_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let task = TaskState32::from_slice(&[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        assert!(cpu.write_task_state32(&mut mapped, descriptor, &task).is_err());
+        assert_eq!(cpu.memory.read_slice(0x3fc0, 64).unwrap(), &[0; 64]);
+        assert_eq!(cpu.cr2, linear_base + 64);
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b010)));
+    }
+
+
+
+    #[test]
+    fn incoming_task_segment_validation_loads_ldtr_cs_and_ss_in_order() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0,
+            cr3: 0,
+            eip: 0x0040_1000,
+            eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0,
+            esp: 0x7000_3000, ebp: 0, esi: 0, edi: 0,
+            es: 0, cs: 0x08, ss: 0x10, ds: 0, fs: 0, gs: 0,
+            ldtr: 0,
+            debug_trap: false,
+            iomap_base: 104,
+        };
+        let before = cpu.state;
+        let segments = cpu.validate_incoming_task_segments(&mut mapped, task).unwrap();
+        assert_eq!(segments.cpl, 0);
+        assert!(segments.cs.valid);
+        assert!(segments.ss.valid);
+        assert!(!segments.ldtr.valid);
+        assert_eq!(cpu.state.eip, before.eip);
+        assert_eq!(cpu.state.esp, before.esp);
+        assert!(!cpu.ldtr.valid); // The test uses a null LDTR selector.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
+    }
+
+
+    #[test]
+    fn invalid_incoming_ldtr_faults_after_new_task_registers_are_loaded() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[32..36].copy_from_slice(&0x0040_2345u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[40..44].copy_from_slice(&0x1122_3344u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x7200_0f00u32.to_le_bytes());
+        for (offset, selector) in [
+            (72, 0x10u16), (76, 0x08), (80, 0x10),
+            (84, 0x10), (88, 0x10), (92, 0x10), (96, 0x1c),
+        ] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x20, base: outgoing_base, limit: 0x67, valid: true,
+        };
+
+        let target = TssDescriptor::from_fields(0x18, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert!(cpu.load_incoming_task_state32(&mut mapped, &plan).is_err());
+
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x1c)));
+        assert_eq!(cpu.tr.selector, 0x18);
+        assert_eq!(cpu.state.eip, 0x0040_2345);
+        assert_eq!(cpu.state.eax, 0x1122_3344);
+        assert_eq!(cpu.ldtr.selector, 0x1c);
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert!(!cpu.cs.valid);
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_reports_missing_ldt_as_invalid_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x1f };
+        let mut gdt = [0u8; 32];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0x0f, 0, 0, 0, 0, 0x02, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0x18, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_rejects_execute_only_data_segment() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0x08, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x08)));
+        // CS and SS were already validated and loaded before the DS fault.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
+    }
+
+    #[test]
+    fn incoming_task_data_selector_fault_order_checks_ds_before_es() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // DS execute-only
+        gdt[32..40].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // ES execute-only
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0,
+            es: 0x20, cs: 0x08, ss: 0x10, ds: 0x18,
+            fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
+        assert_eq!(cpu.ds.selector, 0x18);
+        assert!(!cpu.ds.valid);
+        assert_eq!(cpu.es.selector, 0x20);
+        assert!(!cpu.es.valid);
+    }
+
+    #[test]
+    fn incoming_task_segment_validation_types_absent_cs_and_invalid_ss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x08, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x08)));
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.ss.selector, 0x10);
+    }
+
+
+    #[test]
+    fn incoming_task_segment_fault_precedence_checks_presence_before_privilege() {
+        // CS presence (#NP) precedes the task-switch CS DPL check (#TS).
+        let mut cs_mapped = image(&[0x90]);
+        let mut cs_cpu = Cpu::new(&cs_mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cs_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cs_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0]); // non-present DPL0 code
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cs_cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let cs_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cs_cpu.validate_incoming_task_segments(&mut cs_mapped, cs_task).is_err());
+        assert_eq!(cs_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x08)));
+
+        // SS presence (#SS) precedes both SS DPL (#SS) and RPL (#GP) checks.
+        let mut ss_mapped = image(&[0x90]);
+        let mut ss_cpu = Cpu::new(&ss_mapped, 0x7fff_f000).unwrap();
+        ss_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        ss_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut ss_gdt = [0u8; 24];
+        ss_gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]); // present DPL3 code
+        ss_gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x12, 0xcf, 0]); // non-present DPL0 writable data
+        ss_cpu.memory.write_slice(gdt_base, &ss_gdt).unwrap();
+        let ss_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(ss_cpu.validate_incoming_task_segments(&mut ss_mapped, ss_task).is_err());
+        assert_eq!(ss_cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x10)));
+    }
+
+    #[test]
+    fn incoming_task_state_read_requires_busy_descriptor_after_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30, base: 0x7000_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        assert!(cpu.read_incoming_task_state32(&mut mapped, descriptor).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert!(!cpu.tr.valid);
+    }
+
+    #[test]
+    fn incoming_task_load_ignores_tss_cr3_when_paging_is_disabled() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        let gdt_base = 0x7100_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let mut raw = [0u8; TaskState32::BYTE_LEN];
+        raw[28..32].copy_from_slice(&0x1234_5001u32.to_le_bytes());
+        raw[32..36].copy_from_slice(&0x0040_1000u32.to_le_bytes());
+        raw[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        raw[76..78].copy_from_slice(&0x08u16.to_le_bytes());
+        raw[80..82].copy_from_slice(&0x10u16.to_le_bytes());
+        cpu.memory.write_slice(tss_base, &raw).unwrap();
+        let plan = TaskSwitchPlan32 {
+            reason: TaskSwitchReason::Jump,
+            outgoing_descriptor: TssDescriptor {
+                selector: 0x28, base: 0x7000_1000, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Busy32,
+            },
+            outgoing_state: TaskState32::from_slice(&[0; TaskState32::BYTE_LEN]).unwrap(),
+            incoming_descriptor: TssDescriptor {
+                selector: 0x30, base: tss_base, limit: 0x67, dpl: 0,
+                present: true, kind: TssDescriptorKind::Available32,
+            },
+        };
+        cpu.tr = TaskRegister { selector: 0x30, base: tss_base, limit: 0x67, valid: true };
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.cr3, 0);
+    }
+
+    #[test]
+    fn incoming_task_state_read_decodes_cr3_without_applying_it_before_task_load() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_u32(tss_base + 28, 0x1234_5001).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30,
+            base: tss_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let before = cpu.state;
+        let state = cpu.read_incoming_task_state32(&mut mapped, descriptor).unwrap();
+        assert_eq!(state.cr3, 0x1234_5001);
+        assert_eq!(state.page_directory_base(false).unwrap(), None);
+        assert_eq!(cpu.state.eip, before.eip);
+        assert_eq!(cpu.state.esp, before.esp);
+        assert_eq!(cpu.cr3, 0);
+        assert!(!cpu.tr.valid);
+    }
+
+    #[test]
+    fn current_task_save_rejects_short_tss_without_writing_memory() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; 0x100]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x66, valid: true };
+        assert!(cpu.save_current_task_state32(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+        assert_eq!(cpu.memory.read_slice(tss_base, 0x100).unwrap(), &[0xa5; 0x100]);
+    }
+
+    #[test]
+    fn tss_privilege_stack_limit_fault_is_typed_ts() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 8, valid: true };
+        let mut mapped = mapped;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+    }
+
+    #[test]
+    fn tss_privilege_stack_reads_esp0_ss0_and_checks_limit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x18, base: 0x7fff_ed00, limit: 0x67, valid: true };
+        cpu.memory.write_u32(0x7fff_ed04, 0x7000_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed08, &0x20u16.to_le_bytes()).unwrap();
+        cpu.memory.write_u32(0x7fff_ed0c, 0x7100_4000).unwrap();
+        cpu.memory.write_slice(0x7fff_ed10, &0x28u16.to_le_bytes()).unwrap();
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap(), (0x7000_4000, 0x20));
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 1).unwrap(), (0x7100_4000, 0x28));
+        assert!(cpu.tss_privilege_stack(&mut mapped, 3).is_err());
+        cpu.tr.limit = 0x09;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("does not cover"));
+        cpu.tr.valid = false;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("valid task register"));
+    }
+}
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.cs.selector = 0x1b;
