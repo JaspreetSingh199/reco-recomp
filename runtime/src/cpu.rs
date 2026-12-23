@@ -16113,6 +16113,31 @@ mod tests {
     }
 
     #[test]
+    fn far_indirect_16_bit_call_uses_16_bit_pointer_and_return_frame() {
+        let mut mapped = image(&[
+            0x66, 0xff, 0x1d, 0x00, 0x70, 0x00, 0x00, // CALL FAR word ptr [0x7000]
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x1f };
+        cpu.memory.write_slice(gdt_base + 8, &[0xff,0xff,0,0,0,0x9a,0x8f,0]).unwrap();
+        cpu.memory.write_slice(gdt_base + 16, &[0xff,0xff,0,0,0,0x9a,0x8f,0]).unwrap();
+        let target = (mapped.entrypoint_va + 0x20) as u16;
+        cpu.memory.write_slice(0x7000, &target.to_le_bytes()).unwrap();
+        cpu.memory.write_slice(0x7002, &0x10u16.to_le_bytes()).unwrap();
+        cpu.memory.write_slice(u32::from(target), &[0x90]).unwrap();
+        let old_esp = cpu.state.esp;
+        let return_ip = mapped.entrypoint_va + 7;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cs.selector, 0x10);
+        assert_eq!(cpu.state.eip, u32::from(target));
+        assert_eq!(cpu.state.esp, old_esp - 4);
+        assert_eq!(cpu.memory.read_u16(cpu.state.esp).unwrap(), return_ip as u16);
+        assert_eq!(cpu.memory.read_u16(cpu.state.esp + 2).unwrap(), 0x08);
+    }
+
+    #[test]
     fn far_indirect_register_encoding_raises_invalid_opcode() {
         let mut mapped = image(&[0xff, 0xd8]); // CALL FAR EAX is not encodable.
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
