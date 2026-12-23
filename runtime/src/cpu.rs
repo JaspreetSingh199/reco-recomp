@@ -1657,6 +1657,12 @@ impl Cpu {
         return_eip: u32,
     ) -> Result<bool, String> {
         let selector_error = u32::from(selector & 0xfffc);
+        if selector & 0xfffc == 0 {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(0),
+                "far task/code transfer has a null selector (#GP(0))",
+            );
+        }
         let (descriptor, address) = match self.read_selector_descriptor(selector, mapped) {
             Ok(value) => value,
             Err(error) => {
