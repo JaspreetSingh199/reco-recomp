@@ -209,3 +209,15 @@ Work from the existing implementation; do not rewrite the exception subsystem wh
 - The regression checks outgoing saved EIP, unchanged backlink, unchanged GDT BUSY bytes, old TR and CR0.TS, and CR2.
 - Commits: 10f0c918ad4859cf1e766d4c2ed6d7b7129ded39 (test addition), d3863ab927ca63c2cb6e029fcf9d94c834770225 (duplicate cleanup; one test remains).
 - No Cargo tests, fmt, build, CI or runtime probe. This test is unverified.
+
+
+## 2026-12-24 continuation — IDT first-dword fault vector
+
+- Added `first_dword_of_page_fault_gate_fetch_faults_and_escalates_to_double_fault` to `runtime/src/cpu.rs`.
+- The #PF gate's first dword is on an absent page; the #DF gate remains mapped. The test expects CR2=`0x6008`, successful #DF entry, error code zero, and the original faulting EIP/CS in the frame.
+- Commit: `b8bf1552e6f796111081bd823053d0deec5a3e2c`.
+- Phase D review found existing source coverage for LOCK memory/register legality, Group 1 last-prefix-wins, REP on non-string instructions, REPE/REPNE string termination, and the 15-byte limit across displacement/immediate reads. This batch did not change D source.
+- Remaining C: task-gate backlink/BUSY metadata write fault order; descriptor low/high fetch and accessed-bit writes across segment-load paths; stack-frame read/write faults; VM86 boundary cases; independent 80386 review.
+- Remaining D: 16-bit CS:IP wrapping and fetch-fault precedence; systematic undefined-flag/flag-preservation vectors; memory-fault partial-commit audit; broad legal-prefix/opcode coverage; true 80-bit x87 register representation and arithmetic, precision/rounding, exception masks/sticky flags, stack faults and condition-code semantics.
+- No `cargo fmt`, `cargo test`, build, CI, differential runner or retail probe. New tests remain uncompiled and unverified.
+- Estimates unchanged: C 90% source-only, D 93% source-only, validation 0%; Phase E not started; Phase F not demonstrated.
