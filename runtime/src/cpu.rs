@@ -4122,20 +4122,99 @@ impl Cpu {
                 self.deliver_software_interrupt(mapped, vector, return_eip, true, None)?;
             }
             0xcf => {
-                let (return_eip, selector, flags) = if operand_override {
-                    (u32::from(self.pop16()?), self.pop16()?, u32::from(self.pop16()?))
-                } else {
-                    (self.pop32()?, self.pop32()? as u16, self.pop32()?)
-                };
-                let target_cs = self.resolve_code_segment(selector, mapped)?;
-                let target = target_cs.check(return_eip, 1, false, true)?;
-                self.cs = target_cs;
                 if operand_override {
+                    let return_eip = u32::from(self.pop16()?);
+                    let selector = self.pop16()?;
+                    let flags = u32::from(self.pop16()?);
+                    let target_cs = self.resolve_code_segment(selector, mapped)?;
+                    let target = target_cs.check(return_eip, 1, false, true)?;
+                    self.cs = target_cs;
                     self.state.eflags = (self.state.eflags & 0xffff_0000) | (flags & 0xffff) | 0x2;
+                    self.state.eip = target;
                 } else {
+                    // Read the complete candidate frame without changing ESP.
+                    // An outer-privilege return has two additional stack slots.
+                    let old_esp = self.state.esp;
+                    let frame_linear = self.ss.check(old_esp, 12, false, false)?;
+                    let return_eip = self.read_mem(mapped, frame_linear, 4)?;
+                    let selector = self.read_mem(mapped, frame_linear + 4, 4)? as u16;
+                    let flags = self.read_mem(mapped, frame_linear + 8, 4)?;
+                    let old_cpl = (self.cs.selector & 3) as u8;
+                    let new_cpl = (selector & 3) as u8;
+                    if selector & 0xfffc == 0 {
+                        return Err("IRET through null CS selector (#GP)".into());
+                    }
+                    if new_cpl < old_cpl {
+                        return Err("IRET cannot return to a more privileged level (#GP)".into());
+                    }
+                    let (mut code_descriptor, code_address) =
+                        self.read_selector_descriptor(selector, mapped)?;
+                    if !code_descriptor.present() {
+                        return Err("IRET target code segment not present (#NP)".into());
+                    }
+                    if !code_descriptor.executable() {
+                        return Err("IRET target is not an executable segment (#GP)".into());
+                    }
+                    let conforming = code_descriptor.access & 0x04 != 0;
+                    if (conforming && code_descriptor.dpl() > new_cpl)
+                        || (!conforming && code_descriptor.dpl() != new_cpl)
+                    {
+                        return Err("IRET target code privilege check failed (#GP)".into());
+                    }
+                    let target_cs = SegmentCache {
+                        selector: (selector & !3) | u16::from(new_cpl),
+                        descriptor: code_descriptor,
+                        valid: true,
+                    };
+                    let target = target_cs.check(return_eip, 1, false, true)?;
+                    let outer_stack = if new_cpl > old_cpl {
+                        let outer_linear = self.ss.check(old_esp, 20, false, false)?;
+                        let new_esp = self.read_mem(mapped, outer_linear + 12, 4)?;
+                        let new_ss_selector = self.read_mem(mapped, outer_linear + 16, 4)? as u16;
+                        if new_ss_selector & 0xfffc == 0 {
+                            return Err("IRET outer return has null SS selector (#GP)".into());
+                        }
+                        let (mut stack_descriptor, stack_address) =
+                            self.read_selector_descriptor(new_ss_selector, mapped)?;
+                        if !stack_descriptor.present() {
+                            return Err("IRET outer SS not present (#SS)".into());
+                        }
+                        validate_segment_load(
+                            (new_ss_selector & !3) | u16::from(new_cpl),
+                            stack_descriptor,
+                            new_cpl,
+                            SegmentLoadKind::Stack,
+                        )?;
+                        let stack = SegmentCache {
+                            selector: (new_ss_selector & !3) | u16::from(new_cpl),
+                            descriptor: stack_descriptor,
+                            valid: true,
+                        };
+                        if new_esp != 0 {
+                            stack.check(new_esp - 1, 1, false, false)?;
+                        } else {
+                            return Err("IRET outer ESP is zero (#SS)".into());
+                        }
+                        Some((new_esp, stack, stack_address, stack_descriptor))
+                    } else {
+                        None
+                    };
+                    self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
+                    self.cs = SegmentCache {
+                        selector: target_cs.selector,
+                        descriptor: code_descriptor,
+                        valid: true,
+                    };
+                    if let Some((new_esp, stack, stack_address, mut stack_descriptor)) = outer_stack {
+                        self.mark_descriptor_accessed(mapped, stack_address, &mut stack_descriptor)?;
+                        self.ss = SegmentCache { descriptor: stack_descriptor, ..stack };
+                        self.state.esp = new_esp;
+                    } else {
+                        self.state.esp = old_esp.checked_add(12).ok_or("IRET stack pointer overflow")?;
+                    }
                     self.state.eflags = flags | 0x2;
+                    self.state.eip = target;
                 }
-                self.state.eip = target;
             }
             0x9c => {
                 if operand_override {
