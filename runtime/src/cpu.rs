@@ -1601,7 +1601,7 @@ impl Cpu {
         let selector_error = u32::from(descriptor.selector & 0xfffc);
         let (first_offset, last_offset) = match descriptor.kind {
             TssDescriptorKind::Available16 | TssDescriptorKind::Busy16 =>
-                (14u32, (TaskState16::BYTE_LEN - 1) as u32),
+                (14u32, TaskState16::MIN_LIMIT),
             TssDescriptorKind::Available32 | TssDescriptorKind::Busy32 =>
                 (28u32, (TaskState32::BYTE_LEN - 1) as u32),
         };
@@ -1838,13 +1838,13 @@ impl Cpu {
                 "current 16-bit TSS is not present (#NP)",
             );
         }
-        if descriptor.limit < (TaskState16::BYTE_LEN - 1) as u32 {
+        if descriptor.limit < TaskState16::MIN_LIMIT {
             return self.raise_guest_fault(
                 GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)),
                 "current 16-bit TSS limit does not cover the complete task image (#TS)",
             );
         }
-        descriptor.base.checked_add((TaskState16::BYTE_LEN - 1) as u32)
+        descriptor.base.checked_add(TaskState16::MIN_LIMIT)
             .ok_or_else(|| {
                 self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
                 "current 16-bit TSS image address overflows linear address space (#TS)".to_string()
@@ -1880,7 +1880,7 @@ impl Cpu {
         }
         match self.tr.kind {
             TssDescriptorKind::Busy16 => {
-                if self.tr.limit < (TaskState16::BYTE_LEN - 1) as u32 {
+                if self.tr.limit < TaskState16::MIN_LIMIT {
                     return self.raise_guest_fault(
                         GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)),
                         "current 16-bit TSS limit is shorter than 44 bytes (#TS)",
@@ -2159,17 +2159,18 @@ impl Cpu {
                 "incoming task TSS is not present (#NP)",
             );
         }
-        let required_tss_size = match incoming_descriptor.kind {
-            TssDescriptorKind::Available16 | TssDescriptorKind::Busy16 => TaskState16::BYTE_LEN,
-            TssDescriptorKind::Available32 | TssDescriptorKind::Busy32 => TaskState32::BYTE_LEN,
+        let required_tss_limit = match incoming_descriptor.kind {
+            TssDescriptorKind::Available16 | TssDescriptorKind::Busy16 => TaskState16::MIN_LIMIT,
+            TssDescriptorKind::Available32 | TssDescriptorKind::Busy32 =>
+                (TaskState32::BYTE_LEN - 1) as u32,
         };
-        if incoming_descriptor.limit < (required_tss_size - 1) as u32 {
+        if incoming_descriptor.limit < required_tss_limit {
             return self.raise_guest_fault(
                 GuestFault::InvalidTss(selector_error),
-                format!("incoming TSS limit is shorter than {required_tss_size} bytes (#TS)"),
+                format!("incoming TSS limit is below the architectural minimum {required_tss_limit:#x} (#TS)"),
             );
         }
-        if incoming_descriptor.base.checked_add((required_tss_size - 1) as u32).is_none() {
+        if incoming_descriptor.base.checked_add(required_tss_limit).is_none() {
             return self.raise_guest_fault(
                 GuestFault::InvalidTss(selector_error),
                 "incoming TSS image address overflows (#TS)",
@@ -13156,7 +13157,7 @@ mod tests {
         cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
         cpu.memory.write_slice(
             gdt_base + 8,
-            &[0x2b, 0, 0, 0, 0, 0x81, 0, 0x71],
+            &[0x2c, 0, 0, 0, 0, 0x81, 0, 0x71],
         ).unwrap();
         cpu.state.eax = 0x08;
 
@@ -15491,7 +15492,7 @@ mod tests {
         cpu.cs.selector = 3; // CPL 3
         cpu.state.eflags &= !(3 << 12); // IOPL 0
         cpu.tr = TaskRegister {
-            selector: 0x28, base: 0x7000_0000, limit: 0x2b,
+            selector: 0x28, base: 0x7000_0000, limit: 0x2c,
             kind: TssDescriptorKind::Busy16, valid: true,
         };
 
@@ -15809,7 +15810,7 @@ mod tests {
         gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0x8f, 0]);
         gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0x8f, 0]);
         gdt[0x28..0x30].copy_from_slice(&encode_tss(old_tss, 0x67, 0x8b));
-        gdt[0x30..0x38].copy_from_slice(&encode_tss(new_tss, 0x2b, 0x81));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(new_tss, 0x2c, 0x81));
         cpu.memory.write_slice(gdt_base, &gdt).unwrap();
         cpu.memory.write_slice(old_tss, &[0; TaskState32::BYTE_LEN]).unwrap();
         let mut incoming = [0u8; TaskState16::BYTE_LEN];
@@ -16652,10 +16653,10 @@ mod tests {
         let gdt_base = 0x7000_0000;
         cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
         cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
-        // Available 16-bit TSS descriptor, base=0x71000000, limit=0x2b.
+        // Available 16-bit TSS descriptor, base=0x71000000, limit=0x2c.
         cpu.memory.write_slice(
             gdt_base + 8,
-            &[0x2b, 0, 0, 0, 0, 0x81, 0, 0x71],
+            &[0x2c, 0, 0, 0, 0, 0x81, 0, 0x71],
         ).unwrap();
 
         let busy = cpu.update_tss_descriptor_busy_state(
@@ -16721,7 +16722,7 @@ mod tests {
         cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
         cpu.memory.write_slice(tss_base, &[0xa5; 44]).unwrap();
         cpu.tr = TaskRegister {
-            selector: 0x28, base: tss_base, limit: 0x2b,
+            selector: 0x28, base: tss_base, limit: 0x2c,
             kind: TssDescriptorKind::Busy16, valid: true,
         };
         cpu.state.eax = 0x1234_5678;
@@ -16763,7 +16764,7 @@ mod tests {
         gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0x8f, 0]); // 16-bit code
         gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0x8f, 0]); // 16-bit data
         gdt[0x28..0x30].copy_from_slice(&encode_tss(old_tss, 0x67, 0x8b));
-        gdt[0x30..0x38].copy_from_slice(&encode_tss(new_tss, 0x2b, 0x81));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(new_tss, 0x2c, 0x81));
         cpu.memory.write_slice(gdt_base, &gdt).unwrap();
         cpu.memory.write_slice(old_tss, &[0; TaskState32::BYTE_LEN]).unwrap();
         let mut incoming = [0u8; TaskState16::BYTE_LEN];
@@ -16819,7 +16820,7 @@ mod tests {
         let mut gdt = [0u8; 0x38];
         gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]); // 32-bit code
         gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]); // 32-bit data
-        gdt[0x28..0x30].copy_from_slice(&encode_tss(old_tss, 0x2b, 0x83));
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(old_tss, 0x2c, 0x83));
         gdt[0x30..0x38].copy_from_slice(&encode_tss(new_tss, 0x67, 0x89));
         cpu.memory.write_slice(gdt_base, &gdt).unwrap();
         let mut old_image = [0xa5u8; TaskState16::BYTE_LEN];
@@ -16836,7 +16837,7 @@ mod tests {
         incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
         cpu.memory.write_slice(new_tss, &incoming).unwrap();
         cpu.tr = TaskRegister {
-            selector: 0x28, base: old_tss, limit: 0x2b,
+            selector: 0x28, base: old_tss, limit: 0x2c,
             kind: TssDescriptorKind::Busy16, valid: true,
         };
         cpu.state.eip = 0x1234;
@@ -16884,7 +16885,7 @@ mod tests {
         let mut gdt = [0u8; 0x38];
         gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
         gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
-        gdt[0x28..0x30].copy_from_slice(&encode_tss(current16, 0x2b, 0x83));
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(current16, 0x2c, 0x83));
         gdt[0x30..0x38].copy_from_slice(&encode_tss(previous32, 0x67, 0x8b));
         cpu.memory.write_slice(gdt_base, &gdt).unwrap();
 
@@ -16903,7 +16904,7 @@ mod tests {
         cpu.memory.write_slice(previous32, &previous_image).unwrap();
 
         cpu.tr = TaskRegister {
-            selector: 0x28, base: current16, limit: 0x2b,
+            selector: 0x28, base: current16, limit: 0x2c,
             kind: TssDescriptorKind::Busy16, valid: true,
         };
         cpu.state.eflags |= 1 << 14; // NT requests task return.
@@ -16938,7 +16939,7 @@ mod tests {
         gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0x8f, 0]);
         gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0x8f, 0]);
         gdt[0x28..0x30].copy_from_slice(&encode_tss(current32, 0x67, 0x8b));
-        gdt[0x30..0x38].copy_from_slice(&encode_tss(previous16, 0x2b, 0x83));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(previous16, 0x2c, 0x83));
         cpu.memory.write_slice(gdt_base, &gdt).unwrap();
 
         let mut current_image = [0u8; TaskState32::BYTE_LEN];
@@ -17742,7 +17743,7 @@ mod tests {
         cpu.memory.write_slice(tss_base + 6, &0x2000u16.to_le_bytes()).unwrap();
         cpu.memory.write_slice(tss_base + 8, &0x28u16.to_le_bytes()).unwrap();
         cpu.tr = TaskRegister {
-            selector: 0x18, base: tss_base, limit: 0x2b,
+            selector: 0x18, base: tss_base, limit: 0x2c,
             kind: TssDescriptorKind::Busy16, valid: true,
         };
 
