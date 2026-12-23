@@ -9157,3 +9157,49 @@ Refactored the incoming path:
 - I/O map and debug-register support are implemented as documented subsets; check implicit memory paths and exact generation-specific behavior during the later validation phase.
 
 Tracked progress remains **54/86 (63%)**. Do not increase progress until implementation is complete and the user's DeepSeek validation pass has been run. Keep all guardrails: only `runtime/v0-bootstrap`; never modify `main`; preserve local changes/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+
+## 16-bit TSS model groundwork and width-aware BUSY transitions — 2026-12-23
+
+Continued implementation work without running Cargo, as explicitly requested. The user plans one later DeepSeek validation phase after the code is in place.
+
+### 16-bit TSS data model added
+
+- Added `TaskState16`, a typed 44-byte 16-bit TSS image with bounded 16-bit field reads/writes.
+- Added `IncomingTaskState16` decode for backlink, IP, FLAGS, AX/CX/DX/BX, SP/BP/SI/DI, ES/CS/SS/DS, and LDTR.
+- Added 16-bit TSS privilege-stack pair read/write helpers for SPn/SSn at the 286/386 16-bit TSS offsets.
+- Added source tests for architectural field offsets, reserved/static-byte preservation, privilege-stack pairs, truncated images, and out-of-range fields.
+
+### Descriptor BUSY support generalized
+
+- `update_tss_descriptor_busy_state` now supports width-preserving transitions for both 16-bit descriptors (available type 1 ↔ busy type 3) and 32-bit descriptors (available type 9 ↔ busy type 11). It rejects width-changing or otherwise invalid transitions.
+- Incoming/outgoing BUSY commit helpers now select the appropriate 16-bit or 32-bit descriptor transition from the descriptor kind, instead of hardcoding 32-bit type values.
+- This is groundwork only: the task-switch plan, outgoing-state staging, incoming-state execution, task-gate/far-transfer/NT-IRET paths still accept only 32-bit TSS execution. Do not claim 16-bit task switching is implemented.
+
+### Commits since the incremental incoming-TSS checkpoint
+
+- `be9eb91aa63fe65aaef004f9c9e3d3f39f310817` — typed 44-byte 16-bit TSS model and incoming-state decode.
+- `86b6d1a1df2016a06097defa9db404740d95a1db` — 16-bit TSS privilege-stack pair helpers.
+- `cd450876400214e5f7f20a2440a2769fb5f9fe2b` — documents model groundwork versus unsupported execution.
+- `1a6ffa3ac95303562d8da6ac9e1a4e21621c12e7` — width-preserving 16-bit/32-bit descriptor BUSY-bit update.
+- `6d90fc40fa433aac80f90284f6a05c44b0867d70` — width-aware incoming/outgoing BUSY commit helpers.
+- `85272ee6a8666165eedea8e73a0af664442e4377` — README clarifies 16-bit descriptor groundwork.
+
+### Current source fingerprints
+
+- `runtime/src/cpu.rs`: `e2d544e283d7dfa8eccb1301c5a855d6a96fdb61` (780719 bytes; 17094 lines).
+- `runtime/src/task.rs`: `5ae90c0ccd03f7ff30b13663260def89b945a416`.
+- `runtime/README.md`: `03c27fa86fb502203fa5373337e55e3c367fb02f`.
+- `NEXT_CHAT_PROMPT.md` before this append: `61062669120b02b64de88b9557b4c0c80a322464`.
+- Source-only test scan: 288 test functions; duplicate test names: none. This is a textual scan, not compilation or test execution.
+
+### Next implementation priorities
+
+1. Decide whether full 16-bit TSS task-switch execution is needed for the target. If yes, generalize the task-switch plan to represent 16-bit or 32-bit outgoing state; record the current TR's descriptor kind; implement dynamic-only 16-bit outgoing saves, incoming 16-bit field loads, protected-mode segment validation, null FS/GS caches, 16-bit EIP/FLAGS/GPR semantics, and 16-bit TSS readability checks. Then route task gates, far CALL/JMP, and NT IRET through the generic path. Mixed 16/32 switches must work in both directions.
+2. Audit incoming 32-bit TSS field order and partial-load fault context against the 80386 manual and an independent emulator. Current code reads EIP/EFLAGS/GPRs/selectors incrementally, installs successful fields immediately, then validates selectors; CR3 is read after segment validation only when PG=1; TSS.T is read afterward.
+3. Keep VM86, I/O bitmap, debug breakpoint and string-I/O edge-case work in the implementation phase until ready for DeepSeek validation.
+
+### Validation workflow and guardrails
+
+Do not run Cargo formatting, compilation, tests, or release builds yet. The user will use free DeepSeek to run Cargo once implementation is complete and report issues until its budget runs out. Do not trigger CI before 2027-01-01. Keep progress at **54/86 (63%)** until implementation is complete and the later validation pass supplies evidence. Work only on `runtime/v0-bootstrap`; never touch `main`; preserve local changes/stashes; no reset/rebase/force-push; every commit message ends with `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
