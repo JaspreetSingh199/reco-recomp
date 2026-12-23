@@ -8577,16 +8577,18 @@ impl Cpu {
                             }
                             2 | 3 => {
                                 if self.current_cpl() != 0 {
-                                    return Err(format!(
-                                        "privileged {} would raise #GP at {start:#010x}",
-                                        if rm.reg_field == 2 { "LGDT" } else { "LIDT" }
-                                    ));
+                                    return self.raise_guest_fault(
+                                        GuestFault::GeneralProtection(0),
+                                        format!("privileged {} raised #GP(0) at {start:#010x}",
+                                            if rm.reg_field == 2 { "LGDT" } else { "LIDT" }),
+                                    );
                                 }
                                 if rm.is_reg {
-                                    return Err(format!(
-                                        "{} requires a memory pseudo-descriptor at {start:#010x}",
-                                        if rm.reg_field == 2 { "LGDT" } else { "LIDT" }
-                                    ));
+                                    return self.raise_guest_fault(
+                                        GuestFault::InvalidOpcode,
+                                        format!("{} register operand raised #UD at {start:#010x}",
+                                            if rm.reg_field == 2 { "LGDT" } else { "LIDT" }),
+                                    );
                                 }
                                 let limit = self.read_mem(mapped, address, 2)? as u16;
                                 let base = if operand_override {
@@ -8628,11 +8630,16 @@ impl Cpu {
                             }
                             7 => {
                                 if self.current_cpl() != 0 {
-                                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
-                                    return Err(format!("privileged INVLPG raised #GP at {start:#010x}"));
+                                    return self.raise_guest_fault(
+                                        GuestFault::GeneralProtection(0),
+                                        format!("privileged INVLPG raised #GP(0) at {start:#010x}"),
+                                    );
                                 }
                                 if rm.is_reg {
-                                    return Err(format!("INVLPG requires a memory operand at {start:#010x}"));
+                                    return self.raise_guest_fault(
+                                        GuestFault::InvalidOpcode,
+                                        format!("INVLPG register operand raised #UD at {start:#010x}"),
+                                    );
                                 }
                                 // This interpreter has no translation lookaside buffer.
                                 // Evaluate the segmented effective address (including
@@ -8641,7 +8648,12 @@ impl Cpu {
                                 let _linear_address =
                                     self.checked_effective_address(&rm, fs_override, 1, false)?;
                             }
-                            _ => return unsupported(start, opcode),
+                            _ => {
+                                return self.raise_guest_fault(
+                                    GuestFault::InvalidOpcode,
+                                    format!("invalid 0F 01 group extension /{} raised #UD at {start:#010x}", rm.reg_field),
+                                );
+                            }
                         }
                         self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
                     }
@@ -15602,6 +15614,31 @@ mod tests {
         assert_eq!(cpu.pending_external_interrupt, None);
         assert_eq!(cpu.state.eflags & (1 << 9), 0);
         assert_eq!(cpu.instructions_executed, 2);
+    }
+
+    #[test]
+    fn lgdt_privilege_violation_is_typed_general_protection() {
+        let mut mapped = image(&[0x0f, 0x01, 0x15, 0x00, 0x70, 0x00, 0x00]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x1b,
+            descriptor: SegmentDescriptor::decode([0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]),
+            valid: true,
+        };
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+    }
+
+    #[test]
+    fn lgdt_register_operand_and_reserved_0f01_extensions_raise_ud() {
+        for bytes in [&[0x0f, 0x01, 0xd0][..], &[0x0f, 0x01, 0xe0][..]] {
+            let mut mapped = image(bytes);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+            assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
+            assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+        }
     }
 
     #[test]
