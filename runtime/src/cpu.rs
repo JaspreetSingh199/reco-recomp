@@ -6248,6 +6248,53 @@ impl Cpu {
                 }
                 self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
             }
+            0x60 => {
+                // PUSHA/PUSHAD stores the original SP/ESP in the fifth slot.
+                if operand_override {
+                    let original_sp = self.state.esp as u16;
+                    for value in [
+                        self.read_reg16(0), self.read_reg16(1), self.read_reg16(2),
+                        self.read_reg16(3), original_sp, self.read_reg16(5),
+                        self.read_reg16(6), self.read_reg16(7),
+                    ] {
+                        self.push16_mapped(mapped, value)?;
+                    }
+                } else {
+                    let original_esp = self.state.esp;
+                    for value in [
+                        self.state.eax, self.state.ecx, self.state.edx, self.state.ebx,
+                        original_esp, self.state.ebp, self.state.esi, self.state.edi,
+                    ] {
+                        self.push_mapped(mapped, value)?;
+                    }
+                }
+                self.state.eip = next;
+            }
+            0x61 => {
+                // POPA/POPAD discards the saved SP/ESP slot rather than loading it.
+                if operand_override {
+                    for register in [7u8, 6, 5] {
+                        let value = self.pop16_mapped(mapped)?;
+                        self.write_reg16(register, value);
+                    }
+                    let _discarded_sp = self.pop16_mapped(mapped)?;
+                    for register in [3u8, 2, 1, 0] {
+                        let value = self.pop16_mapped(mapped)?;
+                        self.write_reg16(register, value);
+                    }
+                } else {
+                    for register in [7u8, 6, 5] {
+                        let value = self.pop32_mapped(mapped)?;
+                        self.write_reg32(register, value);
+                    }
+                    let _discarded_esp = self.pop32_mapped(mapped)?;
+                    for register in [3u8, 2, 1, 0] {
+                        let value = self.pop32_mapped(mapped)?;
+                        self.write_reg32(register, value);
+                    }
+                }
+                self.state.eip = next;
+            }
             0x06 | 0x0e | 0x16 | 0x1e => {
                 // PUSH ES, CS, SS, DS.
                 let selector = match opcode {
@@ -12983,6 +13030,64 @@ mod tests {
         assert!(cpu.step(&mut mapped).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::DivideError));
         assert_eq!(cpu.state.eip, 0);
+    }
+
+    #[test]
+    fn pusha_popa_round_trip_16_and_32_bit_register_sets() {
+        let mut mapped = image(&[
+            0x60,       // PUSHAD
+            0x61,       // POPAD
+            0x66, 0x60, // PUSHA
+            0x66, 0x61, // POPA
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1111_0001;
+        cpu.state.ecx = 0x2222_0002;
+        cpu.state.edx = 0x3333_0003;
+        cpu.state.ebx = 0x4444_0004;
+        cpu.state.ebp = 0x5555_0005;
+        cpu.state.esi = 0x6666_0006;
+        cpu.state.edi = 0x7777_0007;
+        let original_esp = cpu.state.esp;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.esp, original_esp - 32);
+        cpu.state.eax = 0;
+        cpu.state.ecx = 0;
+        cpu.state.edx = 0;
+        cpu.state.ebx = 0;
+        cpu.state.ebp = 0;
+        cpu.state.esi = 0;
+        cpu.state.edi = 0;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.esp, original_esp);
+        assert_eq!(cpu.state.eax, 0x1111_0001);
+        assert_eq!(cpu.state.ecx, 0x2222_0002);
+        assert_eq!(cpu.state.edx, 0x3333_0003);
+        assert_eq!(cpu.state.ebx, 0x4444_0004);
+        assert_eq!(cpu.state.ebp, 0x5555_0005);
+        assert_eq!(cpu.state.esi, 0x6666_0006);
+        assert_eq!(cpu.state.edi, 0x7777_0007);
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.esp, original_esp - 16);
+        cpu.write_reg16(0, 0);
+        cpu.write_reg16(1, 0);
+        cpu.write_reg16(2, 0);
+        cpu.write_reg16(3, 0);
+        cpu.write_reg16(5, 0);
+        cpu.write_reg16(6, 0);
+        cpu.write_reg16(7, 0);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.esp, original_esp);
+        assert_eq!(cpu.read_reg16(0), 0x0001);
+        assert_eq!(cpu.read_reg16(1), 0x0002);
+        assert_eq!(cpu.read_reg16(2), 0x0003);
+        assert_eq!(cpu.read_reg16(3), 0x0004);
+        assert_eq!(cpu.read_reg16(5), 0x0005);
+        assert_eq!(cpu.read_reg16(6), 0x0006);
+        assert_eq!(cpu.read_reg16(7), 0x0007);
+        assert_eq!(cpu.state.eip, 6);
     }
 
     #[test]
