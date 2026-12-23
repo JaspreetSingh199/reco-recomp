@@ -9617,3 +9617,19 @@ Commit: `6edbb499637e553dc65eba98620196f3a5730f01` — `test: cover end-to-end p
 Source-only; not compiled or executed. This closes the previous gap where page-fault delivery coverage called the IDT delivery helper directly rather than triggering #PF through an actual paged CPU memory access.
 
 Phase B status remains: B1-B4 are already implemented and have unit coverage; B5 now has an end-to-end regression; B6 has CR3-load coverage but still needs a post-switch observable translation test; B7 has cross-page scalar read/write-preflight coverage. Continue with a post-task-switch CR3 mapping test and broader cross-page widths.
+
+
+## Phase B progress — observable CR3 switch during task change — 2026-12-23
+
+Added `task_switch_cr3_change_selects_the_incoming_page_directory` in `runtime/src/cpu.rs`.
+
+The regression builds two non-PAE page directories that identity-map the GDT/TSS/runtime structures but map linear page 0x9000 differently (old CR3 -> physical 0xA000; incoming CR3 -> physical 0xB000). It performs a real task-switch preparation, metadata commit and incoming-state load from a 32-bit TSS carrying the new CR3, then verifies:
+- the old page directory is active before switching;
+- the incoming CR3 is loaded from TSS offset 28;
+- TR changes to the incoming task;
+- the same linear address translates to the new physical page after the switch;
+- a guest read returns data from the new physical mapping.
+
+Commit: `d1221e9ecadd8e8f49ad8cdc56def32eeba7eeb3` — `test: verify task switch changes paging context [skip ci]`.
+
+Source-only and intentionally unexecuted. This supplements existing CR3 field-load and paging-disabled tests with an observable translation-context assertion.
