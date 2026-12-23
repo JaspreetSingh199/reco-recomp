@@ -10464,3 +10464,46 @@ These are subjective source-implementation estimates, not validation or correctn
 - Fetch the live branch and use its current SHA before the next update.
 
 All guardrails remain in force: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit message ends with `[skip ci]`; no CI before 2027-01-01; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## Continued Phase C/D implementation — 16-bit gates and expanded x87 register subset — 2026-12-23
+
+This batch continues on `runtime/v0-bootstrap`. No Cargo command, rustfmt, build, test, runtime probe, QEMU/Bochs run or CI was executed.
+
+### Phase C — protected-mode 16-bit interrupt/trap gates
+
+- `0de398ff5b2ed22cf3364ce593eac1f1a05bc658` — adds protected-mode 16-bit interrupt/trap gate support (gate types 6 and 7) alongside the existing 32-bit gate types 14 and 15.
+- 16-bit gates use the 16-bit target offset and 16-bit IP/CS/FLAGS frame fields; an exception error code is narrowed to the 16-bit gate frame width. Interrupt gates clear IF; trap gates preserve it. The implementation rejects VM86 entry through a 16-bit gate with #GP rather than silently constructing a 32-bit VM86 frame for a 16-bit gate.
+- `3fac1c9c4692ec7db2190a1e786fed19b8f13a26` — corrects the regression fixture to use operand-size-16 IRET and avoids borrowing the mapped image's return address during the mutable delivery call.
+- Source regression: `protected_mode_16_bit_interrupt_gate_builds_16_bit_frame_and_iret_returns`.
+- The new path is source-only and unvalidated. Privilege-changing 16-bit gates, 16-bit TSS stack transitions, and detailed gate/error-code fault precedence still need further audit.
+
+### Phase D — x87 compare, conditional move and stack-register operations
+
+- `32eaa8001e85ff6412f8e013efdb73b6a5c3569e` — adds FCOMI/FUCOMI and FCOMIP/FUCOMIP families. The implementation maps unordered to ZF|PF|CF, less-than to CF, equal to ZF, greater-than to clear condition flags, and clears OF/SF/AF. DF encodings pop once after comparison.
+- `215610314c10fb1ef3ac54d1029c7b9b625a3d49` — adds complementary FCMOVNB/NE/NBE/NU conditions alongside FCMOVB/E/BE/U.
+- `685eca7235542084ef9c818b85f825ce7639d2fc` — implements DD register FFREE, FST, FSTP, FUCOM and FUCOMP forms. FFREE marks the selected physical register tag empty without moving TOP; FUCOMP updates x87 condition codes and pops once.
+- `91a50e7d001fa4a8e581c3fe9e015597160757f8` — moves the x87 ModRM byte into shared decoder scope so DB/DF compare and conditional-move families can inspect their complete encoding.
+- `fc66ee26b2ea17514e675d973363a02f4b71d3cc` — corrects compare and conditional-move regression operand order.
+- Source regressions now cover FCOMI integer flags, unordered FUCOMIP plus pop, FCMOVB, FCMOVNB, FFREE and FUCOMP.
+- `e630fb8d724f55dd7b4c203864211241d2f8b0ca` — updates the runtime README for the 16-bit gates and expanded x87 subset.
+
+### Current estimates and remaining scope
+
+These are subjective source-implementation estimates only, not verified correctness:
+
+- Phase A — task switching: **100% source**; validation deferred.
+- Phase B — paging: **100% source**; validation deferred.
+- Phase C — exception/interrupt delivery: **83% source**. 16-bit protected-mode gates are now represented. Remaining work includes privilege-changing 16-bit gate/TSS stack transitions, broader VM86 and gate fault-precedence cases, and a more complete partial-commit matrix.
+- Phase D — CPU instructions: **85% source**. Added x87 FCOMI/FUCOMI, FCMOV condition families and DD FFREE/FST/FSTP/FUCOM/FUCOMP register forms. Remaining work includes extended-precision x87 arithmetic and exception/rounding fidelity, remaining x87 encodings, missing 386 instruction families and systematic prefix/opcode validation. The internal x87 numeric representation is still f64, not full 80-bit extended precision. LOCK remains validation-only/single-interpreter-step and is not guest-thread atomicity.
+- Phase E — QEMU/Bochs differential verification: not performed.
+- Phase F — retail main-menu/gameplay proof: not demonstrated.
+- Validation: **deferred / 0%**. No newly authored regression has been compiled or executed.
+
+### Latest fetched revisions
+
+- `runtime/src/cpu.rs`: `df9d68fc8fe6781175f9d52e166461500523d862`
+- `runtime/README.md`: `c690cfa754748dd2611602344c23bcff4288deb7`
+- Fetch the live branch and current SHA before any further update.
+
+Guardrails unchanged: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit message ends in `[skip ci]`; no CI before 2027-01-01; retail executable/assets/saves and Wine prefix remain read-only.
