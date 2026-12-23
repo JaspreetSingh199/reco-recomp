@@ -8540,7 +8540,7 @@ Coverage now includes:
 
 ### Latest source/doc checkpoint
 
-The branch head for this handoff update is `b8d782ced4ed16292c8cc36ab681a6d6194d24bd` (handoff documentation commit). The current file blob hashes from a fresh branch read are:
+This handoff is written directly to the current `runtime/v0-bootstrap` ref. Fetch the branch head before further work; do not rely on a cached SHA. The current file blob hashes from a fresh branch read are:
 - `runtime/src/cpu.rs`: `a9aa70c3c16276d321a86ef7b6024831ae8f71c1`.
 - `runtime/src/task.rs`: `f30a10aec6a002087453f9505a71b1da99b06a34`.
 - `runtime/README.md`: `3f598acc02a78d76bb8437597c62109a132b4298`.
