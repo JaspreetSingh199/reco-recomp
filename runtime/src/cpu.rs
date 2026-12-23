@@ -14472,14 +14472,17 @@ mod tests {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
         cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
         cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
         cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
         cpu.state.eip = 0x0040_1000;
         cpu.state.eax = 0x1234_5678;
         let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
         let target = TssDescriptor {
-            selector: 0x30, base: 0x7100_0000, limit: 0x67,
+            selector: 0x30, base: incoming_base, limit: 0x67,
             dpl: 0, present: true, kind: TssDescriptorKind::Available32,
         };
         let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
@@ -14657,11 +14660,14 @@ mod tests {
             gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, incoming_initial, 0, 0]);
             cpu.memory.write_slice(gdt_base, &gdt).unwrap();
             let outgoing_base = 0x7100_0000;
+            let incoming_base = 0x7200_0000;
             cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
             cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
             cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
             let incoming = TssDescriptor::from_fields(
-                0x30, 0, 0x67, incoming_initial,
+                0x30, incoming_base, 0x67, incoming_initial,
             ).unwrap();
             let plan = cpu.prepare_task_switch32(&mut mapped, incoming, reason, 0x1005).unwrap();
             cpu.commit_task_switch_busy_states(&mut mapped, &plan).unwrap();
@@ -14715,13 +14721,16 @@ mod tests {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let outgoing_base = 0x7000_0000;
+        let incoming_base = 0x7100_0000;
         cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
         cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0; TaskState32::BYTE_LEN]).unwrap();
         cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
         cpu.state.eip = 0x0040_1000;
         cpu.state.eax = 0x1234_5678;
         let target = TssDescriptor {
-            selector: 0x30, base: 0x7100_0000, limit: 0x67,
+            selector: 0x30, base: incoming_base, limit: 0x67,
             dpl: 0, present: true, kind: TssDescriptorKind::Available32,
         };
         let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Jump, 0x0040_1005).unwrap();
