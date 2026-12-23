@@ -909,8 +909,7 @@ struct PendingGuestCallbacks {
     window_creation: Option<WindowCreationState>,
 }
 
-#[derive(Debug)]
-pub /// Typed architectural faults raised by guest instruction semantics.
+/// Typed architectural faults raised by guest instruction semantics.
 /// Kept separate from host/runtime failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GuestFault {
