@@ -8208,3 +8208,16 @@ Current paging implementation: 32-bit non-PAE 4 KiB walk, PSE accepted for 4 KiB
 Source-level tests now cover non-identity translation, permissions, A/D updates, absent PDE/PTE, reserved bits, PSE/PAE modes, cross-page accesses, and execution from a translated guest RAM page. None have been executed in this environment.
 
 Latest code head before this handoff append: `814afc82e1e671ad684b91f583aa00876a7f4dc9`. Progress remains 54/86 (63%) pending local verification. No CI; `main` untouched.
+
+
+## Architectural stack-pointer wrap and per-slot 16-bit frame bounds — 2026-12-23
+
+- `4d34d6978870518d4ba5cd803e865c48b6bd8e4e` — changes 32-bit ESP adjustment to architectural modulo-2^32 wrapping before SS validation; adds PUSH/POP at ESP=0 roundtrip coverage.
+- `713a883229a94100a816a0fe248c56de0b386ac7` — validates each dword slot in wrapped 16-bit stack-frame writes and each 16-/32-bit slot in IRET frame reads. A slot that straddles the 16-bit SS limit now raises #SS(0), while a frame may still wrap cleanly between complete slots.
+- `4297d844719e581f3f877d88ae0d2152e932a1b2` — tests that a callback frame with a dword crossing the 16-bit SS limit fails atomically: no stack bytes, ESP or stack-word bookkeeping are committed.
+
+The 32-bit stack pointer now wraps like a 32-bit register; subsequent segment-limit/memory access checks decide whether the resulting access is valid. For 16-bit SS, SP wraps while each individual stack operand/frame slot must still fit inside the segment limit.
+
+These are source-level tests, not executed tests. Keep the progress ledger at 54/86 (63%) until local verification. No CI; `main` untouched.
+
+Latest code head before this handoff append: `4297d844719e581f3f877d88ae0d2152e932a1b2`.
