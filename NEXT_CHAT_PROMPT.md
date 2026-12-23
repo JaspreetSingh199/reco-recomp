@@ -9382,3 +9382,28 @@ This session completed the first integrated mixed-width 16-bit/32-bit task-switc
 - DeepSeek should compile/test the whole runtime after implementation freeze; use its findings to repair errors. Do not run Cargo locally in this implementation phase.
 
 Tracked progress remains **54/86 (63%)** until the user runs the deferred DeepSeek validation pass. All guardrails remain: only `runtime/v0-bootstrap`; never modify `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; all commit messages end with `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## Small task 1 — direct far JMP into a 16-bit TSS — 2026-12-23
+
+User explicitly chose to defer all Cargo formatting/compilation/tests until the implementation is in place, then use free DeepSeek to run the Cargo loop and report issues until its token budget is exhausted. Do not run Cargo or CI during this implementation phase. Continue making small, reviewable source changes and update this handoff after each completed task.
+
+Added `far_jump_from_32_bit_task_switches_into_16_bit_tss_without_nested_link` in `runtime/src/cpu.rs`. It executes a direct far JMP (`EA`) from an active 32-bit task into an available 16-bit TSS and asserts:
+- incoming TR selector/kind become Busy16;
+- incoming 16-bit IP/GPR/SP state is loaded;
+- NT is clear;
+- incoming TSS backlink remains unchanged (JMP is non-nested);
+- outgoing Busy32 descriptor becomes available and incoming Busy16 descriptor becomes busy;
+- outgoing 32-bit dynamic state is saved with the post-instruction EIP.
+
+Commit: `920b23820a367ffef47f27430d4f5bedca51e33f` — `test: cover far JMP into 16-bit TSS task [skip ci]`.
+
+This test is source-only and intentionally unexecuted under the user's deferred-validation plan. It covers direct far JMP, complementing the existing direct far CALL into a 16-bit TSS. Remaining task-switch audit items include indirect far CALL/JMP into 16-bit TSS, 16-bit task-gate nested IRET round trip, VM86/16-bit transition edges, and precise 16-bit TSS partial-read fault order.
+
+Fresh blob fingerprints:
+- `runtime/src/cpu.rs`: `32e951ebb57f66c3e88f9df4444bab6177ff4537`.
+- `runtime/src/task.rs`: `79c3843a383f0b364d5b7f25d59931ab3b399ba5`.
+- `runtime/README.md`: `752b761b4a461c565be7b548f3229653ef4cb692`.
+- `NEXT_CHAT_PROMPT.md` before this append: `f70af1278ce7d4e8978662315063ee583d343960`.
+
+Progress remains **54/86 (63%)**; no validation checkpoint is credited before the planned DeepSeek run. Only `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
