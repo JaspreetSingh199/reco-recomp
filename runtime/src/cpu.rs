@@ -10347,12 +10347,18 @@ mod tests {
                 u32::from_str_radix(fields[index], 16)
                     .unwrap_or_else(|_| panic!("bad hex field {} on vector line {}", index, line_number + 1))
             };
+            assert!(
+                !fields[1].is_empty() && fields[1].is_ascii() && fields[1].len() % 2 == 0,
+                "instruction bytes must be non-empty, ASCII and even-length on vector line {}",
+                line_number + 1
+            );
             let bytes: Vec<u8> = fields[1]
                 .as_bytes()
                 .chunks_exact(2)
                 .map(|pair| {
                     let hex = std::str::from_utf8(pair).expect("ASCII hex");
-                    u8::from_str_radix(hex, 16).expect("valid instruction byte")
+                    u8::from_str_radix(hex, 16)
+                        .unwrap_or_else(|_| panic!("bad instruction byte on vector line {}", line_number + 1))
                 })
                 .collect();
             assert!(!bytes.is_empty(), "empty instruction vector {}", fields[0]);
