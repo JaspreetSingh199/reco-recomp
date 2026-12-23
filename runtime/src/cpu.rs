@@ -18028,4 +18028,50 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn task_switch_busy_and_presence_fault_precedence_matches_transfer_reason() {
+        for (reason, kind, present, expected_fault) in [
+            (TaskSwitchReason::Call, TssDescriptorKind::Busy32, true, GuestFault::GeneralProtection(0x30)),
+            (TaskSwitchReason::Jump, TssDescriptorKind::Busy16, true, GuestFault::GeneralProtection(0x30)),
+            (TaskSwitchReason::Interrupt, TssDescriptorKind::Busy32, true, GuestFault::InvalidTss(0x30)),
+            (TaskSwitchReason::Iret, TssDescriptorKind::Busy16, false, GuestFault::SegmentNotPresent(0x30)),
+            (TaskSwitchReason::Iret, TssDescriptorKind::Available32, true, GuestFault::InvalidTss(0x30)),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let outgoing_tss = 0x7000_0000;
+            cpu.memory.map_stack_region(outgoing_tss, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_tss, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister {
+                selector: 0x28,
+                base: outgoing_tss,
+                limit: (TaskState32::BYTE_LEN - 1) as u32,
+                kind: TssDescriptorKind::Busy32,
+                valid: true,
+            };
+            let before = cpu.memory.read_slice(outgoing_tss, TaskState32::BYTE_LEN).unwrap().to_vec();
+            let incoming = TssDescriptor {
+                selector: 0x30,
+                base: 0x7100_0000,
+                limit: (TaskState32::BYTE_LEN - 1) as u32,
+                dpl: 0,
+                present,
+                kind,
+            };
+
+            assert!(cpu.prepare_task_switch(
+                &mut mapped, incoming, reason, 0x0040_1005,
+            ).is_err(), "{reason:?} with {kind:?}, present={present}");
+            assert_eq!(cpu.pending_guest_fault, Some(expected_fault),
+                "{reason:?} with {kind:?}, present={present}");
+            assert_eq!(
+                cpu.memory.read_slice(outgoing_tss, TaskState32::BYTE_LEN).unwrap(),
+                before,
+                "descriptor validation must precede outgoing TSS save",
+            );
+            assert_eq!(cpu.tr.selector, 0x28);
+            assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy32);
+        }
+    }
 }
