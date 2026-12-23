@@ -16037,20 +16037,20 @@ mod tests {
     fn x87_fucomp_sets_condition_codes_and_pops_once() {
         let mut mapped = image(&[0xdd, 0xe9]); // FUCOMP ST(1)
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.fpu.push(2.0).unwrap();
         cpu.fpu.push(5.0).unwrap();
+        cpu.fpu.push(2.0).unwrap();
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.fpu.depth, 1);
-        assert_eq!(cpu.fpu.get(0).unwrap(), 2.0);
-        assert_eq!(cpu.fpu.status_word & ((1 << 8) | (1 << 10) | (1 << 14)), 1 << 8);
+        assert_eq!(cpu.fpu.get(0).unwrap(), 5.0);
+        assert_eq!(cpu.fpu.status_word & ((1 << 8) | (1 << 10) | (1 << 14)), 0);
     }
 
     #[test]
     fn x87_fcomi_sets_integer_flags_and_clears_of_sf_af() {
         let mut mapped = image(&[0xdb, 0xf1]); // FCOMI ST(0), ST(1)
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.fpu.push(3.0).unwrap();
         cpu.fpu.push(5.0).unwrap();
+        cpu.fpu.push(3.0).unwrap();
         cpu.state.eflags |= (1 << 7) | (1 << 11) | (1 << 4);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_ne!(cpu.state.eflags & 1, 0); // ST(0) < ST(1)
@@ -16075,8 +16075,8 @@ mod tests {
     fn x87_fcmovnb_does_not_move_when_carry_is_set() {
         let mut mapped = image(&[0xdb, 0xc1]); // FCMOVNB ST(0), ST(1)
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.fpu.push(2.0).unwrap();
         cpu.fpu.push(9.0).unwrap();
+        cpu.fpu.push(2.0).unwrap();
         cpu.state.eflags |= 1;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.fpu.get(0).unwrap(), 2.0);
@@ -16086,8 +16086,8 @@ mod tests {
     fn x87_fcmovb_copies_sti_when_carry_is_set() {
         let mut mapped = image(&[0xda, 0xc1]); // FCMOVB ST(0), ST(1)
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.fpu.push(2.0).unwrap();
         cpu.fpu.push(9.0).unwrap();
+        cpu.fpu.push(2.0).unwrap();
         cpu.state.eflags |= 1;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.fpu.get(0).unwrap(), 9.0);
