@@ -6960,7 +6960,22 @@ impl Cpu {
                         } else {
                             TaskSwitchReason::Jump
                         };
-                        if !self.try_task_switch_selector(mapped, selector, reason, instruction_end)? {
+                        if self.state.eflags & (1 << 17) != 0 {
+                            let target_cache = Self::vm86_segment_cache(selector, true);
+                            self.validate_code_offset(mapped, target_cache, target_offset)?;
+                            if rm.reg_field == 3 {
+                                if operand_override {
+                                    self.push16_mapped(mapped, self.cs.selector)?;
+                                    self.push16_mapped(mapped, instruction_end as u16)?;
+                                } else {
+                                    self.push_mapped(mapped, u32::from(self.cs.selector))?;
+                                    self.push_mapped(mapped, instruction_end)?;
+                                }
+                            }
+                            self.cs = target_cache;
+                            self.cs_base = self.cs.descriptor.base;
+                            self.state.eip = target_offset;
+                        } else if !self.try_task_switch_selector(mapped, selector, reason, instruction_end)? {
                             let target_cache = self.resolve_code_segment(selector, mapped)?;
                             self.validate_code_offset(mapped, target_cache, target_offset)?;
                             if rm.reg_field == 3 {
@@ -7005,7 +7020,22 @@ impl Cpu {
                 } else {
                     TaskSwitchReason::Jump
                 };
-                if !self.try_task_switch_selector(mapped, selector, reason, end)? {
+                if self.state.eflags & (1 << 17) != 0 {
+                    let target_cache = Self::vm86_segment_cache(selector, true);
+                    self.validate_code_offset(mapped, target_cache, target_offset)?;
+                    if opcode == 0x9a {
+                        if operand_override {
+                            self.push16_mapped(mapped, self.cs.selector)?;
+                            self.push16_mapped(mapped, end as u16)?;
+                        } else {
+                            self.push_mapped(mapped, u32::from(self.cs.selector))?;
+                            self.push_mapped(mapped, end)?;
+                        }
+                    }
+                    self.cs = target_cache;
+                    self.cs_base = self.cs.descriptor.base;
+                    self.state.eip = target_offset;
+                } else if !self.try_task_switch_selector(mapped, selector, reason, end)? {
                     let target_cache = self.resolve_code_segment(selector, mapped)?;
                     self.validate_code_offset(mapped, target_cache, target_offset)?;
                     if opcode == 0x9a {
@@ -7032,7 +7062,11 @@ impl Cpu {
                     let selector = self.pop16_mapped(mapped)?;
                     (offset, selector)
                 };
-                let target_cache = self.resolve_code_segment(selector, mapped)?;
+                let target_cache = if self.state.eflags & (1 << 17) != 0 {
+                    Self::vm86_segment_cache(selector, true)
+                } else {
+                    self.resolve_code_segment(selector, mapped)?
+                };
                 self.validate_code_offset(mapped, target_cache, target_offset)?;
                 if opcode == 0xca {
                     let extra = self.fetch_u16(mapped, next)?;
