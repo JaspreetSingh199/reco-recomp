@@ -2065,12 +2065,18 @@ impl Cpu {
                 "TSS busy-bit update requires a non-null GDT selector (#GP)",
             );
         }
-        if !matches!(new_kind, TssDescriptorKind::Available32 | TssDescriptorKind::Busy32) {
-            return self.raise_guest_fault(
-                GuestFault::GeneralProtection(error_code),
-                "TSS busy-bit update target must be a 32-bit TSS state (#GP)",
-            );
-        }
+        let type_bits = match (expected_kind, new_kind) {
+            (TssDescriptorKind::Available16, TssDescriptorKind::Busy16) => 0x03,
+            (TssDescriptorKind::Busy16, TssDescriptorKind::Available16) => 0x01,
+            (TssDescriptorKind::Available32, TssDescriptorKind::Busy32) => 0x0b,
+            (TssDescriptorKind::Busy32, TssDescriptorKind::Available32) => 0x09,
+            _ => {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(error_code),
+                    "TSS busy-bit update must preserve descriptor width and toggle BUSY (#GP)",
+                );
+            }
+        };
         let (mut raw, address) = match self.read_selector_descriptor(selector, mapped) {
             Ok(value) => value,
             Err(error) => {
@@ -2101,11 +2107,6 @@ impl Cpu {
                 "TSS descriptor busy state does not match the task-switch phase (#GP)",
             );
         }
-        let type_bits = match new_kind {
-            TssDescriptorKind::Available32 => 0x09,
-            TssDescriptorKind::Busy32 => 0x0b,
-            _ => unreachable!(),
-        };
         raw.access = (raw.access & 0xf0) | type_bits;
         let access_address = address.checked_add(5).ok_or_else(|| {
             self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
@@ -16234,6 +16235,34 @@ mod tests {
             assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[outgoing_final], "{reason:?}");
             assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[incoming_final], "{reason:?}");
         }
+    }
+
+    #[test]
+    fn tss_busy_state_update_preserves_16_bit_descriptor_type() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        // Available 16-bit TSS descriptor, base=0x71000000, limit=0x2b.
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0x2b, 0, 0, 0, 0, 0x81, 0, 0x71],
+        ).unwrap();
+
+        let busy = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x08,
+            TssDescriptorKind::Available16, TssDescriptorKind::Busy16,
+        ).unwrap();
+        assert_eq!(busy.kind, TssDescriptorKind::Busy16);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 13, 1).unwrap(), &[0x83]);
+
+        let available = cpu.update_tss_descriptor_busy_state(
+            &mut mapped, 0x08,
+            TssDescriptorKind::Busy16, TssDescriptorKind::Available16,
+        ).unwrap();
+        assert_eq!(available.kind, TssDescriptorKind::Available16);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 13, 1).unwrap(), &[0x81]);
     }
 
     #[test]
