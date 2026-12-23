@@ -1786,6 +1786,31 @@ impl Cpu {
         Ok(descriptor)
     }
 
+    fn commit_task_switch_busy_states(
+        &mut self,
+        mapped: &mut MappedImage,
+        plan: &TaskSwitchPlan32,
+    ) -> Result<(), String> {
+        let effects = plan.reason.effects();
+        if effects.incoming_busy == super::task::BusyBitEffect::Set {
+            self.update_tss_descriptor_busy_state(
+                mapped,
+                plan.incoming_descriptor.selector,
+                TssDescriptorKind::Available32,
+                TssDescriptorKind::Busy32,
+            )?;
+        }
+        if effects.outgoing_busy == super::task::BusyBitEffect::Clear {
+            self.update_tss_descriptor_busy_state(
+                mapped,
+                plan.outgoing_descriptor.selector,
+                TssDescriptorKind::Busy32,
+                TssDescriptorKind::Available32,
+            )?;
+        }
+        Ok(())
+    }
+
     fn commit_outgoing_task_state32(
         &mut self,
         mapped: &mut MappedImage,
@@ -13792,6 +13817,37 @@ mod tests {
     }
 
 
+
+
+    #[test]
+    fn task_switch_busy_commit_applies_call_jump_and_iret_effects() {
+        for (reason, incoming_initial, incoming_final, outgoing_final) in [
+            (TaskSwitchReason::Call, 0x89u8, 0x8b, 0x8b),
+            (TaskSwitchReason::Jump, 0x89u8, 0x8b, 0x89),
+            (TaskSwitchReason::Iret, 0x8bu8, 0x8b, 0x89),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt_base = 0x7000_0000;
+            cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+            cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+            let mut gdt = [0u8; 0x38];
+            gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+            gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, incoming_initial, 0, 0]);
+            cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+            let outgoing_base = 0x7100_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let incoming = TssDescriptor::from_fields(
+                0x30, 0, 0x67, incoming_initial,
+            ).unwrap();
+            let plan = cpu.prepare_task_switch32(&mut mapped, incoming, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_busy_states(&mut mapped, &plan).unwrap();
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[outgoing_final], "{reason:?}");
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[incoming_final], "{reason:?}");
+        }
+    }
 
     #[test]
     fn tss_busy_state_update_changes_only_the_descriptor_type_nibble() {
