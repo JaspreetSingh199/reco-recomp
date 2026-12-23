@@ -1815,6 +1815,53 @@ impl Cpu {
         Ok(())
     }
 
+    fn write_task_state16(
+        &mut self,
+        mapped: &mut MappedImage,
+        descriptor: TssDescriptor,
+        task: &TaskState16,
+    ) -> Result<(), String> {
+        if descriptor.kind != TssDescriptorKind::Busy16 {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)),
+                "saving a task requires the current busy 16-bit TSS (#TS)",
+            );
+        }
+        if !descriptor.present {
+            return self.raise_guest_fault(
+                GuestFault::SegmentNotPresent(u32::from(descriptor.selector & 0xfffc)),
+                "current 16-bit TSS is not present (#NP)",
+            );
+        }
+        if descriptor.limit < (TaskState16::BYTE_LEN - 1) as u32 {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)),
+                "current 16-bit TSS limit does not cover the complete task image (#TS)",
+            );
+        }
+        descriptor.base.checked_add((TaskState16::BYTE_LEN - 1) as u32)
+            .ok_or_else(|| {
+                self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
+                "current 16-bit TSS image address overflows linear address space (#TS)".to_string()
+            })?;
+        // Store only dynamic 16-bit task state. Backlink, SPn/SSn and LDTR
+        // remain owned by the task image.
+        for offset in [14usize, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40] {
+            let address = descriptor.base.checked_add(offset as u32).ok_or_else(|| {
+                self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
+                "outgoing 16-bit TSS field address overflows (#TS)".to_string()
+            })?;
+            let bytes = &task.as_bytes()[offset..offset + 2];
+            if let Err(error) = self.write_linear_bytes_for_access(mapped, address, bytes, false) {
+                if self.pending_guest_fault.is_none() {
+                    self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     fn stage_current_task_state32(
         &mut self,
         mapped: &mut MappedImage,
@@ -2427,12 +2474,20 @@ impl Cpu {
         mapped: &mut MappedImage,
         plan: &TaskSwitchPlan32,
     ) -> Result<(), String> {
-        self.write_task_state32(mapped, plan.outgoing_descriptor, &plan.outgoing_state)
+        if let Some(task16) = plan.outgoing_state16.as_ref() {
+            self.write_task_state16(mapped, plan.outgoing_descriptor, task16)
+        } else {
+            self.write_task_state32(mapped, plan.outgoing_descriptor, &plan.outgoing_state)
+        }
     }
 
     fn save_current_task_state32(&mut self, mapped: &mut MappedImage) -> Result<(), String> {
-        let (descriptor, task) = self.stage_current_task_state32(mapped, self.state.eip)?;
-        self.write_task_state32(mapped, descriptor, &task)
+        let (descriptor, task32, task16) = self.stage_current_task_state32(mapped, self.state.eip)?;
+        if let Some(task16) = task16.as_ref() {
+            self.write_task_state16(mapped, descriptor, task16)
+        } else {
+            self.write_task_state32(mapped, descriptor, &task32)
+        }
     }
 
     fn load_ldtr(&mut self, selector: u16, mapped: &mut MappedImage) -> Result<(), String> {
