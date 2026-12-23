@@ -280,11 +280,8 @@ impl IncomingTaskState32 {
             debug_trap: task.u16_at(100)? & 1 != 0,
             iomap_base: selector(102)?,
         };
-        // A non-null LDTR selector must name the GDT. The low two RPL bits
-        // are ignored for table selection; TI=1 is architecturally invalid.
-        if state.ldtr & 0xfffc != 0 && state.ldtr & 4 != 0 {
-            return Err("incoming LDTR selector must reference the GDT");
-        }
+        // Keep the raw selector here. LDTR validity is checked by the CPU
+        // after incoming EIP/GPRs/selectors have entered the new task context.
         Ok(state)
     }
     pub(crate) fn page_directory_base(
@@ -450,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn incoming_task_state32_checks_cr3_reserved_bits_and_accepts_pwt_pcd() {
+    fn incoming_task_state32_checks_cr3_reserved_bits_and_preserves_ldtr_for_cpu_validation() {
         let mut raw = [0u8; TaskState32::BYTE_LEN];
         raw[28..32].copy_from_slice(&0x1234_5001u32.to_le_bytes());
         let task = TaskState32::from_slice(&raw).unwrap();
@@ -472,8 +469,7 @@ mod tests {
         assert_eq!(aligned.page_directory_base(true).unwrap(), Some(0x1234_5000));
         raw[96..98].copy_from_slice(&0x000cu16.to_le_bytes());
         let task = TaskState32::from_slice(&raw).unwrap();
-        assert_eq!(IncomingTaskState32::decode(&task),
-            Err("incoming LDTR selector must reference the GDT"));
+        assert_eq!(IncomingTaskState32::decode(&task).unwrap().ldtr, 0x000c);
     }
 
     #[test]
