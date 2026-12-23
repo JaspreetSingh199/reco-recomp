@@ -1,0 +1,192 @@
+//! 32-bit non-PAE paging translation for the guest CPU.
+//!
+//! The walker deliberately has no TLB: every access observes current guest
+//! page tables, making INVLPG a no-op until a cache is introduced.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PagingContext {
+    pub cr0: u32,
+    pub cr3: u32,
+    pub cr4: u32,
+    pub cpl: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PageAccess {
+    pub write: bool,
+    pub user: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PageFault {
+    pub linear: u32,
+    pub error_code: u32,
+}
+
+pub(crate) trait PhysicalMemory {
+    fn read_u32(&mut self, physical: u32) -> Result<u32, String>;
+    fn write_u32(&mut self, physical: u32, value: u32) -> Result<(), String>;
+}
+
+/// Translate a linear address through a 32-bit, non-PAE, 4 KiB page table.
+///
+/// CR0.PG=0 is identity translation. Large pages and PAE are deliberately
+/// rejected as reserved/unsupported rather than being interpreted as 4 KiB
+/// page tables. Permission checks combine PDE and PTE U/S and R/W bits.
+pub(crate) fn translate<M: PhysicalMemory>(
+    memory: &mut M,
+    context: PagingContext,
+    linear: u32,
+    access: PageAccess,
+) -> Result<u32, PageFault> {
+    if context.cr0 & (1 << 31) == 0 {
+        return Ok(linear);
+    }
+
+    let mut error = (u32::from(access.write) << 1) | (u32::from(access.user) << 2);
+    if context.cr4 & (1 << 5) != 0 {
+        return Err(PageFault { linear, error_code: error | 1 | (1 << 3) });
+    }
+
+    let directory_base = context.cr3 & 0xffff_f000;
+    let directory_index = (linear >> 22) & 0x3ff;
+    let table_index = (linear >> 12) & 0x3ff;
+    let directory_entry_address = directory_base.wrapping_add(directory_index * 4);
+    let mut directory_entry = memory.read_u32(directory_entry_address)
+        .map_err(|_| PageFault { linear, error_code: error })?;
+
+    if directory_entry & 1 == 0 {
+        return Err(PageFault { linear, error_code: error });
+    }
+    // This implementation supports 4 KiB pages only. A PS entry is not
+    // reinterpreted as a PTE; report a reserved-bit page fault.
+    if directory_entry & (1 << 7) != 0 {
+        return Err(PageFault { linear, error_code: error | 1 | (1 << 3) });
+    }
+
+    if directory_entry & (1 << 5) == 0 {
+        directory_entry |= 1 << 5;
+        memory.write_u32(directory_entry_address, directory_entry)
+            .map_err(|_| PageFault { linear, error_code: error })?;
+    }
+
+    let table_base = directory_entry & 0xffff_f000;
+    let table_entry_address = table_base.wrapping_add(table_index * 4);
+    let mut table_entry = memory.read_u32(table_entry_address)
+        .map_err(|_| PageFault { linear, error_code: error })?;
+    if table_entry & 1 == 0 {
+        return Err(PageFault { linear, error_code: error });
+    }
+
+    let user_page = directory_entry & table_entry & (1 << 2) != 0;
+    let writable_page = directory_entry & table_entry & (1 << 1) != 0;
+    let denied_user = access.user && !user_page;
+    let denied_write = access.write
+        && !writable_page
+        && (access.user || context.cr0 & (1 << 16) != 0);
+    if denied_user || denied_write {
+        error |= 1;
+        return Err(PageFault { linear, error_code: error });
+    }
+
+    if table_entry & (1 << 5) == 0 {
+        table_entry |= 1 << 5;
+    }
+    if access.write {
+        table_entry |= 1 << 6;
+    }
+    memory.write_u32(table_entry_address, table_entry)
+        .map_err(|_| PageFault { linear, error_code: error })?;
+
+    Ok((table_entry & 0xffff_f000) | (linear & 0x0fff))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    struct Ram(BTreeMap<u32, u32>);
+
+    impl PhysicalMemory for Ram {
+        fn read_u32(&mut self, physical: u32) -> Result<u32, String> {
+            self.0.get(&physical).copied().ok_or_else(|| format!("unmapped {physical:#x}"))
+        }
+
+        fn write_u32(&mut self, physical: u32, value: u32) -> Result<(), String> {
+            self.0.insert(physical, value);
+            Ok(())
+        }
+    }
+
+    fn mapped_ram(pde_flags: u32, pte_flags: u32) -> (Ram, PagingContext, u32) {
+        let mut ram = Ram::default();
+        let linear = 0x0040_1234;
+        let cr3 = 0x1000;
+        let pde_address = cr3 + ((linear >> 22) & 0x3ff) * 4;
+        let pte_address = 0x2000 + ((linear >> 12) & 0x3ff) * 4;
+        ram.0.insert(pde_address, 0x2000 | 1 | pde_flags);
+        ram.0.insert(pte_address, 0x9000 | 1 | pte_flags);
+        let context = PagingContext { cr0: (1 << 31) | (1 << 16), cr3, cr4: 0, cpl: 0 };
+        (ram, context, linear)
+    }
+
+    #[test]
+    fn translates_non_identity_linear_address_and_sets_accessed_dirty() {
+        let (mut ram, context, linear) = mapped_ram(0x6, 0x6);
+        assert_eq!(translate(&mut ram, context, linear, PageAccess { write: true, user: false }), Ok(0x9234));
+        let pte_address = 0x2000 + ((linear >> 12) & 0x3ff) * 4;
+        assert_eq!(ram.0[&pte_address] & 0x60, 0x60);
+        let pde_address = context.cr3 + ((linear >> 22) & 0x3ff) * 4;
+        assert_ne!(ram.0[&pde_address] & 0x20, 0);
+    }
+
+    #[test]
+    fn absent_pde_and_pte_report_non_present_faults() {
+        let (mut ram, context, linear) = mapped_ram(0x6, 0x6);
+        let pde_address = context.cr3 + ((linear >> 22) & 0x3ff) * 4;
+        ram.0.insert(pde_address, 0x2000);
+        assert_eq!(translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
+            Err(PageFault { linear, error_code: 0 }));
+        ram.0.insert(pde_address, 0x2007);
+        let pte_address = 0x2000 + ((linear >> 12) & 0x3ff) * 4;
+        ram.0.insert(pte_address, 0x9006);
+        assert_eq!(translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
+            Err(PageFault { linear, error_code: 0 }));
+    }
+
+    #[test]
+    fn enforces_user_and_write_protection_with_386_wp_semantics() {
+        let (mut ram, mut context, linear) = mapped_ram(0x2, 0x2);
+        assert_eq!(translate(&mut ram, context, linear, PageAccess { write: true, user: true }),
+            Err(PageFault { linear, error_code: 0b111 }));
+        assert_eq!(translate(&mut ram, context, linear, PageAccess { write: false, user: true }),
+            Err(PageFault { linear, error_code: 0b101 }));
+        context.cpl = 0;
+        assert_eq!(translate(&mut ram, context, linear, PageAccess { write: true, user: false }), Ok(0x9234));
+        context.cr0 &= !(1 << 16);
+        assert_eq!(translate(&mut ram, context, linear, PageAccess { write: true, user: false }), Ok(0x9234));
+    }
+
+    #[test]
+    fn supervisor_write_protection_and_reserved_large_page_faults() {
+        let (mut ram, mut context, linear) = mapped_ram(0x2, 0x2);
+        assert_eq!(translate(&mut ram, context, linear, PageAccess { write: true, user: false }),
+            Err(PageFault { linear, error_code: 0b011 }));
+        context.cr0 &= !(1 << 16);
+        assert_eq!(translate(&mut ram, context, linear, PageAccess { write: true, user: false }), Ok(0x9234));
+        let pde_address = context.cr3 + ((linear >> 22) & 0x3ff) * 4;
+        ram.0.insert(pde_address, 0x2087);
+        assert_eq!(translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
+            Err(PageFault { linear, error_code: 0b1001 }));
+    }
+
+    #[test]
+    fn pae_mode_is_rejected_as_reserved_page_fault() {
+        let (mut ram, mut context, linear) = mapped_ram(0x6, 0x6);
+        context.cr4 = 1 << 5;
+        assert_eq!(translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
+            Err(PageFault { linear, error_code: 0b1001 }));
+    }
+}
