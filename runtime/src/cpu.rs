@@ -11184,6 +11184,29 @@ mod tests {
     }
 
     #[test]
+    fn guest_callback_frame_uses_active_mapped_stack_and_is_atomic() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let stack_base = 0x7000_0000;
+        let stack_top = stack_base + 0x4000;
+        cpu.memory.map_stack_region(stack_base, 0x4000).unwrap();
+        cpu.state.esp = stack_top;
+        cpu.push_guest_call_frame(&mut mapped, &[0x1111_1111, 0x2222_2222]).unwrap();
+        assert_eq!(cpu.state.esp, stack_top - 12);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), GUEST_CALL_RETURN_SENTINEL);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x1111_1111);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), 0x2222_2222);
+
+        let mut failed_cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let unmapped_top = 0x7100_4000;
+        failed_cpu.state.esp = unmapped_top;
+        let before_words = failed_cpu.stack_words.len();
+        assert!(failed_cpu.push_guest_call_frame(&mut mapped, &[0x3333_3333]).is_err());
+        assert_eq!(failed_cpu.state.esp, unmapped_top);
+        assert_eq!(failed_cpu.stack_words.len(), before_words);
+    }
+
+    #[test]
     fn leave_uses_an_independent_mapped_privilege_stack() {
         let mut mapped = image(&[0xc9]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
