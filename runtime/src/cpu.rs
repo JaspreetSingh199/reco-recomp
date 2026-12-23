@@ -18764,4 +18764,47 @@ mod tests {
         assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), 0x08);
         assert_eq!(cpu.pending_guest_fault, None);
     }
+
+    #[test]
+    fn outgoing_16_bit_tss_partial_save_fault_keeps_earlier_field() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap();
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // Only first TSS page mapped.
+        cpu.memory.write_slice(0x3000, &[0xa5; 0x1000]).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+
+        let outgoing_base = 0x0080_0ff0;
+        cpu.tr = TaskRegister {
+            selector: 0x28,
+            base: outgoing_base,
+            limit: TaskState16::MIN_LIMIT,
+            kind: TssDescriptorKind::Busy16,
+            valid: true,
+        };
+        cpu.state.eip = 0x1234;
+        cpu.state.eflags = 0x0202;
+        cpu.state.eax = 0x5678;
+        let incoming = TssDescriptor {
+            selector: 0x30,
+            base: 0x7100_0000,
+            limit: (TaskState32::BYTE_LEN - 1) as u32,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch(
+            &mut mapped, incoming, TaskSwitchReason::Call, 0x1235,
+        ).unwrap();
+
+        assert!(cpu.commit_outgoing_task_state(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b010)));
+        assert_eq!(cpu.cr2, outgoing_base + 16);
+        assert_eq!(cpu.memory.read_slice(0x3ffe, 2).unwrap(), &0x1235u16.to_le_bytes());
+        assert_eq!(cpu.memory.read_slice(0x3ffc, 2).unwrap(), &[0xa5, 0xa5]);
+        assert_eq!(cpu.state.eip, 0x1234);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
 }
