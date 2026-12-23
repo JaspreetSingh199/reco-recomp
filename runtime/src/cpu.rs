@@ -13670,8 +13670,10 @@ mod tests {
         cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
 
         let return_eip = mapped.entrypoint_va;
-        cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).unwrap();
+        cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, Some(0xdead_beef)).unwrap();
         assert_eq!(cpu.pending_guest_fault, None);
+        assert_eq!(cpu.state.esp, 0x7fff_eefc);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), 0xdead_beef);
         assert_eq!(cpu.tr.selector, 0x18);
         assert_eq!(cpu.state.eip, 0x0040_1234);
         assert_eq!(cpu.state.eax, 0x1111_1111);
