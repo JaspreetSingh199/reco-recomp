@@ -2697,7 +2697,8 @@ impl Cpu {
             self.state.esp = new_stack_esp;
         }
         self.cs = SegmentCache { selector: target_selector, descriptor: code_descriptor, valid: true };
-        self.state.eip = target;
+        self.cs_base = self.cs.descriptor.base;
+        self.state.eip = target_offset;
         // Interrupt/trap entry clears TF, NT and RF. A VM86 transition
         // additionally clears VM after preserving its original value on stack.
         self.state.eflags &= !((1 << 8) | (1 << 14) | (1 << 16));
@@ -2827,6 +2828,16 @@ impl Cpu {
         linear: u32,
     ) -> Result<(), String> {
         self.read_linear_bytes(mapped, linear, 1, true).map(|_| ())
+    }
+
+    fn validate_code_offset(
+        &mut self,
+        mapped: &mut MappedImage,
+        segment: SegmentCache,
+        offset: u32,
+    ) -> Result<(), String> {
+        let linear = self.check_segment_access(segment, offset, 1, false, true, false)?;
+        self.validate_executable_va(mapped, linear)
     }
 
     fn fetch_u8(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u8, String> {
@@ -6534,6 +6545,7 @@ impl Cpu {
                         descriptor: code_descriptor,
                         valid: true,
                     };
+                    self.cs_base = self.cs.descriptor.base;
                     if let Some((new_esp, stack)) = outer_stack {
                         self.ss = stack;
                         self.state.esp = new_esp;
@@ -6541,7 +6553,7 @@ impl Cpu {
                         self.state.esp = Self::adjusted_stack_pointer_for_segment(self.ss, old_esp, 6)?;
                     }
                     self.state.eflags = self.restore_iret_flags(flags, true, old_cpl);
-                    self.state.eip = target;
+                    self.state.eip = u32::from(return_eip);
                 } else {
                     // Read the complete candidate frame without changing ESP.
                     // An outer-privilege return has two additional stack slots.
@@ -6696,6 +6708,7 @@ impl Cpu {
                         descriptor: code_descriptor,
                         valid: true,
                     };
+                    self.cs_base = self.cs.descriptor.base;
                     if let Some((new_esp, stack)) = outer_stack {
                         self.ss = stack;
                         self.state.esp = new_esp;
@@ -6703,7 +6716,7 @@ impl Cpu {
                         self.state.esp = Self::adjusted_stack_pointer_for_segment(self.ss, old_esp, 12)?;
                     }
                     self.state.eflags = self.restore_iret_flags(flags, false, old_cpl);
-                    self.state.eip = target;
+                    self.state.eip = return_eip;
                     }
                 }
             }
@@ -7289,11 +7302,11 @@ impl Cpu {
                     (displacement, next.checked_add(4).ok_or("EIP overflow")?)
                 };
                 let target = self.near_target(return_address, displacement, operand_override)?;
-                self.validate_executable_va(mapped, return_address)?;
-                self.validate_executable_va(mapped, target)?;
+                self.validate_code_offset(mapped, self.cs, return_address)?;
+                self.validate_code_offset(mapped, self.cs, target)?;
                 let esp_before = self.state.esp;
                 if operand_override {
-                    self.push16_mapped(mapped, (return_address.wrapping_sub(self.cs_base)) as u16)?;
+                    self.push16_mapped(mapped, return_address as u16)?;
                 } else {
                     self.push_mapped(mapped, return_address)?;
                 }
@@ -7310,7 +7323,7 @@ impl Cpu {
                     (self.fetch_u32(mapped, next)? as i32, next.checked_add(4).ok_or("EIP overflow")?)
                 };
                 let target = self.near_target(fallthrough, displacement, operand_override)?;
-                self.validate_executable_va(mapped, target)?;
+                self.validate_code_offset(mapped, self.cs, target)?;
                 let esp = self.state.esp;
                 self.state.eip = target;
                 self.trace_control_transfer(
@@ -7321,8 +7334,8 @@ impl Cpu {
             0xeb => {
                 let displacement = self.fetch_u8(mapped, next)? as i8 as i32;
                 let fallthrough = next.checked_add(1).ok_or("EIP overflow")?;
-                let target = self.near_target(fallthrough, displacement, false)?;
-                self.validate_executable_va(mapped, target)?;
+                let target = self.near_target(fallthrough, displacement, operand_override)?;
+                self.validate_code_offset(mapped, self.cs, target)?;
                 let esp = self.state.esp;
                 self.state.eip = target;
                 self.trace_control_transfer(
@@ -7356,10 +7369,10 @@ impl Cpu {
             0xc3 => {
                 if operand_override {
                     let return_ip = self.pop16_mapped(mapped)?;
-                    let target = self.check_segment_access(self.cs, u32::from(return_ip), 1, false, true, false)?;
+                    self.validate_code_offset(mapped, self.cs, u32::from(return_ip))?;
                     let esp_before = self.state.esp.wrapping_sub(2);
-                    self.state.eip = target;
-                    self.trace_control_transfer("ret16", start, target, esp_before, self.state.esp, None, Some(target));
+                    self.state.eip = u32::from(return_ip);
+                    self.trace_control_transfer("ret16", start, u32::from(return_ip), esp_before, self.state.esp, None, Some(u32::from(return_ip)));
                 } else {
                 let return_address = self.pop32_mapped(mapped)?;
                 let esp_before = self.state.esp;
@@ -7400,8 +7413,8 @@ impl Cpu {
                 if operand_override {
                     let return_ip = self.pop16_mapped(mapped)?;
                     self.adjust_esp(i32::from(pop_bytes))?;
-                    let target = self.check_segment_access(self.cs, u32::from(return_ip), 1, false, true, false)?;
-                    self.state.eip = target;
+                    self.validate_code_offset(mapped, self.cs, u32::from(return_ip))?;
+                    self.state.eip = u32::from(return_ip);
                 } else {
                 let esp_before = self.state.esp;
                 let return_address = self.pop32_mapped(mapped)?;
