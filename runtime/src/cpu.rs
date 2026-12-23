@@ -21710,6 +21710,60 @@ mod tests {
     }
 
     #[test]
+    fn target_code_descriptor_accessed_bit_write_fault_escalates_to_double_fault() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
+        cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+        for page in 0u32..8 {
+            let permissions = if page == 5 { 0x5 } else { 0x7 };
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | permissions).unwrap();
+        }
+
+        // GDT page 5 is readable but supervisor read-only with CR0.WP=1.
+        // The #PF target's accessed bit is clear, so setting it faults.
+        // The #DF target's accessed bit is already set and needs no write.
+        cpu.memory.write_slice(0x5008, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x5010, &[0xff,0xff,0,0,0,0x9b,0xcf,0]).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x5000, limit: 0x17 };
+
+        let handler = 0x4100u32;
+        let gate = |selector: u16| [
+            handler as u8, (handler >> 8) as u8, selector as u8, (selector >> 8) as u8,
+            0, 0x8e, (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.idtr = DescriptorTableRegister { base: 0x4000, limit: 14 * 8 + 7 };
+        cpu.memory.write_slice(0x4040, &gate(0x10)).unwrap(); // #DF
+        cpu.memory.write_slice(0x4070, &gate(0x08)).unwrap(); // #PF
+        cpu.memory.write_slice(0x4100, &[0x90]).unwrap();
+        cpu.memory.write_slice(0x4000, &[0xa1, 0x00, 0x80, 0x00, 0x00]).unwrap();
+
+        let code_cache = SegmentDescriptor::decode([0xff,0xff,0,0,0,0x9b,0xcf,0]);
+        cpu.cs = SegmentCache { selector: 0x08, descriptor: code_cache, valid: true };
+        cpu.ss = SegmentCache {
+            selector: 0x10,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0x93,0xcf,0]),
+            valid: true,
+        };
+        cpu.cs_base = 0;
+        cpu.state.eip = 0x4000;
+        cpu.state.esp = 0x7ff0;
+        cpu.state.eflags = 0x202;
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= (1 << 31) | (1 << 16);
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cr2, 0x500d);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.cs.selector, 0x10);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x4000);
+        assert_eq!(cpu.pending_guest_fault, None);
+        // The failed accessed-bit update must not have modified the GDT byte.
+        assert_eq!(cpu.memory.read_u8(0x500d).unwrap(), 0x9a);
+    }
+
+    #[test]
     fn second_dword_of_page_fault_gate_fetch_faults_and_escalates_to_double_fault() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
