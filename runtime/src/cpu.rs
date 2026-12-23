@@ -13937,6 +13937,66 @@ mod tests {
     }
 
     #[test]
+    fn incoming_tss_debug_trap_is_delivered_after_task_gate_error_code_push() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        let old_tss_base = 0x7000_0000;
+        let new_tss_base = 0x7000_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
+        cpu.memory.map_stack_region(old_tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(new_tss_base, 0x1000).unwrap();
+
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(new_tss_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(old_tss_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(old_tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let handler = 0x0040_3000u32;
+        let debug_gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &debug_gate).unwrap();
+        cpu.memory.write_slice(idt_base + 24, &[0, 0, 0x18, 0, 0, 0x85, 0, 0]).unwrap();
+
+        let mut new_tss = [0u8; TaskState32::BYTE_LEN];
+        new_tss[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        new_tss[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        new_tss[56..60].copy_from_slice(&0x7fff_ef00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            new_tss[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        new_tss[100] = 1; // TSS.T: request a task-switch debug trap.
+        new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
+        cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+
+        let return_eip = mapped.entrypoint_va;
+        cpu.deliver_software_interrupt(
+            &mut mapped, 3, return_eip, false, Some(0xdead_beef),
+        ).unwrap();
+        assert!(cpu.pending_task_debug_trap);
+        assert_eq!(cpu.state.eip, 0x0040_2000);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), 0xdead_beef);
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert!(!cpu.pending_task_debug_trap);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp + 12).unwrap(), 0xdead_beef);
+    }
+
+    #[test]
     fn task_gate_validation_reports_idt_and_target_tss_faults() {
         let mut malformed = image(&[0x90]);
         let mut malformed_cpu = Cpu::new(&malformed, 0x7fff_f000).unwrap();
