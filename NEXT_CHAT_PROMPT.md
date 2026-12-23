@@ -10410,3 +10410,16 @@ This batch continued implementation on `runtime/v0-bootstrap`. No Cargo command,
 - This handoff is to be updated again after this entry is committed; always fetch its latest SHA before editing.
 
 Guardrails unchanged: only `runtime/v0-bootstrap`; `main` untouched; no reset/rebase/force-push; every commit message ends in `[skip ci]`; no CI before 2027-01-01; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+### Additional Phase D batch — LOCK prefix and memory RMW validation — 2026-12-23
+
+- `4cbde8a5b596e6f1e529d5d8506ffb3f0ebf3612` — recognizes the LOCK prefix and validates its use on supported memory read-modify-write instructions.
+- Supported lockable families include memory-destination ALU operations, XCHG, NOT/NEG, FE/FF INC/DEC, CMPXCHG/XADD, and BTS/BTR/BTC (including immediate bit forms). LOCK on a register operand, a non-lockable opcode, a compare-only group extension, or together with REP raises typed #UD.
+- The instruction executes as one interpreter step, but this is not a guest-thread atomicity guarantee: guest threading/concurrent CPU execution is not implemented. Do not claim full SMP/LOCK bus semantics.
+- `51e02e412d04c2743404e68d60fe04fcccff18ea` — corrects the LOCK ADD regression's encoded effective address to match the mapped guest-memory fixture.
+- `be016c18ea08fa7d5e97bca165b0079e8376229c` — adds LOCK BTS memory coverage and rejects LOCK CMP.
+- `414bdbf213b67c1b10049b1eaa0cced0e2b2d058` — updates the README to record the supported LOCK-prefix validation and the absence of a guest-thread atomicity model.
+- These regressions are authored source and remain unexecuted.
+
+Latest fetched source revision after this batch: `runtime/src/cpu.rs` SHA `6592273e762df2b04f463a5de5d9973d0ab04b4e`; `runtime/README.md` SHA `b3e2ee56afde748ae060c71b522b19e02f6133b3`. Fetch the live branch before any subsequent edit.
