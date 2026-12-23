@@ -8837,3 +8837,22 @@ Fresh blob fingerprints:
 - `NEXT_CHAT_PROMPT.md` before this append: `27f7e9cd66f103dd65d17b11215afdd1577f1928`.
 
 Progress remains **54/86 (63%)**. No Rust formatter, compiler, test suite, release build, reference vectors, QEMU/Bochs differential run, or retail boot has been executed. Keep the project constraints: only `runtime/v0-bootstrap`; never modify `main`; preserve local changes/stashes; no reset/rebase/force-push; no CI before 2027-01-01; all commit messages end with `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## Incoming TSS CR3 PWT/PCD correction — 2026-12-23
+
+A final comparison against the CPU's existing MOV CR3 validation found a mismatch in `IncomingTaskState32::page_directory_base`: it rejected every nonzero low CR3 bit, incorrectly rejecting the architecturally valid PWT (bit 3) and PCD (bit 4) flags. Updated it to use the same 386 non-PAE reserved-bit mask as MOV CR3 (`cr3 & 0x0000_0fe7` must be zero) and preserve only the page-directory base plus PWT/PCD (`cr3 & 0xffff_f018`). Paging-disabled task loads still ignore the TSS CR3 field entirely.
+
+Updated the task model test to verify reserved low bits are rejected, PWT/PCD are accepted, and aligned CR3 remains accepted. README now records the rule.
+
+Commits:
+- `50df3defcf26231a3c0d60948ce9e24e40cb3208` — aligns incoming TSS CR3 validation with 386 CR3 semantics.
+- `61cbc10c1e647d7e603a3cafb6844bb5eed4facc` — documents PWT/PCD handling.
+
+Fresh blob fingerprints:
+- `runtime/src/cpu.rs`: `7fae70694a499576b49fd29abb78a41740da1fde`.
+- `runtime/src/task.rs`: `40eb992452f360599927eeca426ccf4ba83e3324`.
+- `runtime/README.md`: `c4afd9edfda28e96ac88cbac6813f63b905768f3`.
+- `NEXT_CHAT_PROMPT.md` before this append: `716ee82b95643f3b1feb992423fa65153f8b09df`.
+
+This remains uncompiled/unexecuted. Progress remains **54/86 (63%)**. Continue with task-switch I/O-map permission behavior only if the runtime gains IN/OUT instruction semantics; currently no IN/OUT opcodes are implemented, so do not claim I/O bitmap enforcement. Full DR0-DR3 breakpoint execution and complete DR6/DR7 semantics also remain out of scope. All branch/CI/local-work/retail-data guardrails remain unchanged.
