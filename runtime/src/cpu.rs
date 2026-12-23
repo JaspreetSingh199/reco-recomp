@@ -16085,7 +16085,7 @@ mod tests {
     fn far_indirect_call_and_jump_use_memory_pointer_and_transfer_code_segment() {
         for (opcode, extension, call) in [(0xffu8, 3u8, true), (0xff, 5, false)] {
             let mut bytes = vec![opcode, (extension << 3) | 0x05];
-            bytes.extend_from_slice(&0x7000u32.to_le_bytes());
+            bytes.extend_from_slice(&0x7fff_ee00u32.to_le_bytes());
             let mut mapped = image(&bytes);
             let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
             let gdt_base = 0x7fff_ec00;
@@ -16093,9 +16093,8 @@ mod tests {
             cpu.memory.write_slice(gdt_base + 8, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
             cpu.memory.write_slice(gdt_base + 16, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
             let target = mapped.entrypoint_va + 0x20;
-            cpu.memory.write_slice(0x7000, &target.to_le_bytes()).unwrap();
-            cpu.memory.write_slice(0x7004, &0x10u16.to_le_bytes()).unwrap();
-            cpu.memory.write_slice(target, &[0x90]).unwrap();
+            cpu.memory.write_slice(0x7fff_ee00, &target.to_le_bytes()).unwrap();
+            cpu.memory.write_slice(0x7fff_ee04, &0x10u16.to_le_bytes()).unwrap();
             let old_esp = cpu.state.esp;
             let return_eip = mapped.entrypoint_va + 6;
 
@@ -16115,7 +16114,7 @@ mod tests {
     #[test]
     fn far_indirect_16_bit_call_uses_16_bit_pointer_and_return_frame() {
         let mut mapped = image(&[
-            0x66, 0xff, 0x1d, 0x00, 0x70, 0x00, 0x00, // CALL FAR word ptr [0x7000]
+            0x66, 0xff, 0x1d, 0x00, 0xee, 0xff, 0x7f, // CALL FAR word ptr [0x7fff_ee00]
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let gdt_base = 0x7fff_ec00;
@@ -16123,9 +16122,8 @@ mod tests {
         cpu.memory.write_slice(gdt_base + 8, &[0xff,0xff,0,0,0,0x9a,0x8f,0]).unwrap();
         cpu.memory.write_slice(gdt_base + 16, &[0xff,0xff,0,0,0,0x9a,0x8f,0]).unwrap();
         let target = (mapped.entrypoint_va + 0x20) as u16;
-        cpu.memory.write_slice(0x7000, &target.to_le_bytes()).unwrap();
-        cpu.memory.write_slice(0x7002, &0x10u16.to_le_bytes()).unwrap();
-        cpu.memory.write_slice(u32::from(target), &[0x90]).unwrap();
+        cpu.memory.write_slice(0x7fff_ee00, &target.to_le_bytes()).unwrap();
+        cpu.memory.write_slice(0x7fff_ee02, &0x10u16.to_le_bytes()).unwrap();
         let old_esp = cpu.state.esp;
         let return_ip = mapped.entrypoint_va + 7;
 
