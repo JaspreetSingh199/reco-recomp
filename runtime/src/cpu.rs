@@ -10636,6 +10636,26 @@ mod tests {
     }
 
     #[test]
+    fn system_table_accesses_use_supervisor_page_permissions() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x4000).unwrap();
+        let linear = 0x0080_1234;
+        let pde = 0x1000 + ((linear >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((linear >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2003).unwrap();
+        cpu.memory.write_u32(pte, 0x3003).unwrap();
+        cpu.memory.write_u32(0x3234, 0x1234_5678).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        cpu.cs.selector = (cpu.cs.selector & !3) | 3;
+        assert_eq!(cpu.read_system_mem(&mut mapped, linear, 4).unwrap(), 0x1234_5678);
+        assert!(cpu.read_mem(&mut mapped, linear, 4).is_err());
+        assert_eq!(cpu.cr2, linear);
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b101)));
+    }
+
+    #[test]
     fn cross_page_guest_write_preflights_all_translations_before_mutation() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
