@@ -15845,6 +15845,19 @@ mod tests {
         assert_eq!(cpu.memory.read_u16(new_tss).unwrap(), 0x28);
         assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
         assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x83]);
+
+        // Execute NT IRET from the newly entered 16-bit task. The task gate
+        // must have created a backlink to the original 32-bit task, and IRET
+        // must unwind that nested task relationship.
+        cpu.state.eip = mapped.entrypoint_va;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.tr.selector, 0x28);
+        assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy32);
+        assert_eq!(cpu.cs.selector, 0x23);
+        assert_eq!(cpu.state.eflags & (1 << 14), 0);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x89]);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_u16(new_tss).unwrap(), 0x28);
     }
 
     #[test]
