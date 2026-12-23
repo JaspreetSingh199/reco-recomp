@@ -1276,19 +1276,33 @@ impl Cpu {
         if target_cpl < old_cpl {
             let (new_esp, new_ss_selector) = self.tss_privilege_stack(mapped, target_cpl)?;
             if new_ss_selector & 0xfffc == 0 {
+                self.pending_guest_fault = Some(GuestFault::InvalidTss(0));
                 return Err(format!("TSS supplied null SS{target_cpl} selector (#TS)"));
             }
+            let tss_ss_error = u32::from(new_ss_selector & 0xfffc);
             let (mut stack_descriptor, stack_address) =
-                self.read_selector_descriptor(new_ss_selector, mapped)?;
+                match self.read_selector_descriptor(new_ss_selector, mapped) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        if self.pending_guest_fault.is_none() {
+                            self.pending_guest_fault = Some(GuestFault::InvalidTss(tss_ss_error));
+                        }
+                        return Err(error);
+                    }
+                };
             if !stack_descriptor.present() {
+                self.pending_guest_fault = Some(GuestFault::StackSegment(tss_ss_error));
                 return Err(format!("TSS SS{target_cpl} segment not present (#SS)"));
             }
-            validate_segment_load(
+            if let Err(error) = validate_segment_load(
                 (new_ss_selector & !3) | u16::from(target_cpl),
                 stack_descriptor,
                 target_cpl,
                 SegmentLoadKind::Stack,
-            )?;
+            ) {
+                self.pending_guest_fault = Some(GuestFault::InvalidTss(tss_ss_error));
+                return Err(error);
+            }
             let new_ss_selector = (new_ss_selector & !3) | u16::from(target_cpl);
             let new_ss = SegmentCache {
                 selector: new_ss_selector,
@@ -3763,12 +3777,17 @@ impl Cpu {
             Err(error) => {
                 if let Some(fault) = self.pending_guest_fault.take() {
                     let fault_eip = self.state.eip;
-                    self.deliver_software_interrupt(
+                    if let Err(delivery) = self.deliver_software_interrupt(
                         mapped, fault.vector(), fault_eip, false, fault.error_code()
-                    ).map_err(|delivery| format!(
-                        "guest exception #{:02x} at {fault_eip:#010x} could not be delivered: {delivery}; original fault: {error}",
-                        fault.vector()
-                    ))?;
+                    ) {
+                        // Do not leak a second fault raised while trying to
+                        // deliver the first one into the next guest step.
+                        self.pending_guest_fault = None;
+                        return Err(format!(
+                            "guest exception #{:02x} at {fault_eip:#010x} could not be delivered: {delivery}; original fault: {error}",
+                            fault.vector()
+                        ));
+                    }
                     Ok(None)
                 } else {
                     Err(error)
