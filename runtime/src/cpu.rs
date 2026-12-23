@@ -11849,6 +11849,76 @@ mod tests {
     }
 
     #[test]
+    fn guest_fault_classes_follow_386_double_fault_pairing() {
+        assert!(GuestFault::requires_double_fault(
+            GuestFault::GeneralProtection(0),
+            GuestFault::StackSegment(0),
+        ));
+        assert!(GuestFault::requires_double_fault(
+            GuestFault::GeneralProtection(0),
+            GuestFault::PageFault(0),
+        ));
+        assert!(GuestFault::requires_double_fault(
+            GuestFault::PageFault(0),
+            GuestFault::GeneralProtection(0),
+        ));
+        assert!(GuestFault::requires_double_fault(
+            GuestFault::PageFault(0),
+            GuestFault::PageFault(0),
+        ));
+        assert!(!GuestFault::requires_double_fault(
+            GuestFault::DivideError,
+            GuestFault::GeneralProtection(0),
+        ));
+        assert!(!GuestFault::requires_double_fault(
+            GuestFault::InvalidOpcode,
+            GuestFault::PageFault(0),
+        ));
+        assert_eq!(GuestFault::DoubleFault.vector(), 8);
+        assert_eq!(GuestFault::DoubleFault.error_code(), Some(0));
+    }
+
+    #[test]
+    fn contributory_fault_during_gp_delivery_enters_double_fault_gate() {
+        let mut mapped = image(&[0x8e, 0xd8, 0x90, 0xcf]); // mov ds,ax; nop; iret
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 13 * 8 + 7 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        let target = mapped.entrypoint_va + 3;
+        let bad_gp_gate = [target as u8,(target>>8) as u8,0x08,0,1,0x8e,(target>>16) as u8,(target>>24) as u8];
+        let df_gate = [target as u8,(target>>8) as u8,0x08,0,0,0x8e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed00 + 13 * 8, &bad_gp_gate).unwrap();
+        cpu.memory.write_slice(0x7fff_ed00 + 8 * 8, &df_gate).unwrap();
+        cpu.state.eax = 0x10;
+        let old_esp = cpu.state.esp;
+        let old_eip = cpu.state.eip;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, target);
+        assert_eq!(cpu.state.esp, old_esp - 16);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), old_eip);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.pending_guest_fault, None);
+    }
+
+    #[test]
+    fn failed_double_fault_delivery_reports_triple_fault() {
+        let mut mapped = image(&[0x8e, 0xd8, 0x90, 0xcf]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 13 * 8 + 7 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        let target = mapped.entrypoint_va + 3;
+        let bad_gate = [target as u8,(target>>8) as u8,0x08,0,1,0x8e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed00 + 13 * 8, &bad_gate).unwrap();
+        cpu.memory.write_slice(0x7fff_ed00 + 8 * 8, &bad_gate).unwrap();
+        cpu.state.eax = 0x10;
+        assert!(cpu.step(&mut mapped).unwrap_err().contains("triple fault"));
+        assert_eq!(cpu.pending_guest_fault, None);
+    }
+
+    #[test]
     fn absent_idt_gate_raises_typed_np_with_idt_error_code() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
