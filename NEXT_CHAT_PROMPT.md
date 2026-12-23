@@ -10585,7 +10585,7 @@ Subjective source-implementation estimates only; not verified correctness:
 ### Latest fetched revisions
 
 - `runtime/src/cpu.rs`: `a0276398f7a3e575520c6ee6bf894346020846cd`
-- `runtime/README.md`: `bb18e9acff16b89ba810478fa646e9cd830477b8`
+- `runtime/README.md`: `d4a00b8db669dff142d5649b7528ae6a8bdc7456`
 - Fetch the live branch and current SHA before any further update.
 
 All guardrails remain unchanged: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit message ends in `[skip ci]`; no CI before 2027-01-01; retail executable/assets/saves and Wine prefix remain read-only.
