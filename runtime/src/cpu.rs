@@ -13319,18 +13319,60 @@ mod tests {
     }
 
     #[test]
-    fn valid_task_gate_is_decoded_and_stops_at_unimplemented_switch_boundary() {
+    fn valid_task_gate_switches_to_incoming_32_bit_task() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let old_tss_base = 0x7000_0000;
+        let new_tss_base = 0x7000_1000;
         cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
-        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
-        cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x89,0,0x7f]).unwrap();
-        cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        cpu.memory.map_stack_region(old_tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(new_tss_base, 0x1000).unwrap();
+
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(new_tss_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(old_tss_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(old_tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut new_tss = [0u8; TaskState32::BYTE_LEN];
+        for (offset, value) in [
+            (28, 0u32), (32, 0x0040_1234), (36, 0x0000_0202),
+            (40, 0x1111_1111), (44, 0x2222_2222), (48, 0x3333_3333),
+            (52, 0x4444_4444), (56, 0x7fff_ef00), (60, 0x5555_5555),
+            (64, 0x6666_6666), (68, 0x7777_7777),
+        ] {
+            new_tss[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            new_tss[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
+        cpu.memory.write_slice(0x7fff_ed18, &[0, 0, 0x18, 0, 0, 0x85, 0, 0]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+
         let return_eip = mapped.entrypoint_va;
-        let error = cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).unwrap_err();
-        assert!(error.contains("hardware task switching is not implemented"));
+        cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).unwrap();
         assert_eq!(cpu.pending_guest_fault, None);
-        assert_eq!(cpu.state.eip, return_eip);
+        assert_eq!(cpu.tr.selector, 0x18);
+        assert_eq!(cpu.state.eip, 0x0040_1234);
+        assert_eq!(cpu.state.eax, 0x1111_1111);
+        assert_ne!(cpu.state.eflags & (1 << 14), 0);
+        assert_ne!(cpu.cr0 & (1 << 3), 0);
+        assert_eq!(
+            u16::from_le_bytes(cpu.memory.read_slice(new_tss_base, 2).unwrap().try_into().unwrap()),
+            0x20
+        );
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x1d, 1).unwrap(), &[0x8b]);
+        assert!(cpu.cs.valid && cpu.ss.valid && cpu.ds.valid);
     }
 
     #[test]
