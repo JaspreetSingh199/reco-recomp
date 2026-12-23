@@ -8636,7 +8636,7 @@ impl Cpu {
                             let index = if second == 0xbc {
                                 source.trailing_zeros()
                             } else {
-                                bits - 1 - source.leading_zeros()
+                                31 - source.leading_zeros()
                             };
                             if operand_override {
                                 self.write_reg16(rm.reg_field, index as u16);
