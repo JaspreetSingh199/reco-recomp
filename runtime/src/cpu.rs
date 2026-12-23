@@ -15784,6 +15784,56 @@ mod tests {
     }
 
     #[test]
+    fn idt_task_gate_enters_16_bit_tss_and_pushes_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let idt_base = 0x7000_1000;
+        let old_tss = 0x7100_0000;
+        let new_tss = 0x7200_0000;
+        for base in [gdt_base, idt_base, old_tss, new_tss] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
+        let encode_tss = |base: u32, limit: u16, access: u8| [
+            limit as u8, (limit >> 8) as u8, base as u8, (base >> 8) as u8,
+            (base >> 16) as u8, access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x38];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0x8f, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0x8f, 0]);
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(old_tss, 0x67, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(new_tss, 0x2b, 0x81));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(old_tss, &[0; TaskState32::BYTE_LEN]).unwrap();
+        let mut incoming = [0u8; TaskState16::BYTE_LEN];
+        for (offset, value) in [
+            (14, 0x2345u16), (16, 0x0202), (18, 0x1111), (26, 0x6000),
+            (34, 0x10), (36, 0x08), (38, 0x10), (40, 0x10), (42, 0),
+        ] {
+            incoming[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        cpu.memory.write_slice(new_tss, &incoming).unwrap();
+        let task_gate = [0, 0, 0x30, 0, 0, 0x85, 0, 0];
+        cpu.memory.write_slice(idt_base + 3 * 8, &task_gate).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: old_tss, limit: 0x67,
+            kind: TssDescriptorKind::Busy32, valid: true,
+        };
+
+        cpu.deliver_software_interrupt(
+            &mut mapped, 3, mapped.entrypoint_va, false, Some(0xdead_beef),
+        ).unwrap();
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy16);
+        assert_eq!(cpu.state.eip, 0x2345);
+        assert_ne!(cpu.state.eflags & (1 << 14), 0);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0xdead_beef);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x83]);
+    }
+
+    #[test]
     fn task_gate_validation_reports_idt_and_target_tss_faults() {
         let mut malformed = image(&[0x90]);
         let mut malformed_cpu = Cpu::new(&malformed, 0x7fff_f000).unwrap();
