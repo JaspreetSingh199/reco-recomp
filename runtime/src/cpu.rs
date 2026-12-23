@@ -1825,6 +1825,12 @@ impl Cpu {
                 "cannot stage task state without a valid TR (#TS)",
             );
         }
+        if self.tr.kind != TssDescriptorKind::Busy32 {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)),
+                "32-bit task-switch save cannot serialize an active 16-bit TSS (#TS)",
+            );
+        }
         let descriptor = TssDescriptor {
             selector: self.tr.selector,
             base: self.tr.base,
@@ -16393,6 +16399,24 @@ mod tests {
         ).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x28)));
         assert_eq!(cpu.memory.read_slice(gdt_base + 0x28, 8).unwrap(), before);
+    }
+
+    #[test]
+    fn 32_bit_task_save_rejects_active_16_bit_tss_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; 44]).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: tss_base, limit: 0x2b,
+            kind: TssDescriptorKind::Busy16, valid: true,
+        };
+        let before = cpu.memory.read_slice(tss_base, 44).unwrap().to_vec();
+
+        assert!(cpu.save_current_task_state32(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+        assert_eq!(cpu.memory.read_slice(tss_base, 44).unwrap(), before);
     }
 
     #[test]
