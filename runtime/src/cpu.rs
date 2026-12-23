@@ -1069,6 +1069,7 @@ struct Cpu {
     debug_registers: [u32; 8],
     debug_access_active: bool,
     pending_data_debug_hits: u8,
+    io_ports: Vec<u8>,
     memory: GuestMemory,
     stack_words: Vec<u32>,
     pending_callbacks: Vec<PendingGuestCallbacks>,
@@ -1113,6 +1114,7 @@ impl Cpu {
             debug_registers: [0, 0, 0, 0, 0, 0, 0xffff_0ff0, 0x0000_0400],
             debug_access_active: false,
             pending_data_debug_hits: 0,
+            io_ports: vec![0; 0x1_0000],
             memory: GuestMemory::new(stack_top, command_line)?,
             stack_words: Vec::new(),
             pending_callbacks: Vec::new(),
@@ -5199,6 +5201,74 @@ impl Cpu {
         let fault_eip = self.state.eip;
         self.deliver_software_interrupt(mapped, 1, fault_eip, false, None)?;
         Ok(true)
+    }
+
+    fn check_io_permission32(
+        &mut self,
+        mapped: &mut MappedImage,
+        port: u16,
+        width: usize,
+    ) -> Result<(), String> {
+        let cpl = (self.cs.selector & 3) as u8;
+        let iopl = ((self.state.eflags >> 12) & 3) as u8;
+        let in_vm86 = self.state.eflags & (1 << 17) != 0;
+        if (!in_vm86 && cpl <= iopl) || (in_vm86 && iopl == 3) {
+            return Ok(());
+        }
+        if !self.tr.valid || self.tr.limit < 103 {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(0),
+                "I/O permission check requires a valid TSS I/O-map base (#GP(0))",
+            );
+        }
+        let iomap_address = self.tr.base.checked_add(102).ok_or_else(|| {
+            self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
+            "TSS I/O-map base address overflows (#GP(0))".to_string()
+        })?;
+        let iomap_base = self.read_system_mem(mapped, iomap_address, 2)? as u16;
+        let tss_limit_end = u64::from(self.tr.base) + u64::from(self.tr.limit);
+        for byte_index in 0..width {
+            let current_port = port.wrapping_add(byte_index as u16);
+            let bitmap_byte_offset = u32::from(iomap_base)
+                .checked_add(u32::from(current_port >> 3))
+                .ok_or_else(|| {
+                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
+                    "I/O permission bitmap offset overflows (#GP(0))".to_string()
+                })?;
+            let bitmap_address = self.tr.base.checked_add(bitmap_byte_offset).ok_or_else(|| {
+                self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
+                "I/O permission bitmap address overflows (#GP(0))".to_string()
+            })?;
+            if u64::from(bitmap_address) > tss_limit_end {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(0),
+                    "I/O permission bitmap extends beyond the TSS limit (#GP(0))",
+                );
+            }
+            let permissions = self.read_system_mem(mapped, bitmap_address, 1)? as u8;
+            if permissions & (1 << (current_port & 7)) != 0 {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(0),
+                    format!("I/O port {current_port:#06x} is denied by the TSS bitmap (#GP(0))"),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn read_io_port(&mut self, port: u16, width: usize) -> u32 {
+        let mut bytes = [0u8; 4];
+        for (index, byte) in bytes.iter_mut().take(width).enumerate() {
+            *byte = self.io_ports[usize::from(port.wrapping_add(index as u16))];
+        }
+        u32::from_le_bytes(bytes)
+    }
+
+    fn write_io_port(&mut self, port: u16, width: usize, value: u32) {
+        for (index, byte) in value.to_le_bytes().iter().take(width).enumerate() {
+            let address = usize::from(port.wrapping_add(index as u16));
+            self.io_ports[address] = *byte;
+        }
     }
 
     fn record_data_breakpoint_hits(&mut self, address: u32, width: usize, is_write: bool) {
