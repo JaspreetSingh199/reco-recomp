@@ -16,7 +16,7 @@ use super::{
 use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use super::task::{TaskGateDescriptor, TaskState32, TssDescriptor, TssDescriptorKind};
+use super::task::{IncomingTaskState32, TaskGateDescriptor, TaskState32, TssDescriptor, TssDescriptorKind};
 use std::{fs, path::Path};
 
 const STACK_SIZE: usize = 0x1_0000;
@@ -1278,6 +1278,22 @@ impl Cpu {
             }
         };
         TaskState32::from_slice(&bytes).map_err(|error| error.to_string())
+    }
+
+    /// Read and decode the incoming task image without changing CPU state.
+    /// Descriptor/selector validation and the architectural switch commit are
+    /// deliberately separate so callers can build a failure-atomic plan.
+    fn read_incoming_task_state32(
+        &mut self,
+        mapped: &mut MappedImage,
+        descriptor: TssDescriptor,
+    ) -> Result<IncomingTaskState32, String> {
+        let selector_error = u32::from(descriptor.selector & 0xfffc);
+        let task = self.read_task_state32(mapped, descriptor)?;
+        IncomingTaskState32::decode(&task).map_err(|error| {
+            self.pending_guest_fault = Some(GuestFault::InvalidTss(selector_error));
+            format!("{error} (#TS)")
+        })
     }
 
     fn write_task_state32(
@@ -13399,6 +13415,32 @@ mod tests {
         assert_eq!(cpu.memory.read_slice(0x3fc0, 64).unwrap(), &[0; 64]);
         assert_eq!(cpu.cr2, linear_base + 64);
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b010)));
+    }
+
+
+    #[test]
+    fn incoming_task_state_read_maps_invalid_cr3_to_typed_ts_without_cpu_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_u32(tss_base + 28, 0x1234_5001).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30,
+            base: tss_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Available32,
+        };
+        let before = cpu.state;
+        assert!(cpu.read_incoming_task_state32(&mut mapped, descriptor).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert_eq!(cpu.state.eip, before.eip);
+        assert_eq!(cpu.state.esp, before.esp);
+        assert_eq!(cpu.cr3, 0);
+        assert!(!cpu.tr.valid);
     }
 
     #[test]
