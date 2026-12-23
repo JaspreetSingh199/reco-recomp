@@ -1751,8 +1751,8 @@ impl Cpu {
     }
 
     fn read_rm16(
-        &self,
-        mapped: &MappedImage,
+        &mut self,
+        mapped: &mut MappedImage,
         rm: &DecodedRm,
         fs_override: bool,
     ) -> Result<u16, String> {
@@ -2019,8 +2019,8 @@ impl Cpu {
     }
 
     fn read_rm32(
-        &self,
-        mapped: &MappedImage,
+        &mut self,
+        mapped: &mut MappedImage,
         rm: &DecodedRm,
         fs_override: bool,
     ) -> Result<u32, String> {
@@ -2047,8 +2047,8 @@ impl Cpu {
     }
 
     fn read_rm8(
-        &self,
-        mapped: &MappedImage,
+        &mut self,
+        mapped: &mut MappedImage,
         rm: &DecodedRm,
         fs_override: bool,
     ) -> Result<u8, String> {
