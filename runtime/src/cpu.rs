@@ -1649,6 +1649,100 @@ impl Cpu {
     /// only outgoing-context checks and stages the outgoing TSS image; it
     /// deliberately does not read the incoming TSS or mutate architectural
     /// state, because incoming-state faults occur after the switch commit.
+    fn try_task_switch_selector(
+        &mut self,
+        mapped: &mut MappedImage,
+        selector: u16,
+        reason: TaskSwitchReason,
+        return_eip: u32,
+    ) -> Result<bool, String> {
+        let selector_error = u32::from(selector & 0xfffc);
+        let (descriptor, address) = match self.read_selector_descriptor(selector, mapped) {
+            Ok(value) => value,
+            Err(error) => {
+                if self.pending_guest_fault.is_none() && error.contains("#GP") {
+                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(selector_error));
+                }
+                return Err(error);
+            }
+        };
+        if descriptor.is_code_or_data() {
+            return Ok(false);
+        }
+        let target_tss = if descriptor.access & 0x0f == 0x05 {
+            let low = self.read_system_mem(mapped, address, 4)?.to_le_bytes();
+            let high = self.read_system_mem(mapped, address + 4, 4)?.to_le_bytes();
+            let bytes = [low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3]];
+            let gate = TaskGateDescriptor::decode(bytes).map_err(|error| {
+                self.pending_guest_fault = Some(GuestFault::GeneralProtection(selector_error));
+                format!("malformed task gate descriptor: {error} (#GP)")
+            })?;
+            let cpl = (self.cs.selector & 3) as u8;
+            let rpl = (selector & 3) as u8;
+            if cpl.max(rpl) > gate.dpl {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(selector_error),
+                    "task gate DPL check failed for far transfer (#GP)",
+                );
+            }
+            if !gate.present {
+                return self.raise_guest_fault(
+                    GuestFault::SegmentNotPresent(selector_error),
+                    "far task gate is not present (#NP)",
+                );
+            }
+            let target_error = u32::from(gate.selector & 0xfffc);
+            if gate.selector & 0xfffc == 0 || gate.selector & 4 != 0 {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(target_error),
+                    "far task gate must reference a non-null GDT TSS selector (#GP)",
+                );
+            }
+            let (target_descriptor, _) = match self.read_selector_descriptor(gate.selector, mapped) {
+                Ok(value) => value,
+                Err(error) => {
+                    if self.pending_guest_fault.is_none() {
+                        self.pending_guest_fault = Some(GuestFault::GeneralProtection(target_error));
+                    }
+                    return Err(error);
+                }
+            };
+            TssDescriptor::from_fields(
+                gate.selector,
+                target_descriptor.base,
+                target_descriptor.effective_limit,
+                target_descriptor.access,
+            ).map_err(|error| {
+                self.pending_guest_fault = Some(GuestFault::GeneralProtection(target_error));
+                format!("far task gate target is not a TSS descriptor: {error} (#GP)")
+            })?
+        } else if matches!(descriptor.access & 0x0f, 0x01 | 0x03 | 0x09 | 0x0b) {
+            let tss = TssDescriptor::from_fields(
+                selector, descriptor.base, descriptor.effective_limit, descriptor.access,
+            ).map_err(|error| {
+                self.pending_guest_fault = Some(GuestFault::GeneralProtection(selector_error));
+                format!("far task selector is not a TSS descriptor: {error} (#GP)")
+            })?;
+            let cpl = (self.cs.selector & 3) as u8;
+            let rpl = (selector & 3) as u8;
+            if cpl.max(rpl) > tss.dpl {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(selector_error),
+                    "TSS descriptor DPL check failed for far transfer (#GP)",
+                );
+            }
+            tss
+        } else {
+            return Ok(false);
+        };
+
+        let plan = self.prepare_task_switch32(mapped, target_tss, reason, return_eip)?;
+        self.commit_task_switch_metadata(mapped, &plan)?;
+        self.load_incoming_task_state32(mapped, &plan)?;
+        self.check_incoming_task_eip()?;
+        Ok(true)
+    }
+
     fn prepare_task_switch32(
         &mut self,
         mapped: &mut MappedImage,
@@ -5915,6 +6009,14 @@ impl Cpu {
                     let selector = self.fetch_u16(mapped, next + 4)?;
                     (offset, selector, next + 6)
                 };
+                let reason = if opcode == 0x9a {
+                    TaskSwitchReason::Call
+                } else {
+                    TaskSwitchReason::Jump
+                };
+                if self.try_task_switch_selector(mapped, selector, reason, end)? {
+                    return Ok(());
+                }
                 let target_cache = self.resolve_code_segment(selector, mapped)?;
                 let target = self.check_segment_access(target_cache, target_offset, 1, false, true, false)?;
                 if opcode == 0x9a {
