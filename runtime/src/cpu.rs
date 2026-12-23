@@ -10578,6 +10578,22 @@ mod tests {
     }
 
     #[test]
+    fn paging_translation_is_used_for_non_identity_instruction_fetch() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        let linear = 0x0080_1234;
+        let pde = 0x1000 + ((linear >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((linear >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2007).unwrap();
+        cpu.memory.write_u32(pte, 0x0040_1007).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        cpu.state.eip = linear;
+        assert_eq!(cpu.fetch_u8(&mut mapped, linear).unwrap(), 0x90);
+    }
+
+    #[test]
     fn ring3_interrupt_gate_switches_to_tss_ring0_stack_atomically() {
         let mut mapped = image(&[0xcc, 0x90, 0xcf]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
