@@ -9633,3 +9633,48 @@ The regression builds two non-PAE page directories that identity-map the GDT/TSS
 Commit: `d1221e9ecadd8e8f49ad8cdc56def32eeba7eeb3` — `test: verify task switch changes paging context [skip ci]`.
 
 Source-only and intentionally unexecuted. This supplements existing CR3 field-load and paging-disabled tests with an observable translation-context assertion.
+
+
+## Phase A/B implementation batch checkpoint — 2026-12-23
+
+This batch added four focused CPU regressions and recorded each in this handoff:
+
+1. `08cc589616c8c92c489dcdbe1cdaa016937fd156` — NT-IRET backlink validation: null, LDT, not-present busy TSS, wrong descriptor class, and available-not-busy TSS; exact #TS/#NP faults and no outgoing TSS mutation.
+2. `c5941cd9c879d5fc4be266d14adc3f33679352f6` — task-switch busy/present fault precedence for CALL/JMP/INT/NT-IRET; exact #GP/#TS/#NP and no outgoing TSS save.
+3. `c7306c3e6320a086d0a3f7485eeabf877b8edd58` — ring-3 interrupt entry through a Busy16 TSS SP0/SS0 pair, 32-bit privilege frame, and IRET restoration.
+4. `6edbb499637e553dc65eba98620196f3a5730f01` — real paged guest load from an absent page, automatic #PF delivery through IDT vector 14, CR2, error code and saved fault EIP.
+5. `d1221e9ecadd8e8f49ad8cdc56def32eeba7eeb3` — observable CR3 task-switch test: same linear page resolves to different physical pages before and after incoming TSS load.
+
+The corresponding handoff-only commits are:
+- `81aacd5951128ba8505ee1c216ca9dfd482dbd59` — A2 backlink validation note.
+- `fe39edb18b16dc7f918a0bed0625a9b1f9567b97` — A3 fault-precedence note and source inventory.
+- `ec722a09a17ff821da599d6fe03e66bbf15afd2e` — A4 16-bit TSS privilege-stack note.
+- `d4c6a3463aa97a2b668416e879a45fa07f72ab11` — B5 end-to-end page-fault note.
+- `696fb2674494b700ec87d7f9281b2e0afd45ea49` — B6 observable CR3 note.
+
+### Current Phase A/B status — source audit only
+
+**Phase A**
+- A1: 16-bit TSS inclusive minimum limit corrected; exact-boundary and short-limit regressions exist.
+- A2: backlink selector/type/presence cases now have exact fault/no-mutation coverage.
+- A3: busy/present precedence now has transfer-reason coverage.
+- A4: 16-bit TSS SP0/SS0 is exercised through an actual ring-3 to ring-0 interrupt transition and IRET.
+- A5: mixed-width 16/32-bit switching and several partial-load/short-limit/page-fault boundaries have existing tests. Remaining work is a systematic mixed-width failure matrix, not the basic switch paths.
+- A6: CALL/JMP/INT/IRET backlink and BUSY-bit transitions have existing source coverage; remaining work is edge-case review.
+- A7: incoming TSS.T debug trap after task-gate error-code push is covered; remaining work is side-effect/order verification for debug registers and VM86 interactions.
+
+**Phase B**
+- B1: 386 reserved-bit checks exist for PDE/PTE and 4 MiB PDE formats.
+- B2: PDE/PTE U/S and R/W permission combination checks exist.
+- B3: CR0.WP supervisor-write behaviour exists.
+- B4: PDE/PTE accessed and dirty updates exist.
+- B5: added real memory-fault-to-IDT #PF regression.
+- B6: added observable new-CR3 page translation after task switch.
+- B7: cross-page scalar read and preflighted write paths already have regressions; broaden width/fault-boundary coverage if further audit identifies a gap.
+- PSE 4 MiB pages are implemented and tested; PAE is intentionally unsupported.
+
+**Validation is still deferred.** No Cargo fmt/check/test/build was run and no CI was triggered. All newly added tests are source-only until the planned DeepSeek validation pass. Current source scan finds 306 CPU test functions (textual count only; not evidence they compile or pass).
+
+The branch compare against baseline `9ca3ccd6277e58540a8019e5d863726accca5019` reports `runtime/v0-bootstrap` ahead by 15 commits and behind by 0. Changes remain limited to `runtime/src/cpu.rs`, `runtime/src/task.rs`, `runtime/README.md`, and `NEXT_CHAT_PROMPT.md`. Do not touch `main`; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends `[skip ci]`; keep the retail executable/assets/saves and Wine prefix read-only.
+
+Next work: finish the A5 mixed-width failure matrix and A6/A7 edge audits, then broaden B7 access-width coverage. After the implementation freeze, hand the branch to free DeepSeek for `cargo fmt --check`, `cargo check --all-targets`, `cargo test --all-targets`, and `cargo build --release`, fixing issues from that run.
