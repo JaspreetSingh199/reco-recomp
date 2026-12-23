@@ -6184,6 +6184,70 @@ impl Cpu {
                 }
                 self.state.eip = next;
             }
+            0x27 | 0x2f => {
+                // DAA/DAS: adjust the packed-BCD value in AL after ADD/SUB.
+                let old_al = self.state.eax as u8;
+                let old_cf = self.state.eflags & FLAG_CF != 0;
+                let old_af = self.state.eflags & FLAG_AF != 0;
+                let low_adjust = (old_al & 0x0f) > 9 || old_af;
+                let high_adjust = old_al > 0x99 || old_cf;
+                let mut al = old_al;
+                if low_adjust {
+                    al = if opcode == 0x27 { al.wrapping_add(6) } else { al.wrapping_sub(6) };
+                }
+                if high_adjust {
+                    al = if opcode == 0x27 { al.wrapping_add(0x60) } else { al.wrapping_sub(0x60) };
+                }
+                self.state.eax = (self.state.eax & !0xff) | u32::from(al);
+                let mut flags = self.state.eflags & !(FLAG_CF | FLAG_AF | FLAG_PF | FLAG_ZF | FLAG_SF);
+                if high_adjust { flags |= FLAG_CF; }
+                if low_adjust { flags |= FLAG_AF; }
+                flags |= Self::result_flags(u32::from(al), 8) & (FLAG_PF | FLAG_ZF | FLAG_SF);
+                self.state.eflags = flags;
+                self.state.eip = next;
+            }
+            0x37 | 0x3f => {
+                // AAA/AAS adjust AX after unpacked-BCD arithmetic.
+                let al = self.state.eax as u8;
+                let adjust = (al & 0x0f) > 9 || self.state.eflags & FLAG_AF != 0;
+                let ax = self.state.eax as u16;
+                let adjusted = if adjust {
+                    if opcode == 0x37 { ax.wrapping_add(0x0106) } else { ax.wrapping_sub(0x0106) }
+                } else {
+                    ax
+                };
+                let al = (adjusted as u8) & 0x0f;
+                self.state.eax = (self.state.eax & 0xffff_0000) | (adjusted & 0xff00) | u16::from(al) as u32;
+                self.state.eflags &= !(FLAG_CF | FLAG_AF);
+                if adjust { self.state.eflags |= FLAG_CF | FLAG_AF; }
+                self.state.eip = next;
+            }
+            0xd4 | 0xd5 => {
+                // AAM/AAD use the encoded radix; radix zero on AAM raises #DE.
+                let radix = self.fetch_u8(mapped, next)?;
+                if opcode == 0xd4 {
+                    if radix == 0 {
+                        self.pending_guest_fault = Some(GuestFault::DivideError);
+                        return Err(format!("AAM radix zero raised #DE at {start:#010x}"));
+                    }
+                    let al = self.state.eax as u8;
+                    let quotient = al / radix;
+                    let remainder = al % radix;
+                    self.state.eax = (self.state.eax & 0xffff_0000)
+                        | (u32::from(quotient) << 8)
+                        | u32::from(remainder);
+                    let flags = Self::result_flags(u32::from(remainder), 8);
+                    self.state.eflags = (self.state.eflags & !(FLAG_PF | FLAG_ZF | FLAG_SF)) | flags;
+                } else {
+                    let ax = self.state.eax as u16;
+                    let value = ((u32::from((ax >> 8) as u8) * u32::from(radix))
+                        + u32::from(ax as u8)) as u8;
+                    self.state.eax = (self.state.eax & 0xffff_0000) | u32::from(value);
+                    let flags = Self::result_flags(u32::from(value), 8);
+                    self.state.eflags = (self.state.eflags & !(FLAG_PF | FLAG_ZF | FLAG_SF)) | flags;
+                }
+                self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+            }
             0x06 | 0x0e | 0x16 | 0x1e => {
                 // PUSH ES, CS, SS, DS.
                 let selector = match opcode {
@@ -12845,6 +12909,59 @@ mod tests {
         assert!(error.contains("segment limit violation"));
         cpu.state.esp = 0x80;
         assert!(cpu.pop16().is_err());
+    }
+
+    #[test]
+    fn decimal_adjust_instructions_update_accumulator_and_documented_flags() {
+        let mut mapped = image(&[
+            0x27,       // DAA
+            0x2f,       // DAS
+            0x37,       // AAA
+            0x3f,       // AAS
+            0xd4, 0x0a, // AAM 10
+            0xd5, 0x0a, // AAD 10
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+
+        cpu.state.eax = 0x0000_0009;
+        cpu.state.eflags = 0x202;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax as u8, 0x09);
+        assert_eq!(cpu.state.eflags & FLAG_AF, 0);
+        assert_eq!(cpu.state.eflags & FLAG_CF, 0);
+
+        cpu.state.eax = 0x0000_0010;
+        cpu.state.eflags = 0x202 | FLAG_AF;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax as u8, 0x0a);
+        assert_eq!(cpu.state.eflags & FLAG_AF, FLAG_AF);
+
+        cpu.state.eax = 0x0000_000a;
+        cpu.state.eflags = 0x202;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax as u16, 0x0100);
+        assert_eq!(cpu.state.eflags & (FLAG_AF | FLAG_CF), FLAG_AF | FLAG_CF);
+
+        cpu.state.eax = 0x0000_0100;
+        cpu.state.eflags = 0x202 | FLAG_AF;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax as u16, 0x00fa);
+
+        cpu.state.eax = 0x0000_0063;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax as u16, 0x0909);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax as u16, 0x0063);
+        assert_eq!(cpu.state.eip, 8);
+    }
+
+    #[test]
+    fn aam_zero_radix_raises_guest_divide_error() {
+        let mut mapped = image(&[0xd4, 0x00]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::DivideError));
+        assert_eq!(cpu.state.eip, 0);
     }
 
     #[test]
