@@ -62,9 +62,9 @@ pub(crate) fn translate<M: PhysicalMemory>(
     if directory_entry & 1 == 0 {
         return Err(PageFault { linear, error_code: error });
     }
-    // This implementation supports 4 KiB pages only. A PS entry is not
-    // reinterpreted as a PTE; report a reserved-bit page fault.
-    if directory_entry & (1 << 7) != 0 {
+    // In this 80386 profile PDE bits 6 and 8 are reserved. A PS entry
+    // is also rejected because 4 MiB pages are not implemented.
+    if directory_entry & ((1 << 6) | (1 << 7) | (1 << 8)) != 0 {
         return Err(PageFault { linear, error_code: error | 1 | (1 << 3) });
     }
 
@@ -82,6 +82,10 @@ pub(crate) fn translate<M: PhysicalMemory>(
         .map_err(|_| PageFault { linear, error_code: error })?;
     if table_entry & 1 == 0 {
         return Err(PageFault { linear, error_code: error });
+    }
+    // PTE bits 7 and 8 are reserved in the 80386 paging format.
+    if table_entry & ((1 << 7) | (1 << 8)) != 0 {
+        return Err(PageFault { linear, error_code: error | 1 | (1 << 3) });
     }
 
     if table_entry & (1 << 5) == 0 {
@@ -191,6 +195,32 @@ mod tests {
         ram.0.insert(pde_address, 0x2087);
         assert_eq!(translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
             Err(PageFault { linear, error_code: 0b1001 }));
+    }
+
+    #[test]
+    fn reserved_386_pde_and_pte_bits_raise_rsvd_page_faults() {
+        let (mut ram, context, linear) = mapped_ram(0x6, 0x6);
+        let pde_address = context.cr3 + ((linear >> 22) & 0x3ff) * 4;
+        let pte_address = 0x2000 + ((linear >> 12) & 0x3ff) * 4;
+
+        ram.0.insert(pde_address, 0x2047); // Reserved PDE bit 6.
+        assert_eq!(
+            translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
+            Err(PageFault { linear, error_code: 0b1001 })
+        );
+
+        ram.0.insert(pde_address, 0x2007);
+        ram.0.insert(pte_address, 0x9087); // Reserved PTE bit 7.
+        assert_eq!(
+            translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
+            Err(PageFault { linear, error_code: 0b1001 })
+        );
+
+        ram.0.insert(pte_address, 0x9107); // Reserved PTE bit 8.
+        assert_eq!(
+            translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
+            Err(PageFault { linear, error_code: 0b1001 })
+        );
     }
 
     #[test]
