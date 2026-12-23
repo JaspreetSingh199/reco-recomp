@@ -162,6 +162,7 @@ The runtime now has a first integrated 32-bit task-switch path:
 - IDT task-gate delivery performs a nested task switch, including the incoming TSS busy transition, TR/CR0.TS update, backlink write, incoming register/segment restore, and exception error-code push onto the new task stack when supplied.
 - Far immediate CALL/JMP through a 32-bit TSS descriptor or task gate are recognized.
 - Far indirect `FF /3` CALL and `FF /5` JMP through a memory far pointer are recognized for task descriptors/task gates.
+- The far-indirect implementation is decoded under the architectural one-byte `FF` opcode group (not the `0F FE/FF` extended-opcode map); `FE /0` and `FE /1` remain byte INC/DEC, while unsupported `0F FE/FF` forms fail closed.
 - NT IRET reads the current TSS backlink, validates the busy 32-bit target TSS, restores that task, clears the abandoned task's busy state and saved NT bit, and preserves the backlink task's busy state.
 - Task-switch reason effects distinguish CALL, JMP, interrupt/exception task gates, and NT IRET.
 - Outgoing TSS state is staged with the post-instruction EIP and committed through the paging-aware cross-page write path.
