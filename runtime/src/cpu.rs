@@ -18432,4 +18432,28 @@ mod tests {
         assert_eq!(cpu.cr0, old_cr0);
         assert_eq!(cpu.tr, old_tr);
     }
+
+    #[test]
+    fn cross_page_dword_write_is_atomic_when_wp_rejects_second_page() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x4000).unwrap();
+        let linear = 0x0080_0ffe;
+        let pde = 0x1000 + ((linear >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((linear >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2007).unwrap();
+        cpu.memory.write_u32(pte, 0x3007).unwrap();
+        // Present, supervisor-visible, read-only second page.
+        cpu.memory.write_u32(pte + 4, 0x4005).unwrap();
+        cpu.memory.write_slice(0x3ffe, &[0x11, 0x22]).unwrap();
+        cpu.memory.write_slice(0x4000, &[0x33, 0x44]).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= (1 << 31) | (1 << 16); // PG + WP.
+
+        assert!(cpu.write_linear_bytes(&mut mapped, linear, &[0xaa, 0xbb, 0xcc, 0xdd]).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b011)));
+        assert_eq!(cpu.cr2, linear + 2);
+        assert_eq!(cpu.memory.read_slice(0x3ffe, 2).unwrap(), &[0x11, 0x22]);
+        assert_eq!(cpu.memory.read_slice(0x4000, 2).unwrap(), &[0x33, 0x44]);
+    }
 }
