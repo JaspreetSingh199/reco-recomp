@@ -1446,6 +1446,41 @@ impl Cpu {
         Ok(())
     }
 
+    fn push_guest_call_frame(
+        &mut self,
+        mapped: &mut MappedImage,
+        arguments: &[u32],
+    ) -> Result<(), String> {
+        let argument_bytes = u32::try_from(arguments.len())
+            .ok()
+            .and_then(|count| count.checked_mul(4))
+            .ok_or("guest callback argument frame overflow")?;
+        let frame_bytes = 4u32.checked_add(argument_bytes)
+            .ok_or("guest callback frame overflow")?;
+        let new_esp = self.state.esp.checked_sub(frame_bytes)
+            .ok_or("guest stack underflow")?;
+        let linear = self.ss.check(
+            new_esp,
+            usize::try_from(frame_bytes).map_err(|_| "guest callback frame too large")?,
+            true,
+            false,
+        )?;
+        let mut frame = Vec::with_capacity(frame_bytes as usize);
+        frame.extend_from_slice(&GUEST_CALL_RETURN_SENTINEL.to_le_bytes());
+        for argument in arguments {
+            frame.extend_from_slice(&argument.to_le_bytes());
+        }
+        // The entire callback frame is translated and preflighted before ESP
+        // or any stack byte is committed.
+        self.write_linear_bytes(mapped, linear, &frame)?;
+        self.state.esp = new_esp;
+        for argument in arguments.iter().rev() {
+            self.stack_words.push(*argument);
+        }
+        self.stack_words.push(GUEST_CALL_RETURN_SENTINEL);
+        Ok(())
+    }
+
     fn pop32_mapped(&mut self, mapped: &mut MappedImage) -> Result<u32, String> {
         let linear = self.ss.check(self.state.esp, 4, false, false)?;
         let value = self.read_mem(mapped, linear, 4)?;
@@ -1582,35 +1617,7 @@ impl Cpu {
         self.validate_executable_va(mapped, target)?;
         let instruction_address = self.state.eip;
         let esp_before = self.state.esp;
-        let stack_needed = 4u32
-            .checked_add(
-                u32::try_from(arguments.len())
-                    .ok()
-                    .and_then(|count| count.checked_mul(4))
-                    .ok_or("pending guest callback stack size overflow")?,
-            )
-            .ok_or("pending guest callback stack size overflow")?;
-        let sentinel_esp = self
-            .state
-            .esp
-            .checked_sub(stack_needed)
-            .ok_or("guest stack underflow")?;
-        if GuestMemory::region_offset(
-            sentinel_esp,
-            self.memory.stack_base,
-            self.memory.stack.len(),
-            stack_needed as usize,
-        )
-        .is_none()
-        {
-            return Err(format!(
-                "guest stack cannot hold runtime call frame at {sentinel_esp:#010x}"
-            ));
-        }
-        for argument in arguments.iter().rev() {
-            self.push_mapped(mapped, *argument)?;
-        }
-        self.push_mapped(mapped, GUEST_CALL_RETURN_SENTINEL)?;
+        self.push_guest_call_frame(mapped, arguments)?;
         self.state.eip = target;
         self.trace_control_transfer(
             "pending_guest_call",
@@ -2941,31 +2948,7 @@ impl Cpu {
         if !scheduled_callbacks.is_empty() {
             let (first_target, first_arguments) = scheduled_callbacks[0].clone();
             self.validate_executable_va(mapped, first_target)?;
-            let stack_needed = 4u32
-                .checked_add(
-                    u32::try_from(first_arguments.len())
-                        .ok()
-                        .and_then(|count| count.checked_mul(4))
-                        .ok_or("guest callback stack size overflow")?,
-                )
-                .ok_or("guest callback stack size overflow")?;
-            let sentinel_esp = self
-                .state
-                .esp
-                .checked_sub(stack_needed)
-                .ok_or("guest stack underflow")?;
-            if GuestMemory::region_offset(
-                sentinel_esp,
-                self.memory.stack_base,
-                self.memory.stack.len(),
-                stack_needed as usize,
-            )
-            .is_none()
-            {
-                return Err(format!(
-                    "guest stack cannot hold runtime call frame at {sentinel_esp:#010x}"
-                ));
-            }
+            self.push_guest_call_frame(mapped, &first_arguments)?;
             self.pending_callbacks.push(PendingGuestCallbacks {
                 return_address,
                 cleanup_bytes,
@@ -2974,10 +2957,6 @@ impl Cpu {
                 final_eax,
                 window_creation: None,
             });
-            for argument in first_arguments.iter().rev() {
-                self.push_mapped(mapped, *argument)?;
-            }
-            self.push_mapped(mapped, GUEST_CALL_RETURN_SENTINEL)?;
             self.state.eip = first_target;
             return Ok(());
         }
