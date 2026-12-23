@@ -5104,21 +5104,24 @@ impl Cpu {
                             let value = self.read_reg32(rm.rm_reg);
                             match rm.reg_field {
                                 0 => {
-                                    // Paging cannot be enabled unless protected mode is
-                                    // enabled. This runtime has no page-table walker yet,
-                                    // so reject PG transitions rather than silently
-                                    // claiming to run with paging semantics.
                                     if value & (1 << 31) != 0 && value & 1 == 0 {
+                                        self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
                                         return Err(format!("MOV CR0 would set PG while PE is clear (#GP) at {start:#010x}"));
-                                    }
-                                    if (value ^ self.cr0) & (1 << 31) != 0 {
-                                        return Err(format!("MOV CR0 paging transition requires an unimplemented page-table walker at {start:#010x}"));
                                     }
                                     self.cr0 = value;
                                 }
                                 2 => self.cr2 = value,
-                                3 => self.cr3 = value,
-                                4 => self.cr4 = value,
+                                3 => self.cr3 = value & 0xffff_fff8,
+                                4 => {
+                                    // PAE and PSE are not advertised by this 80386
+                                    // execution profile; do not accept a mode the walker
+                                    // cannot faithfully interpret.
+                                    if value & ((1 << 4) | (1 << 5)) != 0 {
+                                        self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
+                                        return Err(format!("unsupported CR4 paging feature at {start:#010x}"));
+                                    }
+                                    self.cr4 = value;
+                                }
                                 index => return Err(format!("unsupported control register CR{index} at {start:#010x}")),
                             }
                         }
@@ -10402,14 +10405,13 @@ mod tests {
     }
 
     #[test]
-    fn mov_cr0_rejects_unimplemented_paging_transition() {
+    fn mov_cr0_can_enable_paging_after_protected_mode() {
         let mut mapped = image(&[0x0f, 0x22, 0xc0]); // mov cr0, eax
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.cr0 &= !(1 << 31);
+        assert_eq!(cpu.cr0 & (1 << 31), 0);
         cpu.state.eax = cpu.cr0 | (1 << 31);
-        let before = cpu.cr0;
-        assert!(cpu.step(&mut mapped).unwrap_err().contains("page-table walker"));
-        assert_eq!(cpu.cr0, before);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_ne!(cpu.cr0 & (1 << 31), 0);
     }
 
     #[test]
