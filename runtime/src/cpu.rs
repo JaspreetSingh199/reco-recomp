@@ -518,8 +518,11 @@ impl SegmentCache {
         } else if last > self.descriptor.effective_limit {
             return Err(if stack { GuestFault::StackSegment(0) } else { GuestFault::GeneralProtection(0) });
         }
-        self.descriptor.base.checked_add(offset)
-            .ok_or(if stack { GuestFault::StackSegment(0) } else { GuestFault::GeneralProtection(0) })
+        let linear = self.descriptor.base.checked_add(offset)
+            .ok_or(if stack { GuestFault::StackSegment(0) } else { GuestFault::GeneralProtection(0) })?;
+        self.descriptor.base.checked_add(last)
+            .ok_or(if stack { GuestFault::StackSegment(0) } else { GuestFault::GeneralProtection(0) })?;
+        Ok(linear)
     }
 }
 
@@ -11705,6 +11708,13 @@ mod tests {
         assert_eq!(
             execute_only_code.check_guest(0, 1, false, false, false),
             Err(GuestFault::GeneralProtection(0x08))
+        );
+
+        let mut wrapping_segment = SegmentCache::flat_data(0x10);
+        wrapping_segment.descriptor.base = 0xffff_fff0;
+        assert_eq!(
+            wrapping_segment.check_guest(0x0c, 8, false, false, false),
+            Err(GuestFault::GeneralProtection(0))
         );
     }
 
