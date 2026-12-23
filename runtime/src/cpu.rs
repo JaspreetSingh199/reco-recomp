@@ -1859,6 +1859,9 @@ impl Cpu {
             let chunk = (width - offset).min(page_remaining);
             let physical = self.translate_linear(mapped, linear, false, execute)?;
             if self.memory.contains(physical, chunk) {
+                if execute {
+                    return Err(format!("guest RAM page at physical {physical:#010x} is not executable"));
+                }
                 output.extend_from_slice(self.memory.read_slice(physical, chunk)?);
             } else if execute {
                 output.extend_from_slice(mapped.read_executable_va(physical, chunk)?);
