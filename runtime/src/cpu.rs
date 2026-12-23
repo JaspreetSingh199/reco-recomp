@@ -10740,6 +10740,21 @@ mod tests {
     }
 
     #[test]
+    fn mov_cr3_preserves_cache_bits_and_rejects_reserved_bits() {
+        let mut mapped = image(&[0x0f, 0x22, 0xd8]); // mov cr3, eax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5018; // page-directory base plus PWT/PCD
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cr3, 0x1234_5018);
+
+        let mut mapped = image(&[0x0f, 0x22, 0xd8]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5020; // reserved CR3 bit 5
+        assert!(cpu.step(&mut mapped).unwrap_err().contains("reserved CR3 bits"));
+        assert_eq!(cpu.cr3, 0);
+    }
+
+    #[test]
     fn mov_cr0_rejects_paging_without_protected_mode() {
         let mut mapped = image(&[0x0f, 0x22, 0xc0]); // mov cr0, eax
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
