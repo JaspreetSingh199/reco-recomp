@@ -27,6 +27,17 @@ pub(crate) trait PhysicalMemory {
     fn write_u32(&mut self, physical: u32, value: u32) -> Result<(), String>;
 }
 
+/// Validate and normalize a 32-bit non-PAE page-directory base.
+///
+/// Bits 3 and 4 are the PWT/PCD cache controls. The other low twelve bits
+/// are reserved in this execution profile and must be zero.
+pub(crate) fn page_directory_base(cr3: u32) -> Result<u32, &'static str> {
+    if cr3 & 0x0000_0fe7 != 0 {
+        return Err("CR3 has reserved low bits set");
+    }
+    Ok(cr3 & 0xffff_f018)
+}
+
 /// Translate a linear address through 32-bit non-PAE paging, including
 /// ordinary 4 KiB pages and CR4.PSE 4 MiB pages.
 ///
