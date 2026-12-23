@@ -2268,6 +2268,127 @@ impl Cpu {
         Ok(descriptor)
     }
 
+    fn read_incoming_task_state16(
+        &mut self,
+        mapped: &mut MappedImage,
+        descriptor: TssDescriptor,
+        reason: TaskSwitchReason,
+    ) -> Result<IncomingTaskState16, String> {
+        let selector_error = u32::from(descriptor.selector & 0xfffc);
+        if descriptor.kind != TssDescriptorKind::Busy16 {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(selector_error),
+                "incoming 16-bit TSS must be busy after task-switch commit (#TS)",
+            );
+        }
+        if !descriptor.present {
+            return self.raise_guest_fault(
+                GuestFault::SegmentNotPresent(selector_error),
+                "incoming 16-bit TSS is not present (#NP)",
+            );
+        }
+        if descriptor.limit < (TaskState16::BYTE_LEN - 1) as u32 {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(selector_error),
+                "incoming 16-bit TSS limit is shorter than 44 bytes (#TS)",
+            );
+        }
+        let mut task = IncomingTaskState16 {
+            backlink: 0, ip: 0, flags: 2, ax: 0, cx: 0, dx: 0, bx: 0,
+            sp: 0, bp: 0, si: 0, di: 0, es: 0, cs: 0, ss: 0, ds: 0, ldtr: 0,
+        };
+        task.ip = self.read_incoming_tss_u16(mapped, descriptor, 14)?;
+        self.state.eip = u32::from(task.ip);
+        task.flags = self.read_incoming_tss_u16(mapped, descriptor, 16)?;
+        self.state.eflags = Self::incoming_task_eflags(u32::from(task.flags), reason) | 0x2;
+        task.ax = self.read_incoming_tss_u16(mapped, descriptor, 18)?;
+        self.state.eax = u32::from(task.ax);
+        task.cx = self.read_incoming_tss_u16(mapped, descriptor, 20)?;
+        self.state.ecx = u32::from(task.cx);
+        task.dx = self.read_incoming_tss_u16(mapped, descriptor, 22)?;
+        self.state.edx = u32::from(task.dx);
+        task.bx = self.read_incoming_tss_u16(mapped, descriptor, 24)?;
+        self.state.ebx = u32::from(task.bx);
+        task.sp = self.read_incoming_tss_u16(mapped, descriptor, 26)?;
+        self.state.esp = u32::from(task.sp);
+        task.bp = self.read_incoming_tss_u16(mapped, descriptor, 28)?;
+        self.state.ebp = u32::from(task.bp);
+        task.si = self.read_incoming_tss_u16(mapped, descriptor, 30)?;
+        self.state.esi = u32::from(task.si);
+        task.di = self.read_incoming_tss_u16(mapped, descriptor, 32)?;
+        self.state.edi = u32::from(task.di);
+
+        let invalid_cache = |selector| SegmentCache {
+            selector,
+            descriptor: SegmentDescriptor::decode([0; 8]),
+            valid: false,
+        };
+        task.es = self.read_incoming_tss_u16(mapped, descriptor, 34)?;
+        self.es = invalid_cache(task.es);
+        task.cs = self.read_incoming_tss_u16(mapped, descriptor, 36)?;
+        self.cs = invalid_cache(task.cs);
+        self.cs_base = 0;
+        task.ss = self.read_incoming_tss_u16(mapped, descriptor, 38)?;
+        self.ss = invalid_cache(task.ss);
+        task.ds = self.read_incoming_tss_u16(mapped, descriptor, 40)?;
+        self.ds = invalid_cache(task.ds);
+        self.fs = invalid_cache(0);
+        self.gs = invalid_cache(0);
+        self.state.fs_base = 0;
+        task.ldtr = self.read_incoming_tss_u16(mapped, descriptor, 42)?;
+        self.ldtr = LocalDescriptorTableRegister {
+            selector: task.ldtr,
+            ..LocalDescriptorTableRegister::default()
+        };
+        Ok(task)
+    }
+
+    fn load_incoming_task_state16(
+        &mut self,
+        mapped: &mut MappedImage,
+        plan: &TaskSwitchPlan32,
+    ) -> Result<(), String> {
+        let incoming_descriptor = TssDescriptor {
+            kind: TssDescriptorKind::Busy16,
+            ..plan.incoming_descriptor
+        };
+        let task = self.read_incoming_task_state16(mapped, incoming_descriptor, plan.reason)?;
+        let protected_task = IncomingTaskState32 {
+            backlink: task.backlink,
+            cr3: 0,
+            eip: u32::from(task.ip),
+            eflags: u32::from(task.flags),
+            eax: u32::from(task.ax),
+            ecx: u32::from(task.cx),
+            edx: u32::from(task.dx),
+            ebx: u32::from(task.bx),
+            esp: u32::from(task.sp),
+            ebp: u32::from(task.bp),
+            esi: u32::from(task.si),
+            edi: u32::from(task.di),
+            es: task.es,
+            cs: task.cs,
+            ss: task.ss,
+            ds: task.ds,
+            fs: 0,
+            gs: 0,
+            ldtr: task.ldtr,
+            debug_trap: false,
+            iomap_base: 0xffff,
+        };
+        let segments = self.validate_incoming_task_segments(mapped, protected_task)?;
+        self.ldtr = segments.ldtr;
+        self.es = segments.es;
+        self.cs = segments.cs;
+        self.ss = segments.ss;
+        self.ds = segments.ds;
+        self.fs = segments.fs;
+        self.gs = segments.gs;
+        self.cs_base = segments.cs.descriptor.base;
+        self.state.fs_base = 0;
+        Ok(())
+    }
+
     /// Load the incoming task after metadata commit. Faults from this phase
     /// are raised with the incoming TR/CR3/state context, matching the 80386
     /// task-switch boundary.
@@ -2276,6 +2397,9 @@ impl Cpu {
         mapped: &mut MappedImage,
         plan: &TaskSwitchPlan32,
     ) -> Result<(), String> {
+        if matches!(plan.incoming_descriptor.kind, TssDescriptorKind::Available16 | TssDescriptorKind::Busy16) {
+            return self.load_incoming_task_state16(mapped, plan);
+        }
         let incoming_descriptor = TssDescriptor {
             kind: TssDescriptorKind::Busy32,
             ..plan.incoming_descriptor
