@@ -1540,16 +1540,10 @@ impl Cpu {
         descriptor: TssDescriptor,
     ) -> Result<IncomingTaskState32, String> {
         let selector_error = u32::from(descriptor.selector & 0xfffc);
-        if descriptor.kind == TssDescriptorKind::Busy32 {
-            return self.raise_guest_fault(
-                GuestFault::GeneralProtection(u32::from(descriptor.selector & 0xfffc)),
-                "incoming task TSS is already busy (#GP)",
-            );
-        }
-        if descriptor.kind != TssDescriptorKind::Available32 {
+        if descriptor.kind != TssDescriptorKind::Busy32 {
             return self.raise_guest_fault(
                 GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)),
-                "incoming task requires a 32-bit TSS descriptor (#TS)",
+                "incoming TSS must be busy after task-switch commit (#TS)",
             );
         }
         let task = self.read_task_state32(mapped, descriptor)?;
@@ -1784,6 +1778,24 @@ impl Cpu {
         }
         descriptor.kind = new_kind;
         Ok(descriptor)
+    }
+
+    fn commit_task_switch_metadata(
+        &mut self,
+        mapped: &mut MappedImage,
+        plan: &TaskSwitchPlan32,
+    ) -> Result<(), String> {
+        self.commit_outgoing_task_state32(mapped, plan)?;
+        self.commit_task_switch_busy_states(mapped, plan)?;
+        self.tr = TaskRegister {
+            selector: plan.incoming_descriptor.selector,
+            base: plan.incoming_descriptor.base,
+            limit: plan.incoming_descriptor.limit,
+            valid: true,
+        };
+        self.cr0 |= 1 << 3; // CR0.TS: task switched.
+        self.commit_task_switch_backlink(mapped, plan)?;
+        Ok(())
     }
 
     fn commit_task_switch_backlink(
@@ -13858,6 +13870,42 @@ mod tests {
 
 
 
+
+    #[test]
+    fn task_switch_metadata_commit_saves_old_task_and_installs_new_tr_and_ts() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x8b, 0, 0]);
+        gdt[0x30..0x38].copy_from_slice(&[0x67, 0, 0, 0, 0, 0x89, 0, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(incoming_base, &[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        let incoming = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.tr.base, incoming_base);
+        assert!(cpu.tr.valid);
+        assert_ne!(cpu.cr0 & (1 << 3), 0);
+        assert_eq!(cpu.memory.read_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(
+            u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
+            0x28
+        );
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x8b]);
+    }
+
     #[test]
     fn task_switch_backlink_is_written_only_for_call_and_interrupt_reasons() {
         for (reason, expected) in [
@@ -14228,15 +14276,15 @@ mod tests {
 
 
     #[test]
-    fn incoming_busy_task_tss_is_rejected_with_general_protection() {
+    fn incoming_task_state_read_requires_busy_descriptor_after_commit() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let descriptor = TssDescriptor {
             selector: 0x30, base: 0x7000_0000, limit: 0x67,
-            dpl: 0, present: true, kind: TssDescriptorKind::Busy32,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
         };
         assert!(cpu.read_incoming_task_state32(&mut mapped, descriptor).is_err());
-        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x30)));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
         assert!(!cpu.tr.valid);
     }
 
