@@ -15193,6 +15193,61 @@ mod tests {
 
 
     #[test]
+    fn invalid_incoming_ldtr_faults_after_new_task_registers_are_loaded() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[32..36].copy_from_slice(&0x0040_2345u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[40..44].copy_from_slice(&0x1122_3344u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x7200_0f00u32.to_le_bytes());
+        for (offset, selector) in [
+            (72, 0x10u16), (76, 0x08), (80, 0x10),
+            (84, 0x10), (88, 0x10), (92, 0x10), (96, 0x1c),
+        ] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x20, base: outgoing_base, limit: 0x67, valid: true,
+        };
+
+        let target = TssDescriptor::from_fields(0x18, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert!(cpu.load_incoming_task_state32(&mut mapped, &plan).is_err());
+
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x1c)));
+        assert_eq!(cpu.tr.selector, 0x18);
+        assert_eq!(cpu.state.eip, 0x0040_2345);
+        assert_eq!(cpu.state.eax, 0x1122_3344);
+        assert_eq!(cpu.ldtr.selector, 0x1c);
+        assert!(!cpu.ldtr.valid);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert!(!cpu.cs.valid);
+    }
+
+    #[test]
     fn incoming_task_segment_validation_reports_missing_ldt_as_invalid_tss() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
