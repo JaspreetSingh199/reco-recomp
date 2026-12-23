@@ -11674,6 +11674,33 @@ mod tests {
     }
 
     #[test]
+    fn data_segment_not_present_faults_as_np_on_memory_operand() {
+        let mut mapped = image(&[0x8b,0x03]); // mov eax,[ebx]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.ds = SegmentCache {
+            selector: 0x18,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0x12,0xcf,0]),
+            valid: true,
+        };
+        cpu.state.ebx = 0x7fff_ee00;
+        cpu.state.eax = 0xfeed_beef;
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x18)));
+        assert_eq!(cpu.state.eax, 0xfeed_beef);
+    }
+
+    #[test]
+    fn instruction_fetch_segment_limit_faults_as_gp_zero() {
+        let mut mapped = image(&[0xb8,0x78,0x56,0x34,0x12]); // mov eax,12345678h
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs.descriptor.effective_limit = 2;
+        cpu.state.eax = 0xfeed_beef;
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+        assert_eq!(cpu.state.eax, 0xfeed_beef);
+    }
+
+    #[test]
     fn push_stack_limit_violation_raises_typed_ss_without_committing_esp() {
         let mut mapped = image(&[0x50]); // push eax
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
