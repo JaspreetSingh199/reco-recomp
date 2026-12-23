@@ -16180,7 +16180,7 @@ mod tests {
     }
 
     #[test]
-    fn 16_bit_iret_returns_to_outer_privilege_and_restores_sp_ss() {
+    fn iret16_returns_to_outer_privilege_and_restores_sp_ss() {
         let mut mapped = image(&[0x66, 0xcf]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x27 };
@@ -16240,6 +16240,24 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.ebx, 0x3333_4444);
         assert_eq!(cpu.gs.selector, 0x10);
+    }
+
+    #[test]
+    fn lss_nonpresent_stack_selector_faults_before_destination_commit() {
+        let mut mapped = image(&[0x0f, 0xb2, 0x05, 0x00, 0xe0, 0xfe, 0x7f]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x17 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        // Writable ring-0 data descriptor with P=0.
+        cpu.memory.write_slice(0x7fff_ec10, &[0xff,0xff,0,0,0,0x12,0xcf,0]).unwrap();
+        cpu.memory.write_u32(0x7fff_ee00, 0x1234_5678).unwrap();
+        cpu.memory.write_slice(0x7fff_ee04, &0x10u16.to_le_bytes()).unwrap();
+        cpu.state.eax = 0xdead_beef;
+        let old_ss = cpu.ss;
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x10)));
+        assert_eq!(cpu.state.eax, 0xdead_beef);
+        assert_eq!(cpu.ss, old_ss);
     }
 
     #[test]
