@@ -8594,3 +8594,34 @@ Fresh reads after the correction confirm:
 - `NEXT_CHAT_PROMPT.md` before this fingerprint append: `bbf987d636e676db995f1321fd053e340737df82`.
 
 The older “Latest source/doc checkpoint” hashes in the historical integrated-task-switch section are intentionally retained as historical snapshots; use these newer fingerprints only as the post-audit state, and always fetch current files before another edit.
+
+
+## Far indirect task-transfer decoder correction — 2026-12-23
+
+A deeper audit found that the previous far-indirect implementation had been placed in the `0F FE/FF` extended-opcode decoder instead of the architectural one-byte `FE/FF` groups. That would not execute retail `FF /3` or `FF /5` instructions correctly, and it incorrectly associated byte INC/DEC and the near indirect group with extended opcodes.
+
+### Changes made
+
+- Moved the existing `FF` group implementation into the top-level one-byte opcode dispatch.
+- Added task-switch handling for memory far pointers in `FF /3` (far CALL) and `FF /5` (far JMP), routing task descriptors/task gates through `try_task_switch_selector`.
+- Moved byte INC/DEC `FE /0` and `FE /1` to the real one-byte `FE` group.
+- Removed the incorrect `0F FE/FF` interpretations; those extended-opcode forms now fail closed as unsupported rather than accidentally executing group-4/group-5 behavior.
+- Added `far_indirect_call_and_jump_to_tss_descriptors_switch_tasks`, covering both nested CALL and non-nested JMP, backlink/NT state, BUSY transitions, and saved post-instruction EIP.
+- Updated `runtime/README.md` to record the corrected opcode-map boundary.
+
+### Commits
+
+- `3fb378e3a1fe11eed3b7affb09977b36c45cb4c0` — corrects opcode dispatch and adds far-indirect task-switch execution tests.
+- `bc4bcb1930b0f613521755e8610492b2668a660d` — documents the corrected opcode map.
+
+### Verification and remaining caution
+
+This was a source-level correction based on the x86 opcode map. The new test has **not** been run; no Rust formatting, compilation, all-target tests, release build, reference vectors, independent emulator comparison, or retail boot is claimed. In particular, inspect the moved `FF` group against existing indirect-call/provider dispatch behavior and compile the resulting match arm locally before treating this correction as validated. Add a regression test that `0F FE` no longer enters the task-transfer path if useful.
+
+Current freshly fetched blob fingerprints at the time of this handoff append:
+- `runtime/src/cpu.rs`: `9b46db717e336a6058a618bda8b166821b2df77e`.
+- `runtime/src/task.rs`: `72f7f57dae8b8d233ce5c0be960239a5de018a80`.
+- `runtime/README.md`: `921583ebb7273e1cca13beebdcfeadc0fdc759f6`.
+- `NEXT_CHAT_PROMPT.md` before this append: `7d5599c10cd0efba54929a832050c795ad9a8f11`.
+
+Tracked progress remains **54/86 (63%)**. Continue only on `runtime/v0-bootstrap`; never modify `main`; preserve local changes/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit message must end in `[skip ci]`; keep retail executable/assets/saves and Wine prefix read-only.
