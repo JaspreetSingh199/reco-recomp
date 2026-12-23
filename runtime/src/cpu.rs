@@ -10817,6 +10817,24 @@ mod tests {
     }
 
     #[test]
+    fn scalar_guest_read_spans_two_translated_pages() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x4000).unwrap();
+        let linear = 0x0080_0fff;
+        let pde = 0x1000 + ((linear >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((linear >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2007).unwrap();
+        cpu.memory.write_u32(pte, 0x3007).unwrap();
+        cpu.memory.write_u32(pte + 4, 0x4007).unwrap();
+        cpu.memory.write_slice(0x3fff, &[0xaa]).unwrap();
+        cpu.memory.write_slice(0x4000, &[0xbb]).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        assert_eq!(cpu.read_mem(&mut mapped, linear, 2).unwrap(), 0xbbaa);
+    }
+
+    #[test]
     fn cross_page_guest_write_preflights_all_translations_before_mutation() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
