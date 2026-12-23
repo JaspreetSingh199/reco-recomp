@@ -7525,14 +7525,6 @@ impl Cpu {
             0x9b => {
                 self.state.eip = next;
             }
-            0xfc => {
-                self.state.eflags &= !(1 << 10);
-                self.state.eip = next;
-            }
-            0xfd => {
-                self.state.eflags |= 1 << 10;
-                self.state.eip = next;
-            }
             0xd8..=0xdf => {
                 // x87 instructions raise #NM when CR0.EM or CR0.TS is set.
                 // The current bootstrap runtime surfaces architectural faults
