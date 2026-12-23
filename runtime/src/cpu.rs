@@ -1189,11 +1189,11 @@ impl Cpu {
                 .ok_or("privilege-transition stack underflow (#SS)")?;
             let linear = new_ss.check(new_stack_offset, frame_bytes, true, false)?;
             let mut frame = Vec::with_capacity(frame_bytes);
-            for value in [u32::from(old_ss), old_esp, old_flags, u32::from(old_cs), return_eip] {
-                frame.extend_from_slice(&value.to_le_bytes());
-            }
             if let Some(code) = error_code {
                 frame.extend_from_slice(&code.to_le_bytes());
+            }
+            for value in [return_eip, u32::from(old_cs), old_flags, old_esp, u32::from(old_ss)] {
+                frame.extend_from_slice(&value.to_le_bytes());
             }
             if self.memory.contains(linear, frame_bytes) {
                 // One contiguous write makes the frame atomic with respect to
@@ -1214,11 +1214,11 @@ impl Cpu {
                 .ok_or("interrupt stack underflow (#SS)")?;
             let linear = self.ss.check(new_stack_offset, frame_bytes, true, false)?;
             let mut frame = Vec::with_capacity(frame_bytes);
-            for value in [old_flags, u32::from(old_cs), return_eip] {
-                frame.extend_from_slice(&value.to_le_bytes());
-            }
             if let Some(code) = error_code {
                 frame.extend_from_slice(&code.to_le_bytes());
+            }
+            for value in [return_eip, u32::from(old_cs), old_flags] {
+                frame.extend_from_slice(&value.to_le_bytes());
             }
             if self.memory.contains(linear, frame_bytes) {
                 self.memory.write_slice(linear, &frame)?;
@@ -10301,11 +10301,16 @@ mod tests {
         assert_eq!(cpu.ss.selector, 0x10);
         assert_eq!(cpu.state.eip, target);
         assert_eq!(cpu.state.esp, ring0_stack + 0x4000 - 20);
-        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0x23);
-        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), old_esp);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), return_eip);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x1b);
         assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), old_flags);
-        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 12).unwrap(), 0x1b);
-        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 16).unwrap(), return_eip);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 12).unwrap(), old_esp);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 16).unwrap(), 0x23);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cs.selector, 0x1b);
+        assert_eq!(cpu.ss.selector, 0x23);
+        assert_eq!(cpu.state.eip, return_eip);
+        assert_eq!(cpu.state.esp, old_esp);
     }
 
     #[test]
