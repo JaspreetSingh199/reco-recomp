@@ -9407,3 +9407,24 @@ Fresh blob fingerprints:
 - `NEXT_CHAT_PROMPT.md` before this append: `f70af1278ce7d4e8978662315063ee583d343960`.
 
 Progress remains **54/86 (63%)**; no validation checkpoint is credited before the planned DeepSeek run. Only `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## Small task 2 — indirect far CALL/JMP into a 16-bit TSS — 2026-12-23
+
+Added `far_indirect_call_and_jump_from_32_bit_task_switch_into_16_bit_tss`, covering both `FF /3` and `FF /5` memory far-pointer task transfers from a 32-bit task into an available 16-bit TSS. The test asserts incoming Busy16 TR/state, correct 16-bit register load, CALL backlink preservation of outgoing selector versus JMP backlink preservation, outgoing BUSY retained for nested CALL versus cleared for JMP, incoming BUSY set, and outgoing post-instruction EIP saved.
+
+The initial test body had a redundant expected-access assertion; a follow-up cleanup reduced the tuple to one explicit expected outgoing descriptor access byte and one assertion. No behavioral change in that cleanup.
+
+Commits:
+- `aaeefc0cd1b87069a1f3ea327f23c13974e03d13` — adds indirect far task transfer coverage for 16-bit TSS.
+- `b619b46266ea136f16a831b5749cd9c3b2742709` — simplifies expected BUSY/access assertions.
+
+Both tests remain source-only and unexecuted, per the deferred DeepSeek Cargo-validation plan. This closes the direct/indirect far CALL/JMP source-coverage gap for 16-bit TSS task targets. Next small task: exercise an IDT 16-bit task-gate CALL followed by NT IRET back to the 32-bit backlink task in one integrated round trip, then add the inverse 32-to-16 IRET coverage if needed.
+
+Fresh blob fingerprints:
+- `runtime/src/cpu.rs`: `b6ae7d542f814bcb2d5bf7c522a33bbb3a0921cf`.
+- `runtime/src/task.rs`: `79c3843a383f0b364d5b7f25d59931ab3b399ba5`.
+- `runtime/README.md`: `752b761b4a461c565be7b548f3229653ef4cb692`.
+- `NEXT_CHAT_PROMPT.md` before this append: `0897ecd39f9a4ea18ee6456ae06a73b773bb4499`.
+
+Progress remains **54/86 (63%)**; no test/compile/format/build/vector checkpoint credited before planned DeepSeek validation. Continue only on `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
