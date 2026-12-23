@@ -18677,6 +18677,39 @@ mod tests {
     }
 
     #[test]
+    fn nt_iret_backlink_page_fault_precedes_outgoing_tss_save() {
+        let mut mapped = image(&[0xcf]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
+        // Map the page directory and the first eight identity pages. The
+        // current TSS starts on the deliberately absent ninth page.
+        cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+        for page in 0u32..8 {
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
+        }
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        cpu.tr = TaskRegister {
+            selector: 0x28,
+            base: 0x8000,
+            limit: (TaskState32::BYTE_LEN - 1) as u32,
+            kind: TssDescriptorKind::Busy32,
+            valid: true,
+        };
+        cpu.state.eip = 0x1234;
+        cpu.state.eflags |= 1 << 14; // NT selects nested-task IRET.
+        let old_state = cpu.state;
+        let old_tr = cpu.tr;
+
+        assert!(cpu.task_return_iret(&mut mapped, 0x1235).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, 0x8000);
+        assert_eq!(cpu.state, old_state);
+        assert_eq!(cpu.tr, old_tr);
+        assert_eq!(cpu.cr0 & (1 << 3), 0);
+    }
+
+    #[test]
     fn nt_iret_outgoing_busy_mismatch_faults_before_return_task_commit() {
         let mut mapped = image(&[0xcf]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
