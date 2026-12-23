@@ -18594,4 +18594,85 @@ mod tests {
         assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), 0x08);
         assert_eq!(cpu.pending_guest_fault, None);
     }
+
+    #[test]
+    fn vm86_task_debug_trap_enters_ring_zero_with_full_vm86_frame() {
+        let mut mapped = image(&[0x90, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_tss = 0x7100_0000;
+        let incoming_tss = 0x7200_0000;
+        let ring0_stack = 0x7300_0000;
+        for base in [gdt_base, outgoing_tss, incoming_tss, ring0_stack] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        let mut gdt = [0u8; 0x38];
+        gdt[8..16].copy_from_slice(&[0xff,0xff,0,0,0,0x9a,0xcf,0]);
+        gdt[16..24].copy_from_slice(&[0xff,0xff,0,0,0,0x92,0xcf,0]);
+        gdt[0x28..0x30].copy_from_slice(&[0x67,0,0,0,0,0x89,0,0]); // incoming Available32
+        gdt[0x30..0x38].copy_from_slice(&[0x67,0,0,0,0,0x8b,0,0]); // outgoing Busy32
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_tss, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let handler = mapped.entrypoint_va + 1;
+        let debug_gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0,
+            0, 0x8e, (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(0x7fff_ed08, &debug_gate).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[4..8].copy_from_slice(&(ring0_stack + 0x1000).to_le_bytes()); // ESP0
+        incoming[8..10].copy_from_slice(&0x10u16.to_le_bytes()); // SS0
+        incoming[32..36].copy_from_slice(&0x1234u32.to_le_bytes()); // EIP
+        incoming[36..40].copy_from_slice(&((1 << 17) | 0x202u32).to_le_bytes()); // VM + IF
+        incoming[56..60].copy_from_slice(&0x0100u32.to_le_bytes()); // VM86 ESP
+        for (offset, selector) in [
+            (72, 0x4000u16), (76, 0x1234), (80, 0x2000),
+            (84, 0x3000), (88, 0x5000), (92, 0x6000),
+        ] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[100..102].copy_from_slice(&1u16.to_le_bytes()); // TSS.T
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_tss, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x30, base: outgoing_tss, limit: 0x67,
+            kind: TssDescriptorKind::Busy32, valid: true,
+        };
+
+        let target = TssDescriptor::from_fields(0x28, incoming_tss, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch(
+            &mut mapped, target, TaskSwitchReason::Jump, 0x0040_1005,
+        ).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        cpu.load_incoming_task_state(&mut mapped, &plan).unwrap();
+        cpu.check_incoming_task_eip().unwrap();
+
+        assert_ne!(cpu.state.eflags & (1 << 17), 0);
+        assert!(cpu.pending_task_debug_trap);
+        assert_ne!(cpu.debug_registers[6] & (1 << 15), 0);
+        let vm86_flags = cpu.state.eflags;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert!(!cpu.pending_task_debug_trap);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.current_cpl(), 0);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.ss.selector, 0x10);
+        assert_eq!(cpu.state.esp, ring0_stack + 0x1000 - 36);
+        assert_eq!(cpu.state.eflags & (1 << 17), 0);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0x1234);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x1234);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), vm86_flags);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 12).unwrap(), 0x0100);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 16).unwrap(), 0x2000);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 20).unwrap(), 0x4000);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 24).unwrap(), 0x3000);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 28).unwrap(), 0x5000);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 32).unwrap(), 0x6000);
+        assert_ne!(cpu.debug_registers[6] & (1 << 15), 0); // DR6.BT survives delivery.
+    }
 }
