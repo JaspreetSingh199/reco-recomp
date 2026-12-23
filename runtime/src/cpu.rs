@@ -18383,4 +18383,53 @@ mod tests {
         assert_ne!(cpu.debug_registers[7] & (1 << 13), 0); // GD preserved.
         assert_ne!(cpu.debug_registers[7] & 0x0001_0000, 0); // RW/LEN preserved.
     }
+
+    #[test]
+    fn mixed_width_incoming_16_bit_tss_page_fault_follows_outgoing_save() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        // Map the first page of linear 0x0080_0000 only.
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap();
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+
+        let outgoing_tss = 0x0080_0000;
+        cpu.memory.write_slice(0x3000, &[0xa5; 0x1000]).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28,
+            base: outgoing_tss,
+            limit: TaskState16::MIN_LIMIT,
+            kind: TssDescriptorKind::Busy16,
+            valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        cpu.state.esp = 0x0000_4567;
+        let incoming = TssDescriptor {
+            selector: 0x30,
+            base: outgoing_tss + 0x0ff0,
+            limit: TaskState16::MIN_LIMIT,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Available16,
+        };
+        let old_state = cpu.state;
+        let old_cr0 = cpu.cr0;
+        let old_tr = cpu.tr;
+
+        let plan = cpu.prepare_task_switch(
+            &mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005,
+        ).unwrap();
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, incoming.base + 16);
+        assert_eq!(cpu.memory.read_u16(0x3000 + 14).unwrap(), 0x1005);
+        assert_eq!(cpu.memory.read_u16(0x3000 + 18).unwrap(), 0x5678);
+        assert_eq!(cpu.memory.read_u16(0x3000 + 26).unwrap(), 0x4567);
+        assert_eq!(cpu.state, old_state);
+        assert_eq!(cpu.cr0, old_cr0);
+        assert_eq!(cpu.tr, old_tr);
+    }
 }
