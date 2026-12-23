@@ -6184,6 +6184,38 @@ impl Cpu {
                 }
                 self.state.eip = next;
             }
+            0x06 | 0x0e | 0x16 | 0x1e => {
+                // PUSH ES, CS, SS, DS.
+                let selector = match opcode {
+                    0x06 => self.es.selector,
+                    0x0e => self.cs.selector,
+                    0x16 => self.ss.selector,
+                    0x1e => self.ds.selector,
+                    _ => unreachable!(),
+                };
+                if operand_override {
+                    self.push16_mapped(mapped, selector)?;
+                } else {
+                    self.push_mapped(mapped, u32::from(selector))?;
+                }
+                self.state.eip = next;
+            }
+            0x07 | 0x17 | 0x1f => {
+                // POP ES, SS, DS. CS has no POP encoding.
+                let selector = if operand_override {
+                    self.pop16_mapped(mapped)?
+                } else {
+                    self.pop32_mapped(mapped)? as u16
+                };
+                let segment = match opcode {
+                    0x07 => 0,
+                    0x17 => 2,
+                    0x1f => 3,
+                    _ => unreachable!(),
+                };
+                self.load_segment(segment, selector, mapped)?;
+                self.state.eip = next;
+            }
             0x40..=0x47 => {
                 if operand_override {
                     self.inc_dec16(opcode - 0x40, false);
@@ -12813,6 +12845,39 @@ mod tests {
         assert!(error.contains("segment limit violation"));
         cpu.state.esp = 0x80;
         assert!(cpu.pop16().is_err());
+    }
+
+    #[test]
+    fn legacy_segment_push_pop_supports_operand_size_and_ss_load() {
+        let mut mapped = image(&[
+            0x06,             // push es (dword)
+            0x07,             // pop es (dword)
+            0x66, 0x16,       // push ss (word)
+            0x66, 0x17,       // pop ss (word)
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let data_descriptor = [0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0];
+        cpu.memory.write_slice(gdt_base + 0x10, &data_descriptor).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.es.selector = 0x10;
+        cpu.ss.selector = 0x10;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.esp, original_esp - 4);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0x10);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.es.selector, 0x10);
+        assert_eq!(cpu.state.esp, original_esp);
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.esp, original_esp - 2);
+        assert_eq!(cpu.memory.read_u16(cpu.state.esp).unwrap(), 0x10);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.ss.selector, 0x10);
+        assert_eq!(cpu.state.esp, original_esp);
+        assert_eq!(cpu.state.eip, 6);
     }
 
     #[test]
