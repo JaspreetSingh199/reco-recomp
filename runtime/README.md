@@ -153,3 +153,8 @@ cargo run --manifest-path runtime/Cargo.toml -- diff-run runtime/tests/reference
 The reference_vectors.tsv corpus records 13 expected state transitions and exception outcomes. The x86_arithmetic vectors in x86_reference_vectors.tsv record nine additional vectors, including carry/borrow, parity, zero, signed overflow, and explicit initial EFLAGS. Both corpora are hand-derived from Intel 80386 Programmer's Reference Manual semantics; they are not yet outputs captured from an independent emulator. The runner and fixtures are reproducible, but independent QEMU/Bochs differential validation remains a separate task.
 
 The latest vector-parser changes reject non-ASCII/odd-length instruction encodings before byte slicing and compare ESP using architectural 32-bit wrap semantics. Tests have been added but not executed in the current environment. The historical CI result above predates these CPU changes and must not be treated as validation of this revision.
+
+
+## Task-gate boundary
+
+The runtime now decodes 32-bit task-gate descriptors and validates their reserved fields, software-interrupt DPL, presence, and target GDT TSS descriptor kind/presence. LTR shares the TSS descriptor-kind parser. A valid task gate is deliberately reported as an unsupported runtime boundary until the hardware task-switch transaction is implemented; it is not falsely reported as a completed task switch. Hardware task-state save/restore, busy/backlink transitions, CR3 load, NT IRET, and task-gate entry remain unimplemented.
