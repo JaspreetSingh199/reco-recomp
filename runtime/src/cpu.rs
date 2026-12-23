@@ -8674,6 +8674,37 @@ impl Cpu {
                         }
                         self.state.eip = end;
                     }
+                    0xb2 | 0xb4 | 0xb5 => {
+                        // LSS/LFS/LGS load the complete far pointer before
+                        // changing either destination. A failed selector load
+                        // therefore leaves the destination GPR unchanged.
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
+                        if rm.is_reg {
+                            return self.raise_guest_fault(
+                                GuestFault::InvalidOpcode,
+                                format!("LSS/LFS/LGS requires a memory far pointer (#UD) at {start:#010x}"),
+                            );
+                        }
+                        let width = if operand_override { 2usize } else { 4usize };
+                        let address = self.checked_effective_address(&rm, fs_override, width + 2, false)?;
+                        let offset = self.read_mem(mapped, address, width)?;
+                        let selector_address = address.checked_add(width as u32).ok_or("far pointer address overflow")?;
+                        let selector = self.read_mem(mapped, selector_address, 2)? as u16;
+                        let segment_index = match second {
+                            0xb2 => 2, // SS
+                            0xb4 => 4, // FS
+                            0xb5 => 5, // GS
+                            _ => unreachable!(),
+                        };
+                        self.load_segment(segment_index, selector, mapped)?;
+                        if operand_override {
+                            self.write_reg16(rm.reg_field, offset as u16);
+                        } else {
+                            self.write_reg32(rm.reg_field, offset);
+                        }
+                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                    }
                     0xb6 | 0xb7 | 0xbe | 0xbf => {
                         // MOVZX/MOVSX r16/r32, r/m8/r/m16.
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
