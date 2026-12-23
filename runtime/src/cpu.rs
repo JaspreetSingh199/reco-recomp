@@ -16745,8 +16745,8 @@ mod tests {
     }
 
     #[test]
-    fn task_switch_from_32_bit_to_16_bit_tss_loads_16_bit_context() {
-        let mut mapped = image(&[0x90]);
+    fn far_call_from_32_bit_task_switches_into_16_bit_tss() {
+        let mut mapped = image(&[0x9a, 0, 0, 0, 0, 0x30, 0]); // CALL far 0x30:0
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let gdt_base = 0x7000_0000;
         let old_tss = 0x7100_0000;
@@ -16783,13 +16783,7 @@ mod tests {
         cpu.state.eax = 0xdead_beef;
         cpu.cr3 = 0x1234_5000;
 
-        let target = TssDescriptor::from_fields(0x30, new_tss, 0x2b, 0x81).unwrap();
-        let plan = cpu.prepare_task_switch32(
-            &mut mapped, target, TaskSwitchReason::Call, 0x0040_1005,
-        ).unwrap();
-        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
-        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
-        cpu.check_incoming_task_eip().unwrap();
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
 
         assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy16);
         assert_eq!(cpu.tr.selector, 0x30);
@@ -16803,6 +16797,7 @@ mod tests {
         assert_eq!(cpu.gs.selector, 0);
         assert_eq!(cpu.cr3, 0x1234_5000); // 16-bit TSS does not load CR3.
         assert_eq!(cpu.memory.read_u16(new_tss).unwrap(), 0x28); // backlink
+        assert_eq!(cpu.memory.read_u32(old_tss + 32).unwrap(), mapped.entrypoint_va + 7);
         assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x83]);
     }
 
