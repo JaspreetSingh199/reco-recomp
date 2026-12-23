@@ -1493,7 +1493,7 @@ impl Cpu {
             if target == 0 {
                 continue;
             }
-            mapped.read_executable_va(target, 1).map_err(|error| {
+            self.validate_executable_va(mapped, target).map_err(|error| {
                 format!("_initterm callback {target:#010x} is not executable: {error}")
             })?;
             callbacks.push(target);
@@ -1831,7 +1831,7 @@ impl Cpu {
         mapped: &mut MappedImage,
         linear: u32,
         write: bool,
-        execute: bool,
+        _execute: bool,
     ) -> Result<u32, String> {
         if self.cr0 & (1 << 31) == 0 {
             return Ok(linear);
@@ -1848,7 +1848,7 @@ impl Cpu {
                 &mut physical,
                 context,
                 linear,
-                PageAccess { write, user: context.cpl == 3 || execute && context.cpl == 3 },
+                PageAccess { write, user: context.cpl == 3 },
             )
         };
         match result {
@@ -2645,7 +2645,7 @@ impl Cpu {
             }
         };
         if registration.implementation == InternalProvider::NativeGuest {
-            mapped.read_executable_va(target, 1).map_err(|error| {
+            self.validate_executable_va(mapped, target).map_err(|error| {
                 format!(
                     "native guest target {target:#010x} for {identity_owned:?} is not executable: {error}"
                 )
@@ -2691,7 +2691,7 @@ impl Cpu {
                 .first()
                 .ok_or("missing __setusermatherr callback argument")?;
             if handler != 0 {
-                mapped.read_executable_va(handler, 1).map_err(|error| {
+                self.validate_executable_va(mapped, handler).map_err(|error| {
                     format!("__setusermatherr callback is not executable: {error}")
                 })?;
             }
@@ -7012,7 +7012,7 @@ impl Cpu {
         let original_state = self.state;
         let original_stack_words_len = self.stack_words.len();
         let return_address = self.state.eip;
-        mapped.read_executable_va(target, 1).map_err(|error| {
+        self.validate_executable_va(mapped, target).map_err(|error| {
             format!("guest DLL entrypoint {target:#010x} is not executable: {error}")
         })?;
         mapped
