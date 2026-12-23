@@ -14860,6 +14860,26 @@ mod tests {
     }
 
     #[test]
+    fn vm86_loop_uses_cx_for_default_16_bit_address_size() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x10000, 0x1000).unwrap();
+        cpu.memory.write_slice(0x10000, &[0xe2, 0xfe, 0x90]).unwrap(); // loop $-2
+        cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
+        cpu.cs_base = 0x10000;
+        cpu.state.eip = 0;
+        cpu.state.ecx = 0xabcd_0002;
+        cpu.state.eflags = (1 << 17) | (3 << 12) | 2;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eip, 0);
+        assert_eq!(cpu.state.ecx, 0xabcd_0001);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eip, 2);
+        assert_eq!(cpu.state.ecx, 0xabcd_0000);
+    }
+
+    #[test]
     fn vm86_far_call_and_return_use_real_mode_segment_values() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
