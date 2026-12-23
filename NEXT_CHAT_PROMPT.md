@@ -10423,3 +10423,44 @@ Guardrails unchanged: only `runtime/v0-bootstrap`; `main` untouched; no reset/re
 - These regressions are authored source and remain unexecuted.
 
 Latest fetched source revision after this batch: `runtime/src/cpu.rs` SHA `6592273e762df2b04f463a5de5d9973d0ab04b4e`; `runtime/README.md` SHA `b3e2ee56afde748ae060c71b522b19e02f6133b3`. Fetch the live branch before any subsequent edit.
+
+
+## Continued Phase C/D implementation — delivery fault ordering and x87 state semantics — 2026-12-23
+
+A further implementation batch has been committed on `runtime/v0-bootstrap`. Validation remains deferred: no rustfmt, Cargo check/test/build, runtime probe, QEMU/Bochs run, or CI was executed.
+
+### Phase C — IDT target and privilege-transition fault ordering
+
+- `1ebaafeb6e16a7cb263cbf7404dc8ebc05d5b277` — adds `page_fault_target_code_descriptor_fetch_fault_escalates_to_double_fault`. It makes the #PF gate target selector resolve to an absent page in the GDT while keeping the #DF target descriptor and gate accessible. The source regression checks the second #PF updates CR2 and escalates to #DF.
+- `c81ca51d7d58652549fcf5b15ac2be12d3f2f30d` — adds `ring3_interrupt_tss_stack_pointer_page_fault_precedes_frame_mutation`. It faults the TSS ESP0 read at a page boundary and asserts that the privilege state and current stack remain unchanged.
+- `f37d07aa59769600f6c41b33ddad03a704a688fa` — adds `ring3_interrupt_frame_cross_page_fault_keeps_old_privilege_state_and_bytes`. The ring-0 destination frame straddles a present and absent page; the regression asserts #PF, unchanged CS/SS/EIP/ESP and unchanged bytes in the mapped portion of the destination frame.
+- These cases extend the existing split-IDT-gate fetch, #PF-to-#DF and triple-fault source coverage. They do not close every descriptor-table, TSS field, gate type, stack wrapping or partial-commit edge case.
+
+### Phase D — x87 save/restore and instruction semantics
+
+- `761d04203ccec4ff8e310c4fd97718525f7ca29d` — implements x87 `FNSAVE`/`FRSTOR` through DD /4 and DD /6. The save image includes the 16-bit (94-byte) or 32-bit (108-byte) environment and eight 80-bit register slots. FNSAVE resets the x87 state only after its image has been written; FRSTOR reads the complete image before restoring the environment, tags, TOP and register values.
+- `f6bfd7efbdd4d66650d367097bcb12ab93e057b2` — corrects DC register arithmetic: DC arithmetic destinations are ST(i), with the correct operand order for subtract/reverse-subtract and divide/reverse-divide. DC compare/pop forms compare ST(0) against ST(i).
+- `038f2dbb834f94a328a377ed8b0a4d940198f08f` — propagates unsupported x87 encodings as typed #UD while preserving other errors that already carry a typed guest fault.
+- `d647f3a1764080efbdb2936f95c36f8001b89bf9` — changes memory FSTP store ordering so the x87 source is popped only after the memory store succeeds. Adds a page-fault regression that checks the source register and EIP remain unchanged.
+- The x87 additions include authored regressions for 16/32-bit FNSAVE/FRSTOR, DC arithmetic operand order, FCOMP stack behaviour, unsupported x87 encoding and FSTP page-fault ordering. They remain uncompiled and unexecuted.
+- `8ff2fb1e78db5d3fa26854027147d5c7e9f15c6e` and `4e346167df43a48970bc0840c083fefdb34afebe` — update `runtime/README.md` with these x87 capabilities and caveats.
+
+### Current estimates and remaining scope
+
+These are subjective source-implementation estimates, not validation or correctness claims:
+
+- Phase A — task switching: **100% source**; validation deferred.
+- Phase B — paging: **100% source**; validation deferred.
+- Phase C — exception/interrupt delivery: **80% source**. The new target-descriptor, TSS stack-read and privilege-frame cross-page write cases are now represented. Remaining work includes a wider architectural priority/partial-commit matrix, 16-bit and VM86 boundary cases, and independent reference comparison.
+- Phase D — CPU instructions: **82% source**. Far indirect transfers, LOCK-prefix validation, x87 FNSAVE/FRSTOR, DC arithmetic direction, x87 invalid-encoding propagation and FSTP fault ordering are included. Remaining work includes broader x87 precision/exception fidelity, missing 386 instruction families and systematic opcode/encoding review. LOCK is not a guest-thread atomicity guarantee.
+- Phase E — QEMU/Bochs differential verification: not performed.
+- Phase F — retail main-menu/gameplay proof: not demonstrated.
+- Validation: **deferred / 0%**. Do not describe these regressions as passing.
+
+### Latest fetched revisions after this batch
+
+- `runtime/src/cpu.rs`: `c9697cb69e9af9f2258d993dccf3287a923c7144`
+- `runtime/README.md`: `4b6c667699853ec36e9e92357d224a2671712625`
+- Fetch the live branch and use its current SHA before the next update.
+
+All guardrails remain in force: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit message ends with `[skip ci]`; no CI before 2027-01-01; retail executable/assets/saves and Wine prefix remain read-only.
