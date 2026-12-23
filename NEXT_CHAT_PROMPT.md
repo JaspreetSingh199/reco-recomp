@@ -10494,8 +10494,8 @@ These are subjective source-implementation estimates only, not verified correctn
 
 - Phase A — task switching: **100% source**; validation deferred.
 - Phase B — paging: **100% source**; validation deferred.
-- Phase C — exception/interrupt delivery: **83% source**. 16-bit protected-mode gates are now represented. Remaining work includes privilege-changing 16-bit gate/TSS stack transitions, broader VM86 and gate fault-precedence cases, and a more complete partial-commit matrix.
-- Phase D — CPU instructions: **85% source**. Added x87 FCOMI/FUCOMI, FCMOV condition families and DD FFREE/FST/FSTP/FUCOM/FUCOMP register forms. Remaining work includes extended-precision x87 arithmetic and exception/rounding fidelity, remaining x87 encodings, missing 386 instruction families and systematic prefix/opcode validation. The internal x87 numeric representation is still f64, not full 80-bit extended precision. LOCK remains validation-only/single-interpreter-step and is not guest-thread atomicity.
+- Phase C — exception/interrupt delivery: **88% source**. Protected-mode 16-bit gates, privilege-changing 16-bit gate/TSS stack transitions, and 16-bit outer IRET are represented with new source regressions. Remaining work includes broader VM86/gate fault-precedence cases, 16-bit stack-wrap/page-fault boundary combinations, and the remaining descriptor/TSS partial-commit matrix.
+- Phase D — CPU instructions: **90% source**. Added MOVZX/MOVSX, BSF/BSR and LSS/LFS/LGS, alongside the existing x87 compare/conditional-move/register operations. Remaining work includes full 80-bit x87 arithmetic precision and exception/rounding fidelity, remaining x87 encodings, additional instruction families and systematic prefix/opcode validation. The internal x87 numeric representation is still f64, not full 80-bit extended precision. LOCK remains validation-only/single-interpreter-step and is not guest-thread atomicity.
 - Phase E — QEMU/Bochs differential verification: not performed.
 - Phase F — retail main-menu/gameplay proof: not demonstrated.
 - Validation: **deferred / 0%**. No newly authored regression has been compiled or executed.
@@ -10534,8 +10534,8 @@ Subjective source-implementation estimates only; not correctness or test results
 
 - Phase A — task switching: **100% source**; validation deferred.
 - Phase B — paging: **100% source**; validation deferred.
-- Phase C — exception/interrupt delivery: **86% source**. Added reserved-byte validation and privilege-changing 16-bit gate frame construction. Remaining work includes 16-bit stack-wrap/fault boundary coverage, 16-bit privilege-return IRET, VM86/gate precedence, and the remaining descriptor/TSS partial-commit matrix.
-- Phase D — CPU instructions: **88% source**. Added MOVZX/MOVSX and BSF/BSR, with x87 compare/conditional-move/register operations and the prior opcode work retained. Remaining work includes full 80-bit x87 precision/exception semantics, other unimplemented 386 instruction families, exact flag/undefined behavior and systematic prefix/opcode auditing.
+- Phase C — exception/interrupt delivery: **88% source**. Added reserved-byte validation, privilege-changing 16-bit gate frames, and source coverage for 16-bit outer IRET success and non-present outer-SS fault atomicity. Remaining work includes 16-bit stack-wrap/page-fault boundary combinations, VM86/gate precedence, and the remaining descriptor/TSS partial-commit matrix.
+- Phase D — CPU instructions: **90% source**. Added LSS/LFS/LGS far-pointer loads for 16-bit and 32-bit operand sizes, including LSS interrupt-shadow behavior and fault-atomic GPR updates. MOVZX/MOVSX and BSF/BSR remain covered. Remaining work includes full 80-bit x87 precision/exception semantics, additional instruction families, exact flag/undefined behavior and systematic prefix/opcode auditing.
 - Phase E — QEMU/Bochs differential verification: not performed.
 - Phase F — retail main-menu/gameplay proof: not demonstrated.
 - Validation: **deferred / 0%**. All new tests are authored source and remain uncompiled/unexecuted.
@@ -10545,5 +10545,47 @@ Subjective source-implementation estimates only; not correctness or test results
 - `runtime/src/cpu.rs`: `e8935ae83e8cbfb7b811b04f043af99addcd24d1`
 - `runtime/README.md`: `b49f3121bdc8f7115898f613a2963f4b674baca3`
 - Fetch the live branch and current SHA before any further edit.
+
+All guardrails remain unchanged: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit message ends in `[skip ci]`; no CI before 2027-01-01; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## Continued Phase C/D implementation — outer 16-bit IRET and far segment loads — 2026-12-23
+
+A further source-only implementation batch is committed on `runtime/v0-bootstrap`. The previous handoff contained stale/contradictory progress snapshots (83/85 and 86/88); those entries have now been reconciled to the current estimates below. Validation is still intentionally deferred.
+
+### Phase C — 16-bit outer IRET coverage
+
+- The 16-bit protected-mode IRET implementation already existed in the branch; this batch did not claim to invent it. The path reads the candidate IP/CS/FLAGS frame, validates the outer SP/SS pair, applies 16-bit SP semantics, and commits the new stack only after descriptor validation.
+- `84bf7a0716ed0a07c6ed26008390a31703933bd4` — adds `iret16_returns_to_outer_privilege_and_restores_sp_ss`, covering ring-0 to ring-3 outer return, 16-bit IP/CS/FLAGS/SP/SS frame layout, and loading the outer SP/SS.
+- The same commit adds `iret16_nonpresent_outer_stack_fault_preserves_current_context`, asserting #SS(selector) and preservation of EIP, ESP, EFLAGS, CS and SS when the outer stack descriptor is not present.
+- Existing interrupt delivery work still covers 16-bit IDT gate reserved bytes, arbitrary byte-sized stack frames, 16-bit SP wrapping, and privilege-changing gate entry using TSS ESP0/SS0.
+- Remaining source work: broaden 16-bit IRET page-fault and SP-wrap fault-order cases; test VM86-to-protected gate type/privilege precedence; complete the remaining descriptor accessed-bit and TSS partial-commit matrix.
+
+### Phase D — 80386 far segment-pointer loads
+
+- `f3a27d7bbc17e95746b1d18b735cf9a44628c1bd` — implements 0F B2/B4/B5: LSS, LFS and LGS.
+- Supports 16-bit and 32-bit offset operands. The implementation rejects register-direct operands with #UD, fetches the offset and selector, validates/loads the segment, and only then commits the destination GPR. LSS obtains the SS interrupt shadow through the shared segment-load path.
+- `8b8407ca049dc0bfef12d90c507953952f90f08e` — adds regressions for LSS, LFS and LGS, plus invalid register-direct LSS.
+- `a9b0d268a11511a3f8e37320799c9537c97f8c19` — adds a non-present SS selector regression for LSS, asserting #SS and that the destination GPR and SS cache remain unchanged.
+- Existing MOVZX/MOVSX and BSF/BSR implementations and regressions remain in place.
+- Remaining source work: additional 386/486-era instruction coverage and prefix/flag auditing; full x87 80-bit arithmetic precision and architectural exception delivery remain a distinct substantial gap. The current x87 representation is still f64 even though extended80 memory encode/decode paths exist.
+
+### Reconciled progress
+
+Subjective source-implementation estimates only; not verified correctness:
+
+- Phase A — task switching: **100% source**; validation deferred.
+- Phase B — paging: **100% source**; validation deferred.
+- Phase C — exception/interrupt delivery: **88% source**.
+- Phase D — CPU instructions: **90% source**.
+- Phase E — QEMU/Bochs differential verification: not performed.
+- Phase F — retail main-menu/gameplay proof: not demonstrated.
+- Validation: **deferred / 0%**. No rustfmt, Cargo check/test/build, runtime probe, QEMU/Bochs comparison, or CI was run for this batch. New regressions are authored but uncompiled and unexecuted.
+
+### Latest fetched revisions
+
+- `runtime/src/cpu.rs`: `a0276398f7a3e575520c6ee6bf894346020846cd`
+- `runtime/README.md`: `bb18e9acff16b89ba810478fa646e9cd830477b8`
+- Fetch the live branch and current SHA before any further update.
 
 All guardrails remain unchanged: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit message ends in `[skip ci]`; no CI before 2027-01-01; retail executable/assets/saves and Wine prefix remain read-only.
