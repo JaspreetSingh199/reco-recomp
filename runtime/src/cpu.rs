@@ -4397,8 +4397,6 @@ impl Cpu {
                         };
                         if new_sp != 0 {
                             stack.check(u32::from(new_sp - 1), 1, false, false)?;
-                        } else {
-                            return Err("16-bit IRET outer SP is zero (#SS)".into());
                         }
                         Some((u32::from(new_esp), stack, stack_address, stack_descriptor))
                     } else {
@@ -4485,8 +4483,6 @@ impl Cpu {
                         };
                         if new_esp != 0 {
                             stack.check(new_esp - 1, 1, false, false)?;
-                        } else {
-                            return Err("IRET outer ESP is zero (#SS)".into());
                         }
                         Some((new_esp, stack, stack_address, stack_descriptor))
                     } else {
