@@ -8756,7 +8756,10 @@ impl Cpu {
                                 operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?)
                         };
                         let mut destination = rm;
-                        let bit = if rm.is_reg {
+                        let bit = if rm.is_reg || second == 0xba {
+                            // Immediate bit offsets select within the encoded
+                            // operand; register-index memory bit strings can
+                            // instead address adjacent operand-sized words.
                             (bit_index as u32) & (bits - 1)
                         } else {
                             let word_index = bit_index.div_euclid(bits as i32);
@@ -15538,6 +15541,7 @@ mod tests {
         let mut mapped = image(&[
             0x66, 0x0f, 0xba, 0x2d, 0x00, 0x70, 0x00, 0x00, 0x0f, // BTS word [0x7000], 15
             0x66, 0x0f, 0xba, 0x25, 0x00, 0x70, 0x00, 0x00, 0x0f, // BT word [0x7000], 15
+            0x66, 0x0f, 0xba, 0x2d, 0x00, 0x70, 0x00, 0x00, 0x1f, // BTS word [0x7000], 31 (masked to bit 15)
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.memory.write_slice(0x7000, &0u16.to_le_bytes()).unwrap();
@@ -15545,7 +15549,9 @@ mod tests {
         assert_eq!(cpu.read_mem(&mut mapped, 0x7000, 2).unwrap(), 0x8000);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eflags & FLAG_CF, FLAG_CF);
-        assert_eq!(cpu.state.eip, 18);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_mem(&mut mapped, 0x7000, 2).unwrap(), 0x8000);
+        assert_eq!(cpu.state.eip, 27);
     }
 
     #[test]
@@ -19983,6 +19989,50 @@ mod tests {
         assert_eq!(cpu.state.eip, 0x1234);
         assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0x10);
         assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), 0x08);
+        assert_eq!(cpu.pending_guest_fault, None);
+    }
+
+    #[test]
+    fn second_dword_of_page_fault_gate_fetch_faults_and_escalates_to_double_fault() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
+        // Vector 14's low dword at 0x5ffc is mapped; its high dword at
+        // 0x6000 is absent. The #DF gate at 0x5fcc remains mapped.
+        cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+        for page in [0u32, 1, 2, 3, 4, 5, 7] {
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
+        }
+        let code_descriptor = [0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0];
+        cpu.memory.write_slice(0x3008, &code_descriptor).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x3000, limit: 0x0f };
+        let handler = 0x4100u32;
+        let make_gate = |offset: u32| [
+            offset as u8, (offset >> 8) as u8, 0x08, 0,
+            0, 0x8e, (offset >> 16) as u8, (offset >> 24) as u8,
+        ];
+        cpu.memory.write_slice(0x5fcc, &make_gate(handler)).unwrap();
+        cpu.memory.write_slice(0x4000, &[0xa1, 0x00, 0x80, 0x00, 0x00]).unwrap();
+        cpu.memory.write_slice(handler, &[0x90]).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode(code_descriptor),
+            valid: true,
+        };
+        cpu.cs_base = 0;
+        cpu.state.eip = 0x4000;
+        cpu.state.esp = 0x7ff0;
+        cpu.state.eflags = 0x202;
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        cpu.idtr = DescriptorTableRegister { base: 0x5f8c, limit: 14 * 8 + 7 };
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cr2, 0x6000);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x4000);
         assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), 0x08);
         assert_eq!(cpu.pending_guest_fault, None);
     }
