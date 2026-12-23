@@ -2302,21 +2302,21 @@ impl Cpu {
         task.flags = self.read_incoming_tss_u16(mapped, descriptor, 16)?;
         self.state.eflags = Self::incoming_task_eflags(u32::from(task.flags), reason) | 0x2;
         task.ax = self.read_incoming_tss_u16(mapped, descriptor, 18)?;
-        self.state.eax = u32::from(task.ax);
+        self.state.eax = 0xffff_0000 | u32::from(task.ax);
         task.cx = self.read_incoming_tss_u16(mapped, descriptor, 20)?;
-        self.state.ecx = u32::from(task.cx);
+        self.state.ecx = 0xffff_0000 | u32::from(task.cx);
         task.dx = self.read_incoming_tss_u16(mapped, descriptor, 22)?;
-        self.state.edx = u32::from(task.dx);
+        self.state.edx = 0xffff_0000 | u32::from(task.dx);
         task.bx = self.read_incoming_tss_u16(mapped, descriptor, 24)?;
-        self.state.ebx = u32::from(task.bx);
+        self.state.ebx = 0xffff_0000 | u32::from(task.bx);
         task.sp = self.read_incoming_tss_u16(mapped, descriptor, 26)?;
-        self.state.esp = u32::from(task.sp);
+        self.state.esp = 0xffff_0000 | u32::from(task.sp);
         task.bp = self.read_incoming_tss_u16(mapped, descriptor, 28)?;
-        self.state.ebp = u32::from(task.bp);
+        self.state.ebp = 0xffff_0000 | u32::from(task.bp);
         task.si = self.read_incoming_tss_u16(mapped, descriptor, 30)?;
-        self.state.esi = u32::from(task.si);
+        self.state.esi = 0xffff_0000 | u32::from(task.si);
         task.di = self.read_incoming_tss_u16(mapped, descriptor, 32)?;
-        self.state.edi = u32::from(task.di);
+        self.state.edi = 0xffff_0000 | u32::from(task.di);
 
         let invalid_cache = |selector| SegmentCache {
             selector,
@@ -15835,8 +15835,8 @@ mod tests {
         assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy16);
         assert_eq!(cpu.state.eip, 0x2345);
         assert_ne!(cpu.state.eflags & (1 << 14), 0);
-        assert_eq!(cpu.state.esp, 0x5ffe);
-        assert_eq!(cpu.memory.read_u16(cpu.state.esp).unwrap(), 0xbeef);
+        assert_eq!(cpu.state.esp, 0xffff_5ffe);
+        assert_eq!(cpu.memory.read_u16(0x5ffe).unwrap(), 0xbeef);
         assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x83]);
     }
 
@@ -16788,9 +16788,9 @@ mod tests {
         assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy16);
         assert_eq!(cpu.tr.selector, 0x30);
         assert_eq!(cpu.state.eip, 0x1234);
-        assert_eq!(cpu.state.eax, 0x1111);
-        assert_eq!(cpu.state.ecx, 0x2222);
-        assert_eq!(cpu.state.esp, 0x5000);
+        assert_eq!(cpu.state.eax, 0xffff_1111);
+        assert_eq!(cpu.state.ecx, 0xffff_2222);
+        assert_eq!(cpu.state.esp, 0xffff_5000);
         assert_eq!(cpu.cs.selector, 0x08);
         assert_eq!(cpu.cs.descriptor.flags & 0x04, 0); // CS.D/B = 0
         assert_eq!(cpu.fs.selector, 0);
@@ -16964,9 +16964,9 @@ mod tests {
         assert_eq!(cpu.tr.selector, 0x30);
         assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy16);
         assert_eq!(cpu.state.eip, 0x3456);
-        assert_eq!(cpu.state.eax, 0x1234);
-        assert_eq!(cpu.state.ecx, 0x2345);
-        assert_eq!(cpu.state.esp, 0x6000);
+        assert_eq!(cpu.state.eax, 0xffff_1234);
+        assert_eq!(cpu.state.ecx, 0xffff_2345);
+        assert_eq!(cpu.state.esp, 0xffff_6000);
         assert_eq!(cpu.fs.selector, 0);
         assert_eq!(cpu.gs.selector, 0);
         assert_eq!(cpu.memory.read_u32(current32 + 32).unwrap(), mapped.entrypoint_va + 1);
