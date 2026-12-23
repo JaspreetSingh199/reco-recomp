@@ -16369,6 +16369,43 @@ mod tests {
     }
 
     #[test]
+    fn cmovz_moves_dword_when_zero_flag_is_set_and_preserves_flags() {
+        let mut mapped = image(&[0x0f, 0x44, 0xc1]); // cmovz eax, ecx
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1111_1111;
+        cpu.state.ecx = 0x2222_2222;
+        cpu.state.eflags |= 1 << 6;
+        let flags = cpu.state.eflags;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x2222_2222);
+        assert_eq!(cpu.state.eflags, flags);
+    }
+
+    #[test]
+    fn cmovne_word_moves_only_low_destination_half_when_condition_is_true() {
+        let mut mapped = image(&[0x66, 0x0f, 0x45, 0xc1]); // cmovne ax, cx
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0xaaaa_1111;
+        cpu.state.ecx = 0xbbbb_2222;
+        cpu.state.eflags &= !(1 << 6);
+        let flags = cpu.state.eflags;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0xaaaa_2222);
+        assert_eq!(cpu.state.eflags, flags);
+    }
+
+    #[test]
+    fn cmovcc_false_condition_preserves_destination() {
+        let mut mapped = image(&[0x0f, 0x44, 0xc1]); // cmovz eax, ecx
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5678;
+        cpu.state.ecx = 0xdead_beef;
+        cpu.state.eflags &= !(1 << 6);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+    }
+
+    #[test]
     fn movzx_and_movsx_extend_byte_operands_to_dword() {
         let mut mapped = image(&[0x0f, 0xb6, 0xc1, 0x0f, 0xbe, 0xd1]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
