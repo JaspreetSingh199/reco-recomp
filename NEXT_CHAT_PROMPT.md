@@ -7738,3 +7738,32 @@ Current corpus remains 12 vectors with exactly 26 fields per row; the two divide
 - Reference runner schema now checks row width, nonempty unique IDs, memory field consistency, fault/error-code consistency, and exception vector range. Expected values remain hand-derived, not independently captured from QEMU/Bochs.
 - No compiler/test/formatter/build execution was available. No CI was started. Keep progress at 54/86 (63%) until local verification.
 - Latest code branch head: `967175ed86418d75f158af4e468b20b07b7344fa` on `runtime/v0-bootstrap`; `main` untouched.
+
+
+## Segment fault typing and IDT delivery — 2026-12-23
+
+Additional protected-mode exception work:
+
+- `68e30cce4d056a478a6d06895648f26fa5857085` — adds typed `#NP` (vector 11) and `#SS` (vector 12) guest faults. Segment-register loads now distinguish non-present data segments (#NP(selector)) from a non-present SS (#SS(selector)); invalid selectors/privilege/type checks are typed #GP(selector). Far code-segment transfers now type null/invalid selectors as #GP and non-present code as #NP.
+- `7633e81379df380da1141f92abcff89350f0f87c` — adds unit coverage for distinct non-present data-segment and stack-segment fault vectors/error codes.
+- `3d761d2b4d2f1c5cf7b2274a7d153ac12c551a12` — adds an end-to-end MOV DS,AX test proving #NP enters IDT vector 11 and builds the exception return frame.
+
+The existing `into` and #DE work remains in the prior section:
+- `022fc5850c1c9753ec070b3aa8f4b5033afa6099` implements conditional INTO vector 4.
+- `dde2643a1f1153987eca29c70c89f549489e6373` types DIV/IDIV #DE.
+- `2cb6abe2d57245e16e37a8ace8b9db0291575c2c` rejects PSE as well as PAE.
+
+### Fault coverage status
+
+Typed architectural fault variants now include:
+- #DE (0, no error code)
+- #UD (6, no error code)
+- #NM (7, no error code)
+- #NP (11, selector error code)
+- #SS (12, selector error code)
+- #GP (13, error code)
+- #PF (14, page-fault error code)
+
+This does not mean every possible instruction/segment/system-table failure is yet translated into the correct typed exception. Some descriptor-table lookup failures, IRET validation failures, and exception-delivery failures still return runtime errors rather than the complete architectural fault sequence. #TS/#DF, nested-task handling and triple-fault behavior are still outstanding. Do not overstate exception coverage.
+
+Latest code branch head before this docs append: `3d761d2b4d2f1c5cf7b2274a7d153ac12c551a12`. Tests are committed but unexecuted; progress remains 54/86 (63%). No CI was triggered; `main` untouched.
