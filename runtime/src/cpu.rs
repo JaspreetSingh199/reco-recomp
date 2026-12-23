@@ -21810,6 +21810,41 @@ mod tests {
     }
 
     #[test]
+    fn repe_cmpsb_stops_after_first_mismatch() {
+        let mut mapped = image(&[0xf3, 0xa6]); // REPE CMPSB
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x2000, 0x1000).unwrap();
+        cpu.memory.map_stack_region(0x3000, 0x1000).unwrap();
+        cpu.memory.write_slice(0x2000, &[1, 2, 3]).unwrap();
+        cpu.memory.write_slice(0x3000, &[1, 9, 3]).unwrap();
+        cpu.state.esi = 0x2000;
+        cpu.state.edi = 0x3000;
+        cpu.state.ecx = 3;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.esi, 0x2002);
+        assert_eq!(cpu.state.edi, 0x3002);
+        assert_eq!(cpu.state.ecx, 1);
+        assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
+    }
+
+    #[test]
+    fn repne_scasb_stops_after_first_match() {
+        let mut mapped = image(&[0xf2, 0xae]); // REPNE SCASB
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x3000, 0x1000).unwrap();
+        cpu.memory.write_slice(0x3000, &[1, 7, 9]).unwrap();
+        cpu.state.eax = 7;
+        cpu.state.edi = 0x3000;
+        cpu.state.ecx = 3;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.edi, 0x3002);
+        assert_eq!(cpu.state.ecx, 1);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+    }
+
+    #[test]
     fn decoder_accepts_fourteen_prefixes_before_a_one_byte_opcode() {
         // Fourteen prefixes plus NOP is the maximum-length 15-byte encoding.
         // The old eight-prefix cap incorrectly treated prefix nine as opcode.
