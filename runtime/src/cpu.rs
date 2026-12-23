@@ -1626,7 +1626,7 @@ impl Cpu {
     fn push_mapped(&mut self, mapped: &mut MappedImage, value: u32) -> Result<(), String> {
         let new_esp = self.adjusted_stack_pointer(self.state.esp, -4)?;
         let offset = self.stack_offset_for_esp(new_esp);
-        let linear = self.ss.check(offset, 4, true, false)?;
+        let linear = self.check_stack_access(offset, 4, true)?;
         self.write_mem(mapped, linear, 4, value)?;
         self.state.esp = new_esp;
         self.stack_words.push(value);
@@ -1693,7 +1693,7 @@ impl Cpu {
 
     fn pop32(&mut self) -> Result<u32, String> {
         let offset = self.stack_offset_for_esp(self.state.esp);
-        let linear = self.ss.check(offset, 4, false, false)?;
+        let linear = self.check_stack_access(offset, 4, false)?;
         let value = self.memory.read_u32(linear)?;
         self.adjust_esp(4)?;
         Ok(value)
@@ -1703,7 +1703,7 @@ impl Cpu {
     fn push16(&mut self, value: u16) -> Result<(), String> {
         let new_esp = self.adjusted_stack_pointer(self.state.esp, -2)?;
         let offset = self.stack_offset_for_esp(new_esp);
-        let linear = self.ss.check(offset, 2, true, false)?;
+        let linear = self.check_stack_access(offset, 2, true)?;
         self.memory.write_slice(linear, &value.to_le_bytes())?;
         self.state.esp = new_esp;
         Ok(())
@@ -1712,7 +1712,7 @@ impl Cpu {
     /// Pops a 16-bit stack value using the active SS stack-address size.
     fn pop16(&mut self) -> Result<u16, String> {
         let offset = self.stack_offset_for_esp(self.state.esp);
-        let linear = self.ss.check(offset, 2, false, false)?;
+        let linear = self.check_stack_access(offset, 2, false)?;
         let value = u16::from_le_bytes(
             self.memory
                 .read_slice(linear, 2)?
