@@ -8316,3 +8316,14 @@ Latest source-level audit at this checkpoint:
 Next task-switch slice: use the raw TSS image model to implement a supervisor-checked, limit-checked TSS read/write transaction and a separate preflighted current-task save operation. Do not yet mutate TR, CR3, busy bits, backlink, NT, or segment caches until all target-state validation has succeeded. Then add task-gate entry for available 32-bit TSS and only after that implement task return via NT IRET. `main` untouched; no CI.
 
 Latest code branch head before this handoff append: `8a7527821e298cde3628b1632f3d6ac692769a4b` on `runtime/v0-bootstrap`.
+
+
+## 32-bit TSS image read and current-task save transaction — 2026-12-23
+
+- `85db718010e7a47729543bad26fd8fd49925d307` — adds `Cpu::read_task_state32`, `write_task_state32`, and `save_current_task_state32`. The helpers validate 32-bit TSS kind/presence, require the full 104-byte image to fit the descriptor limit, check base+size overflow, and use supervisor paging-aware linear access. Writes use the existing multi-page preflight path so a later-page fault cannot partially overwrite the first page. Current-task save updates CR3, EIP, EFLAGS, general registers, ESP/EBP/ESI/EDI, segment selectors and LDTR while retaining reserved TSS bytes.
+- The same commit adds tests for register/selector save offsets, reserved-byte preservation, too-short TSS #TS, and cross-page write failure atomicity/#PF CR2.
+- `8ac68f3042d179a81d20ed34bcc33607526f63f4` — updates README to distinguish the new current-task save groundwork from the still-missing incoming task restore and actual switch.
+
+Important: these helpers are not yet called by task-gate entry or IRET. They do not mutate TR, busy bits, backlink, CR3, NT, TS, or segment caches as a switch operation. `save_current_task_state32` writes the outgoing TSS only; incoming task validation/load and the final atomic task-switch commit are the next required work.
+
+Latest code branch head before this handoff append: `85db718010e7a47729543bad26fd8fd49925d307` on `runtime/v0-bootstrap` (README-only follow-up `8ac68f3042d179a81d20ed34bcc33607526f63f4` follows). New tests remain unexecuted; no CI, `main` untouched, and tracked progress remains 54/86 (63%).
