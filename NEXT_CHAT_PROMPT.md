@@ -9052,3 +9052,58 @@ A source-editing mistake in several test-insertion scripts duplicated the tail o
 - `NEXT_CHAT_PROMPT.md` before this append: `428aa069aca65c76eac5f0958c5519fa42489300`.
 
 Progress remains **54/86 (63%)**; do not increase until the implementation is complete and DeepSeek has run the planned validation. No Cargo commands have been run, as requested. Keep constraints: only `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## VM86 execution completion pass and segmented-EIP correction — 2026-12-23
+
+Follow the user's verification workflow: do not run Cargo formatting, compilation, tests, or release builds until all implementation work is in place. The planned DeepSeek run is the local verification/debugging pass. All source tests remain unexecuted.
+
+### VM86 execution semantics added
+
+- CPU instruction operand/address-size defaults now derive from CS.D/B. 16-bit code and VM86 default to 16-bit operand/address sizes; 66h/67h toggle to 32-bit. This applies across the decoder, ModRM addressing, strings, and stack operations.
+- Fixed near-branch target calculation to keep EIP segment-relative. Added `validate_code_offset` to translate the offset through the active CS cache only for executable-memory validation. This avoids double-applying CS base in VM86 and non-flat protected code.
+- Updated relative CALL/JMP, short JMP/Jcc, near Jcc, LOOP/JCXZ, near indirect CALL/JMP, RET, and protected IRET to retain segment-relative EIP. LOOP counter width now follows address size (CX vs ECX), while branch IP width follows operand size.
+- CS-base cache is refreshed on interrupt entry, IRET, and far code transfers.
+- VM86 far immediate/indirect CALL/JMP and far RET now use real-mode selector<<4 caches rather than protected descriptor lookup or task-gate interpretation.
+- VM86 IRET is implemented at IOPL=3; below IOPL 3 it raises #GP(0). VM86 PUSHF/PUSHFD hides VM in the pushed image; POPF/POPFD require IOPL=3 in VM86 and cannot modify VM. The current VM86 flag and IOPL are preserved appropriately.
+- VM86-to-protected interrupt/exception entry uses the full extended frame, clears VM/TF/NT/RF as appropriate, and nulls ES/DS/FS/GS. Protected CPL0 IRET restores the extended frame back to VM86.
+
+### New regression tests
+
+- `code_segment_default_size_controls_operand_and_address_overrides`
+- `vm86_relative_branch_uses_ip_offset_not_linear_address`
+- `vm86_loop_uses_cx_for_default_16_bit_address_size`
+- `vm86_far_call_and_return_use_real_mode_segment_values`
+- `vm86_far_jump_immediate_loads_real_mode_segment_cache`
+- `vm86_mode_iret_restores_ip_cs_flags_at_iopl_three`
+- `vm86_pushfd_hides_vm_and_popfd_preserves_vm_and_iopl`
+- `vm86_popf_below_iopl_three_faults_without_popping_stack`
+
+### Commits since previous handoff
+
+- `cceb38a6f78f4b5163b70cb3aa8f2b3485717dad` — derives default operand/address sizes from CS.D/B.
+- `7165d8dc683428961463034c78fed10ab7e21e25` — implements VM86-mode IRET at IOPL 3.
+- `7a577857ca3c9ae25a64880259a612b673435429` — VM86 IRET test.
+- `72f7ced111602b45746150c2dff5de7fce34d976` — qualifies VM86 cache helper in test.
+- `d8e19b145abf60632130a41c004ae655a899b8f4` — VM86 PUSHF/POPF semantics and tests.
+- `7118fd40becf6561f3bc2d1481de852c6f51da45` — README VM86 default sizes/flag behavior.
+- `9233f15facc2d24c81068e071564e284e6e4b6c5` — segment-relative near-branch target calculation.
+- `f8193d0ef08fe10d53302f504bce182f09209512` — segment-relative interrupt/IRET/near control targets.
+- `ed09783a43dcf4b221ccae860d00059459f7264f` — address-size LOOP and Jcc behavior.
+- `ee8edf010b2edaef7c432052b825fd64be20a535` — normalizes LOOP counter width.
+- `dae732d38f71d07c79b68460cc2aafcda59bbdd7` — far control transfers keep segment-relative EIP.
+- `9f21480800061573a0cd13a8d6094f85e25d4b8f` — indirect near transfers keep segment-relative EIP.
+- `7797c4e2aa95b37244da18eae7abe53e58a49149` — VM86 far CALL/JMP/RET semantics.
+- `c99a4f51584e3d3416e7ed78692c8ae30276f0cc` — VM86 far transfer tests.
+- `57efb32469f38161d38658eed1653764ff1a592b` — VM86 LOOP/CX test.
+
+### Source audit and fingerprints
+
+- CPU test module was checked for duplicate function names after the earlier suffix cleanup: **287 test/helper functions, no duplicate names**.
+- `runtime/src/cpu.rs`: `50492fd5a2cc78673ebe4906a5a28f11bc0276a4` (16,962 lines; 773,632 bytes).
+- `runtime/src/task.rs`: `50e3aa05c9db3eb94acefe0a9024ab82df8da945`.
+- `runtime/README.md`: `64259989ff71075bb3eabc3741c465ebf6544c9d`.
+- `NEXT_CHAT_PROMPT.md` before this append: `1e28c74f62bf0d124a331591fdac9dc61a07dcea`.
+- Latest branch head: `57efb32469f38161d38658eed1653764ff1a592b`.
+
+Progress remains **54/86 (63%)** until the implementation is complete and the planned DeepSeek verification phase is done. No Cargo commands have been run. Keep constraints unchanged: only `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
