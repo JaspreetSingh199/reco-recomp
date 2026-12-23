@@ -7898,3 +7898,25 @@ Further mixed stack-size integration:
 The stack helper refactor intentionally leaves one explicit limitation: a multi-dword callback or interrupt frame that wraps across the 16-bit SP boundary is rejected as a segment-limit violation rather than split into multiple wrapped writes. The ordinary push/pop operations do use 16-bit SP wrap semantics. This edge case needs a transactional multi-range write helper and independent CPU-reference validation.
 
 Latest code branch head before this docs append: `7936e9b183c7ed0e5a6598cc3092e6cbefb120a1`. The source-level tests are committed but unexecuted. Do not advance progress from 54/86 (63%). No CI; `main` untouched.
+
+
+## Wrapped 16-bit stack frames: transactional write and IRET read — 2026-12-23
+
+This supersedes the earlier limitation note that wrapped multi-dword callback/interrupt frames were rejected.
+
+- `3fa5ebdd08a050e9734b845e978f4e6f42dd75d4` — introduces a multi-region translated write preflight and stack-frame writer. A 16-bit stack frame that crosses SP=FFFFh is split into tail and head ranges, both fully preflighted before either range is committed.
+- `d7bbe204d475fe377711300b43c1bd6a672ce633` — routes both same-level and privilege-changing interrupt frames through the wrapped stack-frame writer.
+- `2388252b0f27a9c731f5e6c6fbbcbc9aa62c569b` — adds a stack-frame reader and uses it for 16-/32-bit IRET frame reads, including outer-privilege SS:ESP fields across a 16-bit stack wrap.
+- `2af4bb79f387b332b40c5b282724a4e6da0b9095` — changes the 16-bit ring-0 stack transition test to place ESP0 near SP wrap, exercising the split privilege frame and outer IRET roundtrip.
+- `34bc56fd614e544ef2072ab6db7111e8ce08bd89` — tests callback frame construction across 16-bit SP wrap, checking sentinel and both arguments on either side of the boundary.
+- `6737ba50939bd717b99dde4d2e1aea9a76be6911` — fixes the 16-bit privilege test fixture to execute IRET at its handler entry.
+
+The write helper accepts multiple logical linear regions and preflights all translations/backing ranges before committing any byte. The read helper reconstructs a logical frame in stack order from the tail and wrapped head. This now supports wrapped 16-bit stack frames for interrupt entry, IRET and callback-frame construction.
+
+Remaining mixed-size stack caveats:
+- Some non-frame instruction paths and segment-limit boundary corner cases still need a complete 80386 reference audit.
+- The stack frame writer limits one logical frame to at most 64 KiB for B=0.
+- Independent reference-engine validation remains outstanding.
+- Tests remain committed but unexecuted; no cargo fmt/test/build result is claimed.
+
+Latest code branch head before this docs append: `6737ba50939bd717b99dde4d2e1aea9a76be6911`. No CI; `main` untouched. Keep tracked progress at 54/86 (63%) pending local verification.
