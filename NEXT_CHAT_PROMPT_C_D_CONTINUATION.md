@@ -186,3 +186,18 @@ Work from the existing implementation; do not rewrite the exception subsystem wh
 - Commits: f656a76e50deb62515f2c3547931db0fa6ffa4ad and a5e2e7186375834b088e2089c3e663162a7acfa9.
 - No formatting, Cargo tests, build, CI or runtime probe. Both regressions are unverified.
 - C remains open; next targeted cases are IDT first-dword fetch, descriptor low/high dword fetch and accessed/busy-bit write failures, followed by a separate 80386 architectural review. Preserve current transaction/partial-commit semantics rather than forcing all operations to be atomic.
+
+
+## 2026-12-24 follow-up — Phase C delivery fault matrix
+
+- External-event fault codes now use a dedicated GuestFault::with_external_event mapping. #GP/#TS/#NP/#SS selector errors gain EXT; #PF bit 0 (P), #DF, #DE and #UD remain unchanged.
+- Added tests:
+  - exhaustive error-code class mapping;
+  - pending hardware interrupt -> malformed IDT gate -> #GP handler, checking EXT on the pushed error code;
+  - ring3 privilege transition with readable TSS ESP0 and faulting SS0 field, checking no old-context/stack mutation;
+  - accessed-bit write fault under CR0.WP, checking #PF -> #DF escalation and no descriptor-byte mutation;
+  - LDT descriptor split across a mapped/unmapped page, checking second-dword read fault and #DF fallback.
+- Commits: f656a76e50deb62515f2c3547931db0fa6ffa4ad, a5e2e7186375834b088e2089c3e663162a7acfa9, f2b5f0f99ee548c0ff5f818b1278b6705b9e6961, 4eb38d20c8aaa1372a8edbe21da3f7bccb8d6d34, 40e1380afdeaac8aa9ccd07708dcb8db916e14e1.
+- Validation remains deferred: no fmt, Cargo tests, build, CI, differential runner or retail probe. Regressions are uncompiled and unverified.
+- C is not closed. Continue with IDT first-dword fetch, descriptor read/write fault injection across other segment-load paths, task-gate backlink/BUSY metadata write failures, then independent 80386 review. Preserve architectural commit order and don't convert every path into artificial all-or-nothing transactions.
+- Keep source estimate C=90% until audit and deferred validation. D remains unchanged.
