@@ -10875,6 +10875,37 @@ mod tests {
     }
 
     #[test]
+    fn invalid_tss_stack_selector_leaves_ring3_state_and_stack_unchanged() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x27 };
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec18, &[0xff,0xff,0,0,0,0xfa,0xcf,0]).unwrap();
+        cpu.cs = SegmentCache { selector: 0x1b, descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xfa,0xcf,0]), valid: true };
+        cpu.ss = SegmentCache { selector: 0x23, descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xf2,0xcf,0]), valid: true };
+        let ring0_stack = 0x7000_0000;
+        cpu.memory.map_stack_region(ring0_stack, 0x4000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 0x67, valid: true };
+        cpu.memory.write_u32(0x7fff_eb04, ring0_stack + 0x4000).unwrap();
+        cpu.memory.write_slice(0x7fff_eb08, &0u16.to_le_bytes()).unwrap();
+        let target = mapped.entrypoint_va;
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0xee,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        let before_esp = cpu.state.esp;
+        let before_eip = cpu.state.eip;
+        let before_flags = cpu.state.eflags;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, before_eip, true, None)
+            .unwrap_err().contains("null SS0"));
+        assert_eq!(cpu.cs.selector, 0x1b);
+        assert_eq!(cpu.ss.selector, 0x23);
+        assert_eq!(cpu.state.esp, before_esp);
+        assert_eq!(cpu.state.eip, before_eip);
+        assert_eq!(cpu.state.eflags, before_flags);
+        assert_eq!(cpu.memory.read_slice(ring0_stack + 0x4000 - 20, 20).unwrap(), &[0;20]);
+    }
+
+    #[test]
     fn ring3_iret_cannot_raise_iopl_or_enable_if() {
         let mut mapped = image(&[0xcf, 0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
