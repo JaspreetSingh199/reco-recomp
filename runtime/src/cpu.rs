@@ -10632,6 +10632,27 @@ mod tests {
     }
 
     #[test]
+    fn lldt_non_present_descriptor_raises_np_and_privileged_checks_raise_gp() {
+        let mut mapped = image(&[0x0f, 0x00, 0xd0]); // lldt ax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x1f };
+        cpu.state.eax = 0x10;
+        // LDT system descriptor, present bit clear.
+        cpu.memory.write_slice(0x7fff_ed10, &[0xff,0x00,0x00,0xe0,0xff,0x02,0x00,0x7f]).unwrap();
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x10)));
+        assert!(!cpu.ldtr.valid);
+
+        let mut user_image = image(&[0x0f, 0x00, 0xd8]); // ltr ax
+        let mut user_cpu = Cpu::new(&user_image, 0x7fff_f000).unwrap();
+        user_cpu.cs.selector = 0x1b;
+        user_cpu.state.eax = 0x18;
+        assert!(user_cpu.step_inner_unchecked(&mut user_image, None).is_err());
+        assert_eq!(user_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+        assert!(!user_cpu.tr.valid);
+    }
+
+    #[test]
     fn ltr_non_present_tss_raises_np_without_loading_tr() {
         let mut mapped = image(&[0x0f, 0x00, 0xd8]); // ltr ax
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
