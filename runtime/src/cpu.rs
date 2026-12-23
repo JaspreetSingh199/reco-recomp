@@ -1361,6 +1361,12 @@ impl Cpu {
                 "incoming CS is not a code-segment descriptor (#TS)",
             );
         }
+        if !cs_descriptor.present() {
+            return self.raise_guest_fault(
+                GuestFault::SegmentNotPresent(cs_error),
+                "incoming CS is not present (#NP)",
+            );
+        }
         let conforming = cs_descriptor.access & 0x04 != 0;
         if (conforming && cs_descriptor.dpl() > cpl)
             || (!conforming && cs_descriptor.dpl() != cpl)
@@ -1368,12 +1374,6 @@ impl Cpu {
             return self.raise_guest_fault(
                 GuestFault::InvalidTss(cs_error),
                 "incoming CS privilege does not match task CPL (#TS)",
-            );
-        }
-        if !cs_descriptor.present() {
-            return self.raise_guest_fault(
-                GuestFault::SegmentNotPresent(cs_error),
-                "incoming CS is not present (#NP)",
             );
         }
         self.mark_descriptor_accessed(mapped, cs_address, &mut cs_descriptor)?;
@@ -1388,6 +1388,12 @@ impl Cpu {
                 "incoming SS is not a writable data segment (#GP)",
             );
         }
+        if !ss_descriptor.present() {
+            return self.raise_guest_fault(
+                GuestFault::StackSegment(ss_error),
+                "incoming SS is not present (#SS)",
+            );
+        }
         if ss_descriptor.dpl() != cpl {
             return self.raise_guest_fault(
                 GuestFault::StackSegment(ss_error),
@@ -1398,12 +1404,6 @@ impl Cpu {
             return self.raise_guest_fault(
                 GuestFault::GeneralProtection(ss_error),
                 "incoming SS selector RPL does not match the new CPL (#GP)",
-            );
-        }
-        if !ss_descriptor.present() {
-            return self.raise_guest_fault(
-                GuestFault::StackSegment(ss_error),
-                "incoming SS is not present (#SS)",
             );
         }
         self.mark_descriptor_accessed(mapped, ss_address, &mut ss_descriptor)?;
@@ -14917,6 +14917,46 @@ mod tests {
         assert_eq!(cpu.ss.selector, 0x10);
     }
 
+
+    #[test]
+    fn incoming_task_segment_fault_precedence_checks_presence_before_privilege() {
+        // CS presence (#NP) precedes the task-switch CS DPL check (#TS).
+        let mut cs_mapped = image(&[0x90]);
+        let mut cs_cpu = Cpu::new(&cs_mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cs_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cs_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0]); // non-present DPL0 code
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cs_cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let cs_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(cs_cpu.validate_incoming_task_segments(&mut cs_mapped, cs_task).is_err());
+        assert_eq!(cs_cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x08)));
+
+        // SS presence (#SS) precedes both SS DPL (#SS) and RPL (#GP) checks.
+        let mut ss_mapped = image(&[0x90]);
+        let mut ss_cpu = Cpu::new(&ss_mapped, 0x7fff_f000).unwrap();
+        ss_cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        ss_cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        let mut ss_gdt = [0u8; 24];
+        ss_gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]); // present DPL3 code
+        ss_gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x12, 0xcf, 0]); // non-present DPL0 writable data
+        ss_cpu.memory.write_slice(gdt_base, &ss_gdt).unwrap();
+        let ss_task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0, es: 0, cs: 0x0b, ss: 0x10,
+            ds: 0, fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+        assert!(ss_cpu.validate_incoming_task_segments(&mut ss_mapped, ss_task).is_err());
+        assert_eq!(ss_cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x10)));
+    }
 
     #[test]
     fn incoming_task_state_read_requires_busy_descriptor_after_commit() {
