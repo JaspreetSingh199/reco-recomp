@@ -18278,4 +18278,47 @@ mod tests {
         assert_eq!(cpu.translate_linear(&mut mapped, 0x9000, false, false).unwrap(), 0xb000);
         assert_eq!(cpu.read_mem(&mut mapped, 0x9000, 4).unwrap(), 0xbbbb_2222);
     }
+
+    #[test]
+    fn mixed_width_switch_limit_faults_preserve_16_bit_outgoing_tss() {
+        for (outgoing_limit, incoming_limit, expected_fault) in [
+            (0x2au32, 0x67u32, GuestFault::InvalidTss(0x28)),
+            (0x2bu32, 0x66u32, GuestFault::InvalidTss(0x30)),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let outgoing_tss = 0x7100_0000;
+            let incoming_tss = 0x7200_0000;
+            cpu.memory.map_stack_region(outgoing_tss, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_tss, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_tss, &[0xa5; TaskState16::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister {
+                selector: 0x28,
+                base: outgoing_tss,
+                limit: outgoing_limit,
+                kind: TssDescriptorKind::Busy16,
+                valid: true,
+            };
+            let before = cpu.memory.read_slice(outgoing_tss, TaskState16::BYTE_LEN).unwrap().to_vec();
+            let incoming = TssDescriptor {
+                selector: 0x30,
+                base: incoming_tss,
+                limit: incoming_limit,
+                dpl: 0,
+                present: true,
+                kind: TssDescriptorKind::Available32,
+            };
+
+            assert!(cpu.prepare_task_switch(
+                &mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005,
+            ).is_err());
+            assert_eq!(cpu.pending_guest_fault, Some(expected_fault));
+            assert_eq!(
+                cpu.memory.read_slice(outgoing_tss, TaskState16::BYTE_LEN).unwrap(),
+                before,
+            );
+            assert_eq!(cpu.tr.selector, 0x28);
+            assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy16);
+        }
+    }
 }
