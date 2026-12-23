@@ -85,7 +85,7 @@ The last recorded GitHub Actions validation predates the latest unverified loade
 ## Known gaps
 
 - No general PE relocations or full Windows loader.
-- x86 implementation is a deliberately scoped instruction subset, not a complete 80386 emulator. The implemented integer/control subset includes CMC/CLC/STC, CLI/STI with CPL/IOPL checks, and CLD/STD; asynchronous external interrupt delivery and the one-instruction STI interrupt shadow are not modeled. Exception delivery now continues with a replacement guest exception when a benign fault occurs while delivering another exception, and escalates contributory/page-fault pairs to #DF; a fault while delivering #DF remains a triple-fault stop.
+- x86 implementation is a deliberately scoped instruction subset, not a complete 80386 emulator. The implemented integer/control subset includes CMC/CLC/STC, CLI/STI with CPL/IOPL checks, CLD/STD, and operand-size-aware PUSH/POP FS and GS; asynchronous external interrupt delivery and the one-instruction STI interrupt shadow are not modeled. Exception delivery now continues with a replacement guest exception when a benign fault occurs while delivering another exception, and escalates contributory/page-fault pairs to #DF; a fault while delivering #DF remains a triple-fault stop.
 - DrawTextA has a limited built-in 5x7 ASCII glyph rasterizer for memory bitmaps and the primary DirectDraw-backed window DC. It is not a complete Windows font engine; font selection/metrics, glyph coverage, clipping and presentation semantics remain partial.
 - DirectDraw/GDI/USER32 are partial compatibility implementations.
 - OLE32/DirectPlay COM activation is not implemented; the existing startup trace has not yet established that this is the menu blocker.
