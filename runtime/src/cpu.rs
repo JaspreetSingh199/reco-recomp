@@ -1628,23 +1628,143 @@ impl Cpu {
     /// Read and decode the incoming task image after task-switch metadata
     /// has committed. A read/decode fault here belongs to the incoming task;
     /// this is intentionally not part of an all-or-nothing preflight.
+    fn read_incoming_tss_field32(
+        &mut self,
+        mapped: &mut MappedImage,
+        descriptor: TssDescriptor,
+        offset: u32,
+        width: usize,
+    ) -> Result<Vec<u8>, String> {
+        let selector_error = u32::from(descriptor.selector & 0xfffc);
+        let end = offset.checked_add(width.saturating_sub(1) as u32).ok_or_else(|| {
+            self.pending_guest_fault = Some(GuestFault::InvalidTss(selector_error));
+            "incoming TSS field offset overflows (#TS)".to_string()
+        })?;
+        if end > descriptor.limit {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(selector_error),
+                "incoming TSS field exceeds the descriptor limit (#TS)",
+            );
+        }
+        let address = descriptor.base.checked_add(offset).ok_or_else(|| {
+            self.pending_guest_fault = Some(GuestFault::InvalidTss(selector_error));
+            "incoming TSS field address overflows (#TS)".to_string()
+        })?;
+        match self.read_linear_bytes_for_access(mapped, address, width, false, false) {
+            Ok(bytes) => Ok(bytes),
+            Err(error) => {
+                if self.pending_guest_fault.is_none() {
+                    self.pending_guest_fault = Some(GuestFault::InvalidTss(selector_error));
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn read_incoming_tss_u16(
+        &mut self,
+        mapped: &mut MappedImage,
+        descriptor: TssDescriptor,
+        offset: u32,
+    ) -> Result<u16, String> {
+        let bytes = self.read_incoming_tss_field32(mapped, descriptor, offset, 2)?;
+        Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+    }
+
+    fn read_incoming_tss_u32(
+        &mut self,
+        mapped: &mut MappedImage,
+        descriptor: TssDescriptor,
+        offset: u32,
+    ) -> Result<u32, String> {
+        let bytes = self.read_incoming_tss_field32(mapped, descriptor, offset, 4)?;
+        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+
     fn read_incoming_task_state32(
         &mut self,
         mapped: &mut MappedImage,
         descriptor: TssDescriptor,
+        reason: TaskSwitchReason,
     ) -> Result<IncomingTaskState32, String> {
         let selector_error = u32::from(descriptor.selector & 0xfffc);
         if descriptor.kind != TssDescriptorKind::Busy32 {
             return self.raise_guest_fault(
-                GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)),
+                GuestFault::InvalidTss(selector_error),
                 "incoming TSS must be busy after task-switch commit (#TS)",
             );
         }
-        let task = self.read_task_state32(mapped, descriptor)?;
-        IncomingTaskState32::decode(&task).map_err(|error| {
-            self.pending_guest_fault = Some(GuestFault::InvalidTss(selector_error));
-            format!("{error} (#TS)")
-        })
+        if !descriptor.present {
+            return self.raise_guest_fault(
+                GuestFault::SegmentNotPresent(selector_error),
+                "incoming TSS is not present (#NP)",
+            );
+        }
+        if descriptor.limit < (TaskState32::BYTE_LEN - 1) as u32 {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(selector_error),
+                "incoming 32-bit TSS limit is shorter than 104 bytes (#TS)",
+            );
+        }
+
+        // Read only the dynamic fields, in architectural order. Do not fetch
+        // CR3 until after incoming segment validation: a fault in a later
+        // field must retain the register/selector loads already completed.
+        let mut task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0,
+            ebp: 0, esi: 0, edi: 0,
+            es: 0, cs: 0, ss: 0, ds: 0, fs: 0, gs: 0,
+            ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+
+        task.eip = self.read_incoming_tss_u32(mapped, descriptor, 32)?;
+        self.state.eip = task.eip;
+        task.eflags = self.read_incoming_tss_u32(mapped, descriptor, 36)?;
+        self.state.eflags = Self::incoming_task_eflags(task.eflags, reason) | 0x2;
+
+        task.eax = self.read_incoming_tss_u32(mapped, descriptor, 40)?;
+        self.state.eax = task.eax;
+        task.ecx = self.read_incoming_tss_u32(mapped, descriptor, 44)?;
+        self.state.ecx = task.ecx;
+        task.edx = self.read_incoming_tss_u32(mapped, descriptor, 48)?;
+        self.state.edx = task.edx;
+        task.ebx = self.read_incoming_tss_u32(mapped, descriptor, 52)?;
+        self.state.ebx = task.ebx;
+        task.esp = self.read_incoming_tss_u32(mapped, descriptor, 56)?;
+        self.state.esp = task.esp;
+        task.ebp = self.read_incoming_tss_u32(mapped, descriptor, 60)?;
+        self.state.ebp = task.ebp;
+        task.esi = self.read_incoming_tss_u32(mapped, descriptor, 64)?;
+        self.state.esi = task.esi;
+        task.edi = self.read_incoming_tss_u32(mapped, descriptor, 68)?;
+        self.state.edi = task.edi;
+
+        let invalid_cache = |selector| SegmentCache {
+            selector,
+            descriptor: SegmentDescriptor::decode([0; 8]),
+            valid: false,
+        };
+        task.es = self.read_incoming_tss_u16(mapped, descriptor, 72)?;
+        self.es = invalid_cache(task.es);
+        task.cs = self.read_incoming_tss_u16(mapped, descriptor, 76)?;
+        self.cs = invalid_cache(task.cs);
+        self.cs_base = 0;
+        task.ss = self.read_incoming_tss_u16(mapped, descriptor, 80)?;
+        self.ss = invalid_cache(task.ss);
+        task.ds = self.read_incoming_tss_u16(mapped, descriptor, 84)?;
+        self.ds = invalid_cache(task.ds);
+        task.fs = self.read_incoming_tss_u16(mapped, descriptor, 88)?;
+        self.fs = invalid_cache(task.fs);
+        self.state.fs_base = 0;
+        task.gs = self.read_incoming_tss_u16(mapped, descriptor, 92)?;
+        self.gs = invalid_cache(task.gs);
+        task.ldtr = self.read_incoming_tss_u16(mapped, descriptor, 96)?;
+        self.ldtr = LocalDescriptorTableRegister {
+            selector: task.ldtr,
+            ..LocalDescriptorTableRegister::default()
+        };
+        Ok(task)
     }
 
     fn write_task_state32(
@@ -2062,36 +2182,7 @@ impl Cpu {
             kind: TssDescriptorKind::Busy32,
             ..plan.incoming_descriptor
         };
-        let task = self.read_incoming_task_state32(mapped, incoming_descriptor)?;
-
-        self.state.eip = task.eip;
-        self.state.eflags = Self::incoming_task_eflags(task.eflags, plan.reason) | 0x2;
-        self.state.eax = task.eax;
-        self.state.ecx = task.ecx;
-        self.state.edx = task.edx;
-        self.state.ebx = task.ebx;
-        self.state.esp = task.esp;
-        self.state.ebp = task.ebp;
-        self.state.esi = task.esi;
-        self.state.edi = task.edi;
-
-        self.ldtr = LocalDescriptorTableRegister {
-            selector: task.ldtr,
-            ..LocalDescriptorTableRegister::default()
-        };
-        let invalid_cache = |selector| SegmentCache {
-            selector,
-            descriptor: SegmentDescriptor::decode([0; 8]),
-            valid: false,
-        };
-        self.es = invalid_cache(task.es);
-        self.cs = invalid_cache(task.cs);
-        self.ss = invalid_cache(task.ss);
-        self.ds = invalid_cache(task.ds);
-        self.fs = invalid_cache(task.fs);
-        self.gs = invalid_cache(task.gs);
-        self.state.fs_base = 0;
-
+        let mut task = self.read_incoming_task_state32(mapped, incoming_descriptor, plan.reason)?;
         let segments = self.validate_incoming_task_segments(mapped, task)?;
         self.ldtr = segments.ldtr;
         self.es = segments.es;
@@ -2108,14 +2199,16 @@ impl Cpu {
         };
         // The 80386 loads the incoming PDBR after the segment registers,
         // and reads it only when paging is enabled.
-        if let Some(cr3) = task.page_directory_base(self.cr0 & (1 << 31) != 0)
-            .map_err(|error| {
+        if self.cr0 & (1 << 31) != 0 {
+            task.cr3 = self.read_incoming_tss_u32(mapped, incoming_descriptor, 28)?;
+            if let Some(cr3) = task.page_directory_base(true).map_err(|error| {
                 self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
                 format!("{error} (#GP(0))")
-            })?
-        {
-            self.cr3 = cr3;
+            })? {
+                self.cr3 = cr3;
+            }
         }
+        task.debug_trap = self.read_incoming_tss_u16(mapped, incoming_descriptor, 100)? & 1 != 0;
         if task.debug_trap {
             // TSS.T schedules a debug trap after the task switch, not before
             // a task-gate error code has been pushed on the incoming stack.
