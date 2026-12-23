@@ -6851,7 +6851,7 @@ impl Cpu {
                                     start,
                                 )?;
                             } else {
-                                self.validate_executable_va(mapped, target)?;
+                                self.validate_code_offset(mapped, self.cs, target)?;
                                 let esp_before = self.state.esp;
                                 if !is_tail_jump {
                                     self.push_mapped(mapped, instruction_end)?;
@@ -6876,16 +6876,17 @@ impl Cpu {
                                 );
                             }
                         } else {
-                            let target = if operand_override {
-                                let offset = u32::from(self.read_rm16(mapped, &rm, fs_override)?);
-                                self.cs_base.checked_add(offset).ok_or("indirect near target overflow")?
+                            let target_offset = if operand_override {
+                                u32::from(self.read_rm16(mapped, &rm, fs_override)?)
                             } else {
                                 self.read_rm32(mapped, &rm, fs_override)?
                             };
+                            let target_linear = self.cs_base.checked_add(target_offset)
+                                .ok_or("indirect near target linear address overflow")?;
                             let is_provider = match &dispatch {
                                 Some((registry, _, _)) => registry
                                     .resolve_by_target(super::dispatch::GuestFunctionAddress(
-                                        target,
+                                        target_linear,
                                     ))
                                     .is_ok(),
                                 None => false,
@@ -6899,22 +6900,22 @@ impl Cpu {
                                     registry,
                                     crt,
                                     None,
-                                    target,
+                                    target_linear,
                                     is_tail_jump,
                                     instruction_end,
                                     start,
                                 )?;
                             } else {
-                                self.validate_executable_va(mapped, target)?;
+                                self.validate_code_offset(mapped, self.cs, target_offset)?;
                                 let esp_before = self.state.esp;
                                 if !is_tail_jump {
                                     if operand_override {
-                                        self.push16_mapped(mapped, (instruction_end.wrapping_sub(self.cs_base)) as u16)?;
+                                        self.push16_mapped(mapped, instruction_end as u16)?;
                                     } else {
                                         self.push_mapped(mapped, instruction_end)?;
                                     }
                                 }
-                                self.state.eip = target;
+                                self.state.eip = target_offset;
                                 self.trace_control_transfer(
                                     if operand_override {
                                         if is_tail_jump { "jmp_rm16" } else { "call_rm16" }
