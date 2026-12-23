@@ -158,8 +158,8 @@ impl TaskSwitchReason {
 
 const TSS16_BYTE_LEN: usize = 44;
 
-/// Raw 44-byte 16-bit TSS image. Static privilege-stack and LDT fields are
-/// retained so dynamic task saves can update only the processor-owned fields.
+/// Raw 44-byte 16-bit TSS image. Privilege-stack fields are retained, while
+/// processor-owned dynamic state includes the LDTR selector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TaskState16 {
     bytes: [u8; TSS16_BYTE_LEN],
