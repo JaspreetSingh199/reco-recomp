@@ -4343,11 +4343,83 @@ impl Cpu {
                     let return_eip = self.read_mem(mapped, frame_linear, 2)? as u16;
                     let selector = self.read_mem(mapped, frame_linear + 2, 2)? as u16;
                     let flags = self.read_mem(mapped, frame_linear + 4, 2)?;
-                    let target_cs = self.resolve_code_segment(selector, mapped)?;
+                    if selector & 0xfffc == 0 {
+                        return Err("16-bit IRET through null CS selector (#GP)".into());
+                    }
+                    let new_cpl = (selector & 3) as u8;
+                    if new_cpl < old_cpl {
+                        return Err("16-bit IRET cannot return to a more privileged level (#GP)".into());
+                    }
+                    let (mut code_descriptor, code_address) =
+                        self.read_selector_descriptor(selector, mapped)?;
+                    if !code_descriptor.present() {
+                        return Err("16-bit IRET target code segment not present (#NP)".into());
+                    }
+                    if !code_descriptor.executable() {
+                        return Err("16-bit IRET target is not an executable segment (#GP)".into());
+                    }
+                    let conforming = code_descriptor.access & 0x04 != 0;
+                    if (conforming && (new_cpl != old_cpl || code_descriptor.dpl() > old_cpl))
+                        || (!conforming && code_descriptor.dpl() != new_cpl)
+                    {
+                        return Err("16-bit IRET target code privilege check failed (#GP)".into());
+                    }
+                    let target_cs = SegmentCache {
+                        selector: (selector & !3) | u16::from(new_cpl),
+                        descriptor: code_descriptor,
+                        valid: true,
+                    };
                     let target = target_cs.check(u32::from(return_eip), 1, false, true)?;
-                    let new_esp = old_esp.checked_add(6).ok_or("16-bit IRET stack pointer overflow")?;
-                    self.cs = target_cs;
-                    self.state.esp = new_esp;
+                    let outer_stack = if new_cpl > old_cpl {
+                        let outer_linear = self.ss.check(old_esp, 10, false, false)?;
+                        let new_esp = self.read_mem(mapped, outer_linear + 6, 2)? as u16;
+                        let new_ss_selector = self.read_mem(mapped, outer_linear + 8, 2)? as u16;
+                        if new_ss_selector & 0xfffc == 0 {
+                            return Err("16-bit IRET outer return has null SS selector (#GP)".into());
+                        }
+                        let (mut stack_descriptor, stack_address) =
+                            self.read_selector_descriptor(new_ss_selector, mapped)?;
+                        if !stack_descriptor.present() {
+                            return Err("16-bit IRET outer SS not present (#SS)".into());
+                        }
+                        validate_segment_load(
+                            (new_ss_selector & !3) | u16::from(new_cpl),
+                            stack_descriptor,
+                            new_cpl,
+                            SegmentLoadKind::Stack,
+                        )?;
+                        let stack = SegmentCache {
+                            selector: (new_ss_selector & !3) | u16::from(new_cpl),
+                            descriptor: stack_descriptor,
+                            valid: true,
+                        };
+                        if new_esp != 0 {
+                            stack.check(u32::from(new_esp - 1), 1, false, false)?;
+                        } else {
+                            return Err("16-bit IRET outer SP is zero (#SS)".into());
+                        }
+                        Some((u32::from(new_esp), stack, stack_address, stack_descriptor))
+                    } else {
+                        None
+                    };
+                    let outer_stack = if let Some((new_esp, stack, stack_address, mut stack_descriptor)) = outer_stack {
+                        self.mark_descriptor_accessed(mapped, stack_address, &mut stack_descriptor)?;
+                        Some((new_esp, SegmentCache { descriptor: stack_descriptor, ..stack }))
+                    } else {
+                        None
+                    };
+                    self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
+                    self.cs = SegmentCache {
+                        selector: target_cs.selector,
+                        descriptor: code_descriptor,
+                        valid: true,
+                    };
+                    if let Some((new_esp, stack)) = outer_stack {
+                        self.ss = stack;
+                        self.state.esp = new_esp;
+                    } else {
+                        self.state.esp = old_esp.checked_add(6).ok_or("16-bit IRET stack pointer overflow")?;
+                    }
                     self.state.eflags = self.restore_iret_flags(flags, true, old_cpl);
                     self.state.eip = target;
                 } else {
