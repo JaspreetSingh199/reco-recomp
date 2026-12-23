@@ -8619,6 +8619,33 @@ impl Cpu {
                         }
                         self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
                     }
+                    0xbc | 0xbd => {
+                        // BSF/BSR leave the destination unchanged and set ZF
+                        // when the source operand is zero.
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
+                        let (source, bits) = if operand_override {
+                            (u32::from(self.read_rm16(mapped, &rm, fs_override)?), 16)
+                        } else {
+                            (self.read_rm32(mapped, &rm, fs_override)?, 32)
+                        };
+                        if source == 0 {
+                            self.state.eflags |= FLAG_ZF;
+                        } else {
+                            self.state.eflags &= !FLAG_ZF;
+                            let index = if second == 0xbc {
+                                source.trailing_zeros()
+                            } else {
+                                bits - 1 - source.leading_zeros()
+                            };
+                            if operand_override {
+                                self.write_reg16(rm.reg_field, index as u16);
+                            } else {
+                                self.write_reg32(rm.reg_field, index);
+                            }
+                        }
+                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                    }
                     0xb6 | 0xb7 | 0xbe | 0xbf => {
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
@@ -12956,6 +12983,34 @@ mod tests {
         assert!(error.contains("segment limit violation"));
         cpu.state.esp = 0x80;
         assert!(cpu.pop16().is_err());
+    }
+
+    #[test]
+    fn bsf_bsr_find_bit_indices_and_preserve_destination_on_zero() {
+        let mut mapped = image(&[
+            0x0f, 0xbc, 0xc1, // BSF EAX, ECX
+            0x0f, 0xbd, 0xc2, // BSR EAX, EDX
+            0x66, 0x0f, 0xbc, 0xc3, // BSF AX, BX
+            0x0f, 0xbd, 0xc1, // BSR EAX, ECX (zero)
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0xdead_beef;
+        cpu.state.ecx = 0x0000_0080;
+        cpu.state.edx = 0x8000_0001;
+        cpu.state.ebx = 0x0100;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 7);
+        assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 31);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_reg16(0), 8);
+        cpu.state.eax = 0x1234_5678;
+        cpu.state.ecx = 0;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+        assert_eq!(cpu.state.eip, 14);
     }
 
     #[test]
