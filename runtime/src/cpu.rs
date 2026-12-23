@@ -10830,6 +10830,26 @@ mod tests {
     }
 
     #[test]
+    fn provider_guest_io_reads_use_the_cpu_paging_translation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x4000).unwrap();
+        let linear = 0x0080_1234;
+        let pde = 0x1000 + ((linear >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((linear >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2007).unwrap();
+        cpu.memory.write_u32(pte, 0x3007).unwrap();
+        cpu.memory.write_u32(0x3234, 0xfeed_beef).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        let io = CpuGuestIo {
+            cpu: RefCell::new(&mut cpu),
+            mapped: RefCell::new(&mut mapped),
+        };
+        assert_eq!(io.read_u32(linear).unwrap(), 0xfeed_beef);
+    }
+
+    #[test]
     fn scalar_guest_read_spans_two_translated_pages() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
