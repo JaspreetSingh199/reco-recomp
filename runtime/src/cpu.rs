@@ -15173,9 +15173,8 @@ mod tests {
         assert_eq!(cpu.state.ebp, 0x1234_5678);
         assert_eq!(cpu.state.esp, original_esp);
 
-        // Seed the 16-bit frame chain at BP and one word below it.
+        // Seed the 16-bit frame chain one word below the old BP.
         cpu.write_reg16(5, 0x7f00);
-        cpu.memory.write_slice(0x7f00, &0x1111u16.to_le_bytes()).unwrap();
         cpu.memory.write_slice(0x7efe, &0x2222u16.to_le_bytes()).unwrap();
         let before = cpu.state.esp;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
