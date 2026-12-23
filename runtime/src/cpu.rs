@@ -8624,10 +8624,10 @@ impl Cpu {
                         // when the source operand is zero.
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
-                        let (source, bits) = if operand_override {
-                            (u32::from(self.read_rm16(mapped, &rm, fs_override)?), 16)
+                        let source = if operand_override {
+                            u32::from(self.read_rm16(mapped, &rm, fs_override)?)
                         } else {
-                            (self.read_rm32(mapped, &rm, fs_override)?, 32)
+                            self.read_rm32(mapped, &rm, fs_override)?
                         };
                         if source == 0 {
                             self.state.eflags |= FLAG_ZF;
