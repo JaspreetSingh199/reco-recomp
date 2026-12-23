@@ -10711,3 +10711,17 @@ Guardrails: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/for
 - Phase C is not closed by this session. Exception-delivery fault-injection coverage, nested-fault precedence, descriptor/TSS partial commits, and VM86 boundary coverage remain open. Phase D remains open for operand/flag correctness, legal-prefix combinations, broader instruction coverage, and real 80-bit x87 arithmetic.
 - Keep recorded estimates unchanged until implementation is broader and reviewed: C 90% source; D 93% source. Validation remains deferred.
 
+
+
+## 2026-12-24 — Additional Phase D decoder and REP work
+
+- Corrected x86 Group 1 prefix precedence: F0, F2 and F3 now replace one another in decode order; the last encountered prefix is effective. This prevents the prior false #UD for mixed F0/F2/F3 sequences and correctly distinguishes LOCK from REP.
+- REP/REPE/REPNE prefixes are now ignored for non-string instructions rather than terminating the bootstrap interpreter with UnsupportedOpcode. String instructions continue to consume the repeat prefix in their string execution paths.
+- Added regression coverage for F3/F2-prefixed NOP, both orders of LOCK/REP prefixes on memory ADD, REPE CMPSB stopping at the first mismatch, and REPNE SCASB stopping at the first match.
+- Commits:
+  - `1451e825330f6fb3d0290e267983fa0f8d4d3344` — Group 1 precedence and non-string REP handling.
+  - `289cc658ac9dbd595280fe8860e2c882d37cf57a` — move the prefix-precedence test operand to guest RAM.
+  - `a06a8bf95514e7eca26b3b9ce9fa7e2482508014` — REPE/REPNE string regression tests.
+- Validation remains deferred: no Cargo tests, formatting, build, differential runner, or retail probe. All newly added tests remain unverified.
+- Estimates remain C 90% source and D 93% source. This is targeted prefix/string correctness work, not completion of Phase C or D.
+

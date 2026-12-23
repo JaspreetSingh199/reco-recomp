@@ -125,3 +125,18 @@ Work from the existing implementation; do not rewrite the exception subsystem wh
 - No tests, formatting, build, or runtime validation executed, by request. Treat the regression tests as unverified.
 - C remains open; the decoder fix does not change the C estimate. D remains open; do not increase its 93% source estimate based on this narrow correction.
 - Immediate remaining priorities: Phase C fault-injection and exception-pair tests; Phase D complete instruction-length accounting across opcode/ModR/M/SIB/displacement/immediate bytes, LOCK/REP legality audit, flag/partial-commit semantics, and 80-bit x87 representation/rounding/exceptions.
+
+
+## 2026-12-24 follow-up — Group 1 prefixes and REP semantics
+
+- Branch head at start: `98c9d751b5f3c1037fb6f3b26ca789f13bed11e4`.
+- Updated the instruction decoder so F0/F2/F3 share Group 1 last-prefix-wins behavior. REP/REPE/REPNE no longer stop non-string opcodes; they are ignored there and remain active for string operations.
+- Added tests for REP-prefixed NOP, both F0/F3 prefix orders on memory ADD, REPE CMPSB stopping on mismatch, and REPNE SCASB stopping on match.
+- Commits:
+  - `1451e825330f6fb3d0290e267983fa0f8d4d3344`
+  - `289cc658ac9dbd595280fe8860e2c882d37cf57a`
+  - `a06a8bf95514e7eca26b3b9ce9fa7e2482508014`
+- No test, format, build, or runtime command was run. The tests are not yet verified.
+- Current honest source estimates remain C 90%, D 93%; validation deferred.
+- Remaining Phase D risk: full 15-byte accounting across opcode/ModR/M/SIB/displacement/immediate, full flag/partial-commit audit, and true extended-precision 80-bit x87 arithmetic and exception behavior. Remaining Phase C risk remains nested exception-delivery precedence and fault-injected descriptor/TSS/VM86 partial-commit coverage.
+
