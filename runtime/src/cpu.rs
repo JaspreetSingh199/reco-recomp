@@ -1267,7 +1267,7 @@ impl Cpu {
             });
         }
         let error_code = u32::from(selector & 0xfffc);
-        let (descriptor, _) = self.read_task_selector_descriptor(
+        let (mut descriptor, descriptor_address) = self.read_task_selector_descriptor(
             selector, mapped, incoming_ldtr, GuestFault::GeneralProtection(error_code),
         )?;
         if !descriptor.is_code_or_data()
@@ -1293,6 +1293,7 @@ impl Cpu {
                 "incoming data segment privilege check failed (#GP)",
             );
         }
+        self.mark_descriptor_accessed(mapped, descriptor_address, &mut descriptor)?;
         Ok(SegmentCache { selector, descriptor, valid: true })
     }
 
@@ -1351,7 +1352,7 @@ impl Cpu {
         };
 
         let cs_error = u32::from(task.cs & 0xfffc);
-        let (cs_descriptor, _) = self.read_task_selector_descriptor(
+        let (mut cs_descriptor, cs_address) = self.read_task_selector_descriptor(
             task.cs, mapped, incoming_ldtr, GuestFault::InvalidTss(cs_error),
         )?;
         let cpl = (task.cs & 3) as u8;
@@ -1376,9 +1377,10 @@ impl Cpu {
                 "incoming CS is not present (#NP)",
             );
         }
+        self.mark_descriptor_accessed(mapped, cs_address, &mut cs_descriptor)?;
 
         let ss_error = u32::from(task.ss & 0xfffc);
-        let (ss_descriptor, _) = self.read_task_selector_descriptor(
+        let (mut ss_descriptor, ss_address) = self.read_task_selector_descriptor(
             task.ss, mapped, incoming_ldtr, GuestFault::GeneralProtection(ss_error),
         )?;
         if !ss_descriptor.is_code_or_data() || ss_descriptor.executable() || !ss_descriptor.writable() {
@@ -1405,6 +1407,7 @@ impl Cpu {
                 "incoming SS is not present (#SS)",
             );
         }
+        self.mark_descriptor_accessed(mapped, ss_address, &mut ss_descriptor)?;
 
         let es = self.validate_incoming_data_segment(mapped, task.es, incoming_ldtr, cpl)?;
         let ds = self.validate_incoming_data_segment(mapped, task.ds, incoming_ldtr, cpl)?;
