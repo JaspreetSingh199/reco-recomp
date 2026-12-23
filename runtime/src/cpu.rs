@@ -14926,7 +14926,8 @@ mod tests {
         cpu.memory.write_slice(idt_base + 3 * 8, &gate).unwrap();
         cpu.state.eflags |= 1 << 17;
         let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss);
-        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, mapped.entrypoint_va, false, None).is_err());
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
         assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss), before);
     }
