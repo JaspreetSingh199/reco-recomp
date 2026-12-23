@@ -6273,13 +6273,17 @@ impl Cpu {
                     last_prefix = Some(byte);
                     cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
                 }
+                // Group 1 prefixes are mutually exclusive: the last
+                // encountered F0/F2/F3 prefix determines the effective one.
                 0xf2 | 0xf3 => {
                     rep_prefix = Some(byte);
+                    lock_prefix = false;
                     last_prefix = Some(byte);
                     cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
                 }
                 0xf0 => {
                     lock_prefix = true;
+                    rep_prefix = None;
                     last_prefix = Some(byte);
                     cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
                 }
@@ -6296,18 +6300,9 @@ impl Cpu {
             );
         }
         let opcode = self.fetch_u8(mapped, cursor)?;
-        if rep_prefix.is_some()
-            && !matches!(
-                opcode,
-                0x6c | 0x6d | 0x6e | 0x6f |
-                0xa4 | 0xa5 | 0xa6 | 0xa7 | 0xaa | 0xab | 0xac | 0xad | 0xae | 0xaf
-            )
-        {
-            return Ok(Some(StopReason::UnsupportedOpcode {
-                address: start,
-                opcode: last_prefix.unwrap_or(opcode),
-            }));
-        }
+        // REP/REPE/REPNE are ignored on non-string instructions. Keep
+        // the prefix in the decoded instruction stream (not as a stop reason);
+        // string opcodes consume it in exec_string_op/exec_string_io below.
         if lock_prefix {
             if rep_prefix.is_some() {
                 return self.raise_guest_fault(
@@ -21778,6 +21773,40 @@ mod tests {
         assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x8b]);
         assert_eq!(cpu.memory.read_slice(backlink_base, 2).unwrap(), &0x30u16.to_le_bytes());
         assert_ne!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), &[0xa5; TaskState32::BYTE_LEN]);
+    }
+
+    #[test]
+    fn rep_prefix_on_non_string_instruction_is_ignored() {
+        let mut mapped = image(&[
+            0xf3, 0x90, // PAUSE alias on later x86; NOP semantics here.
+            0xf2, 0x90, // REPNE NOP: ignored prefix.
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, 0x0040_1002);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, 0x0040_1004);
+    }
+
+    #[test]
+    fn last_group_one_prefix_wins() {
+        let mut mapped = image(&[
+            0xf3, 0xf0, 0x01, 0x08, // REP then LOCK ADD [EAX], ECX
+            0xf0, 0xf3, 0x01, 0x08, // LOCK then REP ADD [EAX], ECX
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x0040_1800;
+        cpu.state.ecx = 2;
+        cpu.memory.write_u32(cpu.state.eax, 3).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.memory.read_u32(cpu.state.eax).unwrap(), 5);
+        assert_eq!(cpu.state.eip, 0x0040_1004);
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.memory.read_u32(cpu.state.eax).unwrap(), 7);
+        assert_eq!(cpu.state.eip, 0x0040_1008);
     }
 
     #[test]
