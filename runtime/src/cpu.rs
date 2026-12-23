@@ -20461,6 +20461,53 @@ mod tests {
     }
 
     #[test]
+    fn page_fault_target_code_descriptor_fetch_fault_escalates_to_double_fault() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
+        cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+        for page in [0u32, 1, 2, 3, 4, 5, 7] {
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
+        }
+
+        // GDT selector 0x08 is resident at 0x5ff8; selector 0x10
+        // would reside at 0x6000, whose page is deliberately absent.
+        let code_descriptor = [0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0];
+        cpu.memory.write_slice(0x5ff8, &code_descriptor).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x5ff0, limit: 0x17 };
+        let make_gate = |offset: u32, selector: u16| [
+            offset as u8, (offset >> 8) as u8, selector as u8, (selector >> 8) as u8,
+            0, 0x8e, (offset >> 16) as u8, (offset >> 24) as u8,
+        ];
+        let handler = 0x4100u32;
+        cpu.idtr = DescriptorTableRegister { base: 0x4fb8, limit: 14 * 8 + 7 };
+        cpu.memory.write_slice(0x5028, &make_gate(handler, 0x10)).unwrap();
+        cpu.memory.write_slice(0x4ff8, &make_gate(handler, 0x08)).unwrap();
+        cpu.memory.write_slice(0x4000, &[0xa1, 0x00, 0x80, 0x00, 0x00]).unwrap();
+        cpu.memory.write_slice(handler, &[0x90]).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode(code_descriptor),
+            valid: true,
+        };
+        cpu.cs_base = 0;
+        cpu.state.eip = 0x4000;
+        cpu.state.esp = 0x7ff0;
+        cpu.state.eflags = 0x202;
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cr2, 0x6000);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x4000);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), 0x08);
+        assert_eq!(cpu.pending_guest_fault, None);
+    }
+
+    #[test]
     fn second_dword_of_page_fault_gate_fetch_faults_and_escalates_to_double_fault() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
