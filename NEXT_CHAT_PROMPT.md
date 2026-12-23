@@ -7553,3 +7553,22 @@ Reference basis checked during this slice:
 - 80386 stepping information notes the special upper-ESP behavior when 32-bit IRET returns to a 16-bit stack. Preserve this distinction when extending mixed-size tests.
 
 The 16-bit IRET test is committed but not executed. Formatting, tests and release build remain unverified.
+
+
+## Reference-vector runner expansion and control-register test adjustment — 2026-12-23
+
+Latest implementation commits:
+- `166fa66b57401456de020c72e8d71dfccec99815` — updates older CR0/LMSW tests to leave paging disabled unless they install page tables. This is required now that instruction fetch really walks page tables when CR0.PG is set.
+- `9fcc79d9e0f1af53e73d7be1ca1769f8b10187f4` — extends the reference runner to map initial memory and compare post-instruction memory.
+- `d73eb0c2931fe8532af6c80f0543d7bc7bd44fd4` — adds absolute memory read/write vectors.
+- `858ad79f0a344d4adaf8fe6116865c814b6366fd` — makes the runner execute one raw instruction step and compare typed fault vector/error code without requiring IDT delivery.
+- `76e1c411cf47a6dd9575569af4858c8953349f42` — pins a UD2/#UD vector.
+- `4a2e518305e0e1c0d945afb7d2a83b4d96e456e8` — adds initial CPL to the vector schema.
+- `0fe432a5e21d07a6eb40e39ca413b81d4183c91d` — pins a ring-3 INVLPG/#GP(0) vector.
+- `94c931a578918f3905ffb696e6e2583b3fb4d370` — updates the unit-test corpus count to ten.
+
+The TSV schema now compares all general registers, EFLAGS, EIP/ESP deltas, optional initial/expected memory, and optional typed fault vector/error code. It initializes CPL per vector. The ten current vectors cover MOV immediate, ADD overflow, SUB borrow, XOR, INC/DEC carry preservation, absolute memory read/write, UD2/#UD, and ring-3 INVLPG/#GP(0).
+
+The runner invokes one raw guest instruction step, not the exception-delivery wrapper, so it can compare the typed exception produced by the instruction before IDT delivery. This is intentional for a CPU semantics reference harness. The corpus is still hand-derived from the Intel 80386 Programmer's Reference Manual, not captured from an independent emulator; it is a golden-vector harness, not yet cross-emulator differential testing.
+
+Current fixture Git blob SHA: `af22b0d8df3519bd2f7d1cd943fddeaec3edf4d7`. Current branch head: `94c931a578918f3905ffb696e6e2583b3fb4d370`. No CI run and no local Rust build/test/format verification.
