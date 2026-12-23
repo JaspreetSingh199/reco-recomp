@@ -384,7 +384,6 @@ impl PhysicalMemory for CpuPhysicalMemory<'_> {
     }
 }
 
-#[derive(Debug, Clone)]
 /// Decoded 80386 8-byte code/data segment descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SegmentDescriptor {
