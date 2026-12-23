@@ -17301,6 +17301,35 @@ mod tests {
     }
 
     #[test]
+    fn task_switch_rejects_short_16_bit_tss_limit_before_outgoing_save() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_base, limit: 0x67,
+            kind: TssDescriptorKind::Busy32, valid: true,
+        };
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let short_16_bit = TssDescriptor {
+            selector: 0x30, base: 0x7100_0000, limit: 0x2b,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available16,
+        };
+
+        assert!(cpu.prepare_task_switch(
+            &mut mapped, short_16_bit, TaskSwitchReason::Call, 0x1005,
+        ).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+        assert_eq!(
+            cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(),
+            before,
+        );
+        assert_eq!(cpu.tr.selector, 0x28);
+        assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy32);
+    }
+
+    #[test]
     fn staged_current_task_state_uses_supplied_return_eip_without_writing_tss() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
