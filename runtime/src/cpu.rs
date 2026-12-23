@@ -998,6 +998,7 @@ struct PendingGuestCallbacks {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GuestFault {
     DivideError,
+    BoundRange,
     InvalidOpcode,
     GeneralProtection(u32),
     InvalidTss(u32),
@@ -1020,6 +1021,7 @@ impl GuestFault {
     fn vector(self) -> u8 {
         match self {
             Self::DivideError => 0,
+            Self::BoundRange => 5,
             Self::InvalidOpcode => 6,
             Self::GeneralProtection(_) => 13,
             Self::InvalidTss(_) => 10,
@@ -1039,7 +1041,7 @@ impl GuestFault {
             | Self::StackSegment(code)
             | Self::PageFault(code) => Some(code),
             Self::DoubleFault => Some(0),
-            Self::DivideError | Self::InvalidOpcode | Self::DeviceNotAvailable => None,
+            Self::DivideError | Self::BoundRange | Self::InvalidOpcode | Self::DeviceNotAvailable => None,
         }
     }
 
@@ -1051,7 +1053,7 @@ impl GuestFault {
             | Self::StackSegment(_) => GuestFaultClass::Contributory,
             Self::PageFault(_) => GuestFaultClass::PageFault,
             Self::DoubleFault => GuestFaultClass::DoubleFault,
-            Self::DivideError | Self::InvalidOpcode | Self::DeviceNotAvailable => GuestFaultClass::Benign,
+            Self::DivideError | Self::BoundRange | Self::InvalidOpcode | Self::DeviceNotAvailable => GuestFaultClass::Benign,
         }
     }
 
@@ -8017,6 +8019,53 @@ impl Cpu {
                     self.state.esp = new_esp;
                 }
                 self.state.eip = end;
+            }
+            0x62 => {
+                // BOUND r16/r32, m16&16/m32&32. The bounds pair is one
+                // contiguous memory operand; #BR leaves EIP at the opcode.
+                let rm = self.decode_modrm(mapped, next, address_override)?;
+                if rm.is_reg {
+                    self.pending_guest_fault = Some(GuestFault::InvalidOpcode);
+                    return Err(format!("BOUND requires a memory operand (#UD) at {start:#010x}"));
+                }
+                let width = if operand_override { 2usize } else { 4usize };
+                let address = self.checked_effective_address(&rm, fs_override, width * 2, false)?;
+                let (value, lower, upper) = if operand_override {
+                    (
+                        self.read_reg16(rm.reg_field) as i16 as i32,
+                        self.read_mem(mapped, address, 2)? as u16 as i16 as i32,
+                        self.read_mem(mapped, address + 2, 2)? as u16 as i16 as i32,
+                    )
+                } else {
+                    (
+                        self.read_reg32(rm.reg_field) as i32 as i64,
+                        self.read_mem(mapped, address, 4)? as i32 as i64,
+                        self.read_mem(mapped, address + 4, 4)? as i32 as i64,
+                    )
+                };
+                if value < lower || value > upper {
+                    self.pending_guest_fault = Some(GuestFault::BoundRange);
+                    return Err(format!("BOUND range exceeded; #BR at {start:#010x}"));
+                }
+                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+            }
+            0x63 => {
+                // ARPL is valid only in protected mode outside virtual-8086 mode.
+                if self.cr0 & 1 == 0 || self.state.eflags & (1 << 17) != 0 {
+                    self.pending_guest_fault = Some(GuestFault::InvalidOpcode);
+                    return Err(format!("ARPL outside protected non-VM86 mode raised #UD at {start:#010x}"));
+                }
+                let rm = self.decode_modrm(mapped, next, address_override)?;
+                let source_rpl = self.read_reg16(rm.reg_field) & 3;
+                let destination = self.read_rm16(mapped, &rm, fs_override)?;
+                let destination_rpl = destination & 3;
+                if destination_rpl < source_rpl {
+                    self.write_rm16(mapped, &rm, fs_override, (destination & !3) | source_rpl)?;
+                    self.state.eflags |= FLAG_ZF;
+                } else {
+                    self.state.eflags &= !FLAG_ZF;
+                }
+                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
             }
             0xc9 => {
                 if operand_override {
@@ -15153,6 +15202,55 @@ mod tests {
         assert!(failed_cpu.push_guest_call_frame(&mut mapped, &[0x3333_3333]).is_err());
         assert_eq!(failed_cpu.state.esp, unmapped_top);
         assert_eq!(failed_cpu.stack_words.len(), before_words);
+    }
+
+    #[test]
+    fn bound_checks_signed_16_and_32_bit_ranges_and_raises_br() {
+        let mut mapped = image(&[
+            0x62, 0x05, 0x00, 0x70, // BOUND EAX, [0x7000]
+            0x66, 0x62, 0x0d, 0x10, 0x70, // BOUND CX, [0x7010]
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.write_slice(0x7000, &(-10i32).to_le_bytes()).unwrap();
+        cpu.memory.write_slice(0x7004, &(10i32).to_le_bytes()).unwrap();
+        cpu.memory.write_slice(0x7010, &(-5i16).to_le_bytes()).unwrap();
+        cpu.memory.write_slice(0x7012, &(5i16).to_le_bytes()).unwrap();
+
+        cpu.state.eax = (-10i32) as u32;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, 4);
+
+        cpu.state.eax = 11;
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::BoundRange));
+        assert_eq!(cpu.state.eip, 4);
+
+        cpu.pending_guest_fault = None;
+        cpu.state.eip = 4;
+        cpu.write_reg16(1, 6);
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::BoundRange));
+        assert_eq!(cpu.state.eip, 4);
+    }
+
+    #[test]
+    fn arpl_raises_destination_rpl_only_when_source_is_higher() {
+        let mut mapped = image(&[
+            0x63, 0xc1, // ARPL AX, CX
+            0x63, 0xc1, // ARPL AX, CX again
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cr0 |= 1;
+        cpu.write_reg16(0, 0x28);
+        cpu.write_reg16(1, 3);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_reg16(0), 0x2b);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+        cpu.write_reg16(1, 1);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_reg16(0), 0x2b);
+        assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
+        assert_eq!(cpu.state.eip, 4);
     }
 
     #[test]
