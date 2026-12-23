@@ -150,6 +150,76 @@ impl TaskState32 {
     }
 }
 
+
+/// Decoded architectural state carried by an incoming 32-bit TSS.
+///
+/// This is a validation-only snapshot. Constructing it never mutates guest
+/// memory or CPU state; the caller must resolve and validate its selectors
+/// before committing a hardware task switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IncomingTaskState32 {
+    pub backlink: u16,
+    pub cr3: u32,
+    pub eip: u32,
+    pub eflags: u32,
+    pub eax: u32,
+    pub ecx: u32,
+    pub edx: u32,
+    pub ebx: u32,
+    pub esp: u32,
+    pub ebp: u32,
+    pub esi: u32,
+    pub edi: u32,
+    pub es: u16,
+    pub cs: u16,
+    pub ss: u16,
+    pub ds: u16,
+    pub fs: u16,
+    pub gs: u16,
+    pub ldtr: u16,
+    pub debug_trap: bool,
+    pub iomap_base: u16,
+}
+
+impl IncomingTaskState32 {
+    pub(crate) fn decode(task: &TaskState32) -> Result<Self, &'static str> {
+        let selector = |offset| task.u16_at(offset);
+        let value = |offset| task.u32_at(offset);
+        let state = Self {
+            backlink: selector(0)?,
+            cr3: value(28)?,
+            eip: value(32)?,
+            eflags: value(36)?,
+            eax: value(40)?,
+            ecx: value(44)?,
+            edx: value(48)?,
+            ebx: value(52)?,
+            esp: value(56)?,
+            ebp: value(60)?,
+            esi: value(64)?,
+            edi: value(68)?,
+            es: selector(72)?,
+            cs: selector(76)?,
+            ss: selector(80)?,
+            ds: selector(84)?,
+            fs: selector(88)?,
+            gs: selector(92)?,
+            ldtr: selector(96)?,
+            debug_trap: task.u16_at(100)? & 1 != 0,
+            iomap_base: selector(102)?,
+        };
+        if state.cr3 & 0x0fff != 0 {
+            return Err("incoming 32-bit TSS CR3 is not 4 KiB aligned");
+        }
+        // A non-null LDTR selector must name the GDT. The low two RPL bits
+        // are ignored for table selection; TI=1 is architecturally invalid.
+        if state.ldtr & 0xfffc != 0 && state.ldtr & 4 != 0 {
+            return Err("incoming LDTR selector must reference the GDT");
+        }
+        Ok(state)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,3 +306,57 @@ mod tests {
         assert!(TssDescriptor::from_fields(0x28, 0, 0x67, 0x99).is_err());
     }
 }
+    #[test]
+    fn incoming_task_state32_decodes_architectural_register_and_selector_offsets() {
+        let mut raw = [0u8; TaskState32::BYTE_LEN];
+        for (offset, value) in [
+            (0, 0x38u16), (72, 0x20), (76, 0x08), (80, 0x10),
+            (84, 0x18), (88, 0x28), (92, 0x30), (96, 0x40),
+            (100, 1), (102, 104),
+        ] {
+            raw[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        for (offset, value) in [
+            (28, 0x1234_5000u32), (32, 0x0040_1234), (36, 0x0000_4202),
+            (40, 1), (44, 2), (48, 3), (52, 4), (56, 5), (60, 6),
+            (64, 7), (68, 8),
+        ] {
+            raw[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let task = TaskState32::from_slice(&raw).unwrap();
+        let state = IncomingTaskState32::decode(&task).unwrap();
+        assert_eq!(state.backlink, 0x38);
+        assert_eq!(state.cr3, 0x1234_5000);
+        assert_eq!((state.eip, state.eflags), (0x0040_1234, 0x4202));
+        assert_eq!((state.eax, state.ecx, state.edx, state.ebx), (1, 2, 3, 4));
+        assert_eq!((state.esp, state.ebp, state.esi, state.edi), (5, 6, 7, 8));
+        assert_eq!((state.es, state.cs, state.ss, state.ds, state.fs, state.gs),
+            (0x20, 0x08, 0x10, 0x18, 0x28, 0x30));
+        assert_eq!(state.ldtr, 0x40);
+        assert!(state.debug_trap);
+        assert_eq!(state.iomap_base, 104);
+    }
+
+    #[test]
+    fn incoming_task_state32_rejects_unaligned_cr3_and_ldt_selector() {
+        let mut raw = [0u8; TaskState32::BYTE_LEN];
+        raw[28..32].copy_from_slice(&0x1234_5001u32.to_le_bytes());
+        let task = TaskState32::from_slice(&raw).unwrap();
+        assert_eq!(IncomingTaskState32::decode(&task),
+            Err("incoming 32-bit TSS CR3 is not 4 KiB aligned"));
+
+        raw[28..32].copy_from_slice(&0x1234_5000u32.to_le_bytes());
+        raw[96..98].copy_from_slice(&0x000cu16.to_le_bytes());
+        let task = TaskState32::from_slice(&raw).unwrap();
+        assert_eq!(IncomingTaskState32::decode(&task),
+            Err("incoming LDTR selector must reference the GDT"));
+    }
+
+    #[test]
+    fn incoming_task_state32_accepts_null_ldtr_with_nonzero_rpl_bits() {
+        let mut raw = [0u8; TaskState32::BYTE_LEN];
+        raw[96..98].copy_from_slice(&3u16.to_le_bytes());
+        let task = TaskState32::from_slice(&raw).unwrap();
+        assert_eq!(IncomingTaskState32::decode(&task).unwrap().ldtr, 3);
+    }
+
