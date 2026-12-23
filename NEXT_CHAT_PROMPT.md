@@ -9599,3 +9599,21 @@ Commit: `c7306c3e6320a086d0a3f7485eeabf877b8edd58` — `test: cover ring transit
 Source-only; not compiled or executed. This fills the integrated 16-bit TSS privilege-stack transition gap (A4) alongside the existing SPn/SSn accessor tests and 32-bit TSS ring-transition test.
 
 Next A tasks: finish A5 mixed-width fault-path matrix, A6 BUSY/backlink edge transitions, and A7 debug-trap side effects. Next B task remains an end-to-end page-fault delivery test initiated by a real translated CPU memory access, rather than calling the IDT delivery helper directly.
+
+
+## Phase B progress — end-to-end page-fault delivery regression — 2026-12-23
+
+Added `real_paged_memory_access_fault_is_delivered_through_page_fault_idt_gate` in `runtime/src/cpu.rs`.
+
+The test enables paging with an identity-mapped low-memory region, executes a real guest `MOV EAX, [0x8000]` instruction whose target page is absent, and verifies that:
+- the memory translation raises a non-present supervisor #PF;
+- CR2 receives the faulting linear address (0x8000);
+- `Cpu::step` routes the typed fault through IDT vector 14;
+- the handler EIP is installed and the exception frame contains error code 0, faulting EIP 0x4000, and CS 0x08;
+- pending guest-fault state is cleared after successful delivery.
+
+Commit: `6edbb499637e553dc65eba98620196f3a5730f01` — `test: cover end-to-end paged guest page fault delivery [skip ci]`.
+
+Source-only; not compiled or executed. This closes the previous gap where page-fault delivery coverage called the IDT delivery helper directly rather than triggering #PF through an actual paged CPU memory access.
+
+Phase B status remains: B1-B4 are already implemented and have unit coverage; B5 now has an end-to-end regression; B6 has CR3-load coverage but still needs a post-switch observable translation test; B7 has cross-page scalar read/write-preflight coverage. Continue with a post-task-switch CR3 mapping test and broader cross-page widths.
