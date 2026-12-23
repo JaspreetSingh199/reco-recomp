@@ -4071,9 +4071,6 @@ impl Cpu {
             -i64::try_from(frame.len()).map_err(|_| "guest stack frame too large")?,
         )?;
         let start = Self::stack_offset_for_segment(stack, new_esp);
-        if frame.len() % 4 != 0 {
-            return self.raise_guest_fault(GuestFault::StackSegment(0), "invalid dword stack frame layout (#SS)");
-        }
         if stack.descriptor.default_32_bit() {
             let linear = self.check_segment_access(stack, start, frame.len(), true, false, true)?;
             self.write_linear_bytes_for_access(mapped, linear, frame, user_access)?;
@@ -4081,12 +4078,9 @@ impl Cpu {
             if frame.len() > 0x1_0000 {
                 return self.raise_guest_fault(GuestFault::StackSegment(0), "16-bit guest stack frame exceeds one stack address space (#SS)");
             }
-            for offset in (0..frame.len()).step_by(4) {
-                let slot_start = (start as usize + offset) & 0xffff;
-                if slot_start + 4 > 0x1_0000 {
-                    return self.raise_guest_fault(GuestFault::StackSegment(0), "dword stack slot crosses 16-bit SS limit (#SS)");
-                }
-            }
+            // Interrupt frames are not necessarily dword-sized: 16-bit gates
+            // push 16-bit IP/CS/FLAGS fields. Validate the complete byte range,
+            // including 16-bit SP wrap, before committing any destination byte.
             let first_len = frame.len().min(0x1_0000usize - start as usize);
             let first_linear = self.check_segment_access(stack, start, first_len, true, false, true)?;
             if first_len == frame.len() {
@@ -15588,6 +15582,20 @@ mod tests {
         assert_eq!(cpu.cr2, 0x8000);
         assert_eq!((cpu.cs.selector, cpu.ss.selector, cpu.state.eip, cpu.state.esp), before);
         assert_eq!(cpu.memory.read_u32(0x7ff0).unwrap(), 0x1357_9bdf);
+    }
+
+    #[test]
+    fn protected_mode_16_bit_interrupt_gate_wraps_16_bit_stack_pointer_atomically() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let stack_descriptor = SegmentDescriptor::decode([0xff,0xff,0,0,0,0x92,0x0f,0]);
+        let stack = SegmentCache { selector: 0x10, descriptor: stack_descriptor, valid: true };
+        cpu.memory.write_slice(0x7fff_ef00, &[0; 0x100]).unwrap();
+        let frame = [0x11,0x22,0x33,0x44,0x55,0x66];
+        let new_sp = cpu.write_stack_frame(&mut mapped, stack, 2, &frame, false).unwrap();
+        assert_eq!(new_sp & 0xffff, 0xfffc);
+        assert_eq!(cpu.memory.read_slice(stack_descriptor.base + 0xfffc, 4).unwrap(), &frame[..4]);
+        assert_eq!(cpu.memory.read_slice(stack_descriptor.base, 2).unwrap(), &frame[4..]);
     }
 
     #[test]
