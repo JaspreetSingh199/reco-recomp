@@ -11246,6 +11246,7 @@ mod tests {
         let before_flags = cpu.state.eflags;
         assert!(cpu.deliver_software_interrupt(&mut mapped, 3, before_eip, true, None)
             .unwrap_err().contains("null SS0"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0)));
         assert_eq!(cpu.cs.selector, 0x1b);
         assert_eq!(cpu.ss.selector, 0x23);
         assert_eq!(cpu.state.esp, before_esp);
@@ -12228,6 +12229,16 @@ mod tests {
         cpu.memory.map_stack_region(second, 0x2000).unwrap();
         cpu.memory.write_u32(second, 0x1234_5678).unwrap();
         assert_eq!(cpu.memory.read_u32(second).unwrap(), 0x1234_5678);
+    }
+
+    #[test]
+    fn tss_privilege_stack_limit_fault_is_typed_ts() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 8, valid: true };
+        let mut mapped = mapped;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 0).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
     }
 
     #[test]
