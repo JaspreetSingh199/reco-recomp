@@ -8548,3 +8548,39 @@ This handoff is written directly to the current `runtime/v0-bootstrap` ref. Fetc
 These are blob hashes, not commit IDs. Always fetch the current branch version before editing; do not rely on earlier per-file commit IDs in the chronological notes.
 
 Keep tracked progress at **54/86 (63%)** until local verification and the milestone criteria are met. Do not run CI before 2027-01-01. All existing constraints remain: only `runtime/v0-bootstrap`; never modify `main`; preserve local work/stashes; no reset/rebase/force-push; every commit message ends in `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## Task-switch source audit and compile-blocker correction — 2026-12-23
+
+Reopened the current branch handoff, CPU implementation, task model, and runtime README before continuing.
+
+### Source audit findings
+
+- The previous handoff's “first integrated 32-bit task-switch path” description matches the current source wiring: IDT task-gate delivery, far immediate/indirect task selectors, and NT IRET route through the task-switch helpers.
+- `commit_task_switch_metadata` sequences outgoing TSS save, BUSY descriptor changes, TR/CR0.TS update, then CALL/interrupt backlink write. Incoming TSS state and selector loading happen after this metadata phase.
+- `load_incoming_task_state32` installs incoming GPR/EIP/EFLAGS first, invalidates visible segment caches, validates/loads LDTR and segment caches, then applies CR3 only when paging is enabled. The current page walker has no TLB.
+- The task-state reader still fetches the entire 104-byte TSS image in one bounded read. Partial field-by-field TSS-load effects across a page fault are not modeled.
+- The code decodes the TSS debug-trap bit and I/O-map base, but task-switch #DB delivery and I/O permission bitmap enforcement remain absent.
+- Far indirect `FF /3` and `FF /5` task-switch paths exist in the decoder, but the handoff still identifies a lack of dedicated execution tests for those forms.
+- **A definite compile blocker was found:** `TaskSwitchPlan32` had two adjacent derive attributes, one requiring `Copy` even though the struct contains non-`Copy` `TaskState32`. Removed the conflicting derive; the plan now derives `Debug, Clone, PartialEq, Eq`.
+- Updated the `task.rs` module header so it no longer incorrectly says that CPU task-switch execution is still forthcoming.
+
+### Commits created during this continuation
+
+- `861092a4aafbb5e3b108d0c038dac4a8c89a9858` — fixes the conflicting `TaskSwitchPlan32` derive.
+- `e9f61580b375e8857a2ec1d52b6df76743282697` — clarifies that `task.rs` owns task descriptor/TSS models and pure effects, while execution sequencing lives in `cpu.rs`.
+
+### Verification status
+
+This was a remote source audit and correction only. No local Rust toolchain was available to execute `cargo fmt`, `cargo check`, `cargo test --all-targets`, release build, reference vectors, QEMU/Bochs comparison, or retail boot. The derive correction removes an evident Rust compile error, but it does not establish that the complete branch compiles. Keep tracked progress at **54/86 (63%)** until real local validation.
+
+### Next required work
+
+1. Pull the latest `runtime/v0-bootstrap` fast-forward-only when the local machine is available; preserve the local `runtime/src/main.rs`, `runtime/src/image.rs`, all stashes and uncommitted changes.
+2. Run `cargo fmt --check`, `cargo check --all-targets`, `cargo test --all-targets`, `cargo build --release`, then the pinned `diff-run` vectors. Fix every compile/test failure before adding more architecture.
+3. Audit task-switch partial-commit/fault context against the 80386 reference, especially faults while reading a cross-page incoming TSS, writing backlink/BUSY state, loading LDTR/segments, and changing CR3.
+4. Add execution tests for far indirect `FF /3` and `FF /5`, task-gate error-code delivery, absent/busy targets, CALL/JMP/IRET success and failure phase boundaries, and incoming TSS page-fault context.
+5. Implement and test task T-bit #DB delivery and I/O bitmap permission checks only after the base switch path compiles and passes.
+6. Do not increase progress until the local verification gates and agreed runtime milestone are genuinely satisfied.
+
+All guardrails remain: only `runtime/v0-bootstrap`; never modify `main`; no reset/rebase/force-push; preserve local changes and stashes; no CI before 2027-01-01; every commit message ends with `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
