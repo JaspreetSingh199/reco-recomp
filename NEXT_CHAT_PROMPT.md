@@ -8453,3 +8453,40 @@ Build the task-switch state machine in architectural phases, not as a globally r
 Do not wire the existing post-commit selector validator before the commit phase; its #TS/#NP/#SS/#GP outcomes are intended to be raised in the incoming task context. The earlier all-or-nothing preflight plan was superseded by the architecture correction section above.
 
 No tests, rustfmt, build, release build, diff vectors, external emulator run, or retail boot were executed. Progress remains **54/86 (63%)**. No CI before 2027-01-01; preserve all branch/local-work/retail-data guardrails.
+
+
+## Task-switch outgoing phase and linkage helpers — 2026-12-23
+
+Further source implementation on `runtime/v0-bootstrap`:
+
+- `e9e28a8` — adds `TaskSwitchPlan32` and `prepare_task_switch32`. It validates the target GDT selector, presence, available-vs-busy state according to switch reason, 32-bit TSS type, 104-byte limit, and base+size overflow. It stages the outgoing task using the caller-supplied return EIP without reading the incoming TSS or changing architectural state. Incoming TSS reads remain deferred until after the commit boundary because faults there belong to the incoming task.
+- `a11ca35` — adds `commit_outgoing_task_state32`, which writes the staged outgoing TSS through the existing paging-aware multi-region preflight path.
+- `b0bfeb2` — adds `update_tss_descriptor_busy_state`, validating GDT TSS descriptors and changing only the available/busy type nibble while preserving descriptor flags and other access bits.
+- `5c60e25` — adds reason-driven busy-state commits: CALL/interrupt set incoming busy and retain outgoing busy; JMP sets incoming busy and clears outgoing busy; IRET retains incoming busy and clears outgoing busy.
+- `5af15f2` — adds the CALL/interrupt incoming-TSS backlink write and an incoming EFLAGS NT transform (set for CALL/interrupt, clear for JMP, preserve for IRET).
+- `8629592` — corrects the backlink test to read its two bytes through the existing guest-memory slice API.
+- `845579e` — documents these source helpers in `runtime/README.md`.
+
+### Current implementation boundary
+
+These are individually callable phase helpers, not an orchestrated switch:
+- `prepare_task_switch32` validates target metadata and stages outgoing state.
+- `commit_outgoing_task_state32` saves outgoing registers/EIP.
+- `commit_task_switch_busy_states` updates the relevant descriptor busy bits.
+- `commit_task_switch_backlink` writes backlink for CALL/interrupt only.
+- `incoming_task_eflags` computes the reason-specific incoming NT flag.
+
+The task-gate branch still returns the explicit unsupported-boundary error. The helpers do not yet update TR, CR0.TS, CR3, incoming GPR/EIP/EFLAGS, LDTR/segment caches, nor handle NT IRET. The separate helper calls are not yet sequenced, and failure behavior between those calls has not been tested as an integrated architectural path. Do not describe task switching as implemented.
+
+### Next implementation sequence
+
+1. Add a single phase coordinator that consumes `TaskSwitchPlan32` and sequences outgoing save, backlink/busy updates, TR/TS transition, incoming TSS read, CR3 and register restore, then LDTR/segment-cache load. Preserve the 80386 partial-commit boundary; do not roll back the outgoing save or descriptor changes when a later incoming-task selector check faults.
+2. Resolve incoming TSS-read page-fault context carefully: incoming TSS structure faults occur after the switch is committed and must be delivered as incoming-task faults. The TSS image must be read before its CR3 field can be installed, so retain the architectural old/new address-space ordering from the 80386 reference.
+3. Load incoming visible selector values before descriptor validity checks as the hardware does, then install hidden caches in the documented order. Ensure #TS/#NP/#SS/#GP error codes use the exact selector and context.
+4. Update TR selector/base/limit and CR0.TS at the documented switch point; load CR3 and guest registers only at their architectural stage. Ensure 16-bit CS/SS behavior is not silently flattened.
+5. Implement NT IRET by reading the backlink from the current TSS, requiring a busy backlink TSS, restoring it, clearing the current task's busy/NT state, and preserving the target task's busy/backlink state.
+6. Wire task-gate delivery first, then far CALL/JMP to task descriptors/task gates, then NT IRET. Add integration tests for CALL/JMP/interrupt/IRET and injected failures at every phase boundary.
+
+### Verification and safety
+
+No local Rust formatting, compile, unit test, release build, diff-vector run, external QEMU/Bochs differential run, or retail probe was executed. All added tests are source-only. Keep progress at **54/86 (63%)** pending actual local verification and milestone criteria. CI remains prohibited until 2027-01-01. Do not modify `main`, discard user work, touch retail data/saves, or modify the Wine prefix.
