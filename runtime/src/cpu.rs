@@ -2003,10 +2003,10 @@ impl Cpu {
             self.pending_guest_fault = Some(GuestFault::InvalidTss(backlink_error));
             format!("NT IRET backlink does not identify a TSS: {error} (#TS)")
         })?;
-        if target.kind != TssDescriptorKind::Busy32 {
+        if !matches!(target.kind, TssDescriptorKind::Busy16 | TssDescriptorKind::Busy32) {
             return self.raise_guest_fault(
                 GuestFault::InvalidTss(backlink_error),
-                "NT IRET backlink target is not a busy 32-bit TSS (#TS)",
+                "NT IRET backlink target is not a busy TSS (#TS)",
             );
         }
         let plan = self.prepare_task_switch32(mapped, target, TaskSwitchReason::Iret, return_eip)?;
@@ -16657,7 +16657,7 @@ mod tests {
     }
 
     #[test]
-    fn 32_bit_task_save_rejects_active_16_bit_tss_without_mutation() {
+    fn outgoing_16_bit_task_save_writes_dynamic_fields_only() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let tss_base = 0x7000_0000;
@@ -16667,11 +16667,24 @@ mod tests {
             selector: 0x28, base: tss_base, limit: 0x2b,
             kind: TssDescriptorKind::Busy16, valid: true,
         };
-        let before = cpu.memory.read_slice(tss_base, 44).unwrap().to_vec();
+        cpu.state.eax = 0x1234_5678;
+        cpu.state.esp = 0x8765_4321;
+        cpu.state.eip = 0x0040_1234;
+        cpu.cs.selector = 0x08;
+        cpu.es.selector = 0x10;
+        cpu.ss.selector = 0x10;
+        cpu.ds.selector = 0x10;
+        let static_before = [
+            cpu.memory.read_slice(tss_base, 14).unwrap().to_vec(),
+            cpu.memory.read_slice(tss_base + 42, 2).unwrap().to_vec(),
+        ];
 
-        assert!(cpu.save_current_task_state32(&mut mapped).is_err());
-        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
-        assert_eq!(cpu.memory.read_slice(tss_base, 44).unwrap(), before);
+        cpu.save_current_task_state32(&mut mapped).unwrap();
+        assert_eq!(cpu.memory.read_u16(tss_base + 14).unwrap(), 0x1234);
+        assert_eq!(cpu.memory.read_u16(tss_base + 18).unwrap(), 0x5678);
+        assert_eq!(cpu.memory.read_u16(tss_base + 26).unwrap(), 0x4321);
+        assert_eq!(cpu.memory.read_slice(tss_base, 14).unwrap(), static_before[0]);
+        assert_eq!(cpu.memory.read_slice(tss_base + 42, 2).unwrap(), static_before[1]);
     }
 
     #[test]
