@@ -457,6 +457,10 @@ mod tests {
             Err("incoming 32-bit TSS CR3 is not 4 KiB aligned"));
 
         raw[28..32].copy_from_slice(&0x1234_5000u32.to_le_bytes());
+        let aligned = IncomingTaskState32::decode(
+            &TaskState32::from_slice(&raw).unwrap(),
+        ).unwrap();
+        assert_eq!(aligned.page_directory_base(true).unwrap(), Some(0x1234_5000));
         raw[96..98].copy_from_slice(&0x000cu16.to_le_bytes());
         let task = TaskState32::from_slice(&raw).unwrap();
         assert_eq!(IncomingTaskState32::decode(&task),
