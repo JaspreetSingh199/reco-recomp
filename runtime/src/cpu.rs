@@ -467,6 +467,60 @@ impl SegmentCache {
         }
         self.descriptor.base.checked_add(offset).ok_or_else(|| "segment linear address overflow".into())
     }
+
+    fn check_guest(
+        self,
+        offset: u32,
+        width: usize,
+        write: bool,
+        execute: bool,
+        stack: bool,
+    ) -> Result<u32, GuestFault> {
+        let selector_error = u32::from(self.selector & 0xfffc);
+        if !self.valid {
+            return Err(if stack {
+                GuestFault::StackSegment(selector_error)
+            } else {
+                GuestFault::GeneralProtection(selector_error)
+            });
+        }
+        if !self.descriptor.present() {
+            return Err(if stack {
+                GuestFault::StackSegment(selector_error)
+            } else {
+                GuestFault::SegmentNotPresent(selector_error)
+            });
+        }
+        if execute && !self.descriptor.executable() {
+            return Err(GuestFault::GeneralProtection(selector_error));
+        }
+        if !write && !execute && self.descriptor.executable() && !self.descriptor.readable() {
+            return Err(GuestFault::GeneralProtection(selector_error));
+        }
+        if write && !self.descriptor.writable() {
+            return Err(if stack {
+                GuestFault::StackSegment(0)
+            } else {
+                GuestFault::GeneralProtection(selector_error)
+            });
+        }
+        let width = u32::try_from(width.saturating_sub(1))
+            .map_err(|_| if stack { GuestFault::StackSegment(0) } else { GuestFault::GeneralProtection(0) })?;
+        let last = offset.checked_add(width)
+            .ok_or(if stack { GuestFault::StackSegment(0) } else { GuestFault::GeneralProtection(0) })?;
+        let expand_down = !self.descriptor.executable()
+            && self.descriptor.access & 0x04 != 0;
+        if expand_down {
+            let upper = if self.descriptor.default_32_bit() { u32::MAX } else { 0xffff };
+            if offset <= self.descriptor.effective_limit || last > upper {
+                return Err(if stack { GuestFault::StackSegment(0) } else { GuestFault::GeneralProtection(0) });
+            }
+        } else if last > self.descriptor.effective_limit {
+            return Err(if stack { GuestFault::StackSegment(0) } else { GuestFault::GeneralProtection(0) });
+        }
+        self.descriptor.base.checked_add(offset)
+            .ok_or(if stack { GuestFault::StackSegment(0) } else { GuestFault::GeneralProtection(0) })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
