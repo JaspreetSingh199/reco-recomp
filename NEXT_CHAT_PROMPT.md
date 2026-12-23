@@ -8677,3 +8677,28 @@ Fresh blob fingerprints for this checkpoint:
 - `NEXT_CHAT_PROMPT.md` before this append: `8efa96c31b083a17b28ade361caed152d253a5c0`.
 
 Do not infer test success from source presence. The 16-bit address-wrap test, ordinary far-transfer tests, and task-switch tests all require local Rust execution. Progress remains **54/86 (63%)** and all branch/CI/retail-data guardrails remain in force.
+
+
+## 80386 incoming task-segment fault precedence — 2026-12-23
+
+Rechecked incoming task selector validation against the Intel 80386 Programmer's Reference Manual §7.5, Table 7-1. The architectural test order matters when more than one selector property is invalid:
+
+- Incoming CS: selector/type validity (#TS), then code-segment presence (#NP), then DPL/CPL consistency (#TS).
+- Incoming SS: selector/type validity (#GP), then presence (#SS), then DPL=CPL (#SS), then selector RPL=CPL (#GP).
+- Incoming data selectors already follow valid/readable checks, then presence (#NP), then privilege checks (#GP).
+
+The previous source checked CS DPL before presence, and SS DPL/RPL before presence. Reordered those checks to match Table 7-1. Added `incoming_task_segment_fault_precedence_checks_presence_before_privilege` to assert #NP for a non-present CS that also has a DPL mismatch, and #SS for a non-present SS that also has DPL/RPL mismatches. Updated README accordingly.
+
+Commit:
+- `81d01ddb9bfbae342d84cf681e3e2ab20adc7ced` — fixes the incoming CS/SS fault-check ordering and adds precedence tests.
+- `7bff602094e4b2b8164b3bd9a687fb0bee34c8a2` — documents the Table 7-1 ordering.
+
+Reference used: Intel 80386 Programmer's Reference Manual, §7.5 task-switch sequence and Table 7-1. The source's task-switch commit boundary remains: incoming selector errors are delivered in the incoming task context. This correction is based on source/reference inspection; tests are unexecuted.
+
+Fresh blob fingerprints:
+- `runtime/src/cpu.rs`: `bbde9ce8869ab743e3f19cb99a53d66739e15ee6`.
+- `runtime/src/task.rs`: `72f7f57dae8b8d233ce5c0be960239a5de018a80`.
+- `runtime/README.md`: `dfc62d8529fb5bb63d9bf149cbe6eb4d1c2c0ef9`.
+- `NEXT_CHAT_PROMPT.md` before this append: `8c43ccd8c07910970377051d4acc11e09112a7b5`.
+
+Progress remains **54/86 (63%)**. Do not claim task-switch validation complete until local `cargo fmt --check`, `cargo check --all-targets`, `cargo test --all-targets`, release build, reference vectors, and architectural comparison have run. All existing branch, CI, local-work, and retail-data guardrails remain unchanged.
