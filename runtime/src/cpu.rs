@@ -14462,6 +14462,26 @@ mod tests {
     }
 
     #[test]
+    fn address_override_rep_movsb_wraps_si_di_and_cx_at_16_bits() {
+        let mut mapped = image(&[0x67, 0xf3, 0xa4, 0x90]); // addr16 rep movsb
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x0000, 0x1000).unwrap();
+        cpu.memory.map_stack_region(0xf000, 0x1000).unwrap();
+        cpu.memory.write_slice(0xffff, &[0xaa]).unwrap();
+        cpu.memory.write_slice(0x0000, &[0xbb]).unwrap();
+        cpu.state.esi = 0x1234_ffff;
+        cpu.state.edi = 0x5678_ffff;
+        cpu.state.ecx = 0xabcd_0002;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.memory.read_u8(0xffff).unwrap(), 0xaa);
+        assert_eq!(cpu.memory.read_u8(0x0000).unwrap(), 0xbb);
+        assert_eq!(cpu.state.esi, 0x1234_0001);
+        assert_eq!(cpu.state.edi, 0x5678_0001);
+        assert_eq!(cpu.state.ecx, 0xabcd_0000);
+    }
+
+    #[test]
     fn rep_movsb_data_breakpoint_preserves_remaining_count_and_restart_eip() {
         let mut mapped = image(&[0xf3, 0xa4, 0x90]); // rep movsb
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
