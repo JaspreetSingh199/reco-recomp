@@ -5264,7 +5264,16 @@ impl Cpu {
                                     self.cr0 = value;
                                 }
                                 2 => self.cr2 = value,
-                                3 => self.cr3 = value & 0xffff_fff8,
+                                3 => {
+                                    // CR3 is page-directory aligned. PWT/PCD
+                                    // (bits 3-4) are retained; all other low
+                                    // twelve bits are reserved in this profile.
+                                    if value & 0x0000_0fe7 != 0 {
+                                        self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
+                                        return Err(format!("reserved CR3 bits set at {start:#010x}"));
+                                    }
+                                    self.cr3 = value & 0xffff_f018;
+                                }
                                 4 => {
                                     // PAE and PSE are not advertised by this 80386
                                     // execution profile; do not accept a mode the walker
