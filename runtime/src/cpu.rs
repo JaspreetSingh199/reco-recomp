@@ -197,6 +197,9 @@ impl GuestMemory {
         if size == 0 {
             return Err("guest stack region cannot be empty".into());
         }
+        if base & 0x0fff != 0 || size & 0x0fff != 0 {
+            return Err("guest stack region base and size must be 4 KiB aligned".into());
+        }
         let size_u64 = u64::try_from(size).map_err(|_| "guest stack size overflow")?;
         let end = u64::from(base).checked_add(size_u64).ok_or("guest stack address overflow")?;
         if end > u64::from(u32::MAX) + 1 {
@@ -12869,6 +12872,8 @@ mod tests {
         assert!(cpu.memory.map_stack_region(TEB_BASE, 0x1000).is_err());
         assert!(cpu.memory.map_stack_region(0xffff_f000, 0x2000).is_err());
         assert!(cpu.memory.map_stack_region(0x7100_0000, 0).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0001, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0x1001).is_err());
         let second = 0x7100_0000;
         cpu.memory.map_stack_region(second, 0x2000).unwrap();
         cpu.memory.write_u32(second, 0x1234_5678).unwrap();
