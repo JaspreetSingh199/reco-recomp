@@ -6706,22 +6706,32 @@ impl Cpu {
                 }
             }
             0x9c => {
+                // PUSHF/PUSHFD always reports VM=0, including from VM86 mode.
+                let flags = (self.state.eflags & !(1 << 17)) | 0x2;
                 if operand_override {
-                    self.push16_mapped(mapped, (self.state.eflags as u16) | 0x2)?;
+                    self.push16_mapped(mapped, flags as u16)?;
                 } else {
-                    self.push_mapped(mapped, self.state.eflags | 0x2)?;
+                    self.push_mapped(mapped, flags)?;
                 }
                 self.state.eip = next;
             }
             0x9d => {
-                if operand_override {
-                    let value = self.pop16_mapped(mapped)?;
-                    self.state.eflags =
-                        (self.state.eflags & 0xffff_0000) | u32::from(value | 0x2);
-                } else {
-                    let value = self.pop32_mapped(mapped)?;
-                    self.state.eflags = value | 0x2;
+                let old_cpl = self.current_cpl();
+                let current_vm = self.state.eflags & (1 << 17);
+                let iopl = ((self.state.eflags >> 12) & 3) as u8;
+                if current_vm != 0 && iopl != 3 {
+                    return self.raise_guest_fault(
+                        GuestFault::GeneralProtection(0),
+                        "POPF/POPFD in VM86 requires IOPL=3 (#GP(0))",
+                    );
                 }
+                let value = if operand_override {
+                    u32::from(self.pop16_mapped(mapped)?)
+                } else {
+                    self.pop32_mapped(mapped)?
+                };
+                let restored = self.restore_iret_flags(value, operand_override, old_cpl);
+                self.state.eflags = (restored & !(1 << 17)) | current_vm;
                 self.state.eip = next;
             }
             0x9e => {
@@ -13446,6 +13456,46 @@ mod tests {
         assert_eq!(cpu.state.eip, before_eip);
         assert_eq!(cpu.state.eflags, before_flags);
         assert_eq!(cpu.memory.read_slice(ring0_stack + 0x4000 - 20, 20).unwrap(), &[0;20]);
+    }
+
+    #[test]
+    fn vm86_pushfd_hides_vm_and_popfd_preserves_vm_and_iopl() {
+        let mut mapped = image(&[0x66, 0x9c, 0x66, 0x9d]); // pushfd; popfd
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x20000, 0x1000).unwrap();
+        cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
+        cpu.ss = Cpu::vm86_segment_cache(0x2000, false);
+        cpu.cs_base = 0x10000;
+        cpu.state.eip = 0;
+        cpu.state.esp = 0x0100;
+        cpu.state.eflags = (1 << 17) | (3 << 12) | 2;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.esp, 0x00fc);
+        let pushed = cpu.memory.read_u32(0x200fc).unwrap();
+        assert_eq!(pushed & (1 << 17), 0);
+
+        cpu.memory.write_u32(0x200fc, (1 << 9) | (1 << 17) | 2).unwrap();
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_ne!(cpu.state.eflags & (1 << 17), 0);
+        assert_ne!(cpu.state.eflags & (1 << 9), 0);
+        assert_eq!(cpu.state.eflags & (3 << 12), 3 << 12);
+        assert_eq!(cpu.state.esp, 0x0100);
+    }
+
+    #[test]
+    fn vm86_popf_below_iopl_three_faults_without_popping_stack() {
+        let mut mapped = image(&[0x9d]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
+        cpu.ss = Cpu::vm86_segment_cache(0x2000, false);
+        cpu.cs_base = 0x10000;
+        cpu.state.eip = 0;
+        cpu.state.esp = 0x0100;
+        cpu.state.eflags = (1 << 17) | (2 << 12) | 2;
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+        assert_eq!(cpu.state.esp, 0x0100);
     }
 
     #[test]
