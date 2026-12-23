@@ -6961,9 +6961,7 @@ impl Cpu {
                         };
                         if !self.try_task_switch_selector(mapped, selector, reason, instruction_end)? {
                             let target_cache = self.resolve_code_segment(selector, mapped)?;
-                            let target = self.check_segment_access(
-                                target_cache, target_offset, 1, false, true, false,
-                            )?;
+                            self.validate_code_offset(mapped, target_cache, target_offset)?;
                             if rm.reg_field == 3 {
                                 if operand_override {
                                     self.push16_mapped(mapped, self.cs.selector)?;
@@ -6974,7 +6972,8 @@ impl Cpu {
                                 }
                             }
                             self.cs = target_cache;
-                            self.state.eip = target;
+                            self.cs_base = self.cs.descriptor.base;
+                            self.state.eip = target_offset;
                         }
                     }
                     6 => {
@@ -7007,7 +7006,7 @@ impl Cpu {
                 };
                 if !self.try_task_switch_selector(mapped, selector, reason, end)? {
                     let target_cache = self.resolve_code_segment(selector, mapped)?;
-                    let target = self.check_segment_access(target_cache, target_offset, 1, false, true, false)?;
+                    self.validate_code_offset(mapped, target_cache, target_offset)?;
                     if opcode == 0x9a {
                         if operand_override {
                             self.push16_mapped(mapped, self.cs.selector)?;
@@ -7018,7 +7017,8 @@ impl Cpu {
                         }
                     }
                     self.cs = target_cache;
-                    self.state.eip = target;
+                    self.cs_base = self.cs.descriptor.base;
+                    self.state.eip = target_offset;
                 }
             }
             0xcb | 0xca => {
@@ -7032,13 +7032,14 @@ impl Cpu {
                     (offset, selector)
                 };
                 let target_cache = self.resolve_code_segment(selector, mapped)?;
-                let target = self.check_segment_access(target_cache, target_offset, 1, false, true, false)?;
+                self.validate_code_offset(mapped, target_cache, target_offset)?;
                 if opcode == 0xca {
                     let extra = self.fetch_u16(mapped, next)?;
                     self.adjust_esp(i32::from(extra))?;
                 }
                 self.cs = target_cache;
-                self.state.eip = target;
+                self.cs_base = self.cs.descriptor.base;
+                self.state.eip = target_offset;
             }
             0x9b => {
                 self.state.eip = next;
