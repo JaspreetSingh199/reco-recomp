@@ -11159,6 +11159,25 @@ mod tests {
     }
 
     #[test]
+    fn far_call_32_bit_uses_mapped_stack_and_retf_restores_it() {
+        let mut mapped = image(&[0x9a,0x08,0x10,0x40,0x00,0x08,0x00,0x90,0xcb]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        let old_esp = cpu.state.esp;
+        let return_eip = mapped.entrypoint_va + 7;
+        let target = mapped.entrypoint_va + 8;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, target);
+        assert_eq!(cpu.state.esp, old_esp - 8);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), return_eip);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x08);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, return_eip);
+        assert_eq!(cpu.state.esp, old_esp);
+    }
+
+    #[test]
     fn not_present_data_segment_fault_enters_np_idt_gate() {
         let mut mapped = image(&[0x8e, 0xd8, 0x90, 0xcf]); // mov ds,ax; nop; iret
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
