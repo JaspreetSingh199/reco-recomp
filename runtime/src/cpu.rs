@@ -4816,25 +4816,39 @@ impl Cpu {
         count: u8,
         bits: u32,
     ) -> Result<(), String> {
-        let width = (bits / 8) as usize;
-        let value = if bits == 8 {
-            u32::from(self.read_rm8(mapped, rm, fs_override)?)
-        } else {
-            self.read_rm32(mapped, rm, fs_override)?
+        let value = match bits {
+            8 => u32::from(self.read_rm8(mapped, rm, fs_override)?),
+            16 => u32::from(self.read_rm16(mapped, rm, fs_override)?),
+            32 => self.read_rm32(mapped, rm, fs_override)?,
+            _ => return Err(format!("unsupported shift operand width {bits}")),
         };
+        let masked_count = u32::from(count) & 0x1f;
+        let effective_count = match op {
+            0 | 1 => masked_count % bits,
+            2 | 3 => masked_count % (bits + 1),
+            _ => masked_count,
+        };
+        if effective_count == 0 {
+            return Ok(());
+        }
         let carry = self.state.eflags & FLAG_CF != 0;
-        let (result, flags) = Self::compute_shift(op, value, u32::from(count), bits, carry);
-        if count & 0x1f != 0 {
-            if bits == 8 {
-                self.write_rm8(mapped, rm, fs_override, result as u8)?;
-            } else {
-                self.write_rm32(mapped, rm, fs_override, result)?;
-            }
+        let (result, flags) = Self::compute_shift(op, value, masked_count, bits, carry);
+        match bits {
+            8 => self.write_rm8(mapped, rm, fs_override, result as u8)?,
+            16 => self.write_rm16(mapped, rm, fs_override, result as u16)?,
+            32 => self.write_rm32(mapped, rm, fs_override, result)?,
+            _ => unreachable!(),
+        }
+        if op <= 3 {
+            // ROL/ROR/RCL/RCR modify only CF and, for a one-bit effective
+            // rotation, OF. All other arithmetic flags are preserved.
+            self.state.eflags = (self.state.eflags & !(FLAG_CF | FLAG_OF))
+                | (flags & (FLAG_CF | FLAG_OF));
+        } else {
             let keep_af = self.state.eflags & FLAG_AF;
             self.apply_flags(flags);
             self.state.eflags = (self.state.eflags & !FLAG_AF) | keep_af;
         }
-        let _ = width;
         Ok(())
     }
 
@@ -12427,6 +12441,34 @@ mod tests {
         assert_eq!(result, 0x01);
         assert_ne!(changed & FLAG_CF, 0);
         assert_ne!(changed & FLAG_OF, 0);
+    }
+
+    #[test]
+    fn rotate_execution_preserves_upper_register_and_non_rotate_flags() {
+        let mut mapped = image(&[
+            0x66, 0xc1, 0xc0, 0x01, // ROL AX, 1
+            0x66, 0xc1, 0xc0, 0x10, // ROL AX, 16 (effective count zero)
+            0xc0, 0xc0, 0x08,       // ROL AL, 8 (effective count zero)
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let preserved = FLAG_PF | FLAG_AF | FLAG_ZF | FLAG_SF;
+        cpu.state.eax = 0x1234_8001;
+        cpu.state.eflags = 0x2 | preserved | FLAG_CF;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x1234_0003);
+        assert_eq!(cpu.state.eflags & preserved, preserved);
+        assert_ne!(cpu.state.eflags & FLAG_CF, 0);
+        assert_ne!(cpu.state.eflags & FLAG_OF, 0);
+
+        let after_first = cpu.state.eflags;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x1234_0003);
+        assert_eq!(cpu.state.eflags, after_first);
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x1234_0003);
+        assert_eq!(cpu.state.eflags, after_first);
     }
 
     #[test]
