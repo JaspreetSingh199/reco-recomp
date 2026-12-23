@@ -9001,3 +9001,54 @@ Found a more fundamental task-switch bug: `stage_current_task_state32` read the 
 - `NEXT_CHAT_PROMPT.md` before this append: `02b577b1b3ca9e07137fd58b8b389308e52d84c9`.
 
 Progress remains **54/86 (63%)**. The added tests are not executed. No local Cargo verification has occurred in this phase, by user request. Keep branch/CI/retail-data guardrails unchanged: only `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## VM86 task/interrupt transitions, 16-bit string addressing, and source cleanup — 2026-12-23
+
+Continue to honor the user's verification workflow: do not run Cargo formatting, compilation, tests, or release builds until all implementation code is in place. The planned DeepSeek run is the single local validation/debugging phase. All source tests added here remain unexecuted.
+
+### VM86 support added
+
+- Added `current_cpl()`, which reports CPL 3 whenever EFLAGS.VM is set instead of incorrectly inferring CPL from the low bits of a real-mode segment value. Replaced direct CS.RPL privilege checks throughout the CPU with this helper.
+- Added reusable VM86 segment-cache construction: base=`selector << 4`, limit=`0xffff`, 16-bit defaults, code/data access attributes, and preserved visible selector values.
+- 32-bit TSS task switches with EFLAGS.VM now restore VM86 ES/CS/SS/DS/FS/GS caches without protected-mode descriptor lookups (incoming LDTR is still validated first).
+- Implemented VM86-to-protected-mode exception/interrupt gate entry through a 32-bit CPL0 gate. The new TSS stack receives error code (if any), EIP, CS, original EFLAGS, old ESP/SS, then ES/DS/FS/GS in the correct low-to-high frame order. ES/DS/FS/GS are nulled in the handler context and VM is cleared.
+- Implemented CPL0 32-bit IRET to VM86 using the nine-dword extended frame, restoring EIP/CS/EFLAGS/ESP/SS/ES/DS/FS/GS and the real-mode caches. VM86-mode IRET itself remains unsupported.
+- Added direct and integrated tests for VM86 TSS entry, full VM86 interrupt/error-code frame, and protected-mode IRET back into VM86.
+
+### 16-bit string address-size behavior
+
+- `exec_string_op` now honors address-size override for MOVS/STOS/LODS/CMPS/SCAS, including 16-bit SI/DI/CX updates and high-half preservation.
+- Added 16-bit wrapping semantics for REP string pointers and counts; REP data-breakpoint interruption preserves the remaining CX and restarts at the instruction EIP.
+- Added an address-override REP MOVSB test that crosses 0xffff to 0x0000 and distinguishes DS source from ES destination.
+
+### Important source-file cleanup
+
+A source-editing mistake in several test-insertion scripts duplicated the tail of `runtime/src/cpu.rs` repeatedly. I detected it during a source-size/function-count audit before the DeepSeek compile phase. The production implementation was before the duplicated test suffix; I retained the first complete, balanced `mod tests` block, which contains all current first-occurrence test implementations, and removed the repeated trailing copies. The CPU file is now 16,669 lines / about 759 KB rather than 68,328 lines / about 3.27 MB. A source scan confirms 279 test/helper functions in the main CPU test module with no duplicate function names. This is a source-structure cleanup only; it has not been compiled.
+
+### Commits since the previous handoff append
+
+- `409e9972ffef578daeacc9b4cea69288866e25ee` — 16-bit address-size semantics for string operations.
+- `6aafe441dea0445bab64e322d31e69dcb3185499` — applies address override to LODS/CMPS.
+- `a53da7d55334460e41900ec206492891241b5918` — 16-bit REP MOVSB wrap test.
+- `aec025edf830d713bcb4d20c37c67e10fa1e3533` — distinct ES destination in the wrap test.
+- `d89a9de4a26ea70ade8b5499ed183a9dcb596379` — multi-byte and VM86 I/O permission tests.
+- `c8bc4a86444143b1a379931123ceff2f95ec429c` — VM86 segment caches and virtual CPL.
+- `4ae7bd8a4347dea93482fe01e65f6706f830d5ae` — VM86 segment-cache test.
+- `fb87ff42752a9b42a32a817dbe0a62741172b884` — README VM86 TSS scope.
+- `6607ff6d8d7196a4e7fcd55a0568813a27074ff2` — integrated VM86 task-switch test.
+- `e2f1df7ded33a8c588b7c290d35b9e70630be6f8` — VM86 interrupt/exception stack-frame implementation.
+- `6ca7b947bac949d30692236b18f2644ff932f8f0` — VM86 interrupt-frame test.
+- `0bbfa32140410f4b0f593a30196f31c038e5038c` — CPL0 IRET into VM86.
+- `e1a6874321630ec246314c98677f0e096cc9e757` — protected-to-VM86 IRET test.
+- `cc955eda7873914945eee314b663895bb99fdf31` — removes duplicated CPU test-module suffix.
+- `6b36e7249602ab452b532377f0003e9bf2990cb8` — counts completed VM86 IRET instruction.
+- `5a913b271b34a86694313bab00b24ef3f7d70417` — README VM86 transition scope.
+
+### Fresh source fingerprints
+- `runtime/src/cpu.rs`: `c3f6c6a8f61bf4487f2b1c96d728143d99c32ee9`.
+- `runtime/src/task.rs`: `50e3aa05c9db3eb94acefe0a9024ab82df8da945`.
+- `runtime/README.md`: `ce35a93c143cf061a04d1be5e943b9bd1e68040d`.
+- `NEXT_CHAT_PROMPT.md` before this append: `428aa069aca65c76eac5f0958c5519fa42489300`.
+
+Progress remains **54/86 (63%)**; do not increase until the implementation is complete and DeepSeek has run the planned validation. No Cargo commands have been run, as requested. Keep constraints: only `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
