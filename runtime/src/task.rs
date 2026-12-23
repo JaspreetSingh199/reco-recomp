@@ -38,6 +38,12 @@ pub(crate) enum TssDescriptorKind {
     Busy32,
 }
 
+impl Default for TssDescriptorKind {
+    fn default() -> Self {
+        Self::Busy32
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TssDescriptor {
     pub selector: u16,
