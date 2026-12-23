@@ -2425,9 +2425,6 @@ impl Cpu {
         software: bool,
         error_code: Option<u32>,
     ) -> Result<(), String> {
-        if self.state.eflags & (1 << 17) != 0 {
-            return Err("VM86 interrupt entry requires the unimplemented virtual-8086 frame path".into());
-        }
         let idt_error = (u32::from(vector) << 3) | 2;
         let gate_offset = u32::from(vector) * 8;
         if gate_offset.checked_add(7).is_none_or(|end| end > u32::from(self.idtr.limit)) {
@@ -2573,7 +2570,14 @@ impl Cpu {
             );
         }
         let old_cpl = self.current_cpl();
+        let from_vm86 = self.state.eflags & (1 << 17) != 0;
         let conforming = code_descriptor.access & 0x04 != 0;
+        if from_vm86 && (conforming || code_descriptor.dpl() != 0) {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(u32::from(selector & 0xfffc)),
+                "VM86 interrupt/trap gate must target nonconforming CPL0 code (#GP)",
+            );
+        }
         let target_cpl = if conforming {
             if code_descriptor.dpl() > old_cpl {
                 return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), format!("IDT vector {vector:#04x} conforming code DPL exceeds CPL (#GP)"));
@@ -2634,7 +2638,8 @@ impl Cpu {
                 descriptor: stack_descriptor,
                 valid: true,
             };
-            let frame_words = 5 + if error_code.is_some() { 1 } else { 0 };
+            let frame_words = (if from_vm86 { 9 } else { 5 })
+                + if error_code.is_some() { 1 } else { 0 };
             let frame_bytes = frame_words.checked_mul(4).ok_or("interrupt frame size overflow")?;
             let mut frame = Vec::with_capacity(frame_bytes);
             if let Some(code) = error_code {
@@ -2642,6 +2647,11 @@ impl Cpu {
             }
             for value in [return_eip, u32::from(old_cs), old_flags, old_esp, u32::from(old_ss)] {
                 frame.extend_from_slice(&value.to_le_bytes());
+            }
+            if from_vm86 {
+                for selector in [self.es.selector, self.ds.selector, self.fs.selector, self.gs.selector] {
+                    frame.extend_from_slice(&u32::from(selector).to_le_bytes());
+                }
             }
             // Resolve descriptor accessed-bit writes before committing the
             // stack frame. The frame writer then preflights every wrapped stack
@@ -2651,6 +2661,18 @@ impl Cpu {
             let new_stack_esp = self.write_stack_frame(mapped, new_ss, new_esp, &frame, target_cpl == 3)?;
             self.ss = SegmentCache { selector: new_ss_selector, descriptor: stack_descriptor, valid: true };
             self.state.esp = new_stack_esp;
+            if from_vm86 {
+                let null_cache = SegmentCache {
+                    selector: 0,
+                    descriptor: SegmentDescriptor::decode([0; 8]),
+                    valid: false,
+                };
+                self.es = null_cache;
+                self.ds = null_cache;
+                self.fs = null_cache;
+                self.gs = null_cache;
+                self.state.fs_base = 0;
+            }
         } else {
             let frame_words = 3 + if error_code.is_some() { 1 } else { 0 };
             let frame_bytes = frame_words.checked_mul(4).ok_or("interrupt frame size overflow")?;
@@ -2673,9 +2695,12 @@ impl Cpu {
         }
         self.cs = SegmentCache { selector: target_selector, descriptor: code_descriptor, valid: true };
         self.state.eip = target;
-        // Interrupt/trap entry clears TF, NT and RF. VM is rejected
-        // above until the extra VM86 segment frame is implemented.
+        // Interrupt/trap entry clears TF, NT and RF. A VM86 transition
+        // additionally clears VM after preserving its original value on stack.
         self.state.eflags &= !((1 << 8) | (1 << 14) | (1 << 16));
+        if from_vm86 {
+            self.state.eflags &= !(1 << 17);
+        }
         if gate_type == 0x0e {
             self.state.eflags &= !(1 << 9);
         }
