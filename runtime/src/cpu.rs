@@ -15302,6 +15302,33 @@ mod tests {
     }
 
     #[test]
+    fn external_interrupt_waits_for_if_and_rejects_second_pending_vector() {
+        let mut mapped = image(&[0x90, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.memory.write_slice(gdt_base + 8, &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]).unwrap();
+        let idt_base = 0x7fff_ed00;
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 0x20 * 8 + 7 };
+        let handler = mapped.entrypoint_va + 1;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 0x20 * 8, &gate).unwrap();
+        cpu.request_external_interrupt(0x20).unwrap();
+        assert!(cpu.request_external_interrupt(0x21).is_err());
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 1);
+        assert_eq!(cpu.pending_external_interrupt, Some(0x20));
+        cpu.state.eflags |= 1 << 9;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.pending_external_interrupt, None);
+    }
+
+    #[test]
     fn mov_ss_interrupt_shadow_allows_following_instruction() {
         let mut mapped = image(&[0x8e, 0xd0, 0x90, 0x90]); // MOV SS, AX; NOP; NOP
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
