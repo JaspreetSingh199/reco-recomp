@@ -10589,3 +10589,35 @@ Subjective source-implementation estimates only; not verified correctness:
 - Fetch the live branch and current SHA before any further update.
 
 All guardrails remain unchanged: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit message ends in `[skip ci]`; no CI before 2027-01-01; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## Continued Phase C/D implementation — x87 FUCOMPP — 2026-12-23
+
+A further source-only Phase D batch was added on `runtime/v0-bootstrap`. The current Phase C estimate is unchanged; no new C implementation was necessary in this narrow batch because the previously added 16-bit outer-IRET coverage and far-segment-load implementation remain the current C/D baseline.
+
+### Phase D — FUCOMPP
+
+- `dd68a073d6130ecf8b0038e75e762706255d9c22` — implements x87 FUCOMPP (DA E9): compares ST(0) with ST(1), sets x87 condition codes, reports unordered for NaN operands, and pops both stack entries.
+- `941bb328fdb3609e4dc473e7f4d19d35f562d559` — adds ordered comparison and two-pop regression coverage.
+- `576e614fa112d6512d88996e7dcf9b6fc9e4cc4a` — corrects the unordered/NaN test setup so the NaN is actually in ST(0) at FUCOMPP execution.
+- This does not close the x87 precision gap: FPU register storage and arithmetic remain f64-backed. Full 80-bit precision, exception masking/sticky semantics and exact rounding remain unimplemented.
+
+### Current estimates
+
+Subjective source implementation only:
+
+- Phase A — task switching: **100% source**.
+- Phase B — paging: **100% source**.
+- Phase C — exception/interrupt delivery: **88% source**.
+- Phase D — CPU instructions: **91% source**. FUCOMPP is now included alongside MOVZX/MOVSX, BSF/BSR, LSS/LFS/LGS and existing x87 subsets.
+- Phase E — QEMU/Bochs differential verification: not performed.
+- Phase F — retail main-menu/gameplay proof: not demonstrated.
+- Validation: **deferred / 0%**. The new FUCOMPP regressions are authored but have not been compiled or executed.
+
+### Latest fetched revisions
+
+- `runtime/src/cpu.rs`: `82136e39a6c6a7660e43c307f68252dd0cd447ae`
+- `runtime/README.md`: `632c1650f488037e0c30b6d70604ea95e87f5683`
+- Fetch the live branch and current SHA before further edits.
+
+Guardrails remain: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit ends in `[skip ci]`; no CI before 2027-01-01; no validation commands until the implementation freeze.
