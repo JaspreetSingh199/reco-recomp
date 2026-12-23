@@ -9451,6 +9451,13 @@ impl Cpu {
                         self.validate_code_offset(mapped, self.cs, target)?;
                         self.state.eip = target;
                     }
+                    0xc8..=0xcf => {
+                        // BSWAP r32 (486+). Register is encoded in the
+                        // opcode; operand-size override does not change it.
+                        let register = second - 0xc8;
+                        self.write_reg32(register, self.read_reg32(register).swap_bytes());
+                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                    }
                     _ => return unsupported(start, opcode),
                 }
             }
