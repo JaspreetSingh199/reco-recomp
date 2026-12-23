@@ -15207,8 +15207,8 @@ mod tests {
     #[test]
     fn bound_checks_signed_16_and_32_bit_ranges_and_raises_br() {
         let mut mapped = image(&[
-            0x62, 0x05, 0x00, 0x70, // BOUND EAX, [0x7000]
-            0x66, 0x62, 0x0d, 0x10, 0x70, // BOUND CX, [0x7010]
+            0x62, 0x05, 0x00, 0x70, 0x00, 0x00, // BOUND EAX, [0x7000]
+            0x66, 0x62, 0x0d, 0x10, 0x70, 0x00, 0x00, // BOUND CX, [0x7010]
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.memory.write_slice(0x7000, &(-10i32).to_le_bytes()).unwrap();
@@ -15218,15 +15218,15 @@ mod tests {
 
         cpu.state.eax = (-10i32) as u32;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eip, 4);
+        assert_eq!(cpu.state.eip, 6);
 
         cpu.state.eax = 11;
         assert!(cpu.step(&mut mapped).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::BoundRange));
-        assert_eq!(cpu.state.eip, 4);
+        assert_eq!(cpu.state.eip, 6);
 
         cpu.pending_guest_fault = None;
-        cpu.state.eip = 4;
+        cpu.state.eip = 6;
         cpu.write_reg16(1, 6);
         assert!(cpu.step(&mut mapped).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::BoundRange));
@@ -15236,8 +15236,8 @@ mod tests {
     #[test]
     fn arpl_raises_destination_rpl_only_when_source_is_higher() {
         let mut mapped = image(&[
-            0x63, 0xc1, // ARPL AX, CX
-            0x63, 0xc1, // ARPL AX, CX again
+            0x63, 0xc8, // ARPL AX, CX
+            0x63, 0xc8, // ARPL AX, CX again
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.cr0 |= 1;
