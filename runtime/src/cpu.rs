@@ -11069,7 +11069,7 @@ mod tests {
 
     #[test]
     fn invalid_tss_stack_selector_leaves_ring3_state_and_stack_unchanged() {
-        let mut mapped = image(&[0x90]);
+        let mut mapped = image(&[0xcf]); // handler: iret
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x27 };
         cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
@@ -11269,6 +11269,11 @@ mod tests {
         assert_eq!(cpu.memory.read_u32(ring0_stack + 0x70).unwrap(), 0x1b);
         assert_eq!(cpu.memory.read_u32(ring0_stack + 0x78).unwrap(), old_esp);
         assert_eq!(cpu.memory.read_u32(ring0_stack + 0x7c).unwrap(), 0x23);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cs.selector, 0x1b);
+        assert_eq!(cpu.ss.selector, 0x23);
+        assert_eq!(cpu.state.esp, old_esp);
+        assert_eq!(cpu.state.eip, return_eip);
     }
 
     #[test]
