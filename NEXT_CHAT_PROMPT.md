@@ -9763,3 +9763,27 @@ The prior phase batch commits and progress notes remain valid. All commits targe
 - Phase A: review the remaining A6 failure ordering (particularly nested-task IRET BUSY clear and descriptor faults), then test TSS.T/debug-trap behaviour when entering VM86 and confirm DR6.BT/DR7 effects.
 - Phase B: review nested #PF delivery and double-/triple-fault escalation with real page-table faults, and inspect cross-page instruction fetch/read error-code bits.
 - Keep alternating one bounded A task and one bounded B task; update this handoff after each meaningful batch.
+
+
+## Parallel Phase A/B continuation — additional A6/A7 and B5/B7 coverage — 2026-12-23
+
+New source commits after the previous checkpoint:
+
+- `3db6850539d8e8c445b3406186119cdb1af628d3` — A7: `task_switch_clears_local_debug_enables_but_preserves_global_controls`. Checks task-switch clearing of DR7 L0-L3 and LE while preserving G0-G3, GD, and RW/LEN fields.
+- `103d89b22388e25f385f7485a5a4e82e8bd4ee1f` — A6 implementation fix: BUSY-state preflight now validates selector class/table, descriptor type, presence, and expected available/busy state before commit. Added `outgoing_tss_busy_type_mismatch_faults_before_incoming_busy_commit` to prevent a stale outgoing GDT descriptor from causing a fault after incoming BUSY/TR/TS commit.
+- `be5a504ee54bbac52cceb3504fa3af20df5bbce7` — ensures descriptor lookup errors in BUSY preflight become typed #GP when no more specific guest fault was already raised.
+- `2843f058b9b1f51bbccd1f55d1614ad32a765082` — A5: `mixed_width_incoming_16_bit_tss_page_fault_follows_outgoing_save`, covering a Busy16 outgoing task and an incoming Available16 TSS whose final byte is on an absent page.
+- `c426e222537efb7b8068fb34c16409d8113e060c` — corrected the mixed-width TSS test's CR2 expectation: readability preflight probes the first dynamic field and final TSS byte, so the expected fault address is `incoming.base + TaskState16::MIN_LIMIT`, not the first unmapped byte of the page.
+- `302c6e565e27476219d0e300086e18610b95fbb7` — B7: `cross_page_dword_write_is_atomic_when_wp_rejects_second_page`; verifies #PF error code 0b011, CR2, and no partial mutation when CR0.WP denies the second page of a dword write.
+- `3615683f59e0d0e49dbee7b2cd3a43d02f1e0f45` — B5: `real_page_fault_during_page_fault_gate_fetch_escalates_to_double_fault`; triggers a real #PF with a missing #PF IDT gate page, then verifies #DF vector 8 is delivered from a mapped descriptor, with error code 0 and the original faulting EIP.
+
+The new B5 test complements existing #DF pairing, nested contributory-fault, and triple-fault tests. It exercises the actual page walker during exception-gate lookup rather than only calling the exception-delivery helper.
+
+### Updated phase estimates (source implementation + targeted regression coverage)
+
+- Phase A: **86%** — A1-A4 covered; A5 now has mixed-width limit and incoming-page-fault cases; A6 has a preflight implementation fix and stale-BUSY regression; A7 checks DR7 task-switch side effects. Remaining: VM86 + TSS.T/#DB interaction, remaining BUSY/IRET partial-fault ordering, and review the mixed-width matrix for missing width/direction combinations.
+- Phase B: **99%** — B1-B4 existing walker coverage; B5 real #PF delivery plus real #PF-to-#DF escalation; B6 observable task-switch CR3; B7 dword cross-page reads/writes and atomic WP-denied writes. Remaining: final review of instruction-fetch page-fault bits and any uncovered cross-page widths.
+- Combined A+B: **93%** (equal weighting, rounded).
+- Validation: **0% / not started by design**. Do not call these tests passing until DeepSeek runs the agreed Cargo validation after implementation freeze.
+
+Latest source audit before this note counted 312 CPU test functions; this is a textual inventory only. Continue alternating Phase A and Phase B tasks. Keep all branch/CI/retail-data guardrails unchanged.
