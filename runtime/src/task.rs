@@ -1,7 +1,8 @@
-//! Protected-mode task-gate and TSS descriptor decoding.
+//! Protected-mode task-gate, TSS descriptor, and 32-bit task-state models.
 //!
-//! This module owns descriptor-shape validation shared by LTR and the
-//! forthcoming hardware task-switch path. It does not perform a task switch.
+//! This module owns the typed descriptor/TSS data structures and the pure
+//! BUSY/NT/backlink effect model. CPU execution and task-switch sequencing
+//! live in `cpu.rs`.
 
 const TSS32_BYTE_LEN: usize = 104;
 
