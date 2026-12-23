@@ -2196,18 +2196,27 @@ impl Cpu {
     ) -> Result<Vec<u8>, String> {
         let start = Self::stack_offset_for_segment(stack, esp);
         if stack.descriptor.default_32_bit() {
-            let linear = stack.check(start, length, false, false)?;
+            let linear = match stack.check(start, length, false, false) {
+                Ok(linear) => linear,
+                Err(error) => return self.raise_guest_fault(GuestFault::StackSegment(0), format!("{error} (#SS)")),
+            };
             return self.read_linear_bytes_for_access(mapped, linear, length, false, user_access);
         }
         if length > 0x1_0000 {
             return Err("16-bit guest stack frame exceeds one stack address space".into());
         }
         let first_len = length.min(0x1_0000usize - start as usize);
-        let first_linear = stack.check(start, first_len, false, false)?;
+        let first_linear = match stack.check(start, first_len, false, false) {
+            Ok(linear) => linear,
+            Err(error) => return self.raise_guest_fault(GuestFault::StackSegment(0), format!("{error} (#SS)")),
+        };
         let mut output = self.read_linear_bytes_for_access(mapped, first_linear, first_len, false, user_access)?;
         if first_len < length {
             let second_len = length - first_len;
-            let second_linear = stack.check(0, second_len, false, false)?;
+            let second_linear = match stack.check(0, second_len, false, false) {
+                Ok(linear) => linear,
+                Err(error) => return self.raise_guest_fault(GuestFault::StackSegment(0), format!("{error} (#SS)")),
+            };
             output.extend_from_slice(
                 &self.read_linear_bytes_for_access(mapped, second_linear, second_len, false, user_access)?,
             );
@@ -2230,19 +2239,28 @@ impl Cpu {
         )?;
         let start = Self::stack_offset_for_segment(stack, new_esp);
         if stack.descriptor.default_32_bit() {
-            let linear = stack.check(start, frame.len(), true, false)?;
+            let linear = match stack.check(start, frame.len(), true, false) {
+                Ok(linear) => linear,
+                Err(error) => return self.raise_guest_fault(GuestFault::StackSegment(0), format!("{error} (#SS)")),
+            };
             self.write_linear_bytes_for_access(mapped, linear, frame, user_access)?;
         } else {
             if frame.len() > 0x1_0000 {
                 return Err("16-bit guest stack frame exceeds one stack address space".into());
             }
             let first_len = frame.len().min(0x1_0000usize - start as usize);
-            let first_linear = stack.check(start, first_len, true, false)?;
+            let first_linear = match stack.check(start, first_len, true, false) {
+                Ok(linear) => linear,
+                Err(error) => return self.raise_guest_fault(GuestFault::StackSegment(0), format!("{error} (#SS)")),
+            };
             if first_len == frame.len() {
                 self.write_linear_bytes_for_access(mapped, first_linear, frame, user_access)?;
             } else {
                 let second = &frame[first_len..];
-                let second_linear = stack.check(0, second.len(), true, false)?;
+                let second_linear = match stack.check(0, second.len(), true, false) {
+                    Ok(linear) => linear,
+                    Err(error) => return self.raise_guest_fault(GuestFault::StackSegment(0), format!("{error} (#SS)")),
+                };
                 self.write_linear_regions_for_access(
                     mapped,
                     &[(first_linear, &frame[..first_len]), (second_linear, second)],
@@ -11785,7 +11803,8 @@ mod tests {
         let target = mapped.entrypoint_va;
         let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x0e,(target>>16) as u8,(target>>24) as u8];
         cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
-        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, mapped.entrypoint_va, false, None)
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
             .unwrap_err().contains("gate not present"));
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x1a)));
     }
@@ -11795,7 +11814,8 @@ mod tests {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x17 };
-        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, mapped.entrypoint_va, false, None)
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
             .unwrap_err().contains("exceeds IDTR limit"));
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
     }
