@@ -9428,3 +9428,20 @@ Fresh blob fingerprints:
 - `NEXT_CHAT_PROMPT.md` before this append: `0897ecd39f9a4ea18ee6456ae06a73b773bb4499`.
 
 Progress remains **54/86 (63%)**; no test/compile/format/build/vector checkpoint credited before planned DeepSeek validation. Continue only on `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## Small task 3 — short incoming 16-bit TSS limit rejection — 2026-12-23
+
+Added `task_switch_rejects_short_16_bit_tss_limit_before_outgoing_save`. It constructs an active Busy32 outgoing task and an Available16 incoming descriptor with limit `0x2b` (one byte shorter than the 44-byte 16-bit TSS dynamic image). The test expects #TS(selector), verifies the outgoing TSS bytes remain unchanged, and confirms TR remains on the outgoing Busy32 task. This exercises the mixed-width incoming-size check before outgoing-state commit.
+
+Commit: `38876c9e3a6be828baded955226c88dfa425c338` — `test: reject short incoming 16-bit TSS before outgoing save [skip ci]`.
+
+Source-only/unexecuted by design until the user's planned DeepSeek validation pass. This complements the far transfer tests and checks that a too-short 16-bit TSS cannot partially overwrite the old task before rejection.
+
+Fresh blob fingerprints:
+- `runtime/src/cpu.rs`: `addb9a2200b6308d0059bae03c49a1322b8fe97e`.
+- `runtime/src/task.rs`: `79c3843a383f0b364d5b7f25d59931ab3b399ba5`.
+- `runtime/README.md`: `752b761b4a461c565be7b548f3229653ef4cb692`.
+- `NEXT_CHAT_PROMPT.md` before this append: `a2f4b95489ed2625b76d238dc5a3fb15c3f6a01d`.
+
+Progress remains **54/86 (63%)** until deferred validation. Continue in small tasks; do not run Cargo/CI now. Only `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
