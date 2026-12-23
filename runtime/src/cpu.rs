@@ -15822,8 +15822,9 @@ mod tests {
             kind: TssDescriptorKind::Busy32, valid: true,
         };
 
+        let return_eip = mapped.entrypoint_va;
         cpu.deliver_software_interrupt(
-            &mut mapped, 3, mapped.entrypoint_va, false, Some(0xdead_beef),
+            &mut mapped, 3, return_eip, false, Some(0xdead_beef),
         ).unwrap();
         assert_eq!(cpu.tr.selector, 0x30);
         assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy16);
