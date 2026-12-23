@@ -7603,3 +7603,28 @@ Privilege-transition test coverage now includes:
 - Ring-3 IRET cannot raise IOPL or set IF when IOPL does not permit it.
 
 All tests remain unexecuted. The latest changes are code plus tests only; no claim of successful compilation or runtime behavior is justified until a local Rust toolchain is available. The next PC session must run format, tests, release build, and `diff-run` before any progress percentage is increased.
+
+
+## Continued static audit and runner hardening — 2026-12-23
+
+After the previous checkpoint, continued a source-level audit of the paging and privilege-transition implementation and made these follow-up commits:
+
+- `89f6ef93348bdb1265d800b9ba4baa3f21364da4` — removes a stale reference to the deleted CPL field in the paging unit test. This was a compile-time defect found by static inspection; the test remains unexecuted.
+- `aec954642060ee88ccf95722af560a60427bd167` — removes the incorrect restriction that ESP arithmetic must remain inside the original bootstrap stack allocation. ESP is architectural state: arithmetic may move it beyond currently backed RAM, and the next actual memory access is where the mapping/page fault occurs. Added a test covering an independently mapped privilege stack and an unmapped pointer.
+- `a0d1e49d87fcea0f7219caece0c66ccb37e084a6` — tightens reference-vector schema validation (memory before/after values cannot appear without a memory address) and initializes the code/data segment cache DPL/RPL consistently with each vector's initial CPL.
+
+The current fixture still contains ten vectors; its Git blob SHA remains `af22b0d8df3519bd2f7d1cd943fddeaec3edf4d7`. The paging module no longer contains references to the removed `PagingContext.cpl` field.
+
+### Audit notes / remaining architectural limitations
+
+- The paging walker has no TLB. This is intentional for now; page-table changes are observed on the next access and INVLPG has no cache to invalidate.
+- Only 32-bit non-PAE 4 KiB paging is supported. PAE and large pages are rejected/unsupported.
+- This is a software interpreter with a deliberately narrow system-instruction profile, not a complete 80386/486/Pentium emulator.
+- Segment access checks, fault vectors/error codes and page-table accessed/dirty semantics still need independent reference-engine validation.
+- Interrupt/IRET descriptor accessed-bit writes are not a fully transactional multi-write operation. A later descriptor write can fail after an earlier accessed bit has been committed, although architectural CPU registers are not committed until validation completes.
+- Task gates, hardware task switching, VM86 IRET, nested-task return, full #DF/triple-fault behavior, and full fault delivery for every exception class remain outside the current implementation.
+- The reference runner is deterministic and checks state/memory/fault outputs, but the current ten expected rows are hand-derived. Do not label it cross-emulator differential testing until QEMU/Bochs or another independent reference engine is run and its pinned outputs and version/hash provenance are checked in.
+
+### Current verification rule
+
+No local Rust toolchain was available in this session. The stale field reference was fixed by source inspection, not by a compiler. Do not claim `cargo fmt --check`, `cargo test`, `cargo build --release`, or `diff-run` passed. Keep the tracked progress at 54/86 (63%) until the new work is validated locally. The next available-PC session must run the commands in the earlier verification checklist and fix any failures before advancing milestone counts.
