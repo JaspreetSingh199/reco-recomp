@@ -6074,7 +6074,217 @@ impl Cpu {
                 self.state.eax = (self.state.eax & !0xff00) | (u32::from(status) << 8);
                 self.state.eip = next;
             }
-            0x9a | 0xea => {
+            0xfe => {
+                let rm = self.decode_modrm(mapped, next, address_override)?;
+                let instruction_end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                match rm.reg_field {
+                    0 | 1 => {
+                        let value = u32::from(self.read_rm8(mapped, &rm, fs_override)?);
+                        let old_cf = self.state.eflags & FLAG_CF;
+                        let (result, mut flags) = Self::compute_alu(
+                            if rm.reg_field == 0 { 0 } else { 5 },
+                            value,
+                            1,
+                            8,
+                            self.state.eflags & FLAG_CF != 0,
+                        );
+                        flags = (flags & !FLAG_CF) | old_cf;
+                        self.write_rm8(mapped, &rm, fs_override, result as u8)?;
+                        self.apply_flags(flags);
+                        self.state.eip = instruction_end;
+                    }
+                    _ => return self.raise_guest_fault(
+                        GuestFault::InvalidOpcode,
+                        "invalid FE group-4 extension (#UD)",
+                    ),
+                }
+            }
+            0xff => {
+
+                let rm = self.decode_modrm(mapped, next, address_override)?;
+                let instruction_end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                match rm.reg_field {
+                    0 | 1 => {
+                        let old_cf = self.state.eflags & FLAG_CF;
+                        let carry = self.state.eflags & FLAG_CF != 0;
+                        if operand_override {
+                            let value = u32::from(self.read_rm16(mapped, &rm, fs_override)?);
+                            let (result, mut flags) = Self::compute_alu(
+                                if rm.reg_field == 0 { 0 } else { 5 }, value, 1, 16, carry,
+                            );
+                            flags = (flags & !FLAG_CF) | old_cf;
+                            self.write_rm16(mapped, &rm, fs_override, result as u16)?;
+                            self.apply_flags(flags);
+                        } else {
+                            let value = self.read_rm32(mapped, &rm, fs_override)?;
+                            let (result, mut flags) = Self::compute_alu(
+                                if rm.reg_field == 0 { 0 } else { 5 }, value, 1, 32, carry,
+                            );
+                            flags = (flags & !FLAG_CF) | old_cf;
+                            self.write_rm32(mapped, &rm, fs_override, result)?;
+                            self.apply_flags(flags);
+                        }
+                        self.state.eip = instruction_end;
+                    }
+                    2 | 4 => {
+                        let is_tail_jump = rm.reg_field == 4;
+                        let modrm_byte = self.fetch_u8(mapped, next)?;
+                        let raw_operand = (modrm_byte == 0x15 || modrm_byte == 0x25) && !rm.is_reg;
+                        if raw_operand {
+                            let slot_address = rm.offset;
+                            let target = self.read_mem(mapped, slot_address, 4)?;
+                            let slot_identity = match &dispatch {
+                                Some((_, slots, _)) => slots.get(&slot_address).cloned(),
+                                None => None,
+                            };
+                            let is_provider = slot_identity.is_some()
+                                || match &dispatch {
+                                    Some((registry, _, _)) => registry
+                                        .resolve_by_target(super::dispatch::GuestFunctionAddress(
+                                            target,
+                                        ))
+                                        .is_ok(),
+                                    None => false,
+                                };
+                            if is_provider {
+                                let Some((registry, _, crt)) = dispatch else {
+                                    return Err(format!(
+                                        "indirect IAT dispatch at {start:#010x} blocked: no import dispatch context"
+                                    ));
+                                };
+                                self.invoke_provider_boundary(
+                                    mapped,
+                                    registry,
+                                    crt,
+                                    slot_identity.as_ref(),
+                                    target,
+                                    is_tail_jump,
+                                    instruction_end,
+                                    start,
+                                )?;
+                            } else {
+                                self.validate_executable_va(mapped, target)?;
+                                let esp_before = self.state.esp;
+                                if !is_tail_jump {
+                                    self.push_mapped(mapped, instruction_end)?;
+                                }
+                                self.state.eip = target;
+                                self.trace_control_transfer(
+                                    if is_tail_jump {
+                                        "jmp_mem_ptr"
+                                    } else {
+                                        "call_mem_ptr"
+                                    },
+                                    start,
+                                    target,
+                                    esp_before,
+                                    self.state.esp,
+                                    Some(target),
+                                    if is_tail_jump {
+                                        None
+                                    } else {
+                                        Some(instruction_end)
+                                    },
+                                );
+                            }
+                        } else {
+                            let target = if operand_override {
+                                let offset = u32::from(self.read_rm16(mapped, &rm, fs_override)?);
+                                self.cs_base.checked_add(offset).ok_or("indirect near target overflow")?
+                            } else {
+                                self.read_rm32(mapped, &rm, fs_override)?
+                            };
+                            let is_provider = match &dispatch {
+                                Some((registry, _, _)) => registry
+                                    .resolve_by_target(super::dispatch::GuestFunctionAddress(
+                                        target,
+                                    ))
+                                    .is_ok(),
+                                None => false,
+                            };
+                            if is_provider {
+                                let Some((registry, _, crt)) = dispatch else {
+                                    unreachable!("is_provider required dispatch");
+                                };
+                                self.invoke_provider_boundary(
+                                    mapped,
+                                    registry,
+                                    crt,
+                                    None,
+                                    target,
+                                    is_tail_jump,
+                                    instruction_end,
+                                    start,
+                                )?;
+                            } else {
+                                self.validate_executable_va(mapped, target)?;
+                                let esp_before = self.state.esp;
+                                if !is_tail_jump {
+                                    if operand_override {
+                                        self.push16_mapped(mapped, (instruction_end.wrapping_sub(self.cs_base)) as u16)?;
+                                    } else {
+                                        self.push_mapped(mapped, instruction_end)?;
+                                    }
+                                }
+                                self.state.eip = target;
+                                self.trace_control_transfer(
+                                    if operand_override {
+                                        if is_tail_jump { "jmp_rm16" } else { "call_rm16" }
+                                    } else if is_tail_jump { "jmp_rm" } else { "call_rm" },
+                                    start,
+                                    target,
+                                    esp_before,
+                                    self.state.esp,
+                                    Some(target),
+                                    if is_tail_jump {
+                                        None
+                                    } else {
+                                        Some(instruction_end)
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    3 | 5 => {
+                        if rm.is_reg {
+                            return self.raise_guest_fault(
+                                GuestFault::InvalidOpcode,
+                                "far indirect CALL/JMP requires a memory far pointer (#UD)",
+                            );
+                        }
+                        let offset_width = if operand_override { 2u32 } else { 4u32 };
+                        if operand_override {
+                            let _ = self.read_rm16(mapped, &rm, fs_override)?;
+                        } else {
+                            let _ = self.read_rm32(mapped, &rm, fs_override)?;
+                        }
+                        let mut selector_operand = rm;
+                        selector_operand.offset = selector_operand.offset.checked_add(offset_width)
+                            .ok_or("far pointer selector address overflow")?;
+                        let selector = self.read_rm16(mapped, &selector_operand, fs_override)?;
+                        let reason = if rm.reg_field == 3 {
+                            TaskSwitchReason::Call
+                        } else {
+                            TaskSwitchReason::Jump
+                        };
+                        if !self.try_task_switch_selector(mapped, selector, reason, instruction_end)? {
+                            return unsupported(start, opcode);
+                        }
+                    }
+                    6 => {
+                        if operand_override {
+                            let value = self.read_rm16(mapped, &rm, fs_override)?;
+                            self.push16_mapped(mapped, value)?;
+                        } else {
+                            let value = self.read_rm32(mapped, &rm, fs_override)?;
+                            self.push_mapped(mapped, value)?;
+                        }
+                        self.state.eip = instruction_end;
+                    }
+                    _ => return unsupported(start, opcode),
+                }
+            }
+
                 let (target_offset, selector, end) = if operand_override {
                     let offset = u32::from(self.fetch_u16(mapped, next)?);
                     let selector = self.fetch_u16(mapped, next + 2)?;
@@ -7120,215 +7330,7 @@ impl Cpu {
                     _ => return unsupported(start, opcode),
                 }
             }
-            0xfe => {
-                let rm = self.decode_modrm(mapped, next, address_override)?;
-                let instruction_end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
-                match rm.reg_field {
-                    3 | 5 => {
-                        let far_operation = rm.reg_field;
-                        if rm.is_reg {
-                            return self.raise_guest_fault(
-                                GuestFault::InvalidOpcode,
-                                "far indirect CALL/JMP requires a memory far pointer (#UD)",
-                            );
-                        }
-                        let offset_width = if operand_override { 2u32 } else { 4u32 };
-                        let target_offset = if operand_override {
-                            u32::from(self.read_rm16(mapped, &rm, fs_override)?)
-                        } else {
-                            self.read_rm32(mapped, &rm, fs_override)?
-                        };
-                        let mut selector_operand = rm;
-                        selector_operand.offset = selector_operand.offset.checked_add(offset_width)
-                            .ok_or("far pointer selector address overflow")?;
-                        let selector = self.read_rm16(mapped, &selector_operand, fs_override)?;
-                        let reason = if far_operation == 3 {
-                            TaskSwitchReason::Call
-                        } else {
-                            TaskSwitchReason::Jump
-                        };
-                        if !self.try_task_switch_selector(mapped, selector, reason, instruction_end)? {
-                            return unsupported(start, opcode);
-                        }
-                        let _ = target_offset; // TSS/task-gate transfers do not use the pointer offset.
-                    }
-                    0 | 1 => {
-                        let value = u32::from(self.read_rm8(mapped, &rm, fs_override)?);
-                        let old_cf = self.state.eflags & FLAG_CF;
-                        let carry = self.state.eflags & FLAG_CF != 0;
-                        let (result, mut flags) = Self::compute_alu(
-                            if rm.reg_field == 0 { 0 } else { 5 },
-                            value,
-                            1,
-                            8,
-                            carry,
-                        );
-                        flags = (flags & !FLAG_CF) | old_cf;
-                        self.write_rm8(mapped, &rm, fs_override, result as u8)?;
-                        self.apply_flags(flags);
-                        self.state.eip = instruction_end;
-                    }
-                    _ => return unsupported(start, opcode),
-                }
-            }
-            0xff => {
-                let rm = self.decode_modrm(mapped, next, address_override)?;
-                let instruction_end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
-                match rm.reg_field {
-                    0 | 1 => {
-                        let old_cf = self.state.eflags & FLAG_CF;
-                        let carry = self.state.eflags & FLAG_CF != 0;
-                        if operand_override {
-                            let value = u32::from(self.read_rm16(mapped, &rm, fs_override)?);
-                            let (result, mut flags) = Self::compute_alu(
-                                if rm.reg_field == 0 { 0 } else { 5 }, value, 1, 16, carry,
-                            );
-                            flags = (flags & !FLAG_CF) | old_cf;
-                            self.write_rm16(mapped, &rm, fs_override, result as u16)?;
-                            self.apply_flags(flags);
-                        } else {
-                            let value = self.read_rm32(mapped, &rm, fs_override)?;
-                            let (result, mut flags) = Self::compute_alu(
-                                if rm.reg_field == 0 { 0 } else { 5 }, value, 1, 32, carry,
-                            );
-                            flags = (flags & !FLAG_CF) | old_cf;
-                            self.write_rm32(mapped, &rm, fs_override, result)?;
-                            self.apply_flags(flags);
-                        }
-                        self.state.eip = instruction_end;
-                    }
-                    2 | 4 => {
-                        let is_tail_jump = rm.reg_field == 4;
-                        let modrm_byte = self.fetch_u8(mapped, next)?;
-                        let raw_operand = (modrm_byte == 0x15 || modrm_byte == 0x25) && !rm.is_reg;
-                        if raw_operand {
-                            let slot_address = rm.offset;
-                            let target = self.read_mem(mapped, slot_address, 4)?;
-                            let slot_identity = match &dispatch {
-                                Some((_, slots, _)) => slots.get(&slot_address).cloned(),
-                                None => None,
-                            };
-                            let is_provider = slot_identity.is_some()
-                                || match &dispatch {
-                                    Some((registry, _, _)) => registry
-                                        .resolve_by_target(super::dispatch::GuestFunctionAddress(
-                                            target,
-                                        ))
-                                        .is_ok(),
-                                    None => false,
-                                };
-                            if is_provider {
-                                let Some((registry, _, crt)) = dispatch else {
-                                    return Err(format!(
-                                        "indirect IAT dispatch at {start:#010x} blocked: no import dispatch context"
-                                    ));
-                                };
-                                self.invoke_provider_boundary(
-                                    mapped,
-                                    registry,
-                                    crt,
-                                    slot_identity.as_ref(),
-                                    target,
-                                    is_tail_jump,
-                                    instruction_end,
-                                    start,
-                                )?;
-                            } else {
-                                self.validate_executable_va(mapped, target)?;
-                                let esp_before = self.state.esp;
-                                if !is_tail_jump {
-                                    self.push_mapped(mapped, instruction_end)?;
-                                }
-                                self.state.eip = target;
-                                self.trace_control_transfer(
-                                    if is_tail_jump {
-                                        "jmp_mem_ptr"
-                                    } else {
-                                        "call_mem_ptr"
-                                    },
-                                    start,
-                                    target,
-                                    esp_before,
-                                    self.state.esp,
-                                    Some(target),
-                                    if is_tail_jump {
-                                        None
-                                    } else {
-                                        Some(instruction_end)
-                                    },
-                                );
-                            }
-                        } else {
-                            let target = if operand_override {
-                                let offset = u32::from(self.read_rm16(mapped, &rm, fs_override)?);
-                                self.cs_base.checked_add(offset).ok_or("indirect near target overflow")?
-                            } else {
-                                self.read_rm32(mapped, &rm, fs_override)?
-                            };
-                            let is_provider = match &dispatch {
-                                Some((registry, _, _)) => registry
-                                    .resolve_by_target(super::dispatch::GuestFunctionAddress(
-                                        target,
-                                    ))
-                                    .is_ok(),
-                                None => false,
-                            };
-                            if is_provider {
-                                let Some((registry, _, crt)) = dispatch else {
-                                    unreachable!("is_provider required dispatch");
-                                };
-                                self.invoke_provider_boundary(
-                                    mapped,
-                                    registry,
-                                    crt,
-                                    None,
-                                    target,
-                                    is_tail_jump,
-                                    instruction_end,
-                                    start,
-                                )?;
-                            } else {
-                                self.validate_executable_va(mapped, target)?;
-                                let esp_before = self.state.esp;
-                                if !is_tail_jump {
-                                    if operand_override {
-                                        self.push16_mapped(mapped, (instruction_end.wrapping_sub(self.cs_base)) as u16)?;
-                                    } else {
-                                        self.push_mapped(mapped, instruction_end)?;
-                                    }
-                                }
-                                self.state.eip = target;
-                                self.trace_control_transfer(
-                                    if operand_override {
-                                        if is_tail_jump { "jmp_rm16" } else { "call_rm16" }
-                                    } else if is_tail_jump { "jmp_rm" } else { "call_rm" },
-                                    start,
-                                    target,
-                                    esp_before,
-                                    self.state.esp,
-                                    Some(target),
-                                    if is_tail_jump {
-                                        None
-                                    } else {
-                                        Some(instruction_end)
-                                    },
-                                );
-                            }
-                        }
-                    }
-                    6 => {
-                        if operand_override {
-                            let value = self.read_rm16(mapped, &rm, fs_override)?;
-                            self.push16_mapped(mapped, value)?;
-                        } else {
-                            let value = self.read_rm32(mapped, &rm, fs_override)?;
-                            self.push_mapped(mapped, value)?;
-                        }
-                        self.state.eip = instruction_end;
-                    }
-                    _ => return unsupported(start, opcode),
-                }
-            }
+            0xfe | 0xff => return unsupported(start, opcode),
             _ => {
                 return unsupported(
                     if fs_override { start } else { cursor },
@@ -13633,6 +13635,63 @@ mod tests {
             assert_eq!(cpu.memory.read_slice(gdt_base + 0x1d, 1).unwrap(), &[0x8b]);
             assert_eq!(cpu.memory.read_slice(gdt_base + 0x25, 1).unwrap(), &[old_final]);
             assert_eq!(cpu.memory.read_u32(old_tss_base + 32).unwrap(), mapped.entrypoint_va + 7);
+        }
+    }
+
+    #[test]
+    fn far_indirect_call_and_jump_to_tss_descriptors_switch_tasks() {
+        for (extension, old_final, backlink, nt_set) in [
+            (3u8, 0x8bu8, 0x20u16, true),
+            (5u8, 0x89u8, 0xaaaau16, false),
+        ] {
+            let pointer = 0x7fff_ee00u32;
+            let mut bytes = vec![0xff, (extension << 3) | 0x05];
+            bytes.extend_from_slice(&pointer.to_le_bytes());
+            let mut mapped = image(&bytes);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt_base = 0x7fff_ec00;
+            let old_tss_base = 0x7000_0000;
+            let new_tss_base = 0x7000_1000;
+            cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+            cpu.memory.map_stack_region(old_tss_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(new_tss_base, 0x1000).unwrap();
+            let encode_tss = |base: u32, access: u8| [
+                0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+                access, 0, (base >> 24) as u8,
+            ];
+            let mut gdt = [0u8; 0x28];
+            gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+            gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+            gdt[24..32].copy_from_slice(&encode_tss(new_tss_base, 0x89));
+            gdt[32..40].copy_from_slice(&encode_tss(old_tss_base, 0x8b));
+            cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+            cpu.memory.write_slice(old_tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(pointer, &[0x34, 0x12, 0, 0, 0x18, 0]).unwrap();
+
+            let mut new_tss = [0u8; TaskState32::BYTE_LEN];
+            new_tss[0..2].copy_from_slice(&0xaaaau16.to_le_bytes());
+            new_tss[28..32].copy_from_slice(&0u32.to_le_bytes());
+            new_tss[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+            new_tss[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+            new_tss[56..60].copy_from_slice(&0x7fff_ef00u32.to_le_bytes());
+            for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+                new_tss[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+            }
+            new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
+            cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
+            cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+
+            assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+            assert_eq!(cpu.tr.selector, 0x18);
+            assert_eq!(cpu.state.eip, 0x0040_2000);
+            assert_eq!(cpu.state.eflags & (1 << 14) != 0, nt_set);
+            assert_eq!(
+                u16::from_le_bytes(cpu.memory.read_slice(new_tss_base, 2).unwrap().try_into().unwrap()),
+                backlink
+            );
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x1d, 1).unwrap(), &[0x8b]);
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x25, 1).unwrap(), &[old_final]);
+            assert_eq!(cpu.memory.read_u32(old_tss_base + 32).unwrap(), mapped.entrypoint_va + 6);
         }
     }
 
