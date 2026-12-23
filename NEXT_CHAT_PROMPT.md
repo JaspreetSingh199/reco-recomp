@@ -10742,3 +10742,19 @@ Guardrails: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/for
 - Progress estimates remain unchanged: C 90% source; D 93% source; validation 0%; E differential verification not started; F retail menu/gameplay not demonstrated. The new work is targeted coverage/correctness, not closure of either phase.
 - Next C work: fault injection at IDT gate reads, descriptor reads/writes, TSS stack reads and each frame write; assert architecturally committed partial state. Next D work: systematic flag/undefined-flag audit and memory-fault partial-commit vectors, followed by the separate true 80-bit x87 representation/rounding/exception workstream.
 
+
+
+## 2026-12-24 — Rotate semantics and operand-width correction (Phase D)
+
+- Audited `compute_shift` and `exec_shift` and found rotate-specific correctness gaps.
+- ROL/ROR/RCL/RCR now return/update only CF and OF; SF/ZF/PF/AF remain unchanged. A zero effective rotate count (including operand-width and operand-width+1 modulo cases) now leaves destination and all flags unchanged.
+- OF is computed for an effective one-bit rotate, including counts that become one after the architectural modulo operation. RCL/RCR now calculate their one-bit OF according to the resulting MSB/CF relationship.
+- Fixed `exec_shift` to read and write the actual 8/16/32-bit operand width. The 16-bit path previously used 32-bit register/memory accessors, risking clobber of the upper half of a register.
+- Added pure flag/count regressions and execution-level tests for 16-bit upper-half preservation, arithmetic-flag preservation, and effective-zero ROL behavior.
+- Commits:
+  - `ce5d65cd5f6b282ba122ca6ad94ba29166562ac8` — rotate CF/OF semantics and zero-effective-count handling in the flag calculator.
+  - `a51d0698d6e7ad746817b686431a7166577ecb4c` — keep the rotate flag vectors focused.
+  - `369c53f4f254502cc78aba4f8e1c314695817b6d` — fix execution-level width and flag preservation.
+- No tests/build/format/CI run. Source and regression tests remain uncompiled and unverified pending the agreed implementation freeze.
+- Phase D remains incomplete: shifts with out-of-range counts and undefined flags need pinned reference vectors; x87 remains f64-backed and requires a real 80-bit representation plus rounding/exception semantics. Phase C still needs systematic delivery fault injection and partial-commit verification.
+

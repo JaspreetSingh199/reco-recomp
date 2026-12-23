@@ -152,3 +152,14 @@ Work from the existing implementation; do not rewrite the exception subsystem wh
 - Instruction-length caveat: EIP-relative wrap behavior and fault precedence when an overlength encoding also crosses an inaccessible page need independent 80386 review.
 - Next implementation focus: Phase C delivery fault-injection/partial-commit cases; Phase D flags and memory-fault partial commits. The f64-backed x87 state remains a distinct, substantial precision/rounding/exception workstream.
 
+
+
+## 2026-12-24 follow-up — rotate and shift execution correctness
+
+- Found and corrected two Phase D issues in `runtime/src/cpu.rs`:
+  - Rotate flag calculation incorrectly updated SZP and could overwrite CF/flags when the effective rotate count was zero. ROL/ROR/RCL/RCR now affect only CF/OF and leave all flags unchanged for effective count zero. One-bit OF is calculated after effective-count reduction.
+  - `exec_shift` used 32-bit read/write accessors for 16-bit operands. It now selects 8/16/32-bit accessors correctly, preserving upper register bits.
+- Added tests for zero-effective-count rotations, flag preservation, RCL OF, and execution-level 16-bit width behavior.
+- Commits: `ce5d65cd5f6b282ba122ca6ad94ba29166562ac8`, `a51d0698d6e7ad746817b686431a7166577ecb4c`, `369c53f4f254502cc78aba4f8e1c314695817b6d`.
+- No Cargo commands or CI run; all tests are unverified. Phase C/D estimates do not change. Remaining work includes Phase C gate/TSS fault-injection and partial commits, plus Phase D broad flag/shift vectors, memory-fault behavior, and 80-bit x87 precision/rounding/exceptions.
+
