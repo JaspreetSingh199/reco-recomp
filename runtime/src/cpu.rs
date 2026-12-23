@@ -1145,6 +1145,14 @@ impl Cpu {
         })
     }
 
+    fn current_cpl(&self) -> u8 {
+        if self.state.eflags & (1 << 17) != 0 {
+            3 // VM86 always executes at virtual CPL 3.
+        } else {
+            (self.cs.selector & 3) as u8
+        }
+    }
+
     fn segment_selector(&self, index: u8) -> Result<u16, String> {
         match index {
             0 => Ok(self.es.selector),
@@ -1361,6 +1369,36 @@ impl Cpu {
         };
         // The incoming LDTR is established before validating incoming segments.
         self.ldtr = incoming_ldtr;
+
+        if task.eflags & (1 << 17) != 0 {
+            // In a VM86 task the TSS segment selectors are real-mode segment
+            // values, not protected-mode descriptor selectors.
+            let vm86_cache = |selector: u16, executable: bool| SegmentCache {
+                selector,
+                descriptor: SegmentDescriptor {
+                    base: u32::from(selector) << 4,
+                    effective_limit: 0xffff,
+                    access: if executable { 0xfb } else { 0xf3 },
+                    flags: 0,
+                },
+                valid: true,
+            };
+            let es = vm86_cache(task.es, false);
+            let cs = vm86_cache(task.cs, true);
+            let ss = vm86_cache(task.ss, false);
+            let ds = vm86_cache(task.ds, false);
+            let fs = vm86_cache(task.fs, false);
+            let gs = vm86_cache(task.gs, false);
+            self.es = es;
+            self.cs = cs;
+            self.ss = ss;
+            self.ds = ds;
+            self.fs = fs;
+            self.gs = gs;
+            return Ok(IncomingTaskSegments {
+                ldtr: incoming_ldtr, es, cs, ss, ds, fs, gs, cpl: 3,
+            });
+        }
 
         let cs_error = u32::from(task.cs & 0xfffc);
         let (mut cs_descriptor, cs_address) = self.read_task_selector_descriptor(
@@ -1802,7 +1840,7 @@ impl Cpu {
                 self.pending_guest_fault = Some(GuestFault::GeneralProtection(selector_error));
                 format!("malformed task gate descriptor: {error} (#GP)")
             })?;
-            let cpl = (self.cs.selector & 3) as u8;
+            let cpl = self.current_cpl();
             let rpl = (selector & 3) as u8;
             if cpl.max(rpl) > gate.dpl {
                 return self.raise_guest_fault(
@@ -1848,7 +1886,7 @@ impl Cpu {
                 self.pending_guest_fault = Some(GuestFault::GeneralProtection(selector_error));
                 format!("far task selector is not a TSS descriptor: {error} (#GP)")
             })?;
-            let cpl = (self.cs.selector & 3) as u8;
+            let cpl = self.current_cpl();
             let rpl = (selector & 3) as u8;
             if cpl.max(rpl) > tss.dpl {
                 return self.raise_guest_fault(
@@ -2241,7 +2279,7 @@ impl Cpu {
     }
 
     fn load_ldtr(&mut self, selector: u16, mapped: &mut MappedImage) -> Result<(), String> {
-        if (self.cs.selector & 3) != 0 {
+        if self.current_cpl() != 0 {
             self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
             return Err("LLDT outside CPL 0 would raise #GP".into());
         }
@@ -2307,7 +2345,7 @@ impl Cpu {
     }
 
     fn load_task_register(&mut self, selector: u16, mapped: &mut MappedImage) -> Result<(), String> {
-        if (self.cs.selector & 3) != 0 {
+        if self.current_cpl() != 0 {
             self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
             return Err("LTR outside CPL 0 would raise #GP".into());
         }
@@ -2426,7 +2464,7 @@ impl Cpu {
                     format!("IDT vector {vector:#04x} task gate has a null TSS selector (#TS)"),
                 );
             }
-            if software && (self.cs.selector & 3) > task_gate.dpl {
+            if software && self.current_cpl() > task_gate.dpl {
                 return self.raise_guest_fault(
                     GuestFault::GeneralProtection(idt_error),
                     format!("software INT {vector:#04x} violates task-gate DPL (#GP)"),
@@ -2505,7 +2543,7 @@ impl Cpu {
         if attributes & 0x80 == 0 {
             return self.raise_guest_fault(GuestFault::SegmentNotPresent(idt_error), format!("IDT vector {vector:#04x} gate not present (#NP)"));
         }
-        if software && (self.cs.selector & 3) > gate_dpl {
+        if software && self.current_cpl() > gate_dpl {
             return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), format!("software INT {vector:#04x} violates gate DPL (#GP)"));
         }
         if !matches!(gate_type, 0x0e | 0x0f) {
@@ -2534,7 +2572,7 @@ impl Cpu {
                 format!("IDT vector {vector:#04x} target is not a code segment (#GP)"),
             );
         }
-        let old_cpl = (self.cs.selector & 3) as u8;
+        let old_cpl = self.current_cpl();
         let conforming = code_descriptor.access & 0x04 != 0;
         let target_cpl = if conforming {
             if code_descriptor.dpl() > old_cpl {
@@ -2658,7 +2696,7 @@ impl Cpu {
                 return Err(error);
             }
         };
-        let cpl = (self.cs.selector & 3) as u8;
+        let cpl = self.current_cpl();
         if !descriptor.present() {
             self.pending_guest_fault = Some(GuestFault::SegmentNotPresent(u32::from(selector & 0xfffc)));
             return Err("far transfer target code segment not present (#NP)".into());
@@ -2675,7 +2713,7 @@ impl Cpu {
         if index == 1 {
             return Err("MOV cannot load CS; use a far control transfer".into());
         }
-        let cpl = (self.cs.selector & 3) as u8;
+        let cpl = self.current_cpl();
         let kind = if index == 2 { SegmentLoadKind::Stack } else { SegmentLoadKind::Data };
         let cache = if selector & 0xfffc == 0 {
             if index == 2 {
@@ -2894,7 +2932,7 @@ impl Cpu {
             self.ss,
             self.state.esp,
             &frame,
-            (self.cs.selector & 3) == 3,
+            self.current_cpl() == 3,
         )?;
         self.state.esp = new_esp;
         for argument in arguments.iter().rev() {
@@ -3328,7 +3366,7 @@ impl Cpu {
         write: bool,
         execute: bool,
     ) -> Result<u32, String> {
-        let user_access = (self.cs.selector & 3) == 3;
+        let user_access = self.current_cpl() == 3;
         self.translate_linear_for_access(mapped, linear, write, execute, user_access)
     }
 
@@ -3377,7 +3415,7 @@ impl Cpu {
         width: usize,
         execute: bool,
     ) -> Result<Vec<u8>, String> {
-        let user_access = (self.cs.selector & 3) == 3;
+        let user_access = self.current_cpl() == 3;
         self.read_linear_bytes_for_access(mapped, address, width, execute, user_access)
     }
 
@@ -3418,7 +3456,7 @@ impl Cpu {
         address: u32,
         data: &[u8],
     ) -> Result<(), String> {
-        let user_access = (self.cs.selector & 3) == 3;
+        let user_access = self.current_cpl() == 3;
         self.write_linear_bytes_for_access(mapped, address, data, user_access)
     }
 
@@ -4290,7 +4328,7 @@ impl Cpu {
             self.ss,
             frame_top,
             &frame,
-            (self.cs.selector & 3) == 3,
+            self.current_cpl() == 3,
         )?;
         self.write_mem(mapped, self.state.fs_base, 4, new_frame)?;
         self.state.ebp = s0;
@@ -5343,7 +5381,7 @@ impl Cpu {
         port: u16,
         width: usize,
     ) -> Result<(), String> {
-        let cpl = (self.cs.selector & 3) as u8;
+        let cpl = self.current_cpl();
         let iopl = ((self.state.eflags >> 12) & 3) as u8;
         let in_vm86 = self.state.eflags & (1 << 17) != 0;
         if (!in_vm86 && cpl <= iopl) || (in_vm86 && iopl == 3) {
@@ -6333,7 +6371,7 @@ impl Cpu {
                         return Err("IRET executed in VM86 mode is not implemented".into());
                     }
                     if operand_override {
-                    let old_cpl = (self.cs.selector & 3) as u8;
+                    let old_cpl = self.current_cpl();
                     let old_esp = self.state.esp;
                     let frame = self.read_stack_frame(mapped, self.ss, old_esp, 6, 2, old_cpl == 3)?;
                     let return_eip = u16::from_le_bytes([frame[0], frame[1]]);
@@ -6437,7 +6475,7 @@ impl Cpu {
                     // Read the complete candidate frame without changing ESP.
                     // An outer-privilege return has two additional stack slots.
                     let old_esp = self.state.esp;
-                    let old_cpl = (self.cs.selector & 3) as u8;
+                    let old_cpl = self.current_cpl();
                     let frame = self.read_stack_frame(mapped, self.ss, old_esp, 12, 4, old_cpl == 3)?;
                     let return_eip = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
                     let selector = u32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]) as u16;
@@ -7352,7 +7390,7 @@ impl Cpu {
                             4 | 5 => {
                                 let accessible = self.read_selector_descriptor(selector, mapped).ok()
                                     .map(|(descriptor, _)| {
-                                        let cpl = (self.cs.selector & 3) as u8;
+                                        let cpl = self.current_cpl();
                                         let rpl = (selector & 3) as u8;
                                         let privilege = cpl.max(rpl);
                                         if !descriptor.present() || !descriptor.is_code_or_data() {
@@ -7394,7 +7432,7 @@ impl Cpu {
                             self.deliver_software_interrupt(mapped, 1, start, false, None)?;
                             return Ok(None);
                         }
-                        if (self.cs.selector & 3) != 0 {
+                        if self.current_cpl() != 0 {
                             self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
                             return Err(format!("privileged MOV DR raised #GP at {start:#010x}"));
                         }
@@ -7463,7 +7501,7 @@ impl Cpu {
                                 }
                             }
                             2 | 3 => {
-                                if (self.cs.selector & 3) != 0 {
+                                if self.current_cpl() != 0 {
                                     return Err(format!(
                                         "privileged {} would raise #GP at {start:#010x}",
                                         if rm.reg_field == 2 { "LGDT" } else { "LIDT" }
@@ -7497,7 +7535,7 @@ impl Cpu {
                                 }
                             }
                             6 => {
-                                if (self.cs.selector & 3) != 0 {
+                                if self.current_cpl() != 0 {
                                     self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
                                     return Err(format!("privileged LMSW raised #GP at {start:#010x}"));
                                 }
@@ -7514,7 +7552,7 @@ impl Cpu {
                                     | old_pe;
                             }
                             7 => {
-                                if (self.cs.selector & 3) != 0 {
+                                if self.current_cpl() != 0 {
                                     self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
                                     return Err(format!("privileged INVLPG raised #GP at {start:#010x}"));
                                 }
@@ -7540,7 +7578,7 @@ impl Cpu {
                     0x20 | 0x22 => {
                         // MOV r32, CRn / MOV CRn, r32. Only register-direct
                         // ModRM is architecturally valid for control registers.
-                        if (self.cs.selector & 3) != 0 {
+                        if self.current_cpl() != 0 {
                             self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
                             return Err(format!("privileged MOV CR raised #GP at {start:#010x}"));
                         }
@@ -7608,7 +7646,7 @@ impl Cpu {
                     }
                     0x06 => {
                         // CLTS clears CR0.TS. It is privileged and faults outside CPL 0.
-                        if (self.cs.selector & 3) != 0 {
+                        if self.current_cpl() != 0 {
                             self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
                             return Err(format!("privileged CLTS raised #GP at {start:#010x}"));
                         }
@@ -7748,7 +7786,7 @@ impl Cpu {
                         let resolved = self.read_selector_descriptor(selector, mapped);
                         let value = resolved.ok().and_then(|(descriptor, _)| {
                             let rpl = (selector & 3) as u8;
-                            let privilege = ((self.cs.selector & 3) as u8).max(rpl);
+                            let privilege = self.current_cpl().max(rpl);
                             let allowed_type = if descriptor.is_code_or_data() {
                                 true
                             } else {
