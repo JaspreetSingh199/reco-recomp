@@ -1,0 +1,116 @@
+# Recoil Runtime — Phase C/D continuation handoff
+
+Date: 2026-12-23
+Repository: `JaspreetSingh199/reco-recomp`
+Branch: `runtime/v0-bootstrap`
+Starting HEAD inspected: `509b7ec64b00b34201a746b6bce0a304e8704ba2`
+
+This file supplements the chronological `NEXT_CHAT_PROMPT.md`. It is the concise current execution brief for completing the remaining Phase C (exception/interrupt delivery) and Phase D (CPU instruction semantics).
+
+## Truthful checkpoint
+
+The current branch already contains substantial Phase C/D work. The last recorded estimates in `NEXT_CHAT_PROMPT.md` are source-only estimates:
+
+| Area | Last recorded source estimate | Validation |
+|---|---:|---|
+| A — task switching | 100% | Deferred |
+| B — paging | 100% | Deferred |
+| C — exception/interrupt delivery | 90% | Deferred |
+| D — CPU instructions | 93% | Deferred |
+| E — independent differential verification | Not started | Not performed |
+| F — retail menu/gameplay proof | Not achieved | Not performed |
+
+Do not increase these percentages until implementation lands and is reviewed. Source presence is not correctness evidence.
+
+No CPU source changes were made in the session that created this handoff. The repository was accessible through GitHub source operations, but no local checkout/toolchain was available to safely edit the large interpreter, compile it, or run its tests. Do not describe this as completion of C/D.
+
+## Existing baseline to preserve
+
+The current CPU source includes the following documented work, among other features:
+
+- Typed guest faults and IDT exception/interrupt delivery.
+- 16-bit and 32-bit gates, privilege transitions, TSS stack switching, task gates and task switching.
+- VM86 entry/return and interrupt-frame handling.
+- Non-PAE paging, page permissions, accessed/dirty updates and 4 MiB PSE pages.
+- Debug-register and virtual I/O permission handling.
+- Many integer, system, segment, string, x87 and compatibility-extension opcodes.
+- FCOMI/FUCOMI families, FUCOMPP, FCMOV, FFREE and selected x87 state save/restore.
+- CMOVcc and BSWAP as later-CPU compatibility extensions, not original 80386 baseline instructions.
+
+The x87 register representation is still f64-backed. Existing extended80 memory encode/decode does not make arithmetic 80-bit precise.
+
+## Phase C — remaining correctness work
+
+Work from the existing implementation; do not rewrite the exception subsystem wholesale.
+
+1. **Exception classification and escalation**
+   - Audit benign, contributory and page-fault classes against the 80386 rules.
+   - Exercise every first/second-exception pair during delivery, including #DF delivery failure and triple-fault stop.
+   - Verify error-code presence, selector/index bits and external-event bit for IDT/GDT/LDT/TSS faults.
+   - Confirm faults while fetching the IDT gate, target descriptor, TSS stack fields and error-code frame are classified at the correct stage.
+
+2. **Partial commits and page-fault precedence**
+   - Inject faults at each memory read/write boundary in interrupt and exception delivery.
+   - Cover same-privilege and privilege-changing 16/32-bit interrupt and trap gates.
+   - Cover task-gate entry and TSS stack-switch paths.
+   - Assert exact committed CPU state, hidden segment-cache state, descriptor accessed/busy bits, and guest-memory writes after each fault. Do not assume a globally atomic rollback: model the architectural commit order.
+
+3. **VM86 and return boundaries**
+   - Cover VM86-to-ring-0 frame layout, segment-selector nulling, error-code width, and IRET restoration.
+   - Cover 16-bit gate rejection, IOPL restrictions, malformed/null selectors, limit failures, and faults partway through extended-frame reads.
+   - Verify 16-bit SP wrapping and upper ESP preservation at all relevant boundaries, not only the already-covered happy path.
+
+4. **Descriptor/TSS corner cases**
+   - Add fault-injection cases for descriptor-table limits, non-present descriptors, invalid types, RPL/CPL/DPL ordering, TSS limits, stack selectors and page faults during descriptor writes.
+   - Check task-gate and nested-task transitions, BUSY/backlink/NT effects, and incoming-task partial state when later segment loads fault.
+
+5. **Independent validation**
+   - Pin reference vectors to an identified Intel manual section or emulator version.
+   - Add a reproducible QEMU/Bochs runner when a reference environment is available. Hand-derived vectors are useful but are not independent differential evidence.
+
+## Phase D — remaining instruction work
+
+1. **Prefix and decode audit**
+   - Systematically test all supported prefixes and their ordering: 66h, 67h, LOCK, REP/REPE/REPNE, and segment overrides.
+   - Check duplicate/conflicting prefixes, instruction length (15-byte maximum), truncated encodings, ModR/M and SIB edge cases, displacement/immediate truncation, and invalid opcode-map combinations.
+   - LOCK must be accepted only for architecturally lockable memory-destination forms; register forms and non-lockable opcodes must raise #UD. Do not claim bus-lock atomicity until a guest concurrency/atomicity model exists.
+   - REP prefixes must be validated per opcode rather than silently ignored on arbitrary instructions.
+
+2. **Flags and operand semantics**
+   - Audit CF/PF/AF/ZF/SF/OF definitions and preservation for every arithmetic/logical family and each operand size.
+   - Keep undefined flags explicitly documented; do not invent deterministic architectural values where the ISA leaves them undefined.
+   - Cover 16-bit writes preserving upper register halves, count/index wrap, sign extension, zero-count REP, direction flag and segment-default rules.
+   - Add memory-fault tests proving register/flag updates occur at the correct point for read-modify-write and string operations.
+
+3. **Instruction coverage**
+   - Use retail trace evidence to prioritize missing 386/486 instruction families; avoid adding broad unsupported families speculatively.
+   - Keep Pentium/P6 extensions such as CMOVcc separately identified from 386 baseline support.
+   - Audit x87 instruction encodings, operand order, stack underflow/overflow, masked/unmasked exceptions, condition codes, integer EFLAGS interaction and pop-on-success behaviour.
+
+4. **x87 precision**
+   - Replace the f64-only internal register value with an explicit 80-bit extended representation (significand, sign/exponent, and special values).
+   - Implement exact extended80 load/store, normalization, rounding-control handling and precision-control handling.
+   - Model x87 status/control/tag words, sticky exception flags, exception masks, stack faults, TOP updates and instruction-specific condition-code effects.
+   - Add boundary vectors for denormals, signed zero, infinities, quiet/signalling NaNs, invalid operations, overflow/underflow and precision loss.
+   - Treat this as a separate substantial workstream; do not claim x87 closure from a type substitution alone.
+
+## Implementation order
+
+1. Obtain a real local checkout of this exact branch and preserve all uncommitted changes.
+2. Implement a small Phase C fault-injection matrix for gate fetch, stack switch and frame writes.
+3. Add focused regressions alongside each implementation change.
+4. Implement a Phase D prefix/LOCK/REP legality audit and tests.
+5. Audit flags/partial-commit semantics for the opcode families reached by the retail trace.
+6. Treat x87 80-bit arithmetic as its own cohesive series.
+7. Freeze implementation, then run formatting, compile, all tests, release build, reference vectors, and retail probe. Capture failures and fix them before claiming validation.
+8. Start independent QEMU/Bochs differential verification only after the in-tree suite is green.
+
+## Guardrails
+
+- Only work on `runtime/v0-bootstrap`; never touch `main`.
+- Never reset, clean, rebase, force-push, or discard stashes/user changes.
+- Every commit message ends in `[skip ci]`.
+- No CI before 2027-01-01.
+- Do not modify the retail executable, ISO, game assets, saves, or Wine prefix.
+- Do not run Cargo validation before the user-authorized implementation freeze.
+- Report source implementation, local validation, differential verification, and retail gameplay as separate progress dimensions.
