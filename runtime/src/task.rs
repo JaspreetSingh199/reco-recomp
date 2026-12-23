@@ -78,6 +78,77 @@ impl TssDescriptor {
     }
 }
 
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskSwitchReason {
+    Jump,
+    Call,
+    Interrupt,
+    Iret,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BusyBitEffect {
+    Set,
+    Clear,
+    Preserve,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskLinkEffect {
+    Preserve,
+    SetToOutgoingTask,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NestedTaskEffect {
+    Preserve,
+    Set,
+    Clear,
+}
+
+/// The 80386 BUSY, NT and back-link effects for one task-switch cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TaskSwitchEffects {
+    pub incoming_busy: BusyBitEffect,
+    pub outgoing_busy: BusyBitEffect,
+    pub incoming_backlink: TaskLinkEffect,
+    pub incoming_nt: NestedTaskEffect,
+    pub outgoing_nt: NestedTaskEffect,
+    pub incoming_must_already_be_busy: bool,
+}
+
+impl TaskSwitchReason {
+    pub(crate) fn effects(self) -> TaskSwitchEffects {
+        match self {
+            Self::Jump => TaskSwitchEffects {
+                incoming_busy: BusyBitEffect::Set,
+                outgoing_busy: BusyBitEffect::Clear,
+                incoming_backlink: TaskLinkEffect::Preserve,
+                incoming_nt: NestedTaskEffect::Clear,
+                outgoing_nt: NestedTaskEffect::Preserve,
+                incoming_must_already_be_busy: false,
+            },
+            Self::Call | Self::Interrupt => TaskSwitchEffects {
+                incoming_busy: BusyBitEffect::Set,
+                outgoing_busy: BusyBitEffect::Preserve,
+                incoming_backlink: TaskLinkEffect::SetToOutgoingTask,
+                incoming_nt: NestedTaskEffect::Set,
+                outgoing_nt: NestedTaskEffect::Preserve,
+                incoming_must_already_be_busy: false,
+            },
+            Self::Iret => TaskSwitchEffects {
+                incoming_busy: BusyBitEffect::Preserve,
+                outgoing_busy: BusyBitEffect::Clear,
+                incoming_backlink: TaskLinkEffect::Preserve,
+                incoming_nt: NestedTaskEffect::Preserve,
+                outgoing_nt: NestedTaskEffect::Clear,
+                incoming_must_already_be_busy: true,
+            },
+        }
+    }
+}
+
 /// Raw 104-byte 32-bit TSS image. Reserved bytes are retained verbatim so
 /// saving a task does not accidentally rewrite implementation-defined fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,6 +376,36 @@ mod tests {
         assert!(TssDescriptor::from_fields(0x2c, 0, 0x67, 0x89).is_err());
         assert!(TssDescriptor::from_fields(0x28, 0, 0x67, 0x99).is_err());
     }
+    #[test]
+    fn task_switch_reason_effects_match_80386_busy_nt_and_backlink_table() {
+        let jump = TaskSwitchReason::Jump.effects();
+        assert_eq!(jump.incoming_busy, BusyBitEffect::Set);
+        assert_eq!(jump.outgoing_busy, BusyBitEffect::Clear);
+        assert_eq!(jump.incoming_backlink, TaskLinkEffect::Preserve);
+        assert_eq!(jump.incoming_nt, NestedTaskEffect::Clear);
+        assert_eq!(jump.outgoing_nt, NestedTaskEffect::Preserve);
+        assert!(!jump.incoming_must_already_be_busy);
+
+        for reason in [TaskSwitchReason::Call, TaskSwitchReason::Interrupt] {
+            let effects = reason.effects();
+            assert_eq!(effects.incoming_busy, BusyBitEffect::Set);
+            assert_eq!(effects.outgoing_busy, BusyBitEffect::Preserve);
+            assert_eq!(effects.incoming_backlink, TaskLinkEffect::SetToOutgoingTask);
+            assert_eq!(effects.incoming_nt, NestedTaskEffect::Set);
+            assert_eq!(effects.outgoing_nt, NestedTaskEffect::Preserve);
+            assert!(!effects.incoming_must_already_be_busy);
+        }
+
+        let iret = TaskSwitchReason::Iret.effects();
+        assert_eq!(iret.incoming_busy, BusyBitEffect::Preserve);
+        assert_eq!(iret.outgoing_busy, BusyBitEffect::Clear);
+        assert_eq!(iret.incoming_backlink, TaskLinkEffect::Preserve);
+        assert_eq!(iret.incoming_nt, NestedTaskEffect::Preserve);
+        assert_eq!(iret.outgoing_nt, NestedTaskEffect::Clear);
+        assert!(iret.incoming_must_already_be_busy);
+    }
+
+
 }
     #[test]
     fn incoming_task_state32_decodes_architectural_register_and_selector_offsets() {
