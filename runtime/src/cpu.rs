@@ -11982,8 +11982,8 @@ mod tests {
         assert_eq!(wrapped_cpu.pending_guest_fault, Some(GuestFault::StackSegment(0)));
         assert_eq!(wrapped_cpu.state.esp, 0x1234_0002);
         assert_eq!(wrapped_cpu.stack_words.len(), before_words);
-        assert_eq!(wrapped_cpu.memory.read_slice(wrapped_base + 0xfff6, 10).unwrap(), before_tail);
-        assert_eq!(wrapped_cpu.memory.read_slice(wrapped_base, 2).unwrap(), before_head);
+        assert_eq!(wrapped_cpu.memory.read_slice(wrapped_base + 0xfff6, 10).unwrap(), before_tail.as_slice());
+        assert_eq!(wrapped_cpu.memory.read_slice(wrapped_base, 2).unwrap(), before_head.as_slice());
 
         let mut failed_cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let unmapped_top = 0x7100_4000;
