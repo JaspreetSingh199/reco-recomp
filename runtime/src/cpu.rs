@@ -15726,6 +15726,22 @@ mod tests {
     }
 
     #[test]
+    fn vm86_interrupt_delivery_rejects_16_bit_gate_before_target_lookup() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        let gate = [0x34, 0x12, 0x08, 0, 0, 0x86, 0, 0];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        cpu.state.eflags |= 1 << 17;
+        cpu.cs = vm86_segment_cache(0x123, true);
+        cpu.ss = vm86_segment_cache(0x456, false);
+        let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss);
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, cpu.state.eip, true, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(3 * 8 + 2)));
+        assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss), before);
+    }
+
+    #[test]
     fn protected_mode_16_bit_interrupt_gate_builds_16_bit_frame_and_iret_returns() {
         let mut mapped = image(&[0x90, 0x66, 0xcf]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
@@ -16389,6 +16405,21 @@ mod tests {
         assert_eq!(cpu.state.eflags & ((1 << 2) | (1 << 6)), 0);
         assert_eq!(cpu.state.eflags & ((1 << 7) | (1 << 11) | (1 << 4)), 0);
         assert_eq!(cpu.fpu.depth, 2);
+    }
+
+    #[test]
+    fn x87_fcomip_sets_integer_flags_and_pops_once() {
+        let mut mapped = image(&[0xdf, 0xf1]); // FCOMIP ST(0), ST(1)
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.fpu.push(2.0).unwrap();
+        cpu.fpu.push(5.0).unwrap();
+        cpu.state.eflags |= (1 << 7) | (1 << 11) | (1 << 4);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_ne!(cpu.state.eflags & 1, 0); // ST(0) < ST(1)
+        assert_eq!(cpu.state.eflags & ((1 << 2) | (1 << 6)), 0);
+        assert_eq!(cpu.state.eflags & ((1 << 7) | (1 << 11) | (1 << 4)), 0);
+        assert_eq!(cpu.fpu.depth, 1);
+        assert_eq!(cpu.fpu.get(0).unwrap(), 5.0);
     }
 
     #[test]
