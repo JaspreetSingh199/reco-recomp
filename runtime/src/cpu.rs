@@ -1829,12 +1829,6 @@ impl Cpu {
         self.state.fs_base = 0;
 
         let segments = self.validate_incoming_task_segments(mapped, task)?;
-        if task.eip > segments.cs.descriptor.effective_limit {
-            return self.raise_guest_fault(
-                GuestFault::GeneralProtection(0),
-                "incoming EIP exceeds the incoming CS limit (#GP(0))",
-            );
-        }
         self.ldtr = segments.ldtr;
         self.es = segments.es;
         self.cs = segments.cs;
@@ -1848,6 +1842,16 @@ impl Cpu {
         } else {
             0
         };
+        Ok(())
+    }
+
+    fn check_incoming_task_eip(&mut self) -> Result<(), String> {
+        if self.state.eip > self.cs.descriptor.effective_limit {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(0),
+                "incoming EIP exceeds the incoming CS limit (#GP(0))",
+            );
+        }
         Ok(())
     }
 
@@ -2183,10 +2187,19 @@ impl Cpu {
                     "task gate target TSS is not present (#NP)",
                 );
             }
-            return Err(format!(
-                "valid task gate for TSS selector {:#06x} reached, but hardware task switching is not implemented",
-                task_gate.selector
-            ));
+            let plan = self.prepare_task_switch32(
+                mapped,
+                tss_descriptor,
+                TaskSwitchReason::Interrupt,
+                return_eip,
+            )?;
+            self.commit_task_switch_metadata(mapped, &plan)?;
+            self.load_incoming_task_state32(mapped, &plan)?;
+            if let Some(code) = error_code {
+                self.push_mapped(mapped, code)?;
+            }
+            self.check_incoming_task_eip()?;
+            return Ok(());
         }
         if gate[4] != 0 {
             return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), format!("IDT vector {vector:#04x} has nonzero reserved byte (#GP)"));
