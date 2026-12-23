@@ -10382,7 +10382,7 @@ mod tests {
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.eax = 0x000e;
-        cpu.cr0 = 0x8000_0001;
+        cpu.cr0 = 0x0000_0001;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.cr0 & 0x0f, 0x0f);
         cpu.state.eax = 0;
@@ -10396,7 +10396,7 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.eax = 0x7fff_ee00;
         cpu.memory.write_slice(0x7fff_ee00, &[0x06, 0x00]).unwrap();
-        cpu.cr0 = 0x8000_0011;
+        cpu.cr0 = 0x0000_0011;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.cr0 & 0x0f, 0x07);
     }
@@ -10660,12 +10660,12 @@ mod tests {
             0x0f, 0x22, 0xe3, // mov cr4, ebx
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.cr0 = 0x8001_003b;
+        cpu.cr0 = 0x0001_003b;
         cpu.cr3 = 0x1234_5000;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eax, 0x8001_003b);
+        assert_eq!(cpu.state.eax, 0x0001_003b);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.cr2, 0x8001_003b);
+        assert_eq!(cpu.cr2, 0x0001_003b);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.ebx, 0x1234_5000);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
