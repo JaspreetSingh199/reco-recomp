@@ -8371,3 +8371,52 @@ The latest task-switch additions remain source-level work. No new `cargo fmt`, `
 ### Environment note
 
 This was a repository/source audit only. No local checkout, Rust execution environment, or live retail trace was available to this session. Preserve the user's local files, stashes, and branch state; never touch `main`, retail binaries/assets, or the Wine prefix.
+
+
+## Incoming 32-bit task-state and selector-validation groundwork — 2026-12-23
+
+Continued on `runtime/v0-bootstrap` from the prior remote handoff. The following source slices were added:
+
+- `3a36622` — adds `IncomingTaskState32`, decoding the architectural 104-byte TSS fields: backlink, CR3, EIP/EFLAGS, all general registers, ES/CS/SS/DS/FS/GS, LDTR, debug-trap bit, and I/O-map base. It rejects unaligned CR3 and a non-null LDTR selector with TI=1. Adds field-offset, reserved selector, and null-LDTR tests.
+- `4bf29c6` — adds `Cpu::read_incoming_task_state32`, which reads an available 32-bit TSS and decodes the staged snapshot without mutating CPU registers/TR/CR3.
+- `3764820` — adds descriptor resolution against the incoming LDT and source-level validation for incoming LDTR, CS and SS. This helper stages segment caches; it does not install them or switch tasks.
+- `80603da`, `d697648`, `1b01cee`, and `e9b1ef1` — add tests and correct task-switch-specific #TS/#NP/#SS/#GP distinctions, including incoming LDT, CS, SS, data-selector and page-fault preservation cases.
+- `ad65a7b` — adds `TaskSwitchReason` and explicit 80386 BUSY/NT/backlink effects for JMP, CALL, interrupt/exception task gates, and NT IRET.
+- `84bce1e` — corrects an already-busy incoming 32-bit TSS to #GP rather than #TS.
+
+Documentation follow-up:
+- `a90b1e4` updates `runtime/README.md` with the new groundwork and the architectural phase boundary.
+
+### Important architecture correction
+
+The earlier remote plan's “preflight every validation and roll back the entire switch atomically” model was too strong and is not faithful to the 80386. Intel's 80386 Programmer's Reference Manual, Chapter 7, §7.5 and Table 7-1, specifies that the processor validates the incoming TSS descriptor, saves the outgoing task, loads TR/marks the incoming TSS busy/sets TS (and writes backlink plus NT for CALL/interrupt), then loads the incoming task state. Selector-validation faults after that point are delivered in the incoming task context. Chapter 9, §9.8.10 confirms the boundary: once the incoming TSS is verified, TR is updated and CALL/interrupt backlink is set; later failures belong to the new task.
+
+Task selector fault details now reflected in the source helper:
+- Invalid incoming LDT selector or absent LDT descriptor: #TS.
+- Invalid CS selector/type/table bounds or CS DPL mismatch: #TS; non-present CS: #NP.
+- Invalid SS selector/type/table bounds: #GP; SS DPL mismatch or non-present SS: #SS; SS RPL mismatch: #GP.
+- Invalid DS/ES/FS/GS selector/type/table bounds, unreadable segment, or privilege mismatch: #GP; non-present data segment: #NP.
+- Incoming busy TSS: #GP; absent incoming TSS: #NP; TSS image limit/invalid state: #TS.
+
+### Current source boundary
+
+The incoming snapshot reader and selector validator are not yet connected to task-gate delivery. The selector validator is deliberately a post-commit phase helper, but no task-switch commit currently calls it. The existing task-gate path still stops at the explicit unsupported boundary. The reason/effect model is likewise not wired to descriptor mutations.
+
+Still missing:
+1. A task-switch phase/state structure that separates outgoing-context prechecks from the architectural switch commit and incoming-context state/selector loading.
+2. CALL/JMP/interrupt/IRET-specific busy-bit, backlink, NT and TR/TS transitions, with correct partial-commit behavior and error context.
+3. CR3 loading and page-translation state transition.
+4. Installation of incoming GPR/EIP/EFLAGS/LDTR/CS/SS/DS/ES/FS/GS caches, including correct ordering and fault delivery.
+5. Task-gate entry wiring, far CALL/JMP to TSS/task gate, and NT IRET backlink return.
+6. Failure/partial-commit tests for every architectural phase boundary, plus successful switch/return round trips.
+
+### Verification status
+
+No local `cargo fmt`, `cargo test --all-targets`, `cargo build --release`, reference-vector run, QEMU/Bochs comparison, or retail boot was executed. These are source additions and source-level tests only. Do not claim they compile or pass. Keep progress at **54/86 (63%)** until local verification and the tracked milestone criteria are satisfied.
+
+Latest source/doc commits at this checkpoint:
+- Runtime source latest: `84bce1eb8f3058df4bd5cfc119e764d46e0d52a3`.
+- README follow-up: `a90b1e43f41e3613588171ea0f4cc04e10af4477`.
+- Handoff is being updated after these changes; verify branch head before continuing.
+
+Keep all prior guardrails: only `runtime/v0-bootstrap`; never touch `main`; do not reset/rebase/force-push or discard local work; no CI before 2027-01-01; every commit message ends with `[skip ci]`; retail executable/assets, saves, and Wine prefix remain read-only.
