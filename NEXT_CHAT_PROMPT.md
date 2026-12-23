@@ -9678,3 +9678,16 @@ The corresponding handoff-only commits are:
 The branch compare against baseline `9ca3ccd6277e58540a8019e5d863726accca5019` reports `runtime/v0-bootstrap` ahead by 15 commits and behind by 0. Changes remain limited to `runtime/src/cpu.rs`, `runtime/src/task.rs`, `runtime/README.md`, and `NEXT_CHAT_PROMPT.md`. Do not touch `main`; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends `[skip ci]`; keep the retail executable/assets/saves and Wine prefix read-only.
 
 Next work: finish the A5 mixed-width failure matrix and A6/A7 edge audits, then broaden B7 access-width coverage. After the implementation freeze, hand the branch to free DeepSeek for `cargo fmt --check`, `cargo check --all-targets`, `cargo test --all-targets`, and `cargo build --release`, fixing issues from that run.
+
+
+## Phase A progress — mixed-width TSS limit failure boundaries — 2026-12-23
+
+Added `mixed_width_switch_limit_faults_preserve_16_bit_outgoing_tss` in `runtime/src/cpu.rs`. It covers both sides of a 16-bit-to-32-bit task switch:
+- An outgoing Busy16 TSS one byte shorter than its architectural minimum produces #TS(0x28).
+- An incoming Available32 TSS one byte shorter than its required image produces #TS(0x30).
+
+Both cases assert the outgoing 16-bit TSS remains byte-for-byte unchanged and TR remains on the outgoing Busy16 task. This exercises validation ordering across mixed-width task switching.
+
+Commit: `defe1c2246ae04038f52845b07c5e2cd4d34d0aa` — `test: cover mixed-width TSS limit fault boundaries [skip ci]`.
+
+Source-only and unexecuted. This adds A5 mixed-width fault-boundary coverage; the full matrix still needs review for page faults during mixed-width outgoing saves/incoming loads and partial commits.
