@@ -7965,6 +7965,59 @@ impl Cpu {
                     None,
                 );
             }
+            0xc8 => {
+                let allocation = self.fetch_u16(mapped, next)?;
+                let nesting = self.fetch_u8(mapped, next.checked_add(2).ok_or("EIP overflow")?)? & 0x1f;
+                let end = next.checked_add(3).ok_or("EIP overflow")?;
+                let width = if operand_override { 2u32 } else { 4u32 };
+                let old_frame = if operand_override {
+                    u32::from(self.read_reg16(5))
+                } else {
+                    self.state.ebp
+                };
+                if operand_override {
+                    self.push16_mapped(mapped, old_frame as u16)?;
+                } else {
+                    self.push_mapped(mapped, old_frame)?;
+                }
+                let frame_temp = if operand_override {
+                    self.state.esp as u16 as u32
+                } else {
+                    self.state.esp
+                };
+                if nesting != 0 {
+                    let mut chain = old_frame;
+                    for _ in 1..nesting {
+                        chain = if operand_override {
+                            chain.wrapping_sub(width) & 0xffff
+                        } else {
+                            chain.wrapping_sub(width)
+                        };
+                        let linear = self.check_stack_access(chain, width as usize, false)?;
+                        let value = self.read_mem(mapped, linear, width as usize)?;
+                        if operand_override {
+                            self.push16_mapped(mapped, value as u16)?;
+                        } else {
+                            self.push_mapped(mapped, value)?;
+                        }
+                    }
+                    if operand_override {
+                        self.push16_mapped(mapped, frame_temp as u16)?;
+                    } else {
+                        self.push_mapped(mapped, frame_temp)?;
+                    }
+                }
+                if operand_override {
+                    self.write_reg16(5, frame_temp as u16);
+                    let new_sp = self.adjusted_stack_pointer(self.state.esp, -i64::from(allocation))?;
+                    self.state.esp = new_sp;
+                } else {
+                    self.state.ebp = frame_temp;
+                    let new_esp = self.adjusted_stack_pointer(self.state.esp, -i64::from(allocation))?;
+                    self.state.esp = new_esp;
+                }
+                self.state.eip = end;
+            }
             0xc9 => {
                 if operand_override {
                     self.state.esp = (self.state.esp & 0xffff_0000) | u32::from(self.read_reg16(5));
@@ -8766,30 +8819,6 @@ impl Cpu {
                                 flags |= FLAG_CF | FLAG_OF;
                             }
                             self.state.eflags = flags;
-                        }
-                        self.state.eip = operand_start
-                            .checked_add(rm.consumed)
-                            .ok_or("EIP overflow")?;
-                    }
-                    0xb6 | 0xb7 | 0xbe | 0xbf => {
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
-                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
-                        let value = if second == 0xb6 || second == 0xbe {
-                            u32::from(self.read_rm8(mapped, &rm, fs_override)?)
-                        } else {
-                            u32::from(self.read_rm16(mapped, &rm, fs_override)?)
-                        };
-                        let result = if second == 0xbe {
-                            value as u8 as i8 as i32 as u32
-                        } else if second == 0xbf {
-                            value as u16 as i16 as i32 as u32
-                        } else {
-                            value
-                        };
-                        if operand_override {
-                            self.write_reg16(rm.reg_field, result as u16);
-                        } else {
-                            self.write_reg32(rm.reg_field, result);
                         }
                         self.state.eip = operand_start
                             .checked_add(rm.consumed)
@@ -15124,6 +15153,38 @@ mod tests {
         assert!(failed_cpu.push_guest_call_frame(&mut mapped, &[0x3333_3333]).is_err());
         assert_eq!(failed_cpu.state.esp, unmapped_top);
         assert_eq!(failed_cpu.stack_words.len(), before_words);
+    }
+
+    #[test]
+    fn enter_leave_support_16_and_32_bit_frames_and_nesting() {
+        let mut mapped = image(&[
+            0xc8, 0x10, 0x00, 0x00, // ENTER 16, 0
+            0xc9,                   // LEAVE
+            0x66, 0xc8, 0x08, 0x00, 0x02, // ENTER 8, 2
+            0x66, 0xc9,             // LEAVE
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let original_esp = cpu.state.esp;
+        cpu.state.ebp = 0x1234_5678;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.ebp, original_esp - 4);
+        assert_eq!(cpu.state.esp, original_esp - 20);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.ebp, 0x1234_5678);
+        assert_eq!(cpu.state.esp, original_esp);
+
+        // Seed the 16-bit frame chain at BP and one word below it.
+        cpu.write_reg16(5, 0x7f00);
+        cpu.memory.write_slice(0x7f00, &0x1111u16.to_le_bytes()).unwrap();
+        cpu.memory.write_slice(0x7efe, &0x2222u16.to_le_bytes()).unwrap();
+        let before = cpu.state.esp;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_reg16(5), (before as u16).wrapping_sub(2));
+        assert_eq!(cpu.state.esp, before.wrapping_sub(8 + 6));
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.esp, before);
+        assert_eq!(cpu.read_reg16(5), 0x7f00);
+        assert_eq!(cpu.state.eip, 12);
     }
 
     #[test]
