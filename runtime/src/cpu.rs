@@ -1827,9 +1827,14 @@ impl Cpu {
                 );
             }
         } else if incoming_descriptor.kind == TssDescriptorKind::Busy32 {
+            let fault = if reason == TaskSwitchReason::Interrupt {
+                GuestFault::InvalidTss(selector_error)
+            } else {
+                GuestFault::GeneralProtection(selector_error)
+            };
             return self.raise_guest_fault(
-                GuestFault::GeneralProtection(selector_error),
-                "incoming task TSS is already busy (#GP)",
+                fault,
+                "incoming task TSS is already busy (#GP/#TS by transfer type)",
             );
         } else if incoming_descriptor.kind != TssDescriptorKind::Available32 {
             return self.raise_guest_fault(
@@ -2286,8 +2291,8 @@ impl Cpu {
             };
             if task_gate.selector & 0xfffc == 0 {
                 return self.raise_guest_fault(
-                    GuestFault::GeneralProtection(0),
-                    format!("IDT vector {vector:#04x} task gate has a null TSS selector (#GP)"),
+                    GuestFault::InvalidTss(0),
+                    format!("IDT vector {vector:#04x} task gate has a null TSS selector (#TS)"),
                 );
             }
             if software && (self.cs.selector & 3) > task_gate.dpl {
@@ -2305,15 +2310,15 @@ impl Cpu {
             let tss_error = u32::from(task_gate.selector & 0xfffc);
             if task_gate.selector & 4 != 0 {
                 return self.raise_guest_fault(
-                    GuestFault::GeneralProtection(tss_error),
-                    "task gate TSS selector must reference the GDT (#GP)",
+                    GuestFault::InvalidTss(tss_error),
+                    "task gate TSS selector must reference the GDT (#TS)",
                 );
             }
             let (tss_descriptor, _) = match self.read_selector_descriptor(task_gate.selector, mapped) {
                 Ok(result) => result,
                 Err(error) => {
                     if self.pending_guest_fault.is_none() {
-                        self.pending_guest_fault = Some(GuestFault::GeneralProtection(tss_error));
+                        self.pending_guest_fault = Some(GuestFault::InvalidTss(tss_error));
                     }
                     return Err(error);
                 }
@@ -2326,14 +2331,14 @@ impl Cpu {
             ) {
                 Ok(descriptor) => descriptor,
                 Err(error) => return self.raise_guest_fault(
-                    GuestFault::GeneralProtection(tss_error),
-                    format!("task gate target is not a valid TSS descriptor: {error} (#GP)"),
+                    GuestFault::InvalidTss(tss_error),
+                    format!("task gate target is not a valid TSS descriptor: {error} (#TS)"),
                 ),
             };
             if tss_descriptor.kind != TssDescriptorKind::Available32 {
                 return self.raise_guest_fault(
-                    GuestFault::GeneralProtection(tss_error),
-                    "task gate target must be an available 32-bit TSS (#GP)",
+                    GuestFault::InvalidTss(tss_error),
+                    "task gate target must be an available 32-bit TSS (#TS)",
                 );
             }
             if !tss_descriptor.present {
