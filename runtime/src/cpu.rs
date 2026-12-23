@@ -2876,7 +2876,11 @@ impl Cpu {
             self.commit_task_switch_metadata(mapped, &plan)?;
             self.load_incoming_task_state32(mapped, &plan)?;
             if let Some(code) = error_code {
-                self.push_mapped(mapped, code)?;
+                if matches!(tss_descriptor.kind, TssDescriptorKind::Available16 | TssDescriptorKind::Busy16) {
+                    self.push16_mapped(mapped, code as u16)?;
+                } else {
+                    self.push_mapped(mapped, code)?;
+                }
             }
             self.check_incoming_task_eip()?;
             return Ok(());
@@ -15831,7 +15835,8 @@ mod tests {
         assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy16);
         assert_eq!(cpu.state.eip, 0x2345);
         assert_ne!(cpu.state.eflags & (1 << 14), 0);
-        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0xdead_beef);
+        assert_eq!(cpu.state.esp, 0x5ffe);
+        assert_eq!(cpu.memory.read_u16(cpu.state.esp).unwrap(), 0xbeef);
         assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x83]);
     }
 
