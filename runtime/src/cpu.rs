@@ -11139,6 +11139,25 @@ mod tests {
     }
 
     #[test]
+    fn narrow_divide_quotient_overflow_raises_typed_de() {
+        let cases: [(&[u8], u32, u32, u32); 2] = [
+            (&[0xf6, 0xf9], 0x0000_8000, 0x0000_00ff, 0), // idiv cl: -32768 / -1
+            (&[0x66, 0xf7, 0xf1], 0, 1, 1), // div cx: 0x0001_0000 / 1
+        ];
+        for (code, eax, ecx, edx) in cases {
+            let mut mapped = image(code);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            cpu.state.eax = eax;
+            cpu.state.ecx = ecx;
+            cpu.state.edx = edx;
+            let before = (cpu.state.eax, cpu.state.ecx, cpu.state.edx, cpu.state.esp, cpu.state.eip);
+            assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+            assert_eq!(cpu.pending_guest_fault, Some(GuestFault::DivideError));
+            assert_eq!((cpu.state.eax, cpu.state.ecx, cpu.state.edx, cpu.state.esp, cpu.state.eip), before);
+        }
+    }
+
+    #[test]
     fn not_present_data_segment_fault_enters_np_idt_gate() {
         let mut mapped = image(&[0x8e, 0xd8, 0x90, 0xcf]); // mov ds,ax; nop; iret
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
