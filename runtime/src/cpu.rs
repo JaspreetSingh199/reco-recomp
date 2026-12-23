@@ -5331,7 +5331,21 @@ impl Cpu {
                 Ok(end)
             }
             0xda | 0xde => {
-                if !is_mem && opcode == 0xda && (0xc0..=0xdf).contains(&modrm_byte) {
+                if !is_mem && opcode == 0xda && modrm_byte == 0xe9 {
+                    // FUCOMPP compares ST(0) with ST(1), reports unordered
+                    // for NaNs, then pops both stack entries.
+                    let st0 = self.fpu.get(0)?;
+                    let st1 = self.fpu.get(1)?;
+                    let ordering = if st0.is_nan() || st1.is_nan() {
+                        None
+                    } else {
+                        Some(st0.partial_cmp(&st1).unwrap())
+                    };
+                    self.fpu.set_compare(ordering);
+                    self.fpu.pop()?;
+                    self.fpu.pop()?;
+                    Ok(end)
+                } else if !is_mem && opcode == 0xda && (0xc0..=0xdf).contains(&modrm_byte) {
                     let condition = match modrm_byte & 0xf8 {
                         0xc0 => self.state.eflags & (1 << 0) != 0,
                         0xc8 => self.state.eflags & (1 << 6) != 0,
