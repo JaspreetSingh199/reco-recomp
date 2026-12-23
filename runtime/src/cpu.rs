@@ -15294,6 +15294,35 @@ mod tests {
     }
 
     #[test]
+    fn incoming_task_data_selector_fault_order_checks_ds_before_es() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // DS execute-only
+        gdt[32..40].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x98, 0xcf, 0]); // ES execute-only
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let task = IncomingTaskState32 {
+            backlink: 0, cr3: 0, eip: 0x1000, eflags: 2,
+            eax: 0, ecx: 0, edx: 0, ebx: 0, esp: 0x7000_3000,
+            ebp: 0, esi: 0, edi: 0,
+            es: 0x20, cs: 0x08, ss: 0x10, ds: 0x18,
+            fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
+        };
+
+        assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
+        assert_eq!(cpu.ds.selector, 0x18);
+        assert!(!cpu.ds.valid);
+        assert_eq!(cpu.es.selector, 0x20);
+        assert!(!cpu.es.valid);
+    }
+
+    #[test]
     fn incoming_task_segment_validation_types_absent_cs_and_invalid_ss() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
