@@ -18635,6 +18635,45 @@ mod tests {
     }
 
     #[test]
+    fn benign_exception_delivery_fault_replaces_original_with_second_exception() {
+        let mut mapped = image(&[0xf7, 0xf1]); // DIV ECX; ECX=0 raises #DE.
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x6000, 0x1000).unwrap();
+        let code_descriptor = [0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0];
+        cpu.memory.write_slice(0x6008, &code_descriptor).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x6000, limit: 0x0f };
+
+        let make_gate = |selector: u16, offset: u32| [
+            offset as u8, (offset >> 8) as u8,
+            selector as u8, (selector >> 8) as u8,
+            0, 0x8e, (offset >> 16) as u8, (offset >> 24) as u8,
+        ];
+        let mut idt = vec![0u8; 14 * 8];
+        // The #DE gate points outside the GDT limit, so its attempted
+        // delivery raises #GP(0x10). The #GP gate itself is valid.
+        idt[0..8].copy_from_slice(&make_gate(0x10, 0x1111));
+        idt[13 * 8..14 * 8].copy_from_slice(&make_gate(0x08, 0x1234));
+        cpu.memory.write_slice(0x5000, &idt).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x5000, limit: (idt.len() - 1) as u16 };
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode(code_descriptor),
+            valid: true,
+        };
+        cpu.cs_base = 0;
+        cpu.state.eax = 1;
+        cpu.state.ecx = 0;
+        cpu.state.eflags = 0x202;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, 0x1234);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0x10);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), 0x08);
+        assert_eq!(cpu.pending_guest_fault, None);
+    }
+
+    #[test]
     fn real_page_fault_during_page_fault_gate_fetch_escalates_to_double_fault() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
