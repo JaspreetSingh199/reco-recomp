@@ -9582,3 +9582,20 @@ Phase A/B source inventory from the current branch:
 - B7 has cross-page scalar read and write-preflight tests, plus provider-I/O cross-page failure coverage. Expand to 4-byte/word accesses and page-boundary overflow/fault ordering if required.
 
 Next implementation task: A4 integrated ring transition using a Busy16 TSS and its SP0/SS0 fields, then B5 end-to-end page-fault delivery from a real CPU memory access. Continue to avoid duplicate work already present in the branch.
+
+
+## Phase A progress — integrated 16-bit TSS privilege-stack transition — 2026-12-23
+
+Added `ring3_interrupt_gate_uses_16_bit_tss_sp0_ss0_and_iret_returns` in `runtime/src/cpu.rs`.
+
+The regression configures a Busy16 current TSS with SP0/SS0, enters a 32-bit ring-0 interrupt gate from ring 3, and verifies:
+- the 16-bit TSS SP0/SS0 pair supplies the new ring-0 stack;
+- the complete 32-bit privilege-transition frame is written at the expected stack address;
+- CS/SS and EIP enter the handler correctly;
+- the handler's IRET restores the original ring-3 CS/SS, EIP and ESP.
+
+Commit: `c7306c3e6320a086d0a3f7485eeabf877b8edd58` — `test: cover ring transition through 16-bit TSS stack [skip ci]`.
+
+Source-only; not compiled or executed. This fills the integrated 16-bit TSS privilege-stack transition gap (A4) alongside the existing SPn/SSn accessor tests and 32-bit TSS ring-transition test.
+
+Next A tasks: finish A5 mixed-width fault-path matrix, A6 BUSY/backlink edge transitions, and A7 debug-trap side effects. Next B task remains an end-to-end page-fault delivery test initiated by a real translated CPU memory access, rather than calling the IDT delivery helper directly.
