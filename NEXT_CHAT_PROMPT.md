@@ -7716,3 +7716,25 @@ The reference corpus remains hand-derived from the Intel 80386 Programmer's Refe
 - No CI was triggered.
 
 Latest source branch head at this handoff addition: `2cb6abe2d57245e16e37a8ace8b9db0291575c2c` on `runtime/v0-bootstrap`. `main` remains untouched.
+
+
+## Conditional overflow trap and reference-runner schema hardening — 2026-12-23
+
+Additional work after the #DE/PSE slice:
+
+- `022fc5850c1c9753ec070b3aa8f4b5033afa6099` — implements opcode INTO (0xCE). When EFLAGS.OF=1 it enters IDT vector 4 as an overflow trap and returns to the following instruction; when OF=0 it advances normally. The implementation deliberately bypasses the software-INT gate-DPL check because INTO is an exception/trap, not an INT n instruction.
+- `967175ed86418d75f158af4e468b20b07b7344fa` — hardens the reference-vector parser by rejecting empty/duplicate vector IDs and fault-vector values outside architectural exception vectors 0..=31. Adds a duplicate-ID parser test.
+
+The INTO test covers both OF=1 (vector 4 gate entry and IRET return) and OF=0 (no stack change, normal fallthrough). It is committed but unexecuted.
+
+Current corpus remains 12 vectors with exactly 26 fields per row; the two divide-error cases are included. The parser test suite now also asserts duplicate IDs are rejected. The CPU source still expects 12 passing vectors.
+
+### Current audit status
+
+- #DE is typed and can enter vector 0 through the exception-delivery wrapper.
+- INTO raises vector 4 on OF and is treated as a trap (IF is not cleared by an interrupt gate unless the selected gate type is interrupt gate; this implementation follows the existing gate type behavior).
+- #UD, #NM, #GP and #PF remain typed as previously documented.
+- PSE and PAE are rejected by the current non-PAE 4 KiB paging walker.
+- Reference runner schema now checks row width, nonempty unique IDs, memory field consistency, fault/error-code consistency, and exception vector range. Expected values remain hand-derived, not independently captured from QEMU/Bochs.
+- No compiler/test/formatter/build execution was available. No CI was started. Keep progress at 54/86 (63%) until local verification.
+- Latest code branch head: `967175ed86418d75f158af4e468b20b07b7344fa` on `runtime/v0-bootstrap`; `main` untouched.
