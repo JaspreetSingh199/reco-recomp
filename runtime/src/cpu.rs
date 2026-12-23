@@ -4338,12 +4338,16 @@ impl Cpu {
             0xcf => {
                 if operand_override {
                     let old_cpl = (self.cs.selector & 3) as u8;
-                    let return_eip = u32::from(self.pop16_mapped(mapped)?);
-                    let selector = self.pop16_mapped(mapped)?;
-                    let flags = u32::from(self.pop16_mapped(mapped)?);
+                    let old_esp = self.state.esp;
+                    let frame_linear = self.ss.check(old_esp, 6, false, false)?;
+                    let return_eip = self.read_mem(mapped, frame_linear, 2)? as u16;
+                    let selector = self.read_mem(mapped, frame_linear + 2, 2)? as u16;
+                    let flags = self.read_mem(mapped, frame_linear + 4, 2)?;
                     let target_cs = self.resolve_code_segment(selector, mapped)?;
-                    let target = target_cs.check(return_eip, 1, false, true)?;
+                    let target = target_cs.check(u32::from(return_eip), 1, false, true)?;
+                    let new_esp = old_esp.checked_add(6).ok_or("16-bit IRET stack pointer overflow")?;
                     self.cs = target_cs;
+                    self.state.esp = new_esp;
                     self.state.eflags = self.restore_iret_flags(flags, true, old_cpl);
                     self.state.eip = target;
                 } else {
