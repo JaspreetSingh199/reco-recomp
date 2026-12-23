@@ -1183,7 +1183,6 @@ impl Cpu {
                 SegmentLoadKind::Stack,
             )?;
             let new_ss_selector = (new_ss_selector & !3) | u16::from(target_cpl);
-            let new_ss = SegmentCache { selector: new_ss_selector, descriptor: stack_descriptor, valid: true };
             let frame_words = 5 + usize::from(error_code.is_some());
             let frame_bytes = frame_words.checked_mul(4).ok_or("interrupt frame size overflow")?;
             let new_stack_offset = new_esp.checked_sub(u32::try_from(frame_bytes).map_err(|_| "interrupt frame too large")?)
@@ -10213,7 +10212,7 @@ mod tests {
         cpu.memory.write_u32(0x7fff_eb04, ring0_stack + 0x4000).unwrap();
         cpu.memory.write_slice(0x7fff_eb08, &0x10u16.to_le_bytes()).unwrap();
         let target = mapped.entrypoint_va + 2;
-        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x8e,(target>>16) as u8,(target>>24) as u8];
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0xee,(target>>16) as u8,(target>>24) as u8];
         cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
         let old_esp = cpu.state.esp;
         let old_flags = cpu.state.eflags;
