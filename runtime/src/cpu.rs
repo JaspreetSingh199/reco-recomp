@@ -7826,8 +7826,10 @@ fn parse_reference_word(value: &str, field: &str) -> Result<u32, String> {
 
 fn decode_reference_bytes(value: &str, id: &str) -> Result<Vec<u8>, String> {
     let value = value.trim();
-    if value.is_empty() || value.len() % 2 != 0 {
-        return Err(format!("vector {id}: instruction hex must have a non-empty even length"));
+    if value.is_empty() || !value.is_ascii() || value.len() % 2 != 0 {
+        return Err(format!(
+            "vector {id}: instruction hex must be non-empty, ASCII, and have an even length"
+        ));
     }
     (0..value.len())
         .step_by(2)
@@ -7963,7 +7965,7 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
         cpu.state.ebp = initial[6];
         cpu.state.eflags = initial[7] | 0x2;
         let result = cpu.step_inner_unchecked(&mut mapped, None);
-        let expected_esp = i64::from(stack_top) + i64::from(esp_delta);
+        let expected_esp = stack_top.wrapping_add(esp_delta as u32);
         let expected_eip = base + entry_rva + eip_delta;
         let fault_matches = match expected_fault {
             None => result.as_ref().map_or(false, |stop| stop.is_none())
@@ -7983,7 +7985,7 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
             && cpu.state.edi == expected[5]
             && cpu.state.ebp == expected[6]
             && cpu.state.eflags == (expected[7] | 0x2)
-            && i64::from(cpu.state.esp) == expected_esp
+            && cpu.state.esp == expected_esp
             && cpu.state.eip == expected_eip
             && memory.map_or(true, |(address, _, after)| cpu.memory.read_u32(address).ok() == Some(after));
         if matches {
@@ -8007,6 +8009,12 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
 #[cfg(test)]
 mod differential_tests {
     use super::run_differential_vectors_text;
+
+    #[test]
+    fn reference_runner_rejects_non_ascii_instruction_hex_without_panicking() {
+        let vectors = "recoil-diff-v1\nnon-ascii|é0|0|0|0|0|0|0|0|2|0|0|0|0|0|0|0|2|0|0|-|-|-|-|-|0\n";
+        assert!(run_differential_vectors_text(vectors).unwrap_err().contains("ASCII"));
+    }
 
     #[test]
     fn reference_runner_rejects_duplicate_vector_ids() {
