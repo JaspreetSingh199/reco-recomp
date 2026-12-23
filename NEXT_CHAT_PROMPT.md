@@ -7495,3 +7495,21 @@ The paging integration now splits reads and writes at 4 KiB boundaries. Multi-pa
 The differential fixture currently contains three hand-derived golden vectors. Fetch the current blob for `runtime/tests/reference_vectors.tsv` before recording its exact Git blob SHA/checksum in future handoff updates. Do not call this corpus cross-emulator differential validation until an independent reference engine's pinned outputs have been added.
 
 Verification remains pending. None of these changes has been run through `cargo fmt --check`, `cargo test`, or `cargo build --release` in this session.
+
+
+## Final continuation checkpoint: IRET flag rules and pinned fixture identity — 2026-12-23
+
+Latest commits:
+- `f720407052c3a3ef8801580ab6a5374a12a25903` — applies CPL/IOPL rules when restoring IF and IOPL from IRET.
+- `fee9dcb481cf724d3a89f714ed049c2df416ae72` — preflights the 16-bit same-CPL IRET frame before changing architectural state.
+- `7988902fa2810b5f935e7c5c559ae93ea2a9becb` — adds a ring-3 IRET test that attempts to raise IOPL and enable IF; those privileged flag changes must be ignored.
+
+The pinned fixture `runtime/tests/reference_vectors.tsv` currently has Git blob SHA `ca60cbe781f3e7f85abe165a9b777d0a6ba74786`. This is a Git blob identifier, not a SHA-256 digest.
+
+Remaining known IRET gaps:
+- The 16-bit operand-size IRET path is preflighted for same-CPL returns but does not yet implement the outer-privilege 16-bit SS:ESP frame.
+- Full VM86 return semantics, NT/task-return semantics, RF/VM handling, and every reserved EFLAGS bit rule are not implemented.
+- Descriptor accessed-bit writes are staged before CPU state commit, but a failed second descriptor write can still leave an accessed bit changed in memory. CPU architectural registers remain unchanged.
+- Continue testing all return paths against Intel-documented behavior before marking the task complete.
+
+Latest branch head at this checkpoint: `7988902fa2810b5f935e7c5c559ae93ea2a9becb` on `runtime/v0-bootstrap`. No changes were made to `main`. No CI was triggered. No local compile/test/build was run.
