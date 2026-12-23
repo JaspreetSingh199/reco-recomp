@@ -10984,10 +10984,11 @@ mod tests {
         cpu.memory.write_slice(0x7fff_ed00 + 14 * 8, &gate).unwrap();
         let fault = GuestFault::PageFault(0x5);
         let old_esp = cpu.state.esp;
+        let return_eip = mapped.entrypoint_va;
         cpu.deliver_software_interrupt(
             &mut mapped,
             fault.vector(),
-            mapped.entrypoint_va,
+            return_eip,
             false,
             fault.error_code(),
         ).unwrap();
