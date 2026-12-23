@@ -1351,6 +1351,37 @@ impl Cpu {
         Ok(())
     }
 
+    fn push_mapped(&mut self, mapped: &mut MappedImage, value: u32) -> Result<(), String> {
+        let address = self.state.esp.checked_sub(4).ok_or("guest stack underflow")?;
+        let linear = self.ss.check(address, 4, true, false)?;
+        self.write_mem(mapped, linear, 4, value)?;
+        self.state.esp = address;
+        self.stack_words.push(value);
+        Ok(())
+    }
+
+    fn pop32_mapped(&mut self, mapped: &mut MappedImage) -> Result<u32, String> {
+        let linear = self.ss.check(self.state.esp, 4, false, false)?;
+        let value = self.read_mem(mapped, linear, 4)?;
+        self.adjust_esp(4)?;
+        Ok(value)
+    }
+
+    fn push16_mapped(&mut self, mapped: &mut MappedImage, value: u16) -> Result<(), String> {
+        let address = self.state.esp.checked_sub(2).ok_or("guest stack underflow")?;
+        let linear = self.ss.check(address, 2, true, false)?;
+        self.write_mem(mapped, linear, 2, u32::from(value))?;
+        self.state.esp = address;
+        Ok(())
+    }
+
+    fn pop16_mapped(&mut self, mapped: &mut MappedImage) -> Result<u16, String> {
+        let linear = self.ss.check(self.state.esp, 2, false, false)?;
+        let value = self.read_mem(mapped, linear, 2)? as u16;
+        self.adjust_esp(2)?;
+        Ok(value)
+    }
+
     fn pop32(&mut self) -> Result<u32, String> {
         let linear = self.ss.check(self.state.esp, 4, false, false)?;
         let value = self.memory.read_u32(linear)?;
@@ -1493,7 +1524,7 @@ impl Cpu {
             ));
         }
         for argument in arguments.iter().rev() {
-            self.push(*argument)?;
+            self.push_mapped(mapped, *argument)?;
         }
         self.push(GUEST_CALL_RETURN_SENTINEL)?;
         self.state.eip = target;
@@ -2523,7 +2554,7 @@ impl Cpu {
         start: u32,
     ) -> Result<(), String> {
         let return_address = if is_tail_jump {
-            self.pop32()?
+            self.pop32_mapped(mapped)?
         } else {
             fallthrough_return
         };
@@ -3554,7 +3585,7 @@ impl Cpu {
                 // POPA/POPAD consumes the saved SP/ESP slot without restoring it.
                 if operand_override {
                     for register in [7, 6, 5] {
-                        let value = self.pop16()?;
+                        let value = self.pop16_mapped(mapped)?;
                         self.write_reg16(register, value);
                     }
                     self.adjust_esp(2)?; // discard saved SP
@@ -3577,7 +3608,7 @@ impl Cpu {
             0x50..=0x57 => {
                 let register = opcode - 0x50;
                 if operand_override {
-                    self.push16(self.read_reg16(register))?;
+                    self.push16_mapped(mapped, self.read_reg16(register))?;
                 } else {
                     self.push(self.read_reg32(register))?;
                 }
