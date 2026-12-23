@@ -1218,6 +1218,15 @@ impl Cpu {
         Ok(())
     }
 
+    fn raise_guest_fault<T>(
+        &mut self,
+        fault: GuestFault,
+        message: impl Into<String>,
+    ) -> Result<T, String> {
+        self.pending_guest_fault = Some(fault);
+        Err(message.into())
+    }
+
     fn deliver_software_interrupt(
         &mut self,
         mapped: &mut MappedImage,
@@ -1226,13 +1235,21 @@ impl Cpu {
         software: bool,
         error_code: Option<u32>,
     ) -> Result<(), String> {
+        let idt_error = (u32::from(vector) << 3) | 2;
         let gate_offset = u32::from(vector) * 8;
-        if gate_offset.checked_add(7).ok_or("IDT offset overflow")? > u32::from(self.idtr.limit) {
-            return Err(format!("IDT vector {vector:#04x} exceeds IDTR limit (#GP)"));
+        if gate_offset.checked_add(7).is_none_or(|end| end > u32::from(self.idtr.limit)) {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(idt_error),
+                format!("IDT vector {vector:#04x} exceeds IDTR limit (#GP)"),
+            );
         }
-        let gate_address = self.idtr.base.checked_add(gate_offset).ok_or("IDT address overflow")?;
-        gate_address.checked_add(7).ok_or("IDT gate address overflow")?;
-        let high_address = gate_address.checked_add(4).ok_or("IDT gate address overflow")?;
+        let Some(gate_address) = self.idtr.base.checked_add(gate_offset) else {
+            return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), "IDT address overflow (#GP)");
+        };
+        if gate_address.checked_add(7).is_none() {
+            return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), "IDT gate address overflow (#GP)");
+        }
+        let high_address = gate_address + 4;
         let low = self.read_system_mem(mapped, gate_address, 4)?.to_le_bytes();
         let high = self.read_system_mem(mapped, high_address, 4)?.to_le_bytes();
         let gate = [low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3]];
@@ -1241,49 +1258,66 @@ impl Cpu {
         let gate_type = attributes & 0x0f;
         let gate_dpl = (attributes >> 5) & 3;
         if gate[4] != 0 {
-            return Err(format!("IDT vector {vector:#04x} has nonzero reserved byte (#GP)"));
+            return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), format!("IDT vector {vector:#04x} has nonzero reserved byte (#GP)"));
         }
         // IDT interrupt/trap gates are system descriptors (S=0).
         if attributes & 0x10 != 0 {
-            return Err(format!("IDT vector {vector:#04x} has invalid gate S bit (#GP)"));
+            return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), format!("IDT vector {vector:#04x} has invalid gate S bit (#GP)"));
         }
         if selector & !3 == 0 {
-            return Err(format!("IDT vector {vector:#04x} has a null code selector (#GP)"));
+            return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), format!("IDT vector {vector:#04x} has a null code selector (#GP)"));
         }
         if attributes & 0x80 == 0 {
-            return Err(format!("IDT vector {vector:#04x} gate not present (#NP)"));
+            return self.raise_guest_fault(GuestFault::SegmentNotPresent(idt_error), format!("IDT vector {vector:#04x} gate not present (#NP)"));
         }
         if software && (self.cs.selector & 3) > gate_dpl {
-            return Err(format!("software INT {vector:#04x} violates gate DPL (#GP)"));
+            return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), format!("software INT {vector:#04x} violates gate DPL (#GP)"));
         }
         if !matches!(gate_type, 0x0e | 0x0f) {
-            return Err(format!("IDT vector {vector:#04x} is not a 32-bit interrupt/trap gate"));
+            return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), format!("IDT vector {vector:#04x} is not a 32-bit interrupt/trap gate (#GP)"));
         }
         let target_offset = u32::from(u16::from_le_bytes([gate[0], gate[1]]))
             | (u32::from(u16::from_le_bytes([gate[6], gate[7]])) << 16);
-        let (mut code_descriptor, code_address) = self.read_selector_descriptor(selector, mapped)?;
+        let (mut code_descriptor, code_address) = match self.read_selector_descriptor(selector, mapped) {
+            Ok(result) => result,
+            Err(error) => {
+                if self.pending_guest_fault.is_none() {
+                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)));
+                }
+                return Err(error);
+            }
+        };
         if !code_descriptor.present() {
-            return Err(format!("IDT vector {vector:#04x} target code segment not present (#NP)"));
+            return self.raise_guest_fault(
+                GuestFault::SegmentNotPresent(u32::from(selector & 0xfffc)),
+                format!("IDT vector {vector:#04x} target code segment not present (#NP)"),
+            );
         }
         if !code_descriptor.executable() {
-            return Err(format!("IDT vector {vector:#04x} target is not a code segment (#GP)"));
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(u32::from(selector & 0xfffc)),
+                format!("IDT vector {vector:#04x} target is not a code segment (#GP)"),
+            );
         }
         let old_cpl = (self.cs.selector & 3) as u8;
         let conforming = code_descriptor.access & 0x04 != 0;
         let target_cpl = if conforming {
             if code_descriptor.dpl() > old_cpl {
-                return Err(format!("IDT vector {vector:#04x} conforming code DPL exceeds CPL (#GP)"));
+                return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), format!("IDT vector {vector:#04x} conforming code DPL exceeds CPL (#GP)"));
             }
             old_cpl
         } else {
             if code_descriptor.dpl() > old_cpl {
-                return Err(format!("IDT vector {vector:#04x} target code is less privileged than caller (#GP)"));
+                return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), format!("IDT vector {vector:#04x} target code is less privileged than caller (#GP)"));
             }
             code_descriptor.dpl()
         };
         let target_selector = (selector & !3) | u16::from(target_cpl);
         let target_cs = SegmentCache { selector: target_selector, descriptor: code_descriptor, valid: true };
-        let target = target_cs.check(target_offset, 1, false, true)?;
+        let target = match target_cs.check(target_offset, 1, false, true) {
+            Ok(target) => target,
+            Err(error) => return self.raise_guest_fault(GuestFault::GeneralProtection(0), format!("{error} (#GP)")),
+        };
         let old_flags = self.state.eflags | 0x2;
         let old_cs = self.cs.selector;
         let old_ss = self.ss.selector;
