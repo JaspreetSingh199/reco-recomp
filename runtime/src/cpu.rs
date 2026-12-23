@@ -1115,8 +1115,24 @@ impl Cpu {
                 return Err("TSS SS field address overflow (#TS)".into());
             }
         };
-        let esp = self.read_system_mem(mapped, esp_address, 4)?;
-        let ss = self.read_system_mem(mapped, ss_address, 2)? as u16;
+        let esp = match self.read_system_mem(mapped, esp_address, 4) {
+            Ok(value) => value,
+            Err(error) => {
+                if self.pending_guest_fault.is_none() {
+                    self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)));
+                }
+                return Err(error);
+            }
+        };
+        let ss = match self.read_system_mem(mapped, ss_address, 2) {
+            Ok(value) => value as u16,
+            Err(error) => {
+                if self.pending_guest_fault.is_none() {
+                    self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)));
+                }
+                return Err(error);
+            }
+        };
         Ok((esp, ss))
     }
 
