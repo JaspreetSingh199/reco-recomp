@@ -10366,3 +10366,47 @@ All work remains on `runtime/v0-bootstrap`; `main` untouched; no reset/rebase/fo
 - `870816cbf6d5c24859923c8f7f43a7d7e40ed67b` — adds `lss_interrupt_shadow_defers_pending_external_interrupt`, exercising a real LSS memory far-pointer load, SS cache replacement, one protected following instruction and subsequent external IRQ delivery.
 - `316e67d91b67bfee81353f080eb146fcc9d810a2` — clarifies in `runtime/README.md` that interrupt inhibition applies to STI and SS loads through MOV SS, POP SS and LSS.
 - This is targeted source coverage only; the test remains uncompiled and unexecuted.
+
+
+## Continued Phase C/D implementation — far-indirect transfers and typed system-instruction faults — 2026-12-23
+
+This batch continued implementation on `runtime/v0-bootstrap`. No Cargo command, formatter, build, runtime probe, QEMU/Bochs run, or CI was executed.
+
+### Phase D — far indirect CALL/JMP
+
+- `2209e9f47be056c15df997222149d48774d277da` — implements memory-indirect far CALL/JMP through `FF /3` and `FF /5`.
+- The decoder rejects register-direct far pointers with typed #UD; these encodings require a memory far pointer.
+- Supports 16-bit and 32-bit operand-size pointers, segment-checked pointer reads, selector resolution, code-segment validation, CALL return CS:EIP frames, and the existing task-switch path for TSS selectors.
+- The task-switch route preserves CALL versus JMP semantics through `TaskSwitchReason`, including backlink/busy-state behaviour handled by the existing task engine.
+- `0ae1d31cd6afa8fa056c77576189df0d45ac6cd8` — adds a 16-bit far indirect CALL regression for pointer width and return-frame layout.
+- `dbc7c6b1edc66287b86c5c637ea85bee86c49fae` — moves the new far-pointer test fixtures into mapped guest memory and removes an invalid attempt to write test code through the guest-RAM helper.
+- `runtime/src/cpu.rs` already contains existing far-indirect task-switch regression coverage; this implementation now provides the normal code-segment transfer path as well. All of these tests are authored source and remain unexecuted.
+
+### Phase C — system-instruction fault typing
+
+- `7510653afac0adfeb052d495c64186956e790ac6` — changes privileged LGDT/LIDT and INVLPG violations to typed #GP(0), and invalid register/reserved encodings to typed #UD.
+- Adds focused regressions for a ring-3 LGDT privilege fault, register-form LGDT, a reserved 0F 01 group extension, and register-form INVLPG.
+- `502bb0c261f582fc441c76b39da0758b64775ae8` — corrects the regression encodings so the cases actually exercise reserved /5 and invalid register-form /7 rather than the valid SMSW /4 encoding.
+- This improves architectural fault propagation but does not complete the full IDT entry fault-order/partial-commit matrix.
+
+### Documentation
+
+- `d132164e778d3f0337c1877433b282da20b67d2f` — refreshes the x86 feature/gap paragraph in `runtime/README.md`. It removes the stale claim that external interrupts and SS-load shadows are not modeled, records STI/MOV-SS/POP-SS/LSS shadows, far indirect transfers, and the supported system-instruction subset.
+
+### Current source scope and remaining work
+
+- Phase A — task switching: retain 100% source implementation/targeted-coverage estimate; not validated.
+- Phase B — paging: retain 100% source implementation/targeted-coverage estimate; not validated.
+- Phase C — exception/interrupt delivery: advanced but incomplete. Remaining work includes a complete target-code-descriptor/TSS-stack/frame-write fault-order and partial-commit matrix, further delivery precedence cases, and independent architectural comparison.
+- Phase D — CPU instructions: advanced but incomplete. Far indirect CALL/JMP and BT/BTS/BTR/BTC, LAR/LSL, selected 0F 01 system instructions and the documented legacy families are implemented. Remaining scope includes broader unsupported opcode coverage, remaining x87 instruction and exception fidelity, LOCK/atomic instruction semantics, and a systematic invalid-encoding audit.
+- Phase E — differential verification: not performed. QEMU/Bochs reference execution and pinned vector comparison remain outstanding.
+- Phase F — retail execution: not demonstrated. No new retail main-menu/gameplay proof is available.
+- Validation remains deferred / 0%. Do not claim any newly authored regression passes or infer correctness from source inspection.
+
+### Latest source/document revisions
+
+- `runtime/src/cpu.rs`: latest fetched SHA `b02e085cb560f31c2fd296d6fb2ce9be7ddefbce` before the final far-pointer fixture correction; fetch the live branch before further edits.
+- `runtime/README.md`: latest fetched SHA `43b1b7474473e9485329fe907a919af1b739edc0`.
+- This handoff is to be updated again after this entry is committed; always fetch its latest SHA before editing.
+
+Guardrails unchanged: only `runtime/v0-bootstrap`; `main` untouched; no reset/rebase/force-push; every commit message ends in `[skip ci]`; no CI before 2027-01-01; retail executable/assets/saves and Wine prefix remain read-only.
