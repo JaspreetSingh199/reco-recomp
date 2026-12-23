@@ -7572,3 +7572,34 @@ The TSV schema now compares all general registers, EFLAGS, EIP/ESP deltas, optio
 The runner invokes one raw guest instruction step, not the exception-delivery wrapper, so it can compare the typed exception produced by the instruction before IDT delivery. This is intentional for a CPU semantics reference harness. The corpus is still hand-derived from the Intel 80386 Programmer's Reference Manual, not captured from an independent emulator; it is a golden-vector harness, not yet cross-emulator differential testing.
 
 Current fixture Git blob SHA: `af22b0d8df3519bd2f7d1cd943fddeaec3edf4d7`. Current branch head: `94c931a578918f3905ffb696e6e2583b3fb4d370`. No CI run and no local Rust build/test/format verification.
+
+
+## Final implementation hardening before local validation — 2026-12-23
+
+Additional commits:
+- `cc5d32e58836fa6723c31880a53c8f69952d42b8` — validates CR3 reserved low bits while preserving PWT/PCD bits 3-4.
+- `98bb46a144ab50f1b697c9f7aa41a6d175b34727` — tests CR3 PWT/PCD retention and reserved-bit rejection.
+- `c0735c90c844a38939c312949c1b6d6837bc89f4` — tests that a null TSS SS0 selector leaves ring-3 registers and the destination stack unchanged.
+- `7400bd33fa7d410eee61a08e4af3f559429fdfdd` — tests scalar reads crossing a 4 KiB page boundary.
+- `35dfe6f59131119efe11cfdbe959ddcbc5e7503c` and `d771f95a1c2e1eeb744c588018ef2c1ef080bf6f` — tests #PF vector 14/error-code frame delivery and avoids a mutable/immutable mapped-image borrow in the fixture.
+
+The differential runner now has ten pinned vectors, including memory read/write and typed #UD/#GP outcomes. Its TSV file is currently `runtime/tests/reference_vectors.tsv`, Git blob SHA `af22b0d8df3519bd2f7d1cd943fddeaec3edf4d7`. This SHA is a Git object identifier, not a SHA-256 checksum.
+
+Paging test coverage now includes:
+- Non-identity instruction fetch.
+- Non-identity data reads.
+- User access denied to supervisor-only pages while supervisor system-table reads succeed.
+- PDE/PTE accessed and dirty-bit behavior on denied writes.
+- Cross-page scalar reads.
+- Cross-page writes that fail preflight without modifying the first page.
+- CR2 and typed #PF error code capture.
+- #PF vector 14 and error-code frame construction.
+
+Privilege-transition test coverage now includes:
+- Ring-3 interrupt gate to ring 0 using TSS ESP0/SS0.
+- The full five-dword privilege frame and ring-0 IRET back to ring 3.
+- Null TSS SS0 rejection with unchanged guest state and untouched destination stack.
+- 16-bit outer IRET restoring SP/SS and preserving the upper ESP half.
+- Ring-3 IRET cannot raise IOPL or set IF when IOPL does not permit it.
+
+All tests remain unexecuted. The latest changes are code plus tests only; no claim of successful compilation or runtime behavior is justified until a local Rust toolchain is available. The next PC session must run format, tests, release build, and `diff-run` before any progress percentage is increased.
