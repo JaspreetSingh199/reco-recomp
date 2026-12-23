@@ -1460,7 +1460,8 @@ impl Cpu {
     }
 
     fn collect_initterm_callbacks(
-        mapped: &MappedImage,
+        &mut self,
+        mapped: &mut MappedImage,
         start: u32,
         end: u32,
     ) -> Result<Vec<u32>, String> {
@@ -1483,7 +1484,7 @@ impl Cpu {
             let slot = start
                 .checked_add(index * 4)
                 .ok_or("_initterm table address overflow")?;
-            let target = mapped.read_u32_va(slot)?;
+            let target = self.read_mem(mapped, slot, 4)?;
             if target == 0 {
                 continue;
             }
@@ -2679,18 +2680,10 @@ impl Cpu {
         let new_frame = s0
             .checked_sub(12)
             .ok_or("EH prolog frame address underflow")?;
-        if GuestMemory::region_offset(
-            new_frame,
-            self.memory.stack_base,
-            self.memory.stack.len(),
-            16,
-        )
-        .is_none()
-        {
-            return Err(format!(
-                "EH prolog frame at {new_frame:#010x} leaves guest stack"
-            ));
-        }
+        // Validate the active SS range here; backing and paging faults are
+        // checked by the translated writes below, not by the bootstrap-stack
+        // allocation alone.
+        self.ss.check(new_frame, 16, true, false)?;
         let old_fs0 = self.read_mem(mapped, self.state.fs_base, 4)?;
         if !is_tail_jump {
             self.write_mem(mapped, s0, 4, return_address)?;
@@ -2864,7 +2857,7 @@ impl Cpu {
             other => {
                 if let Some((start_range, end_range)) = initterm_range {
                     let callbacks =
-                        Self::collect_initterm_callbacks(mapped, start_range, end_range)?
+                        self.collect_initterm_callbacks(mapped, start_range, end_range)?
                             .into_iter()
                             .map(|target| (target, Vec::new()))
                             .collect();
