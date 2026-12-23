@@ -7331,3 +7331,38 @@ Commits in this continuation:
 - Earlier in this continuation, `6486513f`, `107015e6`, `23691d3f`, `1b091dcb` contain the #UD/#GP work already described in the previous section.
 
 No Cargo fmt/test/build run; no CI triggered. No main-branch changes. Next session should begin with multi-region GuestMemory refactor and focused tests, not claim privilege transitions until a real ring-3→ring-0→ring-3 round trip passes.
+
+
+### Implementation continuation: multi-stack guest memory and TSS stack reads — 2026-12-23
+
+Current branch: `runtime/v0-bootstrap`.
+
+This continuation made concrete preparatory implementation changes for privilege-changing IDT gates:
+
+- Added `GuestMemory::stack_regions`, a collection of separately bounded writable guest stack regions keyed by guest base address. The original bootstrap stack remains unchanged.
+- Added `map_stack_region(base, size)`. It rejects empty regions, 32-bit address-space overflow, and overlap with the bootstrap stack, TEB, CRT data, heap allocation, or another mapped stack region.
+- Updated guest-memory `contains`, `read_slice`, and `write_slice` to recognize the additional stack regions while preserving whole-access-in-one-region bounds checks. Reads/writes crossing a region boundary remain rejected.
+- Added `guest_memory_maps_independent_bounded_stack_regions`, covering independent regions, writes/reads, boundary crossing, overlap rejection, zero-sized mapping, and address-space overflow.
+- Added `Cpu::tss_privilege_stack` to read the 32-bit TSS ESPn/SSn pair for CPL 0–2. It requires a valid TR and checks the TSS limit before reading the selected fields.
+- Added `tss_privilege_stack_reads_esp0_ss0_and_checks_limit`, covering ESP0/SS0, ESP1/SS1, invalid CPL, insufficient TSS limit, and invalid TR.
+
+Commits:
+- `8476d853` — independently bounded guest stack regions.
+- `a3b664c4` — active 32-bit TSS ESPn/SSn reader and focused test.
+- `e1740fa2` — corrected the stack-region registration return value to return the mapped base.
+
+Important limits:
+- These are memory/TSS prerequisites, not privilege-changing gate delivery.
+- `deliver_software_interrupt` still performs same-CPL delivery; it does not yet validate an inward target code segment, switch SS:ESP, or construct the old-SS/old-ESP frame.
+- `tss_privilege_stack` reads fields but does not yet validate the new SS selector/descriptor or atomically preflight the full exception frame.
+- Outer-privilege IRET, task gates/hardware task switching, paging, and the executable differential harness remain unimplemented.
+- No Cargo fmt, tests, or release build were run through the GitHub connector. Added tests are therefore unverified; no CI was triggered.
+
+Progress accounting remains unchanged at 54/86 (63%). The two implementation slices are prerequisites and are not counted as completed privilege-transition milestones. Do not claim ring-transition support until a real ring-3 → ring-0 → ring-3 test passes.
+
+Next implementation step:
+1. Add a dedicated interrupt-target code-segment resolver with protected-mode interrupt-gate rules (including conforming vs non-conforming DPL behavior and RPL handling), without weakening ordinary far-transfer validation.
+2. Validate the TSS-provided SS selector as a writable data segment with DPL=target CPL and RPL=target CPL; reject null/not-present/invalid descriptors with the correct typed fault.
+3. Preflight all destination stack writes before mutating CPU state, then construct the privilege-transition frame in architectural order: old SS, old ESP, EFLAGS, old CS, return EIP, optional error code.
+4. Add ring-3 → ring-0 gate-entry tests, failure-atomicity tests, and later outer-privilege IRET round-trip tests.
+5. Only after the transition path is sound, proceed to paging translation and the pinned-reference differential runner.
