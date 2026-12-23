@@ -1030,7 +1030,8 @@ impl Cpu {
     ) -> Result<(), String> {
         if descriptor.access & 1 == 0 {
             descriptor.access |= 1;
-            self.write_system_mem(mapped, descriptor_address + 5, 1, u32::from(descriptor.access))?;
+            let access_address = descriptor_address.checked_add(5).ok_or("descriptor access-byte address overflow")?;
+            self.write_system_mem(mapped, access_address, 1, u32::from(descriptor.access))?;
         }
         Ok(())
     }
@@ -1056,8 +1057,10 @@ impl Cpu {
             return Err(format!("{table_name} selector exceeds table limit (#GP)"));
         }
         let address = base.checked_add(offset).ok_or("selector descriptor address overflow")?;
+        address.checked_add(7).ok_or("selector descriptor address overflow")?;
+        let high_address = address.checked_add(4).ok_or("selector descriptor address overflow")?;
         let low = self.read_system_mem(mapped, address, 4)?.to_le_bytes();
-        let high = self.read_system_mem(mapped, address + 4, 4)?.to_le_bytes();
+        let high = self.read_system_mem(mapped, high_address, 4)?.to_le_bytes();
         Ok((SegmentDescriptor::decode([
             low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3],
         ]), address))
@@ -1107,8 +1110,10 @@ impl Cpu {
             return Err("LLDT selector exceeds GDTR limit (#GP)".into());
         }
         let address = self.gdtr.base.checked_add(offset).ok_or("LDT descriptor address overflow")?;
+        address.checked_add(7).ok_or("LDT descriptor address overflow")?;
+        let high_address = address.checked_add(4).ok_or("LDT descriptor address overflow")?;
         let low = self.read_system_mem(mapped, address, 4)?.to_le_bytes();
-        let high = self.read_system_mem(mapped, address + 4, 4)?.to_le_bytes();
+        let high = self.read_system_mem(mapped, high_address, 4)?.to_le_bytes();
         let bytes = [low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3]];
         let descriptor = SegmentDescriptor::decode(bytes);
         let system = descriptor.access & 0x10 == 0;
@@ -1141,8 +1146,10 @@ impl Cpu {
             return Err(format!("IDT vector {vector:#04x} exceeds IDTR limit (#GP)"));
         }
         let gate_address = self.idtr.base.checked_add(gate_offset).ok_or("IDT address overflow")?;
+        gate_address.checked_add(7).ok_or("IDT gate address overflow")?;
+        let high_address = gate_address.checked_add(4).ok_or("IDT gate address overflow")?;
         let low = self.read_system_mem(mapped, gate_address, 4)?.to_le_bytes();
-        let high = self.read_system_mem(mapped, gate_address + 4, 4)?.to_le_bytes();
+        let high = self.read_system_mem(mapped, high_address, 4)?.to_le_bytes();
         let gate = [low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3]];
         let selector = u16::from_le_bytes([gate[2], gate[3]]);
         let attributes = gate[5];
