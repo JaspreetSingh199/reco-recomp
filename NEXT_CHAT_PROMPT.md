@@ -9994,3 +9994,52 @@ The A/B source implementation pass is complete, but the wider runtime roadmap is
 - Keep the wider Recoil macro tracker unchanged at **54/86 (63%)** until its own criteria are met.
 
 Next implementation push should continue C and D source work in bounded, architecture-grounded batches, using the retail-reached path to prioritize D. After an explicit implementation freeze, perform the full Rust validation pass, then independent E verification, then continue F toward demonstrated gameplay. Preserve the existing guardrails: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends with `[skip ci]`; retail EXE/assets/saves and Wine prefix remain read-only.
+
+
+## C/D implementation push — nested exception delivery and 386 flag controls — 2026-12-23
+
+This batch advances the remaining source implementation without breaking the implementation-first rule. No Cargo command, test, formatter, build, runtime probe, emulator comparison, or CI was run.
+
+### Phase C — nested exception delivery
+
+- `1012d07d73715eef5d6ab5a493b2c2cf04b30568` — changed `step_inner` exception delivery from a single nested-fault check to a replacement-exception loop. When delivering a guest exception faults:
+  - contributory/contributory, contributory/page-fault, page-fault/contributory, and page-fault/page-fault pairs escalate to #DF using the existing `GuestFault::requires_double_fault` matrix;
+  - otherwise the exception raised during delivery replaces the original event and is itself delivered instead of being converted into a host-side error;
+  - failure while delivering #DF remains a triple-fault stop.
+- `72dae5e2f8e42b47b86e8651999c4654d8285f61` — adds `benign_exception_delivery_fault_replaces_original_with_second_exception`. The fixture raises #DE, makes the #DE gate's target selector invalid so delivery raises #GP(0x10), and provides a valid #GP gate. It asserts that #GP is delivered and its error code/frame are visible on the guest stack.
+
+This closes a concrete gap where a non-double-fault pair previously terminated as a host error instead of delivering the second guest exception. The broader IDT/TSS/privilege-frame partial-commit audit remains open, and the new regression is source-only/unexecuted.
+
+### Phase D — integer/control instruction coverage
+
+- `d3ab35282ef349ebd3f91e162668991a8577da82` — implements CMC, CLC, STC, CLI, STI, CLD, and STD. CLI/STI check CPL against IOPL and raise #GP(0) when privileged execution is not permitted.
+- `9dccc063f00eedf3f040633f4bf49f6b9d030fbf` — corrects the CMC regression's initial CF state so the expected complement transition is meaningful.
+- The same source batch adds coverage for carry/direction flag preservation and CLI/STI privilege denial. These tests have not been run.
+- `bb1343aa4f12b46a88f8ff62b7c9bf5b2ee78dfc` — prior NOP/segment-override correction remains part of this phase.
+
+Known limits of this addition: asynchronous external interrupt delivery and the one-instruction STI interrupt shadow are not modeled. This is not complete 80386 coverage; explicit unsupported opcode and x87 paths remain.
+
+### Documentation corrections
+
+- `04e277b66ae9ac3ae7c73695f65f73edf4585ef9` — updates `runtime/README.md` to state that outgoing TSS saves include LDTR, and records the new flag-instruction subset and its interrupt-delivery limits.
+- `1dbd08bb0ea3ddb7edcf814be86e07b20d3c48ac` — documents replacement-exception delivery, #DF escalation, and triple-fault termination.
+
+### Status after this push
+
+- Phase A: **100%** source implementation/targeted coverage; unvalidated.
+- Phase B: **100%** source implementation/targeted coverage; unvalidated.
+- Phase C: **advanced, not complete**. Nested replacement-exception delivery is implemented, but the full IDT, TSS stack, privilege-frame and partial-commit fault matrix remains unaudited/unvalidated.
+- Phase D: **advanced, not complete**. NOP prefix semantics and CMC/CLC/STC/CLI/STI/CLD/STD were added; broad unsupported opcode and x87 paths remain.
+- Phase E: **not performed**. Independent QEMU/Bochs comparison requires execution of the code and remains deferred.
+- Phase F: **not complete**. The recorded retail milestone remains splash artwork followed by an idle message-loop boundary, not an accepted main menu or gameplay. No runtime probe was run in this batch.
+- Validation: **deferred / 0%** by the active implementation-first instruction. New code and regressions remain uncompiled/unexecuted.
+- Wider Recoil macro tracker remains **54/86 (63%)**, unchanged.
+
+### Explicit remaining blockers
+
+1. Finish Phase C's source audit for exception delivery faults at IDT fetch, target descriptor fetch, TSS privilege-stack reads, and stack-frame writes; verify the replacement-event/#DF matrix against 80386 reference semantics.
+2. Continue Phase D from the retail-reached instruction trace. Implement only architecturally grounded instructions/encodings; preserve fail-closed unsupported behaviour.
+3. After the user ends implementation-first mode, run rustfmt, all-target tests, release build, reference vectors, then independent QEMU/Bochs differential tests. Do not describe source tests as passing before that.
+4. Resume Phase F only after validation: obtain a fresh retail boot trace and framebuffer, trace natural screen activation/event insertion, then implement the actually reached missing providers/behaviour. Do not force DirectPlay success or fake a menu transition. A splash render is not gameplay.
+
+All changes remain on `runtime/v0-bootstrap`. Preserve: never touch `main`; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends with `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
