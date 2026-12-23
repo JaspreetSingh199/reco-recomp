@@ -17028,7 +17028,8 @@ mod tests {
         cpu.state.eip = 0x0040_1000;
         cpu.state.eax = 0x1111_2222;
         let before = cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap().to_vec();
-        let (descriptor, staged) = cpu.stage_current_task_state32(&mut mapped, 0x0040_1005).unwrap();
+        let (descriptor, staged, staged16) = cpu.stage_current_task_state32(&mut mapped, 0x0040_1005).unwrap();
+        assert!(staged16.is_none());
         assert_eq!(descriptor.selector, 0x28);
         assert_eq!(staged.u32_at(28).unwrap(), 0x1234_5000);
         assert_eq!(staged.u32_at(32).unwrap(), 0x0040_1005);
