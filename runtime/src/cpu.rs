@@ -14904,6 +14904,9 @@ mod tests {
         };
         assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x08)));
+        // CS and SS were already validated and loaded before the DS fault.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
     }
 
     #[test]
