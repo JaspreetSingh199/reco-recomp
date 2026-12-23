@@ -1687,10 +1687,7 @@ impl Cpu {
         width: usize,
         write: bool,
     ) -> Result<u32, String> {
-        match self.ss.check(offset, width, write, false) {
-            Ok(linear) => Ok(linear),
-            Err(error) => self.raise_guest_fault(GuestFault::StackSegment(0), format!("{error} (#SS)")),
-        }
+        self.check_segment_access(self.ss, offset, width, write, false, true)
     }
 
     fn push(&mut self, value: u32) -> Result<(), String> {
@@ -2320,27 +2317,18 @@ impl Cpu {
     ) -> Result<Vec<u8>, String> {
         let start = Self::stack_offset_for_segment(stack, esp);
         if stack.descriptor.default_32_bit() {
-            let linear = match stack.check(start, length, false, false) {
-                Ok(linear) => linear,
-                Err(error) => return self.raise_guest_fault(GuestFault::StackSegment(0), format!("{error} (#SS)")),
-            };
+            let linear = self.check_segment_access(stack, start, length, false, false, true)?;
             return self.read_linear_bytes_for_access(mapped, linear, length, false, user_access);
         }
         if length > 0x1_0000 {
             return Err("16-bit guest stack frame exceeds one stack address space".into());
         }
         let first_len = length.min(0x1_0000usize - start as usize);
-        let first_linear = match stack.check(start, first_len, false, false) {
-            Ok(linear) => linear,
-            Err(error) => return self.raise_guest_fault(GuestFault::StackSegment(0), format!("{error} (#SS)")),
-        };
+        let first_linear = self.check_segment_access(stack, start, first_len, false, false, true)?;
         let mut output = self.read_linear_bytes_for_access(mapped, first_linear, first_len, false, user_access)?;
         if first_len < length {
             let second_len = length - first_len;
-            let second_linear = match stack.check(0, second_len, false, false) {
-                Ok(linear) => linear,
-                Err(error) => return self.raise_guest_fault(GuestFault::StackSegment(0), format!("{error} (#SS)")),
-            };
+            let second_linear = self.check_segment_access(stack, 0, second_len, false, false, true)?;
             output.extend_from_slice(
                 &self.read_linear_bytes_for_access(mapped, second_linear, second_len, false, user_access)?,
             );
@@ -2363,28 +2351,19 @@ impl Cpu {
         )?;
         let start = Self::stack_offset_for_segment(stack, new_esp);
         if stack.descriptor.default_32_bit() {
-            let linear = match stack.check(start, frame.len(), true, false) {
-                Ok(linear) => linear,
-                Err(error) => return self.raise_guest_fault(GuestFault::StackSegment(0), format!("{error} (#SS)")),
-            };
+            let linear = self.check_segment_access(stack, start, frame.len(), true, false, true)?;
             self.write_linear_bytes_for_access(mapped, linear, frame, user_access)?;
         } else {
             if frame.len() > 0x1_0000 {
                 return Err("16-bit guest stack frame exceeds one stack address space".into());
             }
             let first_len = frame.len().min(0x1_0000usize - start as usize);
-            let first_linear = match stack.check(start, first_len, true, false) {
-                Ok(linear) => linear,
-                Err(error) => return self.raise_guest_fault(GuestFault::StackSegment(0), format!("{error} (#SS)")),
-            };
+            let first_linear = self.check_segment_access(stack, start, first_len, true, false, true)?;
             if first_len == frame.len() {
                 self.write_linear_bytes_for_access(mapped, first_linear, frame, user_access)?;
             } else {
                 let second = &frame[first_len..];
-                let second_linear = match stack.check(0, second.len(), true, false) {
-                    Ok(linear) => linear,
-                    Err(error) => return self.raise_guest_fault(GuestFault::StackSegment(0), format!("{error} (#SS)")),
-                };
+                let second_linear = self.check_segment_access(stack, 0, second.len(), true, false, true)?;
                 self.write_linear_regions_for_access(
                     mapped,
                     &[(first_linear, &frame[..first_len]), (second_linear, second)],
