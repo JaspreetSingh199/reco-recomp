@@ -11501,6 +11501,18 @@ mod tests {
     }
 
     #[test]
+    fn push_stack_limit_violation_raises_typed_ss_without_committing_esp() {
+        let mut mapped = image(&[0x50]); // push eax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.ss.descriptor.effective_limit = 0x0f;
+        cpu.state.esp = 0x20;
+        let before_esp = cpu.state.esp;
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0)));
+        assert_eq!(cpu.state.esp, before_esp);
+    }
+
+    #[test]
     fn push_and_pop_use_16_bit_ss_stack_pointer_without_clobbering_upper_esp() {
         let mut mapped = image(&[0x50, 0x58]); // push eax; pop eax
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
