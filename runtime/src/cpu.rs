@@ -15761,6 +15761,24 @@ mod tests {
     }
 
     #[test]
+    fn interrupt_gate_reserved_byte_faults_before_context_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        // Vector 3: reserved byte 4 is architecturally required to be zero.
+        let gate = [0x34, 0x12, 0x08, 0, 1, 0x8e, 0, 0];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss);
+        let return_eip = cpu.state.eip;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None).is_err());
+        assert_eq!(
+            cpu.pending_guest_fault,
+            Some(GuestFault::GeneralProtection((3 << 3) | 2))
+        );
+        assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss), before);
+    }
+
+    #[test]
     fn vm86_interrupt_delivery_rejects_16_bit_gate_before_target_lookup() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
