@@ -8490,3 +8490,59 @@ The task-gate branch still returns the explicit unsupported-boundary error. The 
 ### Verification and safety
 
 No local Rust formatting, compile, unit test, release build, diff-vector run, external QEMU/Bochs differential run, or retail probe was executed. All added tests are source-only. Keep progress at **54/86 (63%)** pending actual local verification and milestone criteria. CI remains prohibited until 2027-01-01. Do not modify `main`, discard user work, touch retail data/saves, or modify the Wine prefix.
+
+
+## Integrated 32-bit task switching — source implementation complete for first pass, verification pending — 2026-12-23
+
+The earlier task-switch groundwork has now been wired into the runtime source on `runtime/v0-bootstrap`.
+
+### Implemented paths
+
+- **IDT task gates:** task-gate delivery validates the gate and target GDT TSS descriptor, prepares and saves the outgoing task, applies reason-specific busy transitions, updates TR and CR0.TS, writes the backlink, loads the incoming task, and pushes a supplied exception error code onto the new task's stack.
+- **Far immediate CALL/JMP:** `9A` and `EA` now attempt direct TSS/task-gate transfers before the ordinary code-segment path. CALL uses nested-task semantics; JMP does not set backlink/NT and clears the outgoing busy bit.
+- **Far indirect CALL/JMP:** `FF /3` and `FF /5` accept memory far pointers and route TSS/task-gate selectors through the same task-switch path. Ordinary non-task far indirect transfers remain unsupported.
+- **NT IRET:** `CF` with NT set reads the backlink from the current TSS, resolves and validates a busy 32-bit backlink TSS, saves the outgoing task with NT cleared in its saved EFLAGS, clears the abandoned task's busy bit, restores the backlink task, and preserves the backlink task's busy state and backlink field.
+- **Incoming task state:** restores EIP/EFLAGS/GPRs, LDTR and segment selectors/caches; validates CS/SS and data segments against the incoming LDT/GDT; sets descriptor accessed bits; checks incoming EIP against CS limit.
+- **Task-switch metadata:** reason-specific BUSY/NT/backlink behavior is modeled for CALL, JMP, interrupt/exception task gates and IRET. CR0.TS is set on each task switch.
+
+### Architectural corrections made during implementation
+
+- The operation is not treated as a single globally rollbackable transaction. Outgoing TSS save and metadata updates occur before incoming state/selector loading; later selector faults are in the incoming task context.
+- The 80386 loads the incoming PDBR only when paging is enabled, and after segment-register loading. The code now defers CR3 update until that point. When paging is disabled, the TSS CR3 field is ignored.
+- Incoming TSS decode is now a raw state decode; CR3 alignment is checked only when paging is enabled.
+- IDT task-gate target errors use the task-gate-specific #TS/#NP distinctions; direct far task transfers retain their #GP/#NP behavior for busy/present targets.
+- Incoming segment descriptor accessed bits are set after successful selector validation.
+- IRET requires a busy 32-bit backlink TSS; a non-busy backlink is #TS. A busy target for ordinary far CALL/JMP is #GP.
+
+### Current limitations / known precision gap
+
+- Only 32-bit TSS task switches are implemented. 16-bit TSS task switching is not supported.
+- The incoming TSS is currently read as one bounded 104-byte image. If a TSS crosses a page boundary and a later page faults, the runtime does not yet reproduce every partial field load that the hardware may have performed.
+- TSS debug-trap bit is decoded but does not yet trigger the post-switch #DB.
+- The I/O-map base is decoded but I/O permission bitmap enforcement is not implemented.
+- Full page-fault/partial-commit behavior still needs a detailed audit at every phase boundary.
+- Far indirect `FF /3` and `FF /5` task transfers are source-implemented but have not yet received dedicated execution tests.
+- No independent QEMU/Bochs differential validation has been performed.
+
+### Source-level tests added/updated
+
+Coverage now includes:
+- Incoming TSS register/selector offset decoding and CR3/PDBR gating.
+- Incoming LDTR/CS/SS/data selector fault classes.
+- Outgoing TSS staging with caller-supplied return EIP and staged save commit.
+- TSS descriptor busy-bit transitions for CALL/JMP/IRET.
+- Backlink and NT effects for CALL/JMP/interrupt/IRET.
+- IDT task-gate task entry, including exception error-code stack push.
+- Far immediate CALL/JMP to available 32-bit TSS descriptors.
+- NT IRET round-trip to the backlink task.
+
+**None of these tests has been executed in this session.** No rustfmt, compile, `cargo test --all-targets`, release build, reference-vector run, external emulator comparison, or retail boot is claimed. The latest changes are source-only until the local Rust environment verifies them.
+
+### Latest source/doc checkpoint
+
+- `runtime/src/cpu.rs`: latest code commit `0d087e6aa4087532747431ee6789a827b88e8188`.
+- `runtime/src/task.rs`: latest code commit `0ba35ca09a9f127ce2634e1b0806069a405ac88e`.
+- `runtime/README.md`: latest documentation commit `5551aed8bf34eaeef7957aedefae55e989e7221e`.
+- This handoff is being updated after those changes; verify the branch head before further edits.
+
+Keep tracked progress at **54/86 (63%)** until local verification and the milestone criteria are met. Do not run CI before 2027-01-01. All existing constraints remain: only `runtime/v0-bootstrap`; never modify `main`; preserve local work/stashes; no reset/rebase/force-push; every commit message ends in `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
