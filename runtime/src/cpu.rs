@@ -11139,6 +11139,26 @@ mod tests {
     }
 
     #[test]
+    fn not_present_data_segment_fault_enters_np_idt_gate() {
+        let mut mapped = image(&[0x8e, 0xd8, 0x90, 0xcf]); // mov ds,ax; nop; iret
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 11 * 8 + 7 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9b,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec10, &[0xff,0xff,0,0,0,0x12,0xcf,0]).unwrap();
+        let target = mapped.entrypoint_va + 3;
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x8e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed00 + 11 * 8, &gate).unwrap();
+        cpu.state.eax = 0x10;
+        let old_esp = cpu.state.esp;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, target);
+        assert_eq!(cpu.state.esp, old_esp - 12);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), mapped.entrypoint_va);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x08);
+    }
+
+    #[test]
     fn absent_data_and_stack_segments_raise_distinct_typed_faults() {
         let mut data_image = image(&[0x8e, 0xd8]); // mov ds, ax
         let mut data_cpu = Cpu::new(&data_image, 0x7fff_f000).unwrap();
