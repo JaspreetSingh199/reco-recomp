@@ -7656,3 +7656,27 @@ The `_initterm` callback array itself is now read through `self.read_mem`; callb
 Latest code commit at this point: `37829830a0fb681c9beb77cd2527009ef2300fc1`. The handoff file still needs the next update commit after this section. The reference-vector fixture remains ten rows at Git blob SHA `af22b0d8df3519bd2f7d1cd943fddeaec3edf4d7`.
 
 Do not advance the tracked 54/86 (63%) baseline until the code is actually formatted, compiled, and tested. The available tool environment has no `rustc` or `cargo`; no CI was started because the project explicitly defers CI until 2027-01-01.
+
+
+## Final static integration pass: provider adapter and declarations — 2026-12-23
+
+More compile-oriented fixes and coverage:
+
+- `befba7b3ac2fdc51a6ba060bfb75b59d448289e5` — adapts `CpuGuestIo` to the existing `GuestIo` shared-read API with `RefCell`, allowing paging-aware reads to update page-table A bits and CPU fault state without changing the provider trait.
+- `1a3ab1486c4b5610a5d6daa693a33b4eaa89e9e5` — applies that adapter construction to the second provider invocation path.
+- `0fe0dc5fcc70cb2d65ef6200e1875f2aa214d21c` — adds a non-identity paging test for provider `read_u32`.
+- `37707417dc52bd02d2ff893ea1c975b91ce15495` — changes provider `read_bytes`/ `write_bytes` to the bulk page-aware accessors. Provider writes now preflight all pages before writing any bytes.
+- `37829830a0fb681c9beb77cd2527009ef2300fc1` — adds a cross-page provider write fault atomicity test.
+- `3e27abeef5b70f4f19243581f1ef337cb8b4a90e` — cleans up the typed `GuestFault` declaration, removing a malformed visibility/duplicate-derive sequence discovered during static inspection.
+
+The provider adapter now uses interior mutability only at the adapter boundary; the CPU and mapped image remain the authoritative guest memory implementation. The provider trait in `dispatch.rs` is unchanged, avoiding a broad signature change across all provider implementations and fixtures.
+
+### Last source-level checks
+
+- All runtime Rust source files were scanned for duplicate derive sequences and malformed `pub ///` declaration patterns; no remaining matches were found.
+- The paging module has no stale `PagingContext.cpl` references.
+- The CPU module has no remaining instruction callsites for the old unpaged `self.push`, `self.pop32`, `self.push16`, or `self.pop16` helpers; instruction paths use mapped helpers.
+- `_initterm`, x87 memory operands, provider reads/writes, interrupt frames, and callback return validation now route through the translated memory path.
+- The old unpaged helpers remain for test setup and direct guest-RAM fixture access. Debug-only inspection helpers also remain unpaged by design.
+
+Current fixture still has ten pinned vectors at blob SHA `af22b0d8df3519bd2f7d1cd943fddeaec3edf4d7`. Tracked progress remains 54/86 (63%) because none of the new tests has been executed. The latest Rust source commit in this subsection is `3e27abeef5b70f4f19243581f1ef337cb8b4a90e`; the next handoff update should record the final branch head after all source edits.
