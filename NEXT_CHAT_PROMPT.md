@@ -7367,3 +7367,34 @@ Next implementation step:
 3. Preflight all destination stack writes before mutating CPU state, then construct the privilege-transition frame in architectural order: old SS, old ESP, EFLAGS, old CS, return EIP, optional error code.
 4. Add ring-3 → ring-0 gate-entry tests, failure-atomicity tests, and later outer-privilege IRET round-trip tests.
 5. Only after the transition path is sound, proceed to paging translation and the pinned-reference differential runner.
+
+
+## Continuation: privilege-changing interrupt gate implementation — 2026-12-23
+
+The runtime now has an initial implementation of inward privilege-changing 32-bit interrupt/trap gates on `runtime/v0-bootstrap`.
+
+Commits:
+- `9cbef1305c135e66fefd2be37b5ad2d99a8d8ad9` — adds interrupt-target privilege checks and TSS stack switching.
+- `9bd853e75ff56837ff6b89c49aa77312dd8778da` — corrects the ring-3 software INT fixture to use a DPL-3 gate.
+
+Implementation details:
+- Interrupt-gate code-segment validation is separate from ordinary far-transfer validation. Conforming code retains the caller CPL and requires DPL <= CPL; nonconforming code may enter the same or a more privileged ring, but may not transition outward.
+- The target CS selector's RPL is normalized to the resulting CPL.
+- On an inward transition, the active 32-bit TSS supplies ESPn/SSn. The SS selector is checked for non-null, present, writable data-segment semantics, with descriptor DPL and selector RPL matching the target CPL.
+- The new stack frame is staged as one contiguous byte vector and its complete range is checked before the write. The privilege-transition frame layout from low to high addresses is old SS, old ESP, EFLAGS, old CS, return EIP, and optional error code.
+- CPU SS/ESP/CS/EIP/EFLAGS are updated only after the frame write succeeds. Same-CPL interrupt delivery also uses a staged contiguous frame write.
+- Added `ring3_interrupt_gate_switches_to_tss_ring0_stack_atomically`, covering ring-3 to ring-0 gate entry and the five-word privilege frame.
+
+Important verification limits:
+- No PC/local Rust toolchain is available in this session. `cargo fmt --check`, `cargo test`, and `cargo build --release` have NOT been run; do not report this test as passing until it is executed locally.
+- This is an initial inward-transition slice, not complete x86 privilege-transition support. IRET still needs outer-privilege SS:ESP restoration and validation. Gate/task-gate semantics, all architectural fault-vector/error-code details, and descriptor-write failure atomicity still need review.
+- The test exercises a direct delivery helper call. Add end-to-end guest instruction coverage and fault-path tests before calling this complete.
+
+Next implementation order:
+1. Add IRET outer-privilege return: validate the popped CS at the destination CPL, then validate and restore SS:ESP; preflight the complete frame before mutating CPU state. Preserve same-CPL and 16-bit IRET behavior.
+2. Add tests for ring-3 entry, ring-0 IRET return to ring 3, invalid TSS SS, not-present SS, stack-boundary failure with unchanged state, and error-code frame layout.
+3. Implement paging as a real linear-to-physical translation layer. Keep CR0.PG fail-closed until a 32-bit non-PAE page-directory/page-table walker is implemented with present, R/W, U/S, CR0.WP, accessed/dirty updates, CR2 and #PF error-code propagation. Route instruction fetch and data accesses through translation; do not silently treat linear addresses as physical.
+4. Add pinned differential reference vectors and a reproducible runner. Vectors must identify source/version, input CPU state, memory, instruction bytes, expected registers/flags/memory/fault, and checksums. Keep expected results deterministic and do not use host-native execution as an oracle.
+5. Run formatting, all tests, release build, and focused guest probes on a PC when available. Until then, mark code as committed but unverified.
+
+Progress accounting remains unchanged until architectural milestones pass. The tracked baseline is 54/86 (63%); this preparatory gate implementation does not yet earn the complete task checkbox.
