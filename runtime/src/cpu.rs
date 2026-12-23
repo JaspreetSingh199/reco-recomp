@@ -6242,7 +6242,11 @@ impl Cpu {
         let mut lock_prefix = false;
         let mut address_override = !default_32_bit_code;
         let mut last_prefix: Option<u8> = None;
-        for _ in 0..8 {
+        // x86 instructions are at most 15 bytes long. Permit a full
+        // prefix train (up to 14 prefixes followed by the opcode) instead
+        // of imposing an unrelated eight-prefix implementation limit.
+        let mut opcode_found = false;
+        for _ in 0..15 {
             let byte = self.fetch_u8(mapped, cursor)?;
             match byte {
                 0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 => {
@@ -6279,8 +6283,17 @@ impl Cpu {
                     last_prefix = Some(byte);
                     cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
                 }
-                _ => break,
+                _ => {
+                    opcode_found = true;
+                    break;
+                }
             }
+        }
+        if !opcode_found {
+            return self.raise_guest_fault(
+                GuestFault::InvalidOpcode,
+                format!("instruction at {start:#010x} exceeds the 15-byte x86 limit (#UD)"),
+            );
         }
         let opcode = self.fetch_u8(mapped, cursor)?;
         if rep_prefix.is_some()
@@ -21765,6 +21778,30 @@ mod tests {
         assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x8b]);
         assert_eq!(cpu.memory.read_slice(backlink_base, 2).unwrap(), &0x30u16.to_le_bytes());
         assert_ne!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), &[0xa5; TaskState32::BYTE_LEN]);
+    }
+
+    #[test]
+    fn decoder_accepts_nine_prefixes_before_a_one_byte_opcode() {
+        // Nine prefixes plus NOP is a valid ten-byte instruction. The old
+        // eight-prefix cap incorrectly treated the ninth 66h as an opcode.
+        let mut code = vec![0x66; 9];
+        code.push(0x90);
+        let mut mapped = image(&code);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eip, 0x0040_1000 + 10);
+    }
+
+    #[test]
+    fn decoder_rejects_fifteen_prefix_bytes_without_an_opcode() {
+        let code = vec![0x66; 15];
+        let mut mapped = image(&code);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
+        assert_eq!(cpu.state.eip, 0x0040_1000);
     }
 
     #[test]
