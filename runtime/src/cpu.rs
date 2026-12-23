@@ -1419,10 +1419,10 @@ impl Cpu {
         let ss_cache = SegmentCache { selector: task.ss, descriptor: ss_descriptor, valid: true };
         self.ss = ss_cache;
 
-        let es = self.validate_incoming_data_segment(mapped, task.es, incoming_ldtr, cpl)?;
-        self.es = es;
         let ds = self.validate_incoming_data_segment(mapped, task.ds, incoming_ldtr, cpl)?;
         self.ds = ds;
+        let es = self.validate_incoming_data_segment(mapped, task.es, incoming_ldtr, cpl)?;
+        self.es = es;
         let fs = self.validate_incoming_data_segment(mapped, task.fs, incoming_ldtr, cpl)?;
         self.fs = fs;
         self.state.fs_base = if fs.valid { fs.descriptor.base } else { 0 };
