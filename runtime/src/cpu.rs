@@ -13710,6 +13710,42 @@ mod tests {
     }
 
     #[test]
+    fn far_indirect_call_and_jump_to_code_segments_keep_ordinary_semantics() {
+        for (extension, expect_call) in [(3u8, true), (5u8, false)] {
+            let pointer = 0x7fff_ee00u32;
+            let mut bytes = vec![0xff, (extension << 3) | 0x05];
+            bytes.extend_from_slice(&pointer.to_le_bytes());
+            bytes.push(0x90);
+            let mut mapped = image(&bytes);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt_base = 0x7fff_ec00;
+            cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+            cpu.memory.write_slice(
+                gdt_base + 8,
+                &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+            ).unwrap();
+            let target = mapped.entrypoint_va + 6;
+            let mut far_pointer = Vec::new();
+            far_pointer.extend_from_slice(&target.to_le_bytes());
+            far_pointer.extend_from_slice(&0x08u16.to_le_bytes());
+            cpu.memory.write_slice(pointer, &far_pointer).unwrap();
+            let old_esp = cpu.state.esp;
+            let return_eip = mapped.entrypoint_va + 6;
+
+            assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+            assert_eq!(cpu.state.eip, target);
+            assert_eq!(cpu.cs.selector, 0x08);
+            if expect_call {
+                assert_eq!(cpu.state.esp, old_esp - 8);
+                assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), return_eip);
+                assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x08);
+            } else {
+                assert_eq!(cpu.state.esp, old_esp);
+            }
+        }
+    }
+
+    #[test]
     fn valid_task_gate_switches_to_incoming_32_bit_task() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
