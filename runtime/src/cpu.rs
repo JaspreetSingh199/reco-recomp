@@ -1224,14 +1224,8 @@ impl Cpu {
             for value in [return_eip, u32::from(old_cs), old_flags, old_esp, u32::from(old_ss)] {
                 frame.extend_from_slice(&value.to_le_bytes());
             }
-            if self.memory.contains(linear, frame_bytes) {
-                // One contiguous write makes the frame atomic with respect to
-                // bounds validation; architectural state changes only after it.
-                self.memory.write_slice(linear, &frame)?;
-            } else {
-                mapped.validate_write_va(linear, frame_bytes)?;
-                mapped.write_va(linear, &frame)?;
-            }
+            // Preflight every translated page before committing any frame byte.
+            self.write_linear_bytes(mapped, linear, &frame)?;
             self.mark_descriptor_accessed(mapped, stack_address, &mut stack_descriptor)?;
             self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
             self.ss = SegmentCache { selector: new_ss_selector, descriptor: stack_descriptor, valid: true };
@@ -1249,12 +1243,7 @@ impl Cpu {
             for value in [return_eip, u32::from(old_cs), old_flags] {
                 frame.extend_from_slice(&value.to_le_bytes());
             }
-            if self.memory.contains(linear, frame_bytes) {
-                self.memory.write_slice(linear, &frame)?;
-            } else {
-                mapped.validate_write_va(linear, frame_bytes)?;
-                mapped.write_va(linear, &frame)?;
-            }
+            self.write_linear_bytes(mapped, linear, &frame)?;
             self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
             self.state.esp = new_stack_offset;
         }
@@ -2627,16 +2616,16 @@ impl Cpu {
                 "EH prolog frame at {new_frame:#010x} leaves guest stack"
             ));
         }
-        let old_fs0 = self.memory.read_u32(self.state.fs_base)?;
+        let old_fs0 = self.read_mem(mapped, self.state.fs_base, 4)?;
         if !is_tail_jump {
-            self.memory.write_u32(s0, return_address)?;
+            self.write_mem(mapped, s0, 4, return_address)?;
         }
         let handler = self.state.eax;
-        self.memory.write_u32(s0.wrapping_sub(4), u32::MAX)?;
-        self.memory.write_u32(s0.wrapping_sub(8), handler)?;
-        self.memory.write_u32(s0.wrapping_sub(12), old_fs0)?;
-        self.memory.write_u32(s0, self.state.ebp)?;
-        self.memory.write_u32(self.state.fs_base, new_frame)?;
+        self.write_mem(mapped, s0.wrapping_sub(4), 4, u32::MAX)?;
+        self.write_mem(mapped, s0.wrapping_sub(8), 4, handler)?;
+        self.write_mem(mapped, s0.wrapping_sub(12), 4, old_fs0)?;
+        self.write_mem(mapped, s0, 4, self.state.ebp)?;
+        self.write_mem(mapped, self.state.fs_base, 4, new_frame)?;
         self.state.ebp = s0;
         self.state.esp = new_frame;
         // The retail MSVCRT helper loads the CALL return address into EAX
@@ -2717,7 +2706,7 @@ impl Cpu {
             let address = argument_base
                 .checked_add(offset)
                 .ok_or("call argument address overflow")?;
-            arguments.push(self.memory.read_u32(address)?);
+            arguments.push(self.read_mem(mapped, address, 4)?);
         }
         if registration.implementation == InternalProvider::CrtSetUserMathErr {
             let handler = *arguments
@@ -3606,7 +3595,7 @@ impl Cpu {
                             .esp
                             .checked_sub(2)
                             .ok_or("guest stack underflow")?;
-                        self.memory.write_slice(address, &value.to_le_bytes())?;
+                        self.write_mem(mapped, address, 2, u32::from(value))?;
                         self.state.esp = address;
                     }
                 } else {
@@ -4759,7 +4748,7 @@ impl Cpu {
                 } else {
                     let old_ebp = self.state.ebp;
                     let linear = self.ss.check(old_ebp, 4, false, false)?;
-                    let saved_ebp = self.memory.read_u32(linear)?;
+                    let saved_ebp = self.read_mem(mapped, linear, 4)?;
                     let new_esp = old_ebp.checked_add(4).ok_or("ESP overflow")?;
                     let stack_end = self.memory.stack_base + self.memory.stack.len() as u32;
                     if new_esp < self.memory.stack_base || new_esp > stack_end {
