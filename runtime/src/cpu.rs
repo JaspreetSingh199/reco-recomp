@@ -1635,16 +1635,27 @@ impl Cpu {
                 self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
                 "current 32-bit TSS image address overflows linear address space (#TS)".to_string()
             })?;
-        if let Err(error) = self.write_linear_bytes_for_access(
-            mapped,
-            descriptor.base,
-            task.as_bytes(),
-            false,
-        ) {
-            if self.pending_guest_fault.is_none() {
+        // Save only architecturally dynamic fields, in ascending TSS
+        // offset order. Static CR3/LDT/I/O-map fields and reserved bytes are
+        // owned by the task image and must remain untouched.
+        for (offset, width) in [
+            (32usize, 4usize), // EIP
+            (36, 4),           // EFLAGS
+            (40, 4), (44, 4), (48, 4), (52, 4),
+            (56, 4), (60, 4), (64, 4), (68, 4), // GPRs
+            (72, 2), (76, 2), (80, 2), (84, 2), (88, 2), (92, 2), // segments
+        ] {
+            let address = descriptor.base.checked_add(offset as u32).ok_or_else(|| {
                 self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
+                "outgoing TSS field address overflows (#TS)".to_string()
+            })?;
+            let bytes = &task.as_bytes()[offset..offset + width];
+            if let Err(error) = self.write_linear_bytes_for_access(mapped, address, bytes, false) {
+                if self.pending_guest_fault.is_none() {
+                    self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
+                }
+                return Err(error);
             }
-            return Err(error);
         }
         Ok(())
     }
@@ -1668,7 +1679,11 @@ impl Cpu {
             present: true,
             kind: TssDescriptorKind::Busy32,
         };
-        let mut task = self.read_task_state32(mapped, descriptor)?;
+        // The processor stores only the dynamic task image. CR3, the LDT
+        // selector, and the I/O-map base are static TSS fields and must not
+        // be read-modify-written as part of an outgoing task save.
+        let mut task = TaskState32::from_slice(&[0; TaskState32::BYTE_LEN])
+            .map_err(|error| error.to_string())?;
         for (offset, value) in [
             (28, self.cr3),
             (32, saved_eip),
@@ -1691,7 +1706,6 @@ impl Cpu {
             (84, self.ds.selector),
             (88, self.fs.selector),
             (92, self.gs.selector),
-            (96, self.ldtr.selector),
         ] {
             task.set_u16(offset, selector).map_err(|error| error.to_string())?;
         }
@@ -15454,6 +15468,9 @@ mod tests {
         assert!(cpu.tr.valid);
         assert_ne!(cpu.cr0 & (1 << 3), 0);
         assert_eq!(cpu.memory.read_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
+        assert_eq!(cpu.memory.read_u32(outgoing_base + 28).unwrap(), 0xa5a5_a5a5); // Static CR3 preserved.
+        assert_eq!(cpu.memory.read_slice(outgoing_base + 96, 2).unwrap(), &[0xa5, 0xa5]); // Static LDTR preserved.
+        assert_eq!(cpu.memory.read_slice(outgoing_base + 102, 2).unwrap(), &[0xa5, 0xa5]); // I/O map base preserved.
         assert_eq!(
             u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
             0x28
