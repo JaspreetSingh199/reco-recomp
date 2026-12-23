@@ -15232,6 +15232,21 @@ mod tests {
     }
 
     #[test]
+    fn bound_register_operand_and_arpl_real_mode_raise_invalid_opcode() {
+        let mut bound_image = image(&[0x62, 0xc0]);
+        let mut bound_cpu = Cpu::new(&bound_image, 0x7fff_f000).unwrap();
+        assert!(bound_cpu.step(&mut bound_image).is_err());
+        assert_eq!(bound_cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
+        assert_eq!(bound_cpu.state.eip, 0);
+
+        let mut arpl_image = image(&[0x63, 0xc8]);
+        let mut arpl_cpu = Cpu::new(&arpl_image, 0x7fff_f000).unwrap();
+        assert!(arpl_cpu.step(&mut arpl_image).is_err());
+        assert_eq!(arpl_cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
+        assert_eq!(arpl_cpu.state.eip, 0);
+    }
+
+    #[test]
     fn arpl_raises_destination_rpl_only_when_source_is_higher() {
         let mut mapped = image(&[
             0x63, 0xc8, // ARPL AX, CX
