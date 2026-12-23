@@ -114,3 +114,14 @@ Work from the existing implementation; do not rewrite the exception subsystem wh
 - Do not modify the retail executable, ISO, game assets, saves, or Wine prefix.
 - Do not run Cargo validation before the user-authorized implementation freeze.
 - Report source implementation, local validation, differential verification, and retail gameplay as separate progress dimensions.
+
+
+## 2026-12-24 implementation update
+
+- Current branch head before this handoff update: `7d136ac435ee60079973ec89a97e876275850ffa`.
+- Implemented a focused Phase D decoder correction in `runtime/src/cpu.rs`: accept up to fourteen prefix bytes before the opcode, rather than the prior arbitrary eight-prefix limit; reject a prefix-only 15-byte sequence with typed #UD.
+- Added two regression tests: maximum-length 14-prefix + NOP execution and 15-prefix/no-opcode rejection.
+- Source commits: `4cf15370b2ae9653466c889ffe1a1c23d644ee80`, then `7d136ac435ee60079973ec89a97e876275850ffa`.
+- No tests, formatting, build, or runtime validation executed, by request. Treat the regression tests as unverified.
+- C remains open; the decoder fix does not change the C estimate. D remains open; do not increase its 93% source estimate based on this narrow correction.
+- Immediate remaining priorities: Phase C fault-injection and exception-pair tests; Phase D complete instruction-length accounting across opcode/ModR/M/SIB/displacement/immediate bytes, LOCK/REP legality audit, flag/partial-commit semantics, and 80-bit x87 representation/rounding/exceptions.

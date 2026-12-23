@@ -10697,3 +10697,17 @@ Subjective source implementation estimates only:
 - `NEXT_CHAT_PROMPT.md`: fetched pre-update at `82df351fe8a6c4d82742e13c769c079a3b2e0a65`; fetch again before any subsequent update.
 
 Guardrails: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit ends with `[skip ci]`; no CI before 2027-01-01; no formatting/build/test/runtime probe until implementation freeze.
+
+
+## 2026-12-24 — Phase C/D continuation session
+
+- Re-read the current CPU implementation on `runtime/v0-bootstrap`.
+- Phase D source change: removed the arbitrary eight-prefix decoder cap. The decoder now permits up to fourteen prefix bytes followed by the opcode, matching the 15-byte maximum instruction envelope for the prefix/opcode portion. A 15-byte prefix-only sequence raises typed #UD rather than treating another byte as an opcode.
+- Added regression coverage for a 14-prefix + NOP maximum-length instruction and a 15-prefix sequence with no opcode.
+- Commits:
+  - `4cf15370b2ae9653466c889ffe1a1c23d644ee80` — prefix decoder change.
+  - `7d136ac435ee60079973ec89a97e876275850ffa` — maximum-length prefix regression tests.
+- Validation remains deliberately deferred: no cargo fmt, cargo test, build, differential runner, or retail probe was run. The new tests are source additions only and remain unverified.
+- Phase C is not closed by this session. Exception-delivery fault-injection coverage, nested-fault precedence, descriptor/TSS partial commits, and VM86 boundary coverage remain open. Phase D remains open for operand/flag correctness, legal-prefix combinations, broader instruction coverage, and real 80-bit x87 arithmetic.
+- Keep recorded estimates unchanged until implementation is broader and reviewed: C 90% source; D 93% source. Validation remains deferred.
+
