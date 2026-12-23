@@ -1576,55 +1576,6 @@ impl Cpu {
         Ok(())
     }
 
-    fn read_task_state32(
-        &mut self,
-        mapped: &mut MappedImage,
-        descriptor: TssDescriptor,
-    ) -> Result<TaskState32, String> {
-        if !matches!(
-            descriptor.kind,
-            TssDescriptorKind::Available32 | TssDescriptorKind::Busy32
-        ) {
-            return self.raise_guest_fault(
-                GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)),
-                "task switch requires a 32-bit TSS descriptor (#TS)",
-            );
-        }
-        if !descriptor.present {
-            return self.raise_guest_fault(
-                GuestFault::SegmentNotPresent(u32::from(descriptor.selector & 0xfffc)),
-                "task state TSS is not present (#NP)",
-            );
-        }
-        if descriptor.limit < (TaskState32::BYTE_LEN - 1) as u32 {
-            return self.raise_guest_fault(
-                GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)),
-                "32-bit TSS limit does not cover the complete task image (#TS)",
-            );
-        }
-        descriptor.base.checked_add((TaskState32::BYTE_LEN - 1) as u32)
-            .ok_or_else(|| {
-                self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
-                "32-bit TSS image address overflows linear address space (#TS)".to_string()
-            })?;
-        let bytes = match self.read_linear_bytes_for_access(
-            mapped,
-            descriptor.base,
-            TaskState32::BYTE_LEN,
-            false,
-            false,
-        ) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                if self.pending_guest_fault.is_none() {
-                    self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
-                }
-                return Err(error);
-            }
-        };
-        TaskState32::from_slice(&bytes).map_err(|error| error.to_string())
-    }
-
     /// Read and decode the incoming task image after task-switch metadata
     /// has committed. A read/decode fault here belongs to the incoming task;
     /// this is intentionally not part of an all-or-nothing preflight.
