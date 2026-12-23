@@ -2074,6 +2074,8 @@ impl Cpu {
         // readability. A fault here leaves that TSS save visible but has not
         // yet changed BUSY state, TR, or CR0.TS.
         self.check_incoming_task_tss_readability32(mapped, plan.incoming_descriptor)?;
+        // CALL/interrupt backlink is written before the TR/BUSY commit point.
+        self.commit_task_switch_backlink(mapped, plan)?;
         self.commit_task_switch_busy_states(mapped, plan)?;
         self.tr = TaskRegister {
             selector: plan.incoming_descriptor.selector,
@@ -2082,7 +2084,6 @@ impl Cpu {
             valid: true,
         };
         self.cr0 |= 1 << 3; // CR0.TS: task switched.
-        self.commit_task_switch_backlink(mapped, plan)?;
         Ok(())
     }
 
