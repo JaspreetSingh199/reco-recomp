@@ -7299,6 +7299,7 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
     let mut passed = 0usize;
     let mut failed = 0usize;
     let mut saw_version = false;
+    let mut seen_ids = BTreeMap::new();
     for (line_index, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -7320,6 +7321,12 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
             ));
         }
         let id = fields[0].trim();
+        if id.is_empty() {
+            return Err(format!("differential vector line {} has an empty id", line_index + 1));
+        }
+        if seen_ids.insert(id.to_owned(), line_index + 1).is_some() {
+            return Err(format!("differential vector line {} repeats vector id {id:?}", line_index + 1));
+        }
         let code = decode_reference_bytes(fields[1], id)?;
         if code.len() > 0x1000 {
             return Err(format!("vector {id}: instruction payload exceeds synthetic text page"));
@@ -7359,6 +7366,9 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
         } else {
             let vector = fields[23].trim().parse::<u8>()
                 .map_err(|error| format!("vector {id}: invalid fault vector: {error}"))?;
+            if vector > 31 {
+                return Err(format!("vector {id}: expected architectural exception vector 0..=31"));
+            }
             let error_code = if fields[24].trim() == "-" {
                 None
             } else {
@@ -7453,6 +7463,14 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
 #[cfg(test)]
 mod differential_tests {
     use super::run_differential_vectors_text;
+
+    #[test]
+    fn reference_runner_rejects_duplicate_vector_ids() {
+        let vectors = include_str!("../tests/reference_vectors.tsv");
+        let first = vectors.lines().find(|line| line.starts_with("mov-eax-imm32|")).unwrap();
+        let duplicated = format!("{vectors}\n{first}\n");
+        assert!(run_differential_vectors_text(&duplicated).unwrap_err().contains("repeats vector id"));
+    }
 
     #[test]
     fn pinned_reference_vectors_match_guest_cpu() {
