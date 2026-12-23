@@ -7401,7 +7401,7 @@ mod differential_tests {
     #[test]
     fn pinned_reference_vectors_match_guest_cpu() {
         let vectors = include_str!("../tests/reference_vectors.tsv");
-        assert_eq!(run_differential_vectors_text(vectors).unwrap(), (6, 0));
+        assert_eq!(run_differential_vectors_text(vectors).unwrap(), (8, 0));
     }
 }
 
