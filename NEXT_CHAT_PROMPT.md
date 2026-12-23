@@ -9866,3 +9866,27 @@ Additional source-only commits:
 The new tests are source-only and unexecuted. Keep the implementation/validation percentages separate. Continue the final Phase A fault-ordering audit alongside Phase B final paging-walker review. Preserve branch `runtime/v0-bootstrap`, no `main`, no reset/rebase/force-push, no CI before 2027-01-01, and `[skip ci]` on every commit.
 
 - `7385987b464838d9c2a118734184f19f47611476` — Phase B documentation audit: corrected stale `paging.rs` comments that said PSE large pages were unsupported. The implementation already supports 4 MiB PSE pages; the docs now accurately describe both 4 KiB and 4 MiB paths. No runtime behavior changed.
+
+
+## Parallel Phase A/B continuation — NT-IRET descriptor-fetch fault and PSE A/D semantics — 2026-12-23
+
+New source-only regressions:
+
+- `c23c94642d11cc399a9a1e7c54702a528a78086b` — Phase A: `nt_iret_backlink_descriptor_page_fault_precedes_outgoing_tss_save`.
+  - Runs the real NT-IRET path with the backlink selector present in the current TSS, but places the GDT descriptor page on an absent linear page.
+  - Confirms descriptor lookup raises a non-present supervisor #PF at CR2=0x8030 before outgoing TSS state is saved, and before TR/CPU/CR0.TS mutation.
+  - Complements the prior missing-backlink-page test: one covers the backlink selector read, this one covers the subsequent descriptor fetch.
+
+- `2488ce9ae844587c38820873f6107b6f35cc8e19` — Phase B: `pse_large_page_sets_accessed_but_not_dirty_on_protection_fault`.
+  - Confirms a denied supervisor write to a read-only 4 MiB PSE page sets PDE.A but not PDE.D.
+  - Then disables CR0.WP and confirms the supervisor write succeeds and PDE.D becomes set.
+  - Adds large-page A/D fault-ordering coverage complementary to the existing 4 KiB PDE/PTE case.
+
+### Current source-level estimates
+
+- Phase A: **96%** — now covers NT-IRET faulting while reading the backlink and while fetching its GDT descriptor, both before outgoing save. Remaining: final review of mixed-width nested return and task-state commit boundaries.
+- Phase B: **100%** — adds explicit 4 MiB PSE A/D semantics on permission failure and successful supervisor write; all listed B1-B7 implementation areas have targeted source coverage.
+- Combined A+B: **98%** (equal-weight rounded).
+- Validation: **0% / not started**. These tests remain uncompiled and unexecuted; do not describe them as passing.
+
+No Cargo commands or CI were run. Continue alternating bounded Phase A and Phase B audits, preserve `runtime/v0-bootstrap`, do not touch `main`, do not reset/rebase/force-push, and keep `[skip ci]` on every commit.
