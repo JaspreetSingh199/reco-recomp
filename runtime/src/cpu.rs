@@ -1292,8 +1292,11 @@ impl Cpu {
         } else {
             let frame_words = 3 + if error_code.is_some() { 1 } else { 0 };
             let frame_bytes = frame_words.checked_mul(4).ok_or("interrupt frame size overflow")?;
-            let new_stack_offset = old_esp.checked_sub(u32::try_from(frame_bytes).map_err(|_| "interrupt frame too large")?)
-                .ok_or("interrupt stack underflow (#SS)")?;
+            let new_stack_esp = self.adjusted_stack_pointer(
+                old_esp,
+                -i64::try_from(frame_bytes).map_err(|_| "interrupt frame too large")?,
+            )?;
+            let new_stack_offset = self.stack_offset_for_esp(new_stack_esp);
             let linear = self.ss.check(new_stack_offset, frame_bytes, true, false)?;
             let mut frame = Vec::with_capacity(frame_bytes);
             if let Some(code) = error_code {
@@ -1304,7 +1307,7 @@ impl Cpu {
             }
             self.write_linear_bytes(mapped, linear, &frame)?;
             self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
-            self.state.esp = new_stack_offset;
+            self.state.esp = new_stack_esp;
         }
         self.cs = SegmentCache { selector: target_selector, descriptor: code_descriptor, valid: true };
         self.state.eip = target;
@@ -4425,7 +4428,7 @@ impl Cpu {
                 if operand_override {
                     let old_cpl = (self.cs.selector & 3) as u8;
                     let old_esp = self.state.esp;
-                    let frame_linear = self.ss.check(old_esp, 6, false, false)?;
+                    let frame_linear = self.ss.check(self.stack_offset_for_esp(old_esp), 6, false, false)?;
                     let return_eip = self.read_mem(mapped, frame_linear, 2)? as u16;
                     let selector = self.read_mem(mapped, frame_linear + 2, 2)? as u16;
                     let flags = self.read_mem(mapped, frame_linear + 4, 2)?;
@@ -4457,7 +4460,7 @@ impl Cpu {
                     };
                     let target = target_cs.check(u32::from(return_eip), 1, false, true)?;
                     let outer_stack = if new_cpl > old_cpl {
-                        let outer_linear = self.ss.check(old_esp, 10, false, false)?;
+                        let outer_linear = self.ss.check(self.stack_offset_for_esp(old_esp), 10, false, false)?;
                         let new_sp = self.read_mem(mapped, outer_linear + 6, 2)? as u16;
                         // A 16-bit IRET pops SP, not the full ESP register.
                         let new_esp = (old_esp & 0xffff_0000) | u32::from(new_sp);
@@ -4504,7 +4507,7 @@ impl Cpu {
                         self.ss = stack;
                         self.state.esp = new_esp;
                     } else {
-                        self.state.esp = old_esp.checked_add(6).ok_or("16-bit IRET stack pointer overflow")?;
+                        self.state.esp = Self::adjusted_stack_pointer_for_segment(self.ss, old_esp, 6)?;
                     }
                     self.state.eflags = self.restore_iret_flags(flags, true, old_cpl);
                     self.state.eip = target;
@@ -4512,7 +4515,7 @@ impl Cpu {
                     // Read the complete candidate frame without changing ESP.
                     // An outer-privilege return has two additional stack slots.
                     let old_esp = self.state.esp;
-                    let frame_linear = self.ss.check(old_esp, 12, false, false)?;
+                    let frame_linear = self.ss.check(self.stack_offset_for_esp(old_esp), 12, false, false)?;
                     let return_eip = self.read_mem(mapped, frame_linear, 4)?;
                     let selector = self.read_mem(mapped, frame_linear + 4, 4)? as u16;
                     let flags = self.read_mem(mapped, frame_linear + 8, 4)?;
@@ -4545,7 +4548,7 @@ impl Cpu {
                     };
                     let target = target_cs.check(return_eip, 1, false, true)?;
                     let outer_stack = if new_cpl > old_cpl {
-                        let outer_linear = self.ss.check(old_esp, 20, false, false)?;
+                        let outer_linear = self.ss.check(self.stack_offset_for_esp(old_esp), 20, false, false)?;
                         let new_esp = self.read_mem(mapped, outer_linear + 12, 4)?;
                         let new_ss_selector = self.read_mem(mapped, outer_linear + 16, 4)? as u16;
                         if new_ss_selector & 0xfffc == 0 {
@@ -4590,7 +4593,7 @@ impl Cpu {
                         self.ss = stack;
                         self.state.esp = new_esp;
                     } else {
-                        self.state.esp = old_esp.checked_add(12).ok_or("IRET stack pointer overflow")?;
+                        self.state.esp = Self::adjusted_stack_pointer_for_segment(self.ss, old_esp, 12)?;
                     }
                     self.state.eflags = self.restore_iret_flags(flags, false, old_cpl);
                     self.state.eip = target;
@@ -4986,7 +4989,7 @@ impl Cpu {
                     self.write_reg16(5, value);
                 } else {
                     let old_ebp = self.state.ebp;
-                    let linear = self.ss.check(old_ebp, 4, false, false)?;
+                    let linear = self.ss.check(self.stack_offset_for_esp(old_ebp), 4, false, false)?;
                     let saved_ebp = self.read_mem(mapped, linear, 4)?;
                     let new_esp = old_ebp.checked_add(4).ok_or("ESP overflow")?;
                     // LEAVE derives ESP from EBP; the SS access above validates
