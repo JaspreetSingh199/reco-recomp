@@ -3,6 +3,8 @@
 //! This module owns descriptor-shape validation shared by LTR and the
 //! forthcoming hardware task-switch path. It does not perform a task switch.
 
+const TSS32_BYTE_LEN: usize = 104;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TaskGateDescriptor {
     pub selector: u16,
@@ -80,11 +82,11 @@ impl TssDescriptor {
 /// saving a task does not accidentally rewrite implementation-defined fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TaskState32 {
-    bytes: [u8; Self::BYTE_LEN],
+    bytes: [u8; TSS32_BYTE_LEN],
 }
 
 impl TaskState32 {
-    pub(crate) const BYTE_LEN: usize = 104;
+    pub(crate) const BYTE_LEN: usize = TSS32_BYTE_LEN;
 
     pub(crate) fn from_slice(bytes: &[u8]) -> Result<Self, &'static str> {
         if bytes.len() < Self::BYTE_LEN {
