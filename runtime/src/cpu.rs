@@ -9,7 +9,7 @@ use super::{
         CRT_ARGV_GUEST_ADDRESS, CRT_CMDLINE_GUEST_ADDRESS, CRT_COMMODE_GUEST_ADDRESS,
         CRT_ENV_GUEST_ADDRESS, CRT_FMODE_GUEST_ADDRESS, CRT_WCMDLINE_GUEST_ADDRESS,
     },
-    image::MappedImage,
+    image::{MappedImage, MappedSection},
     paging::{self, PageAccess, PagingContext, PhysicalMemory},
     Pe,
 };
@@ -7090,6 +7090,145 @@ impl Cpu {
 
     pub fn read_guest_u32(&self, address: u32) -> Result<u32, String> {
         self.memory.read_u32(address)
+    }
+}
+
+/// Run pinned, one-instruction CPU-state reference vectors from a pipe-delimited file.
+pub fn run_differential_vectors(path: &str) -> Result<(usize, usize), String> {
+    let text = fs::read_to_string(path)
+        .map_err(|error| format!("cannot read differential vectors {path}: {error}"))?;
+    run_differential_vectors_text(&text)
+}
+
+fn parse_reference_word(value: &str, field: &str) -> Result<u32, String> {
+    let value = value.trim().strip_prefix("0x").unwrap_or(value.trim());
+    u32::from_str_radix(value, 16)
+        .map_err(|error| format!("invalid {field} reference value {value:?}: {error}"))
+}
+
+fn decode_reference_bytes(value: &str, id: &str) -> Result<Vec<u8>, String> {
+    let value = value.trim();
+    if value.is_empty() || value.len() % 2 != 0 {
+        return Err(format!("vector {id}: instruction hex must have a non-empty even length"));
+    }
+    (0..value.len())
+        .step_by(2)
+        .map(|offset| {
+            u8::from_str_radix(&value[offset..offset + 2], 16)
+                .map_err(|error| format!("vector {id}: invalid instruction hex: {error}"))
+        })
+        .collect()
+}
+
+fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut saw_version = false;
+    for (line_index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if !saw_version {
+            if line != "recoil-diff-v1" {
+                return Err("differential vector file must start with recoil-diff-v1".into());
+            }
+            saw_version = true;
+            continue;
+        }
+        let fields: Vec<&str> = line.split('|').collect();
+        if fields.len() != 20 {
+            return Err(format!(
+                "differential vector line {} has {} fields; expected 20",
+                line_index + 1,
+                fields.len()
+            ));
+        }
+        let id = fields[0].trim();
+        let code = decode_reference_bytes(fields[1], id)?;
+        if code.len() > 0x1000 {
+            return Err(format!("vector {id}: instruction payload exceeds synthetic text page"));
+        }
+        let mut initial = [0u32; 8];
+        let mut expected = [0u32; 8];
+        for index in 0..8 {
+            initial[index] = parse_reference_word(fields[index + 2], "initial register/flags")?;
+            expected[index] = parse_reference_word(fields[index + 10], "expected register/flags")?;
+        }
+        let eip_delta = u32::from_str_radix(fields[18].trim(), 10)
+            .map_err(|error| format!("vector {id}: invalid EIP delta: {error}"))?;
+        let esp_delta = fields[19].trim().parse::<i32>()
+            .map_err(|error| format!("vector {id}: invalid ESP delta: {error}"))?;
+        let base = 0x0040_0000u32;
+        let entry_rva = 0x1000u32;
+        let stack_top = 0x7fff_f000u32;
+        let mut bytes = vec![0; 0x2000];
+        bytes[entry_rva as usize..entry_rva as usize + code.len()].copy_from_slice(&code);
+        let mut mapped = MappedImage {
+            preferred_base: base,
+            entry_rva,
+            entrypoint_va: base + entry_rva,
+            headers_size: 0x400,
+            bytes,
+            sections: vec![MappedSection {
+                name: ".text".into(),
+                rva: entry_rva,
+                mapped_size: 0x1000,
+                readable: true,
+                writable: false,
+                executable: true,
+            }],
+            modules: Vec::new(),
+        };
+        let mut cpu = Cpu::new(&mapped, stack_top)?;
+        cpu.state.eax = initial[0];
+        cpu.state.ebx = initial[1];
+        cpu.state.ecx = initial[2];
+        cpu.state.edx = initial[3];
+        cpu.state.esi = initial[4];
+        cpu.state.edi = initial[5];
+        cpu.state.ebp = initial[6];
+        cpu.state.eflags = initial[7] | 0x2;
+        let result = cpu.step(&mut mapped);
+        let expected_esp = i64::from(stack_top) + i64::from(esp_delta);
+        let expected_eip = base + entry_rva + eip_delta;
+        let matches = result.as_ref().is_ok_and(Option::is_none)
+            && cpu.state.eax == expected[0]
+            && cpu.state.ebx == expected[1]
+            && cpu.state.ecx == expected[2]
+            && cpu.state.edx == expected[3]
+            && cpu.state.esi == expected[4]
+            && cpu.state.edi == expected[5]
+            && cpu.state.ebp == expected[6]
+            && cpu.state.eflags == (expected[7] | 0x2)
+            && i64::from(cpu.state.esp) == expected_esp
+            && cpu.state.eip == expected_eip;
+        if matches {
+            passed += 1;
+        } else {
+            failed += 1;
+            eprintln!(
+                "FAIL {id}: result={result:?}, EAX={:#010x} EBX={:#010x} ECX={:#010x} EDX={:#010x} ESI={:#010x} EDI={:#010x} EBP={:#010x} ESP={:#010x} EIP={:#010x} EFLAGS={:#010x}",
+                cpu.state.eax, cpu.state.ebx, cpu.state.ecx, cpu.state.edx,
+                cpu.state.esi, cpu.state.edi, cpu.state.ebp, cpu.state.esp,
+                cpu.state.eip, cpu.state.eflags
+            );
+        }
+    }
+    if !saw_version {
+        return Err("differential vector file is empty or missing its version header".into());
+    }
+    Ok((passed, failed))
+}
+
+#[cfg(test)]
+mod differential_tests {
+    use super::run_differential_vectors_text;
+
+    #[test]
+    fn pinned_reference_vectors_match_guest_cpu() {
+        let vectors = include_str!("../tests/reference_vectors.tsv");
+        assert_eq!(run_differential_vectors_text(vectors).unwrap(), (3, 0));
     }
 }
 
