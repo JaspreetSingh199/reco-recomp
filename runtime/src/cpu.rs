@@ -1959,7 +1959,6 @@ impl Cpu {
         };
         let task = self.read_incoming_task_state32(mapped, incoming_descriptor)?;
 
-        self.cr3 = task.cr3;
         self.state.eip = task.eip;
         self.state.eflags = Self::incoming_task_eflags(task.eflags, plan.reason) | 0x2;
         self.state.eax = task.eax;
@@ -2002,6 +2001,9 @@ impl Cpu {
         } else {
             0
         };
+        // The 80386 loads the incoming PDBR after the segment registers.
+        // Descriptor reads above therefore use the outgoing page mapping.
+        self.cr3 = task.cr3;
         Ok(())
     }
 
