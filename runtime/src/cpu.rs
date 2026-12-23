@@ -16920,6 +16920,62 @@ mod tests {
     }
 
     #[test]
+    fn nt_iret_from_32_bit_task_returns_to_busy_16_bit_backlink_task() {
+        let mut mapped = image(&[0xcf]); // IRET
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let current32 = 0x7100_0000;
+        let previous16 = 0x7200_0000;
+        for base in [gdt_base, current32, previous16] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let encode_tss = |base: u32, limit: u16, access: u8| [
+            limit as u8, (limit >> 8) as u8, base as u8, (base >> 8) as u8,
+            (base >> 16) as u8, access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x38];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0x8f, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0x8f, 0]);
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(current32, 0x67, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(previous16, 0x2b, 0x83));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+
+        let mut current_image = [0u8; TaskState32::BYTE_LEN];
+        current_image[0..2].copy_from_slice(&0x30u16.to_le_bytes());
+        cpu.memory.write_slice(current32, &current_image).unwrap();
+        let mut previous_image = [0u8; TaskState16::BYTE_LEN];
+        for (offset, value) in [
+            (14, 0x3456u16), (16, 0x0202), (18, 0x1234), (20, 0x2345),
+            (26, 0x6000), (34, 0x10), (36, 0x08), (38, 0x10),
+            (40, 0x10), (42, 0),
+        ] {
+            previous_image[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        cpu.memory.write_slice(previous16, &previous_image).unwrap();
+
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: current32, limit: 0x67,
+            kind: TssDescriptorKind::Busy32, valid: true,
+        };
+        cpu.state.eflags |= 1 << 14;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy16);
+        assert_eq!(cpu.state.eip, 0x3456);
+        assert_eq!(cpu.state.eax, 0x1234);
+        assert_eq!(cpu.state.ecx, 0x2345);
+        assert_eq!(cpu.state.esp, 0x6000);
+        assert_eq!(cpu.fs.selector, 0);
+        assert_eq!(cpu.gs.selector, 0);
+        assert_eq!(cpu.memory.read_u32(current32 + 32).unwrap(), mapped.entrypoint_va + 1);
+        assert_eq!(cpu.memory.read_u32(current32 + 36).unwrap() & (1 << 14), 0);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x89]);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x83]);
+    }
+
+    #[test]
     fn task_switch_outgoing_commit_writes_the_staged_post_instruction_state() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
