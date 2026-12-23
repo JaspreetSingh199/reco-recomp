@@ -4240,7 +4240,7 @@ impl Cpu {
                             let divisor_raw = self.read_rm8(mapped, &rm, fs_override)?;
                             if divisor_raw == 0 {
                                 self.pending_guest_fault = Some(GuestFault::DivideError);
-                                    return Err(format!("divide error at {start:#010x}"));
+                                return Err(format!("divide error at {start:#010x}"));
                             }
                             let dividend = self.state.eax as u16;
                             if extension == 6 {
@@ -4271,7 +4271,7 @@ impl Cpu {
                             let divisor_raw = self.read_rm16(mapped, &rm, fs_override)?;
                             if divisor_raw == 0 {
                                 self.pending_guest_fault = Some(GuestFault::DivideError);
-                                    return Err(format!("divide error at {start:#010x}"));
+                                return Err(format!("divide error at {start:#010x}"));
                             }
                             let dividend =
                                 (u32::from(self.state.edx as u16) << 16) | u32::from(self.state.eax as u16);
@@ -4305,7 +4305,7 @@ impl Cpu {
                             let divisor = self.read_rm32(mapped, &rm, fs_override)?;
                             if divisor == 0 {
                                 self.pending_guest_fault = Some(GuestFault::DivideError);
-                                    return Err(format!("divide error at {start:#010x}"));
+                                return Err(format!("divide error at {start:#010x}"));
                             }
                             let dividend =
                                 (u64::from(self.state.edx) << 32) | u64::from(self.state.eax);
