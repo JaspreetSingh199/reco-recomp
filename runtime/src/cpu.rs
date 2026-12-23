@@ -1191,7 +1191,6 @@ impl Cpu {
         incoming_ldtr: LocalDescriptorTableRegister,
         invalid_fault: GuestFault,
     ) -> Result<(SegmentDescriptor, u32), String> {
-        let error_code = u32::from(selector & 0xfffc);
         if selector & 0xfffc == 0 {
             return self.raise_guest_fault(
                 invalid_fault,
@@ -1303,14 +1302,14 @@ impl Cpu {
             let error_code = u32::from(ldtr_selector & 0xfffc);
             if ldtr_selector & 4 != 0 {
                 return self.raise_guest_fault(
-                    invalid_fault,
+                    GuestFault::InvalidTss(error_code),
                     "incoming LDTR selector must reference the GDT (#TS)",
                 );
             }
             let offset = u32::from(ldtr_selector & 0xfff8);
             if offset.checked_add(7).is_none_or(|end| end > u32::from(self.gdtr.limit)) {
                 return self.raise_guest_fault(
-                    invalid_fault,
+                    GuestFault::InvalidTss(error_code),
                     "incoming LDTR selector exceeds GDTR limit (#TS)",
                 );
             }
@@ -1318,14 +1317,14 @@ impl Cpu {
                 Ok(value) => value,
                 Err(error) => {
                     if self.pending_guest_fault.is_none() {
-                        self.pending_guest_fault = Some(invalid_fault);
+                        self.pending_guest_fault = Some(GuestFault::InvalidTss(error_code));
                     }
                     return Err(error);
                 }
             };
             if descriptor.is_code_or_data() || descriptor.access & 0x0f != 0x02 {
                 return self.raise_guest_fault(
-                    invalid_fault,
+                    GuestFault::InvalidTss(error_code),
                     "incoming LDTR does not reference an LDT descriptor (#TS)",
                 );
             }
