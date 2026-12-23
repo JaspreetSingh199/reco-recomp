@@ -7982,11 +7982,9 @@ impl Cpu {
                 } else {
                     self.push_mapped(mapped, old_frame)?;
                 }
-                let frame_temp = if operand_override {
-                    self.state.esp as u16 as u32
-                } else {
-                    self.state.esp
-                };
+                // ENTER's frame temporary follows the SS stack-address
+                // size, while the saved frame register follows operand size.
+                let frame_temp = self.stack_offset_for_esp(self.state.esp);
                 if nesting != 0 {
                     let mut chain = old_frame;
                     for _ in 1..nesting {
@@ -15271,7 +15269,8 @@ mod tests {
         assert_eq!(cpu.state.ebp, 0x1234_5678);
         assert_eq!(cpu.state.esp, original_esp);
 
-        // Seed the 16-bit frame chain one word below the old BP.
+        // Exercise 16-bit stack-address wrapping for the 16-bit frame.
+        cpu.ss.descriptor.flags &= !0x04;
         cpu.write_reg16(5, 0x7f00);
         cpu.memory.write_slice(0x7efe, &0x2222u16.to_le_bytes()).unwrap();
         let before = cpu.state.esp;
