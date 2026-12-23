@@ -22761,6 +22761,41 @@ mod tests {
     }
 
     #[test]
+    fn pending_external_interrupt_pushes_ext_bit_in_delivery_fault_error_code() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 13 * 8 + 7 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = mapped.entrypoint_va;
+        let make_gate = |reserved: u8| [
+            handler as u8, (handler >> 8) as u8, 0x08, 0,
+            reserved, 0x8e, (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        // Vector 3 has a malformed reserved byte and raises #GP(3*8+2).
+        // Vector 13 is a valid gate that receives the resulting exception.
+        cpu.memory.write_slice(idt_base + 3 * 8, &make_gate(1)).unwrap();
+        cpu.memory.write_slice(idt_base + 13 * 8, &make_gate(0)).unwrap();
+        cpu.state.eflags |= 1 << 9;
+        let return_eip = cpu.state.eip;
+        let old_esp = cpu.state.esp;
+        cpu.request_external_interrupt(3).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.state.esp, old_esp - 16);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), (3 << 3) | 2 | 1);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), return_eip);
+        assert_eq!(cpu.pending_external_interrupt, None);
+        assert_eq!(cpu.pending_guest_fault, None);
+    }
+
+    #[test]
     fn external_interrupt_delivery_sets_ext_on_selector_errors_but_not_page_faults() {
         let mut mapped = image(&[0x90]);
         let return_eip = mapped.entrypoint_va;
