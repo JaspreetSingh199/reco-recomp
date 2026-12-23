@@ -9203,3 +9203,53 @@ Continued implementation work without running Cargo, as explicitly requested. Th
 ### Validation workflow and guardrails
 
 Do not run Cargo formatting, compilation, tests, or release builds yet. The user will use free DeepSeek to run Cargo once implementation is complete and report issues until its budget runs out. Do not trigger CI before 2027-01-01. Keep progress at **54/86 (63%)** until implementation is complete and the later validation pass supplies evidence. Work only on `runtime/v0-bootstrap`; never touch `main`; preserve local changes/stashes; no reset/rebase/force-push; every commit message ends with `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+
+## 16-bit TSS LTR and privilege-stack integration groundwork — 2026-12-23
+
+Continued 16-bit TSS support without running Cargo, per the user's explicit validation plan.
+
+### CPU integration groundwork
+
+- Added the active TSS descriptor kind to the cached Task Register state. Existing 32-bit fixtures default/explicitly use Busy32; LTR now records Busy16 or Busy32 as appropriate.
+- Extended `LTR` to accept available 16-bit TSS descriptors (type 1), set their BUSY type to 3, and cache the active TR kind. Existing 32-bit behavior remains type 9 → type 11.
+- `tss_privilege_stack` now reads SPn/SSn from an active busy 16-bit TSS (offset pairs 2/4, 6/8, 10/12) and continues to read ESPn/SSn from a busy 32-bit TSS. 16-bit SP values are zero-extended into the runtime's stack-pointer representation. Missing fields and read failures become #TS(selector).
+- The existing outgoing save path is still 32-bit only. It now explicitly rejects a Busy16 active TR with #TS rather than misinterpreting the 44-byte TSS as a 104-byte image or corrupting it.
+- Generalized descriptor BUSY transitions and incoming/outgoing BUSY commit helpers to preserve 16-bit versus 32-bit descriptor width.
+
+### Regression coverage added (not executed)
+
+- 16-bit TSS raw layout/decode and static-field preservation.
+- 16-bit SPn/SSn privilege-stack pair read/write.
+- LTR loading of an available 16-bit TSS and marking it busy.
+- Active 16-bit TR privilege-stack reads and limit fault.
+- 32-bit save rejection for a Busy16 TR without memory mutation.
+- 16-bit descriptor BUSY transition available↔busy while preserving type width.
+
+### Commits since previous handoff
+
+- `082aa0394a865fb5f8a50b706f58b0f75745c20b` — defines default descriptor-kind state for the active TR.
+- `20ddfb8cf44c733aff3742b742ef60f4d0d5cc49` — tracks TR width and reads privilege stack pairs from 16-bit TSS.
+- `d7afe4fd030e10f1daa11956d6a52d664fa7b69a` — tests active 16-bit TSS stack reads and typed limit faults.
+- `fa98d6508230f57de62fba48216745236118ab43` — LTR accepts available 16-bit TSS descriptors and sets Busy16.
+- `9bb4d32b3eef0a53d65cafe8865459f09009ec57` — documents 16-bit LTR and stack support.
+- `8c28aadf10d40e9df5ffc48c51c46d394efebd58` — rejects 32-bit outgoing save from active Busy16 TR rather than corrupting it.
+- `35c25812f3ca9b5836317c8781fec2cb1981661a` — requires Busy16 for active 16-bit stack reads.
+- `b7a0b7f451c679697378b0e790fc043dcb0090ed` — README scope clarification.
+
+### Current source fingerprints
+
+- `runtime/src/cpu.rs`: `9de2a25efbd44e2e5c19c55d6c04d206da97ae0e` (787751 bytes; 17217 lines).
+- `runtime/src/task.rs`: `1d80539e1117e211ded94f5b7bccc841fd56f886`.
+- `runtime/README.md`: `2ff551bc32b9d456da31ce91f164d9606b3ec271`.
+- `NEXT_CHAT_PROMPT.md` before this append: `fb0f5ebf492f8a52787d48eab6c88974c9006dd7`.
+- Combined CPU/task source test-name scan: 304 tests; duplicate names: none. Text scan only; no compilation/test execution.
+
+### Important remaining 16-bit task-switch work
+
+This is **not full 16-bit task switching**. The runtime can load a 16-bit TR with LTR and use its SPn/SSn pairs for privilege stack transitions, but task-switch execution is still 32-bit only. A 16-bit active task is explicitly rejected by the 32-bit outgoing-save path. To complete this feature, introduce a generic task-switch plan with 16/32-bit outgoing-state variants, implement 16-bit dynamic-only outgoing saves and partial incoming 16-bit loads, then route task gates, far CALL/JMP, and NT IRET through mixed-width switching. Preserve BUSY/backlink/NT effects and test 16→32 and 32→16 transitions.
+
+### Workflow
+
+No Cargo formatting, compilation, tests, or release build until all implementation code is in place; user will run DeepSeek/Cargo afterward. No CI before 2027-01-01. Progress remains **54/86 (63%)**. Only `runtime/v0-bootstrap`; never modify `main`; preserve local work/stashes; no reset/rebase/force-push; all commit messages end `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
