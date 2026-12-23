@@ -1576,9 +1576,9 @@ impl Cpu {
         Ok(())
     }
 
-    /// Read and decode the incoming task image after task-switch metadata
-    /// has committed. A read/decode fault here belongs to the incoming task;
-    /// this is intentionally not part of an all-or-nothing preflight.
+    /// Read incoming dynamic TSS fields after metadata commit, applying each
+    /// successful register/selector load immediately. A later field fault is
+    /// delivered in the partially loaded incoming task context.
     fn read_incoming_tss_field32(
         &mut self,
         mapped: &mut MappedImage,
