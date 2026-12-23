@@ -4199,15 +4199,20 @@ impl Cpu {
                     } else {
                         None
                     };
+                    let outer_stack = if let Some((new_esp, stack, stack_address, mut stack_descriptor)) = outer_stack {
+                        self.mark_descriptor_accessed(mapped, stack_address, &mut stack_descriptor)?;
+                        Some((new_esp, SegmentCache { descriptor: stack_descriptor, ..stack }))
+                    } else {
+                        None
+                    };
                     self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
                     self.cs = SegmentCache {
                         selector: target_cs.selector,
                         descriptor: code_descriptor,
                         valid: true,
                     };
-                    if let Some((new_esp, stack, stack_address, mut stack_descriptor)) = outer_stack {
-                        self.mark_descriptor_accessed(mapped, stack_address, &mut stack_descriptor)?;
-                        self.ss = SegmentCache { descriptor: stack_descriptor, ..stack };
+                    if let Some((new_esp, stack)) = outer_stack {
+                        self.ss = stack;
                         self.state.esp = new_esp;
                     } else {
                         self.state.esp = old_esp.checked_add(12).ok_or("IRET stack pointer overflow")?;
