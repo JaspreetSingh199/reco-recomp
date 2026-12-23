@@ -11319,7 +11319,7 @@ mod tests {
 
     #[test]
     fn privilege_interrupt_switch_preserves_upper_esp_for_16_bit_ring0_stack() {
-        let mut mapped = image(&[0x90]);
+        let mut mapped = image(&[0xcf]); // handler: iret
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x27 };
         cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
