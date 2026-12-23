@@ -10213,3 +10213,47 @@ These tests are source-only and have not been compiled or executed. The SHLD/SHR
 - Phase F remains unproven: no fresh retail main-menu/gameplay execution.
 
 Validation remains deferred / 0% under the user's implementation-first instruction. No rustfmt, Cargo check/test/build, runtime probe, QEMU/Bochs execution, or CI was run. All changes remain on `runtime/v0-bootstrap`; `main` untouched; no reset/rebase/force-push; every commit message ends in `[skip ci]`; CI prohibition before 2027-01-01 remains active.
+
+
+## Continued implementation push — ENTER, BOUND/#BR, ARPL and opcode cleanup — 2026-12-23
+
+The current chat continued implementation on `runtime/v0-bootstrap` and reread this handoff before editing.
+
+### Phase D — ENTER and frame construction
+
+- `6aa2d03d03e85050560d20a193d6dee066aef921` — implements ENTER (`C8 iw ib`) with operand-size-selected BP/EBP pushes, nesting-level masking, frame-chain copies, frame-temporary push and local allocation. It uses the existing SS segment validation and paging-aware stack/memory helpers.
+- `66fbc872fb2c308ee8fb818fbe8a2478c2434b22` — corrects the 16-bit nested-frame regression's seeded frame-chain location.
+- `c17caf67f683a05beaa857b60c8c1fc4d2941c2e` — corrects ENTER's frame temporary to follow SS stack-address size, independently of operand size.
+- The regression `enter_leave_support_16_and_32_bit_frames_and_nesting` covers 32-bit ENTER/LEAVE, 16-bit nested ENTER/LEAVE and stack/frame restoration. It remains unexecuted.
+
+### Phase C/D — BOUND and typed #BR
+
+- `91fd4c720ab44753c3abd070cd9f17242342f752` — adds `GuestFault::BoundRange` with vector 5 (#BR), no error code and benign fault classification. Implements BOUND (`62`) for signed 16-bit and 32-bit bounds pairs. Register-direct operands raise #UD; out-of-range values raise typed #BR while preserving the faulting EIP.
+- `551d9fb60fce190bd9e1fa61c038f4e7abea8803` — fixes the regression's disp32 encodings and ARPL ModRM operand ordering.
+- `34e2ac42af869f7639fc06afaf4cbc526bcb77c8` — adds #BR vector/error-code/classification assertions to the guest-fault matrix.
+- `9afe9dc0bacfdb1314ccfdbd0f1d341b00015582` — adds #UD regressions for register-direct BOUND and ARPL outside protected non-VM86 mode.
+
+### Phase D — ARPL and decoder cleanup
+
+- `91fd4c720ab44753c3abd070cd9f17242342f752` — implements ARPL (`63`) for protected non-VM86 mode. It raises destination RPL only when source RPL is greater, updates ZF accordingly, and uses the paging-aware read/write path.
+- The same source cleanup removes a duplicate MOVZX/MOVSX opcode arm in the two-byte dispatch. The earlier arm already handles the complete `B6/B7/BE/BF` family; the later copy was unreachable duplicate source and added no distinct semantics.
+- `76bfa18db9d268695c810f774a5d317f66264302` — updates `runtime/README.md` to record BOUND/#BR, ARPL and ENTER support.
+
+### Scope / validation notes
+
+- ENTER's local allocation and nested frame operations are source implemented; fault atomicity across a multi-push frame is not claimed. A fault may expose architecturally earlier committed stack writes, and that partial-commit matrix still needs reference validation.
+- BOUND uses signed comparisons and validates the complete two-element memory range before reading its lower/upper elements. #BR is modeled as a benign guest fault with no error code.
+- ARPL is gated to protected mode outside VM86; it does not attempt to emulate real-mode ARPL.
+- The runtime still does not claim complete 80386 coverage. LOCK atomicity, x87, interrupt inhibition after STI/POP SS/LSS, asynchronous external interrupt delivery, and additional instruction families remain open.
+- New regressions remain source-only/uncompiled/unexecuted. No rustfmt, Cargo check/test/build, runtime probe, QEMU/Bochs execution, or CI was run.
+
+### Status
+
+- A/B: 100% source implementation/targeted coverage, unvalidated.
+- C: #BR added to typed fault delivery; full exception-entry fault precedence and partial-commit audit remains incomplete.
+- D: ENTER, BOUND and ARPL added; instruction-set completeness remains open.
+- E: not performed; requires independent QEMU/Bochs execution.
+- F: not demonstrated; requires a fresh retail run through accepted menu/gameplay evidence.
+- Validation remains deferred / 0%.
+
+All existing guardrails remain active: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit ends with `[skip ci]`; no CI before 2027-01-01; retail executable/assets/saves and Wine prefix remain read-only.
