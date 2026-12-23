@@ -16180,6 +16180,81 @@ mod tests {
     }
 
     #[test]
+    fn 16_bit_iret_returns_to_outer_privilege_and_restores_sp_ss() {
+        let mut mapped = image(&[0x66, 0xcf]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x27 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec10, &[0xff,0xff,0,0,0,0x92,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec18, &[0xff,0xff,0,0,0,0xfa,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec20, &[0xff,0xff,0,0,0,0xf2,0x0f,0]).unwrap();
+        let frame = 0x7fff_ee00;
+        let target = mapped.entrypoint_va + 1;
+        let mut bytes = Vec::new();
+        for value in [target as u16, 0x1bu16, 0x0202u16, 0x1234u16, 0x23u16] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        cpu.memory.write_slice(frame, &bytes).unwrap();
+        cpu.state.esp = frame;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, u32::from(target as u16));
+        assert_eq!(cpu.cs.selector, 0x1b);
+        assert_eq!(cpu.ss.selector, 0x23);
+        assert_eq!(cpu.state.esp, (frame & 0xffff_0000) | 0x1234);
+        assert_eq!(cpu.current_cpl(), 3);
+    }
+
+    #[test]
+    fn lss_loads_stack_selector_and_enables_interrupt_shadow() {
+        let mut mapped = image(&[0x0f, 0xb2, 0x05, 0x00, 0xe0, 0xfe, 0x7f]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x17 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec10, &[0xff,0xff,0,0,0,0x92,0xcf,0]).unwrap();
+        cpu.memory.write_u32(0x7fff_ee00, 0x1234_5678).unwrap();
+        cpu.memory.write_slice(0x7fff_ee04, &0x10u16.to_le_bytes()).unwrap();
+        cpu.state.eax = 0xdead_beef;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.ss.selector, 0x10);
+        assert_eq!(cpu.interrupt_shadow, 1);
+    }
+
+    #[test]
+    fn lfs_and_lgs_load_far_data_pointers() {
+        let mut mapped = image(&[
+            0x0f, 0xb4, 0x05, 0x00, 0xe0, 0xfe, 0x7f,
+            0x0f, 0xb5, 0x1d, 0x10, 0xe0, 0xfe, 0x7f,
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x17 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec10, &[0xff,0xff,0,0,0,0x92,0xcf,0]).unwrap();
+        for (address, offset) in [(0x7fff_ee00, 0x1111_2222u32), (0x7fff_ee10, 0x3333_4444u32)] {
+            cpu.memory.write_u32(address, offset).unwrap();
+            cpu.memory.write_slice(address + 4, &0x10u16.to_le_bytes()).unwrap();
+        }
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1111_2222);
+        assert_eq!(cpu.fs.selector, 0x10);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.ebx, 0x3333_4444);
+        assert_eq!(cpu.gs.selector, 0x10);
+    }
+
+    #[test]
+    fn lss_register_operand_raises_ud_without_mutating_destination() {
+        let mut mapped = image(&[0x0f, 0xb2, 0xc0]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_5678;
+        let old_ss = cpu.ss;
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.ss, old_ss);
+    }
+
+    #[test]
     fn movzx_and_movsx_extend_byte_operands_to_dword() {
         let mut mapped = image(&[0x0f, 0xb6, 0xc1, 0x0f, 0xbe, 0xd1]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
