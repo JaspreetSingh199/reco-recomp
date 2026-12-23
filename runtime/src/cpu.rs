@@ -11443,6 +11443,23 @@ mod tests {
     }
 
     #[test]
+    fn selector_table_limit_violations_raise_typed_gp() {
+        let mut data_image = image(&[0x8e, 0xd8]); // mov ds, ax
+        let mut data_cpu = Cpu::new(&data_image, 0x7fff_f000).unwrap();
+        data_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
+        data_cpu.state.eax = 0x10;
+        assert!(data_cpu.step_inner_unchecked(&mut data_image, None).is_err());
+        assert_eq!(data_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x10)));
+
+        let mut far_image = image(&[0x9a,0x08,0x10,0x40,0x00,0x10,0x00]);
+        let mut far_cpu = Cpu::new(&far_image, 0x7fff_f000).unwrap();
+        far_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
+        assert!(far_cpu.step_inner_unchecked(&mut far_image, None).is_err());
+        assert_eq!(far_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x10)));
+        assert_eq!(far_cpu.state.esp, 0x7fff_efec);
+    }
+
+    #[test]
     fn not_present_data_segment_fault_enters_np_idt_gate() {
         let mut mapped = image(&[0x8e, 0xd8, 0x90, 0xcf]); // mov ds,ax; nop; iret
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
