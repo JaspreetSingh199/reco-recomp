@@ -6282,9 +6282,8 @@ impl Cpu {
                 }
             }
             0x90 => {
-                if fs_override {
-                    return unsupported(start, 0x64);
-                }
+                // Segment-override prefixes are ignored by instructions that
+                // do not access memory; they do not make NOP unsupported.
                 self.state.eip = next;
             }
             0x91..=0x97 => {
@@ -12763,6 +12762,14 @@ mod tests {
         assert!(error.contains("segment limit violation"));
         cpu.state.esp = 0x80;
         assert!(cpu.pop16().is_err());
+    }
+
+    #[test]
+    fn segment_override_prefix_is_ignored_by_nop() {
+        let mut mapped = image(&[0x64, 0x90]); // FS: NOP
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, 2);
     }
 
     #[test]
