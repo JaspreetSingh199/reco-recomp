@@ -15632,7 +15632,7 @@ mod tests {
 
     #[test]
     fn lgdt_register_operand_and_reserved_0f01_extensions_raise_ud() {
-        for bytes in [&[0x0f, 0x01, 0xd0][..], &[0x0f, 0x01, 0xe0][..]] {
+        for bytes in [&[0x0f, 0x01, 0xd0][..], &[0x0f, 0x01, 0xe8][..], &[0x0f, 0x01, 0xf8][..]] {
             let mut mapped = image(bytes);
             let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
             assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
