@@ -3824,7 +3824,7 @@ impl Cpu {
         operand_override: bool,
         rep_prefix: Option<u8>,
         start: u32,
-        fs_override: bool,
+        _fs_override: bool,
     ) -> Result<(), String> {
         let width = match opcode {
             0xa4 | 0xaa | 0xac | 0xae | 0xa6 => 1usize,
@@ -3869,16 +3869,16 @@ impl Cpu {
                 }
                 0xa4 | 0xa5 => {
                     let source = self.state.esi;
-                    let source_cache = match self.active_segment_override {
-                        Some(0) => self.es,
-                        Some(1) => self.cs,
-                        Some(2) => self.ss,
-                        Some(3) => self.ds,
-                        Some(4) => self.fs,
-                        Some(5) => self.gs,
-                        _ => self.ds,
+                    let (source_cache, source_is_stack) = match self.active_segment_override {
+                        Some(0) => (self.es, false),
+                        Some(1) => (self.cs, false),
+                        Some(2) => (self.ss, true),
+                        Some(3) => (self.ds, false),
+                        Some(4) => (self.fs, false),
+                        Some(5) => (self.gs, false),
+                        _ => (self.ds, false),
                     };
-                    let source_linear = self.check_segment_access(source_cache, source, width, false, false, source_cache.selector == self.ss.selector)?;
+                    let source_linear = self.check_segment_access(source_cache, source, width, false, false, source_is_stack)?;
                     let value = self.read_mem(mapped, source_linear, width)?;
                     let destination = self.state.edi;
                     let destination_linear = self.check_segment_access(self.es, destination, width, true, false, false)?;
@@ -3888,8 +3888,16 @@ impl Cpu {
                 }
                 0xac | 0xad => {
                     let source = self.state.esi;
-                    let source_cache = if fs_override { self.fs } else { self.ds };
-                    let source_linear = self.check_segment_access(source_cache, source, width, false, false, source_cache.selector == self.ss.selector)?;
+                    let (source_cache, source_is_stack) = match self.active_segment_override {
+                        Some(0) => (self.es, false),
+                        Some(1) => (self.cs, false),
+                        Some(2) => (self.ss, true),
+                        Some(3) => (self.ds, false),
+                        Some(4) => (self.fs, false),
+                        Some(5) => (self.gs, false),
+                        _ => (self.ds, false),
+                    };
+                    let source_linear = self.check_segment_access(source_cache, source, width, false, false, source_is_stack)?;
                     let value = self.read_mem(mapped, source_linear, width)?;
                     match width {
                         1 => self.state.eax = (self.state.eax & !0xff) | (value & 0xff),
@@ -3914,8 +3922,16 @@ impl Cpu {
                 }
                 0xa6 | 0xa7 => {
                     let source = self.state.esi;
-                    let source_cache = if fs_override { self.fs } else { self.ds };
-                    let source_linear = self.check_segment_access(source_cache, source, width, false, false, source_cache.selector == self.ss.selector)?;
+                    let (source_cache, source_is_stack) = match self.active_segment_override {
+                        Some(0) => (self.es, false),
+                        Some(1) => (self.cs, false),
+                        Some(2) => (self.ss, true),
+                        Some(3) => (self.ds, false),
+                        Some(4) => (self.fs, false),
+                        Some(5) => (self.gs, false),
+                        _ => (self.ds, false),
+                    };
+                    let source_linear = self.check_segment_access(source_cache, source, width, false, false, source_is_stack)?;
                     let destination = self.state.edi;
                     let destination_linear = self.check_segment_access(self.es, destination, width, false, false, false)?;
                     let lhs = self.read_mem(mapped, source_linear, width)?;
@@ -5026,7 +5042,7 @@ impl Cpu {
                     (offset, selector, next + 6)
                 };
                 let target_cache = self.resolve_code_segment(selector, mapped)?;
-                let target = target_cache.check(target_offset, 1, false, true)?;
+                let target = self.check_segment_access(target_cache, target_offset, 1, false, true, false)?;
                 if opcode == 0x9a {
                     if operand_override {
                         self.push16_mapped(mapped, self.cs.selector)?;
@@ -5050,7 +5066,7 @@ impl Cpu {
                     (offset, selector)
                 };
                 let target_cache = self.resolve_code_segment(selector, mapped)?;
-                let target = target_cache.check(target_offset, 1, false, true)?;
+                let target = self.check_segment_access(target_cache, target_offset, 1, false, true, false)?;
                 if opcode == 0xca {
                     let extra = self.fetch_u16(mapped, next)?;
                     self.adjust_esp(i32::from(extra))?;
@@ -5387,7 +5403,7 @@ impl Cpu {
             0xc3 => {
                 if operand_override {
                     let return_ip = self.pop16_mapped(mapped)?;
-                    let target = self.cs.check(u32::from(return_ip), 1, false, true)?;
+                    let target = self.check_segment_access(self.cs, u32::from(return_ip), 1, false, true, false)?;
                     let esp_before = self.state.esp.wrapping_sub(2);
                     self.state.eip = target;
                     self.trace_control_transfer("ret16", start, target, esp_before, self.state.esp, None, Some(target));
@@ -5431,7 +5447,7 @@ impl Cpu {
                 if operand_override {
                     let return_ip = self.pop16_mapped(mapped)?;
                     self.adjust_esp(i32::from(pop_bytes))?;
-                    let target = self.cs.check(u32::from(return_ip), 1, false, true)?;
+                    let target = self.check_segment_access(self.cs, u32::from(return_ip), 1, false, true, false)?;
                     self.state.eip = target;
                 } else {
                 let esp_before = self.state.esp;
