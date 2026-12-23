@@ -7316,6 +7316,9 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
         let esp_delta = fields[19].trim().parse::<i32>()
             .map_err(|error| format!("vector {id}: invalid ESP delta: {error}"))?;
         let memory = if fields[20].trim() == "-" {
+            if fields[21].trim() != "-" || fields[22].trim() != "-" {
+                return Err(format!("vector {id}: memory before/after values require a memory address"));
+            }
             None
         } else {
             Some((
@@ -7366,7 +7369,13 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
             modules: Vec::new(),
         };
         let mut cpu = Cpu::new(&mapped, stack_top)?;
-        cpu.cs.selector = (cpu.cs.selector & !3) | u16::from(initial_cpl);
+        let privilege_bits = u16::from(initial_cpl);
+        cpu.cs.selector = (cpu.cs.selector & !3) | privilege_bits;
+        cpu.cs.descriptor.access = (cpu.cs.descriptor.access & !0x60) | (initial_cpl << 5);
+        for segment in [&mut cpu.ds, &mut cpu.es, &mut cpu.ss, &mut cpu.fs, &mut cpu.gs] {
+            segment.selector = (segment.selector & !3) | privilege_bits;
+            segment.descriptor.access = (segment.descriptor.access & !0x60) | (initial_cpl << 5);
+        }
         if let Some((address, before, _)) = memory {
             let region_base = address & !0x0fff;
             cpu.memory.map_stack_region(region_base, 0x1000)?;
