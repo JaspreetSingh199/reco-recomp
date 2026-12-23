@@ -2259,25 +2259,12 @@ impl GuestIo for CpuGuestIo<'_> {
     fn write_bytes(&mut self, address: u32, bytes: &[u8]) -> Result<(), String> {
         let mut cpu = self.cpu.borrow_mut();
         let mut mapped = self.mapped.borrow_mut();
-        for (index, byte) in bytes.iter().enumerate() {
-            let target = address
-                .checked_add(u32::try_from(index).map_err(|_| "guest write overflow")?)
-                .ok_or("guest write overflow")?;
-            cpu.write_mem(&mut **mapped, target, 1, u32::from(*byte))?;
-        }
-        Ok(())
+        cpu.write_linear_bytes(&mut **mapped, address, bytes)
     }
     fn read_bytes(&self, address: u32, length: usize) -> Result<Vec<u8>, String> {
         let mut cpu = self.cpu.borrow_mut();
         let mut mapped = self.mapped.borrow_mut();
-        let mut out = Vec::with_capacity(length);
-        for index in 0..length {
-            let target = address
-                .checked_add(u32::try_from(index).map_err(|_| "guest read overflow")?)
-                .ok_or("guest read overflow")?;
-            out.push(cpu.read_mem(&mut **mapped, target, 1)? as u8);
-        }
-        Ok(out)
+        cpu.read_linear_bytes(&mut **mapped, address, length, false)
     }
     fn allocate(&mut self, size: u32) -> Result<u32, String> {
         self.cpu.borrow_mut().memory.allocate(size)
