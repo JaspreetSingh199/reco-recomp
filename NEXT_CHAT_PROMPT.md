@@ -9253,3 +9253,57 @@ This is **not full 16-bit task switching**. The runtime can load a 16-bit TR wit
 ### Workflow
 
 No Cargo formatting, compilation, tests, or release build until all implementation code is in place; user will run DeepSeek/Cargo afterward. No CI before 2027-01-01. Progress remains **54/86 (63%)**. Only `runtime/v0-bootstrap`; never modify `main`; preserve local work/stashes; no reset/rebase/force-push; all commit messages end `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+
+## Active 16-bit TR, LTR, privilege-stack and I/O permission behavior — 2026-12-23
+
+Continued source implementation without Cargo commands.
+
+### Additional 16-bit active-TR support
+
+- The cached Task Register now records its descriptor kind. LTR sets the correct Busy16/Busy32 kind after changing the descriptor type.
+- The privilege-transition stack reader branches on the active TR kind: Busy16 reads SPn/SSn from offsets 2+4*n and 4+4*n; Busy32 reads ESPn/SSn from offsets 4+8*n and 8+8*n. The 16-bit stack pointer is zero-extended into the CPU's 32-bit stack representation.
+- LTR now accepts available 16-bit TSS descriptors and sets type 1→3, while preserving 32-bit type 9→11 behavior.
+- A 16-bit active TR is explicitly rejected by the still-32-bit-only outgoing task-save path with #TS, so the 44-byte TSS cannot be accidentally serialized as a 104-byte TSS.
+- Privileged I/O with CPL>IOPL and a Busy16 TR now raises #GP(0): a 16-bit TSS has no I/O permission bitmap. The normal CPL/IOPL and VM86 IOPL=3 bypasses remain ahead of this check.
+- The descriptor BUSY update helper supports width-preserving 16-bit and 32-bit transitions.
+
+### Added source tests (not executed)
+
+- `ltr_loads_available_16_bit_tss_and_marks_descriptor_busy`
+- `tss_privilege_stack_reads_sp_ss_pairs_from_16_bit_tss`
+- `32_bit_task_save_rejects_active_16_bit_tss_without_mutation`
+- `io_permission_denies_privileged_io_for_16_bit_tss_without_bitmap`
+- `tss_busy_state_update_preserves_16_bit_descriptor_type`
+- 16-bit TSS decode/privilege-stack model tests.
+
+### Commits since prior handoff
+
+- `082aa0394a865fb5f8a50b706f58b0f75745c20b` — default TSS descriptor kind.
+- `20ddfb8cf44c733aff3742b742ef60f4d0d5cc49` — active TR width and 16-bit privilege-stack reads.
+- `d7afe4fd030e10f1daa11956d6a52d664fa7b69a` — 16-bit SPn/SSn test.
+- `fa98d6508230f57de62fba48216745236118ab43` — LTR 16-bit support.
+- `8c28aadf10d40e9df5ffc48c51c46d394efebd58` — fail-closed 32-bit save from Busy16 TR.
+- `35c25812f3ca9b5836317c8781fec2cb1981661a` — require Busy16 for active 16-bit stack reads.
+- `1a6ffa3ac95303562d8da6ac9e1a4e21621c12e7` — width-aware BUSY descriptor updates.
+- `6d90fc40fa433aac80f90284f6a05c44b0867d70` — width-aware BUSY commit helpers.
+- `5f8660b4591214bad53cd3778e1ef413c078b200` — deny privileged I/O for 16-bit TSS.
+- `41486cca19b764bab32bd4a00153956f67828034` — documents 16-bit TSS I/O denial.
+
+### Fresh source fingerprints
+
+- `runtime/src/cpu.rs`: `5061101dda078902dda027ec15084bb01c9e5b24` (788779 bytes; 17242 lines).
+- `runtime/src/task.rs`: `1d80539e1117e211ded94f5b7bccc841fd56f886`.
+- `runtime/README.md`: `dfd4d23c07b29919bf347292ab6b1c073be26cb5`.
+- `NEXT_CHAT_PROMPT.md` before this append: `c4d71aab49c8abd513cc2dd56af9166c06d239de`.
+- TaskRegister literal scan: 38 blocks; valid TR literals missing descriptor kind: 0.
+- CPU/task test-name scan: 305 test functions; duplicate names: none. Text scan only, no compile.
+
+### Remaining 16-bit execution gap
+
+16-bit TSS task switching is still not implemented. LTR, active 16-bit SPn/SSn reads, descriptor BUSY transitions, and I/O-denial behavior are foundations only. The next major feature requires a generic task-switch plan and mixed-width outgoing/incoming TSS handling for task gates, far CALL/JMP, and NT IRET. Do not report full 16-bit task-switch support.
+
+### Validation workflow
+
+No Cargo formatting, compilation, tests, or release builds until implementation is complete. User plans to use free DeepSeek for the eventual Cargo validation/debug loop. No CI before 2027-01-01. Progress remains **54/86 (63%)**. Only `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; every commit message ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
