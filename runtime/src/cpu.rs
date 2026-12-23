@@ -4985,10 +4985,9 @@ impl Cpu {
                     let linear = self.ss.check(old_ebp, 4, false, false)?;
                     let saved_ebp = self.read_mem(mapped, linear, 4)?;
                     let new_esp = old_ebp.checked_add(4).ok_or("ESP overflow")?;
-                    let stack_end = self.memory.stack_base + self.memory.stack.len() as u32;
-                    if new_esp < self.memory.stack_base || new_esp > stack_end {
-                        return Err(format!("LEAVE leaves guest stack region at {new_esp:#010x}"));
-                    }
+                    // LEAVE derives ESP from EBP; the SS access above validates
+                    // the actual memory read. Do not restrict architectural ESP
+                    // to the bootstrap allocation (ring stacks are independent).
                     self.state.ebp = saved_ebp;
                     self.state.esp = new_esp;
                 }
@@ -11203,6 +11202,22 @@ mod tests {
             assert_eq!(cpu.pending_guest_fault, Some(GuestFault::DivideError));
             assert_eq!((cpu.state.eax, cpu.state.ecx, cpu.state.edx, cpu.state.esp, cpu.state.eip), before);
         }
+    }
+
+    #[test]
+    fn leave_uses_an_independent_mapped_privilege_stack() {
+        let mut mapped = image(&[0xc9]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let stack_base = 0x7000_0000;
+        cpu.memory.map_stack_region(stack_base, 0x4000).unwrap();
+        let frame = stack_base + 0x1000;
+        cpu.memory.write_u32(frame, 0x1234_5678).unwrap();
+        cpu.state.ebp = frame;
+        cpu.state.esp = stack_base + 0x2000;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.ebp, 0x1234_5678);
+        assert_eq!(cpu.state.esp, frame + 4);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 1);
     }
 
     #[test]
