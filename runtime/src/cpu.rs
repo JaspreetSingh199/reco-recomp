@@ -14837,6 +14837,60 @@ mod tests {
     }
 
     #[test]
+    fn incoming_tss_descriptor_write_fault_precedes_backlink_and_tr_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x5000).unwrap();
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap();
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // outgoing TSS, writable
+        cpu.memory.write_u32(0x2004, 0x4007).unwrap(); // incoming TSS, writable
+        cpu.memory.write_u32(0x2008, 0x5001).unwrap(); // GDT page, supervisor read-only
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= (1 << 31) | (1 << 16); // PG + WP
+
+        let gdt_base = 0x0080_2000;
+        let outgoing_base = 0x0080_0000;
+        let incoming_base = 0x0080_1000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(0x5000, &gdt).unwrap();
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[0..2].copy_from_slice(&0xa5a5u16.to_le_bytes());
+        incoming[32..36].copy_from_slice(&0x0040_2000u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x0080_0f00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(0x4000, &incoming).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_base, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        let old_cr0 = cpu.cr0;
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b011)));
+        assert_eq!(cpu.cr2, gdt_base + 0x35);
+        assert_eq!(cpu.tr.selector, 0x28);
+        assert_eq!(cpu.cr0 & (1 << 3), old_cr0 & (1 << 3));
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x2d, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_slice(0x5000 + 0x35, 1).unwrap(), &[0x89]);
+        assert_eq!(cpu.memory.read_slice(0x4000, 2).unwrap(), &0xa5a5u16.to_le_bytes());
+        assert_eq!(cpu.memory.read_u32(0x3000 + 32).unwrap(), 0x0040_1005);
+    }
+
+    #[test]
     fn task_switch_preparation_checks_busy_present_and_limit_faults_before_outgoing_save() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
