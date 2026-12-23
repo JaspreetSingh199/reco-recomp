@@ -7840,7 +7840,18 @@ impl Cpu {
                     self.pending_guest_fault = Some(GuestFault::DeviceNotAvailable);
                     return Err(format!("x87 instruction raised #NM at {start:#010x} (CR0={:#010x})", self.cr0));
                 }
-                let end = self.exec_fpu(mapped, opcode, next, fs_override, start, address_override)?;
+                let end = match self.exec_fpu(mapped, opcode, next, fs_override, start, address_override) {
+                    Ok(end) => end,
+                    Err(error) if self.pending_guest_fault.is_none()
+                        && error.contains("unsupported x87") =>
+                    {
+                        return self.raise_guest_fault(
+                            GuestFault::InvalidOpcode,
+                            format!("invalid or unsupported x87 encoding at {start:#010x}: {error} (#UD)"),
+                        );
+                    }
+                    Err(error) => return Err(error),
+                };
                 self.state.eip = end;
             }
             0x80 => {
@@ -15718,6 +15729,15 @@ mod tests {
         assert_eq!(cpu.pending_external_interrupt, None);
         assert_eq!(cpu.state.eflags & (1 << 9), 0);
         assert_eq!(cpu.instructions_executed, 2);
+    }
+
+    #[test]
+    fn unsupported_x87_encoding_propagates_typed_invalid_opcode() {
+        let mut mapped = image(&[0xd9, 0xff]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
     }
 
     #[test]
