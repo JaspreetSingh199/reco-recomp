@@ -15802,6 +15802,7 @@ mod tests {
             cpu.memory.map_stack_region(base, 0x1000).unwrap();
         }
         cpu.memory.map_stack_region(0x5000, 0x1000).unwrap();
+        cpu.memory.write_slice(0x5ffc, &[0x5a, 0xa5]).unwrap();
         cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
         cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
         let encode_tss = |base: u32, limit: u16, access: u8| [
@@ -15840,6 +15841,9 @@ mod tests {
         assert_ne!(cpu.state.eflags & (1 << 14), 0);
         assert_eq!(cpu.state.esp, 0xffff_5ffe);
         assert_eq!(cpu.memory.read_u16(0x5ffe).unwrap(), 0xbeef);
+        assert_eq!(cpu.memory.read_slice(0x5ffc, 2).unwrap(), &[0x5a, 0xa5]);
+        assert_eq!(cpu.memory.read_u16(new_tss).unwrap(), 0x28);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
         assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x83]);
     }
 
