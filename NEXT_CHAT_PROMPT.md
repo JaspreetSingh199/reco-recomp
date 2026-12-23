@@ -7536,3 +7536,20 @@ Paging access class is now explicit:
 IRET now restores IF and IOPL according to the pre-return CPL and current IOPL. The 16-bit same-CPL path reads/preflights its candidate frame before state mutation. The 16-bit outer-privilege return remains an explicit gap; do not silently treat it as supported.
 
 Latest branch head at this checkpoint: `016abe903b23363d15ae0116034ca93a7df56117` on `runtime/v0-bootstrap`. No main changes and no CI triggered. Rust formatting, tests and release build remain unverified because no local Rust environment is available in this session.
+
+
+## 16-bit outer-privilege IRET completion slice — 2026-12-23
+
+Commits:
+- `e9efea7d8985481f39b299a43d9bf6aead120803` — preserves the upper half of ESP when a 16-bit IRET restores SP and clears RF for 16-bit IRET.
+- `73615192d62bf54dec613fbf8d1ed33cb4979cae` — implements outer-privilege 16-bit IRET frame validation and SS:SP restoration.
+- `77132aabee13ae360a1fbd6af62cf02ee642a724` — adds a ring-0 to ring-3 16-bit IRET test that checks CS, SS, IP and the restored SP/upper-ESP behavior.
+
+This supersedes the earlier note that outer-privilege 16-bit IRET was entirely unimplemented. The current code handles same-CPL and outer-privilege 16-bit IRET frames. The implementation still needs validation against the full architectural corner cases, especially mixed SS.B stack sizes and exact upper-ESP semantics under mixed 16/32-bit interrupt-handler scenarios.
+
+Reference basis checked during this slice:
+- Intel 80386 Programmer's Reference Manual, Section 9.6.1.2: IRET restores IOPL only at CPL 0 and IF only when CPL <= IOPL.
+- Intel 80386 Programmer's Reference Manual, Section 16.4.2: 16-bit control-transfer pairs use 16-bit SP stack values; 32-bit pairs use ESP.
+- 80386 stepping information notes the special upper-ESP behavior when 32-bit IRET returns to a 16-bit stack. Preserve this distinction when extending mixed-size tests.
+
+The 16-bit IRET test is committed but not executed. Formatting, tests and release build remain unverified.
