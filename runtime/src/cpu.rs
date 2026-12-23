@@ -2074,9 +2074,16 @@ impl Cpu {
         // readability. A fault here leaves that TSS save visible but has not
         // yet changed BUSY state, TR, or CR0.TS.
         self.check_incoming_task_tss_readability32(mapped, plan.incoming_descriptor)?;
+        let effects = plan.reason.effects();
+        if effects.incoming_busy == super::task::BusyBitEffect::Set {
+            self.preflight_tss_descriptor_busy_write(mapped, plan.incoming_descriptor.selector)?;
+        }
+        if effects.outgoing_busy == super::task::BusyBitEffect::Clear {
+            self.preflight_tss_descriptor_busy_write(mapped, plan.outgoing_descriptor.selector)?;
+        }
         // CALL/interrupt backlink is written before the TR/BUSY commit point.
         self.commit_task_switch_backlink(mapped, plan)?;
-        self.commit_task_switch_busy_states(mapped, plan)?;
+        self.commit_incoming_task_busy_state(mapped, plan)?;
         self.tr = TaskRegister {
             selector: plan.incoming_descriptor.selector,
             base: plan.incoming_descriptor.base,
@@ -2084,6 +2091,7 @@ impl Cpu {
             valid: true,
         };
         self.cr0 |= 1 << 3; // CR0.TS: task switched.
+        self.commit_outgoing_task_busy_state(mapped, plan)?;
         Ok(())
     }
 
@@ -2125,13 +2133,33 @@ impl Cpu {
         }
     }
 
-    fn commit_task_switch_busy_states(
+    fn preflight_tss_descriptor_busy_write(
+        &mut self,
+        mapped: &mut MappedImage,
+        selector: u16,
+    ) -> Result<(), String> {
+        let selector_error = u32::from(selector & 0xfffc);
+        let (_, descriptor_address) = self.read_selector_descriptor(selector, mapped)?;
+        let access_address = descriptor_address.checked_add(5).ok_or_else(|| {
+            self.pending_guest_fault = Some(GuestFault::GeneralProtection(selector_error));
+            "TSS descriptor access-byte address overflow (#GP)".to_string()
+        })?;
+        let physical = self.translate_linear_for_access(mapped, access_address, true, false, false)?;
+        if !self.memory.contains(physical, 1) {
+            if let Err(error) = mapped.validate_write_va(physical, 1) {
+                self.pending_guest_fault = Some(GuestFault::GeneralProtection(selector_error));
+                return Err(format!("TSS descriptor is not writable: {error} (#GP)"));
+            }
+        }
+        Ok(())
+    }
+
+    fn commit_incoming_task_busy_state(
         &mut self,
         mapped: &mut MappedImage,
         plan: &TaskSwitchPlan32,
     ) -> Result<(), String> {
-        let effects = plan.reason.effects();
-        if effects.incoming_busy == super::task::BusyBitEffect::Set {
+        if plan.reason.effects().incoming_busy == super::task::BusyBitEffect::Set {
             self.update_tss_descriptor_busy_state(
                 mapped,
                 plan.incoming_descriptor.selector,
@@ -2139,7 +2167,15 @@ impl Cpu {
                 TssDescriptorKind::Busy32,
             )?;
         }
-        if effects.outgoing_busy == super::task::BusyBitEffect::Clear {
+        Ok(())
+    }
+
+    fn commit_outgoing_task_busy_state(
+        &mut self,
+        mapped: &mut MappedImage,
+        plan: &TaskSwitchPlan32,
+    ) -> Result<(), String> {
+        if plan.reason.effects().outgoing_busy == super::task::BusyBitEffect::Clear {
             self.update_tss_descriptor_busy_state(
                 mapped,
                 plan.outgoing_descriptor.selector,
@@ -2148,6 +2184,15 @@ impl Cpu {
             )?;
         }
         Ok(())
+    }
+
+    fn commit_task_switch_busy_states(
+        &mut self,
+        mapped: &mut MappedImage,
+        plan: &TaskSwitchPlan32,
+    ) -> Result<(), String> {
+        self.commit_incoming_task_busy_state(mapped, plan)?;
+        self.commit_outgoing_task_busy_state(mapped, plan)
     }
 
     fn commit_outgoing_task_state32(
