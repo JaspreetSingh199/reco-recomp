@@ -1106,15 +1106,22 @@ impl Cpu {
     }
 
     fn load_ldtr(&mut self, selector: u16, mapped: &mut MappedImage) -> Result<(), String> {
+        if (self.cs.selector & 3) != 0 {
+            self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
+            return Err("LLDT outside CPL 0 would raise #GP".into());
+        }
         if selector & 0xfffc == 0 {
             self.ldtr = LocalDescriptorTableRegister::default();
             return Ok(());
         }
+        let error_code = u32::from(selector & 0xfffc);
         if selector & 4 != 0 {
+            self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
             return Err("LLDT selector must reference the GDT (#GP)".into());
         }
         let offset = u32::from(selector & 0xfff8);
         if offset.checked_add(7).ok_or("LDT descriptor offset overflow")? > u32::from(self.gdtr.limit) {
+            self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
             return Err("LLDT selector exceeds GDTR limit (#GP)".into());
         }
         let address = self.gdtr.base.checked_add(offset).ok_or("LDT descriptor address overflow")?;
@@ -1127,9 +1134,11 @@ impl Cpu {
         let system = descriptor.access & 0x10 == 0;
         let descriptor_type = descriptor.access & 0x0f;
         if !system || descriptor_type != 0x02 {
+            self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
             return Err("LLDT requires an LDT system descriptor (#GP)".into());
         }
         if !descriptor.present() {
+            self.pending_guest_fault = Some(GuestFault::SegmentNotPresent(error_code));
             return Err("LDT descriptor not present (#NP)".into());
         }
         self.ldtr = LocalDescriptorTableRegister {
@@ -1142,6 +1151,10 @@ impl Cpu {
     }
 
     fn load_task_register(&mut self, selector: u16, mapped: &mut MappedImage) -> Result<(), String> {
+        if (self.cs.selector & 3) != 0 {
+            self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
+            return Err("LTR outside CPL 0 would raise #GP".into());
+        }
         let error_code = u32::from(selector & 0xfffc);
         if selector & 0xfffc == 0 || selector & 4 != 0 {
             self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
@@ -5261,12 +5274,7 @@ impl Cpu {
                                     self.write_mem(mapped, address, 2, u32::from(self.tr.selector))?;
                                 }
                             },
-                            2 => {
-                                if (self.cs.selector & 3) != 0 {
-                                    return Err("LLDT outside CPL 0 would raise #GP".into());
-                                }
-                                self.load_ldtr(selector, mapped)?;
-                            }
+                            2 => self.load_ldtr(selector, mapped)?,
                             3 => self.load_task_register(selector, mapped)?,
                             4 | 5 => {
                                 let accessible = self.read_selector_descriptor(selector, mapped).ok()
