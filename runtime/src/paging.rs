@@ -43,9 +43,10 @@ pub(crate) fn translate<M: PhysicalMemory>(
     }
 
     let mut error = (if access.write { 1 << 1 } else { 0 }) | (if access.user { 1 << 2 } else { 0 });
-    // This walker implements only non-PAE 4 KiB paging. PSE would
-    // permit 4 MiB PDEs, which must not be misread as page-table pointers.
-    if context.cr4 & ((1 << 4) | (1 << 5)) != 0 {
+    // PAE changes the paging structure format and is unsupported. PSE
+    // itself is compatible with ordinary 4 KiB PDEs; a PS=1 PDE below is
+    // rejected because this walker does not implement 4 MiB pages.
+    if context.cr4 & (1 << 5) != 0 {
         return Err(PageFault { linear, error_code: error | 1 | (1 << 3) });
     }
 
@@ -193,12 +194,20 @@ mod tests {
     }
 
     #[test]
-    fn pse_mode_is_rejected_instead_of_treating_large_pde_as_a_table() {
+    fn pse_mode_allows_4k_pages_but_rejects_large_pdes() {
         let (mut ram, mut context, linear) = mapped_ram(0x6, 0x6);
         context.cr4 = 1 << 4;
         assert_eq!(
             translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
-            Err(PageFault { linear, error_code: 0b1001 })
+            Ok(0x9234),
+            "PSE does not invalidate ordinary 4 KiB page tables"
+        );
+        let pde_address = context.cr3 + ((linear >> 22) & 0x3ff) * 4;
+        ram.0.insert(pde_address, 0x2087);
+        assert_eq!(
+            translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
+            Err(PageFault { linear, error_code: 0b1001 }),
+            "unimplemented 4 MiB page raises a reserved-bit page fault"
         );
     }
 
