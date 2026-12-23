@@ -8904,3 +8904,44 @@ Fresh blob fingerprints:
 - `NEXT_CHAT_PROMPT.md` before this append: `8b6e97c854745002fec7cdb22fc07be69c0b7837`.
 
 Progress remains **54/86 (63%)**. No formatting, compile, tests, release build, reference vectors, independent emulator comparison, or retail boot has been run. All branch, CI, local-work, and retail-data guardrails remain unchanged.
+
+
+## Debug breakpoint execution/data paths and TSS I/O permission map — 2026-12-23
+
+Per the agreed workflow, **do not run Cargo formatting, compilation, tests, or release builds yet**. The user wants the implementation completed first, then a single DeepSeek-assisted local verification/debugging pass until its token budget is exhausted. Keep adding source-level regression tests, but mark them unexecuted.
+
+### Debug-register execution and data breakpoints
+
+- Added DR0-DR3 instruction-execution breakpoint matching against the current linear CS:EIP. A hit sets DR6.B0-B3 and delivers #DB before the instruction executes.
+- Added RF suppression for one execution-breakpoint check; RF is consumed when the instruction begins.
+- Added scalar guest data read/write breakpoint matching in the `read_mem`/`write_mem` paths. Hits set DR6.Bn and deliver #DB after the instruction completes, with post-instruction EIP.
+- Implemented DR7.GD handling for MOV DR: clears GD, sets DR6.BD, and delivers #DB at the MOV DR instruction before the transfer.
+- Added tests for pre-execution breakpoint behavior, RF suppression, post-read and post-write traps, and GD/BD behavior.
+- This is not complete breakpoint coverage: implicit stack accesses and any memory paths bypassing `read_mem`/`write_mem` still need audit; DR7 generation-specific reserved-bit rules and precise priority interactions remain.
+
+### Port I/O and TSS I/O permission bitmap
+
+- Added an isolated 64K virtual port bus (`io_ports`); it never passes guest I/O to host hardware.
+- Implemented IN/OUT immediate-port and DX-port forms for byte, word, and dword widths: `E4/E5`, `E6/E7`, `EC/ED`, `EE/EF`.
+- Added CPL/IOPL and VM86 privilege checks. When the I/O bitmap is required, the runtime reads the current TSS I/O-map base at offset 102 and checks each port bit for the full operand width.
+- Missing/out-of-limit bitmap entries deny access with #GP(0); bitmap reads use the normal paged system-memory path, so page faults can propagate.
+- Added tests for virtual port reads/writes, denied/allowed bitmap bits, bitmap-limit overrun, and IOPL=3 bypass.
+- String I/O instructions (`INS/OUTS`, 6C-6F), I/O-breakpoint RW=10 behavior, and port-device models beyond the zero-initialized virtual bus are not implemented yet.
+
+### Commits
+
+- `63b2acb240c96b9c17cf96e8749f93eefcbc298c` — DR0-DR3 execution breakpoints and RF suppression.
+- `4246fab11c4b31bedf8ad954019a4d528c706a90` — scalar data-access breakpoint detection.
+- `3d6d69f8c740709e97a1edf05dc2b2aa5306eef7` — DR7.GD / DR6.BD MOV DR handling.
+- `84ec50f8f9056aa9fc499e5e61f94b0779085fe2` — TSS I/O bitmap permission checks and virtual port bus.
+- `3ff06fef72d154d34aba118e88bc50a46b9b2dc3` — immediate/DX IN/OUT instruction forms and I/O tests.
+- `0b049dbaed081022e5cf43c66e0529fda05aeacc` — write-breakpoint and IOPL bypass tests.
+- `598ad709c847e81e20f1fe510e2459ca7ea56f78` — README support/limitations update.
+
+### Current source fingerprints
+- `runtime/src/cpu.rs`: `8cfbd323dd8ecbba0f3ab48c858b44a177324d3c`.
+- `runtime/src/task.rs`: `50e3aa05c9db3eb94acefe0a9024ab82df8da945`.
+- `runtime/README.md`: `6f0e565b6784b95d426ddb31dd229a8ae5093cec`.
+- `NEXT_CHAT_PROMPT.md` before this append: `5769486ea77d78355e98d117583f5d6fa1a75ca5`.
+
+Progress remains **54/86 (63%)**; do not increase until the implementation is complete and the planned DeepSeek local validation resolves all failures. No Cargo commands have been run in this phase. Keep all constraints: only `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; every commit ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
