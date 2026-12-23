@@ -5080,25 +5080,51 @@ impl Cpu {
                     self.fpu.get(rm.rm_reg)?
                 };
                 let st0 = self.fpu.get(0)?;
-                match extension {
-                    0 => self.fpu.set(0, st0 + operand)?,
-                    1 => self.fpu.set(0, st0 * operand)?,
-                    2 | 3 => {
-                        let ordering = if st0.is_nan() || operand.is_nan() {
-                            None
-                        } else {
-                            Some(st0.partial_cmp(&operand).unwrap())
-                        };
-                        self.fpu.set_compare(ordering);
-                        if extension == 3 {
-                            self.fpu.pop()?;
+                if opcode == 0xdc && !is_mem {
+                    // DC register arithmetic writes ST(i), unlike D8 which
+                    // writes ST(0). The compare forms still compare ST(0)
+                    // against ST(i), with /3 popping once.
+                    match extension {
+                        0 => self.fpu.set(rm.rm_reg, operand + st0)?,
+                        1 => self.fpu.set(rm.rm_reg, operand * st0)?,
+                        2 | 3 => {
+                            let ordering = if st0.is_nan() || operand.is_nan() {
+                                None
+                            } else {
+                                Some(st0.partial_cmp(&operand).unwrap())
+                            };
+                            self.fpu.set_compare(ordering);
+                            if extension == 3 {
+                                self.fpu.pop()?;
+                            }
                         }
+                        4 => self.fpu.set(rm.rm_reg, operand - st0)?,
+                        5 => self.fpu.set(rm.rm_reg, st0 - operand)?,
+                        6 => self.fpu.set(rm.rm_reg, operand / st0)?,
+                        7 => self.fpu.set(rm.rm_reg, st0 / operand)?,
+                        _ => unreachable!(),
                     }
-                    4 => self.fpu.set(0, st0 - operand)?,
-                    5 => self.fpu.set(0, operand - st0)?,
-                    6 => self.fpu.set(0, st0 / operand)?,
-                    7 => self.fpu.set(0, operand / st0)?,
-                    _ => unreachable!(),
+                } else {
+                    match extension {
+                        0 => self.fpu.set(0, st0 + operand)?,
+                        1 => self.fpu.set(0, st0 * operand)?,
+                        2 | 3 => {
+                            let ordering = if st0.is_nan() || operand.is_nan() {
+                                None
+                            } else {
+                                Some(st0.partial_cmp(&operand).unwrap())
+                            };
+                            self.fpu.set_compare(ordering);
+                            if extension == 3 {
+                                self.fpu.pop()?;
+                            }
+                        }
+                        4 => self.fpu.set(0, st0 - operand)?,
+                        5 => self.fpu.set(0, operand - st0)?,
+                        6 => self.fpu.set(0, st0 / operand)?,
+                        7 => self.fpu.set(0, operand / st0)?,
+                        _ => unreachable!(),
+                    }
                 }
                 let _ = start;
                 Ok(end)
@@ -15788,6 +15814,36 @@ mod tests {
         assert_eq!(cpu.pending_external_interrupt, None);
         assert_eq!(cpu.state.eflags & (1 << 9), 0);
         assert_eq!(cpu.instructions_executed, 2);
+    }
+
+    #[test]
+    fn x87_dc_register_arithmetic_writes_sti_with_correct_operand_order() {
+        for (opcode, expected) in [
+            (0xc1u8, 5.0), // FADD ST(1), ST(0)
+            (0xe9u8, 1.0), // FSUBR ST(1), ST(0)
+            (0xf9u8, 1.5), // FDIVR ST(1), ST(0)
+        ] {
+            let mut mapped = image(&[0xdc, opcode]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            cpu.fpu.push(2.0).unwrap();
+            cpu.fpu.push(3.0).unwrap();
+            assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+            assert_eq!(cpu.fpu.get(0).unwrap(), 3.0);
+            assert_eq!(cpu.fpu.get(1).unwrap(), expected);
+            assert_eq!(cpu.fpu.depth, 2);
+        }
+    }
+
+    #[test]
+    fn x87_dc_fcomp_compares_st0_with_sti_and_pops_once() {
+        let mut mapped = image(&[0xdc, 0xd9]); // FCOMP ST(1)
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.fpu.push(2.0).unwrap();
+        cpu.fpu.push(3.0).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.fpu.depth, 1);
+        assert_eq!(cpu.fpu.get(0).unwrap(), 2.0);
+        assert_eq!(cpu.fpu.status_word & ((1 << 8) | (1 << 10) | (1 << 14)), 1 << 8);
     }
 
     #[test]
