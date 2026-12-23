@@ -1786,6 +1786,44 @@ impl Cpu {
         Ok(descriptor)
     }
 
+    fn commit_task_switch_backlink(
+        &mut self,
+        mapped: &mut MappedImage,
+        plan: &TaskSwitchPlan32,
+    ) -> Result<(), String> {
+        if plan.reason.effects().incoming_backlink
+            != super::task::TaskLinkEffect::SetToOutgoingTask
+        {
+            return Ok(());
+        }
+        let address = match plan.incoming_descriptor.base.checked_add(1) {
+            Some(_) => plan.incoming_descriptor.base,
+            None => return self.raise_guest_fault(
+                GuestFault::InvalidTss(u32::from(plan.incoming_descriptor.selector & 0xfffc)),
+                "incoming TSS backlink address overflows (#TS)",
+            ),
+        };
+        if let Err(error) = self.write_system_mem(
+            mapped, address, 2, u32::from(plan.outgoing_descriptor.selector),
+        ) {
+            if self.pending_guest_fault.is_none() {
+                self.pending_guest_fault = Some(GuestFault::InvalidTss(
+                    u32::from(plan.incoming_descriptor.selector & 0xfffc),
+                ));
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn incoming_task_eflags(flags: u32, reason: TaskSwitchReason) -> u32 {
+        match reason.effects().incoming_nt {
+            super::task::NestedTaskEffect::Set => flags | (1 << 14),
+            super::task::NestedTaskEffect::Clear => flags & !(1 << 14),
+            super::task::NestedTaskEffect::Preserve => flags,
+        }
+    }
+
     fn commit_task_switch_busy_states(
         &mut self,
         mapped: &mut MappedImage,
@@ -13818,6 +13856,50 @@ mod tests {
 
 
 
+
+
+    #[test]
+    fn task_switch_backlink_is_written_only_for_call_and_interrupt_reasons() {
+        for (reason, expected) in [
+            (TaskSwitchReason::Call, 0x28u16),
+            (TaskSwitchReason::Interrupt, 0x28u16),
+            (TaskSwitchReason::Jump, 0xa5a5u16),
+            (TaskSwitchReason::Iret, 0xa5a5u16),
+        ] {
+            let mut mapped = image(&[0x90]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let outgoing_base = 0x7000_0000;
+            let incoming_base = 0x7100_0000;
+            cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+            cpu.memory.map_stack_region(incoming_base, 0x1000).unwrap();
+            cpu.memory.write_slice(outgoing_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+            cpu.memory.write_slice(incoming_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+            cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+            let target = TssDescriptor {
+                selector: 0x30, base: incoming_base, limit: 0x67,
+                dpl: 0, present: true,
+                kind: if reason == TaskSwitchReason::Iret {
+                    TssDescriptorKind::Busy32
+                } else {
+                    TssDescriptorKind::Available32
+                },
+            };
+            let plan = cpu.prepare_task_switch32(&mut mapped, target, reason, 0x1005).unwrap();
+            cpu.commit_task_switch_backlink(&mut mapped, &plan).unwrap();
+            assert_eq!(cpu.memory.read_u16(incoming_base).unwrap(), expected, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn incoming_task_nt_flag_follows_task_switch_reason_table() {
+        let original = 0x0000_0202u32;
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Call), original | (1 << 14));
+        assert_eq!(Cpu::incoming_task_eflags(original, TaskSwitchReason::Interrupt), original | (1 << 14));
+        let with_nt = original | (1 << 14);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Jump), original);
+        assert_eq!(Cpu::incoming_task_eflags(with_nt, TaskSwitchReason::Iret), with_nt);
+    }
 
     #[test]
     fn task_switch_busy_commit_applies_call_jump_and_iret_effects() {
