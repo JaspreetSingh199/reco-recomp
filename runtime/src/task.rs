@@ -225,9 +225,9 @@ impl TaskState32 {
 
 /// Decoded architectural state carried by an incoming 32-bit TSS.
 ///
-/// This is a validation-only snapshot. Constructing it never mutates guest
-/// memory or CPU state; the caller must resolve and validate its selectors
-/// before committing a hardware task switch.
+/// Decoding is a pure snapshot operation. The CPU applies it after task-switch
+/// metadata commits, then validates and installs incoming selectors in the
+/// new task context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IncomingTaskState32 {
     pub backlink: u16,
