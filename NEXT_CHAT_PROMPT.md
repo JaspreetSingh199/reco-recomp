@@ -9691,3 +9691,12 @@ Both cases assert the outgoing 16-bit TSS remains byte-for-byte unchanged and TR
 Commit: `defe1c2246ae04038f52845b07c5e2cd4d34d0aa` — `test: cover mixed-width TSS limit fault boundaries [skip ci]`.
 
 Source-only and unexecuted. This adds A5 mixed-width fault-boundary coverage; the full matrix still needs review for page faults during mixed-width outgoing saves/incoming loads and partial commits.
+
+
+## Phase B progress — 32-bit scalar access across page boundaries — 2026-12-23
+
+Added `scalar_dword_read_and_write_span_two_translated_pages` in `runtime/src/cpu.rs`. The test maps adjacent linear pages to separate physical pages and verifies a four-byte scalar read and four-byte write spanning the page boundary. It checks byte ordering and that the write reaches both translated physical frames.
+
+Commit: `c9d0ef78908d2d6a8fac8208fa28eb8bb7a48b42` — `test: cover dword accesses across paging boundaries [skip ci]`.
+
+Source-only and unexecuted. This broadens B7 beyond the existing two-byte scalar read/write-preflight coverage.
