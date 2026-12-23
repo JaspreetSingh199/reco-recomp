@@ -2994,6 +2994,12 @@ impl Cpu {
                 "VM86 interrupt delivery requires a 32-bit gate in this runtime (#GP)",
             );
         }
+        if gate_16_bit && (gate[6] != 0 || gate[7] != 0) {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(idt_error),
+                format!("IDT vector {vector:#04x} 16-bit gate has nonzero reserved offset bytes (#GP)"),
+            );
+        }
         let target_offset = if gate_32_bit {
             u32::from(u16::from_le_bytes([gate[0], gate[1]]))
                 | (u32::from(u16::from_le_bytes([gate[6], gate[7]])) << 16)
@@ -15585,17 +15591,20 @@ mod tests {
     }
 
     #[test]
-    fn protected_mode_16_bit_interrupt_gate_wraps_16_bit_stack_pointer_atomically() {
+    fn protected_mode_16_bit_gate_rejects_nonzero_reserved_offset_bytes() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        let stack_descriptor = SegmentDescriptor::decode([0xff,0xff,0,0,0,0x92,0x0f,0]);
-        let stack = SegmentCache { selector: 0x10, descriptor: stack_descriptor, valid: true };
-        cpu.memory.write_slice(0x7fff_ef00, &[0; 0x100]).unwrap();
-        let frame = [0x11,0x22,0x33,0x44,0x55,0x66];
-        let new_sp = cpu.write_stack_frame(&mut mapped, stack, 2, &frame, false).unwrap();
-        assert_eq!(new_sp & 0xffff, 0xfffc);
-        assert_eq!(cpu.memory.read_slice(stack_descriptor.base + 0xfffc, 4).unwrap(), &frame[..4]);
-        assert_eq!(cpu.memory.read_slice(stack_descriptor.base, 2).unwrap(), &frame[4..]);
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9b,0x0f,0]).unwrap();
+        let target = mapped.entrypoint_va;
+        cpu.memory.write_slice(0x7fff_ed18, &[
+            target as u8, (target >> 8) as u8, 0x08, 0, 0, 0x86, 1, 0,
+        ]).unwrap();
+        let old = (cpu.cs.selector, cpu.state.eip, cpu.state.esp);
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, target, true, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection((3 << 3) | 2)));
+        assert_eq!((cpu.cs.selector, cpu.state.eip, cpu.state.esp), old);
     }
 
     #[test]
