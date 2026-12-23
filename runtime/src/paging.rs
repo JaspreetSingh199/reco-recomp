@@ -326,6 +326,35 @@ mod tests {
     }
 
     #[test]
+    fn pse_large_page_sets_accessed_but_not_dirty_on_protection_fault() {
+        let mut ram = Ram::default();
+        let linear = 0x0052_3456;
+        let cr3 = 0x1000;
+        let pde_address = cr3 + ((linear >> 22) & 0x3ff) * 4;
+        ram.0.insert(pde_address, 0x0080_0001); // supervisor, read-only 4 MiB page
+        let context = PagingContext {
+            cr0: (1 << 31) | (1 << 16),
+            cr3,
+            cr4: 1 << 4,
+        };
+
+        assert_eq!(
+            translate(&mut ram, context, linear, PageAccess { write: true, user: false }),
+            Err(PageFault { linear, error_code: 0b0011 })
+        );
+        assert_ne!(ram.0[&pde_address] & (1 << 5), 0, "PDE accessed bit is set before protection fault");
+        assert_eq!(ram.0[&pde_address] & (1 << 6), 0, "denied write must not set dirty");
+
+        let mut supervisor_write_allowed = context;
+        supervisor_write_allowed.cr0 &= !(1 << 16); // CR0.WP=0
+        assert_eq!(
+            translate(&mut ram, supervisor_write_allowed, linear, PageAccess { write: true, user: false }),
+            Ok(0x0080_0000 | (linear & 0x003f_ffff))
+        );
+        assert_ne!(ram.0[&pde_address] & (1 << 6), 0, "successful write sets large-page dirty bit");
+    }
+
+    #[test]
     fn page_walk_sets_directory_accessed_before_missing_or_reserved_pte_fault() {
         let (mut ram, context, linear) = mapped_ram(0x6, 0x6);
         let pde_address = context.cr3 + ((linear >> 22) & 0x3ff) * 4;
