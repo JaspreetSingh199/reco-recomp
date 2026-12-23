@@ -1601,10 +1601,22 @@ impl Cpu {
         Self::adjusted_stack_pointer_for_segment(self.ss, esp, displacement)
     }
 
+    fn check_stack_access(
+        &mut self,
+        offset: u32,
+        width: usize,
+        write: bool,
+    ) -> Result<u32, String> {
+        match self.ss.check(offset, width, write, false) {
+            Ok(linear) => Ok(linear),
+            Err(error) => self.raise_guest_fault(GuestFault::StackSegment(0), format!("{error} (#SS)")),
+        }
+    }
+
     fn push(&mut self, value: u32) -> Result<(), String> {
         let new_esp = self.adjusted_stack_pointer(self.state.esp, -4)?;
         let offset = self.stack_offset_for_esp(new_esp);
-        let linear = self.ss.check(offset, 4, true, false)?;
+        let linear = self.check_stack_access(offset, 4, true)?;
         self.memory.write_u32(linear, value)?;
         self.state.esp = new_esp;
         self.stack_words.push(value);
@@ -1656,7 +1668,7 @@ impl Cpu {
 
     fn pop32_mapped(&mut self, mapped: &mut MappedImage) -> Result<u32, String> {
         let offset = self.stack_offset_for_esp(self.state.esp);
-        let linear = self.ss.check(offset, 4, false, false)?;
+        let linear = self.check_stack_access(offset, 4, false)?;
         let value = self.read_mem(mapped, linear, 4)?;
         self.adjust_esp(4)?;
         Ok(value)
@@ -1665,7 +1677,7 @@ impl Cpu {
     fn push16_mapped(&mut self, mapped: &mut MappedImage, value: u16) -> Result<(), String> {
         let new_esp = self.adjusted_stack_pointer(self.state.esp, -2)?;
         let offset = self.stack_offset_for_esp(new_esp);
-        let linear = self.ss.check(offset, 2, true, false)?;
+        let linear = self.check_stack_access(offset, 2, true)?;
         self.write_mem(mapped, linear, 2, u32::from(value))?;
         self.state.esp = new_esp;
         Ok(())
@@ -1673,7 +1685,7 @@ impl Cpu {
 
     fn pop16_mapped(&mut self, mapped: &mut MappedImage) -> Result<u16, String> {
         let offset = self.stack_offset_for_esp(self.state.esp);
-        let linear = self.ss.check(offset, 2, false, false)?;
+        let linear = self.check_stack_access(offset, 2, false)?;
         let value = self.read_mem(mapped, linear, 2)? as u16;
         self.adjust_esp(2)?;
         Ok(value)
@@ -3018,24 +3030,22 @@ impl Cpu {
         let s0 = if is_tail_jump {
             self.state.esp
         } else {
-            self.state
-                .esp
-                .checked_sub(4)
-                .ok_or("EH prolog stack underflow")?
+            self.adjusted_stack_pointer(self.state.esp, -4)?
         };
-        let new_frame = s0
-            .checked_sub(12)
-            .ok_or("EH prolog frame address underflow")?;
-        // Validate the active SS range; translated writes below validate
-        // backing and page permissions rather than assuming the bootstrap stack.
-        let frame_linear = self.ss.check(self.stack_offset_for_esp(new_frame), 16, true, false)?;
+        let frame_top = self.adjusted_stack_pointer(s0, 4)?;
         let old_fs0 = self.read_mem(mapped, self.state.fs_base, 4)?;
         let handler = self.state.eax;
         let mut frame = Vec::with_capacity(16);
         for value in [old_fs0, handler, u32::MAX, self.state.ebp] {
             frame.extend_from_slice(&value.to_le_bytes());
         }
-        self.write_linear_bytes(mapped, frame_linear, &frame)?;
+        let new_frame = self.write_stack_frame(
+            mapped,
+            self.ss,
+            frame_top,
+            &frame,
+            (self.cs.selector & 3) == 3,
+        )?;
         self.write_mem(mapped, self.state.fs_base, 4, new_frame)?;
         self.state.ebp = s0;
         self.state.esp = new_frame;
@@ -5251,9 +5261,9 @@ impl Cpu {
                     self.write_reg16(5, value);
                 } else {
                     let old_ebp = self.state.ebp;
-                    let linear = self.ss.check(self.stack_offset_for_esp(old_ebp), 4, false, false)?;
+                    let linear = self.check_stack_access(self.stack_offset_for_esp(old_ebp), 4, false)?;
                     let saved_ebp = self.read_mem(mapped, linear, 4)?;
-                    let new_esp = old_ebp.checked_add(4).ok_or("ESP overflow")?;
+                    let new_esp = self.adjusted_stack_pointer(old_ebp, 4)?;
                     // LEAVE derives ESP from EBP; the SS access above validates
                     // the actual memory read. Do not restrict architectural ESP
                     // to the bootstrap allocation (ring stacks are independent).
