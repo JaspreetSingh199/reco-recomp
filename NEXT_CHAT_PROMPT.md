@@ -7513,3 +7513,26 @@ Remaining known IRET gaps:
 - Continue testing all return paths against Intel-documented behavior before marking the task complete.
 
 Latest branch head at this checkpoint: `7988902fa2810b5f935e7c5c559ae93ea2a9becb` on `runtime/v0-bootstrap`. No changes were made to `main`. No CI was triggered. No local compile/test/build was run.
+
+
+## Continuation: system-page privilege, IRET flags, and expanded reference corpus — 2026-12-23
+
+Latest changes:
+- `f720407052c3a3ef8801580ab6a5374a12a25903` — applies IOPL/IF privilege restrictions during IRET EFLAGS restoration.
+- `fee9dcb481cf724d3a89f714ed049c2df416ae72` — preflights 16-bit same-CPL IRET before changing CPU state.
+- `7988902fa2810b5f935e7c5c559ae93ea2a9becb` — tests that ring-3 IRET cannot raise IOPL or enable IF.
+- `32f0285c9e38ff4242c40bdb97506f3dd1be50e9` — expands the pinned reference corpus with XOR, INC and DEC.
+- `97a4b87a0b68df409db9687961293d33dfe64a32` — updates the runner's unit-test count to six vectors.
+- `016abe903b23363d15ae0116034ca93a7df56117` — updates the vector provenance note to cover all six instruction forms.
+
+The vector fixture's current Git blob SHA is `b7d631e4bbfcfc1fb4036dbee97c3a273253fd20` (not a SHA-256 checksum). It now contains six vectors: MOV immediate, ADD signed overflow, SUB borrow, XOR zero result, INC preserving CF, and DEC preserving CF.
+
+Paging access class is now explicit:
+- Ordinary guest data and instruction accesses use CPL-based U/S permission.
+- GDT/LDT/IDT/TSS accesses use supervisor permission.
+- Interrupt frame writes use the destination CPL's permission, so ring-3 to ring-0 transitions can write to supervisor-only stacks.
+- The CPU integration tests include non-identity instruction fetch, page-fault CR2/error propagation, supervisor-only system-table access, and cross-page write preflight.
+
+IRET now restores IF and IOPL according to the pre-return CPL and current IOPL. The 16-bit same-CPL path reads/preflights its candidate frame before state mutation. The 16-bit outer-privilege return remains an explicit gap; do not silently treat it as supported.
+
+Latest branch head at this checkpoint: `016abe903b23363d15ae0116034ca93a7df56117` on `runtime/v0-bootstrap`. No main changes and no CI triggered. Rust formatting, tests and release build remain unverified because no local Rust environment is available in this session.
