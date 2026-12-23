@@ -1424,24 +1424,41 @@ impl Cpu {
         Ok(u16::from_le_bytes(bytes.try_into().expect("two-byte instruction read")))
     }
 
+    fn stack_offset_for_esp(&self, esp: u32) -> u32 {
+        if self.ss.descriptor.default_32_bit() { esp } else { esp & 0xffff }
+    }
+
+    fn adjusted_stack_pointer(&self, esp: u32, displacement: i64) -> Result<u32, String> {
+        if self.ss.descriptor.default_32_bit() {
+            if displacement >= 0 {
+                let delta = u32::try_from(displacement).map_err(|_| "guest stack adjustment overflow")?;
+                esp.checked_add(delta).ok_or_else(|| "guest stack adjustment overflow".into())
+            } else {
+                let delta = u32::try_from(displacement.unsigned_abs()).map_err(|_| "guest stack adjustment overflow")?;
+                esp.checked_sub(delta).ok_or_else(|| "guest stack adjustment overflow".into())
+            }
+        } else {
+            let sp = (esp as u16).wrapping_add(displacement as u16);
+            Ok((esp & 0xffff_0000) | u32::from(sp))
+        }
+    }
+
     fn push(&mut self, value: u32) -> Result<(), String> {
-        let address = self
-            .state
-            .esp
-            .checked_sub(4)
-            .ok_or("guest stack underflow")?;
-        let linear = self.ss.check(address, 4, true, false)?;
+        let new_esp = self.adjusted_stack_pointer(self.state.esp, -4)?;
+        let offset = self.stack_offset_for_esp(new_esp);
+        let linear = self.ss.check(offset, 4, true, false)?;
         self.memory.write_u32(linear, value)?;
-        self.state.esp = address;
+        self.state.esp = new_esp;
         self.stack_words.push(value);
         Ok(())
     }
 
     fn push_mapped(&mut self, mapped: &mut MappedImage, value: u32) -> Result<(), String> {
-        let address = self.state.esp.checked_sub(4).ok_or("guest stack underflow")?;
-        let linear = self.ss.check(address, 4, true, false)?;
+        let new_esp = self.adjusted_stack_pointer(self.state.esp, -4)?;
+        let offset = self.stack_offset_for_esp(new_esp);
+        let linear = self.ss.check(offset, 4, true, false)?;
         self.write_mem(mapped, linear, 4, value)?;
-        self.state.esp = address;
+        self.state.esp = new_esp;
         self.stack_words.push(value);
         Ok(())
     }
@@ -1482,29 +1499,33 @@ impl Cpu {
     }
 
     fn pop32_mapped(&mut self, mapped: &mut MappedImage) -> Result<u32, String> {
-        let linear = self.ss.check(self.state.esp, 4, false, false)?;
+        let offset = self.stack_offset_for_esp(self.state.esp);
+        let linear = self.ss.check(offset, 4, false, false)?;
         let value = self.read_mem(mapped, linear, 4)?;
         self.adjust_esp(4)?;
         Ok(value)
     }
 
     fn push16_mapped(&mut self, mapped: &mut MappedImage, value: u16) -> Result<(), String> {
-        let address = self.state.esp.checked_sub(2).ok_or("guest stack underflow")?;
-        let linear = self.ss.check(address, 2, true, false)?;
+        let new_esp = self.adjusted_stack_pointer(self.state.esp, -2)?;
+        let offset = self.stack_offset_for_esp(new_esp);
+        let linear = self.ss.check(offset, 2, true, false)?;
         self.write_mem(mapped, linear, 2, u32::from(value))?;
-        self.state.esp = address;
+        self.state.esp = new_esp;
         Ok(())
     }
 
     fn pop16_mapped(&mut self, mapped: &mut MappedImage) -> Result<u16, String> {
-        let linear = self.ss.check(self.state.esp, 2, false, false)?;
+        let offset = self.stack_offset_for_esp(self.state.esp);
+        let linear = self.ss.check(offset, 2, false, false)?;
         let value = self.read_mem(mapped, linear, 2)? as u16;
         self.adjust_esp(2)?;
         Ok(value)
     }
 
     fn pop32(&mut self) -> Result<u32, String> {
-        let linear = self.ss.check(self.state.esp, 4, false, false)?;
+        let offset = self.stack_offset_for_esp(self.state.esp);
+        let linear = self.ss.check(offset, 4, false, false)?;
         let value = self.memory.read_u32(linear)?;
         self.adjust_esp(4)?;
         Ok(value)
@@ -1512,20 +1533,18 @@ impl Cpu {
 
     /// Pushes an operand-size-selected 16-bit value without changing upper ESP.
     fn push16(&mut self, value: u16) -> Result<(), String> {
-        let address = self
-            .state
-            .esp
-            .checked_sub(2)
-            .ok_or("guest stack underflow")?;
-        let linear = self.ss.check(address, 2, true, false)?;
+        let new_esp = self.adjusted_stack_pointer(self.state.esp, -2)?;
+        let offset = self.stack_offset_for_esp(new_esp);
+        let linear = self.ss.check(offset, 2, true, false)?;
         self.memory.write_slice(linear, &value.to_le_bytes())?;
-        self.state.esp = address;
+        self.state.esp = new_esp;
         Ok(())
     }
 
-    /// Pops a 16-bit stack value and advances the 32-bit stack pointer by two.
+    /// Pops a 16-bit stack value using the active SS stack-address size.
     fn pop16(&mut self) -> Result<u16, String> {
-        let linear = self.ss.check(self.state.esp, 2, false, false)?;
+        let offset = self.stack_offset_for_esp(self.state.esp);
+        let linear = self.ss.check(offset, 2, false, false)?;
         let value = u16::from_le_bytes(
             self.memory
                 .read_slice(linear, 2)?
@@ -1537,16 +1556,7 @@ impl Cpu {
     }
 
     fn adjust_esp(&mut self, displacement: i32) -> Result<(), String> {
-        let next = if displacement >= 0 {
-            self.state.esp.checked_add(displacement as u32)
-        } else {
-            self.state.esp.checked_sub(displacement.unsigned_abs())
-        }
-        .ok_or("guest ESP adjustment overflow")?;
-        // ESP is architectural state, not an allocation cursor. ADD/POP
-        // may legally move it outside currently backed guest RAM; the next
-        // actual stack memory access is where paging/mapping faults occur.
-        self.state.esp = next;
+        self.state.esp = self.adjusted_stack_pointer(self.state.esp, i64::from(displacement))?;
         Ok(())
     }
 
