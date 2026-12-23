@@ -18190,4 +18190,92 @@ mod tests {
         assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), 0x08);
         assert_eq!(cpu.pending_guest_fault, None);
     }
+
+    #[test]
+    fn task_switch_cr3_change_selects_the_incoming_page_directory() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0xb000).unwrap();
+
+        let old_cr3 = 0x1000u32;
+        let new_cr3 = 0x5000u32;
+        let old_page_table = 0x2000u32;
+        let new_page_table = 0x6000u32;
+        cpu.memory.write_u32(old_cr3, old_page_table | 0x7).unwrap();
+        cpu.memory.write_u32(new_cr3, new_page_table | 0x7).unwrap();
+        for page in 0u32..9 {
+            let entry = page * 0x1000 | 0x7;
+            cpu.memory.write_u32(old_page_table + page * 4, entry).unwrap();
+            cpu.memory.write_u32(new_page_table + page * 4, entry).unwrap();
+        }
+        cpu.memory.write_u32(old_page_table + 9 * 4, 0xa000 | 0x7).unwrap();
+        cpu.memory.write_u32(new_page_table + 9 * 4, 0xb000 | 0x7).unwrap();
+        cpu.memory.write_u32(0xa000, 0xaaaa_1111).unwrap();
+        cpu.memory.write_u32(0xb000, 0xbbbb_2222).unwrap();
+
+        let gdt_base = 0x7000u32;
+        let outgoing_tss = 0x7100u32;
+        let incoming_tss = 0x7200u32;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x38];
+        gdt[8..16].copy_from_slice(&[0xff,0xff,0,0,0,0x9b,0xcf,0]);
+        gdt[16..24].copy_from_slice(&[0xff,0xff,0,0,0,0x93,0xcf,0]);
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_tss, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_tss, 0x89));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+
+        cpu.memory.write_slice(outgoing_tss, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        incoming[28..32].copy_from_slice(&new_cr3.to_le_bytes());
+        incoming[32..36].copy_from_slice(&0x1234u32.to_le_bytes());
+        incoming[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        incoming[56..60].copy_from_slice(&0x8000u32.to_le_bytes());
+        for (offset, selector) in [
+            (72, 0x10u16), (76, 0x08), (80, 0x10),
+            (84, 0x10), (88, 0x10), (92, 0x10),
+        ] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_tss, &incoming).unwrap();
+
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_tss, limit: 0x67,
+            kind: TssDescriptorKind::Busy32, valid: true,
+        };
+        cpu.cr3 = old_cr3;
+        cpu.cr0 |= (1 << 31) | (1 << 16);
+        cpu.state.eip = 0x1000;
+        cpu.state.esp = 0x8000;
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0x9b,0xcf,0]),
+            valid: true,
+        };
+        cpu.ss = SegmentCache {
+            selector: 0x10,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0x93,0xcf,0]),
+            valid: true,
+        };
+        cpu.ds = cpu.ss;
+        cpu.es = cpu.ss;
+        cpu.fs = cpu.ss;
+        cpu.gs = cpu.ss;
+
+        assert_eq!(cpu.translate_linear(&mut mapped, 0x9000, false, false).unwrap(), 0xa000);
+        let target = TssDescriptor::from_fields(0x30, incoming_tss, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch(&mut mapped, target, TaskSwitchReason::Jump, 0x1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        cpu.load_incoming_task_state(&mut mapped, &plan).unwrap();
+        cpu.check_incoming_task_eip().unwrap();
+
+        assert_eq!(cpu.cr3, new_cr3);
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.translate_linear(&mut mapped, 0x9000, false, false).unwrap(), 0xb000);
+        assert_eq!(cpu.read_mem(&mut mapped, 0x9000, 4).unwrap(), 0xbbbb_2222);
+    }
 }
