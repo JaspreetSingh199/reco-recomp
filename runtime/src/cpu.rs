@@ -6023,22 +6023,21 @@ impl Cpu {
                 } else {
                     TaskSwitchReason::Jump
                 };
-                if self.try_task_switch_selector(mapped, selector, reason, end)? {
-                    return Ok(());
-                }
-                let target_cache = self.resolve_code_segment(selector, mapped)?;
-                let target = self.check_segment_access(target_cache, target_offset, 1, false, true, false)?;
-                if opcode == 0x9a {
-                    if operand_override {
-                        self.push16_mapped(mapped, self.cs.selector)?;
-                        self.push16_mapped(mapped, end as u16)?;
-                    } else {
-                        self.push_mapped(mapped, u32::from(self.cs.selector))?;
-                        self.push_mapped(mapped, end)?;
+                if !self.try_task_switch_selector(mapped, selector, reason, end)? {
+                    let target_cache = self.resolve_code_segment(selector, mapped)?;
+                    let target = self.check_segment_access(target_cache, target_offset, 1, false, true, false)?;
+                    if opcode == 0x9a {
+                        if operand_override {
+                            self.push16_mapped(mapped, self.cs.selector)?;
+                            self.push16_mapped(mapped, end as u16)?;
+                        } else {
+                            self.push_mapped(mapped, u32::from(self.cs.selector))?;
+                            self.push_mapped(mapped, end)?;
+                        }
                     }
+                    self.cs = target_cache;
+                    self.state.eip = target;
                 }
-                self.cs = target_cache;
-                self.state.eip = target;
             }
             0xcb | 0xca => {
                 let (target_offset, selector) = if operand_override {
