@@ -1067,6 +1067,8 @@ struct Cpu {
     pending_guest_fault: Option<GuestFault>,
     pending_task_debug_trap: bool,
     debug_registers: [u32; 8],
+    debug_access_active: bool,
+    pending_data_debug_hits: u8,
     memory: GuestMemory,
     stack_words: Vec<u32>,
     pending_callbacks: Vec<PendingGuestCallbacks>,
@@ -1109,6 +1111,8 @@ impl Cpu {
             pending_guest_fault: None,
             pending_task_debug_trap: false,
             debug_registers: [0, 0, 0, 0, 0, 0, 0xffff_0ff0, 0x0000_0400],
+            debug_access_active: false,
+            pending_data_debug_hits: 0,
             memory: GuestMemory::new(stack_top, command_line)?,
             stack_words: Vec::new(),
             pending_callbacks: Vec::new(),
@@ -3548,6 +3552,9 @@ impl Cpu {
         })?;
         let mut buf = [0u8; 4];
         buf[..width].copy_from_slice(&bytes);
+        if self.debug_access_active {
+            self.record_data_breakpoint_hits(address, width, false);
+        }
         Ok(u32::from_le_bytes(buf))
     }
 
@@ -3561,7 +3568,11 @@ impl Cpu {
         if width > 4 {
             return Err(format!("unsupported scalar guest write width {width}"));
         }
-        self.write_linear_bytes(mapped, address, &value.to_le_bytes()[..width])
+        self.write_linear_bytes(mapped, address, &value.to_le_bytes()[..width])?;
+        if self.debug_access_active {
+            self.record_data_breakpoint_hits(address, width, true);
+        }
+        Ok(())
     }
 
     fn read_system_mem(&mut self, mapped: &mut MappedImage, address: u32, width: usize) -> Result<u32, String> {
@@ -5190,7 +5201,59 @@ impl Cpu {
         Ok(true)
     }
 
+    fn record_data_breakpoint_hits(&mut self, address: u32, width: usize, is_write: bool) {
+        let access_end = u64::from(address) + width as u64;
+        for index in 0..4 {
+            let enable = (self.debug_registers[7] >> (index * 2)) & 0x3;
+            let rw = (self.debug_registers[7] >> (16 + index * 4)) & 0x3;
+            let len_code = (self.debug_registers[7] >> (18 + index * 4)) & 0x3;
+            let breakpoint_len = match len_code {
+                0 => 1u64,
+                1 => 2,
+                3 => 4,
+                _ => continue,
+            };
+            let watches_access = match rw {
+                1 => is_write,
+                3 => true,
+                _ => false,
+            };
+            if enable == 0 || !watches_access {
+                continue;
+            }
+            let breakpoint_start = u64::from(self.debug_registers[index]);
+            let breakpoint_end = breakpoint_start + breakpoint_len;
+            if u64::from(address) < breakpoint_end && breakpoint_start < access_end {
+                self.pending_data_debug_hits |= 1 << index;
+            }
+        }
+    }
+
     fn step_inner_unchecked(
+        &mut self,
+        mapped: &mut MappedImage,
+        dispatch: Option<(
+            &GuestCallRegistry,
+            &BTreeMap<u32, ImportIdentity>,
+            &mut CrtState,
+        )>,
+    ) -> Result<Option<StopReason>, String> {
+        self.debug_access_active = true;
+        self.pending_data_debug_hits = 0;
+        let result = self.step_inner_unchecked_body(mapped, dispatch);
+        self.debug_access_active = false;
+        if result.is_ok() && self.pending_data_debug_hits != 0 {
+            self.debug_registers[6] |= u32::from(self.pending_data_debug_hits);
+            self.pending_data_debug_hits = 0;
+            let trap_eip = self.state.eip;
+            self.deliver_software_interrupt(mapped, 1, trap_eip, false, None)?;
+            return Ok(None);
+        }
+        self.pending_data_debug_hits = 0;
+        result
+    }
+
+    fn step_inner_unchecked_body(
         &mut self,
         mapped: &mut MappedImage,
         dispatch: Option<(
@@ -14035,6 +14098,37 @@ mod tests {
         assert_eq!(cpu.state.eip, handler);
         assert_eq!(cpu.debug_registers[6] & 1, 1);
         assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn data_read_breakpoint_traps_after_instruction_and_sets_dr6() {
+        let mut mapped = image(&[0xa1, 0x00, 0x10, 0x00, 0x00, 0x90]); // mov eax,[0x1000]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x1000).unwrap();
+        cpu.memory.write_u32(0x1000, 0xdec0_adde).unwrap();
+        cpu.debug_registers[0] = 0x1000;
+        cpu.debug_registers[7] = 1 | (3 << 16);
+        let return_eip = mapped.entrypoint_va + 5;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0xdec0_adde);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), return_eip);
     }
 
     #[test]
