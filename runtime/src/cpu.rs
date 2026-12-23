@@ -16,7 +16,7 @@ use super::{
 use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use super::task::{TaskGateDescriptor, TssDescriptor, TssDescriptorKind};
+use super::task::{TaskGateDescriptor, TaskState32, TssDescriptor, TssDescriptorKind};
 use std::{fs, path::Path};
 
 const STACK_SIZE: usize = 0x1_0000;
@@ -1229,6 +1229,143 @@ impl Cpu {
             }
         };
         Ok((esp, ss))
+    }
+
+    fn read_task_state32(
+        &mut self,
+        mapped: &mut MappedImage,
+        descriptor: TssDescriptor,
+    ) -> Result<TaskState32, String> {
+        if !matches!(
+            descriptor.kind,
+            TssDescriptorKind::Available32 | TssDescriptorKind::Busy32
+        ) {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)),
+                "task switch requires a 32-bit TSS descriptor (#TS)",
+            );
+        }
+        if !descriptor.present {
+            return self.raise_guest_fault(
+                GuestFault::SegmentNotPresent(u32::from(descriptor.selector & 0xfffc)),
+                "task state TSS is not present (#NP)",
+            );
+        }
+        if descriptor.limit < (TaskState32::BYTE_LEN - 1) as u32 {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)),
+                "32-bit TSS limit does not cover the complete task image (#TS)",
+            );
+        }
+        descriptor.base.checked_add((TaskState32::BYTE_LEN - 1) as u32)
+            .ok_or_else(|| {
+                self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
+                "32-bit TSS image address overflows linear address space (#TS)".to_string()
+            })?;
+        let bytes = match self.read_linear_bytes_for_access(
+            mapped,
+            descriptor.base,
+            TaskState32::BYTE_LEN,
+            false,
+            false,
+        ) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                if self.pending_guest_fault.is_none() {
+                    self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
+                }
+                return Err(error);
+            }
+        };
+        TaskState32::from_slice(&bytes).map_err(|error| error.to_string())
+    }
+
+    fn write_task_state32(
+        &mut self,
+        mapped: &mut MappedImage,
+        descriptor: TssDescriptor,
+        task: &TaskState32,
+    ) -> Result<(), String> {
+        if descriptor.kind != TssDescriptorKind::Busy32 {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)),
+                "saving a task requires the current busy 32-bit TSS (#TS)",
+            );
+        }
+        if !descriptor.present {
+            return self.raise_guest_fault(
+                GuestFault::SegmentNotPresent(u32::from(descriptor.selector & 0xfffc)),
+                "current task TSS is not present (#NP)",
+            );
+        }
+        if descriptor.limit < (TaskState32::BYTE_LEN - 1) as u32 {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)),
+                "current 32-bit TSS limit does not cover the complete task image (#TS)",
+            );
+        }
+        descriptor.base.checked_add((TaskState32::BYTE_LEN - 1) as u32)
+            .ok_or_else(|| {
+                self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
+                "current 32-bit TSS image address overflows linear address space (#TS)".to_string()
+            })?;
+        if let Err(error) = self.write_linear_bytes_for_access(
+            mapped,
+            descriptor.base,
+            task.as_bytes(),
+            false,
+        ) {
+            if self.pending_guest_fault.is_none() {
+                self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn save_current_task_state32(&mut self, mapped: &mut MappedImage) -> Result<(), String> {
+        if !self.tr.valid {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)),
+                "cannot save task state without a valid TR (#TS)",
+            );
+        }
+        let descriptor = TssDescriptor {
+            selector: self.tr.selector,
+            base: self.tr.base,
+            limit: self.tr.limit,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let mut task = self.read_task_state32(mapped, descriptor)?;
+        for (offset, value) in [
+            (28, self.cr3),
+            (32, self.state.eip),
+            (36, self.state.eflags | 0x2),
+            (40, self.state.eax),
+            (44, self.state.ecx),
+            (48, self.state.edx),
+            (52, self.state.ebx),
+            (56, self.state.esp),
+            (60, self.state.ebp),
+            (64, self.state.esi),
+            (68, self.state.edi),
+        ] {
+            task.set_u32(offset, value).map_err(|error| error.to_string())?;
+        }
+        for (offset, selector) in [
+            (72, self.es.selector),
+            (76, self.cs.selector),
+            (80, self.ss.selector),
+            (84, self.ds.selector),
+            (88, self.fs.selector),
+            (92, self.gs.selector),
+            (96, self.ldtr.selector),
+        ] {
+            task.set_u16(offset, selector).map_err(|error| error.to_string())?;
+        }
+        self.write_task_state32(mapped, descriptor, &task)
     }
 
     fn load_ldtr(&mut self, selector: u16, mapped: &mut MappedImage) -> Result<(), String> {
@@ -13193,6 +13330,88 @@ mod tests {
         cpu.memory.map_stack_region(second, 0x2000).unwrap();
         cpu.memory.write_u32(second, 0x1234_5678).unwrap();
         assert_eq!(cpu.memory.read_u32(second).unwrap(), 0x1234_5678);
+    }
+
+    #[test]
+    fn current_task_save_writes_architectural_state_and_preserves_reserved_bytes() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x67, valid: true };
+        cpu.cr3 = 0x1234_5000;
+        cpu.state.eip = 0x0040_1234;
+        cpu.state.eflags = 0x0000_0246;
+        cpu.state.eax = 0x1111_1111;
+        cpu.state.ecx = 0x2222_2222;
+        cpu.state.edx = 0x3333_3333;
+        cpu.state.ebx = 0x4444_4444;
+        cpu.state.esp = 0x5555_5555;
+        cpu.state.ebp = 0x6666_6666;
+        cpu.state.esi = 0x7777_7777;
+        cpu.state.edi = 0x8888_8888;
+        cpu.cs.selector = 0x08;
+        cpu.ss.selector = 0x10;
+        cpu.ds.selector = 0x18;
+        cpu.es.selector = 0x20;
+        cpu.fs.selector = 0x28;
+        cpu.gs.selector = 0x30;
+        cpu.ldtr.selector = 0x38;
+        cpu.save_current_task_state32(&mut mapped).unwrap();
+        let saved = TaskState32::from_slice(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap()).unwrap();
+        assert_eq!(saved.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1234);
+        assert_eq!(saved.u32_at(36).unwrap(), 0x0000_0246);
+        assert_eq!(saved.u32_at(40).unwrap(), 0x1111_1111);
+        assert_eq!(saved.u32_at(56).unwrap(), 0x5555_5555);
+        assert_eq!(saved.u32_at(68).unwrap(), 0x8888_8888);
+        assert_eq!(saved.u16_at(72).unwrap(), 0x20);
+        assert_eq!(saved.u16_at(76).unwrap(), 0x08);
+        assert_eq!(saved.u16_at(80).unwrap(), 0x10);
+        assert_eq!(saved.u16_at(96).unwrap(), 0x38);
+        assert_eq!(saved.as_bytes()[2], 0xa5);
+        assert_eq!(saved.as_bytes()[100], 0xa5);
+    }
+
+    #[test]
+    fn task_state_write_preflights_all_pages_before_mutating_first_page() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        let linear_base = 0x0080_0fc0;
+        let pde = 0x1000 + ((linear_base >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((linear_base >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2007).unwrap();
+        cpu.memory.write_u32(pte, 0x3007).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        let descriptor = TssDescriptor {
+            selector: 0x28,
+            base: linear_base,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy32,
+        };
+        let task = TaskState32::from_slice(&[0x5a; TaskState32::BYTE_LEN]).unwrap();
+        assert!(cpu.write_task_state32(&mut mapped, descriptor, &task).is_err());
+        assert_eq!(cpu.memory.read_slice(0x3fc0, 64).unwrap(), &[0; 64]);
+        assert_eq!(cpu.cr2, linear_base + 64);
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b010)));
+    }
+
+    #[test]
+    fn current_task_save_rejects_short_tss_without_writing_memory() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0xa5; 0x100]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0x66, valid: true };
+        assert!(cpu.save_current_task_state32(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+        assert_eq!(cpu.memory.read_slice(tss_base, 0x100).unwrap(), &[0xa5; 0x100]);
     }
 
     #[test]
