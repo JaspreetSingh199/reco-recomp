@@ -8722,6 +8722,77 @@ impl Cpu {
                             .checked_add(rm.consumed)
                             .ok_or("EIP overflow")?;
                     }
+                    0xa3 | 0xab | 0xb3 | 0xbb | 0xba => {
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
+                        let bits = if operand_override { 16u32 } else { 32u32 };
+                        let width = (bits / 8) as usize;
+                        let (operation, bit_index, end) = if second == 0xba {
+                            if !matches!(rm.reg_field, 4..=7) {
+                                self.pending_guest_fault = Some(GuestFault::InvalidOpcode);
+                                return Err(format!("invalid 0F BA group extension /{} at {start:#010x}", rm.reg_field));
+                            }
+                            let immediate_at = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                            let immediate = self.fetch_u8(mapped, immediate_at)?;
+                            (
+                                rm.reg_field - 4,
+                                i32::from(immediate),
+                                immediate_at.checked_add(1).ok_or("EIP overflow")?,
+                            )
+                        } else {
+                            let operation = match second {
+                                0xa3 => 0,
+                                0xab => 1,
+                                0xb3 => 2,
+                                0xbb => 3,
+                                _ => unreachable!(),
+                            };
+                            let raw = if operand_override {
+                                u32::from(self.read_reg16(rm.reg_field))
+                            } else {
+                                self.read_reg32(rm.reg_field)
+                            };
+                            (operation, if operand_override { raw as i16 as i32 } else { raw as i32 },
+                                operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?)
+                        };
+                        let mut destination = rm;
+                        let bit = if rm.is_reg {
+                            (bit_index as u32) & (bits - 1)
+                        } else {
+                            let word_index = bit_index.div_euclid(bits as i32);
+                            let byte_delta = word_index.wrapping_mul(width as i32) as u32;
+                            destination.offset = if address_override {
+                                destination.offset.wrapping_add(byte_delta) & 0xffff
+                            } else {
+                                destination.offset.wrapping_add(byte_delta)
+                            };
+                            (bit_index as u32) & (bits - 1)
+                        };
+                        let value = if operand_override {
+                            self.read_rm16(mapped, &destination, fs_override)? as u32
+                        } else {
+                            self.read_rm32(mapped, &destination, fs_override)?
+                        };
+                        let mask = 1u32 << bit;
+                        let was_set = value & mask != 0;
+                        self.state.eflags = (self.state.eflags & !FLAG_CF)
+                            | if was_set { FLAG_CF } else { 0 };
+                        let updated = match operation {
+                            0 => value,
+                            1 => value | mask,
+                            2 => value & !mask,
+                            3 => value ^ mask,
+                            _ => unreachable!(),
+                        };
+                        if operation != 0 {
+                            if operand_override {
+                                self.write_rm16(mapped, &destination, fs_override, updated as u16)?;
+                            } else {
+                                self.write_rm32(mapped, &destination, fs_override, updated)?;
+                            }
+                        }
+                        self.state.eip = end;
+                    }
                     0xc1 => {
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
@@ -15416,6 +15487,65 @@ mod tests {
         assert_eq!(cpu.pending_external_interrupt, None);
         assert_eq!(cpu.state.eflags & (1 << 9), 0);
         assert_eq!(cpu.instructions_executed, 2);
+    }
+
+    #[test]
+    fn bit_test_and_modify_register_forms_set_only_carry() {
+        let mut mapped = image(&[
+            0x0f, 0xa3, 0xc8, // BT EAX, ECX
+            0x0f, 0xab, 0xc8, // BTS EAX, ECX
+            0x0f, 0xb3, 0xc8, // BTR EAX, ECX
+            0x0f, 0xbb, 0xc8, // BTC EAX, ECX
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0;
+        cpu.state.ecx = 3;
+        cpu.state.eflags |= FLAG_OF | FLAG_ZF | FLAG_SF;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eflags & FLAG_CF, 0);
+        assert_eq!(cpu.state.eflags & (FLAG_OF | FLAG_ZF | FLAG_SF), FLAG_OF | FLAG_ZF | FLAG_SF);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 1 << 3);
+        assert_eq!(cpu.state.eflags & FLAG_CF, 0);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0);
+        assert_eq!(cpu.state.eflags & FLAG_CF, FLAG_CF);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 1 << 3);
+        assert_eq!(cpu.state.eflags & FLAG_CF, 0);
+        assert_eq!(cpu.state.eip, 12);
+    }
+
+    #[test]
+    fn bit_test_memory_register_index_adjusts_word_address() {
+        let mut mapped = image(&[
+            0x0f, 0xab, 0x0d, 0x00, 0x70, 0x00, 0x00, // BTS dword [0x7000], ECX
+            0x0f, 0xa3, 0x0d, 0x00, 0x70, 0x00, 0x00, // BT dword [0x7000], ECX
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.ecx = 35;
+        cpu.memory.write_slice(0x7004, &0u32.to_le_bytes()).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_mem(&mut mapped, 0x7004, 4).unwrap(), 1 << 3);
+        assert_eq!(cpu.state.eflags & FLAG_CF, 0);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eflags & FLAG_CF, FLAG_CF);
+        assert_eq!(cpu.state.eip, 14);
+    }
+
+    #[test]
+    fn bit_test_immediate_group_supports_16_bit_operands() {
+        let mut mapped = image(&[
+            0x66, 0x0f, 0xba, 0x2d, 0x00, 0x70, 0x00, 0x00, 0x0f, // BTS word [0x7000], 15
+            0x66, 0x0f, 0xba, 0x25, 0x00, 0x70, 0x00, 0x00, 0x0f, // BT word [0x7000], 15
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.write_slice(0x7000, &0u16.to_le_bytes()).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_mem(&mut mapped, 0x7000, 2).unwrap(), 0x8000);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eflags & FLAG_CF, FLAG_CF);
+        assert_eq!(cpu.state.eip, 18);
     }
 
     #[test]
