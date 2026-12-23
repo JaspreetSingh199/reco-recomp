@@ -140,7 +140,7 @@ The USER32 menu-bar renderer paints attached top-level captions into the primary
 
 ## CPU paging and reference-vector checks
 
-The guest CPU currently uses a 32-bit non-PAE, 4 KiB page-table walker. It applies PDE/PTE present, user/supervisor and read/write checks, CR0.WP supervisor-write semantics, accessed/dirty-bit updates, and 80386-format reserved-bit checks. CR4.PSE may be set for ordinary 4 KiB tables; PAE and 4 MiB pages are deliberately rejected. The walker has no TLB, so each memory access observes the current page tables and INVLPG remains a no-op.
+The guest CPU currently uses a 32-bit non-PAE, 4 KiB page-table walker. It applies PDE/PTE present, user/supervisor and read/write checks, CR0.WP supervisor-write semantics, accessed/dirty-bit updates, and 80386-format reserved-bit checks. CR4.PSE may be set for ordinary 4 KiB tables and enables 4 MiB pages; PAE remains unsupported. The walker has no TLB, so each memory access observes the current page tables and INVLPG remains a no-op.
 
 CR4.PSE and CR4.DE are implemented by the CPU execution profile. DE enables I/O-breakpoint RW=10 behavior and makes MOV DR4/DR5 raise #UD; with DE clear, DR4/DR5 alias DR6/DR7. Attempts to set PAE, other unimplemented CR4 feature bits, or reserved bits raise #GP(0), rather than silently advertising unsupported feature semantics.
 
