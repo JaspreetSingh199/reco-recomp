@@ -1700,8 +1700,13 @@ impl Cpu {
                 "incoming 32-bit TSS image address overflows (#TS)",
             );
         }
-        let (outgoing_descriptor, outgoing_state) =
+        let (outgoing_descriptor, mut outgoing_state) =
             self.stage_current_task_state32(mapped, return_eip)?;
+        if effects.outgoing_nt == super::task::NestedTaskEffect::Clear {
+            let saved_flags = outgoing_state.u32_at(36).map_err(|error| error.to_string())?;
+            outgoing_state.set_u32(36, saved_flags & !(1 << 14))
+                .map_err(|error| error.to_string())?;
+        }
         Ok(TaskSwitchPlan32 {
             reason,
             outgoing_descriptor,
@@ -1778,6 +1783,72 @@ impl Cpu {
         }
         descriptor.kind = new_kind;
         Ok(descriptor)
+    }
+
+    /// Load the incoming task after metadata commit. Faults from this phase
+    /// are raised with the incoming TR/CR3/state context, matching the 80386
+    /// task-switch boundary.
+    fn load_incoming_task_state32(
+        &mut self,
+        mapped: &mut MappedImage,
+        plan: &TaskSwitchPlan32,
+    ) -> Result<(), String> {
+        let incoming_descriptor = TssDescriptor {
+            kind: TssDescriptorKind::Busy32,
+            ..plan.incoming_descriptor
+        };
+        let task = self.read_incoming_task_state32(mapped, incoming_descriptor)?;
+
+        self.cr3 = task.cr3;
+        self.state.eip = task.eip;
+        self.state.eflags = Self::incoming_task_eflags(task.eflags, plan.reason) | 0x2;
+        self.state.eax = task.eax;
+        self.state.ecx = task.ecx;
+        self.state.edx = task.edx;
+        self.state.ebx = task.ebx;
+        self.state.esp = task.esp;
+        self.state.ebp = task.ebp;
+        self.state.esi = task.esi;
+        self.state.edi = task.edi;
+
+        self.ldtr = LocalDescriptorTableRegister {
+            selector: task.ldtr,
+            ..LocalDescriptorTableRegister::default()
+        };
+        let invalid_cache = |selector| SegmentCache {
+            selector,
+            descriptor: SegmentDescriptor::decode([0; 8]),
+            valid: false,
+        };
+        self.es = invalid_cache(task.es);
+        self.cs = invalid_cache(task.cs);
+        self.ss = invalid_cache(task.ss);
+        self.ds = invalid_cache(task.ds);
+        self.fs = invalid_cache(task.fs);
+        self.gs = invalid_cache(task.gs);
+        self.state.fs_base = 0;
+
+        let segments = self.validate_incoming_task_segments(mapped, task)?;
+        if task.eip > segments.cs.descriptor.effective_limit {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(0),
+                "incoming EIP exceeds the incoming CS limit (#GP(0))",
+            );
+        }
+        self.ldtr = segments.ldtr;
+        self.es = segments.es;
+        self.cs = segments.cs;
+        self.ss = segments.ss;
+        self.ds = segments.ds;
+        self.fs = segments.fs;
+        self.gs = segments.gs;
+        self.cs_base = segments.cs.descriptor.base;
+        self.state.fs_base = if segments.fs.valid {
+            segments.fs.descriptor.base
+        } else {
+            0
+        };
+        Ok(())
     }
 
     fn commit_task_switch_metadata(
@@ -13870,6 +13941,66 @@ mod tests {
 
 
 
+
+
+    #[test]
+    fn committed_task_switch_loads_incoming_registers_cr3_and_segment_caches() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        let outgoing_base = 0x7100_0000;
+        let incoming_base = 0x7200_0000;
+        for base in [gdt_base, outgoing_base, incoming_base] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let mut gdt = [0u8; 0x38];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut incoming = [0u8; TaskState32::BYTE_LEN];
+        for (offset, value) in [
+            (28, 0x1234_5000u32), (32, 0x0040_1234), (36, 0x0000_0202),
+            (40, 0x1111_1111), (44, 0x2222_2222), (48, 0x3333_3333),
+            (52, 0x4444_4444), (56, 0x7200_0f00), (60, 0x5555_5555),
+            (64, 0x6666_6666), (68, 0x7777_7777),
+        ] {
+            incoming[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            incoming[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        incoming[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(incoming_base, &incoming).unwrap();
+
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        cpu.load_incoming_task_state32(&mut mapped, &plan).unwrap();
+
+        assert_eq!(cpu.cr3, 0x1234_5000);
+        assert_eq!(cpu.state.eip, 0x0040_1234);
+        assert_eq!(cpu.state.eflags & (1 << 14), 1 << 14);
+        assert_eq!((cpu.state.eax, cpu.state.ecx, cpu.state.edx, cpu.state.ebx),
+            (0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444));
+        assert_eq!((cpu.state.esp, cpu.state.ebp, cpu.state.esi, cpu.state.edi),
+            (0x7200_0f00, 0x5555_5555, 0x6666_6666, 0x7777_7777));
+        assert_eq!((cpu.cs.selector, cpu.ss.selector, cpu.ds.selector, cpu.es.selector),
+            (0x08, 0x10, 0x10, 0x10));
+        assert!(cpu.cs.valid && cpu.ss.valid && cpu.ds.valid && cpu.es.valid);
+        assert_eq!(cpu.cs_base, 0);
+        assert_eq!(cpu.state.fs_base, 0);
+        assert_eq!(cpu.tr.selector, 0x30);
+    }
 
     #[test]
     fn task_switch_metadata_commit_saves_old_task_and_installs_new_tr_and_ts() {
