@@ -13546,13 +13546,14 @@ mod tests {
 
     #[test]
     fn x87_fucompp_sets_unordered_condition_for_nan() {
-        let mut mapped = image(&[0xd9, 0xe8, 0xd9, 0xee, 0xda, 0xe9]);
+        let mut mapped = image(&[0xda, 0xe9]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.fpu.set(0, f64::NAN).unwrap();
-        assert_eq!(cpu.run(&mut mapped, 3).unwrap(), StopReason::StepLimit);
+        cpu.fpu.push(1.0).unwrap();
+        cpu.fpu.push(f64::NAN).unwrap();
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.fpu.status_word & ((1 << 8) | (1 << 10) | (1 << 14)),
             (1 << 8) | (1 << 10) | (1 << 14));
-        assert_eq!(cpu.fpu.top, 2);
+        assert_eq!(cpu.fpu.top, 0);
     }
 
     #[test]
