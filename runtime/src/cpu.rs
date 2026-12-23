@@ -15929,6 +15929,59 @@ mod tests {
     }
 
     #[test]
+    fn ring3_interrupt_tss_ss_field_page_fault_precedes_frame_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
+        cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+        // Map identity pages through 0x6fff; page 0x7000 is absent.
+        for page in 0u32..7 {
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: 0x6000, limit: 0x27 };
+        cpu.memory.write_slice(0x6008, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x6010, &[0xff,0xff,0,0,0,0x92,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x6018, &[0xff,0xff,0,0,0,0xfa,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x6020, &[0xff,0xff,0,0,0,0xf2,0xcf,0]).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x5000, limit: 3 * 8 + 7 };
+        let target = 0x4100u32;
+        cpu.memory.write_slice(0x5018, &[
+            target as u8, (target >> 8) as u8, 0x08, 0, 0, 0xee,
+            (target >> 16) as u8, (target >> 24) as u8,
+        ]).unwrap();
+        // ESP0 at 0x6ffc is readable; SS0 at 0x7000 is not.
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: 0x6ff8, limit: 0x67,
+            kind: TssDescriptorKind::Busy32, valid: true,
+        };
+        cpu.memory.write_u32(0x6ffc, 0x7ff0).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x1b,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xfa,0xcf,0]),
+            valid: true,
+        };
+        cpu.ss = SegmentCache {
+            selector: 0x23,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xf2,0xcf,0]),
+            valid: true,
+        };
+        cpu.cs_base = 0;
+        cpu.state.eip = 0x4000;
+        cpu.state.esp = 0x7ff0;
+        cpu.state.eflags = 0x202;
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+
+        let before = (cpu.cs.selector, cpu.ss.selector, cpu.state.eip, cpu.state.esp);
+        cpu.memory.write_u32(0x7ff0, 0x1357_9bdf).unwrap();
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, 0x4001, true, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0x0)));
+        assert_eq!(cpu.cr2, 0x7000);
+        assert_eq!((cpu.cs.selector, cpu.ss.selector, cpu.state.eip, cpu.state.esp), before);
+        assert_eq!(cpu.memory.read_u32(0x7ff0).unwrap(), 0x1357_9bdf);
+    }
+
+    #[test]
     fn protected_mode_16_bit_gate_rejects_nonzero_reserved_offset_bytes() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
