@@ -13449,6 +13449,39 @@ mod tests {
     }
 
     #[test]
+    fn vm86_mode_iret_restores_ip_cs_flags_at_iopl_three() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x10000, 0x1000).unwrap();
+        cpu.memory.map_stack_region(0x20000, 0x1000).unwrap();
+        cpu.memory.write_slice(0x10000, &[0xcf]).unwrap();
+        cpu.cs = Self::vm86_segment_cache(0x1000, true);
+        cpu.ss = Self::vm86_segment_cache(0x2000, false);
+        cpu.es = Self::vm86_segment_cache(0x3000, false);
+        cpu.ds = Self::vm86_segment_cache(0x4000, false);
+        cpu.fs = Self::vm86_segment_cache(0x5000, false);
+        cpu.gs = Self::vm86_segment_cache(0x6000, false);
+        cpu.cs_base = 0x10000;
+        cpu.state.eip = 0;
+        cpu.state.esp = 0x0100;
+        cpu.state.eflags = (1 << 17) | (3 << 12) | 2;
+        let mut frame = Vec::new();
+        for value in [0x2222u16, 0x3333, 0x0202] {
+            frame.extend_from_slice(&value.to_le_bytes());
+        }
+        cpu.memory.write_slice(0x20100, &frame).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_ne!(cpu.state.eflags & (1 << 17), 0);
+        assert_eq!(cpu.state.eip, 0x2222);
+        assert_eq!(cpu.cs.selector, 0x3333);
+        assert_eq!(cpu.cs_base, 0x33330);
+        assert_eq!(cpu.state.esp, 0x0106);
+        assert_eq!(cpu.state.eflags & (3 << 12), 3 << 12);
+        assert_eq!(cpu.instructions_executed, 1);
+    }
+
+    #[test]
     fn protected_mode_iret_restores_full_vm86_frame() {
         let mut mapped = image(&[0xcf, 0x90]); // iretd
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
