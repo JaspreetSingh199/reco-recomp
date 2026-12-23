@@ -1496,9 +1496,9 @@ impl Cpu {
         Ok((esp, ss))
     }
 
-    /// Perform the architectural pre-commit readability probe for a 32-bit
-    /// incoming TSS. The 80386 checks the CR3 field and the last byte before
-    /// saving the outgoing task; a page fault here must not commit the switch.
+    /// Perform the architectural readability probe for a 32-bit incoming
+    /// TSS after the outgoing save but before the TR/BUSY commit point. The
+    /// 80386 checks the CR3 field and the last byte of the TSS image.
     fn check_incoming_task_tss_readability32(
         &mut self,
         mapped: &mut MappedImage,
