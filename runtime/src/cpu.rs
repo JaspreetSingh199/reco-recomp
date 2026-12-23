@@ -1349,6 +1349,8 @@ impl Cpu {
                 valid: true,
             }
         };
+        // The incoming LDTR is established before validating incoming segments.
+        self.ldtr = incoming_ldtr;
 
         let cs_error = u32::from(task.cs & 0xfffc);
         let (mut cs_descriptor, cs_address) = self.read_task_selector_descriptor(
@@ -1377,6 +1379,9 @@ impl Cpu {
             );
         }
         self.mark_descriptor_accessed(mapped, cs_address, &mut cs_descriptor)?;
+        let cs_cache = SegmentCache { selector: task.cs, descriptor: cs_descriptor, valid: true };
+        self.cs = cs_cache;
+        self.cs_base = cs_cache.descriptor.base;
 
         let ss_error = u32::from(task.ss & 0xfffc);
         let (mut ss_descriptor, ss_address) = self.read_task_selector_descriptor(
@@ -1407,11 +1412,18 @@ impl Cpu {
             );
         }
         self.mark_descriptor_accessed(mapped, ss_address, &mut ss_descriptor)?;
+        let ss_cache = SegmentCache { selector: task.ss, descriptor: ss_descriptor, valid: true };
+        self.ss = ss_cache;
 
         let es = self.validate_incoming_data_segment(mapped, task.es, incoming_ldtr, cpl)?;
+        self.es = es;
         let ds = self.validate_incoming_data_segment(mapped, task.ds, incoming_ldtr, cpl)?;
+        self.ds = ds;
         let fs = self.validate_incoming_data_segment(mapped, task.fs, incoming_ldtr, cpl)?;
+        self.fs = fs;
+        self.state.fs_base = if fs.valid { fs.descriptor.base } else { 0 };
         let gs = self.validate_incoming_data_segment(mapped, task.gs, incoming_ldtr, cpl)?;
+        self.gs = gs;
 
         Ok(IncomingTaskSegments {
             ldtr: incoming_ldtr,
@@ -14815,7 +14827,7 @@ mod tests {
 
 
     #[test]
-    fn incoming_task_segment_validation_stages_ldtr_cs_and_ss_without_mutation() {
+    fn incoming_task_segment_validation_loads_ldtr_cs_and_ss_in_order() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let gdt_base = 0x7000_0000;
@@ -14845,8 +14857,9 @@ mod tests {
         assert!(!segments.ldtr.valid);
         assert_eq!(cpu.state.eip, before.eip);
         assert_eq!(cpu.state.esp, before.esp);
-        assert!(!cpu.ldtr.valid);
-        assert!(!cpu.cs.valid || cpu.cs.selector == 0x08);
+        assert!(!cpu.ldtr.valid); // The test uses a null LDTR selector.
+        assert!(cpu.cs.valid);
+        assert!(cpu.ss.valid);
     }
 
 
