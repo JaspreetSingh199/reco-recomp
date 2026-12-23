@@ -1549,7 +1549,7 @@ impl Cpu {
 
     fn finish_pending_frame(
         &mut self,
-        mapped: &MappedImage,
+        mapped: &mut MappedImage,
         frame: PendingGuestCallbacks,
         final_eax: u32,
     ) -> Result<(), String> {
