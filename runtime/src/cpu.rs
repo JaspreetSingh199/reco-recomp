@@ -13351,6 +13351,82 @@ mod tests {
     }
 
     #[test]
+    fn vm86_exception_gate_pushes_full_real_mode_frame_and_clears_segments() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        let tss_base = 0x7000_0000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: (13 * 8 + 7) as u16 };
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        let mut tss = [0u8; TaskState32::BYTE_LEN];
+        tss[4..8].copy_from_slice(&0x7fff_ef00u32.to_le_bytes());
+        tss[8..10].copy_from_slice(&0x10u16.to_le_bytes());
+        cpu.memory.write_slice(tss_base, &tss).unwrap();
+        cpu.tr = TaskRegister { selector: 0x20, base: tss_base, limit: 0x67, valid: true };
+
+        let mut gdt = [0u8; 24];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 13 * 8, &gate).unwrap();
+
+        let vm_cache = |selector: u16, executable: bool| SegmentCache {
+            selector,
+            descriptor: SegmentDescriptor {
+                base: u32::from(selector) << 4,
+                effective_limit: 0xffff,
+                access: if executable { 0xfb } else { 0xf3 },
+                flags: 0,
+            },
+            valid: true,
+        };
+        cpu.cs = vm_cache(0x1234, true);
+        cpu.ss = vm_cache(0x2000, false);
+        cpu.es = vm_cache(0x3000, false);
+        cpu.ds = vm_cache(0x4000, false);
+        cpu.fs = vm_cache(0x5000, false);
+        cpu.gs = vm_cache(0x6000, false);
+        cpu.cs_base = 0x12340;
+        cpu.state.eip = 0x1234;
+        cpu.state.esp = 0x0100;
+        cpu.state.eflags = (1 << 17) | (1 << 9) | (1 << 8) | 2;
+
+        cpu.deliver_software_interrupt(
+            &mut mapped, 13, 0x1234, false, Some(0xdead_beef),
+        ).unwrap();
+
+        let frame = 0x7fff_ef00 - 40;
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.state.esp, frame);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.ss.selector, 0x10);
+        assert_eq!(cpu.state.eflags & (1 << 17), 0);
+        assert_eq!(cpu.state.eflags & (1 << 8), 0);
+        assert_eq!(cpu.state.eflags & (1 << 9), 0);
+        for cache in [cpu.es, cpu.ds, cpu.fs, cpu.gs] {
+            assert_eq!(cache.selector, 0);
+            assert!(!cache.valid);
+        }
+        assert_eq!(cpu.read_guest_u32(frame).unwrap(), 0xdead_beef);
+        assert_eq!(cpu.read_guest_u32(frame + 4).unwrap(), 0x1234);
+        assert_eq!(cpu.read_guest_u32(frame + 8).unwrap(), 0x1234);
+        assert_ne!(cpu.read_guest_u32(frame + 12).unwrap() & (1 << 17), 0);
+        assert_eq!(cpu.read_guest_u32(frame + 16).unwrap(), 0x0100);
+        assert_eq!(cpu.read_guest_u32(frame + 20).unwrap(), 0x2000);
+        assert_eq!(cpu.read_guest_u32(frame + 24).unwrap(), 0x3000);
+        assert_eq!(cpu.read_guest_u32(frame + 28).unwrap(), 0x4000);
+        assert_eq!(cpu.read_guest_u32(frame + 32).unwrap(), 0x5000);
+        assert_eq!(cpu.read_guest_u32(frame + 36).unwrap(), 0x6000);
+    }
+
+    #[test]
     fn ring3_iret_cannot_raise_iopl_or_enable_if() {
         let mut mapped = image(&[0xcf, 0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
