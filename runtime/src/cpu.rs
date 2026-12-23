@@ -7250,7 +7250,7 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
         let result = cpu.step(&mut mapped);
         let expected_esp = i64::from(stack_top) + i64::from(esp_delta);
         let expected_eip = base + entry_rva + eip_delta;
-        let matches = result.as_ref().is_ok_and(Option::is_none)
+        let matches = result.as_ref().map_or(false, |stop| stop.is_none())
             && cpu.state.eax == expected[0]
             && cpu.state.ebx == expected[1]
             && cpu.state.ecx == expected[2]
@@ -7273,8 +7273,8 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
             );
         }
     }
-    if !saw_version {
-        return Err("differential vector file is empty or missing its version header".into());
+    if !saw_version || passed + failed == 0 {
+        return Err("differential vector file is empty or missing its version header/vectors".into());
     }
     Ok((passed, failed))
 }
