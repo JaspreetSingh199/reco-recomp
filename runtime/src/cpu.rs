@@ -916,6 +916,8 @@ enum GuestFault {
     DivideError,
     InvalidOpcode,
     GeneralProtection(u32),
+    SegmentNotPresent(u32),
+    StackSegment(u32),
     DeviceNotAvailable,
     PageFault(u32),
 }
@@ -925,6 +927,8 @@ impl GuestFault {
             Self::DivideError => 0,
             Self::InvalidOpcode => 6,
             Self::GeneralProtection(_) => 13,
+            Self::SegmentNotPresent(_) => 11,
+            Self::StackSegment(_) => 12,
             Self::DeviceNotAvailable => 7,
             Self::PageFault(_) => 14,
         }
@@ -932,7 +936,9 @@ impl GuestFault {
 
     fn error_code(self) -> Option<u32> {
         match self {
-            Self::GeneralProtection(code) => Some(code),
+            Self::GeneralProtection(code)
+            | Self::SegmentNotPresent(code)
+            | Self::StackSegment(code) => Some(code),
             Self::DivideError | Self::InvalidOpcode | Self::DeviceNotAvailable => None,
             Self::PageFault(code) => Some(code),
         }
@@ -1269,11 +1275,19 @@ impl Cpu {
 
     fn resolve_code_segment(&mut self, selector: u16, mapped: &mut MappedImage) -> Result<SegmentCache, String> {
         if selector & 0xfffc == 0 {
+            self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
             return Err("far transfer through null CS selector (#GP)".into());
         }
         let (mut descriptor, address) = self.read_selector_descriptor(selector, mapped)?;
         let cpl = (self.cs.selector & 3) as u8;
-        validate_segment_load(selector, descriptor, cpl, SegmentLoadKind::Code)?;
+        if !descriptor.present() {
+            self.pending_guest_fault = Some(GuestFault::SegmentNotPresent(u32::from(selector & 0xfffc)));
+            return Err("far transfer target code segment not present (#NP)".into());
+        }
+        if let Err(error) = validate_segment_load(selector, descriptor, cpl, SegmentLoadKind::Code) {
+            self.pending_guest_fault = Some(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)));
+            return Err(error);
+        }
         self.mark_descriptor_accessed(mapped, address, &mut descriptor)?;
         Ok(SegmentCache { selector, descriptor, valid: true })
     }
@@ -1285,11 +1299,30 @@ impl Cpu {
         let cpl = (self.cs.selector & 3) as u8;
         let kind = if index == 2 { SegmentLoadKind::Stack } else { SegmentLoadKind::Data };
         let cache = if selector & 0xfffc == 0 {
-            validate_segment_load(selector, SegmentDescriptor::decode([0; 8]), cpl, kind)?;
+            if index == 2 {
+                self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
+                return Err("null selector cannot be loaded into SS (#GP)".into());
+            }
             SegmentCache { selector, descriptor: SegmentDescriptor::decode([0; 8]), valid: false }
         } else {
             let (mut descriptor, address) = self.read_selector_descriptor(selector, mapped)?;
-            validate_segment_load(selector, descriptor, cpl, kind)?;
+            if !descriptor.present() {
+                let error_code = u32::from(selector & 0xfffc);
+                self.pending_guest_fault = Some(if index == 2 {
+                    GuestFault::StackSegment(error_code)
+                } else {
+                    GuestFault::SegmentNotPresent(error_code)
+                });
+                return Err(if index == 2 {
+                    "SS segment not present (#SS)".into()
+                } else {
+                    "data segment not present (#NP)".into()
+                });
+            }
+            if let Err(error) = validate_segment_load(selector, descriptor, cpl, kind) {
+                self.pending_guest_fault = Some(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)));
+                return Err(error);
+            }
             self.mark_descriptor_accessed(mapped, address, &mut descriptor)?;
             SegmentCache { selector, descriptor, valid: true }
         };
