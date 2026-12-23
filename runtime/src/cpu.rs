@@ -10524,6 +10524,20 @@ mod tests {
     }
 
     #[test]
+    fn ltr_non_present_tss_raises_np_without_loading_tr() {
+        let mut mapped = image(&[0x0f, 0x00, 0xd8]); // ltr ax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x18;
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x27 };
+        // Available 32-bit TSS descriptor with P=0.
+        cpu.memory.write_slice(0x7fff_ed18, &[0x67,0x00,0x00,0xe0,0xff,0x09,0x00,0x7f]).unwrap();
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x18)));
+        assert!(!cpu.tr.valid);
+        assert_eq!(cpu.memory.read_slice(0x7fff_ed1d, 1).unwrap()[0] & 0x0f, 0x09);
+    }
+
+    #[test]
     fn ltr_rejects_non_available_tss_descriptor() {
         let mut mapped = image(&[0x0f, 0x00, 0xd8]); // ltr ax
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
