@@ -1804,6 +1804,7 @@ impl Cpu {
             (40, 4), (44, 4), (48, 4), (52, 4),
             (56, 4), (60, 4), (64, 4), (68, 4), // GPRs
             (72, 2), (76, 2), (80, 2), (84, 2), (88, 2), (92, 2), // segments
+            (96, 2), // LDTR selector
         ] {
             let address = descriptor.base.checked_add(offset as u32).ok_or_else(|| {
                 self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
@@ -1849,9 +1850,9 @@ impl Cpu {
                 self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
                 "current 16-bit TSS image address overflows linear address space (#TS)".to_string()
             })?;
-        // Store only dynamic 16-bit task state. Backlink, SPn/SSn and LDTR
-        // remain owned by the task image.
-        for offset in [14usize, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40] {
+        // Store the dynamic 16-bit task state, including the LDTR selector.
+        // Backlink and privilege-stack pointers remain owned by the task image.
+        for offset in [14usize, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42] {
             let address = descriptor.base.checked_add(offset as u32).ok_or_else(|| {
                 self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
                 "outgoing 16-bit TSS field address overflows (#TS)".to_string()
@@ -1907,6 +1908,7 @@ impl Cpu {
                     (36, self.cs.selector),
                     (38, self.ss.selector),
                     (40, self.ds.selector),
+                    (42, self.ldtr.selector),
                 ] {
                     task.set_u16(offset, value).map_err(|error| error.to_string())?;
                 }
@@ -1947,6 +1949,7 @@ impl Cpu {
                     (84, self.ds.selector),
                     (88, self.fs.selector),
                     (92, self.gs.selector),
+                    (96, self.ldtr.selector),
                 ] {
                     task.set_u16(offset, selector).map_err(|error| error.to_string())?;
                 }
@@ -16792,9 +16795,9 @@ mod tests {
         cpu.es.selector = 0x10;
         cpu.ss.selector = 0x10;
         cpu.ds.selector = 0x10;
+        cpu.ldtr.selector = 0x38;
         let static_before = [
             cpu.memory.read_slice(tss_base, 14).unwrap().to_vec(),
-            cpu.memory.read_slice(tss_base + 42, 2).unwrap().to_vec(),
         ];
 
         cpu.save_current_task_state(&mut mapped).unwrap();
@@ -16802,7 +16805,7 @@ mod tests {
         assert_eq!(cpu.memory.read_u16(tss_base + 18).unwrap(), 0x5678);
         assert_eq!(cpu.memory.read_u16(tss_base + 26).unwrap(), 0x4321);
         assert_eq!(cpu.memory.read_slice(tss_base, 14).unwrap(), static_before[0]);
-        assert_eq!(cpu.memory.read_slice(tss_base + 42, 2).unwrap(), static_before[1]);
+        assert_eq!(cpu.memory.read_u16(tss_base + 42).unwrap(), 0x38);
     }
 
     #[test]
