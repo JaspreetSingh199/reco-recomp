@@ -11653,6 +11653,62 @@ mod tests {
     }
 
     #[test]
+    fn segment_cache_typed_access_faults_distinguish_gp_np_and_ss() {
+        let null_data = SegmentCache { selector: 0, descriptor: SegmentCache::flat_data(0x10).descriptor, valid: false };
+        assert_eq!(
+            null_data.check_guest(0, 1, false, false, false),
+            Err(GuestFault::GeneralProtection(0))
+        );
+
+        let not_present_data = SegmentCache {
+            selector: 0x18,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0x12,0xcf,0]),
+            valid: true,
+        };
+        assert_eq!(
+            not_present_data.check_guest(0, 1, false, false, false),
+            Err(GuestFault::SegmentNotPresent(0x18))
+        );
+
+        let not_present_stack = SegmentCache {
+            selector: 0x10,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0x12,0xcf,0]),
+            valid: true,
+        };
+        assert_eq!(
+            not_present_stack.check_guest(0, 1, false, false, true),
+            Err(GuestFault::StackSegment(0x10))
+        );
+
+        let read_only_data = SegmentCache {
+            selector: 0x18,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0x90,0xcf,0]),
+            valid: true,
+        };
+        assert_eq!(
+            read_only_data.check_guest(0, 1, true, false, false),
+            Err(GuestFault::GeneralProtection(0x18))
+        );
+
+        let mut limited_stack = SegmentCache::flat_data(0x10);
+        limited_stack.descriptor.effective_limit = 0x0f;
+        assert_eq!(
+            limited_stack.check_guest(0x20, 1, true, false, true),
+            Err(GuestFault::StackSegment(0))
+        );
+
+        let execute_only_code = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0x98,0xcf,0]),
+            valid: true,
+        };
+        assert_eq!(
+            execute_only_code.check_guest(0, 1, false, false, false),
+            Err(GuestFault::GeneralProtection(0x08))
+        );
+    }
+
+    #[test]
     fn data_segment_not_present_faults_as_np_on_memory_operand() {
         let mut mapped = image(&[0x8b,0x03]); // mov eax,[ebx]
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
