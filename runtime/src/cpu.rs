@@ -14773,9 +14773,10 @@ mod tests {
         let old_cr0 = cpu.cr0;
         let old_tr = cpu.tr;
 
-        assert!(cpu.prepare_task_switch32(
+        let plan = cpu.prepare_task_switch32(
             &mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005,
-        ).is_err());
+        ).unwrap();
+        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
         assert_eq!(cpu.cr2, incoming.base + (TaskState32::BYTE_LEN as u32 - 1));
         let saved = TaskState32::from_slice(
