@@ -11384,7 +11384,7 @@ mod tests {
         cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
         let old_esp = cpu.state.esp;
         let return_eip = mapped.entrypoint_va;
-        cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).unwrap();
+        cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None).unwrap();
         assert_eq!(cpu.ss.selector, 0x10);
         assert_eq!(cpu.state.esp, 0x1234_fff4);
         assert_eq!(cpu.memory.read_u32(ring0_stack + 0xfff4).unwrap(), mapped.entrypoint_va);
