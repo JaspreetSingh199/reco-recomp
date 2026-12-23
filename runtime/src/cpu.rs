@@ -2078,6 +2078,35 @@ impl Cpu {
         self.write_linear_regions_for_access(mapped, &[(address, data)], user_access)
     }
 
+    fn read_stack_frame(
+        &mut self,
+        mapped: &mut MappedImage,
+        stack: SegmentCache,
+        esp: u32,
+        length: usize,
+        user_access: bool,
+    ) -> Result<Vec<u8>, String> {
+        let start = Self::stack_offset_for_segment(stack, esp);
+        if stack.descriptor.default_32_bit() {
+            let linear = stack.check(start, length, false, false)?;
+            return self.read_linear_bytes_for_access(mapped, linear, length, false, user_access);
+        }
+        if length > 0x1_0000 {
+            return Err("16-bit guest stack frame exceeds one stack address space".into());
+        }
+        let first_len = length.min(0x1_0000usize - start as usize);
+        let first_linear = stack.check(start, first_len, false, false)?;
+        let mut output = self.read_linear_bytes_for_access(mapped, first_linear, first_len, false, user_access)?;
+        if first_len < length {
+            let second_len = length - first_len;
+            let second_linear = stack.check(0, second_len, false, false)?;
+            output.extend_from_slice(
+                &self.read_linear_bytes_for_access(mapped, second_linear, second_len, false, user_access)?,
+            );
+        }
+        Ok(output)
+    }
+
     fn write_stack_frame(
         &mut self,
         mapped: &mut MappedImage,
@@ -4472,10 +4501,10 @@ impl Cpu {
                 if operand_override {
                     let old_cpl = (self.cs.selector & 3) as u8;
                     let old_esp = self.state.esp;
-                    let frame_linear = self.ss.check(self.stack_offset_for_esp(old_esp), 6, false, false)?;
-                    let return_eip = self.read_mem(mapped, frame_linear, 2)? as u16;
-                    let selector = self.read_mem(mapped, frame_linear + 2, 2)? as u16;
-                    let flags = self.read_mem(mapped, frame_linear + 4, 2)?;
+                    let frame = self.read_stack_frame(mapped, self.ss, old_esp, 6, old_cpl == 3)?;
+                    let return_eip = u16::from_le_bytes([frame[0], frame[1]]);
+                    let selector = u16::from_le_bytes([frame[2], frame[3]]);
+                    let flags = u16::from_le_bytes([frame[4], frame[5]]) as u32;
                     if selector & 0xfffc == 0 {
                         return Err("16-bit IRET through null CS selector (#GP)".into());
                     }
@@ -4504,11 +4533,11 @@ impl Cpu {
                     };
                     let target = target_cs.check(u32::from(return_eip), 1, false, true)?;
                     let outer_stack = if new_cpl > old_cpl {
-                        let outer_linear = self.ss.check(self.stack_offset_for_esp(old_esp), 10, false, false)?;
-                        let new_sp = self.read_mem(mapped, outer_linear + 6, 2)? as u16;
+                        let outer_frame = self.read_stack_frame(mapped, self.ss, old_esp, 10, old_cpl == 3)?;
+                        let new_sp = u16::from_le_bytes([outer_frame[6], outer_frame[7]]);
                         // A 16-bit IRET pops SP, not the full ESP register.
                         let new_esp = (old_esp & 0xffff_0000) | u32::from(new_sp);
-                        let new_ss_selector = self.read_mem(mapped, outer_linear + 8, 2)? as u16;
+                        let new_ss_selector = u16::from_le_bytes([outer_frame[8], outer_frame[9]]);
                         if new_ss_selector & 0xfffc == 0 {
                             return Err("16-bit IRET outer return has null SS selector (#GP)".into());
                         }
@@ -4559,11 +4588,11 @@ impl Cpu {
                     // Read the complete candidate frame without changing ESP.
                     // An outer-privilege return has two additional stack slots.
                     let old_esp = self.state.esp;
-                    let frame_linear = self.ss.check(self.stack_offset_for_esp(old_esp), 12, false, false)?;
-                    let return_eip = self.read_mem(mapped, frame_linear, 4)?;
-                    let selector = self.read_mem(mapped, frame_linear + 4, 4)? as u16;
-                    let flags = self.read_mem(mapped, frame_linear + 8, 4)?;
                     let old_cpl = (self.cs.selector & 3) as u8;
+                    let frame = self.read_stack_frame(mapped, self.ss, old_esp, 12, old_cpl == 3)?;
+                    let return_eip = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
+                    let selector = u32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]) as u16;
+                    let flags = u32::from_le_bytes([frame[8], frame[9], frame[10], frame[11]]);
                     let new_cpl = (selector & 3) as u8;
                     if selector & 0xfffc == 0 {
                         return Err("IRET through null CS selector (#GP)".into());
@@ -4592,9 +4621,13 @@ impl Cpu {
                     };
                     let target = target_cs.check(return_eip, 1, false, true)?;
                     let outer_stack = if new_cpl > old_cpl {
-                        let outer_linear = self.ss.check(self.stack_offset_for_esp(old_esp), 20, false, false)?;
-                        let new_esp = self.read_mem(mapped, outer_linear + 12, 4)?;
-                        let new_ss_selector = self.read_mem(mapped, outer_linear + 16, 4)? as u16;
+                        let outer_frame = self.read_stack_frame(mapped, self.ss, old_esp, 20, old_cpl == 3)?;
+                        let new_esp = u32::from_le_bytes([
+                            outer_frame[12], outer_frame[13], outer_frame[14], outer_frame[15],
+                        ]);
+                        let new_ss_selector = u32::from_le_bytes([
+                            outer_frame[16], outer_frame[17], outer_frame[18], outer_frame[19],
+                        ]) as u16;
                         if new_ss_selector & 0xfffc == 0 {
                             return Err("IRET outer return has null SS selector (#GP)".into());
                         }
