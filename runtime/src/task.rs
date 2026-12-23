@@ -294,10 +294,12 @@ impl IncomingTaskState32 {
         if !paging_enabled {
             return Ok(None);
         }
-        if self.cr3 & 0x0fff != 0 {
-            return Err("incoming 32-bit TSS CR3 is not 4 KiB aligned");
+        // In the 386 non-PAE format CR3 bits 3 (PWT) and 4 (PCD)
+        // are valid; bits 0-2 and 5-11 are reserved.
+        if self.cr3 & 0x0000_0fe7 != 0 {
+            return Err("incoming 32-bit TSS CR3 has reserved low bits set");
         }
-        Ok(Some(self.cr3))
+        Ok(Some(self.cr3 & 0xffff_f018))
     }
 
 }
@@ -448,14 +450,20 @@ mod tests {
     }
 
     #[test]
-    fn incoming_task_state32_checks_cr3_only_when_paging_is_enabled_and_rejects_bad_ldtr() {
+    fn incoming_task_state32_checks_cr3_reserved_bits_and_accepts_pwt_pcd() {
         let mut raw = [0u8; TaskState32::BYTE_LEN];
         raw[28..32].copy_from_slice(&0x1234_5001u32.to_le_bytes());
         let task = TaskState32::from_slice(&raw).unwrap();
         let state = IncomingTaskState32::decode(&task).unwrap();
         assert_eq!(state.page_directory_base(false).unwrap(), None);
         assert_eq!(state.page_directory_base(true),
-            Err("incoming 32-bit TSS CR3 is not 4 KiB aligned"));
+            Err("incoming 32-bit TSS CR3 has reserved low bits set"));
+
+        raw[28..32].copy_from_slice(&0x1234_5018u32.to_le_bytes());
+        let with_cache_flags = IncomingTaskState32::decode(
+            &TaskState32::from_slice(&raw).unwrap(),
+        ).unwrap();
+        assert_eq!(with_cache_flags.page_directory_base(true).unwrap(), Some(0x1234_5018));
 
         raw[28..32].copy_from_slice(&0x1234_5000u32.to_le_bytes());
         let aligned = IncomingTaskState32::decode(
