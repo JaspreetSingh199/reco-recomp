@@ -181,6 +181,9 @@ mod tests {
         let (mut ram, mut context, linear) = mapped_ram(0x2, 0x2);
         assert_eq!(translate(&mut ram, context, linear, PageAccess { write: true, user: false }),
             Err(PageFault { linear, error_code: 0b011 }));
+        let pte_address = 0x2000 + ((linear >> 12) & 0x3ff) * 4;
+        assert_ne!(ram.0[&pte_address] & (1 << 5), 0, "PTE accessed bit is set on protection fault");
+        assert_eq!(ram.0[&pte_address] & (1 << 6), 0, "PTE dirty bit is not set on denied write");
         context.cr0 &= !(1 << 16);
         assert_eq!(translate(&mut ram, context, linear, PageAccess { write: true, user: false }), Ok(0x9234));
         let pde_address = context.cr3 + ((linear >> 22) & 0x3ff) * 4;
