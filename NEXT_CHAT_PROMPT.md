@@ -9925,3 +9925,39 @@ Current estimates remain:
 - Validation: **deferred / 0%** by explicit user instruction.
 
 Next work remains parallel: finish the Phase A nested-task return/descriptor commit audit and continue Phase B address-translation/control-register edge implementation. Do not add test-only batches during this phase. Preserve all existing branch and CI guardrails.
+
+
+## Phase A completion — outgoing LDTR save fixed — 2026-12-23
+
+Phase A's remaining source-level gap was found and closed: outgoing task saves did not stage or write the LDTR selector, despite the incoming task-load path restoring it and an existing 32-bit save regression already expecting it at TSS offset 96.
+
+Source changes on `runtime/v0-bootstrap`:
+
+- `302db0d315d304522fde7402d11a40ae7dd3a211` — outgoing 16-bit and 32-bit task-state staging now captures `self.ldtr.selector` at TSS offsets 42 and 96 respectively. The save paths now write those fields in architectural TSS order. The 16-bit save regression now checks that LDTR is written rather than preserved as static data.
+- `c50e50ba92671ad3a9bda3d3f6f2dad141551e8b` — corrected the `TaskState16` ownership comment: privilege-stack fields remain task-image-owned, but LDTR is part of the processor-saved dynamic state.
+- `423e1caa99ee8cb030f3e7b4a6108ac7da8941d9` — corrected the 32-bit TSS save comment to distinguish the dynamic LDTR selector from static CR3, I/O-map base, and reserved fields.
+
+Source-level review confirms:
+- 16-bit outgoing save stages and writes LDTR at offset 42.
+- 32-bit outgoing save stages and writes LDTR at offset 96.
+- Incoming 16-bit and 32-bit task-load paths already read and install LDTR.
+- Existing 32-bit save coverage asserts offset 96; the 16-bit save coverage now asserts offset 42.
+- Partial-save behavior remains field-ordered: LDTR is the final dynamic field in both formats, after the segment selectors.
+
+### Phase estimates after Phase A source completion
+
+- Phase A task switching: **100%** source implementation/targeted coverage.
+- Phase B paging: **100%** source implementation/targeted coverage.
+- Combined A+B: **100%** equal-weight source estimate.
+- Validation: **deferred / 0%**. No Cargo formatting, check, tests, build, runtime probe, or CI was run. The changed Rust source and adjusted regressions remain uncompiled and unexecuted; 100% here is not a correctness or test-pass claim.
+- Wider Recoil macro tracker remains unchanged at **54/86 (63%)**.
+
+### Validation freeze queue
+
+The implementation-first policy remains active until the user explicitly starts validation. At the eventual validation pass, include:
+- `runtime/src/cpu.rs`: 16-bit and 32-bit outgoing TSS save/staging, LDTR offsets 42/96, nested-task IRET, BUSY descriptor preflight/commit, mixed-width task switching, VM86/TSS.T debug trap, and task-switch fault ordering.
+- `runtime/src/task.rs`: TSS layout/ownership documentation and descriptor/task-state models.
+- `runtime/src/paging.rs` and CR3 call sites: shared non-PAE CR3 validation, page-walk semantics, A/D bits, permissions, cross-page accesses, and exception delivery.
+- Run the agreed formatting, test, build, and runtime-probe sequence only after implementation freeze; no CI before 2027-01-01.
+
+Phase A no longer has a known source implementation item outstanding in the current handoff. Preserve all existing guardrails: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit message ends with `[skip ci]`; preserve retail files/assets and Wine prefixes.
