@@ -2815,7 +2815,7 @@ impl Cpu {
             arguments,
         };
         let result = {
-            let mut io = CpuGuestIo { cpu: self, mapped };
+            let mut io = CpuGuestIo { cpu: RefCell::new(self), mapped: RefCell::new(mapped) };
             registry
                 .invoke_with_io(&identity_owned, target, &frame, crt, &mut io)
                 .map_err(|e: DispatchError| {
