@@ -2542,7 +2542,15 @@ impl Cpu {
                 "TSS BUSY preflight requires a non-null GDT selector (#GP)",
             );
         }
-        let (raw, descriptor_address) = self.read_selector_descriptor(selector, mapped)?;
+        let (raw, descriptor_address) = match self.read_selector_descriptor(selector, mapped) {
+            Ok(value) => value,
+            Err(error) => {
+                if self.pending_guest_fault.is_none() {
+                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(selector_error));
+                }
+                return Err(error);
+            }
+        };
         let descriptor = match TssDescriptor::from_fields(
             selector, raw.base, raw.effective_limit, raw.access,
         ) {
