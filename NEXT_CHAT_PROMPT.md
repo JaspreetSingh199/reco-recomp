@@ -9864,3 +9864,5 @@ Additional source-only commits:
 - Validation: **0% / not started**. No Cargo formatting, check, tests, release build, or CI was run.
 
 The new tests are source-only and unexecuted. Keep the implementation/validation percentages separate. Continue the final Phase A fault-ordering audit alongside Phase B final paging-walker review. Preserve branch `runtime/v0-bootstrap`, no `main`, no reset/rebase/force-push, no CI before 2027-01-01, and `[skip ci]` on every commit.
+
+- `7385987b464838d9c2a118734184f19f47611476` — Phase B documentation audit: corrected stale `paging.rs` comments that said PSE large pages were unsupported. The implementation already supports 4 MiB PSE pages; the docs now accurately describe both 4 KiB and 4 MiB paths. No runtime behavior changed.
