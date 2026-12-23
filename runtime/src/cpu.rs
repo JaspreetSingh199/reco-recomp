@@ -14615,6 +14615,33 @@ mod tests {
     }
 
     #[test]
+    fn tss_io_bitmap_checks_every_port_bit_in_multi_byte_access() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
+        cpu.memory.write_slice(tss_base, &[0; 0x100]).unwrap();
+        cpu.memory.write_slice(tss_base + 102, &104u16.to_le_bytes()).unwrap();
+        cpu.memory.write_slice(tss_base + 121, &[0x01]).unwrap(); // port 0x88 denied
+        cpu.tr = TaskRegister { selector: 0x28, base: tss_base, limit: 0xff, valid: true };
+        cpu.cs.selector = 0x1b;
+
+        assert!(cpu.check_io_permission32(&mut mapped, 0x87, 2).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+    }
+
+    #[test]
+    fn vm86_io_bypasses_bitmap_only_at_iopl_three() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eflags |= (1 << 17) | (3 << 12);
+        assert!(cpu.check_io_permission32(&mut mapped, 0x80, 1).is_ok());
+        cpu.state.eflags = (cpu.state.eflags & !(3 << 12)) | (2 << 12);
+        assert!(cpu.check_io_permission32(&mut mapped, 0x80, 1).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+    }
+
+    #[test]
     fn tss_io_bitmap_limit_overrun_denies_port_access() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
