@@ -5575,9 +5575,12 @@ impl Cpu {
         let mut cursor = start;
         self.active_segment_override = None;
         let mut fs_override = false;
-        let mut operand_override = false;
+        // Operand/address size defaults come from CS.D/B. In VM86 and
+        // 16-bit protected code segments, the default is 16 bits.
+        let default_32_bit_code = !self.cs.valid || self.cs.descriptor.default_32_bit();
+        let mut operand_override = !default_32_bit_code;
         let mut rep_prefix: Option<u8> = None;
-        let mut address_override = false;
+        let mut address_override = !default_32_bit_code;
         let mut last_prefix: Option<u8> = None;
         for _ in 0..8 {
             let byte = self.fetch_u8(mapped, cursor)?;
@@ -5597,12 +5600,12 @@ impl Cpu {
                     cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
                 }
                 0x67 => {
-                    address_override = true;
+                    address_override = default_32_bit_code;
                     last_prefix = Some(byte);
                     cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
                 }
                 0x66 => {
-                    operand_override = true;
+                    operand_override = default_32_bit_code;
                     last_prefix = Some(byte);
                     cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
                 }
@@ -14685,6 +14688,32 @@ mod tests {
         assert_eq!(cpu.read_reg8(0), 0x73);
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.io_ports[0x82], 0x73);
+    }
+
+    #[test]
+    fn code_segment_default_size_controls_operand_and_address_overrides() {
+        let mut mapped = image(&[
+            0xb8, 0x34, 0x12,             // mov ax,1234h (default 16-bit)
+            0x66, 0xb8, 0x78, 0x56, 0x34, 0x12, // mov eax,12345678h
+            0xa1, 0x00, 0x10,             // mov ax,[1000h] (16-bit address)
+            0x67, 0xa1, 0x00, 0x10, 0x01, 0x00, // mov ax,[00011000h] (32-bit address)
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs.descriptor.flags &= !0x04; // Clear D/B: 16-bit code segment.
+        cpu.state.eax = 0xaaaa_0000;
+        cpu.memory.map_stack_region(0x1000, 0x1000).unwrap();
+        cpu.memory.map_stack_region(0x11000, 0x1000).unwrap();
+        cpu.memory.write_slice(0x1000, &0x1111u16.to_le_bytes()).unwrap();
+        cpu.memory.write_slice(0x11000, &0x2222u16.to_le_bytes()).unwrap();
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xaaaa_1234);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x1234_1111);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x1234_2222);
     }
 
     #[test]
