@@ -110,6 +110,8 @@ impl CpuState {
 struct GuestMemory {
     stack_base: u32,
     stack: Vec<u8>,
+    /// Additional independently bounded guest stacks for privilege transitions.
+    stack_regions: BTreeMap<u32, Vec<u8>>,
     teb_base: u32,
     teb: Vec<u8>,
     crt_base: u32,
@@ -170,6 +172,7 @@ impl GuestMemory {
         Ok(Self {
             stack_base,
             stack: vec![0; STACK_SIZE],
+            stack_regions: BTreeMap::new(),
             teb_base: TEB_BASE,
             teb,
             crt_base: CRT_DATA_BASE,
@@ -187,8 +190,46 @@ impl GuestMemory {
         (end <= length).then_some(offset)
     }
 
+    /// Map an additional writable stack without weakening region bounds.
+    fn map_stack_region(&mut self, base: u32, size: usize) -> Result<u32, String> {
+        if size == 0 {
+            return Err("guest stack region cannot be empty".into());
+        }
+        let size_u64 = u64::try_from(size).map_err(|_| "guest stack size overflow")?;
+        let end = u64::from(base).checked_add(size_u64).ok_or("guest stack address overflow")?;
+        if end > u64::from(u32::MAX) + 1 {
+            return Err("guest stack region exceeds the 32-bit address space".into());
+        }
+        let overlaps = |other_base: u32, other_size: usize| -> Result<bool, String> {
+            let other_end = u64::from(other_base)
+                .checked_add(u64::try_from(other_size).map_err(|_| "guest region size overflow")?)
+                .ok_or("guest region address overflow")?;
+            Ok(u64::from(base) < other_end && u64::from(other_base) < end)
+        };
+        for (other_base, other_size) in [
+            (self.stack_base, self.stack.len()),
+            (self.teb_base, self.teb.len()),
+            (self.crt_base, self.crt.len()),
+            (self.heap_base, self.heap.len()),
+        ] {
+            if overlaps(other_base, other_size)? {
+                return Err(format!("guest stack region {base:#010x}+{size:#x} overlaps mapped region {other_base:#010x}+{other_size:#x}"));
+            }
+        }
+        for (&other_base, bytes) in &self.stack_regions {
+            if overlaps(other_base, bytes.len())? {
+                return Err(format!("guest stack region {base:#010x}+{size:#x} overlaps stack region {other_base:#010x}+{:#x}", bytes.len()));
+            }
+        }
+        self.stack_regions.insert(base, vec![0; size]);
+        Ok(u32::try_from(end).unwrap_or(u32::MAX))
+    }
+
     fn contains(&self, address: u32, length: usize) -> bool {
         Self::region_offset(address, self.stack_base, self.stack.len(), length).is_some()
+            || self.stack_regions.iter().any(|(&base, bytes)| {
+                Self::region_offset(address, base, bytes.len(), length).is_some()
+            })
             || Self::region_offset(address, self.teb_base, self.teb.len(), length).is_some()
             || Self::region_offset(address, self.crt_base, self.crt.len(), length).is_some()
             || Self::region_offset(address, self.heap_base, self.heap.len(), length).is_some()
@@ -200,6 +241,11 @@ impl GuestMemory {
             Self::region_offset(address, self.stack_base, self.stack.len(), length)
         {
             return Ok(&self.stack[offset..offset + length]);
+        }
+        for (&base, bytes) in &self.stack_regions {
+            if let Some(offset) = Self::region_offset(address, base, bytes.len(), length) {
+                return Ok(&bytes[offset..offset + length]);
+            }
         }
         if let Some(offset) = Self::region_offset(address, self.teb_base, self.teb.len(), length) {
             return Ok(&self.teb[offset..offset + length]);
@@ -221,6 +267,12 @@ impl GuestMemory {
         {
             self.stack[offset..offset + length].copy_from_slice(data);
             return Ok(());
+        }
+        for (&base, bytes) in &mut self.stack_regions {
+            if let Some(offset) = Self::region_offset(address, base, bytes.len(), length) {
+                bytes[offset..offset + length].copy_from_slice(data);
+                return Ok(());
+            }
         }
         if let Some(offset) = Self::region_offset(address, self.teb_base, self.teb.len(), length) {
             self.teb[offset..offset + length].copy_from_slice(data);
@@ -10587,5 +10639,27 @@ mod tests {
             cpu.memory.allocation_size(aligned).unwrap_err(),
             format!("unknown guest heap allocation at {aligned:#010x}")
         );
+    }
+
+    #[test]
+    fn guest_memory_maps_independent_bounded_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        assert_eq!(cpu.memory.map_stack_region(base, 0x4000).unwrap(), top);
+        cpu.memory.write_u32(top - 4, 0xfeed_beef).unwrap();
+        assert_eq!(cpu.memory.read_u32(top - 4).unwrap(), 0xfeed_beef);
+        assert!(cpu.memory.contains(top - 4, 4));
+        assert!(!cpu.memory.contains(top - 2, 4));
+        assert!(cpu.memory.read_u32(top - 2).is_err());
+        assert!(cpu.memory.map_stack_region(base + 0x1000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(TEB_BASE, 0x1000).is_err());
+        assert!(cpu.memory.map_stack_region(0xffff_f000, 0x2000).is_err());
+        assert!(cpu.memory.map_stack_region(0x7100_0000, 0).is_err());
+        let second = 0x7100_0000;
+        cpu.memory.map_stack_region(second, 0x2000).unwrap();
+        cpu.memory.write_u32(second, 0x1234_5678).unwrap();
+        assert_eq!(cpu.memory.read_u32(second).unwrap(), 0x1234_5678);
     }
 }
