@@ -11078,6 +11078,29 @@ mod tests {
     }
 
     #[test]
+    fn divide_error_is_delivered_through_vector_zero_gate() {
+        let mut mapped = image(&[0xf7, 0xf1, 0x90, 0xcf]); // div ecx; nop; iret
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 7 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9b,0xcf,0]).unwrap();
+        let target = mapped.entrypoint_va + 3;
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x8e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed00, &gate).unwrap();
+        let old_esp = cpu.state.esp;
+        let old_eax = cpu.state.eax;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, target);
+        assert_eq!(cpu.state.esp, old_esp - 12);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), mapped.entrypoint_va);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x08);
+        assert_eq!(cpu.state.eax, old_eax);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 2);
+        assert_eq!(cpu.state.esp, old_esp);
+    }
+
+    #[test]
     fn exception_gate_entry_pushes_error_code_after_return_frame() {
         let mut mapped = image(&[0x90, 0x90, 0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
