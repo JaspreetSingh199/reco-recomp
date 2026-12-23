@@ -8263,3 +8263,34 @@ No Rust toolchain was available to this session. Do not claim the new tests pass
 Next, audit and implement the hardware task-switch path in bounded slices: first centralize 16-/32-bit TSS descriptor parsing and task-gate decoding; then implement a validated task-state image read/write transaction; only then wire CALL/JMP/interrupt task gates and NT IRET with busy/backlink/CR3/TS semantics. Keep task-switching separate from the already implemented privilege-stack switch using ESPn/SSn. Add tests for invalid TSS descriptors, task-gate DPL/presence, busy-state transitions, and failure atomicity before counting any architectural milestone.
 
 Latest code branch head before this handoff append: `af5bb68ba99a4816b3e849b95b85feeaa831478e` on `runtime/v0-bootstrap`. Progress remains 54/86 (63%) until local verification and tracked milestone completion. No CI; `main` untouched.
+
+
+## Task-gate descriptor groundwork and differential fixture correction — 2026-12-23
+
+Latest implementation slices:
+
+- `6a1d969434bf0d093409b48e058060fce2968b27` — adds `runtime/src/task.rs` with typed task-gate descriptor decoding and 16-/32-bit available/busy TSS descriptor classification.
+- `a72032f2e8b6b0e14af9ea4c10a80de2a0218988` — registers the task descriptor module.
+- `12035c1b165acf59667faf7e55a45ff3fd640e50` — reuses the shared TSS descriptor classifier in LTR and validates IDT task-gate reserved fields, S/type, software-INT DPL, gate presence, GDT-only TSS selector, target descriptor type and presence. A valid task gate currently stops at an explicit unsupported hardware-task-switch boundary; it does not pretend to switch tasks.
+- `d8c880d8d3966ff2dc384306a03e8f6629adab6d` — tests valid task-gate decode/boundary, malformed reserved fields, absent task gate, busy target TSS, non-present target TSS, and software task-gate DPL rejection.
+- `60aa4bef73e3af29a531c4b3bd544c5b4eedc849` — documents the task-gate boundary and remaining hardware task-switch work in `runtime/README.md`.
+
+CPU profile and reference fixture hardening:
+- `38d8a00336c23a07899df13ebc14d96556dc3495` — only CR4.PSE is accepted by this runtime profile; unimplemented/reserved CR4 bits raise #GP(0).
+- `06e2f7247f22566d6dda3d61d5844dda4c315528` — reject non-ASCII/odd-length reference instruction hex before slicing and use 32-bit wrapping ESP expectations in the differential runner.
+- `7b863f80e1255e98817685da4be5431d85da3982`, `390fd002a27410dcad8bb7dfcae11f5c309ac342`, and `af5bb68ba99a4816b3e849b95b85feeaa831478e` — expand the x86 reference vectors to nine cases and make initial EFLAGS explicit in the fixture and runner. This fixes the earlier false carry-preservation expectation: INC/DEC now start with CF=1 in their vectors.
+- `2d3db6cbc2b7f38c62fcfb0cd4dcc204b8e1f5de` — validates the x86 fixture's ten-column schema and instruction-byte encoding.
+- `20eb2f99969df244a636e438ccc0c6d7c75cdd5a` — documents paging and vector-runner scope in the runtime README.
+
+### Task-switch status
+
+Task-gate parsing and TSS descriptor classification are groundwork only. The runtime still does not save the outgoing task image, load the incoming 32-bit TSS state, update CR3, validate/load the incoming LDTR and segment registers, set CR0.TS/NT, update backlink/busy bits, or implement task return through IRET. Valid task-gate entry currently returns a host-side unsupported-boundary error. Next slice should define and test the exact 104-byte 32-bit TSS state image layout, then add atomic read/validate/save/load helpers before connecting CALL/JMP/interrupt task gates and NT IRET.
+
+### Current verification and counts
+
+- `reference_vectors.tsv`: 13 rows, 26 fields each.
+- `x86_reference_vectors.tsv`: 9 rows, 10 fields each, explicit initial EFLAGS.
+- New tests have not been run. No rustfmt, cargo test, cargo build, release build, or external emulator comparison is claimed.
+- `main` untouched; no CI triggered. Keep progress at 54/86 (63%) pending local verification and milestone completion.
+
+Latest code branch head before this handoff append: `d8c880d8d3966ff2dc384306a03e8f6629adab6d` on `runtime/v0-bootstrap`.
