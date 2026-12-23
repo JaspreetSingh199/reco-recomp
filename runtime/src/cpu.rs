@@ -15524,6 +15524,7 @@ mod tests {
         let mut mapped = image(&[
             0x0f, 0xab, 0x0d, 0x00, 0x70, 0x00, 0x00, // BTS dword [0x7000], ECX
             0x0f, 0xa3, 0x0d, 0x00, 0x70, 0x00, 0x00, // BT dword [0x7000], ECX
+            0x0f, 0xab, 0x0d, 0x04, 0x70, 0x00, 0x00, // BTS dword [0x7004], ECX=-1 -> previous word bit 31
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.ecx = 35;
@@ -15533,7 +15534,10 @@ mod tests {
         assert_eq!(cpu.state.eflags & FLAG_CF, 0);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eflags & FLAG_CF, FLAG_CF);
-        assert_eq!(cpu.state.eip, 14);
+        cpu.state.ecx = u32::MAX;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_mem(&mut mapped, 0x7000, 4).unwrap(), 1 << 31);
+        assert_eq!(cpu.state.eip, 21);
     }
 
     #[test]
