@@ -2302,6 +2302,8 @@ impl Cpu {
         self.state.eip = u32::from(task.ip);
         task.flags = self.read_incoming_tss_u16(mapped, descriptor, 16)?;
         self.state.eflags = Self::incoming_task_eflags(u32::from(task.flags), reason) | 0x2;
+        // The 80386 does not preserve the upper halves of GPRs when loading
+        // a 286-format TSS; model the documented modified halves as 0xffff.
         task.ax = self.read_incoming_tss_u16(mapped, descriptor, 18)?;
         self.state.eax = 0xffff_0000 | u32::from(task.ax);
         task.cx = self.read_incoming_tss_u16(mapped, descriptor, 20)?;
