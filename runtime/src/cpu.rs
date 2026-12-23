@@ -7056,6 +7056,33 @@ impl Cpu {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
                 let instruction_end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
                 match rm.reg_field {
+                    3 | 5 => {
+                        if rm.is_reg {
+                            return self.raise_guest_fault(
+                                GuestFault::InvalidOpcode,
+                                "far indirect CALL/JMP requires a memory far pointer (#UD)",
+                            );
+                        }
+                        let offset_width = if operand_override { 2u32 } else { 4u32 };
+                        let target_offset = if operand_override {
+                            u32::from(self.read_rm16(mapped, &rm, fs_override)?)
+                        } else {
+                            self.read_rm32(mapped, &rm, fs_override)?
+                        };
+                        let mut selector_operand = rm;
+                        selector_operand.offset = selector_operand.offset.checked_add(offset_width)
+                            .ok_or("far pointer selector address overflow")?;
+                        let selector = self.read_rm16(mapped, &selector_operand, fs_override)?;
+                        let reason = if rm.reg_field == 3 {
+                            TaskSwitchReason::Call
+                        } else {
+                            TaskSwitchReason::Jump
+                        };
+                        if !self.try_task_switch_selector(mapped, selector, reason, instruction_end)? {
+                            return unsupported(start, opcode);
+                        }
+                        let _ = target_offset; // TSS/task-gate transfers do not use the pointer offset.
+                    }
                     0 | 1 => {
                         let value = u32::from(self.read_rm8(mapped, &rm, fs_override)?);
                         let old_cf = self.state.eflags & FLAG_CF;
