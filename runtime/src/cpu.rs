@@ -5830,6 +5830,17 @@ impl Cpu {
                                         self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
                                         return Err(format!("unsupported CR4.PAE at {start:#010x}"));
                                     }
+                                    // This runtime currently models only CR4.PSE.
+                                    // Silently accepting VME/PVI/TSD/DE/MCE/PGE,
+                                    // OSFXSR and reserved bits would claim semantics
+                                    // that the interpreter does not implement.
+                                    let unsupported = value & !(1 << 4);
+                                    if unsupported != 0 {
+                                        self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
+                                        return Err(format!(
+                                            "unsupported CR4 bits {unsupported:#010x} at {start:#010x}"
+                                        ));
+                                    }
                                     self.cr4 = value;
                                 }
                                 index => return Err(format!("unsupported control register CR{index} at {start:#010x}")),
@@ -11521,6 +11532,19 @@ mod tests {
         assert!(pae_cpu.step_inner_unchecked(&mut pae_image, None).is_err());
         assert_eq!(pae_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
         assert_eq!(pae_cpu.cr4, 0);
+    }
+
+    #[test]
+    fn mov_cr4_rejects_unimplemented_and_reserved_feature_bits() {
+        for value in [(1 << 0), (1 << 7), (1 << 9), (1 << 31)] {
+            let mut mapped = image(&[0x0f, 0x22, 0xe3]); // mov cr4, ebx
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            cpu.state.ebx = value;
+            assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+            assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+            assert_eq!(cpu.cr4, 0, "CR4 must remain unchanged for {value:#010x}");
+            assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+        }
     }
 
     #[test]
