@@ -12809,7 +12809,7 @@ mod tests {
     fn carry_and_direction_flag_instructions_update_only_their_flag() {
         let mut mapped = image(&[0xf5, 0xf8, 0xf9, 0xfc, 0xfd]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.state.eflags = 0x0020_0002 | (1 << 9) | (1 << 10);
+        cpu.state.eflags = 0x0020_0002 | FLAG_CF | (1 << 9) | (1 << 10);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None); // CMC
         assert_eq!(cpu.state.eflags & FLAG_CF, 0);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None); // CLC
