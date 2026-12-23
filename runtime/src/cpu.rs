@@ -13455,12 +13455,12 @@ mod tests {
         cpu.memory.map_stack_region(0x10000, 0x1000).unwrap();
         cpu.memory.map_stack_region(0x20000, 0x1000).unwrap();
         cpu.memory.write_slice(0x10000, &[0xcf]).unwrap();
-        cpu.cs = Self::vm86_segment_cache(0x1000, true);
-        cpu.ss = Self::vm86_segment_cache(0x2000, false);
-        cpu.es = Self::vm86_segment_cache(0x3000, false);
-        cpu.ds = Self::vm86_segment_cache(0x4000, false);
-        cpu.fs = Self::vm86_segment_cache(0x5000, false);
-        cpu.gs = Self::vm86_segment_cache(0x6000, false);
+        cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
+        cpu.ss = Cpu::vm86_segment_cache(0x2000, false);
+        cpu.es = Cpu::vm86_segment_cache(0x3000, false);
+        cpu.ds = Cpu::vm86_segment_cache(0x4000, false);
+        cpu.fs = Cpu::vm86_segment_cache(0x5000, false);
+        cpu.gs = Cpu::vm86_segment_cache(0x6000, false);
         cpu.cs_base = 0x10000;
         cpu.state.eip = 0;
         cpu.state.esp = 0x0100;
