@@ -6562,6 +6562,7 @@ impl Cpu {
                         self.state.eip = vm_eip;
                         self.state.esp = vm_esp;
                         self.state.eflags = self.restore_iret_flags(vm_flags, false, old_cpl) | (1 << 17);
+                        self.instructions_executed += 1;
                         return Ok(None);
                     }
                     let new_cpl = (selector & 3) as u8;
@@ -13426,6 +13427,7 @@ mod tests {
         assert_eq!(cpu.current_cpl(), 3);
         assert_eq!(cpu.state.eip, 0x1234);
         assert_eq!(cpu.state.esp, 0x0100);
+        assert_eq!(cpu.instructions_executed, 1);
         assert_eq!(cpu.cs.selector, 0x1234);
         assert_eq!(cpu.cs_base, 0x12340);
         assert_eq!(cpu.ss.descriptor.base, 0x20000);
