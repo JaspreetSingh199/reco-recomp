@@ -15672,7 +15672,7 @@ mod tests {
     #[test]
     fn lock_prefix_allows_memory_rmw_and_preserves_atomic_instruction_result() {
         let mut mapped = image(&[
-            0xf0, 0x01, 0x05, 0x00, 0x70, 0x00, 0x00, // LOCK ADD dword [0x7000], EAX
+            0xf0, 0x01, 0x05, 0x00, 0xee, 0xff, 0x7f, // LOCK ADD dword [0x7fff_ee00], EAX
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.memory.write_slice(0x7fff_ee00, &5u32.to_le_bytes()).unwrap();
