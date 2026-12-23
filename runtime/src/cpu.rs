@@ -2680,19 +2680,16 @@ impl Cpu {
         let new_frame = s0
             .checked_sub(12)
             .ok_or("EH prolog frame address underflow")?;
-        // Validate the active SS range here; backing and paging faults are
-        // checked by the translated writes below, not by the bootstrap-stack
-        // allocation alone.
-        self.ss.check(new_frame, 16, true, false)?;
+        // Validate the active SS range; translated writes below validate
+        // backing and page permissions rather than assuming the bootstrap stack.
+        let frame_linear = self.ss.check(new_frame, 16, true, false)?;
         let old_fs0 = self.read_mem(mapped, self.state.fs_base, 4)?;
-        if !is_tail_jump {
-            self.write_mem(mapped, s0, 4, return_address)?;
-        }
         let handler = self.state.eax;
-        self.write_mem(mapped, s0.wrapping_sub(4), 4, u32::MAX)?;
-        self.write_mem(mapped, s0.wrapping_sub(8), 4, handler)?;
-        self.write_mem(mapped, s0.wrapping_sub(12), 4, old_fs0)?;
-        self.write_mem(mapped, s0, 4, self.state.ebp)?;
+        let mut frame = Vec::with_capacity(16);
+        for value in [old_fs0, handler, u32::MAX, self.state.ebp] {
+            frame.extend_from_slice(&value.to_le_bytes());
+        }
+        self.write_linear_bytes(mapped, frame_linear, &frame)?;
         self.write_mem(mapped, self.state.fs_base, 4, new_frame)?;
         self.state.ebp = s0;
         self.state.esp = new_frame;
