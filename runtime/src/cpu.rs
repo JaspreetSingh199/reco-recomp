@@ -2288,7 +2288,7 @@ impl Cpu {
                 "incoming 16-bit TSS is not present (#NP)",
             );
         }
-        if descriptor.limit < (TaskState16::BYTE_LEN - 1) as u32 {
+        if descriptor.limit < TaskState16::MIN_LIMIT {
             return self.raise_guest_fault(
                 GuestFault::InvalidTss(selector_error),
                 "incoming 16-bit TSS limit is shorter than 44 bytes (#TS)",
@@ -13166,7 +13166,7 @@ mod tests {
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.tr.selector, 0x08);
         assert_eq!(cpu.tr.base, 0x7100_0000);
-        assert_eq!(cpu.tr.limit, 0x2b);
+        assert_eq!(cpu.tr.limit, 0x2c);
         assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy16);
         assert_eq!(cpu.memory.read_slice(gdt_base + 13, 1).unwrap(), &[0x83]);
     }
