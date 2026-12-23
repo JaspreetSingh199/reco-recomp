@@ -913,6 +913,7 @@ struct PendingGuestCallbacks {
 /// Kept separate from host/runtime failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GuestFault {
+    DivideError,
     InvalidOpcode,
     GeneralProtection(u32),
     DeviceNotAvailable,
@@ -921,6 +922,7 @@ enum GuestFault {
 impl GuestFault {
     fn vector(self) -> u8 {
         match self {
+            Self::DivideError => 0,
             Self::InvalidOpcode => 6,
             Self::GeneralProtection(_) => 13,
             Self::DeviceNotAvailable => 7,
@@ -931,7 +933,7 @@ impl GuestFault {
     fn error_code(self) -> Option<u32> {
         match self {
             Self::GeneralProtection(code) => Some(code),
-            Self::InvalidOpcode | Self::DeviceNotAvailable => None,
+            Self::DivideError | Self::InvalidOpcode | Self::DeviceNotAvailable => None,
             Self::PageFault(code) => Some(code),
         }
     }
@@ -4204,7 +4206,8 @@ impl Cpu {
                         if bits == 8 {
                             let divisor_raw = self.read_rm8(mapped, &rm, fs_override)?;
                             if divisor_raw == 0 {
-                                return Err(format!("divide error at {start:#010x}"));
+                                self.pending_guest_fault = Some(GuestFault::DivideError);
+                                    return Err(format!("divide error at {start:#010x}"));
                             }
                             let dividend = self.state.eax as u16;
                             if extension == 6 {
@@ -4212,6 +4215,7 @@ impl Cpu {
                                 let quotient = dividend / divisor;
                                 let remainder = dividend % divisor;
                                 if quotient > u16::from(u8::MAX) {
+                                    self.pending_guest_fault = Some(GuestFault::DivideError);
                                     return Err(format!("divide overflow at {start:#010x}"));
                                 }
                                 self.state.eax = (self.state.eax & 0xffff_0000)
@@ -4223,6 +4227,7 @@ impl Cpu {
                                 let quotient = dividend / divisor;
                                 let remainder = dividend % divisor;
                                 if !(-128..=127).contains(&quotient) {
+                                    self.pending_guest_fault = Some(GuestFault::DivideError);
                                     return Err(format!("signed divide overflow at {start:#010x}"));
                                 }
                                 self.state.eax = (self.state.eax & 0xffff_0000)
@@ -4232,7 +4237,8 @@ impl Cpu {
                         } else if bits == 16 {
                             let divisor_raw = self.read_rm16(mapped, &rm, fs_override)?;
                             if divisor_raw == 0 {
-                                return Err(format!("divide error at {start:#010x}"));
+                                self.pending_guest_fault = Some(GuestFault::DivideError);
+                                    return Err(format!("divide error at {start:#010x}"));
                             }
                             let dividend =
                                 (u32::from(self.state.edx as u16) << 16) | u32::from(self.state.eax as u16);
@@ -4241,6 +4247,7 @@ impl Cpu {
                                 let quotient = dividend / divisor;
                                 let remainder = dividend % divisor;
                                 if quotient > u32::from(u16::MAX) {
+                                    self.pending_guest_fault = Some(GuestFault::DivideError);
                                     return Err(format!("divide overflow at {start:#010x}"));
                                 }
                                 self.write_reg16(0, quotient as u16);
@@ -4249,11 +4256,13 @@ impl Cpu {
                                 let dividend = dividend as i32;
                                 let divisor = i32::from(divisor_raw as i16);
                                 if dividend == i32::MIN && divisor == -1 {
+                                    self.pending_guest_fault = Some(GuestFault::DivideError);
                                     return Err(format!("signed divide overflow at {start:#010x}"));
                                 }
                                 let quotient = dividend / divisor;
                                 let remainder = dividend % divisor;
                                 if !(-32768..=32767).contains(&quotient) {
+                                    self.pending_guest_fault = Some(GuestFault::DivideError);
                                     return Err(format!("signed divide overflow at {start:#010x}"));
                                 }
                                 self.write_reg16(0, quotient as u16);
@@ -4262,7 +4271,8 @@ impl Cpu {
                         } else {
                             let divisor = self.read_rm32(mapped, &rm, fs_override)?;
                             if divisor == 0 {
-                                return Err(format!("divide error at {start:#010x}"));
+                                self.pending_guest_fault = Some(GuestFault::DivideError);
+                                    return Err(format!("divide error at {start:#010x}"));
                             }
                             let dividend =
                                 (u64::from(self.state.edx) << 32) | u64::from(self.state.eax);
@@ -4270,6 +4280,7 @@ impl Cpu {
                                 let quotient = dividend / u64::from(divisor);
                                 let remainder = dividend % u64::from(divisor);
                                 if quotient > u64::from(u32::MAX) {
+                                    self.pending_guest_fault = Some(GuestFault::DivideError);
                                     return Err(format!("divide overflow at {start:#010x}"));
                                 }
                                 self.state.eax = quotient as u32;
@@ -4278,11 +4289,13 @@ impl Cpu {
                                 let dividend = dividend as i64;
                                 let divisor = divisor as i32 as i64;
                                 if dividend == i64::MIN && divisor == -1 {
+                                    self.pending_guest_fault = Some(GuestFault::DivideError);
                                     return Err(format!("signed divide overflow at {start:#010x}"));
                                 }
                                 let quotient = dividend / divisor;
                                 let remainder = dividend % divisor;
                                 if quotient < i64::from(i32::MIN) || quotient > i64::from(i32::MAX) {
+                                    self.pending_guest_fault = Some(GuestFault::DivideError);
                                     return Err(format!("signed divide overflow at {start:#010x}"));
                                 }
                                 self.state.eax = quotient as u32;
