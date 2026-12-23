@@ -8195,11 +8195,13 @@ impl Cpu {
                                     // CR3 is page-directory aligned. PWT/PCD
                                     // (bits 3-4) are retained; all other low
                                     // twelve bits are reserved in this profile.
-                                    if value & 0x0000_0fe7 != 0 {
-                                        self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
-                                        return Err(format!("reserved CR3 bits set at {start:#010x}"));
-                                    }
-                                    self.cr3 = value & 0xffff_f018;
+                                    self.cr3 = match paging::page_directory_base(value) {
+                                        Ok(base) => base,
+                                        Err(_) => {
+                                            self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
+                                            return Err(format!("reserved CR3 bits set at {start:#010x}"));
+                                        }
+                                    };
                                 }
                                 4 => {
                                     // The walker supports ordinary 4 KiB pages with
