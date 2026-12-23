@@ -14860,6 +14860,59 @@ mod tests {
     }
 
     #[test]
+    fn vm86_far_call_and_return_use_real_mode_segment_values() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        for base in [0x10000, 0x20000, 0x30000] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        cpu.memory.write_slice(0x10000, &[0x9a, 0, 0, 0, 0x20, 0x90]).unwrap();
+        cpu.memory.write_slice(0x20000, &[0xcb]).unwrap();
+        cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
+        cpu.ss = Cpu::vm86_segment_cache(0x3000, false);
+        cpu.cs_base = 0x10000;
+        cpu.state.eip = 0;
+        cpu.state.esp = 0x0100;
+        cpu.state.eflags = (1 << 17) | (3 << 12) | 2;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cs.selector, 0x2000);
+        assert_eq!(cpu.cs_base, 0x20000);
+        assert_eq!(cpu.state.eip, 0);
+        assert_eq!(cpu.state.esp, 0x00fc);
+        assert_eq!(cpu.memory.read_u16(0x300fc).unwrap(), 5);
+        assert_eq!(cpu.memory.read_u16(0x300fe).unwrap(), 0x1000);
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cs.selector, 0x1000);
+        assert_eq!(cpu.cs_base, 0x10000);
+        assert_eq!(cpu.state.eip, 5);
+        assert_eq!(cpu.state.esp, 0x0100);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None); // Return-site NOP.
+    }
+
+    #[test]
+    fn vm86_far_jump_immediate_loads_real_mode_segment_cache() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x10000, 0x1000).unwrap();
+        cpu.memory.map_stack_region(0x21230, 0x1000).unwrap();
+        cpu.memory.write_slice(0x10000, &[0xea, 0x34, 0x12, 0x00, 0x20]).unwrap();
+        cpu.memory.write_slice(0x21234, &[0x90]).unwrap();
+        cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
+        cpu.cs_base = 0x10000;
+        cpu.state.eip = 0;
+        cpu.state.eflags = (1 << 17) | (3 << 12) | 2;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cs.selector, 0x2000);
+        assert_eq!(cpu.cs_base, 0x20000);
+        assert_eq!(cpu.state.eip, 0x1234);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, 0x1235);
+    }
+
+    #[test]
     fn vm86_relative_branch_uses_ip_offset_not_linear_address() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
