@@ -18074,4 +18074,68 @@ mod tests {
             assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy32);
         }
     }
+
+    #[test]
+    fn ring3_interrupt_gate_uses_16_bit_tss_sp0_ss0_and_iret_returns() {
+        let mut mapped = image(&[0xcc, 0x90, 0xcf]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x27 };
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec10, &[0xff,0xff,0,0,0,0x92,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec18, &[0xff,0xff,0,0,0,0xfa,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec20, &[0xff,0xff,0,0,0,0xf2,0xcf,0]).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x1b,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xfa,0xcf,0]),
+            valid: true,
+        };
+        cpu.ss = SegmentCache {
+            selector: 0x23,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xf2,0xcf,0]),
+            valid: true,
+        };
+        cpu.state.eflags = 0x202;
+
+        let ring0_stack_top = 0x4000u16;
+        cpu.memory.map_stack_region(0x3000, 0x2000).unwrap();
+        let tss_base = 0x7fff_eb00;
+        cpu.memory.write_slice(tss_base, &[0; TaskState16::BYTE_LEN]).unwrap();
+        cpu.memory.write_slice(tss_base + 2, &ring0_stack_top.to_le_bytes()).unwrap();
+        cpu.memory.write_slice(tss_base + 4, &0x10u16.to_le_bytes()).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28,
+            base: tss_base,
+            limit: TaskState16::MIN_LIMIT,
+            kind: TssDescriptorKind::Busy16,
+            valid: true,
+        };
+
+        let target = mapped.entrypoint_va + 2;
+        let gate = [
+            target as u8, (target >> 8) as u8, 0x08, 0,
+            0, 0xee, (target >> 16) as u8, (target >> 24) as u8,
+        ];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        let old_esp = cpu.state.esp;
+        let old_flags = cpu.state.eflags;
+        let return_eip = mapped.entrypoint_va + 1;
+
+        cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).unwrap();
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.ss.selector, 0x10);
+        assert_eq!(cpu.state.eip, target);
+        assert_eq!(cpu.state.esp, u32::from(ring0_stack_top) - 20);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), return_eip);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x1b);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), old_flags);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 12).unwrap(), old_esp);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 16).unwrap(), 0x23);
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cs.selector, 0x1b);
+        assert_eq!(cpu.ss.selector, 0x23);
+        assert_eq!(cpu.state.eip, return_eip);
+        assert_eq!(cpu.state.esp, old_esp);
+    }
 }
