@@ -1795,9 +1795,9 @@ impl Cpu {
                 self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
                 "current 32-bit TSS image address overflows linear address space (#TS)".to_string()
             })?;
-        // Save only architecturally dynamic fields, in ascending TSS
-        // offset order. Static CR3/LDT/I/O-map fields and reserved bytes are
-        // owned by the task image and must remain untouched.
+        // Save architecturally dynamic fields, including the LDTR selector,
+        // in ascending TSS offset order. CR3, the I/O-map base, and reserved
+        // bytes remain owned by the task image and must stay untouched.
         for (offset, width) in [
             (32usize, 4usize), // EIP
             (36, 4),           // EFLAGS
