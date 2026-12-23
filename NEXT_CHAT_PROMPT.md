@@ -8781,3 +8781,30 @@ Fresh blob fingerprints:
 - `NEXT_CHAT_PROMPT.md` before this append: `65e99a07ba1b990f7040bdd2c771e27e01253dc8`.
 
 Progress remains **54/86 (63%)**. No Rust toolchain was available, so none of the new tests, formatting, compile, release, vectors, or emulator comparisons are verified. Keep all existing guardrails: only `runtime/v0-bootstrap`; never touch `main`; preserve local changes/stashes; no reset/rebase/force-push; no CI before 2027-01-01; all commits end in `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## Incoming TSS task-debug trap (#DB) — 2026-12-23
+
+Implemented the 32-bit TSS T-bit behavior at the execution boundary:
+
+- `Cpu` now tracks a pending task-switch debug trap.
+- After a successful incoming TSS load, a set TSS.T bit schedules #DB rather than synchronously delivering it from the middle of task-state loading.
+- The next instruction-step entry consumes the pending event and delivers vector 1 before executing the new task's first instruction.
+- For task-gate delivery with an exception error code, the existing path pushes that code onto the incoming task stack before the pending #DB is delivered.
+- Added `incoming_tss_debug_trap_is_delivered_after_task_gate_error_code_push`, which asserts the incoming task is loaded, the task-gate error code is pushed, then #DB enters the configured handler with the original error code still below the debug frame.
+- README now lists full DR6/DR7 debug-register semantics as unsupported rather than claiming TSS T-bit delivery itself is absent.
+
+Commits:
+- `6231fe1942f0aa501d25cf00f40cbe8875115542` — schedules and delivers the incoming TSS T-bit debug trap.
+- `93f25d230888297efa992449afde6932c849892a` — adds task-gate error-code/#DB ordering coverage.
+- `b2d78ee71bfecbdc114138513a985e9c75b36fc7` — documents the implemented T-bit behavior and remaining DR6/DR7 gap.
+
+This is still source-only and unverified. The test does not validate DR6.BT visibility, DR7 local-breakpoint clearing, task debug-trap interactions with nested #DB task gates, or exact exception-priority corner cases. Do not claim complete debug-register support.
+
+Fresh blob fingerprints:
+- `runtime/src/cpu.rs`: `445a6643d43cdfdf09a56038c6b5139562e6025c`.
+- `runtime/src/task.rs`: `72f7f57dae8b8d233ce5c0be960239a5de018a80`.
+- `runtime/README.md`: `6276073d6ec719959f3ecb173be32f56113bbc8b`.
+- `NEXT_CHAT_PROMPT.md` before this append: `42ec95a92f7db8fbae51129f52217856b7027d90`.
+
+Progress remains **54/86 (63%)**; no tests, formatting, compilation, release build, vector run, or emulator comparison has been executed. Continue on `runtime/v0-bootstrap` only. Preserve all local work and stashes; never touch `main`; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends with `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
