@@ -18722,4 +18722,46 @@ mod tests {
         assert_eq!(cpu.memory.read_slice(backlink_base, 2).unwrap(), &0x30u16.to_le_bytes());
         assert_ne!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), &[0xa5; TaskState32::BYTE_LEN]);
     }
+
+    #[test]
+    fn instruction_fetch_page_fault_uses_read_error_code_and_faulting_eip() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
+        cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+        for page in 0u32..8 {
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
+        }
+        // Page 8 (linear 0x8000), where EIP points, is intentionally absent.
+        let code_selector = [0xff,0xff,0,0,0,0x9b,0xcf,0];
+        cpu.memory.write_slice(0x6008, &code_selector).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x6000, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: 0x5000, limit: 14 * 8 + 7 };
+        let handler = 0x4100u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0,
+            0, 0x8e, (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(0x5000 + 14 * 8, &gate).unwrap();
+        cpu.memory.write_slice(handler, &[0x90]).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode(code_selector),
+            valid: true,
+        };
+        cpu.cs_base = 0;
+        cpu.state.eip = 0x8000;
+        cpu.state.esp = 0x7ff0;
+        cpu.state.eflags = 0x202;
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cr2, 0x8000);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x8000);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), 0x08);
+        assert_eq!(cpu.pending_guest_fault, None);
+    }
 }
