@@ -15274,6 +15274,10 @@ mod tests {
     fn sti_interrupt_shadow_allows_one_instruction_before_external_delivery() {
         let mut mapped = image(&[0xfb, 0x90, 0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x17 };
+        cpu.memory.write_slice(gdt_base + 8, &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]).unwrap();
+        cpu.memory.write_slice(gdt_base + 16, &[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]).unwrap();
         let idt_base = 0x7fff_ed00;
         cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 0x20 * 8 + 7 };
         let handler = mapped.entrypoint_va + 2;
