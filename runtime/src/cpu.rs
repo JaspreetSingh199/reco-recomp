@@ -5630,12 +5630,13 @@ impl Cpu {
                                     self.cr3 = value & 0xffff_f018;
                                 }
                                 4 => {
-                                    // PAE and PSE are not advertised by this 80386
-                                    // execution profile; do not accept a mode the walker
-                                    // cannot faithfully interpret.
-                                    if value & ((1 << 4) | (1 << 5)) != 0 {
+                                    // The walker supports ordinary 4 KiB pages with
+                                    // PSE set; it faults reserved if a PDE requests a
+                                    // 4 MiB page. PAE changes the table format and is
+                                    // not implemented by this execution profile.
+                                    if value & (1 << 5) != 0 {
                                         self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
-                                        return Err(format!("unsupported CR4 paging feature at {start:#010x}"));
+                                        return Err(format!("unsupported CR4.PAE at {start:#010x}"));
                                     }
                                     self.cr4 = value;
                                 }
@@ -11312,6 +11313,22 @@ mod tests {
         assert_eq!(cpu.memory.read_slice(0x3fff, 1).unwrap(), &[0]);
         assert_eq!(cpu.cr2, linear + 1);
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+    }
+
+    #[test]
+    fn mov_cr4_allows_pse_for_4k_pages_but_rejects_pae() {
+        let mut pse_image = image(&[0x0f,0x22,0xe3]); // mov cr4, ebx
+        let mut pse_cpu = Cpu::new(&pse_image, 0x7fff_f000).unwrap();
+        pse_cpu.state.ebx = 1 << 4;
+        assert_eq!(pse_cpu.step(&mut pse_image).unwrap(), None);
+        assert_eq!(pse_cpu.cr4, 1 << 4);
+
+        let mut pae_image = image(&[0x0f,0x22,0xe3]);
+        let mut pae_cpu = Cpu::new(&pae_image, 0x7fff_f000).unwrap();
+        pae_cpu.state.ebx = 1 << 5;
+        assert!(pae_cpu.step_inner_unchecked(&mut pae_image, None).is_err());
+        assert_eq!(pae_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+        assert_eq!(pae_cpu.cr4, 0);
     }
 
     #[test]
