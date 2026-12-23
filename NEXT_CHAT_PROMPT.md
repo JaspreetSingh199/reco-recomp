@@ -10183,3 +10183,33 @@ Current Phase D remains incomplete: additional instruction families and exact un
 - `fb581818d9dfd974a6f0c4074f7a6fc838ee7f60` — updates `runtime/README.md` to record these tested-source areas.
 
 This batch strengthens targeted source coverage of implemented operations; it does not add new opcode semantics and the tests remain unexecuted. Phase D remains incomplete. No validation or runtime execution was performed.
+
+
+## Continued Phase D implementation push — SETcc and SHLD/SHRD — 2026-12-23
+
+The current chat continued source implementation rather than stopping at the prior BSF/BSR batch.
+
+### New opcode implementation
+
+- `4d3d2184835556bcf4a53734145d8a58f1598b35` — implements the complete SETcc family (`0F 90` through `0F 9F`). It uses the existing 16-way condition evaluator, writes a byte register or memory operand through the existing ModRM/paging-aware helper, and preserves EFLAGS.
+- `39bbe38df38649481ef8f06610a68b41ff76f64c` — implements SHLD/SHRD (`0F A4/A5` and `0F AC/AD`) for 16-bit and 32-bit operands, with immediate and CL counts. Count is masked to five bits; count zero leaves destination and flags unchanged. For counts greater than operand width, Intel documents the result as undefined; this implementation uses a deterministic concatenated-shift result and a bounded carry selection rather than claiming a defined architectural result.
+- `7f7895df3af99af85008fe497c7a1ec370d09c09` — corrects the SHLD/SHRD regression's final instruction-stream EIP expectation.
+- `4c77bc93d5d2ed87bfc3d221e154fe88d800556b` and `65c7358f985aa2bd403a1355cd2ab3b06bfd8bfc` — document SETcc byte destinations and SHLD/SHRD support in `runtime/README.md`.
+
+### New regression coverage
+
+- `setcc_covers_all_conditions_and_preserves_eflags` exercises all sixteen condition encodings and checks that flags remain unchanged.
+- `shld_shrd_cover_16_and_32_bit_immediate_and_cl_counts` exercises left/right double shifts in both operand sizes with immediate and CL counts.
+- `shld_shrd_zero_count_preserves_destination_and_flags` verifies the special zero-count behaviour.
+
+These tests are source-only and have not been compiled or executed. The SHLD/SHRD implementation explicitly does not claim defined results for counts above operand width.
+
+### Status and remaining work
+
+- Phase A/B remain at 100% source implementation/targeted coverage, unvalidated.
+- Phase C remains incomplete: the full exception-delivery fault-precedence and partial-commit matrix still needs architectural audit and execution.
+- Phase D has expanded with SETcc and SHLD/SHRD, but remains incomplete. Unsupported opcode families, invalid-encoding semantics, LOCK atomicity, x87, external interrupt delivery and interrupt shadow behaviour remain open.
+- Phase E remains unperformed: no independent QEMU/Bochs differential run.
+- Phase F remains unproven: no fresh retail main-menu/gameplay execution.
+
+Validation remains deferred / 0% under the user's implementation-first instruction. No rustfmt, Cargo check/test/build, runtime probe, QEMU/Bochs execution, or CI was run. All changes remain on `runtime/v0-bootstrap`; `main` untouched; no reset/rebase/force-push; every commit message ends in `[skip ci]`; CI prohibition before 2027-01-01 remains active.
