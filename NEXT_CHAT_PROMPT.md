@@ -9719,3 +9719,47 @@ Latest branch source audit:
 - Compare against `9ca3ccd6277e58540a8019e5d863726accca5019`: branch ahead 20, behind 0; changed paths remain CPU source, task model, README, and handoff only.
 
 No Cargo commands, test execution, release build, or CI were run. Do not mark source-only regressions as passing until DeepSeek validation executes them. Macro progress remains unchanged until that validation checkpoint. Continue Phase A5 mixed-width partial-fault matrix and A6/A7 edge audits; then review any remaining B5-B7 gaps. Preserve all branch and retail-data guardrails.
+
+
+## Parallel Phase A/B continuation — 2026-12-23
+
+User requested both phases continue in parallel and asked for percentages again. Work is interleaved across A and B. Percentages below measure source implementation + targeted regression coverage, not validated runtime correctness. No Cargo validation has been run.
+
+### New Phase A work
+
+1. `3db6850539d8e8c445b3406186119cdb1af628d3` — `test: verify task switch debug register side effects [skip ci]`.
+   - Added `task_switch_clears_local_debug_enables_but_preserves_global_controls`.
+   - Verifies task switch clears DR7 local breakpoint enables and LE while preserving global enables, GD, and RW/LEN control fields.
+
+2. `103d89b22388e25f385f7485a5a4e82e8bd4ee1f` — `fix: preflight outgoing TSS busy descriptor before switch commit [skip ci]`.
+   - Found a real ordering hazard in `commit_task_switch_metadata`: outgoing BUSY descriptor type was not validated during preflight, while its later BUSY clear occurred after incoming BUSY state, TR, and CR0.TS had been committed. A stale/corrupted outgoing GDT descriptor could therefore fault after partial task-switch commit.
+   - Extended `preflight_tss_descriptor_busy_write` to validate selector table, descriptor class, presence, and expected available/busy type before the commit point, in addition to write translation/permission.
+   - Incoming descriptors are checked against their expected available type; outgoing descriptors are checked against their expected busy type.
+   - Added `outgoing_tss_busy_type_mismatch_faults_before_incoming_busy_commit`, asserting #GP(selector), unchanged incoming descriptor, unchanged TR/CPU state/CR0.TS, and the architecturally earlier outgoing TSS save.
+   - This is an implementation fix, not merely extra coverage.
+
+3. `2843f058b9b1f51bbccd1f55d1614ad32a765082` — `test: cover mixed-width incoming TSS page fault ordering [skip ci]`.
+   - Added `mixed_width_incoming_16_bit_tss_page_fault_follows_outgoing_save`.
+   - A Busy16 outgoing task saves its 16-bit state; the incoming Available16 TSS crosses from a mapped page into an absent page. The test checks #PF/CR2, visible outgoing save, and unchanged architectural TR/state/CR0.
+
+### New Phase B work
+
+4. `302c6e565e27476219d0e300086e18610b95fbb7` — `test: cover atomic cross-page write under CR0 WP [skip ci]`.
+   - Added `cross_page_dword_write_is_atomic_when_wp_rejects_second_page`.
+   - A four-byte write spans a writable first page and a present read-only second page with CR0.WP enabled. The test asserts #PF error code 0b011, CR2 at the first denied byte, and no mutation of either physical page.
+
+### Current progress estimates
+
+These are explicitly source-level estimates, not passing-test percentages:
+- Phase A: **82%** — A1-A4 have targeted coverage; A5 now covers short-limit and incoming-page-fault ordering across widths; A6 has a BUSY-preflight implementation fix and regression; A7 now checks DR7 task-switch side effects. Remaining work is edge coverage/audit for mixed-width fault sequencing, BUSY/backlink commit edges, and VM86/debug-trap interaction.
+- Phase B: **98%** — B1-B4 already have paging-walker implementation/tests; B5 has end-to-end real #PF delivery; B6 has observable CR3 switching; B7 now covers cross-page dword read/write and an atomic WP-denied write. Remaining work is final fault-priority/exception-delivery review and any uncovered boundary case.
+- Combined A+B: **90%** (rounded from equal weighting of the phase estimates).
+- Validation: **not started** by design. The 308+ CPU test functions are source inventory only; all new tests remain unexecuted.
+
+The prior phase batch commits and progress notes remain valid. All commits target only `runtime/v0-bootstrap`, with `[skip ci]`. Do not touch `main`; no reset/rebase/force-push; no CI before 2027-01-01; no Cargo commands until the agreed implementation freeze and DeepSeek validation pass. Retail EXE/assets/saves and Wine prefix remain read-only.
+
+### Next parallel work
+
+- Phase A: review the remaining A6 failure ordering (particularly nested-task IRET BUSY clear and descriptor faults), then test TSS.T/debug-trap behaviour when entering VM86 and confirm DR6.BT/DR7 effects.
+- Phase B: review nested #PF delivery and double-/triple-fault escalation with real page-table faults, and inspect cross-page instruction fetch/read error-code bits.
+- Keep alternating one bounded A task and one bounded B task; update this handoff after each meaningful batch.
