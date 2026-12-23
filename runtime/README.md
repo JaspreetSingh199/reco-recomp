@@ -136,3 +136,20 @@ When `boot-probe` exits, it writes the primary DirectDraw framebuffer as a binar
 
 
 The USER32 menu-bar renderer paints attached top-level captions into the primary DirectDraw surface using the existing GDI text rasterizer. It is triggered by SetMenu/RemoveMenu, primary-surface creation, and after EndPaint, so it does not depend on the retail executable importing DrawMenuBar. Popup tracking and interactive menu selection are not implemented. A source-level test covers SetMenu and DrawMenuBar; it has not yet been run.
+
+
+## CPU paging and reference-vector checks
+
+The guest CPU currently uses a 32-bit non-PAE, 4 KiB page-table walker. It applies PDE/PTE present, user/supervisor and read/write checks, CR0.WP supervisor-write semantics, accessed/dirty-bit updates, and 80386-format reserved-bit checks. CR4.PSE may be set for ordinary 4 KiB tables; PAE and 4 MiB pages are deliberately rejected. The walker has no TLB, so each memory access observes the current page tables and INVLPG remains a no-op.
+
+Only CR4.PSE is currently implemented by the CPU execution profile. Attempts to set PAE, other unimplemented CR4 feature bits, or reserved bits raise #GP(0), rather than silently advertising unsupported feature semantics.
+
+Run the pinned one-instruction architectural vectors with:
+
+```fish
+cargo run --manifest-path runtime/Cargo.toml -- diff-run runtime/tests/reference_vectors.tsv
+```
+
+The reference_vectors.tsv corpus records 13 expected state transitions and exception outcomes. The x86_arithmetic vectors in x86_reference_vectors.tsv record nine additional vectors, including carry/borrow, parity, zero, signed overflow, and explicit initial EFLAGS. Both corpora are hand-derived from Intel 80386 Programmer's Reference Manual semantics; they are not yet outputs captured from an independent emulator. The runner and fixtures are reproducible, but independent QEMU/Bochs differential validation remains a separate task.
+
+The latest vector-parser changes reject non-ASCII/odd-length instruction encodings before byte slicing and compare ESP using architectural 32-bit wrap semantics. Tests have been added but not executed in the current environment. The historical CI result above predates these CPU changes and must not be treated as validation of this revision.
