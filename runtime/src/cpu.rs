@@ -5081,6 +5081,7 @@ impl Cpu {
         mapped: &mut MappedImage,
         opcode: u8,
         operand_override: bool,
+        address_override: bool,
         rep_prefix: Option<u8>,
         start: u32,
         _fs_override: bool,
@@ -5108,7 +5109,8 @@ impl Cpu {
         };
         let repeat = rep_prefix.is_some();
         let is_compare = opcode == 0xa6 || opcode == 0xa7 || opcode == 0xae || opcode == 0xaf;
-        if repeat && self.state.ecx == 0 {
+        let initial_count = if address_override { self.state.ecx as u16 as u32 } else { self.state.ecx };
+        if repeat && initial_count == 0 {
             return Ok(true);
         }
         loop {
@@ -5121,13 +5123,16 @@ impl Cpu {
                     } else {
                         self.state.eax
                     };
-                    let destination = self.state.edi;
+                    let destination = if address_override { self.state.edi & 0xffff } else { self.state.edi };
                     let linear = self.check_segment_access(self.es, destination, width, true, false, false)?;
                     self.write_mem(mapped, linear, width, value)?;
-                    self.state.edi = step_pointer(destination, decrement);
+                    let updated = step_pointer(destination, decrement);
+                    self.state.edi = if address_override {
+                        (self.state.edi & 0xffff_0000) | (updated & 0xffff)
+                    } else { updated };
                 }
                 0xa4 | 0xa5 => {
-                    let source = self.state.esi;
+                    let source = if address_override { self.state.esi & 0xffff } else { self.state.esi };
                     let (source_cache, source_is_stack) = match self.active_segment_override {
                         Some(0) => (self.es, false),
                         Some(1) => (self.cs, false),
@@ -5139,11 +5144,13 @@ impl Cpu {
                     };
                     let source_linear = self.check_segment_access(source_cache, source, width, false, false, source_is_stack)?;
                     let value = self.read_mem(mapped, source_linear, width)?;
-                    let destination = self.state.edi;
+                    let destination = if address_override { self.state.edi & 0xffff } else { self.state.edi };
                     let destination_linear = self.check_segment_access(self.es, destination, width, true, false, false)?;
                     self.write_mem(mapped, destination_linear, width, value)?;
-                    self.state.esi = step_pointer(source, decrement);
-                    self.state.edi = step_pointer(destination, decrement);
+                    let next_source = step_pointer(source, decrement);
+                    let next_destination = step_pointer(destination, decrement);
+                    self.state.esi = if address_override { (self.state.esi & 0xffff_0000) | (next_source & 0xffff) } else { next_source };
+                    self.state.edi = if address_override { (self.state.edi & 0xffff_0000) | (next_destination & 0xffff) } else { next_destination };
                 }
                 0xac | 0xad => {
                     let source = self.state.esi;
@@ -5163,7 +5170,10 @@ impl Cpu {
                         2 => self.state.eax = (self.state.eax & !0xffff) | (value & 0xffff),
                         _ => self.state.eax = value,
                     }
-                    self.state.esi = step_pointer(source, decrement);
+                    let updated = step_pointer(source, decrement);
+                    self.state.esi = if address_override {
+                        (self.state.esi & 0xffff_0000) | (updated & 0xffff)
+                    } else { updated };
                 }
                 0xae | 0xaf => {
                     let lhs = match width {
@@ -5171,13 +5181,16 @@ impl Cpu {
                         2 => self.state.eax & 0xffff,
                         _ => self.state.eax,
                     };
-                    let destination = self.state.edi;
+                    let destination = if address_override { self.state.edi & 0xffff } else { self.state.edi };
                     let destination_linear = self.check_segment_access(self.es, destination, width, false, false, false)?;
                     let rhs = self.read_mem(mapped, destination_linear, width)?;
                     let carry = self.state.eflags & FLAG_CF != 0;
                     let (_, flags) = Self::compute_alu(5, lhs, rhs, bits, carry);
                     self.apply_flags(flags);
-                    self.state.edi = step_pointer(destination, decrement);
+                    let updated = step_pointer(destination, decrement);
+                    self.state.edi = if address_override {
+                        (self.state.edi & 0xffff_0000) | (updated & 0xffff)
+                    } else { updated };
                 }
                 0xa6 | 0xa7 => {
                     let source = self.state.esi;
@@ -5198,17 +5211,27 @@ impl Cpu {
                     let carry = self.state.eflags & FLAG_CF != 0;
                     let (_, flags) = Self::compute_alu(5, lhs, rhs, bits, carry);
                     self.apply_flags(flags);
-                    self.state.esi = step_pointer(source, decrement);
-                    self.state.edi = step_pointer(destination, decrement);
+                    let next_source = step_pointer(source, decrement);
+                    let next_destination = step_pointer(destination, decrement);
+                    self.state.esi = if address_override { (self.state.esi & 0xffff_0000) | (next_source & 0xffff) } else { next_source };
+                    self.state.edi = if address_override { (self.state.edi & 0xffff_0000) | (next_destination & 0xffff) } else { next_destination };
                 }
                 _ => unreachable!(),
             }
             if !repeat {
                 break;
             }
-            self.state.ecx = self.state.ecx.wrapping_sub(1);
-            if self.state.ecx == 0 {
-                break;
+            if address_override {
+                let count = (self.state.ecx as u16).wrapping_sub(1);
+                self.state.ecx = (self.state.ecx & 0xffff_0000) | u32::from(count);
+                if count == 0 {
+                    break;
+                }
+            } else {
+                self.state.ecx = self.state.ecx.wrapping_sub(1);
+                if self.state.ecx == 0 {
+                    break;
+                }
             }
             if is_compare {
                 let zf = self.state.eflags & FLAG_ZF != 0;
@@ -5765,7 +5788,7 @@ impl Cpu {
                 }
             }
             0xa4 | 0xa5 | 0xa6 | 0xa7 | 0xaa | 0xab | 0xac | 0xad | 0xae | 0xaf => {
-                let completed = self.exec_string_op(mapped, opcode, operand_override, rep_prefix, start, fs_override)?;
+                let completed = self.exec_string_op(mapped, opcode, operand_override, address_override, rep_prefix, start, fs_override)?;
                 if completed {
                     self.state.eip = next;
                 }
