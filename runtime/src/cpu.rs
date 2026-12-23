@@ -13750,6 +13750,30 @@ mod tests {
     }
 
     #[test]
+    fn far_indirect_pointer_selector_wraps_with_16_bit_address_size() {
+        let mut mapped = image(&[0x67, 0xff, 0x2f, 0x90]); // jmp far [bx]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        cpu.memory.map_stack_region(0, 0x1000).unwrap();
+        cpu.memory.map_stack_region(0xf000, 0x1000).unwrap();
+        let target = mapped.entrypoint_va + 3;
+        cpu.memory.write_slice(0xfffc, &target.to_le_bytes()).unwrap();
+        cpu.memory.write_slice(0, &0x08u16.to_le_bytes()).unwrap();
+        cpu.state.ebx = 0xfffc;
+
+        let old_esp = cpu.state.esp;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eip, target);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.state.esp, old_esp);
+    }
+
+    #[test]
     fn valid_task_gate_switches_to_incoming_32_bit_task() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
