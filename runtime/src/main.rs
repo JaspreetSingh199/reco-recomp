@@ -4,6 +4,7 @@ mod dispatch;
 mod iat;
 mod image;
 mod pe;
+mod paging;
 
 use compat::{ExportBinding, ImportRegistry, ImportSymbol, ProviderKind, ResolveError};
 use image::MappedImage;
