@@ -8327,3 +8327,17 @@ Latest code branch head before this handoff append: `8a7527821e298cde3628b1632f3
 Important: these helpers are not yet called by task-gate entry or IRET. They do not mutate TR, busy bits, backlink, CR3, NT, TS, or segment caches as a switch operation. `save_current_task_state32` writes the outgoing TSS only; incoming task validation/load and the final atomic task-switch commit are the next required work.
 
 Latest code branch head before this handoff append: `85db718010e7a47729543bad26fd8fd49925d307` on `runtime/v0-bootstrap` (README-only follow-up `8ac68f3042d179a81d20ed34bcc33607526f63f4` follows). New tests remain unexecuted; no CI, `main` untouched, and tracked progress remains 54/86 (63%).
+
+
+## Corrected source audit after TSS save helper — 2026-12-23
+
+The prior section's source line/test counts were captured before the TSS read/save implementation. Current checkpoint:
+
+- `runtime/src/cpu.rs`: 13,445 lines, 225 test functions.
+- `runtime/src/task.rs`: 239 lines, 7 test functions.
+- Combined CPU/task unit-test declarations: 232.
+- Direct `self.method(...)` scan, including generic method definitions: no unresolved names.
+- The latest source now has current-task TSS read/save helpers and the cross-page preflight test. These are still unexecuted.
+- Branch HEAD at this audit: `6ffd9db39cd84938a90724a9154e18a692b09478` (`runtime/v0-bootstrap`).
+
+Do not treat static scans as a Rust compiler. Next required work remains incoming task-state validation/restore, transactional busy/backlink/TR/CR3/NT/TS commit, task-gate task switch, and NT IRET. No CI; `main` untouched; progress remains 54/86 (63%) until local verification.
