@@ -9307,3 +9307,78 @@ Continued source implementation without Cargo commands.
 ### Validation workflow
 
 No Cargo formatting, compilation, tests, or release builds until implementation is complete. User plans to use free DeepSeek for the eventual Cargo validation/debug loop. No CI before 2027-01-01. Progress remains **54/86 (63%)**. Only `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; every commit message ends `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+
+## Mixed-width 16-bit/32-bit TSS task-switch execution — 2026-12-23
+
+This session completed the first integrated mixed-width 16-bit/32-bit task-switch execution path. No Cargo formatting, compilation, tests, release build, or CI was run, per the user's explicit plan to defer validation until implementation is in place and then use free DeepSeek for the Cargo feedback loop.
+
+### Mixed-width task-switch implementation
+
+- Generalized the task-switch plan and function names so the same coordinator handles 16-bit and 32-bit incoming/outgoing TSS state.
+- The cached TR retains its active descriptor kind (Busy16 or Busy32).
+- Outgoing staging branches by active TR kind:
+  - Busy32 stages the dynamic 104-byte TSS fields.
+  - Busy16 stages the dynamic 44-byte TSS fields (IP, FLAGS, AX/CX/DX/BX, SP/BP/SI/DI, ES/CS/SS/DS).
+- Outgoing 16-bit save writes only dynamic fields, preserving backlink, SPn/SSn and LDT static fields.
+- Incoming descriptor validation accepts available 16-bit or 32-bit TSS for CALL/JMP/task-gate transfers and busy 16-bit or 32-bit TSS for NT IRET. Limit and readability checks use 44-byte or 104-byte sizes.
+- Incoming 16-bit state loads IP/FLAGS/GPRs/selectors/LDTR field-by-field, applying each successful load immediately. It clears FS/GS to null caches, does not load CR3, and has no TSS.T debug trap or I/O bitmap.
+- Mixed-width TR installation, BUSY transitions, backlink writes, NT behavior, CR0.TS and DR7 task-switch behavior use the common coordinator.
+- NT IRET accepts a busy 16-bit or 32-bit backlink target; outgoing 16-bit or 32-bit state is saved, outgoing BUSY is cleared, and the backlink task is loaded.
+- IDT task gates may target available 16-bit or 32-bit TSS descriptors. For a 16-bit task-gate target, an exception error code is pushed as a 16-bit word on the incoming task's stack; 32-bit targets retain a 32-bit push.
+- Direct far TSS CALL/JMP routes through the generic selector task-switch path. LTR supports both available 16-bit and 32-bit descriptors.
+- Privilege-level stack transitions read SPn/SSn from a Busy16 TSS and ESPn/SSn from a Busy32 TSS. Privileged I/O requiring a bitmap is denied for Busy16 TSS tasks; IOPL bypass behavior remains.
+
+### New/updated regression coverage (source only; unexecuted)
+
+- `far_call_from_32_bit_task_switches_into_16_bit_tss`
+- `task_switch_from_16_bit_to_32_bit_tss_saves_16_bit_dynamic_state`
+- `idt_task_gate_enters_16_bit_tss_and_pushes_error_code` (checks 16-bit error-code push and incoming SP)
+- `nt_iret_from_16_bit_task_returns_to_busy_32_bit_backlink_task`
+- `nt_iret_from_32_bit_task_returns_to_busy_16_bit_backlink_task`
+- `outgoing_16_bit_task_save_writes_dynamic_fields_only`
+- `tss_privilege_stack_reads_sp_ss_pairs_from_16_bit_tss`
+- `ltr_loads_available_16_bit_tss_and_marks_descriptor_busy`
+- `io_permission_denies_privileged_io_for_16_bit_tss_without_bitmap`
+- 16-bit TSS field decode, static-field preservation, descriptor BUSY transition and failure-boundary tests.
+
+### Commits since the previous handoff
+
+- `024971f9d5e655763479fa4e17055e566d7b6a01` — stages mixed-width outgoing task state.
+- `cbc4ae63f9b23e53727df8861299eefb30361e73` — writes outgoing 16-bit TSS dynamic fields.
+- `19cb175382a4575efe8dab430f7f656f737be40e` — validates 16-bit and 32-bit incoming TSS descriptors.
+- `1fe0f9217c8fb2cfc18c7be2582b9ad6917e167e` — loads incoming 16-bit task state.
+- `fa8aeeff3a3716d65bbe3e92cdb6f8f5109f69de` — integrates 16-bit outgoing saves.
+- `19d3865e8af2ed092f773c6532bc0c919b5c7207` — adds mixed-width task-switch tests.
+- `b5b922275d37cec7e32d2fedff8177a53b1df560` — updates staged-state tuple test.
+- `00e0a4ce6933a59eb810c9bc303f50e535064577` — covers NT IRET from 16-bit to 32-bit task.
+- `4e2192d7d98f3ac0274cff9c29e624c44601c433` — enables 16-bit TSS task-gate targets.
+- `cc7d3deea8fbc43900071fb56a406daf7884a20c` — tests 16-bit task-gate entry.
+- `410c5a4117641182b088572b66e78ebde1ba5b23` — stages return EIP in task-gate test.
+- `160afe519ab737d2cfbd738c1bd533e05c782790` — maps incoming 16-bit task-gate stack in test.
+- `ed15d0e693430108384a5899263aaedc8a9b3f46` — pushes task-gate error code at 16-bit width for 16-bit target.
+- `9e4bf2c79dbde1e52abe99f4ff9c954b7bffd410` — documents mixed-width task-switch support.
+- `ce6972895e0ebe97c578c1ce0bc2e1cfb249353c` — clarifies mixed-width readability preflight.
+- `f494152cd70fb1ddbe557e028e1f66eae54f2ca9` — exercises direct far CALL into a 16-bit TSS.
+- `f9fcce5d12952fc1550618cae9c8a8d2e13f244b` — renames mixed-width task-switch plan/helpers generically.
+- `45bac229654f62f62319662b45f2b2d2db0fda11` — covers NT IRET from 32-bit to 16-bit backlink task.
+
+### Current source fingerprints
+
+- `runtime/src/cpu.rs`: `a4590d2ad01e725535b0ed91b20899bffe404d36` (814956 bytes; 17775 lines).
+- `runtime/src/task.rs`: `1d80539e1117e211ded94f5b7bccc841fd56f886`.
+- `runtime/README.md`: `acbb526c86715ce84edd5637d104495042382635`.
+- `NEXT_CHAT_PROMPT.md` before this append: `32b7b43b93fbb75702fe3423a7551399043b0d7b`.
+- Source scan: 310 `#[test]` functions across CPU/task files, no duplicate test names; 43 TaskRegister literals, none missing the active descriptor-kind field. This is a textual source audit only, not a build or test run.
+
+### Remaining audit points before calling mixed-width switching complete
+
+- Confirm 16-bit task register upper-half semantics (implementation currently zero-extends 16-bit TSS GPR values into 32-bit CPU registers) against Intel 80386 manual and Bochs/QEMU.
+- Confirm the 16-bit task-gate error-code width/stack behavior against the 80386 task-gate exception rules.
+- Review exact 16-bit TSS readability probe order and selector-validation partial-load behavior.
+- Add 16-bit task-gate nested-IRET round trip and far-JMP/indirect far CALL/JMP coverage if needed.
+- Confirm mixed-width task switch from/to VM86 32-bit tasks and the 16-bit task's protected-mode segment-cache behavior.
+- DeepSeek should compile/test the whole runtime after implementation freeze; use its findings to repair errors. Do not run Cargo locally in this implementation phase.
+
+Tracked progress remains **54/86 (63%)** until the user runs the deferred DeepSeek validation pass. All guardrails remain: only `runtime/v0-bootstrap`; never modify `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; all commit messages end with `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
