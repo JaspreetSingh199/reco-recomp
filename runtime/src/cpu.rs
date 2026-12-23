@@ -2809,13 +2809,15 @@ impl Cpu {
     }
 
     fn near_target(&self, fallthrough: u32, displacement: i32, operand_override: bool) -> Result<u32, String> {
+        // EIP is stored as a segment offset. Segment base is applied only
+        // when translating the fetch, never folded into the architectural IP.
         if operand_override {
-            let ip = fallthrough.wrapping_sub(self.cs_base) as u16;
+            let ip = fallthrough as u16;
             let target_ip = ip.wrapping_add(displacement as i16 as u16);
-            self.cs_base.checked_add(u32::from(target_ip)).ok_or_else(|| "16-bit near target overflow".into())
+            Ok(u32::from(target_ip))
         } else {
             u32::try_from(i64::from(fallthrough) + i64::from(displacement))
-                .map_err(|_| "relative near target outside PE32 address space".into())
+                .map_err(|_| "relative near target outside 32-bit EIP range".into())
         }
     }
 
@@ -14809,6 +14811,26 @@ mod tests {
         assert_eq!(cpu.read_reg8(0), 0x73);
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.io_ports[0x82], 0x73);
+    }
+
+    #[test]
+    fn vm86_relative_branch_uses_ip_offset_not_linear_address() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x11000, 0x1000).unwrap();
+        cpu.memory.write_slice(
+            0x11000,
+            &[0xeb, 0x02, 0x90, 0x90, 0xb8, 0x34, 0x12],
+        ).unwrap();
+        cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
+        cpu.cs_base = 0x10000;
+        cpu.state.eip = 0x1000;
+        cpu.state.eflags = (1 << 17) | (3 << 12) | 2;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eip, 0x1004);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax as u16, 0x1234);
     }
 
     #[test]
