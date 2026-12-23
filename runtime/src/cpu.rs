@@ -1616,18 +1616,18 @@ impl Cpu {
     }
 
     fn fetch_u8(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u8, String> {
-        let linear = self.cs.check(address, 1, false, true)?;
+        let linear = self.check_segment_access(self.cs, address, 1, false, true, false)?;
         Ok(self.read_linear_bytes(mapped, linear, 1, true)?[0])
     }
 
     fn fetch_u32(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u32, String> {
-        let linear = self.cs.check(address, 4, false, true)?;
+        let linear = self.check_segment_access(self.cs, address, 4, false, true, false)?;
         let bytes = self.read_linear_bytes(mapped, linear, 4, true)?;
         Ok(u32::from_le_bytes(bytes.try_into().expect("four-byte instruction read")))
     }
 
     fn fetch_u16(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u16, String> {
-        let linear = self.cs.check(address, 2, false, true)?;
+        let linear = self.check_segment_access(self.cs, address, 2, false, true, false)?;
         let bytes = self.read_linear_bytes(mapped, linear, 2, true)?;
         Ok(u16::from_le_bytes(bytes.try_into().expect("two-byte instruction read")))
     }
@@ -1661,6 +1661,24 @@ impl Cpu {
 
     fn adjusted_stack_pointer(&self, esp: u32, displacement: i64) -> Result<u32, String> {
         Self::adjusted_stack_pointer_for_segment(self.ss, esp, displacement)
+    }
+
+    fn check_segment_access(
+        &mut self,
+        cache: SegmentCache,
+        offset: u32,
+        width: usize,
+        write: bool,
+        execute: bool,
+        stack: bool,
+    ) -> Result<u32, String> {
+        match cache.check_guest(offset, width, write, execute, stack) {
+            Ok(linear) => Ok(linear),
+            Err(fault) => self.raise_guest_fault(
+                fault,
+                format!("protected-mode segment access fault: {fault:?}"),
+            ),
+        }
     }
 
     fn check_stack_access(
@@ -2549,37 +2567,37 @@ impl Cpu {
         })
     }
 
-    fn checked_moffs_address(&self, offset: u32, fs_override: bool, width: usize, write: bool) -> Result<u32, String> {
-        let cache = match self.active_segment_override {
-            Some(0) => self.es,
-            Some(1) => self.cs,
-            Some(2) => self.ss,
-            Some(3) => self.ds,
-            Some(4) => self.fs,
-            Some(5) => self.gs,
-            _ => self.ds,
+    fn checked_moffs_address(&mut self, offset: u32, _fs_override: bool, width: usize, write: bool) -> Result<u32, String> {
+        let (cache, stack) = match self.active_segment_override {
+            Some(0) => (self.es, false),
+            Some(1) => (self.cs, false),
+            Some(2) => (self.ss, true),
+            Some(3) => (self.ds, false),
+            Some(4) => (self.fs, false),
+            Some(5) => (self.gs, false),
+            _ => (self.ds, false),
         };
-        cache.check(offset, width, write, false)
+        self.check_segment_access(cache, offset, width, write, false, stack)
     }
 
     fn checked_effective_address(
-        &self,
+        &mut self,
         rm: &DecodedRm,
         _fs_override: bool,
         width: usize,
         write: bool,
     ) -> Result<u32, String> {
-        let cache = match self.active_segment_override {
-            Some(0) => self.es,
-            Some(1) => self.cs,
-            Some(2) => self.ss,
-            Some(3) => self.ds,
-            Some(4) => self.fs,
-            Some(5) => self.gs,
-            _ if rm.default_ss => self.ss,
-            _ => self.ds,
+        let (cache, stack) = match self.active_segment_override {
+            Some(0) => (self.es, false),
+            Some(1) => (self.cs, false),
+            Some(2) => (self.ss, true),
+            Some(3) => (self.ds, false),
+            Some(4) => (self.fs, false),
+            Some(5) => (self.gs, false),
+            _ if rm.default_ss => (self.ss, true),
+            _ => (self.ds, false),
         };
-        cache.check(rm.offset, width, write, false)
+        self.check_segment_access(cache, rm.offset, width, write, false, stack)
     }
 
     fn read_rm32(
@@ -3845,7 +3863,7 @@ impl Cpu {
                         self.state.eax
                     };
                     let destination = self.state.edi;
-                    let linear = self.es.check(destination, width, true, false)?;
+                    let linear = self.check_segment_access(self.es, destination, width, true, false, false)?;
                     self.write_mem(mapped, linear, width, value)?;
                     self.state.edi = step_pointer(destination, decrement);
                 }
@@ -3860,10 +3878,10 @@ impl Cpu {
                         Some(5) => self.gs,
                         _ => self.ds,
                     };
-                    let source_linear = source_cache.check(source, width, false, false)?;
+                    let source_linear = self.check_segment_access(source_cache, source, width, false, false, source_cache.selector == self.ss.selector)?;
                     let value = self.read_mem(mapped, source_linear, width)?;
                     let destination = self.state.edi;
-                    let destination_linear = self.es.check(destination, width, true, false)?;
+                    let destination_linear = self.check_segment_access(self.es, destination, width, true, false, false)?;
                     self.write_mem(mapped, destination_linear, width, value)?;
                     self.state.esi = step_pointer(source, decrement);
                     self.state.edi = step_pointer(destination, decrement);
@@ -3871,7 +3889,7 @@ impl Cpu {
                 0xac | 0xad => {
                     let source = self.state.esi;
                     let source_cache = if fs_override { self.fs } else { self.ds };
-                    let source_linear = source_cache.check(source, width, false, false)?;
+                    let source_linear = self.check_segment_access(source_cache, source, width, false, false, source_cache.selector == self.ss.selector)?;
                     let value = self.read_mem(mapped, source_linear, width)?;
                     match width {
                         1 => self.state.eax = (self.state.eax & !0xff) | (value & 0xff),
@@ -3887,7 +3905,7 @@ impl Cpu {
                         _ => self.state.eax,
                     };
                     let destination = self.state.edi;
-                    let destination_linear = self.es.check(destination, width, false, false)?;
+                    let destination_linear = self.check_segment_access(self.es, destination, width, false, false, false)?;
                     let rhs = self.read_mem(mapped, destination_linear, width)?;
                     let carry = self.state.eflags & FLAG_CF != 0;
                     let (_, flags) = Self::compute_alu(5, lhs, rhs, bits, carry);
@@ -3897,9 +3915,9 @@ impl Cpu {
                 0xa6 | 0xa7 => {
                     let source = self.state.esi;
                     let source_cache = if fs_override { self.fs } else { self.ds };
-                    let source_linear = source_cache.check(source, width, false, false)?;
+                    let source_linear = self.check_segment_access(source_cache, source, width, false, false, source_cache.selector == self.ss.selector)?;
                     let destination = self.state.edi;
-                    let destination_linear = self.es.check(destination, width, false, false)?;
+                    let destination_linear = self.check_segment_access(self.es, destination, width, false, false, false)?;
                     let lhs = self.read_mem(mapped, source_linear, width)?;
                     let rhs = self.read_mem(mapped, destination_linear, width)?;
                     let carry = self.state.eflags & FLAG_CF != 0;
