@@ -7016,7 +7016,8 @@ impl Cpu {
                             value => value as usize,
                         };
                         if second == 0x21 {
-                            self.write_reg32(rm.rm_reg, self.debug_registers[index]);
+                            let value = self.debug_registers[index];
+                            self.write_reg32(rm.rm_reg, value);
                         } else {
                             let value = self.read_reg32(rm.rm_reg);
                             self.debug_registers[index] = match index {
