@@ -7292,9 +7292,9 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
             continue;
         }
         let fields: Vec<&str> = line.split('|').collect();
-        if fields.len() != 20 {
+        if fields.len() != 25 {
             return Err(format!(
-                "differential vector line {} has {} fields; expected 20",
+                "differential vector line {} has {} fields; expected 25",
                 line_index + 1,
                 fields.len()
             ));
@@ -7314,6 +7314,18 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
             .map_err(|error| format!("vector {id}: invalid EIP delta: {error}"))?;
         let esp_delta = fields[19].trim().parse::<i32>()
             .map_err(|error| format!("vector {id}: invalid ESP delta: {error}"))?;
+        let memory = if fields[20].trim() == "-" {
+            None
+        } else {
+            Some((
+                parse_reference_word(fields[20], "memory address")?,
+                parse_reference_word(fields[21], "initial memory")?,
+                parse_reference_word(fields[22], "expected memory")?,
+            ))
+        };
+        if fields[23].trim() != "-" || fields[24].trim() != "-" {
+            return Err(format!("vector {id}: fault-result columns are reserved but not yet supported"));
+        }
         let base = 0x0040_0000u32;
         let entry_rva = 0x1000u32;
         let stack_top = 0x7fff_f000u32;
@@ -7336,6 +7348,11 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
             modules: Vec::new(),
         };
         let mut cpu = Cpu::new(&mapped, stack_top)?;
+        if let Some((address, before, _)) = memory {
+            let region_base = address & !0x0fff;
+            cpu.memory.map_stack_region(region_base, 0x1000)?;
+            cpu.memory.write_u32(address, before)?;
+        }
         cpu.state.eax = initial[0];
         cpu.state.ebx = initial[1];
         cpu.state.ecx = initial[2];
@@ -7357,7 +7374,8 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
             && cpu.state.ebp == expected[6]
             && cpu.state.eflags == (expected[7] | 0x2)
             && i64::from(cpu.state.esp) == expected_esp
-            && cpu.state.eip == expected_eip;
+            && cpu.state.eip == expected_eip
+            && memory.map_or(true, |(address, _, after)| cpu.memory.read_u32(address).ok() == Some(after));
         if matches {
             passed += 1;
         } else {
