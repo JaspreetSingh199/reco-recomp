@@ -14742,6 +14742,48 @@ mod tests {
     }
 
     #[test]
+    fn incoming_tss_page_fault_preflight_precedes_outgoing_save_and_commit() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        // Map only the first page of the incoming TSS's two-page span.
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap(); // PDE for 0x0080_0000
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // first TSS page
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+
+        let outgoing_tss = 0x0080_0000;
+        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: outgoing_tss, limit: 0x67, valid: true,
+        };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let incoming = TssDescriptor {
+            selector: 0x30,
+            base: outgoing_tss + 0x0fc0,
+            limit: 0x67,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Available32,
+        };
+        let old_state = cpu.state;
+        let old_cr0 = cpu.cr0;
+        let old_tr = cpu.tr;
+
+        assert!(cpu.prepare_task_switch32(
+            &mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005,
+        ).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, incoming.base + (TaskState32::BYTE_LEN as u32 - 1));
+        assert_eq!(cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state, old_state);
+        assert_eq!(cpu.cr0, old_cr0);
+        assert_eq!(cpu.tr, old_tr);
+    }
+
+    #[test]
     fn task_switch_preparation_checks_busy_present_and_limit_faults_before_outgoing_save() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
