@@ -51,7 +51,9 @@ pub(crate) fn translate<M: PhysicalMemory>(
     let directory_base = context.cr3 & 0xffff_f000;
     let directory_index = (linear >> 22) & 0x3ff;
     let table_index = (linear >> 12) & 0x3ff;
-    let directory_entry_address = directory_base.wrapping_add(directory_index * 4);
+    let Some(directory_entry_address) = directory_base.checked_add(directory_index * 4) else {
+        return Err(PageFault { linear, error_code: error });
+    };
     let mut directory_entry = memory.read_u32(directory_entry_address)
         .map_err(|_| PageFault { linear, error_code: error })?;
 
@@ -71,7 +73,9 @@ pub(crate) fn translate<M: PhysicalMemory>(
     }
 
     let table_base = directory_entry & 0xffff_f000;
-    let table_entry_address = table_base.wrapping_add(table_index * 4);
+    let Some(table_entry_address) = table_base.checked_add(table_index * 4) else {
+        return Err(PageFault { linear, error_code: error });
+    };
     let mut table_entry = memory.read_u32(table_entry_address)
         .map_err(|_| PageFault { linear, error_code: error })?;
     if table_entry & 1 == 0 {
