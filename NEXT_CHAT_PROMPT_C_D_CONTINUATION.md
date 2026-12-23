@@ -201,3 +201,11 @@ Work from the existing implementation; do not rewrite the exception subsystem wh
 - Validation remains deferred: no fmt, Cargo tests, build, CI, differential runner or retail probe. Regressions are uncompiled and unverified.
 - C is not closed. Continue with IDT first-dword fetch, descriptor read/write fault injection across other segment-load paths, task-gate backlink/BUSY metadata write failures, then independent 80386 review. Preserve architectural commit order and don't convert every path into artificial all-or-nothing transactions.
 - Keep source estimate C=90% until audit and deferred validation. D remains unchanged.
+
+
+## 2026-12-24 follow-up — task backlink write fault
+
+- Added incoming_task_backlink_write_fault_preserves_outgoing_save_before_tr_commit. Under paging + CR0.WP, the outgoing TSS is writable, the incoming TSS is read-only, and the GDT is writable. CALL task-switch preparation succeeds; outgoing state is saved; writing the incoming backlink faults with #PF(3) before BUSY/TR/TS commit.
+- The regression checks outgoing saved EIP, unchanged backlink, unchanged GDT BUSY bytes, old TR and CR0.TS, and CR2.
+- Commits: 10f0c918ad4859cf1e766d4c2ed6d7b7129ded39 (test addition), d3863ab927ca63c2cb6e029fcf9d94c834770225 (duplicate cleanup; one test remains).
+- No Cargo tests, fmt, build, CI or runtime probe. This test is unverified.
