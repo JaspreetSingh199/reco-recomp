@@ -8003,3 +8003,37 @@ Latest code head before this docs append: `c233ac1cdc557c4ce3a7847112a10fbd5b0db
 The TSS privilege-stack path now types invalid TR state, insufficient TSS limit, TSS base+offset overflow, inaccessible TSS fields, null/invalid TSS-provided SS, and non-present TSS-provided SS. Faults raised during exception delivery still do not implement the full #DF/triple-fault matrix.
 
 No new progress points are counted. Tests remain unexecuted; no local compiler or CI. `main` untouched.
+
+
+## Paging, typed IDT faults, #DF escalation and complete SS access typing — 2026-12-23
+
+The latest continuation added these source changes on `runtime/v0-bootstrap`:
+
+- `4505eaf063741bf14653db2b34e4070b5a79da34` — fixes the non-PAE paging walker so CR4.PSE does not reject ordinary 4 KiB page tables. PSE is compatible with 4 KiB PDEs; a PDE with PS=1 still produces a reserved-bit #PF because 4 MiB pages are not implemented.
+- `fce50a52ec80b975a87d3fd615085564c1f0db09` — adds a common typed-fault helper and maps IDT bounds, malformed gate, gate DPL, absent gate and target code descriptor faults to #GP/#NP with the appropriate IDT or selector error code. Page faults during descriptor reads are preserved.
+- `fc3b887c732e53de53e43ce5a22d6090ebd9f2ba` — tests typed IDT #GP/#NP results, including IDT error code format (vector*8 | IDT bit).
+- `425facb70312fafadb1b4a1a206201b7f53b2194` — adds exception classes and 386-style nested-fault classification. A contributory exception followed by contributory/#PF, or #PF followed by contributory/#PF, escalates to #DF (vector 8, error code 0). Failure while delivering #DF reports a triple fault rather than leaking a nested pending fault.
+- `415661cfaeb077545fa542ca6395d7c03f91f539` — types stack-frame read/write segment-limit failures as #SS(0).
+- `b8717177bf54d2bd12b526104c0737253e60de1f` and `bd9f5549011c2c0f37a50ed408fac640c02d3e7f` — route remaining push/pop accesses through typed #SS checks, make the MSVCRT EH frame writer use the shared wrapped-frame writer, and make LEAVE honor SS.B when advancing ESP.
+- `144942480030a1ad03343673054db2c02fc7cb42` — tests that a stack-limit fault on PUSH raises typed #SS without committing ESP.
+- `91f687e5a43ec5c2905918b1fd362e810f6a11c2` — allows CR4.PSE while continuing to reject CR4.PAE, matching the 4 KiB walker support.
+- `931a14c9d00343cc6c54f4ad903820fe0878a006` — fixes a privilege transition validation defect: the TSS-provided SS selector's RPL is now validated as supplied instead of being silently rewritten to target CPL before validation. Adds a test expecting #TS(selector) and no state/stack mutation for a mismatched SS0 RPL.
+
+### Exception delivery state
+
+The runtime now has typed #DE, #UD, #NM, #TS, #NP, #SS, #GP and #PF, plus #DF delivery and triple-fault reporting. This remains an incomplete exception subsystem:
+- The full nested exception matrix and external interrupt/debug/breakpoint exception classes are not implemented.
+- A triple fault currently returns a host/runtime error; it does not reset/reinitialize the guest machine.
+- Some descriptor-table memory/backing failures still surface as runtime errors when they are not page faults.
+- Interrupt delivery and descriptor accessed-bit writes need full transactional fault-order auditing.
+- No hardware task switching or task gates.
+
+### Paging follow-up
+
+CR4.PSE is accepted for 4 KiB page tables. A PS=1 PDE still raises a reserved-bit #PF. PAE remains rejected by CR4 writes and the walker. PSE 4 MiB pages, PAE, global pages, and TLB behavior are not implemented; the no-TLB walker makes INVLPG a no-op.
+
+### Verification boundary
+
+The changes include source-level tests for PSE, typed IDT errors, #DF escalation/triple fault, typed stack-limit #SS, and TSS SS RPL validation. The tests have **not** been executed. Do not claim formatting, compilation, runtime tests, or emulator differential validation. The existing progress ledger remains 54/86 (63%) until local verification. No CI was triggered; `main` remains untouched.
+
+Latest code head before this handoff append: `931a14c9d00343cc6c54f4ad903820fe0878a006` on `runtime/v0-bootstrap`.
