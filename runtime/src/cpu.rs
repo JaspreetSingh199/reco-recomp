@@ -7323,9 +7323,21 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
                 parse_reference_word(fields[22], "expected memory")?,
             ))
         };
-        if fields[23].trim() != "-" || fields[24].trim() != "-" {
-            return Err(format!("vector {id}: fault-result columns are reserved but not yet supported"));
-        }
+        let expected_fault = if fields[23].trim() == "-" {
+            if fields[24].trim() != "-" {
+                return Err(format!("vector {id}: fault error code requires a fault vector"));
+            }
+            None
+        } else {
+            let vector = fields[23].trim().parse::<u8>()
+                .map_err(|error| format!("vector {id}: invalid fault vector: {error}"))?;
+            let error_code = if fields[24].trim() == "-" {
+                None
+            } else {
+                Some(parse_reference_word(fields[24], "fault error code")?)
+            };
+            Some((vector, error_code))
+        };
         let base = 0x0040_0000u32;
         let entry_rva = 0x1000u32;
         let stack_top = 0x7fff_f000u32;
@@ -7361,10 +7373,19 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
         cpu.state.edi = initial[5];
         cpu.state.ebp = initial[6];
         cpu.state.eflags = initial[7] | 0x2;
-        let result = cpu.step(&mut mapped);
+        let result = cpu.step_inner_unchecked(&mut mapped, None);
         let expected_esp = i64::from(stack_top) + i64::from(esp_delta);
         let expected_eip = base + entry_rva + eip_delta;
-        let matches = result.as_ref().map_or(false, |stop| stop.is_none())
+        let fault_matches = match expected_fault {
+            None => result.as_ref().map_or(false, |stop| stop.is_none())
+                && cpu.pending_guest_fault.is_none(),
+            Some((vector, error_code)) => {
+                result.is_err()
+                    && cpu.pending_guest_fault.map(|fault| (fault.vector(), fault.error_code()))
+                        == Some((vector, error_code))
+            }
+        };
+        let matches = fault_matches
             && cpu.state.eax == expected[0]
             && cpu.state.ebx == expected[1]
             && cpu.state.ecx == expected[2]
