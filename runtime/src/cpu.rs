@@ -14798,7 +14798,7 @@ mod tests {
             limit: 0x67,
             dpl: 0,
             present: true,
-            kind: TssDescriptorKind::Available32,
+            kind: TssDescriptorKind::Busy32,
         };
         let before = cpu.state;
         assert!(cpu.read_incoming_task_state32(&mut mapped, descriptor).is_err());
