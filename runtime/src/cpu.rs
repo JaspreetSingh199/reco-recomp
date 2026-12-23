@@ -1883,7 +1883,7 @@ impl Cpu {
                 if self.tr.limit < TaskState16::MIN_LIMIT {
                     return self.raise_guest_fault(
                         GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)),
-                        "current 16-bit TSS limit is shorter than 44 bytes (#TS)",
+                        "current 16-bit TSS limit is below 0x2c (#TS)",
                     );
                 }
                 let descriptor = TssDescriptor {
@@ -2291,7 +2291,7 @@ impl Cpu {
         if descriptor.limit < TaskState16::MIN_LIMIT {
             return self.raise_guest_fault(
                 GuestFault::InvalidTss(selector_error),
-                "incoming 16-bit TSS limit is shorter than 44 bytes (#TS)",
+                "incoming 16-bit TSS limit is below 0x2c (#TS)",
             );
         }
         let mut task = IncomingTaskState16 {
