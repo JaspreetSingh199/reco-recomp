@@ -7292,9 +7292,9 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
             continue;
         }
         let fields: Vec<&str> = line.split('|').collect();
-        if fields.len() != 25 {
+        if fields.len() != 26 {
             return Err(format!(
-                "differential vector line {} has {} fields; expected 25",
+                "differential vector line {} has {} fields; expected 26",
                 line_index + 1,
                 fields.len()
             ));
@@ -7323,6 +7323,11 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
                 parse_reference_word(fields[22], "expected memory")?,
             ))
         };
+        let initial_cpl = fields[25].trim().parse::<u8>()
+            .map_err(|error| format!("vector {id}: invalid initial CPL: {error}"))?;
+        if initial_cpl > 3 {
+            return Err(format!("vector {id}: CPL must be in 0..=3"));
+        }
         let expected_fault = if fields[23].trim() == "-" {
             if fields[24].trim() != "-" {
                 return Err(format!("vector {id}: fault error code requires a fault vector"));
@@ -7360,6 +7365,7 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
             modules: Vec::new(),
         };
         let mut cpu = Cpu::new(&mapped, stack_top)?;
+        cpu.cs.selector = (cpu.cs.selector & !3) | u16::from(initial_cpl);
         if let Some((address, before, _)) = memory {
             let region_base = address & !0x0fff;
             cpu.memory.map_stack_region(region_base, 0x1000)?;
