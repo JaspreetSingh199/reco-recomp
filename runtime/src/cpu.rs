@@ -13407,6 +13407,35 @@ mod tests {
     }
 
     #[test]
+    fn protected_mode_iret_restores_full_vm86_frame() {
+        let mut mapped = image(&[0xcf, 0x90]); // iretd
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let frame_base = 0x7fff_ef00;
+        let mut frame = Vec::new();
+        for value in [
+            0x1234u32, 0x1234, (1 << 17) | 0x202, 0x0100, 0x2000,
+            0x3000, 0x4000, 0x5000, 0x6000,
+        ] {
+            frame.extend_from_slice(&value.to_le_bytes());
+        }
+        cpu.memory.write_slice(frame_base, &frame).unwrap();
+        cpu.state.esp = frame_base;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_ne!(cpu.state.eflags & (1 << 17), 0);
+        assert_eq!(cpu.current_cpl(), 3);
+        assert_eq!(cpu.state.eip, 0x1234);
+        assert_eq!(cpu.state.esp, 0x0100);
+        assert_eq!(cpu.cs.selector, 0x1234);
+        assert_eq!(cpu.cs_base, 0x12340);
+        assert_eq!(cpu.ss.descriptor.base, 0x20000);
+        assert_eq!(cpu.es.descriptor.base, 0x30000);
+        assert_eq!(cpu.ds.descriptor.base, 0x40000);
+        assert_eq!(cpu.fs.descriptor.base, 0x50000);
+        assert_eq!(cpu.gs.descriptor.base, 0x60000);
+    }
+
+    #[test]
     fn vm86_exception_gate_pushes_full_real_mode_frame_and_clears_segments() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
