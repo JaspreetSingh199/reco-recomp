@@ -169,7 +169,6 @@ mod tests {
             Err(PageFault { linear, error_code: 0b111 }));
         assert_eq!(translate(&mut ram, context, linear, PageAccess { write: false, user: true }),
             Err(PageFault { linear, error_code: 0b101 }));
-        context.cpl = 0;
         assert_eq!(translate(&mut ram, context, linear, PageAccess { write: true, user: false }), Ok(0x9234));
         context.cr0 &= !(1 << 16);
         assert_eq!(translate(&mut ram, context, linear, PageAccess { write: true, user: false }), Ok(0x9234));
