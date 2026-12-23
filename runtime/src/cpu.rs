@@ -610,7 +610,6 @@ struct LocalDescriptorTableRegister {
     valid: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TaskSwitchPlan32 {
     reason: TaskSwitchReason,
