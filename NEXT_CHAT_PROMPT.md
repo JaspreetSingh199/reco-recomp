@@ -10068,3 +10068,45 @@ A fresh reread of the current CPU source found one cleanup left by the previous 
 - Validation remains deferred / 0% as instructed. The new and prior source regressions are uncompiled and unexecuted.
 
 Next work must not fabricate completion of E or F. Those require leaving implementation-first mode and running the runtime/reference environments. Preserve the existing branch/CI/retail safety rules.
+
+
+## Continued implementation in this chat — VM86 regression repair and FS/GS opcodes — 2026-12-23
+
+The user explicitly asked to use this chat to finish the remaining work. I continued source implementation and inspected the execution environment for the deferred validation/retail tasks.
+
+### Phase C — VM86 exception-entry regression repair
+
+- `df93d1469fb04dbd080731d11555b5e7bb2dadea` — replaced a stale test named `vm86_interrupt_entry_fails_closed_without_mutating_cpu_state`. The production implementation already supports VM86-to-ring-0 interrupt/exception entry and a neighbouring test verifies the complete 9-dword VM86 frame, segment clearing, and VM flag clearing. The stale test expected a removed fail-closed behaviour and would contradict the implemented path.
+- The replacement test, `vm86_interrupt_rejects_non_ring_zero_gate_target_without_state_change`, constructs a valid IDT gate targeting a present nonconforming CPL3 code descriptor. VM86 entry correctly rejects it with #GP(selector) and preserves the original architectural state.
+- `60ff0b5c105a98c46e034c129abcddad7f9b1585` — captures the return EIP before borrowing the mapped image mutably in the test call.
+
+This is a test correction, not a claim that the complete Phase C fault-priority matrix is finished.
+
+### Phase D — PUSH/POP FS and GS
+
+- `684901de3361302ee24082a61b45937a6ae350ee` — implements 386 two-byte opcodes PUSH FS, POP FS, PUSH GS, POP GS. Operand-size override selects 16-bit stack operations; the default 32-bit form pushes a zero-extended selector dword and pops a dword while loading its low selector word through the existing protected-mode segment loader.
+- Adds `push_pop_fs_gs_honor_operand_size_and_restore_stack`, covering 32-bit and 16-bit forms and verifying stack restoration and segment-cache updates.
+- `5f045c674a2ab824bc00bd954af8df1efd7ea911` — updates `runtime/README.md` to include this instruction coverage.
+
+The new source and test remain uncompiled/unexecuted. Phase D is still incomplete: unsupported opcode families, x87, LOCK semantics, STI shadow and asynchronous interrupt delivery remain outside the implemented subset.
+
+### Execution environment check and remaining hard boundary
+
+This chat's execution environment does not have `cargo`, `rustc`, `wine`, `qemu-system-i386`, `qemu-i386`, or `bochs` installed. An attempt to reach the public GitHub repository from the isolated runtime failed because DNS/network access is unavailable. The repository source is accessible through the GitHub connector, but that connector cannot execute the Rust runtime or launch the retail game.
+
+Therefore this chat cannot honestly complete:
+- Phase E: independent QEMU/Bochs differential execution.
+- Phase F: a fresh retail run through accepted main menu and gameplay.
+
+No GitHub Actions workflow was dispatched or rerun. The pre-existing prohibition on CI before 2027-01-01 remains active. Do not treat read-only GitHub metadata or source inspection as a substitute for emulator execution.
+
+### Status
+
+- A/B: 100% source implementation/targeted coverage, still unvalidated.
+- C: VM86 entry is implemented and the contradictory regression was repaired; complete fault-priority/partial-commit audit remains open.
+- D: FS/GS stack opcodes added; broad 386 coverage remains incomplete.
+- E: 0% performed; requires a machine with QEMU/Bochs and a runnable checkout.
+- F: not demonstrated; requires the actual runtime, retail assets and Wine/Windows execution environment.
+- Validation: still deferred / 0% in this chat; no formatting, compilation, tests, build or CI was run.
+
+All work remains on `runtime/v0-bootstrap`; `main` untouched. Every commit ends with `[skip ci]`. No reset, rebase, force-push, or retail asset/save/Wine-prefix modification.
