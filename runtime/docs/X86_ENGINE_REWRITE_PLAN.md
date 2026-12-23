@@ -1255,3 +1255,49 @@ Delta: +1 completed typed-fault/#NM routing task; +6 planned tasks were added to
 | **Overall** | **54** | **86** | **32** |
 
 Delta: +2 completed fault classes (#UD, #GP); +4 planned tasks made explicit for error-code/fault-source coverage. Remaining **30 → 32**. This is a scope-expanded checklist, not an ISA compatibility percentage.
+
+
+## Follow-up implementation checkpoint — architectural boundary audit (2026-12-23)
+
+The latest pass re-fetched the current CPU implementation and audited the remaining requested infrastructure before attempting a risky privilege transition.
+
+### Verified current implementation
+- Typed `GuestFault` currently has #UD (6), #NM (7), and #GP (13).
+- #UD coverage is limited to UD2 and invalid MOV-to-CS register encoding.
+- #GP delivery coverage is limited to CPL violations for LMSW, INVLPG, MOV CR and CLTS, all using error code 0.
+- Existing IDT delivery still resolves the target through same-CPL `resolve_code_segment`, then pushes EFLAGS/CS/EIP and optional error code on the current SS:ESP.
+- `TaskRegister` stores selector/base/limit/valid, but the IDT delivery path does not read TSS ESPn/SSn.
+- `GuestMemory` exposes one stack allocation; `push`/ `adjust_esp` enforce that single region. A ring switch cannot safely be bolted on by simply changing ESP.
+- `read_mem`/ `write_mem` operate on segmented linear addresses against GuestMemory or MappedImage. There is no page-table walk/linear-to-physical abstraction. CR0.PG enable remains fail-closed.
+- The pinned-reference differential runner remains absent; no executable vector schema/CLI has been added.
+
+### Deliberate non-change
+Did not implement a superficial ring transition or TSS read that cannot construct a valid new privilege stack. Correct implementation needs:
+1. TSS descriptor validation and busy/available 32-bit TSS rules for LTR.
+2. TSS ESPn/SSn extraction with bounds checks.
+3. New SS descriptor validation at target CPL.
+4. Target CS descriptor validation for an inward privilege transfer.
+5. Preflight/atomic frame construction on the new stack, including old SS/ESP, EFLAGS, CS/EIP and optional error code.
+6. IRET outer-privilege return semantics.
+7. A memory model that can represent separate guest stack regions before the transition is enabled.
+
+### Next concrete implementation order
+A. Refactor GuestMemory to support multiple mapped guest regions and stack ownership without weakening bounds checks.
+B. Add TSS descriptor validation/loads and tests for selector type, presence, limit, and busy bit.
+C. Implement privilege-changing interrupt/trap gates using TSS ESPn/SSn and atomic preflight; then IRET outward.
+D. Introduce a linear-memory access layer; page walker, CR3, P/RW/US permissions, A/D bits, TLB policy, #PF error code/CR2; enable CR0.PG only after tests.
+E. Add pinned reference vectors with source/version/hash provenance and a deterministic CLI comparing registers, flags, EIP, memory and stack.
+
+### Progress (same task accounting; no false completions)
+| Workstream | Complete | Planned | Remaining |
+|---|---:|---:|---:|
+| Protected-mode segmentation | 24 | 29 | 5 |
+| x87 tracked subset | 12 | 12 | 0 |
+| Integer/system coverage | 11 | 15 | 4 |
+| Guest exception delivery | 6 | 10 | 4 |
+| Task/gate transitions | 0 | 4 | 4 |
+| Paging | 0 | 4 | 4 |
+| Differential testing | 1 | 5 | 4 |
+| **Overall** | **54** | **86** | **32** |
+
+Delta for this audit: +0 completed, +0 planned; remaining **32 → 32**. Source audit is not implementation progress.
