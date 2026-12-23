@@ -2489,10 +2489,14 @@ impl Cpu {
                 return Err(format!("LTR requires a valid TSS descriptor: {error} (#GP)"));
             }
         };
-        if task_descriptor.kind != TssDescriptorKind::Available32 {
-            self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
-            return Err("LTR requires an available 32-bit TSS descriptor (#GP)".into());
-        }
+        let busy_kind = match task_descriptor.kind {
+            TssDescriptorKind::Available16 => TssDescriptorKind::Busy16,
+            TssDescriptorKind::Available32 => TssDescriptorKind::Busy32,
+            TssDescriptorKind::Busy16 | TssDescriptorKind::Busy32 => {
+                self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
+                return Err("LTR requires an available TSS descriptor (#GP)".into());
+            }
+        };
         if !task_descriptor.present {
             self.pending_guest_fault = Some(GuestFault::SegmentNotPresent(error_code));
             return Err("LTR TSS descriptor is not present (#NP)".into());
@@ -2501,7 +2505,12 @@ impl Cpu {
             Some(address) => address,
             None => return self.raise_guest_fault(GuestFault::GeneralProtection(error_code), "TSS access-byte address overflow (#GP)"),
         };
-        descriptor.access = (descriptor.access & 0xf0) | 0x0b; // Set available TSS (9) to busy TSS (B).
+        let busy_type = match busy_kind {
+            TssDescriptorKind::Busy16 => 0x03,
+            TssDescriptorKind::Busy32 => 0x0b,
+            _ => unreachable!(),
+        };
+        descriptor.access = (descriptor.access & 0xf0) | busy_type;
         if let Err(error) = self.write_system_mem(mapped, access_address, 1, u32::from(descriptor.access)) {
             if self.pending_guest_fault.is_none() {
                 self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
@@ -2512,7 +2521,7 @@ impl Cpu {
             selector,
             base: descriptor.base,
             limit: descriptor.effective_limit,
-            kind: TssDescriptorKind::Busy32, valid: true,
+            kind: busy_kind, valid: true,
         };
         Ok(())
     }
@@ -12891,6 +12900,26 @@ mod tests {
         assert_eq!(cpu.ds.selector, 0x000c);
         assert!(cpu.ds.valid);
         assert_eq!(cpu.ds.descriptor.base, 0x7fff_e000);
+    }
+
+    #[test]
+    fn ltr_loads_available_16_bit_tss_and_marks_descriptor_busy() {
+        let mut mapped = image(&[0x0f, 0x00, 0xd8]); // ltr ax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0x2b, 0, 0, 0, 0, 0x81, 0, 0x71],
+        ).unwrap();
+        cpu.state.eax = 0x08;
+
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.tr.selector, 0x08);
+        assert_eq!(cpu.tr.base, 0x7100_0000);
+        assert_eq!(cpu.tr.limit, 0x2b);
+        assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy16);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 13, 1).unwrap(), &[0x83]);
     }
 
     #[test]
