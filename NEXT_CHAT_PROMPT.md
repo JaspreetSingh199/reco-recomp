@@ -9465,3 +9465,24 @@ Fresh blob fingerprints:
 - `NEXT_CHAT_PROMPT.md` before this append: `6ab45e2c1f22c18f3ba58c868c69b37ff0868e1b`.
 
 Progress remains **54/86 (63%)**. User's validation plan is unchanged: finish implementation first, then use free DeepSeek for Cargo formatting/check/test/build and iterate on its reported issues until its token budget is exhausted. Do not run Cargo or CI during implementation. Only `runtime/v0-bootstrap`; never touch `main`; preserve local work/stashes; no reset/rebase/force-push; no CI before 2027-01-01; all commits end `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## Small task 5 — 16-bit TSS register upper-half semantics audit — 2026-12-23
+
+Reviewed the existing 16-bit TSS load behavior against Intel 80386 compatibility documentation and the Bochs 286-format task-load implementation. Bochs explicitly loads the upper words of the general-purpose registers as `0xffff`, clears the upper words of EIP/EFLAGS, and clears FS/GS for a 16-bit TSS. The current implementation already followed that behavior; this task makes the test coverage comprehensive rather than changing runtime semantics.
+
+Expanded `far_call_from_32_bit_task_switches_into_16_bit_tss` to assert all eight GPR upper halves (`EAX/ECX/EDX/EBX/ESP/EBP/ESI/EDI`) are `0xffff`, and that EFLAGS upper 16 bits are cleared. Existing assertions cover 16-bit EIP and null FS/GS. README now describes the precise upper-half behavior and notes the Bochs compatibility reference.
+
+Commits:
+- `689387be38174ee71d0a115158a4913255209fa9` — covers every 16-bit TSS GPR upper half and EFLAGS upper half.
+- `bbe89b3aed47f1346de44a1b77da80d1444b935c` — documents the 16-bit TSS upper-register load behavior.
+
+Reference inspected: Intel 80386 Programmer's Reference Manual compatibility/task-switch material and Bochs `cpu/tasking.cc` 286-format task-load code (search result snippet explicitly describes upper GPR words set to `0xffff`, upper EFLAGS/EIP words cleared, and FS/GS cleared). This is not a runtime validation; tests remain unexecuted.
+
+Fresh blob fingerprints:
+- `runtime/src/cpu.rs`: `536617eca420a9f3ab3dd1cc9ae8dc12fc8635cf`.
+- `runtime/src/task.rs`: `79c3843a383f0b364d5b7f25d59931ab3b399ba5`.
+- `runtime/README.md`: `314bd9568ff5c02e521b37ddd4213eb999be8270`.
+- `NEXT_CHAT_PROMPT.md` before this append: `133eca6a8e0937e87af53c77318e44681febcd5b`.
+
+Progress remains **54/86 (63%)**. The user explicitly wants all implementation/source work completed before any Cargo run; afterwards free DeepSeek will run formatting/check/test/build and report issues for iterative fixes until its token budget is exhausted. Do not run Cargo or CI now. Keep all existing branch, main, local-work, CI-date, and retail-data guardrails.
