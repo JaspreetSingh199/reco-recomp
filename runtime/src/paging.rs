@@ -8,7 +8,6 @@ pub(crate) struct PagingContext {
     pub cr0: u32,
     pub cr3: u32,
     pub cr4: u32,
-    pub cpl: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +134,7 @@ mod tests {
         let pte_address = 0x2000 + ((linear >> 12) & 0x3ff) * 4;
         ram.0.insert(pde_address, 0x2000 | 1 | pde_flags);
         ram.0.insert(pte_address, 0x9000 | 1 | pte_flags);
-        let context = PagingContext { cr0: (1 << 31) | (1 << 16), cr3, cr4: 0, cpl: 0 };
+        let context = PagingContext { cr0: (1 << 31) | (1 << 16), cr3, cr4: 0 };
         (ram, context, linear)
     }
 
