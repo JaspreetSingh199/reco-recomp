@@ -1262,10 +1262,19 @@ impl Cpu {
                 SegmentLoadKind::Stack,
             )?;
             let new_ss_selector = (new_ss_selector & !3) | u16::from(target_cpl);
+            let new_ss = SegmentCache {
+                selector: new_ss_selector,
+                descriptor: stack_descriptor,
+                valid: true,
+            };
             let frame_words = 5 + if error_code.is_some() { 1 } else { 0 };
             let frame_bytes = frame_words.checked_mul(4).ok_or("interrupt frame size overflow")?;
-            let new_stack_offset = new_esp.checked_sub(u32::try_from(frame_bytes).map_err(|_| "interrupt frame too large")?)
-                .ok_or("privilege-transition stack underflow (#SS)")?;
+            let new_stack_esp = Self::adjusted_stack_pointer_for_segment(
+                new_ss,
+                new_esp,
+                -i64::try_from(frame_bytes).map_err(|_| "interrupt frame too large")?,
+            )?;
+            let new_stack_offset = Self::stack_offset_for_segment(new_ss, new_stack_esp);
             let linear = new_ss.check(new_stack_offset, frame_bytes, true, false)?;
             let mut frame = Vec::with_capacity(frame_bytes);
             if let Some(code) = error_code {
@@ -1279,7 +1288,7 @@ impl Cpu {
             self.mark_descriptor_accessed(mapped, stack_address, &mut stack_descriptor)?;
             self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
             self.ss = SegmentCache { selector: new_ss_selector, descriptor: stack_descriptor, valid: true };
-            self.state.esp = new_stack_offset;
+            self.state.esp = new_stack_esp;
         } else {
             let frame_words = 3 + if error_code.is_some() { 1 } else { 0 };
             let frame_bytes = frame_words.checked_mul(4).ok_or("interrupt frame size overflow")?;
