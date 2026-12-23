@@ -15706,6 +15706,9 @@ mod tests {
             GuestFault::InvalidOpcode,
             GuestFault::PageFault(0),
         ));
+        assert_eq!(GuestFault::BoundRange.vector(), 5);
+        assert_eq!(GuestFault::BoundRange.error_code(), None);
+        assert_eq!(GuestFault::BoundRange.class(), GuestFaultClass::Benign);
         assert_eq!(GuestFault::DoubleFault.vector(), 8);
         assert_eq!(GuestFault::DoubleFault.error_code(), Some(0));
     }
