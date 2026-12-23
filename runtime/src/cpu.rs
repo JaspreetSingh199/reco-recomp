@@ -1066,6 +1066,7 @@ struct Cpu {
     pub state: CpuState,
     pending_guest_fault: Option<GuestFault>,
     pending_task_debug_trap: bool,
+    debug_registers: [u32; 8],
     memory: GuestMemory,
     stack_words: Vec<u32>,
     pending_callbacks: Vec<PendingGuestCallbacks>,
@@ -1107,6 +1108,7 @@ impl Cpu {
             state: CpuState::at_entrypoint(mapped, stack_top),
             pending_guest_fault: None,
             pending_task_debug_trap: false,
+            debug_registers: [0, 0, 0, 0, 0, 0, 0xffff_0ff0, 0x0000_0400],
             memory: GuestMemory::new(stack_top, command_line)?,
             stack_words: Vec::new(),
             pending_callbacks: Vec::new(),
@@ -2056,6 +2058,7 @@ impl Cpu {
         if task.debug_trap {
             // TSS.T schedules a debug trap after the task switch, not before
             // a task-gate error code has been pushed on the incoming stack.
+            self.debug_registers[6] |= 1 << 15; // DR6.BT
             self.pending_task_debug_trap = true;
         }
         Ok(())
@@ -2098,6 +2101,8 @@ impl Cpu {
             valid: true,
         };
         self.cr0 |= 1 << 3; // CR0.TS: task switched.
+        // A task switch clears local breakpoint enables and LE in DR7.
+        self.debug_registers[7] &= !0x0000_0155;
         self.commit_outgoing_task_busy_state(mapped, plan)?;
         Ok(())
     }
@@ -6988,6 +6993,41 @@ impl Cpu {
                         self.state.eax = self.tsc as u32;
                         self.state.edx = (self.tsc >> 32) as u32;
                         self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                    }
+                    0x21 | 0x23 => {
+                        if (self.cs.selector & 3) != 0 {
+                            self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
+                            return Err(format!("privileged MOV DR raised #GP at {start:#010x}"));
+                        }
+                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
+                        if !rm.is_reg {
+                            self.pending_guest_fault = Some(GuestFault::InvalidOpcode);
+                            return Err(format!("MOV DR requires register-direct ModRM (#UD) at {start:#010x}"));
+                        }
+                        let raw_index = rm.reg_field;
+                        if matches!(raw_index, 4 | 5) && self.cr4 & (1 << 3) != 0 {
+                            self.pending_guest_fault = Some(GuestFault::InvalidOpcode);
+                            return Err(format!("MOV DR4/DR5 with CR4.DE set raises #UD at {start:#010x}"));
+                        }
+                        let index = match raw_index {
+                            4 => 6,
+                            5 => 7,
+                            value => value as usize,
+                        };
+                        if second == 0x21 {
+                            self.write_reg32(rm.rm_reg, self.debug_registers[index]);
+                        } else {
+                            let value = self.read_reg32(rm.rm_reg);
+                            self.debug_registers[index] = match index {
+                                // DR6 reserved bits read as ones; BT/BS/BD/B0-B3 remain writable.
+                                6 => value | 0xffff_0ff0,
+                                // DR7 bit 10 is fixed to one.
+                                7 => value | 0x0000_0400,
+                                _ => value,
+                            };
+                        }
+                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
                     }
                     0x1f => {
                         // Multi-byte NOP uses a ModRM/SIB/displacement encoding but has no side effects.
@@ -13934,6 +13974,20 @@ mod tests {
         );
         assert_eq!(cpu.memory.read_slice(gdt_base + 0x1d, 1).unwrap(), &[0x8b]);
         assert!(cpu.cs.valid && cpu.ss.valid && cpu.ds.valid);
+    }
+
+    #[test]
+    fn mov_debug_registers_round_trip_dr6_and_dr7() {
+        let mut mapped = image(&[
+            0x0f, 0x23, 0xf0, // mov dr6, eax
+            0x0f, 0x21, 0xf0, // mov eax, dr6
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x0000_8001;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.debug_registers[6], 0xffff_8ff1);
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0xffff_8ff1);
     }
 
     #[test]
