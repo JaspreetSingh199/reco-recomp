@@ -407,12 +407,9 @@ impl IncomingTaskState32 {
         if !paging_enabled {
             return Ok(None);
         }
-        // In the 386 non-PAE format CR3 bits 3 (PWT) and 4 (PCD)
-        // are valid; bits 0-2 and 5-11 are reserved.
-        if self.cr3 & 0x0000_0fe7 != 0 {
-            return Err("incoming 32-bit TSS CR3 has reserved low bits set");
-        }
-        Ok(Some(self.cr3 & 0xffff_f018))
+        super::paging::page_directory_base(self.cr3)
+            .map(Some)
+            .map_err(|_| "incoming 32-bit TSS CR3 has reserved low bits set")
     }
 
 }
