@@ -10043,3 +10043,28 @@ Known limits of this addition: asynchronous external interrupt delivery and the 
 4. Resume Phase F only after validation: obtain a fresh retail boot trace and framebuffer, trace natural screen activation/event insertion, then implement the actually reached missing providers/behaviour. Do not force DirectPlay success or fake a menu transition. A splash render is not gameplay.
 
 All changes remain on `runtime/v0-bootstrap`. Preserve: never touch `main`; no reset/rebase/force-push; no CI before 2027-01-01; every commit message ends with `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## Follow-up C/D source audit — opcode dispatch cleanup — 2026-12-23
+
+A fresh reread of the current CPU source found one cleanup left by the previous flag-instruction batch:
+
+- `0fa4a443d9f445bcc078f1f13a3aa495836eeb62` — removed the older duplicate CLD/STD match arms later in the main opcode dispatch. The newer CMC/CLC/STC/CLI/STI/CLD/STD handlers remain the single authoritative implementations. This avoids unreachable duplicate match arms and keeps direction-flag semantics in one location.
+- The current CPU source was re-read after this change. The nested exception replacement loop and its #DE→#GP regression remain present; the new flag handlers and privilege/flag regressions remain present.
+
+### Remaining source audit notes
+
+- Exception entry reads the IDT gate in two dword accesses, then validates the gate and target descriptor, and builds privilege-transition frames through the paging-aware stack helpers. The replacement-exception loop now covers a second guest fault during delivery. The complete architectural fault-precedence/partial-commit matrix is still not proven; do not mark Phase C complete based on this narrow correction.
+- The decoder still explicitly rejects LOCK-prefixed instructions and unsupported instruction families. Do not implement LOCK by silently dropping the prefix: correct LOCK validity requires instruction/operand validation and atomic memory semantics. The runtime's current guest execution profile does not establish SMP/guest-thread atomicity, so this remains an explicit Phase D limitation.
+- No retail trace was generated and no new retail behaviour was inferred in this batch.
+
+### Current honest status
+
+- A/B remain 100% source implementation/targeted coverage, unvalidated.
+- C has improved nested exception replacement delivery, but IDT/TSS/privilege-stack fault precedence and all partial-commit boundaries remain open.
+- D has improved flag-control instruction coverage and opcode-dispatch cleanup, but LOCK semantics, additional instruction families, x87 completeness and other explicit unsupported paths remain open.
+- E remains unperformed: no independent QEMU/Bochs execution comparison.
+- F remains unperformed in this batch: no fresh retail execution, accepted main-menu evidence or gameplay evidence.
+- Validation remains deferred / 0% as instructed. The new and prior source regressions are uncompiled and unexecuted.
+
+Next work must not fabricate completion of E or F. Those require leaving implementation-first mode and running the runtime/reference environments. Preserve the existing branch/CI/retail safety rules.
