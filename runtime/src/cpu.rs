@@ -934,6 +934,32 @@ impl FpuState {
         Ok(())
     }
 
+    fn encode_state(&self, operand_override: bool) -> Vec<u8> {
+        let mut bytes = self.encode_environment(operand_override);
+        for logical in 0..8u8 {
+            let physical = (usize::from(self.top) + usize::from(logical)) & 7;
+            bytes.extend_from_slice(&Self::encode_extended80(self.regs[physical]));
+        }
+        bytes
+    }
+
+    fn decode_state(&mut self, bytes: &[u8], operand_override: bool) -> Result<(), String> {
+        let environment_size = Self::environment_size(operand_override);
+        let expected = environment_size + 80;
+        if bytes.len() != expected {
+            return Err("invalid x87 save-state size".into());
+        }
+        self.decode_environment(&bytes[..environment_size], operand_override)?;
+        for logical in 0..8usize {
+            let offset = environment_size + logical * 10;
+            let mut encoded = [0u8; 10];
+            encoded.copy_from_slice(&bytes[offset..offset + 10]);
+            let physical = (usize::from(self.top) + logical) & 7;
+            self.regs[physical] = Self::decode_extended80(encoded);
+        }
+        Ok(())
+    }
+
     fn tag_word(&self) -> u16 {
         self.tags.iter().enumerate().fold(0u16, |word, (index, tag)| {
             word | ((*tag as u16) << (index * 2))
@@ -5451,6 +5477,31 @@ impl Cpu {
                         3 => {
                             let value = self.fpu.pop()?;
                             write_f64(self, mapped, value)?;
+                        }
+                        4 => {
+                            let bytes = self.fpu.encode_state(operand_override);
+                            for (offset, chunk) in bytes.chunks(4).enumerate() {
+                                let mut word = [0u8; 4];
+                                word[..chunk.len()].copy_from_slice(chunk);
+                                self.write_mem(
+                                    mapped,
+                                    ea.checked_add((offset * 4) as u32).ok_or("x87 save-state address overflow")?,
+                                    chunk.len(),
+                                    u32::from_le_bytes(word),
+                                )?;
+                            }
+                            self.fpu = FpuState::default();
+                        }
+                        6 => {
+                            let size = FpuState::environment_size(operand_override) + 80;
+                            let mut bytes = Vec::with_capacity(size);
+                            for offset in (0..size).step_by(4) {
+                                let width = (size - offset).min(4);
+                                let address = ea.checked_add(offset as u32).ok_or("x87 restore-state address overflow")?;
+                                let value = self.read_mem(mapped, address, width)?;
+                                bytes.extend_from_slice(&value.to_le_bytes()[..width]);
+                            }
+                            self.fpu.decode_state(&bytes, operand_override)?;
                         }
                         7 => {
                             let word = self.fpu.status_word;
@@ -15667,6 +15718,47 @@ mod tests {
         assert_eq!(cpu.pending_external_interrupt, None);
         assert_eq!(cpu.state.eflags & (1 << 9), 0);
         assert_eq!(cpu.instructions_executed, 2);
+    }
+
+    #[test]
+    fn x87_fnsave_frstor_round_trip_restores_environment_tags_and_registers() {
+        let mut mapped = image(&[
+            0xdd, 0x35, 0x00, 0xee, 0xff, 0x7f, // FNSAVE [0x7fff_ee00]
+            0xdd, 0x25, 0x00, 0xee, 0xff, 0x7f, // FRSTOR [0x7fff_ee00]
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.fpu.push(2.5).unwrap();
+        cpu.fpu.push(-7.25).unwrap();
+        cpu.fpu.control_word = 0x027f;
+        cpu.fpu.status_word |= 1 << 8;
+        let expected_top = cpu.fpu.top;
+        let expected_depth = cpu.fpu.depth;
+        let expected_st0 = cpu.fpu.get(0).unwrap();
+        let expected_st1 = cpu.fpu.get(1).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.fpu.depth, 0);
+        assert_eq!(cpu.fpu.control_word, 0x037f);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.fpu.top, expected_top);
+        assert_eq!(cpu.fpu.depth, expected_depth);
+        assert_eq!(cpu.fpu.control_word, 0x027f);
+        assert_eq!(cpu.fpu.get(0).unwrap(), expected_st0);
+        assert_eq!(cpu.fpu.get(1).unwrap(), expected_st1);
+    }
+
+    #[test]
+    fn x87_fnsave_frstor_support_16_bit_environment_layout() {
+        let mut mapped = image(&[
+            0x66, 0xdd, 0x35, 0x00, 0xee, 0xff, 0x7f, // FNSAVE m94
+            0x66, 0xdd, 0x25, 0x00, 0xee, 0xff, 0x7f, // FRSTOR m94
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.fpu.push(11.5).unwrap();
+        let expected = cpu.fpu.get(0).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.fpu.get(0).unwrap(), expected);
     }
 
     #[test]
