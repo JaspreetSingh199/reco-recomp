@@ -15353,6 +15353,65 @@ mod tests {
     }
 
     #[test]
+    fn ring3_interrupt_frame_cross_page_fault_keeps_old_privilege_state_and_bytes() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
+        cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+        for page in 0u32..8 {
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
+        }
+        // Page 8 is absent. ESP0=0x8008 makes the 20-byte ring-transition
+        // frame straddle the mapped 0x7000 page and the missing 0x8000 page.
+        let gdt_base = 0x6000u32;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        cpu.memory.write_slice(gdt_base + 8, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        cpu.memory.write_slice(gdt_base + 16, &[0xff,0xff,0,0,0,0x92,0xcf,0]).unwrap();
+        cpu.memory.write_slice(gdt_base + 24, &[0xff,0xff,0,0,0,0xfa,0xcf,0]).unwrap();
+        cpu.memory.write_slice(gdt_base + 32, &[0xff,0xff,0,0,0,0xf2,0xcf,0]).unwrap();
+        cpu.idtr = DescriptorTableRegister { base: 0x5000, limit: 3 * 8 + 7 };
+        let target = 0x4100u32;
+        cpu.memory.write_slice(0x5018, &[
+            target as u8, (target >> 8) as u8, 0x08, 0, 0, 0xee,
+            (target >> 16) as u8, (target >> 24) as u8,
+        ]).unwrap();
+        let tss_base = 0x7100u32;
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: tss_base, limit: 0x67,
+            kind: TssDescriptorKind::Busy32, valid: true,
+        };
+        cpu.memory.write_u32(tss_base + 4, 0x8008).unwrap();
+        cpu.memory.write_slice(tss_base + 8, &0x10u16.to_le_bytes()).unwrap();
+        cpu.memory.write_u32(0x7ff4, 0xdead_beef).unwrap();
+        cpu.memory.write_u32(0x7ff8, 0xcafe_babe).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x1b,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xfa,0xcf,0]),
+            valid: true,
+        };
+        cpu.ss = SegmentCache {
+            selector: 0x23,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xf2,0xcf,0]),
+            valid: true,
+        };
+        cpu.cs_base = 0;
+        cpu.state.eip = 0x4000;
+        cpu.state.esp = 0x7ff0;
+        cpu.state.eflags = 0x202;
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+
+        let before = (cpu.cs.selector, cpu.ss.selector, cpu.state.eip, cpu.state.esp);
+        let error = cpu.deliver_software_interrupt(&mut mapped, 3, 0x4001, true, None).unwrap_err();
+        assert!(error.contains("page fault") || error.contains("#PF"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0x2)));
+        assert_eq!(cpu.cr2, 0x8000);
+        assert_eq!((cpu.cs.selector, cpu.ss.selector, cpu.state.eip, cpu.state.esp), before);
+        assert_eq!(cpu.memory.read_u32(0x7ff4).unwrap(), 0xdead_beef);
+        assert_eq!(cpu.memory.read_u32(0x7ff8).unwrap(), 0xcafe_babe);
+    }
+
+    #[test]
     fn ring3_interrupt_gate_switches_to_tss_ring0_stack_atomically() {
         let mut mapped = image(&[0xcc, 0x90, 0xcf]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
