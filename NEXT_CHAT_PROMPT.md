@@ -10257,3 +10257,51 @@ The current chat continued implementation on `runtime/v0-bootstrap` and reread t
 - Validation remains deferred / 0%.
 
 All existing guardrails remain active: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit ends with `[skip ci]`; no CI before 2027-01-01; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## Further implementation push — interrupt delivery, HLT, and FE/FF group — 2026-12-23
+
+The latest work continued from the prior handoff on `runtime/v0-bootstrap`. No validation commands were run.
+
+### Interrupt delivery and shadow state
+
+- `91fc2110bdd6781319d93655b9cb49b2454e12dd` — adds a one-entry maskable external-interrupt queue and public `request_external_interrupt(vector)` API. Delivery occurs at an instruction boundary only when EFLAGS.IF is set and the interrupt shadow is clear. A second queued vector is rejected rather than overwriting the first.
+- STI sets a two-count shadow; the step wrapper consumes one count for STI itself, inhibiting delivery through exactly the following guest instruction.
+- Successful SS loads through the shared segment-load path (MOV SS, POP SS and LSS) establish the same shadow.
+- The step wrapper decrements the shadow only when the guest instruction count advances; breakpoint stops and interrupt delivery do not consume the protected instruction slot. Faulting instructions clear the shadow.
+- External interrupt delivery runs after pending task-debug and instruction-breakpoint handling, preserving those higher-priority checks.
+- `e1f3e9fa8449506c1e2da7ffb684dd131c4c1b8d`, `8d0aa86fb2d8e553a0f76221c2683875536bb7e3`, and `653d5ffcd3bbf194d98549e2fd29576e986fd2cf` — add/fix regressions for STI and MOV-SS shadows, IF masking, duplicate pending-vector rejection, and STI followed by HLT. A duplicate MOV-SS regression definition found during source review was removed; one corrected definition remains.
+
+### HLT and wakeup
+
+- `ad4d7ce2d821ecda62fb2a72773d808845a54328` — implements HLT with CPL0 privilege checking, EIP advance, a persistent halted state and a `StopReason::Halted` result. A deliverable external interrupt clears the halted state and enters its IDT gate; a masked IRQ does not wake the CPU.
+- `35c0f541afb1e9259b862ccebeb94052635ee89f` — ensures HLT increments the guest instruction counter, so an HLT immediately after STI consumes the final interrupt-shadow slot correctly.
+- HLT regressions cover interrupt wakeup and #GP(0) at nonzero CPL. The STI→HLT test checks that the protected HLT executes before the pending interrupt wakes the CPU.
+- `70aafbefd152ba24d5302269844825acc10aa808` — documents HLT and interrupt wakeup.
+
+The external interrupt interface is deliberately minimal: it queues one already-selected vector. It is not a PIC/APIC implementation; IRQ prioritisation, masking, acknowledgement/EOI, NMI and asynchronous device scheduling remain outside this batch.
+
+### FE/FF group implementation
+
+- `a3ef2363a979271b68ec2fcc3f84bd1d93c745a0` — implements:
+  - FE /0 and /1: INC/DEC r/m8.
+  - FF /0 and /1: INC/DEC r/m16/r/m32.
+  - FF /2: near indirect CALL r/m16/r/m32.
+  - FF /4: near indirect JMP r/m16/r/m32.
+  - FF /6: PUSH r/m16/r/m32.
+  - INC/DEC preserve CF; memory accesses use the existing segment/paging-aware helpers; indirect control transfers validate executable targets and use the guest stack.
+- FF /3 and /5 far CALL/JMP remain unsupported; FF /7 and invalid FE extensions raise #UD.
+- `b16b4924bcba18f2ed0daed5466ed27942ab91ba` — fixes indirect CALL/JMP paths so they complete through the normal instruction-accounting and post-instruction machinery rather than returning early.
+- `653d5ffcd3bbf194d98549e2fd29576e986fd2cf` — adds/retains FE/FF regressions for byte and dword INC/DEC, CF preservation, indirect CALL/RET, indirect JMP and PUSH r/m.
+- `e86b0c4e29ca497df997fae1001a19d9804aee5c` — documents the implemented FE/FF group subset.
+
+### Remaining scope and status
+
+- A/B remain 100% source implementation/targeted coverage, unvalidated.
+- C has gained #BR, maskable interrupt entry, STI/SS interrupt shadows and HLT wakeup, but full exception-entry fault-precedence, nested-fault partial commits and external-interrupt controller semantics remain incomplete.
+- D has gained FE/FF near-control-transfer and stack operations, but the 386 instruction set is not complete. Far indirect CALL/JMP, the rest of the FE/FF groups, LOCK semantics, remaining x87 instruction/exception fidelity and other unsupported opcodes remain open.
+- E remains unperformed: no QEMU/Bochs differential execution.
+- F remains unproven: no fresh retail main-menu/gameplay demonstration.
+- Validation remains deferred / 0%. No rustfmt, Cargo check/test/build, runtime probe, differential emulator, or CI was run. New tests are authored source, not passing test results.
+
+Guardrails unchanged: only `runtime/v0-bootstrap`; `main` untouched; no reset/rebase/force-push; every commit message ends in `[skip ci]`; no CI before 2027-01-01; preserve retail executable/assets/saves and Wine prefix as read-only.
