@@ -15683,11 +15683,25 @@ mod tests {
     }
 
     #[test]
+    fn lock_prefix_supports_memory_bit_modify_instructions() {
+        let mut mapped = image(&[
+            0xf0, 0x0f, 0xba, 0x2d, 0x00, 0xee, 0xff, 0x7f, 7, // LOCK BTS dword [0x7fff_ee00], 7
+        ]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.write_slice(0x7fff_ee00, &0u32.to_le_bytes()).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_mem(&mut mapped, 0x7fff_ee00, 4).unwrap(), 1 << 7);
+        assert_eq!(cpu.state.eflags & FLAG_CF, 0);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 9);
+    }
+
+    #[test]
     fn lock_prefix_rejects_register_and_non_lockable_operands_with_ud() {
         for bytes in [
             &[0xf0, 0x01, 0xc8][..], // LOCK ADD EAX, ECX
             &[0xf0, 0x90][..],       // LOCK NOP
             &[0xf0, 0x0f, 0xa3, 0xc8][..], // LOCK BT EAX, ECX
+            &[0xf0, 0x81, 0x3d, 0x00, 0xee, 0xff, 0x7f, 1, 0, 0, 0][..], // LOCK CMP [mem], imm32
         ] {
             let mut mapped = image(bytes);
             let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
