@@ -1532,10 +1532,16 @@ impl Cpu {
         descriptor: TssDescriptor,
     ) -> Result<IncomingTaskState32, String> {
         let selector_error = u32::from(descriptor.selector & 0xfffc);
+        if descriptor.kind == TssDescriptorKind::Busy32 {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(u32::from(descriptor.selector & 0xfffc)),
+                "incoming task TSS is already busy (#GP)",
+            );
+        }
         if descriptor.kind != TssDescriptorKind::Available32 {
             return self.raise_guest_fault(
                 GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)),
-                "incoming task requires an available 32-bit TSS (#TS)",
+                "incoming task requires a 32-bit TSS descriptor (#TS)",
             );
         }
         let task = self.read_task_state32(mapped, descriptor)?;
@@ -13769,6 +13775,20 @@ mod tests {
         assert!(!cpu.ldtr.valid);
         assert_eq!(cpu.cs.selector, 0x08);
         assert_eq!(cpu.ss.selector, 0x10);
+    }
+
+
+    #[test]
+    fn incoming_busy_task_tss_is_rejected_with_general_protection() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let descriptor = TssDescriptor {
+            selector: 0x30, base: 0x7000_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Busy32,
+        };
+        assert!(cpu.read_incoming_task_state32(&mut mapped, descriptor).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x30)));
+        assert!(!cpu.tr.valid);
     }
 
     #[test]
