@@ -11212,6 +11212,63 @@ mod tests {
     }
 
     #[test]
+    fn push_and_pop_use_16_bit_ss_stack_pointer_without_clobbering_upper_esp() {
+        let mut mapped = image(&[0x50, 0x58]); // push eax; pop eax
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x7000_0000, 0x10000).unwrap();
+        cpu.ss = SegmentCache {
+            selector: 0x10,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0x92,0,0x70]),
+            valid: true,
+        };
+        cpu.state.esp = 0x1234_0100;
+        cpu.state.eax = 0xdead_beef;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.esp, 0x1234_00fc);
+        assert_eq!(cpu.memory.read_u32(0x7000_00fc).unwrap(), 0xdead_beef);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.esp, 0x1234_0100);
+        assert_eq!(cpu.state.eax, 0xdead_beef);
+
+        cpu.state.eip = mapped.entrypoint_va;
+        cpu.state.esp = 0x1234_0002;
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.esp, 0x1234_fffe);
+        assert_eq!(cpu.memory.read_u32(0x7000_fffe).unwrap(), 0xdead_beef);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.esp, 0x1234_0002);
+    }
+
+    #[test]
+    fn privilege_interrupt_switch_preserves_upper_esp_for_16_bit_ring0_stack() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x27 };
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec10, &[0xff,0xff,0,0,0,0x92,0,0x70]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec18, &[0xff,0xff,0,0,0,0xfa,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec20, &[0xff,0xff,0,0,0,0xf2,0xcf,0]).unwrap();
+        cpu.cs = SegmentCache { selector: 0x1b, descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xfa,0xcf,0]), valid: true };
+        cpu.ss = SegmentCache { selector: 0x23, descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xf2,0xcf,0]), valid: true };
+        let ring0_stack = 0x7000_0000;
+        cpu.memory.map_stack_region(ring0_stack, 0x10000).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: 0x7fff_eb00, limit: 0x67, valid: true };
+        cpu.memory.write_u32(0x7fff_eb04, 0x1234_0080).unwrap();
+        cpu.memory.write_slice(0x7fff_eb08, &0x10u16.to_le_bytes()).unwrap();
+        let target = mapped.entrypoint_va;
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x8e,(target>>16) as u8,(target>>24) as u8];
+        cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        let old_esp = cpu.state.esp;
+        cpu.deliver_software_interrupt(&mut mapped, 3, mapped.entrypoint_va, true, None).unwrap();
+        assert_eq!(cpu.ss.selector, 0x10);
+        assert_eq!(cpu.state.esp, 0x1234_006c);
+        assert_eq!(cpu.memory.read_u32(ring0_stack + 0x6c).unwrap(), mapped.entrypoint_va);
+        assert_eq!(cpu.memory.read_u32(ring0_stack + 0x70).unwrap(), 0x1b);
+        assert_eq!(cpu.memory.read_u32(ring0_stack + 0x7c).unwrap(), old_esp);
+    }
+
+    #[test]
     fn guest_callback_frame_uses_active_mapped_stack_and_is_atomic() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
