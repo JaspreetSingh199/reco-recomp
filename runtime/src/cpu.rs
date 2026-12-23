@@ -12413,12 +12413,6 @@ mod tests {
             let mask = if bits == 8 { 0xff } else { 0xffff };
             assert_eq!(result, 0x95a5 & mask);
             assert_eq!(changed, 0, "zero-effective rotate must preserve all flags");
-            let mut mapped = image(&[0x90]);
-            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-            cpu.state.eflags = flags | 0x2;
-            cpu.state.eax = 0x95a5;
-            let _ = &mut mapped;
-            assert_eq!(cpu.state.eflags & (preserved | FLAG_CF | FLAG_OF), flags);
         }
 
         // A nonzero ROL changes CF/OF only, never the arithmetic SZP/AF flags.
