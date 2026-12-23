@@ -14048,6 +14048,7 @@ mod tests {
             &mut mapped, 3, return_eip, false, Some(0xdead_beef),
         ).unwrap();
         assert!(cpu.pending_task_debug_trap);
+        assert_ne!(cpu.debug_registers[6] & (1 << 15), 0); // DR6.BT
         assert_eq!(cpu.state.eip, 0x0040_2000);
         assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), 0xdead_beef);
 
@@ -14723,6 +14724,7 @@ mod tests {
         cpu.memory.write_slice(incoming_base, &incoming).unwrap();
 
         cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.debug_registers[7] = 0x0000_07ff;
         let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
         let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
         cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
@@ -14741,6 +14743,7 @@ mod tests {
         assert_eq!(cpu.cs_base, 0);
         assert_eq!(cpu.state.fs_base, 0);
         assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.debug_registers[7], 0x0000_06aa);
     }
 
     #[test]
