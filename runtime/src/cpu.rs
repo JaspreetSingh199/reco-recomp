@@ -22648,16 +22648,17 @@ mod tests {
     }
 
     #[test]
-    fn external_interrupt_delivery_sets_ext_only_on_selector_error_codes() {
+    fn external_interrupt_delivery_sets_ext_on_selector_errors_but_not_page_faults() {
         let mut mapped = image(&[0x90]);
         let return_eip = mapped.entrypoint_va;
-        let mut external = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        external.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0 };
-        assert!(external
+
+        let mut idt_limit_fault = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        idt_limit_fault.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0 };
+        assert!(idt_limit_fault
             .deliver_external_interrupt(&mut mapped, 3, return_eip)
             .is_err());
         assert_eq!(
-            external.pending_guest_fault,
+            idt_limit_fault.pending_guest_fault,
             Some(GuestFault::GeneralProtection((3 << 3) | 2 | 1)),
             "external-event delivery must set EXT in an IDT selector error code"
         );
@@ -22671,6 +22672,48 @@ mod tests {
             exception.pending_guest_fault,
             Some(GuestFault::GeneralProtection((3 << 3) | 2)),
             "CPU exception delivery must leave EXT clear"
+        );
+
+        let mut absent_target = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        absent_target.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        absent_target.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
+        // A non-present, readable code descriptor. Its selector error code
+        // must also carry EXT when reached through a hardware interrupt.
+        absent_target.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x1a, 0xcf, 0],
+        ).unwrap();
+        let gate = [
+            0x00, 0x10, 0x08, 0x00, 0, 0x8e, 0x00, 0x00,
+        ];
+        absent_target.memory.write_slice(idt_base + 3 * 8, &gate).unwrap();
+        assert!(absent_target
+            .deliver_external_interrupt(&mut mapped, 3, return_eip)
+            .is_err());
+        assert_eq!(
+            absent_target.pending_guest_fault,
+            Some(GuestFault::SegmentNotPresent(0x09))
+        );
+
+        let mut page_fault = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        page_fault.memory.map_stack_region(0x1000, 0x7000).unwrap();
+        page_fault.memory.write_u32(0x1000, 0x2007).unwrap();
+        for page in 0u32..8 {
+            page_fault.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
+        }
+        page_fault.cr3 = 0x1000;
+        page_fault.cr0 |= 1 << 31;
+        page_fault.idtr = DescriptorTableRegister { base: 0x8000, limit: 0x00ff };
+        assert!(page_fault
+            .deliver_external_interrupt(&mut mapped, 3, return_eip)
+            .is_err());
+        assert_eq!(page_fault.cr2, 0x8018);
+        assert_eq!(
+            page_fault.pending_guest_fault,
+            Some(GuestFault::PageFault(0)),
+            "EXT propagation must not corrupt the page-fault P bit"
         );
     }
 
