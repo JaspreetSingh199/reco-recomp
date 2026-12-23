@@ -849,7 +849,6 @@ impl GuestFault {
             Self::DeviceNotAvailable => 7,
         }
     }
-    fn is_fault(self) -> bool { true }
 
     fn error_code(self) -> Option<u32> {
         match self {
