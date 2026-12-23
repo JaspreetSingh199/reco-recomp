@@ -10772,3 +10772,16 @@ Guardrails: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/for
 - No Cargo formatting, tests, build, CI, differential runner, or retail probe was run. The new source and test are uncompiled and unverified.
 - Phase C remains open. This closes one error-code propagation gap only; the descriptor/TSS fault-injection matrix and partial-commit review remain outstanding. Phase D remains open with broad flag/memory-fault vectors and true 80-bit x87 precision/rounding/exception behavior outstanding.
 - Follow-up regression expansion: 4a01c1131809639565350e3d7bd5f4d7df9b32e6. Latest source branch head before this documentation update: 4a01c1131809639565350e3d7bd5f4d7df9b32e6.
+
+
+## 2026-12-24 — Phase C external-event matrix and TSS stack fault boundary
+
+- Refactored EXT error-code transformation into GuestFault::with_external_event. The mapping is now explicit and independently testable: #GP/#TS/#NP/#SS selector errors set bit 0; #PF preserves its P bit; #DF and exceptions without error codes remain unchanged.
+- Added exhaustive unit vectors for all four selector-fault classes, both #PF P-bit states, #DF, #DE and #UD.
+- Added a privilege-transition delivery fault test where the TSS ESP0 field is readable but the following SS0 field lies on an absent page. The test checks #PF(0), CR2=0x7000, unchanged CPL/CS/SS/EIP/ESP, and unchanged old-stack bytes.
+- Commits:
+  - f656a76e50deb62515f2c3547931db0fa6ffa4ad — centralize EXT error-code mapping and add class matrix.
+  - a5e2e7186375834b088e2089c3e663162a7acfa9 — add TSS SS0-field page-fault ordering regression.
+- No Cargo fmt/test/build, CI, differential runner or retail probe was run. New tests remain uncompiled/unverified as requested.
+- C is still not complete. Existing coverage includes task-switch save/load fault order, IDT second-dword fetch, target descriptor fetch, ring-transition frame preflight, TSS ESP0 faults and #DF/triple-fault paths. Remaining C closure work is independent 80386 review plus additional fault injection around IDT first-dword fetch, GDT/LDT descriptor halves, accessed/busy-bit writes and task-gate metadata commit ordering.
+- Current source-only estimate remains C 90% pending validation; do not inflate the phase percentage based on tests that have not been run.
