@@ -7440,7 +7440,8 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
         }
         if let Some((address, before, _)) = memory {
             let region_base = address & !0x0fff;
-            cpu.memory.map_stack_region(region_base, 0x1000)?;
+            let region_size = if address & 0x0fff > 0x0ffc { 0x2000 } else { 0x1000 };
+            cpu.memory.map_stack_region(region_base, region_size)?;
             cpu.memory.write_u32(address, before)?;
         }
         cpu.state.eax = initial[0];
@@ -7508,7 +7509,7 @@ mod differential_tests {
     #[test]
     fn pinned_reference_vectors_match_guest_cpu() {
         let vectors = include_str!("../tests/reference_vectors.tsv");
-        assert_eq!(run_differential_vectors_text(vectors).unwrap(), (12, 0));
+        assert_eq!(run_differential_vectors_text(vectors).unwrap(), (13, 0));
     }
 }
 
