@@ -1521,8 +1521,24 @@ impl Cpu {
                 self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)));
                 "TSS SS field address overflow (#TS)".to_string()
             })?;
-            let sp = self.read_system_mem(mapped, sp_address, 2)? as u16;
-            let ss = self.read_system_mem(mapped, ss_address, 2)? as u16;
+            let sp = match self.read_system_mem(mapped, sp_address, 2) {
+                Ok(value) => value as u16,
+                Err(error) => {
+                    if self.pending_guest_fault.is_none() {
+                        self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)));
+                    }
+                    return Err(error);
+                }
+            };
+            let ss = match self.read_system_mem(mapped, ss_address, 2) {
+                Ok(value) => value as u16,
+                Err(error) => {
+                    if self.pending_guest_fault.is_none() {
+                        self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(self.tr.selector & 0xfffc)));
+                    }
+                    return Err(error);
+                }
+            };
             return Ok((u32::from(sp), ss));
         }
         if self.tr.kind != TssDescriptorKind::Busy32 {
@@ -17102,6 +17118,29 @@ mod tests {
         let mut mapped = mapped;
         assert!(cpu.tss_privilege_stack(&mut mapped, 0).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x28)));
+    }
+
+    #[test]
+    fn tss_privilege_stack_reads_sp_ss_pairs_from_16_bit_tss() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7fff_ed00;
+        cpu.memory.write_slice(tss_base, &[0; 44]).unwrap();
+        cpu.memory.write_slice(tss_base + 2, &0x1000u16.to_le_bytes()).unwrap();
+        cpu.memory.write_slice(tss_base + 4, &0x20u16.to_le_bytes()).unwrap();
+        cpu.memory.write_slice(tss_base + 6, &0x2000u16.to_le_bytes()).unwrap();
+        cpu.memory.write_slice(tss_base + 8, &0x28u16.to_le_bytes()).unwrap();
+        cpu.tr = TaskRegister {
+            selector: 0x18, base: tss_base, limit: 0x2b,
+            kind: TssDescriptorKind::Busy16, valid: true,
+        };
+
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap(), (0x1000, 0x20));
+        assert_eq!(cpu.tss_privilege_stack(&mut mapped, 1).unwrap(), (0x2000, 0x28));
+        assert!(cpu.tss_privilege_stack(&mut mapped, 3).is_err());
+        cpu.tr.limit = 0x07;
+        assert!(cpu.tss_privilege_stack(&mut mapped, 1).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
     }
 
     #[test]
