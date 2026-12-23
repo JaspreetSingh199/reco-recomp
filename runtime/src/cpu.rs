@@ -7125,6 +7125,47 @@ impl Cpu {
                     }
                 }
             }
+            0xf5 => {
+                // CMC complements the carry flag and leaves all other flags alone.
+                self.state.eflags ^= FLAG_CF;
+                self.state.eip = next;
+            }
+            0xf8 => {
+                self.state.eflags &= !FLAG_CF; // CLC
+                self.state.eip = next;
+            }
+            0xf9 => {
+                self.state.eflags |= FLAG_CF; // STC
+                self.state.eip = next;
+            }
+            0xfa | 0xfb => {
+                // CLI/STI are privileged when CPL exceeds IOPL, including VM86.
+                let iopl = ((self.state.eflags >> 12) & 3) as u8;
+                if self.current_cpl() > iopl {
+                    return self.raise_guest_fault(
+                        GuestFault::GeneralProtection(0),
+                        if opcode == 0xfa {
+                            "CLI with insufficient IOPL raises #GP(0)"
+                        } else {
+                            "STI with insufficient IOPL raises #GP(0)"
+                        },
+                    );
+                }
+                if opcode == 0xfa {
+                    self.state.eflags &= !(1 << 9);
+                } else {
+                    self.state.eflags |= 1 << 9;
+                }
+                self.state.eip = next;
+            }
+            0xfc => {
+                self.state.eflags &= !(1 << 10); // CLD
+                self.state.eip = next;
+            }
+            0xfd => {
+                self.state.eflags |= 1 << 10; // STD
+                self.state.eip = next;
+            }
             0x9c => {
                 // PUSHF/PUSHFD always reports VM=0, including from VM86 mode.
                 let flags = (self.state.eflags & !(1 << 17)) | 0x2;
@@ -12762,6 +12803,44 @@ mod tests {
         assert!(error.contains("segment limit violation"));
         cpu.state.esp = 0x80;
         assert!(cpu.pop16().is_err());
+    }
+
+    #[test]
+    fn carry_and_direction_flag_instructions_update_only_their_flag() {
+        let mut mapped = image(&[0xf5, 0xf8, 0xf9, 0xfc, 0xfd]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eflags = 0x0020_0002 | (1 << 9) | (1 << 10);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None); // CMC
+        assert_eq!(cpu.state.eflags & FLAG_CF, 0);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None); // CLC
+        assert_eq!(cpu.state.eflags & FLAG_CF, 0);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None); // STC
+        assert_ne!(cpu.state.eflags & FLAG_CF, 0);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None); // CLD
+        assert_eq!(cpu.state.eflags & (1 << 10), 0);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None); // STD
+        assert_ne!(cpu.state.eflags & (1 << 10), 0);
+    }
+
+    #[test]
+    fn cli_and_sti_require_cpl_not_to_exceed_iopl() {
+        let mut mapped = image(&[0xfa, 0xfb]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eflags = 0x2 | (1 << 9); // CPL 0, IOPL 0
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None); // CLI
+        assert_eq!(cpu.state.eflags & (1 << 9), 0);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None); // STI
+        assert_ne!(cpu.state.eflags & (1 << 9), 0);
+
+        let mut mapped = image(&[0xfa]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs.selector = 3;
+        cpu.cs.descriptor.access = (cpu.cs.descriptor.access & !0x60) | 0x60;
+        cpu.ss.selector = 3;
+        cpu.ss.descriptor.access = (cpu.ss.descriptor.access & !0x60) | 0x60;
+        cpu.state.eflags = 0x2 | (1 << 9); // CPL 3, IOPL 0
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.state.eflags & (1 << 9), 1 << 9);
     }
 
     #[test]
