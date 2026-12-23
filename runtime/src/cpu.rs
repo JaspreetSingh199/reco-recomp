@@ -1431,12 +1431,9 @@ impl Cpu {
             self.state.esp.checked_sub(displacement.unsigned_abs())
         }
         .ok_or("guest ESP adjustment overflow")?;
-        let stack_end = self.memory.stack_base + self.memory.stack.len() as u32;
-        if next < self.memory.stack_base || next > stack_end {
-            return Err(format!(
-                "guest ESP adjustment leaves stack region: {next:#010x}"
-            ));
-        }
+        // ESP is architectural state, not an allocation cursor. ADD/POP
+        // may legally move it outside currently backed guest RAM; the next
+        // actual stack memory access is where paging/mapping faults occur.
         self.state.esp = next;
         Ok(())
     }
@@ -11576,6 +11573,25 @@ mod tests {
             cpu.memory.allocation_size(aligned).unwrap_err(),
             format!("unknown guest heap allocation at {aligned:#010x}")
         );
+    }
+
+    #[test]
+    fn stack_pointer_adjustment_supports_independent_privilege_stack_regions() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let base = 0x7000_0000;
+        let top = base + 0x4000;
+        cpu.memory.map_stack_region(base, 0x4000).unwrap();
+        cpu.state.esp = top - 4;
+        cpu.adjust_esp(4).unwrap();
+        assert_eq!(cpu.state.esp, top);
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, top - 4);
+        // Pointer arithmetic itself is legal; dereferencing unmapped memory is not.
+        cpu.state.esp = 0x7100_0000;
+        cpu.adjust_esp(-4).unwrap();
+        assert_eq!(cpu.state.esp, 0x70ff_fffc);
+        assert!(cpu.memory.read_u32(cpu.state.esp).is_err());
     }
 
     #[test]
