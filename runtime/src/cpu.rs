@@ -1141,6 +1141,39 @@ impl Cpu {
         Ok(())
     }
 
+    fn load_task_register(&mut self, selector: u16, mapped: &mut MappedImage) -> Result<(), String> {
+        let error_code = u32::from(selector & 0xfffc);
+        if selector & 0xfffc == 0 || selector & 4 != 0 {
+            self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
+            return Err("LTR requires a non-null GDT selector (#GP)".into());
+        }
+        let offset = u32::from(selector & 0xfff8);
+        if offset.checked_add(7).ok_or("TSS descriptor offset overflow")? > u32::from(self.gdtr.limit) {
+            self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
+            return Err("LTR selector exceeds GDTR limit (#GP)".into());
+        }
+        let (mut descriptor, address) = self.read_selector_descriptor(selector, mapped)?;
+        let descriptor_type = descriptor.access & 0x0f;
+        if descriptor.is_code_or_data() || descriptor_type != 0x09 {
+            self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
+            return Err("LTR requires an available 32-bit TSS descriptor (#GP)".into());
+        }
+        if !descriptor.present() {
+            self.pending_guest_fault = Some(GuestFault::SegmentNotPresent(error_code));
+            return Err("LTR TSS descriptor is not present (#NP)".into());
+        }
+        let access_address = address.checked_add(5).ok_or("TSS access-byte address overflow")?;
+        descriptor.access = (descriptor.access & 0xf0) | 0x0b; // Set available TSS (9) to busy TSS (B).
+        self.write_system_mem(mapped, access_address, 1, u32::from(descriptor.access))?;
+        self.tr = TaskRegister {
+            selector,
+            base: descriptor.base,
+            limit: descriptor.effective_limit,
+            valid: true,
+        };
+        Ok(())
+    }
+
     fn deliver_software_interrupt(
         &mut self,
         mapped: &mut MappedImage,
