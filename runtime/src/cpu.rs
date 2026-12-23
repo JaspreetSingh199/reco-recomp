@@ -1357,7 +1357,7 @@ impl Cpu {
             return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), format!("IDT vector {vector:#04x} has invalid gate S bit (#GP)"));
         }
         if selector & !3 == 0 {
-            return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), format!("IDT vector {vector:#04x} has a null code selector (#GP)"));
+            return self.raise_guest_fault(GuestFault::GeneralProtection(0), format!("IDT vector {vector:#04x} has a null code selector (#GP)"));
         }
         if attributes & 0x80 == 0 {
             return self.raise_guest_fault(GuestFault::SegmentNotPresent(idt_error), format!("IDT vector {vector:#04x} gate not present (#NP)"));
@@ -12081,7 +12081,7 @@ mod tests {
         let return_eip = mapped.entrypoint_va;
         assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None)
             .unwrap_err().contains("null code selector"));
-        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
     }
 
     #[test]
