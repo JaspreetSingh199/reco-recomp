@@ -16,7 +16,7 @@ use super::{
 use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use super::task::{IncomingTaskState32, TaskGateDescriptor, TaskState32, TssDescriptor, TssDescriptorKind};
+use super::task::{IncomingTaskState32, TaskGateDescriptor, TaskState32, TaskSwitchReason, TssDescriptor, TssDescriptorKind};
 use std::{fs, path::Path};
 
 const STACK_SIZE: usize = 0x1_0000;
@@ -611,6 +611,14 @@ struct LocalDescriptorTableRegister {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TaskSwitchPlan32 {
+    reason: TaskSwitchReason,
+    outgoing_descriptor: TssDescriptor,
+    outgoing_state: TaskState32,
+    incoming_descriptor: TssDescriptor,
+}
+
 struct IncomingTaskSegments {
     ldtr: LocalDescriptorTableRegister,
     es: SegmentCache,
@@ -1641,6 +1649,71 @@ impl Cpu {
             task.set_u16(offset, selector).map_err(|error| error.to_string())?;
         }
         Ok((descriptor, task))
+    }
+
+    /// Prepare the outgoing half of a 32-bit task switch. This performs
+    /// only outgoing-context checks and stages the outgoing TSS image; it
+    /// deliberately does not read the incoming TSS or mutate architectural
+    /// state, because incoming-state faults occur after the switch commit.
+    fn prepare_task_switch32(
+        &mut self,
+        mapped: &mut MappedImage,
+        incoming_descriptor: TssDescriptor,
+        reason: TaskSwitchReason,
+        return_eip: u32,
+    ) -> Result<TaskSwitchPlan32, String> {
+        let selector_error = u32::from(incoming_descriptor.selector & 0xfffc);
+        if incoming_descriptor.selector & 0xfffc == 0 || incoming_descriptor.selector & 4 != 0 {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(selector_error),
+                "task switch target must be a non-null GDT TSS selector (#GP)",
+            );
+        }
+        if !incoming_descriptor.present {
+            return self.raise_guest_fault(
+                GuestFault::SegmentNotPresent(selector_error),
+                "incoming task TSS is not present (#NP)",
+            );
+        }
+        let effects = reason.effects();
+        if effects.incoming_must_already_be_busy {
+            if incoming_descriptor.kind != TssDescriptorKind::Busy32 {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(selector_error),
+                    "NT IRET backlink must select a busy 32-bit TSS (#GP)",
+                );
+            }
+        } else if incoming_descriptor.kind == TssDescriptorKind::Busy32 {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(selector_error),
+                "incoming task TSS is already busy (#GP)",
+            );
+        } else if incoming_descriptor.kind != TssDescriptorKind::Available32 {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(selector_error),
+                "runtime task switching requires a 32-bit TSS (#TS)",
+            );
+        }
+        if incoming_descriptor.limit < (TaskState32::BYTE_LEN - 1) as u32 {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(selector_error),
+                "incoming 32-bit TSS limit is shorter than 104 bytes (#TS)",
+            );
+        }
+        if incoming_descriptor.base.checked_add((TaskState32::BYTE_LEN - 1) as u32).is_none() {
+            return self.raise_guest_fault(
+                GuestFault::InvalidTss(selector_error),
+                "incoming 32-bit TSS image address overflows (#TS)",
+            );
+        }
+        let (outgoing_descriptor, outgoing_state) =
+            self.stage_current_task_state32(mapped, return_eip)?;
+        Ok(TaskSwitchPlan32 {
+            reason,
+            outgoing_descriptor,
+            outgoing_state,
+            incoming_descriptor,
+        })
     }
 
     fn save_current_task_state32(&mut self, mapped: &mut MappedImage) -> Result<(), String> {
@@ -13612,6 +13685,67 @@ mod tests {
         assert_eq!(cpu.memory.read_u32(second).unwrap(), 0x1234_5678);
     }
 
+
+
+    #[test]
+    fn task_switch_preparation_stages_outgoing_state_and_validates_target_without_mutation() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        cpu.state.eip = 0x0040_1000;
+        cpu.state.eax = 0x1234_5678;
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let target = TssDescriptor {
+            selector: 0x30, base: 0x7100_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Available32,
+        };
+        let plan = cpu.prepare_task_switch32(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        assert_eq!(plan.reason, TaskSwitchReason::Call);
+        assert_eq!(plan.outgoing_descriptor.selector, 0x28);
+        assert_eq!(plan.incoming_descriptor.selector, 0x30);
+        assert_eq!(plan.outgoing_state.u32_at(32).unwrap(), 0x0040_1005);
+        assert_eq!(plan.outgoing_state.u32_at(40).unwrap(), 0x1234_5678);
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.tr.selector, 0x28);
+    }
+
+    #[test]
+    fn task_switch_preparation_checks_busy_present_and_limit_faults_before_outgoing_save() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let outgoing_base = 0x7000_0000;
+        cpu.memory.map_stack_region(outgoing_base, 0x1000).unwrap();
+        cpu.memory.write_slice(outgoing_base, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, valid: true };
+        let before = cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap().to_vec();
+        let base = TssDescriptor {
+            selector: 0x30, base: 0x7100_0000, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Busy32,
+        };
+        assert!(cpu.prepare_task_switch32(&mut mapped, base, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+
+        cpu.pending_guest_fault = None;
+        let absent = TssDescriptor { present: false, kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, absent, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let short = TssDescriptor { present: true, kind: TssDescriptorKind::Available32, limit: 0x66, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, short, TaskSwitchReason::Call, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
+
+        cpu.pending_guest_fault = None;
+        let available_backlink = TssDescriptor { kind: TssDescriptorKind::Available32, ..base };
+        assert!(cpu.prepare_task_switch32(&mut mapped, available_backlink, TaskSwitchReason::Iret, 0x1005).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x30)));
+        assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
+    }
 
     #[test]
     fn staged_current_task_state_uses_supplied_return_eip_without_writing_tss() {
