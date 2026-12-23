@@ -11943,6 +11943,18 @@ mod tests {
     }
 
     #[test]
+    fn iret_with_nt_set_does_not_masquerade_as_stack_return() {
+        let mut mapped = image(&[0xcf]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eflags |= 1 << 14;
+        let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss);
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).unwrap_err()
+            .contains("unimplemented hardware task return"));
+        assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss), before);
+        assert_eq!(cpu.pending_guest_fault, None);
+    }
+
+    #[test]
     fn vm86_interrupt_entry_fails_closed_without_mutating_cpu_state() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
