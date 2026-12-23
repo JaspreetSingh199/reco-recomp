@@ -16860,9 +16860,9 @@ mod tests {
 
     #[test]
     fn far_indirect_call_and_jump_from_32_bit_task_switch_into_16_bit_tss() {
-        for (extension, nested, old_access, expected_backlink, expected_old_access) in [
-            (3u8, true, 0x8bu8, 0x28u16, 0x8b8bu16),
-            (5u8, false, 0x8bu8, 0xaaaau16, 0x8989u16),
+        for (extension, old_access, expected_backlink, expected_old_access) in [
+            (3u8, 0x8bu8, 0x28u16, 0x8bu8),
+            (5u8, 0x8bu8, 0xaaaau16, 0x89u8),
         ] {
             let pointer = 0x7fff_ee00u32;
             let mut bytes = vec![0xff, (extension << 3) | 0x05];
@@ -16917,11 +16917,10 @@ mod tests {
             assert_eq!(cpu.memory.read_u16(new_tss).unwrap(), expected_backlink);
             assert_eq!(
                 cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(),
-                &[if nested { 0x8b } else { 0x89 }],
+                &[expected_old_access],
             );
             assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x83]);
             assert_eq!(cpu.memory.read_u32(old_tss + 32).unwrap(), mapped.entrypoint_va + 6);
-            assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap()[0], expected_old_access as u8);
         }
     }
 
