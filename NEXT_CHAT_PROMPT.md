@@ -8037,3 +8037,39 @@ CR4.PSE is accepted for 4 KiB page tables. A PS=1 PDE still raises a reserved-bi
 The changes include source-level tests for PSE, typed IDT errors, #DF escalation/triple fault, typed stack-limit #SS, and TSS SS RPL validation. The tests have **not** been executed. Do not claim formatting, compilation, runtime tests, or emulator differential validation. The existing progress ledger remains 54/86 (63%) until local verification. No CI was triggered; `main` remains untouched.
 
 Latest code head before this handoff append: `931a14c9d00343cc6c54f4ad903820fe0878a006` on `runtime/v0-bootstrap`.
+
+
+## Final continuation: #DF, typed stack accesses, PSE and TSS selector validation — 2026-12-23
+
+Latest commits after the preceding handoff append:
+
+- `4505eaf063741bf14653db2b34e4070b5a79da34` — permits CR4.PSE with ordinary 4 KiB paging while continuing to reject a PDE with PS=1 (4 MiB pages are not implemented).
+- `fce50a52ec80b975a87d3fd615085564c1f0db09` — adds typed IDT delivery faults: #GP with IDT selector error codes for bounds/reserved/S/DPL/type/target faults and #NP for a non-present gate or target code segment.
+- `fc3b887c732e53de53e43ce5a22d6090ebd9f2ba` — tests typed IDT gate #GP/#NP and the IDT error-code format.
+- `425facb70312fafadb1b4a1a206201b7f53b2194` — adds benign/contributory/page-fault classes, #DF vector 8 with error code zero, 386-style nested contributory/page-fault escalation, and explicit triple-fault reporting when #DF delivery fails.
+- `415661cfaeb077545fa542ca6395d7c03f91f539` — types interrupt/IRET stack-frame segment-boundary faults as #SS(0).
+- `b8717177bf54d2bd12b526104c0737253e60de1f` and `bd9f5549011c2c0f37a50ed408fac640c02d3e7f` — route all ordinary push/pop helpers through typed stack checks, apply SS.B to LEAVE's ESP update, and route the MSVCRT EH frame through the wrapped transactional stack-frame writer.
+- `144942480030a1ad03343673054db2c02fc7cb42` — tests PUSH stack-limit #SS and unchanged ESP.
+- `91f687e5a43ec5c2905918b1fd362e810f6a11c2` — accepts CR4.PSE (4 KiB paging supported) and still rejects CR4.PAE; adds an instruction-level CR4 test.
+- `931a14c9d00343cc6c54f4ad903820fe0878a006` — validates the raw TSS-provided SS selector RPL before changing privilege level; a mismatch raises #TS(selector) instead of silently fixing the RPL.
+- `e99714966557e09368f8b250a383e7256b240af0` — moves descriptor accessed-bit writes before the interrupt frame commit, so a fault while updating GDT descriptors cannot leave a partially committed guest stack frame.
+
+### New source-level tests
+
+- #DF class-pair matrix, #DF gate delivery after a contributory fault during #GP delivery, and triple-fault reporting.
+- IDT absent-gate #NP and IDT-limit #GP with IDT error codes.
+- Stack-limit #SS on PUSH without ESP commit.
+- TSS SS0 RPL mismatch #TS with ring-3 CPU state and destination stack unchanged.
+- CR4.PSE 4 KiB acceptance and CR4.PAE rejection.
+
+### Remaining caveats
+
+- These are committed tests but remain **unexecuted**. No Cargo formatting/build/test result is claimed.
+- The #DF classifier currently covers the implemented #DE/#UD/#NM/#TS/#NP/#SS/#GP/#PF subset. #DB, #BP, #OF, #BR, external interrupts and the full architectural exception matrix are not implemented.
+- Triple fault is reported as a runtime error; guest reset/restart semantics are not implemented.
+- PSE 4 MiB pages, PAE, global pages and TLB behavior are not implemented. CR4.PSE is allowed only because 4 KiB PDEs remain valid; PS=1 PDEs fault reserved.
+- Hardware task switching/task gates remain out of scope for this slice.
+- Descriptor accessed-bit writes are ordered before the stack-frame commit. If the frame itself subsequently faults, accessed bits may remain set; that is an architectural side effect and CPU state/stack frame remain uncommitted.
+- Do not raise the 54/86 (63%) progress ledger until the user can run local verification. No CI; `main` untouched.
+
+Latest branch head: `e99714966557e09368f8b250a383e7256b240af0` on `runtime/v0-bootstrap`.
