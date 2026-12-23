@@ -7920,3 +7920,34 @@ Remaining mixed-size stack caveats:
 - Tests remain committed but unexecuted; no cargo fmt/test/build result is claimed.
 
 Latest code branch head before this docs append: `6737ba50939bd717b99dde4d2e1aea9a76be6911`. No CI; `main` untouched. Keep tracked progress at 54/86 (63%) pending local verification.
+
+
+## Wrapped stack-frame completion and system-segment descriptor faults — 2026-12-23
+
+Further changes:
+
+- `6737ba50939bd717b99dde4d2e1aea9a76be6911` — corrects the 16-bit privilege-stack test to execute IRET at the handler target.
+- `95c9597b1e227dac1adbd3d171bfd6154cf30429` — maps GDT/LDT selector table-limit failures from data-segment loads and far code transfers to typed #GP(selector), while preserving a pending #PF from the actual descriptor memory access.
+- `976644b32968096024c31d4f6c218447a13cc198` — tests typed #GP for both MOV DS,AX and far CALL selector table-limit failures, and checks far CALL did not change ESP.
+- `cf39e1eaad59b31759bf0e27d161868248c022f2` — types LLDT/LTR privilege and descriptor failures. LLDT/LTR outside CPL0 now raise #GP(0); LLDT rejects non-GDT selectors, table-limit violations and wrong descriptor types with #GP(selector), and non-present LDT descriptors with #NP(selector). LTR enforces CPL0 and retains the available-32-bit-TSS requirement.
+- `3c7a0cc5dd7840fdf5e0ac4c07fce44e658251f0` — tests non-present LLDT descriptor #NP and user-mode LTR #GP(0).
+
+The wrapped-frame implementation was completed across callback construction, interrupt delivery and IRET input reads:
+- `3fa5ebdd08a050e9734b845e978f4e6f42dd75d4` — multi-region preflighted stack writes and wrapped frame writer.
+- `d7bbe204d475fe377711300b43c1bd6a672ce633` — uses it for same-level and privilege-changing interrupt frames.
+- `2388252b0f27a9c731f5e6c6fbbcbc9aa62c569b` — wrapped frame reader for 16-/32-bit IRET.
+- `2af4bb79f387b332b40c5b282724a4e6da0b9095` — tests ring0 16-bit stack wrap through privilege entry and outer IRET.
+- `34bc56fd614e544ef2072ab6db7111e8ce08bd89` — tests callback frame wrap.
+
+This supersedes the prior note that interrupt/callback frames wrapping over SP=FFFFh were rejected. The writer preflights all wrapped ranges before committing bytes; the reader reconstructs wrapped frames. Remaining mixed-stack limitations include some instruction/segment boundary corner cases and lack of independent reference-engine validation.
+
+### Latest source audit
+
+- No unresolved direct `self.method(...)` calls in `cpu.rs`.
+- No production CPU references to the original bootstrap stack allocation.
+- Stack push/pop, PUSHA16, callback frames, interrupt frames and IRET reads use SS.B-aware offsets.
+- Golden vector corpus: 13 rows, all 26 columns; runner expects 13.
+- New tests are unexecuted. Do not claim cargo fmt/test/build or cross-emulator differential success.
+- Progress remains 54/86 (63%). No CI; `main` untouched.
+
+Latest code branch head before this docs append: `3c7a0cc5dd7840fdf5e0ac4c07fce44e658251f0` on `runtime/v0-bootstrap`.
