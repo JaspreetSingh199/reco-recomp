@@ -7089,6 +7089,12 @@ impl Cpu {
                         self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
                     }
                     0x21 | 0x23 => {
+                        if self.debug_registers[7] & (1 << 13) != 0 {
+                            self.debug_registers[7] &= !(1 << 13);
+                            self.debug_registers[6] |= 1 << 13; // DR6.BD
+                            self.deliver_software_interrupt(mapped, 1, start, false, None)?;
+                            return Ok(None);
+                        }
                         if (self.cs.selector & 3) != 0 {
                             self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
                             return Err(format!("privileged MOV DR raised #GP at {start:#010x}"));
@@ -14097,6 +14103,34 @@ mod tests {
         assert_eq!(cpu.state.eax, 0);
         assert_eq!(cpu.state.eip, handler);
         assert_eq!(cpu.debug_registers[6] & 1, 1);
+        assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
+    }
+
+    #[test]
+    fn debug_register_general_detect_traps_mov_dr_and_clears_gd() {
+        let mut mapped = image(&[0x0f, 0x21, 0xf0, 0x90]); // mov eax, dr6
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 15 };
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0],
+        ).unwrap();
+        let handler = 0x0040_3000u32;
+        let gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(idt_base + 8, &gate).unwrap();
+        cpu.debug_registers[7] |= 1 << 13; // GD
+        let instruction_eip = cpu.state.eip;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.debug_registers[7] & (1 << 13), 0);
+        assert_ne!(cpu.debug_registers[6] & (1 << 13), 0); // DR6.BD
         assert_eq!(cpu.read_guest_u32(cpu.state.esp).unwrap(), instruction_eip);
     }
 
