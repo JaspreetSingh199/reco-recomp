@@ -11948,7 +11948,8 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.eflags |= 1 << 17;
         let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss);
-        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, mapped.entrypoint_va, false, None)
+        let return_eip = mapped.entrypoint_va;
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, false, None)
             .unwrap_err().contains("VM86 interrupt entry"));
         assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss), before);
     }
