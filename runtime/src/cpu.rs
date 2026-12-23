@@ -5035,7 +5035,7 @@ impl Cpu {
                             }
                             7 => {
                                 if (self.cs.selector & 3) != 0 {
-                                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(None));
+                                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
                                     return Err(format!("privileged INVLPG raised #GP at {start:#010x}"));
                                 }
                                 if rm.is_reg {
@@ -5061,7 +5061,7 @@ impl Cpu {
                         // MOV r32, CRn / MOV CRn, r32. Only register-direct
                         // ModRM is architecturally valid for control registers.
                         if (self.cs.selector & 3) != 0 {
-                            self.pending_guest_fault = Some(GuestFault::GeneralProtection(None));
+                            self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
                             return Err(format!("privileged MOV CR raised #GP at {start:#010x}"));
                         }
                         let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
@@ -5105,7 +5105,7 @@ impl Cpu {
                     0x06 => {
                         // CLTS clears CR0.TS. It is privileged and faults outside CPL 0.
                         if (self.cs.selector & 3) != 0 {
-                            self.pending_guest_fault = Some(GuestFault::GeneralProtection(None));
+                            self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
                             return Err(format!("privileged CLTS raised #GP at {start:#010x}"));
                         }
                         self.cr0 &= !(1 << 3);
