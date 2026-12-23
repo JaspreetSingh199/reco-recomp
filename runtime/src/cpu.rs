@@ -10712,6 +10712,31 @@ mod tests {
     }
 
     #[test]
+    fn ring3_iret_cannot_raise_iopl_or_enable_if() {
+        let mut mapped = image(&[0xcf, 0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
+        cpu.memory.write_slice(0x7fff_ec18, &[0xff,0xff,0,0,0,0xfa,0xcf,0]).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x1b,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xfa,0xcf,0]),
+            valid: true,
+        };
+        cpu.ss = SegmentCache {
+            selector: 0x23,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xf2,0xcf,0]),
+            valid: true,
+        };
+        cpu.state.eflags = 0x2;
+        cpu.push(0x3202).unwrap(); // Requested IOPL=3 and IF=1.
+        cpu.push(0x1b).unwrap();
+        cpu.push(mapped.entrypoint_va + 1).unwrap();
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 1);
+        assert_eq!(cpu.state.eflags, 0x2);
+    }
+
+    #[test]
     fn ring3_interrupt_gate_switches_to_tss_ring0_stack_atomically() {
         let mut mapped = image(&[0xcc, 0x90, 0xcf]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
