@@ -1084,6 +1084,18 @@ impl GuestFault {
         }
     }
 
+    fn with_external_event(self) -> Self {
+        match self {
+            Self::GeneralProtection(code) => Self::GeneralProtection(code | 1),
+            Self::InvalidTss(code) => Self::InvalidTss(code | 1),
+            Self::SegmentNotPresent(code) => Self::SegmentNotPresent(code | 1),
+            Self::StackSegment(code) => Self::StackSegment(code | 1),
+            // #PF bit 0 is P (protection violation), not EXT. #DF has a
+            // fixed zero error code and benign exceptions have no code.
+            other => other,
+        }
+    }
+
     fn requires_double_fault(first: Self, second: Self) -> bool {
         use GuestFaultClass::{Contributory, PageFault};
         matches!(
@@ -2893,13 +2905,7 @@ impl Cpu {
         if external_event && result.is_err() {
             // EXT is bit 0 of selector/IDT error codes. Page-fault bit 0 is
             // the present/protection bit and must never be changed here.
-            self.pending_guest_fault = self.pending_guest_fault.map(|fault| match fault {
-                GuestFault::GeneralProtection(code) => GuestFault::GeneralProtection(code | 1),
-                GuestFault::InvalidTss(code) => GuestFault::InvalidTss(code | 1),
-                GuestFault::SegmentNotPresent(code) => GuestFault::SegmentNotPresent(code | 1),
-                GuestFault::StackSegment(code) => GuestFault::StackSegment(code | 1),
-                other => other,
-            });
+            self.pending_guest_fault = self.pending_guest_fault.map(GuestFault::with_external_event);
         }
         result
     }
@@ -22715,6 +22721,24 @@ mod tests {
             Some(GuestFault::PageFault(0)),
             "EXT propagation must not corrupt the page-fault P bit"
         );
+    }
+
+    #[test]
+    fn external_event_error_code_bit_is_applied_only_to_selector_faults() {
+        let cases = [
+            (GuestFault::GeneralProtection(0x18), GuestFault::GeneralProtection(0x19)),
+            (GuestFault::InvalidTss(0x20), GuestFault::InvalidTss(0x21)),
+            (GuestFault::SegmentNotPresent(0x28), GuestFault::SegmentNotPresent(0x29)),
+            (GuestFault::StackSegment(0x30), GuestFault::StackSegment(0x31)),
+            (GuestFault::PageFault(0b0111), GuestFault::PageFault(0b0111)),
+            (GuestFault::PageFault(0), GuestFault::PageFault(0)),
+            (GuestFault::DoubleFault, GuestFault::DoubleFault),
+            (GuestFault::DivideError, GuestFault::DivideError),
+            (GuestFault::InvalidOpcode, GuestFault::InvalidOpcode),
+        ];
+        for (fault, expected) in cases {
+            assert_eq!(fault.with_external_event(), expected, "wrong EXT handling for {fault:?}");
+        }
     }
 
     #[test]
