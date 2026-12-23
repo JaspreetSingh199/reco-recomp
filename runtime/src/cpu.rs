@@ -13510,6 +13510,62 @@ mod tests {
     }
 
 
+
+    #[test]
+    fn nested_task_iret_restores_backlink_task_and_clears_abandoned_busy_nt() {
+        let mut mapped = image(&[0xcf]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let old_tss_base = 0x7000_0000;
+        let new_tss_base = 0x7000_1000;
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        cpu.memory.map_stack_region(old_tss_base, 0x1000).unwrap();
+        cpu.memory.map_stack_region(new_tss_base, 0x1000).unwrap();
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x28];
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]);
+        gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        gdt[24..32].copy_from_slice(&encode_tss(new_tss_base, 0x89));
+        gdt[32..40].copy_from_slice(&encode_tss(old_tss_base, 0x8b));
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+        cpu.memory.write_slice(old_tss_base, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+        let mut new_tss = [0u8; TaskState32::BYTE_LEN];
+        new_tss[32..36].copy_from_slice(&mapped.entrypoint_va.to_le_bytes());
+        new_tss[36..40].copy_from_slice(&0x202u32.to_le_bytes());
+        new_tss[56..60].copy_from_slice(&0x7fff_ef00u32.to_le_bytes());
+        for (offset, selector) in [(72, 0x10u16), (76, 0x08), (80, 0x10), (84, 0x10), (88, 0x10), (92, 0x10)] {
+            new_tss[offset..offset + 2].copy_from_slice(&selector.to_le_bytes());
+        }
+        new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
+        cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
+        cpu.memory.write_slice(0x7fff_ed18, &[0, 0, 0x18, 0, 0, 0x85, 0, 0]).unwrap();
+        cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, valid: true };
+
+        let old_return_eip = mapped.entrypoint_va + 1;
+        cpu.deliver_software_interrupt(&mut mapped, 3, old_return_eip, true, None).unwrap();
+        assert_eq!(cpu.tr.selector, 0x18);
+        assert_ne!(cpu.state.eflags & (1 << 14), 0);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.tr.selector, 0x20);
+        assert_eq!(cpu.state.eip, old_return_eip);
+        assert_eq!(cpu.state.eflags & (1 << 14), 0);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x1d, 1).unwrap(), &[0x89]);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x25, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_u32(new_tss_base + 32).unwrap(), mapped.entrypoint_va + 1);
+        assert_eq!(cpu.memory.read_u32(new_tss_base + 36).unwrap() & (1 << 14), 0);
+        assert_eq!(
+            u16::from_le_bytes(cpu.memory.read_slice(new_tss_base, 2).unwrap().try_into().unwrap()),
+            0x20
+        );
+    }
+
     #[test]
     fn far_call_and_jump_to_tss_descriptors_switch_tasks() {
         for (is_call, old_initial, old_final, backlink, nt_set) in [
