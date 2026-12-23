@@ -570,7 +570,9 @@ fn validate_segment_load(
                 return Err("unreadable code segment cannot be loaded as data".into());
             }
             let conforming_code = descriptor.executable() && descriptor.access & 0x04 != 0;
-            if !conforming_code && cpl.max(rpl) > descriptor.dpl() {
+            if (conforming_code && descriptor.dpl() > cpl)
+                || (!conforming_code && cpl.max(rpl) > descriptor.dpl())
+            {
                 return Err("data segment privilege check failed (#GP)".into());
             }
         }
@@ -1707,6 +1709,18 @@ impl Cpu {
 
     fn adjusted_stack_pointer(&self, esp: u32, displacement: i64) -> Result<u32, String> {
         Self::adjusted_stack_pointer_for_segment(self.ss, esp, displacement)
+    }
+
+    fn invalidate_data_segments_for_cpl(&mut self, new_cpl: u8) {
+        for cache in [&mut self.ds, &mut self.es, &mut self.fs, &mut self.gs] {
+            if !cache.valid
+                || cache.selector & 0xfffc == 0
+                || validate_segment_load(cache.selector, cache.descriptor, new_cpl, SegmentLoadKind::Data).is_err()
+            {
+                cache.selector = 0;
+                cache.valid = false;
+            }
+        }
     }
 
     fn check_segment_access(
@@ -4923,6 +4937,9 @@ impl Cpu {
                         None
                     };
                     self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
+                    if outer_stack.is_some() {
+                        self.invalidate_data_segments_for_cpl(new_cpl);
+                    }
                     self.cs = SegmentCache {
                         selector: target_cs.selector,
                         descriptor: code_descriptor,
@@ -5028,6 +5045,9 @@ impl Cpu {
                         None
                     };
                     self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
+                    if outer_stack.is_some() {
+                        self.invalidate_data_segments_for_cpl(new_cpl);
+                    }
                     self.cs = SegmentCache {
                         selector: target_cs.selector,
                         descriptor: code_descriptor,
@@ -12296,6 +12316,40 @@ mod tests {
         assert!(cpu.step_inner_unchecked(&mut mapped, None).unwrap_err()
             .contains("IRET to VM86 mode"));
         assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss), before);
+    }
+
+    #[test]
+    fn outer_iret_invalidates_inaccessible_data_segments_for_new_cpl() {
+        let mut mapped = image(&[0xcf]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x27 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec10, &[0xff,0xff,0,0,0,0x92,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec18, &[0xff,0xff,0,0,0,0xfa,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec20, &[0xff,0xff,0,0,0,0xf2,0xcf,0]).unwrap();
+        cpu.fs = SegmentCache {
+            selector: 0x23,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xf2,0xcf,0]),
+            valid: true,
+        };
+        let frame = 0x7fff_ee00;
+        let mut bytes = Vec::new();
+        for value in [mapped.entrypoint_va, 0x1bu32, 0x202, 0x7fff_ee80, 0x23] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        cpu.memory.write_slice(frame, &bytes).unwrap();
+        cpu.state.esp = frame;
+        assert_eq!(cpu.step_inner_unchecked(&mut mapped, None).unwrap(), None);
+        assert_eq!(cpu.cs.selector, 0x1b);
+        assert_eq!(cpu.ss.selector, 0x23);
+        assert!(!cpu.ds.valid);
+        assert!(!cpu.es.valid);
+        assert!(!cpu.gs.valid);
+        assert_eq!(cpu.ds.selector, 0);
+        assert_eq!(cpu.es.selector, 0);
+        assert_eq!(cpu.gs.selector, 0);
+        assert!(cpu.fs.valid);
+        assert_eq!(cpu.fs.selector, 0x23);
     }
 
     #[test]
