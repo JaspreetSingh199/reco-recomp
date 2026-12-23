@@ -2855,10 +2855,10 @@ impl Cpu {
                     format!("task gate target is not a valid TSS descriptor: {error} (#TS)"),
                 ),
             };
-            if tss_descriptor.kind != TssDescriptorKind::Available32 {
+            if !matches!(tss_descriptor.kind, TssDescriptorKind::Available16 | TssDescriptorKind::Available32) {
                 return self.raise_guest_fault(
                     GuestFault::InvalidTss(tss_error),
-                    "task gate target must be an available 32-bit TSS (#TS)",
+                    "task gate target must be an available 16-bit or 32-bit TSS (#TS)",
                 );
             }
             if !tss_descriptor.present {
