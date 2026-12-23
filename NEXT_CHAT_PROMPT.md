@@ -8658,3 +8658,22 @@ Fresh blob fingerprints for this checkpoint:
 - `NEXT_CHAT_PROMPT.md` before this append: `750225cb47e55e39ad9b6e0fbca533dbce4934ba`.
 
 Progress remains **54/86 (63%)**. Keep the branch and environment guardrails unchanged: only `runtime/v0-bootstrap`; never touch `main`; preserve local changes/stashes; no reset/rebase/force-push; no CI before 2027-01-01; all commit messages end in `[skip ci]`; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## Far-pointer address-size semantics — 2026-12-23
+
+The FF far-pointer path now advances from the offset field to the selector field using the active address size. With 16-bit address-size override, selector-field address calculation wraps at 16 bits; with 32-bit addressing it uses checked 32-bit offset addition.
+
+Added `far_indirect_pointer_selector_wraps_with_16_bit_address_size`, using a far pointer whose selector field wraps from offset `0x10000` to `0x0000`. This is source-only coverage and remains unexecuted.
+
+Commits:
+- `db443a530e1fe7677ca0a5b271534c37995a4857` — applies 16-bit effective-address wrapping to the selector field.
+- `185b6b74058f2acbab497819215ecf4c7880af31` — adds the address-size wrapping regression test.
+
+Fresh blob fingerprints for this checkpoint:
+- `runtime/src/cpu.rs`: `74e1b9bb629ba7fe48f8d9b7b0eb92cf4021a544`.
+- `runtime/src/task.rs`: `72f7f57dae8b8d233ce5c0be960239a5de018a80`.
+- `runtime/README.md`: `89bb8e72c0b5cf2625f67886e6001817bea2e37c`.
+- `NEXT_CHAT_PROMPT.md` before this append: `8efa96c31b083a17b28ade361caed152d253a5c0`.
+
+Do not infer test success from source presence. The 16-bit address-wrap test, ordinary far-transfer tests, and task-switch tests all require local Rust execution. Progress remains **54/86 (63%)** and all branch/CI/retail-data guardrails remain in force.
