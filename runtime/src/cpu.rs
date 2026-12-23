@@ -16859,6 +16859,73 @@ mod tests {
     }
 
     #[test]
+    fn far_indirect_call_and_jump_from_32_bit_task_switch_into_16_bit_tss() {
+        for (extension, nested, old_access, expected_backlink, expected_old_access) in [
+            (3u8, true, 0x8bu8, 0x28u16, 0x8b8bu16),
+            (5u8, false, 0x8bu8, 0xaaaau16, 0x8989u16),
+        ] {
+            let pointer = 0x7fff_ee00u32;
+            let mut bytes = vec![0xff, (extension << 3) | 0x05];
+            bytes.extend_from_slice(&pointer.to_le_bytes());
+            let mut mapped = image(&bytes);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt_base = 0x7000_0000;
+            let old_tss = 0x7100_0000;
+            let new_tss = 0x7200_0000;
+            for base in [gdt_base, old_tss, new_tss] {
+                cpu.memory.map_stack_region(base, 0x1000).unwrap();
+            }
+            cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+            let encode_tss = |base: u32, limit: u16, access: u8| [
+                limit as u8, (limit >> 8) as u8, base as u8, (base >> 8) as u8,
+                (base >> 16) as u8, access, 0, (base >> 24) as u8,
+            ];
+            let mut gdt = [0u8; 0x38];
+            gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0x8f, 0]);
+            gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0x8f, 0]);
+            gdt[0x28..0x30].copy_from_slice(&encode_tss(old_tss, 0x67, old_access));
+            gdt[0x30..0x38].copy_from_slice(&encode_tss(new_tss, 0x2c, 0x81));
+            cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+            cpu.memory.write_slice(old_tss, &[0; TaskState32::BYTE_LEN]).unwrap();
+
+            let mut far_pointer = Vec::new();
+            far_pointer.extend_from_slice(&0u32.to_le_bytes());
+            far_pointer.extend_from_slice(&0x30u16.to_le_bytes());
+            cpu.memory.write_slice(pointer, &far_pointer).unwrap();
+
+            let mut incoming = [0u8; TaskState16::BYTE_LEN];
+            incoming[0..2].copy_from_slice(&0xaaaau16.to_le_bytes());
+            for (offset, value) in [
+                (14, 0x1234u16), (16, 0x0002), (18, 0x1111), (20, 0x2222),
+                (22, 0x3333), (24, 0x4444), (26, 0x5000), (28, 0x6666),
+                (30, 0x7777), (32, 0x8888), (34, 0x10), (36, 0x08),
+                (38, 0x10), (40, 0x10), (42, 0),
+            ] {
+                incoming[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+            }
+            cpu.memory.write_slice(new_tss, &incoming).unwrap();
+            cpu.tr = TaskRegister {
+                selector: 0x28, base: old_tss, limit: 0x67,
+                kind: TssDescriptorKind::Busy32, valid: true,
+            };
+
+            assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+            assert_eq!(cpu.tr.selector, 0x30);
+            assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy16);
+            assert_eq!(cpu.state.eip, 0x1234);
+            assert_eq!(cpu.state.eax, 0xffff_1111);
+            assert_eq!(cpu.memory.read_u16(new_tss).unwrap(), expected_backlink);
+            assert_eq!(
+                cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(),
+                &[if nested { 0x8b } else { 0x89 }],
+            );
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x83]);
+            assert_eq!(cpu.memory.read_u32(old_tss + 32).unwrap(), mapped.entrypoint_va + 6);
+            assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap()[0], expected_old_access as u8);
+        }
+    }
+
+    #[test]
     fn task_switch_from_16_bit_to_32_bit_tss_saves_16_bit_dynamic_state() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
