@@ -1244,11 +1244,32 @@ impl Cpu {
             self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
             return Err("LLDT selector exceeds GDTR limit (#GP)".into());
         }
-        let address = self.gdtr.base.checked_add(offset).ok_or("LDT descriptor address overflow")?;
-        address.checked_add(7).ok_or("LDT descriptor address overflow")?;
-        let high_address = address.checked_add(4).ok_or("LDT descriptor address overflow")?;
-        let low = self.read_system_mem(mapped, address, 4)?.to_le_bytes();
-        let high = self.read_system_mem(mapped, high_address, 4)?.to_le_bytes();
+        let address = match self.gdtr.base.checked_add(offset) {
+            Some(address) => address,
+            None => return self.raise_guest_fault(GuestFault::GeneralProtection(error_code), "LDT descriptor address overflow (#GP)"),
+        };
+        if address.checked_add(7).is_none() {
+            return self.raise_guest_fault(GuestFault::GeneralProtection(error_code), "LDT descriptor address overflow (#GP)");
+        }
+        let high_address = address + 4;
+        let low = match self.read_system_mem(mapped, address, 4) {
+            Ok(value) => value.to_le_bytes(),
+            Err(error) => {
+                if self.pending_guest_fault.is_none() {
+                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
+                }
+                return Err(error);
+            }
+        };
+        let high = match self.read_system_mem(mapped, high_address, 4) {
+            Ok(value) => value.to_le_bytes(),
+            Err(error) => {
+                if self.pending_guest_fault.is_none() {
+                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
+                }
+                return Err(error);
+            }
+        };
         let bytes = [low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3]];
         let descriptor = SegmentDescriptor::decode(bytes);
         let system = descriptor.access & 0x10 == 0;
@@ -1285,7 +1306,15 @@ impl Cpu {
             self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
             return Err("LTR selector exceeds GDTR limit (#GP)".into());
         }
-        let (mut descriptor, address) = self.read_selector_descriptor(selector, mapped)?;
+        let (mut descriptor, address) = match self.read_selector_descriptor(selector, mapped) {
+            Ok(result) => result,
+            Err(error) => {
+                if self.pending_guest_fault.is_none() {
+                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
+                }
+                return Err(error);
+            }
+        };
         let descriptor_type = descriptor.access & 0x0f;
         if descriptor.is_code_or_data() || descriptor_type != 0x09 {
             self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
@@ -1295,9 +1324,17 @@ impl Cpu {
             self.pending_guest_fault = Some(GuestFault::SegmentNotPresent(error_code));
             return Err("LTR TSS descriptor is not present (#NP)".into());
         }
-        let access_address = address.checked_add(5).ok_or("TSS access-byte address overflow")?;
+        let access_address = match address.checked_add(5) {
+            Some(address) => address,
+            None => return self.raise_guest_fault(GuestFault::GeneralProtection(error_code), "TSS access-byte address overflow (#GP)"),
+        };
         descriptor.access = (descriptor.access & 0xf0) | 0x0b; // Set available TSS (9) to busy TSS (B).
-        self.write_system_mem(mapped, access_address, 1, u32::from(descriptor.access))?;
+        if let Err(error) = self.write_system_mem(mapped, access_address, 1, u32::from(descriptor.access)) {
+            if self.pending_guest_fault.is_none() {
+                self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
+            }
+            return Err(error);
+        }
         self.tr = TaskRegister {
             selector,
             base: descriptor.base,
