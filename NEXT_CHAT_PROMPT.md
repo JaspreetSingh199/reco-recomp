@@ -10507,3 +10507,43 @@ These are subjective source-implementation estimates only, not verified correctn
 - Fetch the live branch and current SHA before any further update.
 
 Guardrails unchanged: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit message ends in `[skip ci]`; no CI before 2027-01-01; retail executable/assets/saves and Wine prefix remain read-only.
+
+
+## Continued Phase C/D implementation — 16-bit privilege frames and 386 opcode coverage — 2026-12-23
+
+Another source implementation batch is committed on `runtime/v0-bootstrap`. Validation remains deliberately deferred: no rustfmt, Cargo check/test/build, runtime probe, QEMU/Bochs run, or CI was executed.
+
+### Phase C — 16-bit IDT gate correctness and privilege transitions
+
+- `abebfd6acf471006264db28585b42ff21c185988` — removes the incorrect dword-alignment requirement from interrupt stack-frame writes. A 16-bit gate creates a 6-byte same-level frame or a 10-byte privilege-transition frame (plus a 2-byte error code where applicable); the stack writer now handles arbitrary byte-sized frames and 16-bit SP wrap while preflighting the full destination before committing bytes.
+- `9dd46b34f0962b3b78c21790ae9166f0bebe46d5` — validates the reserved upper-offset bytes in 16-bit IDT gates. Nonzero reserved bytes now raise #GP with the IDT vector error code before CS/EIP/ESP changes. Adds `protected_mode_16_bit_gate_rejects_nonzero_reserved_offset_bytes`.
+- `f73c4c2f0b505c388c269c67b390868929e36a8b` — adds `ring3_16_bit_interrupt_gate_switches_tss_stack_and_writes_word_frame`. The source regression covers a ring-3 to ring-0 transition, TSS ESP0/SS0 use, and the 10-byte word-field frame on the new stack.
+- The existing same-level 16-bit gate regression remains `protected_mode_16_bit_interrupt_gate_builds_16_bit_frame_and_iret_returns`.
+- These additions improve source coverage but do not establish that 16-bit gate behavior is correct. In particular, the 16-bit stack-wrap/page-fault combinations and 16-bit privilege-return IRET path still need further targeted audit and execution.
+
+### Phase D — additional 80386 integer instructions
+
+- `df5626b9349bc485a582667025c00ee2305f1ae9` — implements MOVZX/MOVSX for byte and word sources into 16-bit or 32-bit destinations. Sign extension and zero extension follow operand size.
+- The same commit implements BSF/BSR for 16-bit and 32-bit operands. A zero source sets ZF and leaves the destination unchanged; nonzero sources write the least/most significant set-bit index and clear ZF. Other flags are preserved because their results are architecturally undefined.
+- `f958a1584d3171e5b3221d5ad06cf268d5328ee4` — adds source regressions for byte MOVZX/MOVSX, word MOVZX/MOVSX with operand-size override, BSF/BSR index selection, and BSF zero-source destination preservation.
+- Existing x87 limitations remain: internal registers are f64, not full 80-bit extended-precision values; exception masking, sticky flags, denormal handling and exact rounding are not fully modeled. Do not represent the current x87 as a complete 387 implementation.
+
+### Current estimates and remaining scope
+
+Subjective source-implementation estimates only; not correctness or test results:
+
+- Phase A — task switching: **100% source**; validation deferred.
+- Phase B — paging: **100% source**; validation deferred.
+- Phase C — exception/interrupt delivery: **86% source**. Added reserved-byte validation and privilege-changing 16-bit gate frame construction. Remaining work includes 16-bit stack-wrap/fault boundary coverage, 16-bit privilege-return IRET, VM86/gate precedence, and the remaining descriptor/TSS partial-commit matrix.
+- Phase D — CPU instructions: **88% source**. Added MOVZX/MOVSX and BSF/BSR, with x87 compare/conditional-move/register operations and the prior opcode work retained. Remaining work includes full 80-bit x87 precision/exception semantics, other unimplemented 386 instruction families, exact flag/undefined behavior and systematic prefix/opcode auditing.
+- Phase E — QEMU/Bochs differential verification: not performed.
+- Phase F — retail main-menu/gameplay proof: not demonstrated.
+- Validation: **deferred / 0%**. All new tests are authored source and remain uncompiled/unexecuted.
+
+### Latest fetched revisions
+
+- `runtime/src/cpu.rs`: `e8935ae83e8cbfb7b811b04f043af99addcd24d1`
+- `runtime/README.md`: `b49f3121bdc8f7115898f613a2963f4b674baca3`
+- Fetch the live branch and current SHA before any further edit.
+
+All guardrails remain unchanged: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit message ends in `[skip ci]`; no CI before 2027-01-01; retail executable/assets/saves and Wine prefix remain read-only.
