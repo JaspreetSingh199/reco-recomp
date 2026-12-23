@@ -18542,4 +18542,56 @@ mod tests {
         // by task-switch fault ordering.
         assert_ne!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), &[0xa5; TaskState32::BYTE_LEN]);
     }
+
+    #[test]
+    fn real_page_fault_during_page_fault_gate_fetch_escalates_to_double_fault() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
+
+        // Identity-map pages 0..4 and 6..7. Page 5, containing the #PF
+        // gate descriptor, is intentionally absent. The #DF descriptor
+        // straddles the end of page 4 but remains entirely mapped.
+        cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+        for page in [0u32, 1, 2, 3, 4, 6, 7] {
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
+        }
+
+        let code_selector = [0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0];
+        cpu.memory.write_slice(0x6008, &code_selector).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x6000, limit: 0x0f };
+
+        // #DF (vector 8) lives at 0x4ff8; #PF (vector 14) lives at
+        // 0x5028, in the deliberately unmapped next page.
+        cpu.idtr = DescriptorTableRegister { base: 0x4fb8, limit: 14 * 8 + 7 };
+        let handler = 0x4100u32;
+        let double_fault_gate = [
+            handler as u8, (handler >> 8) as u8, 0x08, 0,
+            0, 0x8e, (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        cpu.memory.write_slice(0x4ff8, &double_fault_gate).unwrap();
+        cpu.memory.write_slice(0x4000, &[0xa1, 0x00, 0x80, 0x00, 0x00]).unwrap();
+        cpu.memory.write_slice(handler, &[0x90]).unwrap();
+
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode(code_selector),
+            valid: true,
+        };
+        cpu.cs_base = 0;
+        cpu.state.eip = 0x4000;
+        cpu.state.esp = 0x7ff0;
+        cpu.state.eflags = 0x202;
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cr2, 0x5028);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.state.esp, 0x7fe0);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x4000);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), 0x08);
+        assert_eq!(cpu.pending_guest_fault, None);
+    }
 }
