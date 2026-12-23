@@ -1533,9 +1533,9 @@ impl Cpu {
         TaskState32::from_slice(&bytes).map_err(|error| error.to_string())
     }
 
-    /// Read and decode the incoming task image without changing CPU state.
-    /// Descriptor/selector validation and the architectural switch commit are
-    /// deliberately separate so callers can build a failure-atomic plan.
+    /// Read and decode the incoming task image after task-switch metadata
+    /// has committed. A read/decode fault here belongs to the incoming task;
+    /// this is intentionally not part of an all-or-nothing preflight.
     fn read_incoming_task_state32(
         &mut self,
         mapped: &mut MappedImage,
