@@ -10621,3 +10621,41 @@ Subjective source implementation only:
 - Fetch the live branch and current SHA before further edits.
 
 Guardrails remain: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit ends in `[skip ci]`; no CI before 2027-01-01; no validation commands until the implementation freeze.
+
+
+## Continued Phase C/D implementation — 16-bit IRET wrap boundary and CMOVcc — 2026-12-23
+
+Another source-only implementation batch was added on `runtime/v0-bootstrap`. The current live branch had moved beyond the previous handoff snapshot; this update records the latest fetched source/README revisions and preserves the newer README notes already present on the branch.
+
+### Phase C — 16-bit IRET wrap boundary
+
+- `6f64ee51ec375b3dd810c92aa621c010ea187acd` — adds `iret16_outer_frame_wraps_sixteen_bit_stack_pointer`.
+- The regression builds an outer-privilege 16-bit IRET frame beginning at SP=FFFC, with the remaining fields wrapping to offset zero. It checks the restored ring-3 CS/SS and the expected 16-bit SP value while preserving the upper ESP half.
+- This extends source coverage of the 16-bit outer-return frame boundary. It does not close Phase C: descriptor/gate/TSS/page-fault precedence and partial-commit combinations remain extensive, and independent architectural validation is still outstanding.
+
+### Phase D — CMOVcc compatibility extension
+
+- `a0545bd1abc3f3f6348499bb650eb6b59a9172e9` — implements 0F 40–4F CMOVcc for 16-bit and 32-bit operands. The source reads the r/m source operand, conditionally commits the destination register, and preserves EFLAGS.
+- CMOVcc is a Pentium Pro-era instruction, not an original 80386 instruction. It is explicitly treated as a later compatibility extension rather than 386 baseline coverage.
+- `c75f40bd6db941b46e7a080b6804505292bb6933` — adds regressions for true 32-bit CMOVZ, true 16-bit CMOVNE (including preservation of the destination's upper half), and a false condition that leaves the destination unchanged.
+- Existing concurrent source/README additions on this branch also document FCOMIP integer-flag semantics and VM86 rejection of 16-bit interrupt gates. Their tests/source are present in the current branch; do not attribute them to the commits above.
+
+### Reconciled progress
+
+Subjective source implementation estimates only; not correctness claims:
+
+- Phase A — task switching: **100% source**.
+- Phase B — paging: **100% source**.
+- Phase C — exception/interrupt delivery: **89% source**. Added the 16-bit outer-IRET SP-wrap regression. Remaining work is a broad fault-precedence/partial-commit matrix, especially descriptor/TSS/IDT fetch faults, VM86 boundaries, and page faults during frame reads/writes.
+- Phase D — CPU instructions: **92% source**. Added CMOVcc as a Pentium Pro compatibility extension, plus prior MOVZX/MOVSX, BSF/BSR, LSS/LFS/LGS and x87 subsets. Remaining work includes full x87 80-bit arithmetic and exception/rounding semantics, additional opcode families, exact undefined-flag behaviour and systematic prefix/encoding auditing.
+- Phase E — QEMU/Bochs differential verification: not performed.
+- Phase F — retail main-menu/gameplay proof: not demonstrated.
+- Validation: **deferred / 0%**. All new regressions remain uncompiled and unexecuted.
+
+### Latest fetched revisions
+
+- `runtime/src/cpu.rs`: `27e9585b0ad70fa256a5a864feac86989c94595f`
+- `runtime/README.md`: `1ba4f5d7ceeb713f4daa42823b305594cf7c72f2`
+- Fetch the live branch and current SHA before further edits.
+
+Guardrails remain unchanged: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force-push; every commit ends with `[skip ci]`; no CI before 2027-01-01; no validation commands until implementation freeze.
