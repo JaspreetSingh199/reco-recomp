@@ -16205,6 +16205,28 @@ mod tests {
     }
 
     #[test]
+    fn iret16_nonpresent_outer_stack_fault_preserves_current_context() {
+        let mut mapped = image(&[0x66, 0xcf]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x27 };
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec10, &[0xff,0xff,0,0,0,0x92,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec18, &[0xff,0xff,0,0,0,0xfa,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec20, &[0xff,0xff,0,0,0,0x72,0x0f,0]).unwrap();
+        let frame = 0x7fff_ee00;
+        let mut bytes = Vec::new();
+        for value in [0x1001u16, 0x1bu16, 0x0202u16, 0x1234u16, 0x23u16] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        cpu.memory.write_slice(frame, &bytes).unwrap();
+        cpu.state.esp = frame;
+        let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss);
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x20)));
+        assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss), before);
+    }
+
+    #[test]
     fn lss_loads_stack_selector_and_enables_interrupt_shadow() {
         let mut mapped = image(&[0x0f, 0xb2, 0x05, 0x00, 0xe0, 0xfe, 0x7f]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
