@@ -1293,6 +1293,23 @@ impl Cpu {
         Ok(())
     }
 
+    fn restore_iret_flags(&self, popped: u32, operand_override: bool, old_cpl: u8) -> u32 {
+        let current = self.state.eflags;
+        let mut restored = if operand_override {
+            (current & 0xffff_0000) | (popped & 0xffff)
+        } else {
+            popped
+        };
+        let iopl = ((current >> 12) & 3) as u8;
+        if old_cpl != 0 {
+            restored = (restored & !(3 << 12)) | (current & (3 << 12));
+        }
+        if old_cpl > iopl {
+            restored = (restored & !(1 << 9)) | (current & (1 << 9));
+        }
+        restored | 0x2
+    }
+
     fn near_target(&self, fallthrough: u32, displacement: i32, operand_override: bool) -> Result<u32, String> {
         if operand_override {
             let ip = fallthrough.wrapping_sub(self.cs_base) as u16;
@@ -4320,13 +4337,14 @@ impl Cpu {
             }
             0xcf => {
                 if operand_override {
+                    let old_cpl = (self.cs.selector & 3) as u8;
                     let return_eip = u32::from(self.pop16_mapped(mapped)?);
                     let selector = self.pop16_mapped(mapped)?;
                     let flags = u32::from(self.pop16_mapped(mapped)?);
                     let target_cs = self.resolve_code_segment(selector, mapped)?;
                     let target = target_cs.check(return_eip, 1, false, true)?;
                     self.cs = target_cs;
-                    self.state.eflags = (self.state.eflags & 0xffff_0000) | (flags & 0xffff) | 0x2;
+                    self.state.eflags = self.restore_iret_flags(flags, true, old_cpl);
                     self.state.eip = target;
                 } else {
                     // Read the complete candidate frame without changing ESP.
@@ -4414,7 +4432,7 @@ impl Cpu {
                     } else {
                         self.state.esp = old_esp.checked_add(12).ok_or("IRET stack pointer overflow")?;
                     }
-                    self.state.eflags = flags | 0x2;
+                    self.state.eflags = self.restore_iret_flags(flags, false, old_cpl);
                     self.state.eip = target;
                 }
             }
