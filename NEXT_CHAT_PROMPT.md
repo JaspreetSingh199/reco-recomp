@@ -8165,3 +8165,22 @@ Only the three interrupt/IRET target-CS checks retain the legacy `SegmentCache.c
 Tests added for the typed access paths and descriptor fault cases are source-only and have not been executed. No Cargo formatting/build/test or emulator result is claimed. Progress remains 54/86 (63%) pending local verification. No CI; `main` untouched.
 
 Latest code head before this handoff append: `0c8ab79273805c30dfa15f1121cd6d91c20d8b40`.
+
+
+## Paging execute semantics and final typed segment/system faults — 2026-12-23
+
+- `5ef129ab9e5b1f7380a78d7ba050692abdbb4466` — corrects a null selector in an otherwise valid IDT gate to #GP(0), distinct from faults that identify the IDT gate itself.
+- `0c8ab79273805c30dfa15f1121cd6d91c20d8b40` — types LLDT descriptor address/read and LTR descriptor read/access-byte write failures as #GP(selector), preserving a pending #PF from page translation.
+- `10deeed5675d29d88fe90fef8c988f4a44ab4910` — removes an incorrect execute prohibition on guest RAM. The 80386 non-PAE paging format has no NX bit, so a present guest RAM page is executable; PE section execute metadata remains enforced for mapped-image backing. Adds an instruction-fetch test where code is fetched from a guest RAM page through a non-identity page-table mapping.
+
+### Latest paging and segment notes
+
+- PSE is allowed for 4 KiB pages; PS=1 PDEs remain reserved-bit faults because 4 MiB pages are not implemented.
+- PAE is rejected.
+- Guest RAM has no NX protection in this 386 paging model. Mapped PE image sections still use the image mapper's executable metadata as a host loader policy.
+- Typed segment access now covers ordinary memory operands, instruction fetch, string operations, stack accesses, far control-transfer targets and IRET paths.
+- LLDT/LTR descriptor table access faults now become typed #GP unless a more specific #PF already exists.
+
+The added test for guest-RAM instruction fetch and the LLDT/LTR access fault paths remains unexecuted. No Cargo fmt/test/build or emulator result is claimed. Progress remains 54/86 (63%) pending local verification. No CI; `main` untouched.
+
+Latest code head before this handoff append: `10deeed5675d29d88fe90fef8c988f4a44ab4910`.
