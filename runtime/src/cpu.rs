@@ -1070,6 +1070,10 @@ struct Cpu {
     pub state: CpuState,
     pending_guest_fault: Option<GuestFault>,
     pending_task_debug_trap: bool,
+    /// Number of following instructions protected by STI/MOV-SS interrupt shadow.
+    interrupt_shadow: u8,
+    /// One queued maskable external interrupt vector.
+    pending_external_interrupt: Option<u8>,
     debug_registers: [u32; 8],
     debug_access_active: bool,
     pending_data_debug_hits: u8,
@@ -1115,6 +1119,8 @@ impl Cpu {
             state: CpuState::at_entrypoint(mapped, stack_top),
             pending_guest_fault: None,
             pending_task_debug_trap: false,
+            interrupt_shadow: 0,
+            pending_external_interrupt: None,
             debug_registers: [0, 0, 0, 0, 0, 0, 0xffff_0ff0, 0x0000_0400],
             debug_access_active: false,
             pending_data_debug_hits: 0,
@@ -3184,7 +3190,10 @@ impl Cpu {
         };
         match index {
             0 => self.es = cache,
-            2 => self.ss = cache,
+            2 => {
+                self.ss = cache;
+                self.interrupt_shadow = 2;
+            }
             3 => self.ds = cache,
             4 => self.fs = cache,
             5 => self.gs = cache,
@@ -5732,6 +5741,19 @@ impl Cpu {
     }
 
     /// Executes one instruction from the explicitly supported bootstrap subset.
+    /// Queue a maskable external interrupt for delivery at the next eligible boundary.
+    pub fn request_external_interrupt(&mut self, vector: u8) -> Result<(), String> {
+        if self.pending_external_interrupt.is_some() {
+            return Err("an external interrupt is already pending".into());
+        }
+        self.pending_external_interrupt = Some(vector);
+        Ok(())
+    }
+
+    pub fn interrupt_shadow_remaining(&self) -> u8 {
+        self.interrupt_shadow
+    }
+
     pub fn step(&mut self, mapped: &mut MappedImage) -> Result<Option<StopReason>, String> {
         self.step_inner(mapped, None)
     }
@@ -5746,11 +5768,17 @@ impl Cpu {
         )>,
     ) -> Result<Option<StopReason>, String> {
         match self.step_inner_unchecked(mapped, dispatch) {
-            Ok(result) => Ok(result),
+            Ok(result) => {
+                if self.interrupt_shadow != 0 {
+                    self.interrupt_shadow -= 1;
+                }
+                Ok(result)
+            }
             Err(error) => {
                 let Some(mut fault) = self.pending_guest_fault.take() else {
                     return Err(error);
                 };
+                self.interrupt_shadow = 0;
                 let fault_eip = self.state.eip;
                 let mut previous_delivery_error = error;
                 loop {
@@ -5983,6 +6011,15 @@ impl Cpu {
             &mut CrtState,
         )>,
     ) -> Result<Option<StopReason>, String> {
+        if self.pending_external_interrupt.is_some()
+            && self.state.eflags & (1 << 9) != 0
+            && self.interrupt_shadow == 0
+        {
+            let vector = self.pending_external_interrupt.take().unwrap();
+            let return_eip = self.state.eip;
+            self.deliver_software_interrupt(mapped, vector, return_eip, false, None)?;
+            return Ok(None);
+        }
         if self.pending_task_debug_trap {
             self.pending_task_debug_trap = false;
             let trap_eip = self.state.eip;
@@ -7300,6 +7337,7 @@ impl Cpu {
                     self.state.eflags &= !(1 << 9);
                 } else {
                     self.state.eflags |= 1 << 9;
+                    self.interrupt_shadow = 2;
                 }
                 self.state.eip = next;
             }
