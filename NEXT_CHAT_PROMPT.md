@@ -27713,3 +27713,8 @@ The latest far-return implementation added one additional `validate_code_offset(
 - References: Intel 80386 Programmer's Reference Manual, §6.3.4.2 / Table 6-3 (https://www.bitsavers.org/components/intel/80386/230985-001_80386_Programmers_Reference_Manual_1986.pdf); Intel 80386 System Software Writer's Guide, §3.2.2, conforming handlers (https://www.bitsavers.org/components/intel/80386/231499-001_80386_System_Software_Writers_Guide_1987.pdf).
 - Source-only; tests uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase A/B source implementation 100% (validation deferred), Phase C 90%, Phase D 82%, Phase E/F 0%; validation 0%.
 - Remaining: verify the full interlevel return table order and accessed-bit effects, confirm IRET conforming-code privilege behaviour against the original IRET pseudocode/errata, then finish VM86 and EFLAGS semantics. Do not infer completion from these focused fixes.
+
+
+### Verification follow-up — ensure RETF conforming-return hunk is present
+
+A final source-vs-handoff cross-check caught that the prior commit included the 16/32-bit IRET conforming-return change but did not include the corresponding RETF source hunk or its regression, despite the preceding note describing both. This continuation now applies the RETF CPL/RPL correction and adds `far_return_to_outer_conforming_code_uses_return_selector_rpl_as_cpl`. The IRET correction and its test remain present. Both source paths are now included in the next commit; this is a textual check, not a test result.

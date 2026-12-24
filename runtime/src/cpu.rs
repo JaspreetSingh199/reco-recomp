@@ -3286,13 +3286,15 @@ impl Cpu {
         let rpl = (selector & 3) as u8;
         let conforming = code_descriptor.access & 0x04 != 0;
         let new_cpl = if conforming {
-            if rpl != old_cpl || code_descriptor.dpl() > old_cpl {
+            // For an interlevel RETF, conforming code may have DPL <= the
+            // return selector RPL. The new CPL is still that RPL.
+            if rpl < old_cpl || code_descriptor.dpl() > rpl {
                 return self.raise_guest_fault(
                     GuestFault::GeneralProtection(error_code),
                     "far return conforming code privilege check failed (#GP)",
                 );
             }
-            old_cpl
+            rpl
         } else {
             if rpl < old_cpl || code_descriptor.dpl() != rpl {
                 return self.raise_guest_fault(
@@ -15402,6 +15404,29 @@ mod tests {
         assert_eq!(cpu.state.esp, old_esp);
         assert_eq!(cpu.cs.selector, 0x08);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+    }
+
+    #[test]
+    fn far_return_to_outer_conforming_code_uses_return_selector_rpl_as_cpl() {
+        let mut mapped = image(&[0xcb]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt = 0x7fff_e000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x27 };
+        cpu.memory.write_slice(gdt + 0x18, &[0xff, 0xff, 0, 0, 0, 0xde, 0xcf, 0]).unwrap();
+        cpu.memory.write_slice(gdt + 0x20, &[0xff, 0xff, 0, 0, 0, 0xf2, 0xcf, 0]).unwrap();
+        let old_esp = cpu.state.esp;
+        let new_esp = 0x7fff_ef00u32;
+        cpu.memory.write_u32(old_esp, mapped.entrypoint_va).unwrap();
+        cpu.memory.write_u16(old_esp + 4, 0x1b).unwrap();
+        cpu.memory.write_u32(old_esp + 6, new_esp).unwrap();
+        cpu.memory.write_u16(old_esp + 10, 0x23).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.current_cpl(), 3);
+        assert_eq!(cpu.cs.selector, 0x1b);
+        assert_eq!(cpu.ss.selector, 0x23);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+        assert_eq!(cpu.state.esp, new_esp);
     }
 
     #[test]
