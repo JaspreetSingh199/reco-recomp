@@ -15273,7 +15273,7 @@ mod tests {
         ).unwrap();
         cpu.memory.write_slice(
             gdt + 0x20,
-            &[0xff, 0xff, 0, 0, 0x7f, 0xf2, 0x00, 0],
+            &[0xff, 0xff, 0, 0, 0xff, 0xf2, 0x00, 0x7f],
         ).unwrap();
 
         let old_esp = cpu.state.esp;
