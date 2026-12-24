@@ -385,3 +385,12 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - Moved the LDTR selector read to the start of incoming 32-bit TSS loading while keeping descriptor validation in the later selector-validation phase. This preserves the distinction between field-read ordering and descriptor validation ordering.
 - Added `incoming_ldtr_selector_is_read_before_eip_during_32_bit_task_load`, which faults the LDTR field across a page boundary and checks that EIP/GPR state remains outgoing.
 - Source-only change; no Cargo formatting/tests/build, runtime probe, differential verification or CI was run. The regression is uncompiled and unverified.
+
+
+## 2026-12-24 — Independent 80386 architectural review: trap return EIP on failed delivery
+
+- Intel 80386 Programmer's Reference Manual §9.8.3, §9.8.4 and Table 9-6 classify INT3 and INTO as traps whose saved EIP points after the trapping instruction.
+- The instruction handlers passed the correct post-instruction EIP into delivery, but left `CpuState.eip` at the opcode address until delivery succeeded. If the trap handler itself could not be entered, the exception-escalation loop therefore used the pre-instruction EIP for the replacement fault.
+- INT3 and the taken INTO path now advance EIP before attempting trap delivery. INT n remains unchanged because its IDT/DPL checks are faults of the INT instruction itself and must remain restartable.
+- Added `int3_and_into_keep_post_instruction_eip_when_handler_delivery_faults` to cover both trap instructions through the delivery-failure path.
+- Source-only change; no Cargo formatting/tests/build, runtime probe, differential verification or CI was run. The regression is uncompiled and unverified.

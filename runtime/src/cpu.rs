@@ -7330,7 +7330,11 @@ impl Cpu {
                 self.state.eip = next;
             }
             0xcc => {
-                self.deliver_software_interrupt(mapped, 3, next, true, None)?;
+                // INT3 is a trap: the instruction has completed before its
+                // handler is invoked. Preserve the following EIP if delivery
+                // itself faults and the fault must replace the original trap.
+                self.state.eip = next;
+                self.deliver_software_interrupt(mapped, 3, next, false, None)?;
             }
             0xcd => {
                 let vector = self.fetch_u8(mapped, next)?;
@@ -7342,6 +7346,9 @@ impl Cpu {
                 // the following instruction, and the IDT gate is not subject
                 // to the software-INT DPL check.
                 if self.state.eflags & FLAG_OF != 0 {
+                    // INTO is also a trap; retain its post-instruction EIP if
+                    // the interrupt/exception handler cannot be entered.
+                    self.state.eip = next;
                     self.deliver_software_interrupt(mapped, 4, next, false, None)?;
                 } else {
                     self.state.eip = next;
@@ -18108,6 +18115,29 @@ mod tests {
         stack_cpu.state.eax = 0x10;
         assert!(stack_cpu.step_inner_unchecked(&mut stack_image, None).is_err());
         assert_eq!(stack_cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x10)));
+    }
+
+    #[test]
+    fn int3_and_into_keep_post_instruction_eip_when_handler_delivery_faults() {
+        for (bytes, vector, eflags) in [
+            (&[0xcc, 0x90][..], 3u8, 0x0000_0002u32),
+            (&[0xce, 0x90][..], 4u8, 0x0000_0802u32),
+        ] {
+            let mut mapped = image(bytes);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            cpu.idtr = DescriptorTableRegister {
+                base: 0x7fff_ed00,
+                limit: u16::from(vector) * 8 + 7,
+            };
+            cpu.state.eflags = eflags;
+            let next_eip = mapped.entrypoint_va + 1;
+
+            // The original trap's IDT entry is in range but invalid. Its
+            // replacement fault cannot be delivered either, ending in the
+            // modeled triple-fault shutdown path.
+            assert!(cpu.step(&mut mapped).is_err());
+            assert_eq!(cpu.state.eip, next_eip);
+        }
     }
 
     #[test]
