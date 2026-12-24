@@ -21012,7 +21012,7 @@ mod tests {
         cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
         assert_eq!(cpu.tr.selector, 0x30);
         assert_eq!(cpu.cr0 & (1 << 3), 1 << 3);
-        assert_eq!(cpu.memory.read_u16(0x3fc0).unwrap(), 0x28);
+        assert_eq!(cpu.memory.read_slice(0x3fc0, 2).unwrap(), &0x28u16.to_le_bytes());
         assert_eq!(cpu.memory.read_slice(0x5035, 1).unwrap(), &[0x8b]);
         assert_eq!(cpu.memory.read_u32(0x3020).unwrap(), 0x0040_1005);
 
