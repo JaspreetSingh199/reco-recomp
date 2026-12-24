@@ -2112,3 +2112,22 @@ cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::
 ```
 
 The other three tests from the batch are confirmed passing. Compiler output still reports 23 warnings. No fresh full-suite result, fmt check, release build, CI, or retail boot is established.
+
+
+## Divide and address-size focused batch — final local validation — 2026-12-25
+
+User pulled through `7aa24d6` and reran:
+`cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::operand_override_word_divide_reports_unsigned_and_signed_quotient_overflow" -- --exact`
+Result: **PASS (1 passed, 0 failed, 637 filtered out)**.
+
+This completes the four-test focused batch on source commit `1da800b` plus the test-only sequencing correction `66b7428`:
+- `operand_override_selects_signed_word_imul_and_idiv`: PASS.
+- `operand_override_word_divide_by_zero_is_reported_without_host_panic`: PASS.
+- `operand_override_word_divide_reports_unsigned_and_signed_quotient_overflow`: PASS.
+- `code_segment_default_size_controls_operand_and_address_overrides`: PASS.
+
+The batch is **4/4 locally passing**. It validates signed 16-bit IMUL/IDIV, raw divide-by-zero and quotient-overflow fault reporting, and the tested 16-bit default moffs offset plus 32-bit address-size override. The production moffs correction is in `1da800b`; the final overflow test sequencing correction is in `66b7428`. No further production code changed in the latter.
+
+The user output still reports 23 compiler warnings. No fresh full-suite run, `cargo fmt --check`, release build, CI, or retail boot has been performed. Do not extrapolate these four focused tests to complete operand-size correctness or gameplay readiness.
+
+**Next work:** continue the remaining C/D source audit using the historical failure inventory and exact current tests. Prefer the next narrow, independently meaningful cluster; inspect implementation and fixture before changing either. Keep TSS partial-save semantics and other previously unresolved architecture questions open until evidence resolves them.
