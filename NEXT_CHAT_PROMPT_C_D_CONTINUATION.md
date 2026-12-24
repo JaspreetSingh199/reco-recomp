@@ -2068,3 +2068,28 @@ Combined with the two preceding user runs on the same source batch:
 - `operand_override_near_call_and_ret_use_cs_relative_ip_words`: PASS.
 
 This closes this focused control-flow batch at **3/3 passing**. The compiler still emits 23 warnings and no compilation errors. These were test-fixture/assertion corrections only; no production CPU implementation changed in this batch. No fresh full-suite result, formatting check, release build, or retail boot is established. Continue by inspecting the remaining operand-size divide fault/overflow tests and code-segment default-size tests individually; do not extrapolate this 3/3 result to the full operand-size cluster. No CI was triggered.
+
+
+## 16-bit divide fault harness and moffs address-size correction — 2026-12-25
+
+User's next focused operand-size batch returned:
+- `operand_override_selects_signed_word_imul_and_idiv`: PASS (1/1).
+- `operand_override_word_divide_by_zero_is_reported_without_host_panic`: FAIL because the test used `cpu.run()`, which attempts architectural exception delivery after #DE; the assertion expected the raw instruction error string. The test now uses `step_inner_unchecked()` to inspect the pre-delivery fault, matching the established LSS raw-fault test pattern. The fixture opcode was also corrected from `F7 F1` (DIV, extension 6) to `F7 F9` (IDIV, extension 7), consistent with its comment.
+- `operand_override_word_divide_reports_unsigned_and_signed_quotient_overflow`: FAIL for the same raw-fault-vs-delivery reason; the signed second instruction also incorrectly encoded `F7 F1` and is now `F7 F9`. Assertions now inspect the raw errors through `step_inner_unchecked()`.
+- `code_segment_default_size_controls_operand_and_address_overrides`: FAIL with read address `0xa1671000` at EIP `0x00401009`. Source audit found the actual implementation defect: moffs opcodes `A0`–`A3` always fetched a 32-bit offset and advanced by four bytes, ignoring address-size selection. In a 16-bit code segment, the first `A1` therefore consumed the following `67 A1` bytes as part of its offset.
+
+Commit `1da800bce7c922a682ae48118bd97c201e65927d` changes:
+1. Production: all four moffs handlers (`A0`–`A3`) now fetch a 16-bit offset and advance two bytes when the effective address size is 16-bit; otherwise they retain the 32-bit offset/four-byte behavior.
+2. Tests: divide-by-zero and overflow tests use `step_inner_unchecked()` to assert the raw #DE diagnostic before exception delivery; IDIV cases now encode group extension 7 (`F7 F9`).
+3. Existing `code_segment_default_size_controls_operand_and_address_overrides` already exercises 16-bit default moffs and the `67` 32-bit override via `A1`.
+
+**Validation pending:** user must pull and run these four exact tests:
+```fish
+git pull --ff-only origin runtime/v0-bootstrap
+cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::operand_override_selects_signed_word_imul_and_idiv" -- --exact
+cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::operand_override_word_divide_by_zero_is_reported_without_host_panic" -- --exact
+cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::operand_override_word_divide_reports_unsigned_and_signed_quotient_overflow" -- --exact
+cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::code_segment_default_size_controls_operand_and_address_overrides" -- --exact
+```
+
+Do not call the batch fixed until fresh local output confirms it. This is not a full-suite result. Compiler warning count in the user's previous run was 23. No formatting check, release build, CI, or retail boot was run.
