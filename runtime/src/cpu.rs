@@ -17660,9 +17660,12 @@ mod tests {
             0, 0x86, 0, 0,
         ];
         cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
+        // The interrupted caller uses the same 16-bit code segment base.
+        cpu.cs.descriptor.base = 0x0040_0000;
+        cpu.cs_base = 0x0040_0000;
         let old_esp = cpu.state.esp;
         let old_flags = cpu.state.eflags;
-        let return_eip = mapped.entrypoint_va;
+        let return_eip = mapped.entrypoint_va - 0x0040_0000;
         cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).unwrap();
         assert_eq!(cpu.state.eip, u32::from(target as u16));
         assert_eq!(cpu.state.esp, old_esp - 6);
@@ -17671,7 +17674,8 @@ mod tests {
         assert_eq!(cpu.memory.read_u16(old_esp - 2).unwrap(), old_flags as u16);
         assert_eq!(cpu.state.eflags & (1 << 9), 0);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+        assert_eq!(cpu.state.eip, return_eip);
+        assert_eq!(cpu.cs_base, 0x0040_0000);
         assert_eq!(cpu.state.esp, old_esp);
     }
 
@@ -20128,6 +20132,10 @@ mod tests {
         new_tss[102..104].copy_from_slice(&104u16.to_le_bytes());
         cpu.memory.write_slice(new_tss_base, &new_tss).unwrap();
         cpu.memory.write_slice(0x7fff_ed18, &[0, 0, 0x18, 0, 0, 0x85, 0, 0]).unwrap();
+        // Cpu::new defaults FS/GS to 0x30/0x38, outside this fixture GDT.
+        // Seed valid selectors before the outgoing task context is saved.
+        cpu.fs = SegmentCache::flat_data(0x10);
+        cpu.gs = SegmentCache::flat_data(0x10);
         cpu.tr = TaskRegister { selector: 0x20, base: old_tss_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
 
         let old_return_eip = mapped.entrypoint_va + 1;
@@ -20813,6 +20821,14 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.memory.map_stack_region(0x10000, 0x1000).unwrap();
         cpu.memory.map_stack_region(0x2f000, 0x1000).unwrap();
+        cpu.memory.map_stack_region(0x30000, 0x2000).unwrap();
+        // Paging is enabled with only the code page and SS:FFFE page present.
+        // The wrapped second RETF slot at linear 0x20000 must #PF.
+        cpu.memory.write_u32(0x30000, 0x31007).unwrap();
+        cpu.memory.write_u32(0x31000 + 0x10 * 4, 0x10007).unwrap();
+        cpu.memory.write_u32(0x31000 + 0x2f * 4, 0x2f007).unwrap();
+        cpu.cr3 = 0x30000;
+        cpu.cr0 |= 1 << 31;
         cpu.memory.write_slice(0x10000, &[0xcb]).unwrap();
         cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
         cpu.ss = Cpu::vm86_segment_cache(0x2000, false);

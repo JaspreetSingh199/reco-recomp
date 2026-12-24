@@ -1138,3 +1138,18 @@ Inspected the three remaining fixtures:
 - Nested task IRET test now uses `step_inner_unchecked` instead of `step`, to expose the first task-return failure directly rather than converting it into a triple fault through an intentionally undersized IDT. This is diagnostic; successful task-return behavior remains unverified until the test passes.
 
 Rerun the IRET and far_return focused groups. No full suite, formatting, release build, or retail boot result is established.
+
+
+## Focused IRET/RETF follow-up — 2026-12-25
+
+User validation on `0c53c07`:
+- IRET 31/33 passed; two failures: nested task IRET and 16-bit interrupt-gate round trip.
+- RETF 16/17 passed; one failure: VM86 second-slot test did not set a typed page fault (pending fault was None).
+- Warning count remains 23.
+
+This patch addresses three fixture causes identified from source:
+- 16-bit interrupt round trip: caller CS now has the same 0x00400000 base as the handler segment, and the supplied/restored EIP is the 16-bit segment offset (0x1000), not linear VA 0x00401000. The test checks restored EIP and CS base.
+- Nested task IRET: original task context inherited Cpu::new's FS=0x30 and GS=0x38, but the test GDT ends at selector 0x20. The fixture now seeds valid FS/GS selectors 0x10 before saving the outgoing task context.
+- VM86 RETF: paging was disabled, so an unmapped backing address did not produce a typed #PF. The fixture now enables paging and maps only the instruction page and SS:FFFE page, leaving wrapped SS:0000 absent to exercise #PF at 0x20000.
+
+Rerun focused IRET and far_return groups. Validation remains pending. No full suite, formatting, release build, or retail boot result is established.
