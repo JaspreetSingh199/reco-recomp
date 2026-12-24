@@ -21169,7 +21169,7 @@ mod tests {
 
     #[test]
     fn idt_task_gate_enters_16_bit_tss_and_pushes_error_code() {
-        let mut mapped = image(&[0x90]);
+        let mut mapped = image(&[0xcf]); // IRET from the task entered through the task gate.
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let gdt_base = 0x7000_0000;
         let idt_base = 0x7000_1000;
@@ -23577,7 +23577,7 @@ mod tests {
     }
 
     #[test]
-    fn incoming_tss_field_fault_preserves_earlier_register_loads() {
+    fn incoming_tss_ldtr_fault_precedes_register_loads() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let mapped_page = 0x7000_0000;
@@ -24212,9 +24212,12 @@ mod tests {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
-        // Map the first page of linear 0x0080_0000 only.
+        cpu.memory.map_stack_region(0x5000, 0x1000).unwrap();
+        // Map the first TSS page and a separate GDT page. The next TSS page
+        // remains absent so the final LDTR field read raises #PF.
         cpu.memory.write_u32(0x1008, 0x2007).unwrap();
         cpu.memory.write_u32(0x2000, 0x3007).unwrap();
+        cpu.memory.write_u32(0x2008, 0x5007).unwrap();
         cpu.cr3 = 0x1000;
         cpu.cr0 |= 1 << 31;
 
@@ -24230,9 +24233,26 @@ mod tests {
         cpu.state.eip = 0x0040_1000;
         cpu.state.eax = 0x1234_5678;
         cpu.state.esp = 0x0000_4567;
+        let incoming_base = outgoing_tss + 0x0ff0;
+        let gdt_base = 0x0080_2000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let encode_tss = |base: u32, access: u8| [
+            TaskState16::MIN_LIMIT as u8,
+            (TaskState16::MIN_LIMIT >> 8) as u8,
+            base as u8,
+            (base >> 8) as u8,
+            (base >> 16) as u8,
+            access,
+            0,
+            (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_tss, 0x83));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x81));
+        cpu.memory.write_slice(0x5000, &gdt).unwrap();
         let incoming = TssDescriptor {
             selector: 0x30,
-            base: outgoing_tss + 0x0ff0,
+            base: incoming_base,
             limit: TaskState16::MIN_LIMIT,
             dpl: 0,
             present: true,
@@ -24246,7 +24266,7 @@ mod tests {
         ).unwrap();
         assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
-        assert_eq!(cpu.cr2, incoming.base + TaskState16::MIN_LIMIT);
+        assert_eq!(cpu.cr2, incoming.base + 42);
         assert_eq!(cpu.memory.read_u16(0x3000 + 14).unwrap(), 0x1005);
         assert_eq!(cpu.memory.read_u16(0x3000 + 18).unwrap(), 0x5678);
         assert_eq!(cpu.memory.read_u16(0x3000 + 26).unwrap(), 0x4567);
