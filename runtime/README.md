@@ -206,3 +206,6 @@ A second Phase D regression covers ModR/M/displacement decoding across the 16-bi
 
 
 A third Phase D regression now covers a 0x66-prefixed rel32 branch in a 16-bit CS: the displacement fetch crosses IP=0xffff and the target wraps as a 16-bit IP. The three wrap regressions remain uncompiled/unverified.
+
+
+Latest review: 127 simple plus 7 multiline instruction-offset calculations were routed through the 16-bit-aware helper. Three source-only regressions cover immediate, ModR/M/displacement, and 0x66 rel32 wrap cases. Maximum-length/fault-boundary and control-transfer review remain open; validation has not been run.

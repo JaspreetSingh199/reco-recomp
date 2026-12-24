@@ -570,3 +570,13 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - This specifically guards the distinction between operand size (rel32) and code-segment IP size (16-bit). It remains uncompiled and unexecuted.
 - The 16-bit wrap source change now has targeted regressions for immediate fetch, ModR/M/displacement fetch, and 32-bit near-branch displacement/target wrap. Further review remains necessary for maximum-length boundary cases, faults across the wrap, and non-relative control transfers.
 - Phase C remains 90%, Phase D remains 93%; validation remains deferred at 0%.
+
+
+## 2026-12-24 continuation — 16-bit wrap source review checkpoint
+
+- Reviewed the broad decoder edit after adding the three targeted regressions. The shared helper now covers 127 simple instruction-offset calculations plus 7 multiline instruction-end calculations; the remaining checked additions in the decoder are linear/data/selector address calculations, not instruction IP advancement.
+- The bytewise fetch helper performs a complete segment-limit preflight for every byte before issuing page/memory reads. This is intended to preserve segment-check precedence while allowing wrapped offsets. It remains a source-level design claim pending tests.
+- Targeted source regressions now cover: (a) MOV AX,imm16 beginning at IP=ffff and fetching the immediate at 0000/0001; (b) ModR/M at ffff and displacement at 0000; (c) 0x66-prefixed rel32 displacement crossing the wrap with the target reduced to a 16-bit IP.
+- Still outstanding for this change: review the maximum 15-byte instruction boundary across wrap, fetch faults after the wrap, far/indirect control-transfer return addresses, all instruction handlers whose EIP commit is not a direct cursor expression, and interaction with 16-bit code segment limits below 0xffff.
+- Progress remains **Phase C 90%, Phase D 93%** (source-only estimates). Validation remains **0%** because no formatting, Cargo tests, build, runtime probe, differential verification or CI has been run. The three new regressions are uncompiled and unexecuted.
+- Continue from the current branch head and do not start the deferred validation phase until the user authorizes it.
