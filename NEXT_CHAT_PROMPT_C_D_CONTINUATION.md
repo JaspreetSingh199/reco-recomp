@@ -1980,3 +1980,27 @@ Source inspection explains the last result: the test called public `Cpu::step()`
 Commit `973831da60cc2ea16ea7920465782715e3d2b4fc` changes this test to call `step_inner_unchecked()`, matching the test's intent: inspect the raw instruction fault before exception delivery consumes it. It retains assertions that EAX and SS are unchanged. This is a test-harness correction only; no production code changed.
 
 **Validation pending:** pull and rerun the exact LSS non-present test. Then rerun the four far-pointer tests together. The other three are already confirmed passing from the user's output. Compiler warning count remains 23. No CI, format check, release build, or retail boot was run.
+
+
+## LSS fault-test validation and 16-bit arithmetic fixture audit — 2026-12-25
+
+User pulled through `e1cdd1c` and reran:
+`cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::lss_nonpresent_stack_selector_faults_before_destination_commit" -- --exact`
+Result: **PASS (1/1)**. Combined with the prior output, all four far-pointer tests are now individually confirmed passing:
+- `lss_loads_stack_selector_and_enables_interrupt_shadow`
+- `lss_nonpresent_stack_selector_faults_before_destination_commit`
+- `lfs_and_lgs_load_far_data_pointers`
+- `lfs_and_lgs_load_offset_and_segment_selector`
+
+A new narrow source audit of the historical 581/57 failure log isolated two arithmetic expectation mistakes in 16-bit multiply/divide tests:
+- `operand_override_selects_16_bit_two_operand_imul`: AX=0x1000 times CX=3 is 0x3000, not 0x4000.
+- `operand_override_selects_16_bit_f7_test_not_neg_mul_and_div`: after NOT AX=0xfffc and NEG AX=4, MUL CX=4 produces 16 (not 12); DIV BX=3 then yields quotient 5 and remainder 1 (not quotient 4/remainder 0).
+
+Commit `dd437ae750231f18438c2577d40e770571dc907d` updates only those three arithmetic expectations. No production code changed. These are hand-calculated fixture/assertion corrections; **focused local validation is pending**. Run:
+```fish
+git pull --ff-only origin runtime/v0-bootstrap
+cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::operand_override_selects_16_bit_two_operand_imul" -- --exact
+cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::operand_override_selects_16_bit_f7_test_not_neg_mul_and_div" -- --exact
+```
+
+Do not label the whole operand-size cluster fixed. The historical log has other failures in PUSHF/POPF, register-memory ALU, near CALL/Jcc, divide fault delivery, and code-segment default-size behavior. These need separate source/fixture analysis. The historical 581/57 inventory predates the LSS/far-pointer corrections; no fresh full-suite count exists after those changes. Compiler warnings remain 23 in the latest focused build. No CI, formatting check, release build, or retail boot was run.
