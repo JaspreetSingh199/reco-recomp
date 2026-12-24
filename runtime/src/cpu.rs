@@ -3289,33 +3289,53 @@ impl Cpu {
         let width = if operand_size_16 { 2usize } else { 4usize };
         let old_esp = self.state.esp;
         let old_cpl = self.current_cpl();
-        let base_frame_len = width + 2;
-        let frame = self.read_stack_frame(mapped, self.ss, old_esp, base_frame_len, 2, old_cpl == 3)?;
+        // Protected-mode far-return stack slots use the effective operand
+        // width for both IP and CS. In a 32-bit return, CS occupies a
+        // four-byte slot even though only its low selector word is consumed.
+        let base_frame_len = width * 2;
+        let frame = self.read_stack_frame(
+            mapped, self.ss, old_esp, base_frame_len, width, old_cpl == 3,
+        )?;
         let return_offset = if operand_size_16 {
             u32::from(u16::from_le_bytes([frame[0], frame[1]]))
         } else {
             u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]])
         };
-        let selector_at = width;
-        let selector = u16::from_le_bytes([frame[selector_at], frame[selector_at + 1]]);
+        let selector = u16::from_le_bytes([frame[width], frame[width + 1]]);
+        let error_code = u32::from(selector & 0xfffc);
+        let rpl = (selector & 3) as u8;
+        if rpl < old_cpl {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(error_code),
+                "far return selector RPL is more privileged than current CPL (#GP)",
+            );
+        }
+        let is_outer_return = rpl > old_cpl;
+        if is_outer_return {
+            // RETF checks the entire caller frame (including the immediate
+            // parameter adjustment) before examining the return CS descriptor.
+            let total_len = width
+                .checked_mul(4)
+                .and_then(|n| n.checked_add(usize::from(extra)))
+                .ok_or("far return outer frame length overflow")?;
+            self.check_stack_read_limits(self.ss, old_esp, total_len)?;
+        }
         if selector & 0xfffc == 0 {
             return self.raise_guest_fault(
                 GuestFault::GeneralProtection(0),
                 "far return through null CS selector (#GP(0))",
             );
         }
-        let error_code = u32::from(selector & 0xfffc);
-        let (mut code_descriptor, code_address) = match self.read_selector_descriptor(selector, mapped) {
-            Ok(value) => value,
-            Err(error) => {
-                if self.pending_guest_fault.is_none() {
-                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
+        let (mut code_descriptor, code_address) =
+            match self.read_selector_descriptor(selector, mapped) {
+                Ok(value) => value,
+                Err(error) => {
+                    if self.pending_guest_fault.is_none() {
+                        self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
+                    }
+                    return Err(error);
                 }
-                return Err(error);
-            }
-        };
-        // RETF validates the descriptor class before its present bit:
-        // a non-code selector is #GP even when that descriptor is not present.
+            };
         if !code_descriptor.is_code_or_data() || !code_descriptor.executable() {
             return self.raise_guest_fault(
                 GuestFault::GeneralProtection(error_code),
@@ -3328,54 +3348,53 @@ impl Cpu {
                 "far return target code segment is not present (#NP)",
             );
         }
-        let rpl = (selector & 3) as u8;
         let conforming = code_descriptor.access & 0x04 != 0;
-        let new_cpl = if conforming {
-            // For an interlevel RETF, conforming code may have DPL <= the
-            // return selector RPL. The new CPL is still that RPL.
-            if rpl < old_cpl || code_descriptor.dpl() > rpl {
-                return self.raise_guest_fault(
-                    GuestFault::GeneralProtection(error_code),
-                    "far return conforming code privilege check failed (#GP)",
-                );
-            }
-            rpl
-        } else {
-            if rpl < old_cpl || code_descriptor.dpl() != rpl {
-                return self.raise_guest_fault(
-                    GuestFault::GeneralProtection(error_code),
-                    "far return non-conforming code privilege check failed (#GP)",
-                );
-            }
-            rpl
-        };
+        if (conforming && code_descriptor.dpl() > rpl)
+            || (!conforming && code_descriptor.dpl() != rpl)
+        {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(error_code),
+                "far return code privilege check failed (#GP)",
+            );
+        }
+        let new_cpl = rpl;
         let target_cs = SegmentCache {
             selector: (selector & !3) | u16::from(new_cpl),
             descriptor: code_descriptor,
             valid: true,
         };
-        self.validate_code_offset(target_cs, return_offset)?;
 
-        let outer_stack = if new_cpl > old_cpl {
-            let total_len = width * 2 + 4;
-            let outer_frame = self.read_stack_frame(mapped, self.ss, old_esp, total_len, 2, old_cpl == 3)?;
-            let stack_pointer_at = width + 2;
+        let outer_stack = if is_outer_return {
+            // The saved outer ESP:SS pair follows the caller's parameter
+            // block. RET imm16 skips that block before reading the pair.
+            let stack_pointer_at = width
+                .checked_mul(2)
+                .and_then(|n| n.checked_add(usize::from(extra)))
+                .ok_or("far return outer stack slot offset overflow")?;
+            let saved_stack_esp = Self::adjusted_stack_pointer_for_segment(
+                self.ss,
+                old_esp,
+                i64::try_from(stack_pointer_at)
+                    .map_err(|_| "far return stack slot offset overflow")?,
+            )?;
+            let outer_stack_frame = self.read_stack_frame(
+                mapped, self.ss, saved_stack_esp, width * 2, width, old_cpl == 3,
+            )?;
             let new_esp = if operand_size_16 {
+                // A 16-bit outer return loads SP and preserves ESP[31:16].
                 (old_esp & 0xffff_0000)
                     | u32::from(u16::from_le_bytes([
-                        outer_frame[stack_pointer_at],
-                        outer_frame[stack_pointer_at + 1],
+                        outer_stack_frame[0], outer_stack_frame[1],
                     ]))
             } else {
                 u32::from_le_bytes([
-                    outer_frame[stack_pointer_at],
-                    outer_frame[stack_pointer_at + 1],
-                    outer_frame[stack_pointer_at + 2],
-                    outer_frame[stack_pointer_at + 3],
+                    outer_stack_frame[0], outer_stack_frame[1],
+                    outer_stack_frame[2], outer_stack_frame[3],
                 ])
             };
-            let ss_at = stack_pointer_at + width;
-            let new_ss_selector = u16::from_le_bytes([outer_frame[ss_at], outer_frame[ss_at + 1]]);
+            let new_ss_selector = u16::from_le_bytes([
+                outer_stack_frame[width], outer_stack_frame[width + 1],
+            ]);
             if new_ss_selector & 0xfffc == 0 {
                 return self.raise_guest_fault(
                     GuestFault::GeneralProtection(0),
@@ -3383,15 +3402,16 @@ impl Cpu {
                 );
             }
             let ss_error = u32::from(new_ss_selector & 0xfffc);
-            let (mut stack_descriptor, stack_address) = match self.read_selector_descriptor(new_ss_selector, mapped) {
-                Ok(value) => value,
-                Err(error) => {
-                    if self.pending_guest_fault.is_none() {
-                        self.pending_guest_fault = Some(GuestFault::GeneralProtection(ss_error));
+            let (mut stack_descriptor, stack_address) =
+                match self.read_selector_descriptor(new_ss_selector, mapped) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        if self.pending_guest_fault.is_none() {
+                            self.pending_guest_fault = Some(GuestFault::GeneralProtection(ss_error));
+                        }
+                        return Err(error);
                     }
-                    return Err(error);
-                }
-            };
+                };
             if let Err(error) = validate_stack_segment_type(new_ss_selector, stack_descriptor) {
                 return self.raise_guest_fault(
                     GuestFault::GeneralProtection(ss_error),
@@ -3404,38 +3424,43 @@ impl Cpu {
                     "far return outer SS is not present (#SS)",
                 );
             }
-            if let Err(error) = validate_stack_segment_privilege(new_ss_selector, stack_descriptor, new_cpl) {
+            if let Err(error) = validate_stack_segment_privilege(
+                new_ss_selector, stack_descriptor, new_cpl,
+            ) {
                 return self.raise_guest_fault(
                     GuestFault::GeneralProtection(ss_error),
                     format!("{error} (#GP)"),
                 );
             }
-            self.mark_descriptor_accessed(mapped, stack_address, &mut stack_descriptor)?;
             let stack = SegmentCache {
                 selector: (new_ss_selector & !3) | u16::from(new_cpl),
                 descriptor: stack_descriptor,
                 valid: true,
             };
             let adjusted_esp = Self::adjusted_stack_pointer_for_segment(
-                stack,
-                new_esp,
-                i64::from(extra),
+                stack, new_esp, i64::from(extra),
             )?;
-            Some((adjusted_esp, stack))
+            Some((adjusted_esp, stack, stack_address, stack_descriptor))
         } else {
             None
         };
 
-        self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
-        if let Some((new_esp, stack)) = outer_stack {
+        // The target IP/EIP check follows all outer SS descriptor checks.
+        self.validate_code_offset(target_cs, return_offset)?;
+        if let Some((new_esp, stack, stack_address, mut stack_descriptor)) = outer_stack {
+            self.mark_descriptor_accessed(mapped, stack_address, &mut stack_descriptor)?;
+            let stack = SegmentCache { descriptor: stack_descriptor, ..stack };
+            self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
             self.invalidate_data_segments_for_cpl(new_cpl);
             self.ss = stack;
             self.state.esp = new_esp;
         } else {
+            self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
             self.state.esp = Self::adjusted_stack_pointer_for_segment(
                 self.ss,
                 old_esp,
-                i64::try_from(base_frame_len).map_err(|_| "far return frame length overflow")?
+                i64::try_from(base_frame_len)
+                    .map_err(|_| "far return frame length overflow")?
                     + i64::from(extra),
             )?;
         }
@@ -4392,6 +4417,35 @@ impl Cpu {
     /// avoids paging and memory writes so interrupt delivery can report a stack
     /// segment fault before checking the target EIP, without committing frame
     /// side effects before the target has also passed validation.
+    /// Check an upward-growing stack read range against SS limits without
+    /// touching guest pages. RETF uses this to validate the complete outer
+    /// return frame before descriptor checks, while deferring page faults
+    /// until the individual saved stack slots are actually read.
+    fn check_stack_read_limits(
+        &mut self,
+        stack: SegmentCache,
+        esp: u32,
+        length: usize,
+    ) -> Result<(), String> {
+        let start = Self::stack_offset_for_segment(stack, esp);
+        if stack.descriptor.default_32_bit() {
+            self.check_segment_access(stack, start, length, false, false, true)?;
+            return Ok(());
+        }
+        if length > 0x1_0000 {
+            return self.raise_guest_fault(
+                GuestFault::StackSegment(0),
+                "16-bit guest stack read exceeds one stack address space (#SS)",
+            );
+        }
+        let first_len = length.min(0x1_0000usize - start as usize);
+        self.check_segment_access(stack, start, first_len, false, false, true)?;
+        if first_len < length {
+            self.check_segment_access(stack, 0, length - first_len, false, false, true)?;
+        }
+        Ok(())
+    }
+
     fn check_stack_frame_limits(
         &mut self,
         stack: SegmentCache,
@@ -15597,6 +15651,106 @@ mod tests {
     }
 
     #[test]
+    fn far_return_same_level_32_bit_operand_consumes_full_cs_slot() {
+        let mut mapped = image(&[0xcb]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let old_esp = cpu.state.esp;
+        cpu.memory.write_u32(old_esp, mapped.entrypoint_va).unwrap();
+        cpu.memory.write_u32(old_esp + 4, 0xdead_0008).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+        assert_eq!(cpu.state.esp, old_esp + 8);
+        assert_eq!(cpu.cs.selector, 0x08);
+    }
+
+    #[test]
+    fn far_return_16_bit_outer_immediate_skips_parameters_before_saved_stack_pair() {
+        let mut mapped = image(&[0x66, 0xca, 0x04, 0x00]); // 16-bit RETF 4
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt = 0x7fff_e000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x27 };
+        cpu.memory.write_slice(
+            gdt + 0x18, &[0xff, 0xff, 0, 0, 0x40, 0xfa, 0x00, 0],
+        ).unwrap();
+        cpu.memory.write_slice(
+            gdt + 0x20, &[0xff, 0xff, 0, 0, 0xff, 0xf2, 0x00, 0x7f],
+        ).unwrap();
+
+        let old_esp = cpu.state.esp;
+        cpu.memory.write_u16(old_esp, 0x1000).unwrap();
+        cpu.memory.write_u16(old_esp + 2, 0x1b).unwrap();
+        cpu.memory.write_slice(old_esp + 4, &[0xaa, 0xbb, 0xcc, 0xdd]).unwrap();
+        cpu.memory.write_u16(old_esp + 8, 0xef00).unwrap();
+        cpu.memory.write_u16(old_esp + 10, 0x23).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.current_cpl(), 3);
+        assert_eq!(cpu.cs.selector, 0x1b);
+        assert_eq!(cpu.ss.selector, 0x23);
+        assert_eq!(cpu.state.eip, 0x1000);
+        assert_eq!(cpu.state.esp, 0x7fff_ef04);
+    }
+
+    #[test]
+    fn far_return_same_level_32_bit_operand_consumes_full_cs_slot() {
+        let mut mapped = image(&[0xcb]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let old_esp = cpu.state.esp;
+        cpu.memory.write_u32(old_esp, mapped.entrypoint_va).unwrap();
+        cpu.memory.write_u32(old_esp + 4, 0xdead_0008).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+        assert_eq!(cpu.state.esp, old_esp + 8);
+        assert_eq!(cpu.cs.selector, 0x08);
+    }
+
+    #[test]
+    fn far_return_16_bit_outer_immediate_skips_parameters_before_saved_stack_pair() {
+        let mut mapped = image(&[0x66, 0xca, 0x04, 0x00]); // 16-bit RETF 4
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt = 0x7fff_e000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x27 };
+        cpu.memory.write_slice(
+            gdt + 0x18, &[0xff, 0xff, 0, 0, 0x40, 0xfa, 0x00, 0],
+        ).unwrap();
+        cpu.memory.write_slice(
+            gdt + 0x20, &[0xff, 0xff, 0, 0, 0xff, 0xf2, 0x00, 0x7f],
+        ).unwrap();
+
+        let old_esp = cpu.state.esp;
+        cpu.memory.write_u16(old_esp, 0x1000).unwrap();
+        cpu.memory.write_u16(old_esp + 2, 0x1b).unwrap();
+        cpu.memory.write_slice(old_esp + 4, &[0xaa, 0xbb, 0xcc, 0xdd]).unwrap();
+        cpu.memory.write_u16(old_esp + 8, 0xef00).unwrap();
+        cpu.memory.write_u16(old_esp + 10, 0x23).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.current_cpl(), 3);
+        assert_eq!(cpu.cs.selector, 0x1b);
+        assert_eq!(cpu.ss.selector, 0x23);
+        assert_eq!(cpu.state.eip, 0x1000);
+        assert_eq!(cpu.state.esp, 0x7fff_ef04);
+    }
+
+    #[test]
+    fn far_return_outer_frame_stack_limit_fault_precedes_return_cs_descriptor_fault() {
+        let mut mapped = image(&[0xcb]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x7fff_e000, limit: 0x0f };
+        let old_esp = cpu.state.esp;
+        cpu.ss.descriptor.effective_limit = old_esp + 7;
+        cpu.memory.write_u32(old_esp, mapped.entrypoint_va).unwrap();
+        cpu.memory.write_u32(old_esp + 4, 0xdead_001b).unwrap();
+
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0)));
+        assert_eq!(cpu.state.esp, old_esp);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+    }
+
+    #[test]
     fn far_return_to_outer_conforming_code_uses_return_selector_rpl_as_cpl() {
         let mut mapped = image(&[0xcb]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
@@ -15608,8 +15762,8 @@ mod tests {
         let new_esp = 0x7fff_ef00u32;
         cpu.memory.write_u32(old_esp, mapped.entrypoint_va).unwrap();
         cpu.memory.write_u16(old_esp + 4, 0x1b).unwrap();
-        cpu.memory.write_u32(old_esp + 6, new_esp).unwrap();
-        cpu.memory.write_u16(old_esp + 10, 0x23).unwrap();
+        cpu.memory.write_u32(old_esp + 8, new_esp).unwrap();
+        cpu.memory.write_u16(old_esp + 12, 0x23).unwrap();
 
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.current_cpl(), 3);
@@ -15638,8 +15792,9 @@ mod tests {
         let new_esp = 0x7fff_ef00u32;
         cpu.memory.write_u32(old_esp, mapped.entrypoint_va).unwrap();
         cpu.memory.write_u16(old_esp + 4, 0x1b).unwrap();
-        cpu.memory.write_u32(old_esp + 6, new_esp).unwrap();
-        cpu.memory.write_u16(old_esp + 10, 0x23).unwrap();
+        cpu.memory.write_slice(old_esp + 8, &[0xaa, 0xbb, 0xcc, 0xdd]).unwrap();
+        cpu.memory.write_u32(old_esp + 12, new_esp).unwrap();
+        cpu.memory.write_u16(old_esp + 16, 0x23).unwrap();
 
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.current_cpl(), 3);
@@ -15692,8 +15847,8 @@ mod tests {
         let old_esp = cpu.state.esp;
         cpu.memory.write_u32(old_esp, mapped.entrypoint_va).unwrap();
         cpu.memory.write_u16(old_esp + 4, 0x1b).unwrap();
-        cpu.memory.write_u32(old_esp + 6, 0x7fff_ef00).unwrap();
-        cpu.memory.write_u16(old_esp + 10, 0x23).unwrap();
+        cpu.memory.write_u32(old_esp + 8, 0x7fff_ef00).unwrap();
+        cpu.memory.write_u16(old_esp + 12, 0x23).unwrap();
 
         assert!(cpu.step(&mut mapped).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x20)));
@@ -15714,8 +15869,8 @@ mod tests {
         let old_esp = cpu.state.esp;
         cpu.memory.write_u32(old_esp, mapped.entrypoint_va).unwrap();
         cpu.memory.write_u16(old_esp + 4, 0x1b).unwrap();
-        cpu.memory.write_u32(old_esp + 6, 0x7fff_ef00).unwrap();
-        cpu.memory.write_u16(old_esp + 10, 0x23).unwrap();
+        cpu.memory.write_u32(old_esp + 8, 0x7fff_ef00).unwrap();
+        cpu.memory.write_u16(old_esp + 12, 0x23).unwrap();
 
         assert!(cpu.step(&mut mapped).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x20)));
@@ -15744,8 +15899,8 @@ mod tests {
         let old_eip = cpu.state.eip;
         cpu.memory.write_u32(old_esp, mapped.entrypoint_va).unwrap();
         cpu.memory.write_u16(old_esp + 4, 0x1b).unwrap();
-        cpu.memory.write_u32(old_esp + 6, 0x7fff_ef00).unwrap();
-        cpu.memory.write_u16(old_esp + 10, 0x2b).unwrap();
+        cpu.memory.write_u32(old_esp + 8, 0x7fff_ef00).unwrap();
+        cpu.memory.write_u16(old_esp + 12, 0x2b).unwrap();
 
         assert!(cpu.step(&mut mapped).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x28)));

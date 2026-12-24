@@ -328,3 +328,28 @@ A final source-vs-handoff cross-check caught that the prior commit included the 
 - Evidence: Intel 80386 IRET operation distinguishes 32-bit EFLAGS pop from 16-bit FLAGS pop; Intel manual §12.3.1.2 explicitly notes a 16-bit IRET does not affect RF. References: https://read.seas.harvard.edu/~kohler/class/aosref/i386/IRET.htm and https://pdos.csail.mit.edu/6.828/2018/readings/i386/s12_03.htm.
 - This supersedes the earlier note claiming that 16-bit IRET clears RF. That prior assertion was wrong.
 - Source-only, uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase C remains 90% source-only; Phase D 82% source-only; validation 0%.
+
+
+## 2026-12-24 continuation — RETF operand-sized frame layout and outer-return ordering
+
+- Audited RETF against the 80386 RET operation pseudocode and Table 6-3. Found a structural layout bug independent of the outstanding SS-fault precedence ambiguity:
+  - A 32-bit far-return frame uses an operand-sized (4-byte) slot for CS, although only the low selector word is consumed. The implementation had treated CS as a 2-byte slot, making the same-level stack increment 6 instead of 8 bytes and placing saved outer ESP:SS two bytes too early.
+  - RET imm16 places the saved outer ESP:SS pair after the caller parameter block. The implementation ignored the immediate when locating the pair.
+  - The outer privilege return checks the full frame range (16+N bytes for 32-bit operand size; 8+N for 16-bit) before examining the return CS descriptor. The implementation had validated the CS descriptor and target IP before checking the full outer stack range and SS descriptor.
+- Reworked `execute_far_return`:
+  - Base return frame is now `width * 2` (EIP/IP slot plus operand-sized CS slot).
+  - Same-level ESP adjustment consumes the full operand-sized CS slot.
+  - Added `check_stack_read_limits` to check the complete upward-growing outer frame against SS limits without walking pages or reading unused parameter bytes.
+  - Outer ESP:SS pair offset is now `width * 2 + immediate`; saved ESP/SS slots each use the effective operand width.
+  - 16-bit outer RETF loads SP while preserving ESP[31:16], then applies the immediate adjustment using the destination stack's address-size semantics.
+  - Return IP/EIP limit validation now occurs after outer SS descriptor validation. Accessed-bit writes remain deferred until all descriptor and target-offset checks have succeeded.
+- Updated existing 32-bit outer-return fixtures to place saved ESP at +8 and SS at +12; RETF 4 places the pair at +12 and +16. 16-bit no-immediate layout remains +4/+6.
+- Added source regressions:
+  - `far_return_same_level_32_bit_operand_consumes_full_cs_slot`
+  - `far_return_16_bit_outer_immediate_skips_parameters_before_saved_stack_pair`
+  - `far_return_outer_frame_stack_limit_fault_precedes_return_cs_descriptor_fault`
+  - Existing 32-bit immediate, conforming-code, SS type/presence and context-preservation tests updated to the corrected frame layout.
+- Important unresolved documentation conflict: RET operation pseudocode and Table 6-3 do not state identical SS/CS validation order or identical absent-SS exception labels. This change preserves the existing Table 6-3-based RETF SS behavior (type -> presence/#SS -> privilege) and class -> presence -> privilege for the return CS. Do not silently claim that every simultaneous-invalid RETF precedence case is settled; a dedicated source-hierarchy decision and collision tests are still required.
+- References: Intel 80386 RET operation pseudocode (https://www.ardent-tool.com/CPU/docs/Intel/386/manuals/prref386/RET.htm); §6.3.4.2 and Table 6-3 (https://www.ardent-tool.com/CPU/docs/Intel/386/manuals/prref386/s06_03.htm).
+- Source-only, uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase C remains 90% source-only; Phase D 82% source-only; validation 0%.
+- Next: verify RETF stack-frame/page-fault precedence with controlled page tables; resolve RET opcode pseudocode vs Table 6-3 SS fault-order conflict; then audit descriptor accessed-bit writes and VM86 far-return path.
