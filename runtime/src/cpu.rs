@@ -14081,6 +14081,51 @@ mod tests {
     }
 
     #[test]
+    fn gdt_second_dword_fetch_fault_preserves_existing_segment_cache() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
+        cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+        for page in [0u32, 1, 2, 3, 4, 5, 7] {
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
+        }
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        // Selector 0x10 resolves to 0x5ffc: its low dword is on
+        // mapped page 5, while its high dword begins on absent page 6.
+        cpu.gdtr = DescriptorTableRegister { base: 0x5ff4, limit: 0x17 };
+        let old_ds = cpu.ds;
+        assert!(cpu.load_segment(3, 0x10, &mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, 0x6000);
+        assert_eq!(cpu.ds, old_ds);
+    }
+
+    #[test]
+    fn gdt_accessed_bit_write_fault_preserves_existing_segment_cache() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
+        cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+        for page in 0u32..8 {
+            let permissions = if page == 5 { 0x5 } else { 0x7 };
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | permissions).unwrap();
+        }
+        // Readable, supervisor read-only GDT page; CR0.WP makes the
+        // descriptor accessed-bit update fault rather than silently succeed.
+        cpu.memory.write_slice(0x5008, &[0xff,0xff,0,0,0,0x92,0xcf,0]).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= (1 << 31) | (1 << 16);
+        cpu.gdtr = DescriptorTableRegister { base: 0x5000, limit: 0x17 };
+        let old_ds = cpu.ds;
+        assert!(cpu.load_segment(3, 0x10, &mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b011)));
+        assert_eq!(cpu.cr2, 0x500d);
+        assert_eq!(cpu.ds, old_ds);
+        assert_eq!(cpu.memory.read_u8(0x500d).unwrap(), 0x92);
+    }
+
+    #[test]
     fn mov_ds_from_gdt_selector_loads_descriptor_cache() {
         let mut mapped = image(&[0x8e, 0xd8]); // mov ds,ax
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
