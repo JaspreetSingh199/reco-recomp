@@ -16224,6 +16224,112 @@ mod tests {
     }
 
     #[test]
+    fn same_privilege_interrupt_frame_page_fault_preflights_cross_page_write() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
+        cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+        // The frame begins on mapped page 5 and crosses into absent page 6.
+        for page in [0u32, 1, 2, 3, 4, 5, 7] {
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: 0x3000, limit: 0x17 };
+        cpu.idtr = DescriptorTableRegister { base: 0x5000, limit: 3 * 8 + 7 };
+        // Leave the accessed bit clear so its earlier commit is observable.
+        cpu.memory.write_slice(0x3008, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        let target = 0x4100u32;
+        cpu.memory.write_slice(0x5018, &[
+            target as u8, (target >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (target >> 16) as u8, (target >> 24) as u8,
+        ]).unwrap();
+        cpu.memory.write_u32(0x5ffc, 0x1357_9bdf).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0x9a,0xcf,0]),
+            valid: true,
+        };
+        cpu.ss = SegmentCache {
+            selector: 0x10,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0x92,0xcf,0]),
+            valid: true,
+        };
+        cpu.cs_base = 0;
+        cpu.state.eip = 0x4000;
+        cpu.state.esp = 0x6008;
+        cpu.state.eflags = 0x202;
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        let before = (cpu.cs, cpu.ss, cpu.state.eip, cpu.state.esp, cpu.state.eflags);
+
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, 0x4001, false, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, 0x6000);
+        assert_eq!((cpu.cs, cpu.ss, cpu.state.eip, cpu.state.esp, cpu.state.eflags), before);
+        assert_eq!(cpu.memory.read_u32(0x5ffc).unwrap(), 0x1357_9bdf);
+        // The target code descriptor's accessed bit is committed before the
+        // destination frame write is attempted.
+        assert_eq!(cpu.memory.read_u8(0x300d).unwrap(), 0x9b);
+    }
+
+    #[test]
+    fn privilege_transition_interrupt_frame_page_fault_preserves_old_context() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
+        cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+        // The ring-0 frame starts on mapped page 5 and crosses into absent page 6.
+        for page in [0u32, 1, 2, 3, 4, 5, 7] {
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: 0x3000, limit: 0x27 };
+        cpu.idtr = DescriptorTableRegister { base: 0x5000, limit: 3 * 8 + 7 };
+        cpu.memory.write_slice(0x3008, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x3010, &[0xff,0xff,0,0,0,0x92,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x3018, &[0xff,0xff,0,0,0,0xfa,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x3020, &[0xff,0xff,0,0,0,0xf2,0xcf,0]).unwrap();
+        let target = 0x4100u32;
+        cpu.memory.write_slice(0x5018, &[
+            target as u8, (target >> 8) as u8, 0x08, 0, 0, 0x8e,
+            (target >> 16) as u8, (target >> 24) as u8,
+        ]).unwrap();
+        // ESP0 is 0x6008, so the 20-byte privilege frame crosses 0x6000.
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: 0x4f00, limit: 0x67,
+            kind: TssDescriptorKind::Busy32, valid: true,
+        };
+        cpu.memory.write_u32(0x4f04, 0x6008).unwrap();
+        cpu.memory.write_slice(0x4f08, &0x10u16.to_le_bytes()).unwrap();
+        cpu.memory.write_u32(0x5ff4, 0x2468_ace0).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x1b,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xfa,0xcf,0]),
+            valid: true,
+        };
+        cpu.ss = SegmentCache {
+            selector: 0x23,
+            descriptor: SegmentDescriptor::decode([0xff,0xff,0,0,0,0xf2,0xcf,0]),
+            valid: true,
+        };
+        cpu.cs_base = 0;
+        cpu.state.eip = 0x4000;
+        cpu.state.esp = 0x7ff0;
+        cpu.state.eflags = 0x202;
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        let before = (cpu.cs, cpu.ss, cpu.state.eip, cpu.state.esp, cpu.state.eflags);
+
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, 0x4001, false, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, 0x6000);
+        assert_eq!((cpu.cs, cpu.ss, cpu.state.eip, cpu.state.esp, cpu.state.eflags), before);
+        assert_eq!(cpu.memory.read_u32(0x5ff4).unwrap(), 0x2468_ace0);
+        // Descriptor accessed bits are earlier architectural commits; the
+        // privilege transition and frame itself have not committed.
+        assert_eq!(cpu.memory.read_u8(0x3015).unwrap(), 0x93);
+        assert_eq!(cpu.memory.read_u8(0x300d).unwrap(), 0x9b);
+    }
+
+    #[test]
     fn ring3_interrupt_gate_switches_to_tss_ring0_stack_atomically() {
         let mut mapped = image(&[0xcc, 0x90, 0xcf]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
