@@ -67,3 +67,6 @@ Archive: `20261224-171104.tar.gz`
 ## Important file-integrity note
 
 The previous root `NEXT_CHAT_PROMPT.md` content began with Rust source and was approximately 1.36 MB, not Markdown. This commit replaces that malformed root entry point with this concise handoff. Detailed C/D history remains in the continuation documents and runtime README.
+
+
+The repository validation runner `recoil-validation.fish` now defaults to four focused provider-boundary regressions before broad checks: the new tail-jump memset test, existing indirect IAT JMP/controlfp, indirect IAT CALL/cdecl, and stdcall cleanup. Use `fish ./recoil-validation.fish` from repo root; it writes timestamped logs under `recoil-validation-logs/`. Commit `36c8b873b14dfd81b963c917473bb952ecdf90bd`.
