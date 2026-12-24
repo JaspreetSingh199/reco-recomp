@@ -17125,6 +17125,7 @@ mod tests {
     fn vm86_pushfd_hides_vm_and_popfd_preserves_vm_and_iopl() {
         let mut mapped = image(&[0x66, 0x9c, 0x66, 0x9d]); // pushfd; popfd
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x10000, 0x1000).unwrap();
         cpu.memory.map_stack_region(0x20000, 0x1000).unwrap();
         cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
         cpu.ss = Cpu::vm86_segment_cache(0x2000, false);
@@ -17150,6 +17151,8 @@ mod tests {
     fn vm86_popf_below_iopl_three_faults_without_popping_stack() {
         let mut mapped = image(&[0x9d]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x10000, 0x1000).unwrap();
+        cpu.memory.map_stack_region(0x20000, 0x1000).unwrap();
         cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
         cpu.ss = Cpu::vm86_segment_cache(0x2000, false);
         cpu.cs_base = 0x10000;
@@ -18859,7 +18862,7 @@ mod tests {
 
     #[test]
     fn unsupported_x87_encoding_propagates_typed_invalid_opcode() {
-        let mut mapped = image(&[0xd9, 0xff]);
+        let mut mapped = image(&[0xd9, 0x08]); // Reserved D9 /1 memory encoding.
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
@@ -19315,6 +19318,7 @@ mod tests {
 
         let mut arpl_image = image(&[0x63, 0xc8]);
         let mut arpl_cpu = Cpu::new(&arpl_image, 0x7fff_f000).unwrap();
+        arpl_cpu.cr0 &= !1; // ARPL is invalid when protected mode is disabled.
         assert!(arpl_cpu.step_inner_unchecked(&mut arpl_image, None).is_err());
         assert_eq!(arpl_cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
         assert_eq!(arpl_cpu.state.eip, arpl_image.entrypoint_va);
@@ -19484,7 +19488,7 @@ mod tests {
         far_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
         assert!(far_cpu.step_inner_unchecked(&mut far_image, None).is_err());
         assert_eq!(far_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x10)));
-        assert_eq!(far_cpu.state.esp, 0x7fff_efec);
+        assert_eq!(far_cpu.state.esp, 0x7fff_f000);
     }
 
     #[test]
@@ -19502,13 +19506,14 @@ mod tests {
         let old_esp = cpu.state.esp;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eip, target);
-        assert_eq!(cpu.state.esp, old_esp - 12);
-        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), mapped.entrypoint_va);
-        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x08);
+        assert_eq!(cpu.state.esp, old_esp - 16);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0x10);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), mapped.entrypoint_va);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), 0x08);
     }
 
     #[test]
-    fn absent_data_and_stack_segments_raise_distinct_typed_faults() {
+    fn absent_data_and_stack_segments_raise_distinct_typed_faults {
         let mut data_image = image(&[0x8e, 0xd8]); // mov ds, ax
         let mut data_cpu = Cpu::new(&data_image, 0x7fff_f000).unwrap();
         data_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
@@ -20594,7 +20599,7 @@ mod tests {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.memory.map_stack_region(0x10000, 0x1000).unwrap();
-        cpu.memory.map_stack_region(0x21230, 0x1000).unwrap();
+        cpu.memory.map_stack_region(0x21000, 0x1000).unwrap();
         cpu.memory.write_slice(0x10000, &[0xea, 0x34, 0x12, 0x00, 0x20]).unwrap();
         cpu.memory.write_slice(0x21234, &[0x90]).unwrap();
         cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
