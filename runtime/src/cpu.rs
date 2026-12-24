@@ -23086,7 +23086,7 @@ mod tests {
         cpu.ldtr.selector = 0x38;
         cpu.save_current_task_state(&mut mapped).unwrap();
         let saved = TaskState32::from_slice(cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap()).unwrap();
-        assert_eq!(saved.u32_at(28).unwrap(), 0x1234_5000);
+        assert_eq!(saved.u32_at(28).unwrap(), 0xa5a5_a5a5); // CR3 is static in the outgoing TSS.
         assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1234);
         assert_eq!(saved.u32_at(36).unwrap(), 0x0000_0246);
         assert_eq!(saved.u32_at(40).unwrap(), 0x1111_1111);
