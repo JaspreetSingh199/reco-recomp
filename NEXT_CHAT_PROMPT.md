@@ -10826,3 +10826,19 @@ Guardrails: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/for
 - C remains open: task-gate-specific backlink/BUSY metadata fault injection, first/second descriptor dword and accessed-bit write cases across segment-load paths, frame read/write fault ordering, VM86 boundaries, and an independent 80386 review remain.
 - No Cargo formatting, tests, build, differential verification, CI, or retail probe was run. All new and previously deferred regressions remain uncompiled/unverified.
 - Progress remains C **90% source-only**, D **93% source-only**, validation **0%**, differential verification not started, retail gameplay not demonstrated. These are not correctness claims.
+
+
+## 2026-12-24 — Phase C/D fault-order and shift-boundary continuation
+
+- Phase C added two focused regressions:
+  - `task_gate_backlink_write_fault_preserves_outgoing_save_before_tr_commit`: exercises the `TaskSwitchReason::Interrupt` metadata path used by IDT task gates. The outgoing TSS save is committed; the read-only incoming TSS backlink write faults with #PF(3); incoming BUSY, TR and CR0.TS remain uncommitted.
+  - `segment_load_second_descriptor_dword_page_fault_preserves_cache`: selector descriptor low dword is mapped and high dword faults on the next page. It checks #PF(0), CR2 and unchanged DS cache.
+- Phase D added `shift_counts_at_operand_width_boundary_preserve_width_and_update_result_flags`, covering 8-bit SHL by operand width and SAR by a count larger than operand width, including upper-EAX preservation and the interpreter's deterministic AF-preservation policy for architecturally undefined AF.
+- Commits:
+  - `912b7863505aa6837b10e46be235120244b48ccc` — task-gate interrupt-reason backlink fault ordering.
+  - `74324e62d665cbcf4c60906c9766e21d8700f88d` — segment-load split descriptor fetch fault.
+  - `e1ccab0b40b63b62f261bdef54f58aa611efdad9` — shift count boundary vectors.
+- These are source-level regressions, not validation. No Cargo fmt/test/build, CI, differential runner or retail probe was run.
+- Remaining C closure work: actual IDT task-gate end-to-end fault injection (not only the shared Interrupt task-switch metadata path), first-dword descriptor faults and accessed-bit writes across each selector-load family, task-gate BUSY-bit write failure, frame read/write partial-commit audit, VM86 edge cases, and independent 80386 review.
+- Remaining D closure work: 16-bit CS:IP wrap/fetch precedence, systematic flag/undefined-flag and memory-fault commit matrices across opcode families, legal-prefix audit beyond current tested cases, and the major true extended80 FPU representation/arithmetic/rounding/exception workstream. Do not treat the existing f64-backed FPU plus extended80 load/store conversion as complete x87 support.
+- Estimates remain C 90% source-only, D 93% source-only, validation 0%. No estimate increase is justified by unrun tests.
