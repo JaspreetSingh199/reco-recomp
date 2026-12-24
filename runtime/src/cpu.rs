@@ -5378,14 +5378,11 @@ impl Cpu {
             fallthrough_return
         };
         self.validate_executable_va(mapped, return_address)?;
-        let argument_base = if is_tail_jump {
-            self.state
-                .esp
-                .checked_add(4)
-                .ok_or("call argument base overflow")?
-        } else {
-            self.state.esp
-        };
+        // A tail-jump import thunk inherits the caller's return address.
+        // Pop it above, so ESP now points directly at argument 0. A normal
+        // indirect CALL has not pushed its return address yet, so ESP also
+        // points directly at argument 0 in that path.
+        let argument_base = self.state.esp;
         let mut arguments = Vec::with_capacity(argument_count);
         for index in 0..argument_count {
             let offset = u32::try_from(index)
@@ -5431,12 +5428,10 @@ impl Cpu {
                     )
                 })?
         };
+        // For a tail-jump thunk the return address was already popped above.
+        // Do not pop it a second time: cdecl leaves arguments for the caller,
+        // while stdcall removes only its declared argument bytes.
         let mut cleanup_bytes = 0u32;
-        if is_tail_jump {
-            cleanup_bytes = cleanup_bytes
-                .checked_add(4)
-                .ok_or("provider return cleanup overflow")?;
-        }
         if callee_pops_arguments {
             let argument_bytes = u32::try_from(argument_count)
                 .ok()
@@ -13500,6 +13495,42 @@ mod tests {
         assert_eq!(cpu.state.eax, 0x0009_001f);
         assert_eq!(crt.fp_control_word, 0x0009_001f);
         assert_eq!(cpu.instructions_executed, 1);
+    }
+
+    #[test]
+    fn indirect_iat_tail_jump_memset_reads_arguments_and_preserves_cdecl_stack() {
+        let mut mapped = dispatch_image(0x7ffe_0060);
+        // FF 25 disp32: a conventional import thunk tail-jumps through the IAT.
+        mapped.bytes[0x1001] = 0x25;
+        let mut registry = GuestCallRegistry::new();
+        super::super::dispatch::register_bootstrap_crt(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "MSVCRT.dll",
+            super::super::compat::ImportSymbol::Name("memset".into()),
+        );
+        let slots = BTreeMap::from([(0x0040_2000, identity)]);
+        let mut crt = CrtState::default();
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let destination = 0x7fff_ee00u32;
+        cpu.memory.write_slice(destination, &[0; 4]).unwrap();
+
+        // cdecl pushes right-to-left, then CALL pushes the return address.
+        cpu.push(4).unwrap();
+        cpu.push(0xa5).unwrap();
+        cpu.push(destination).unwrap();
+        cpu.push(0x0040_1006).unwrap();
+        let entry_esp = cpu.state.esp;
+
+        assert_eq!(
+            cpu.run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
+                .unwrap(),
+            StopReason::StepLimit
+        );
+        assert_eq!(cpu.state.eip, 0x0040_1006);
+        // The thunk consumed only the return address. The cdecl caller owns args.
+        assert_eq!(cpu.state.esp, entry_esp + 4);
+        assert_eq!(cpu.memory.read_slice(destination, 4).unwrap(), &[0xa5; 4]);
+        assert_eq!(cpu.state.eax, destination);
     }
 
     #[test]
