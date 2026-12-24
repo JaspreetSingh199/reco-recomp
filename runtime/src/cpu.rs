@@ -13275,11 +13275,14 @@ mod tests {
         assert_eq!(cpu.state.eip, 0x0040_1000);
 
         // Signed dividend +32768 cannot fit in a signed 16-bit quotient.
+        // The unsigned DIV fault leaves EIP on the first instruction. Advance
+        // to the following IDIV explicitly before checking signed overflow.
         cpu.state.edx = 0;
         cpu.state.eax = 0x0000_8000;
+        cpu.state.eip = 0x0040_1003;
         let signed_error = cpu.step_inner_unchecked(&mut mapped, None).unwrap_err();
         assert!(signed_error.contains("signed divide overflow"));
-        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.state.eip, 0x0040_1003);
     }
 
     #[test]
