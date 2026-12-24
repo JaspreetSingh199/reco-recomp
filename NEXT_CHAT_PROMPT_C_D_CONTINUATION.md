@@ -355,3 +355,14 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - The exhaustive class-pair matrix now derives its expected result from the corrected classification.
 - This is a source-level correction only. No Cargo formatting, tests, build, runtime probe, differential test or CI was run. The changes remain uncompiled and unverified.
 - Audit remains open: continue checking architectural fault ordering, gate/selector validation, task-switch boundaries, saved return EIP, stack wrapping, and paging semantics before deciding whether Phase C is ready for deferred testing.
+
+
+## 2026-12-24 — Independent 80386 architectural review: incoming TSS page-fault context
+
+- Cross-checked task-switch ordering against Intel 80386 Programmer's Reference Manual §7.5 and §9.8.14.1.
+- Found that `check_incoming_task_tss_readability` probed the incoming TSS before TR/BUSY/TS commit. This was architecturally wrong: the descriptor's present bit and minimum limit are checked before the outgoing save, but reads of the incoming TSS and its LDT occur during incoming-state loading after the task switch commit. Intel specifies that page faults from those incoming TSS/LDT reads occur in the new task context.
+- Removed the pre-commit TSS memory probe. Kept descriptor presence/limit validation in task-switch preparation and retained ordered incoming-field reads after metadata commit.
+- Replaced the old pre-commit page-fault regression with `incoming_tss_page_fault_occurs_after_switch_commit_in_new_task_context`. It maps the incoming TSS prefix but leaves the ESI field's page absent, then checks outgoing TSS save, incoming backlink/BUSY/TR/TS commit, #PF/CR2, and partially loaded incoming EIP/GPR state.
+- Removed the standalone probe-only 16-bit test because it exercised the deleted implementation helper rather than architectural task-switch behavior; the 16-bit TSS minimum limit remains enforced by task-switch preparation.
+- Source-only correction and regression; no Cargo fmt/test/build, runtime probe, differential verification or CI was run. The change remains uncompiled and unverified.
+- Architectural review remains open; next inspect selector validation and task-switch error classes/order, then gate and exception return-address semantics.

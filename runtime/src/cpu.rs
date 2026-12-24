@@ -1645,40 +1645,6 @@ impl Cpu {
         Ok((esp, ss))
     }
 
-    /// Probe the first dynamic field and final byte of an incoming 16-bit
-    /// or 32-bit TSS after the outgoing save but before the TR/BUSY commit
-    /// point. For a 32-bit TSS the first probe is the CR3 field.
-    fn check_incoming_task_tss_readability(
-        &mut self,
-        mapped: &mut MappedImage,
-        descriptor: TssDescriptor,
-    ) -> Result<(), String> {
-        let selector_error = u32::from(descriptor.selector & 0xfffc);
-        let (first_offset, last_offset) = match descriptor.kind {
-            TssDescriptorKind::Available16 | TssDescriptorKind::Busy16 =>
-                (14u32, TaskState16::MIN_LIMIT),
-            TssDescriptorKind::Available32 | TssDescriptorKind::Busy32 =>
-                (28u32, (TaskState32::BYTE_LEN - 1) as u32),
-        };
-        let first = descriptor.base.checked_add(first_offset).ok_or_else(|| {
-            self.pending_guest_fault = Some(GuestFault::InvalidTss(selector_error));
-            "incoming TSS first dynamic field address overflows (#TS)".to_string()
-        })?;
-        let last = descriptor.base.checked_add(last_offset).ok_or_else(|| {
-            self.pending_guest_fault = Some(GuestFault::InvalidTss(selector_error));
-            "incoming TSS last-byte address overflows (#TS)".to_string()
-        })?;
-        for address in [first, last] {
-            if let Err(error) = self.read_linear_bytes_for_access(mapped, address, 1, false, false) {
-                if self.pending_guest_fault.is_none() {
-                    self.pending_guest_fault = Some(GuestFault::InvalidTss(selector_error));
-                }
-                return Err(error);
-            }
-        }
-        Ok(())
-    }
-
     /// Read incoming dynamic TSS fields after metadata commit, applying each
     /// successful register/selector load immediately. A later field fault is
     /// delivered in the partially loaded incoming task context.
@@ -2517,10 +2483,10 @@ impl Cpu {
         plan: &TaskSwitchPlan,
     ) -> Result<(), String> {
         self.commit_outgoing_task_state(mapped, plan)?;
-        // The 80386 saves the outgoing task before checking incoming TSS
-        // readability. A fault here leaves that TSS save visible but has not
-        // yet changed BUSY state, TR, or CR0.TS.
-        self.check_incoming_task_tss_readability(mapped, plan.incoming_descriptor)?;
+        // Descriptor presence and the architectural TSS limit were checked
+        // while preparing the switch. Do not probe incoming TSS memory here:
+        // reads of the incoming TSS and its LDT happen after TR/BUSY/TS commit,
+        // so their page faults belong to the incoming task context.
         let effects = plan.reason.effects();
         if effects.incoming_busy == super::task::BusyBitEffect::Set {
             self.preflight_tss_descriptor_busy_write(\n                mapped, plan.incoming_descriptor.selector, plan.incoming_descriptor.kind,\n            )?;
@@ -20988,51 +20954,77 @@ mod tests {
     }
 
     #[test]
-    fn incoming_tss_page_fault_occurs_after_outgoing_save_but_before_switch_commit() {
+    fn incoming_tss_page_fault_occurs_after_switch_commit_in_new_task_context() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
-        // Map only the first page of the incoming TSS's two-page span.
-        cpu.memory.write_u32(0x1008, 0x2007).unwrap(); // PDE for 0x0080_0000
-        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // first TSS page
+        cpu.memory.map_stack_region(0x1000, 0x5000).unwrap();
+
+        // Map the outgoing/incoming TSS page and the GDT page. The next page,
+        // containing the incoming TSS ESI field, is deliberately absent.
+        cpu.memory.write_u32(0x1008, 0x2007).unwrap();
+        cpu.memory.write_u32(0x2000, 0x3007).unwrap();
+        cpu.memory.write_u32(0x2008, 0x5007).unwrap();
         cpu.cr3 = 0x1000;
         cpu.cr0 |= 1 << 31;
 
-        let outgoing_tss = 0x0080_0000;
+        let outgoing_base = 0x0080_0000;
+        let incoming_base = outgoing_base + 0x0fc0;
+        let gdt_base = 0x0080_2000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
+        let encode_tss = |base: u32, access: u8| [
+            0x67, 0, base as u8, (base >> 8) as u8, (base >> 16) as u8,
+            access, 0, (base >> 24) as u8,
+        ];
+        let mut gdt = [0u8; 0x38];
+        gdt[0x28..0x30].copy_from_slice(&encode_tss(outgoing_base, 0x8b));
+        gdt[0x30..0x38].copy_from_slice(&encode_tss(incoming_base, 0x89));
+        cpu.memory.write_slice(0x5000, &gdt).unwrap();
+
         cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
+        let mut incoming_image = [0u8; 64];
+        for (offset, value) in [
+            (32usize, 0x0040_2000u32),
+            (36, 0x0000_0202),
+            (40, 0xaaaa_0001),
+            (44, 0xbbbb_0002),
+            (48, 0xcccc_0003),
+            (52, 0xdddd_0004),
+            (56, 0x0080_0f00),
+            (60, 0xeeee_0005),
+        ] {
+            incoming_image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        // The incoming TSS base translates to physical 0x3fc0.
+        cpu.memory.write_slice(0x3fc0, &incoming_image).unwrap();
+
         cpu.tr = TaskRegister {
-            selector: 0x28, base: outgoing_tss, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true,
+            selector: 0x28, base: outgoing_base, limit: 0x67,
+            kind: TssDescriptorKind::Busy32, valid: true,
         };
         cpu.state.eip = 0x0040_1000;
         cpu.state.eax = 0x1234_5678;
-        let before = cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap().to_vec();
-        let incoming = TssDescriptor {
-            selector: 0x30,
-            base: outgoing_tss + 0x0fc0,
-            limit: 0x67,
-            dpl: 0,
-            present: true,
-            kind: TssDescriptorKind::Available32,
-        };
-        let old_state = cpu.state;
-        let old_cr0 = cpu.cr0;
-        let old_tr = cpu.tr;
-
+        cpu.state.esi = 0x5555_6666;
+        let incoming = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
         let plan = cpu.prepare_task_switch(
             &mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005,
         ).unwrap();
-        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.cr0 & (1 << 3), 1 << 3);
+        assert_eq!(cpu.memory.read_u16(0x3fc0).unwrap(), 0x28);
+        assert_eq!(cpu.memory.read_slice(0x5035, 1).unwrap(), &[0x8b]);
+        assert_eq!(cpu.memory.read_u32(0x3020).unwrap(), 0x0040_1005);
+
+        assert!(cpu.load_incoming_task_state(&mut mapped, &plan).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
-        assert_eq!(cpu.cr2, incoming.base + (TaskState32::BYTE_LEN as u32 - 1));
-        let saved = TaskState32::from_slice(
-            cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(),
-        ).unwrap();
-        assert_ne!(cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(), before);
-        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1005);
-        assert_eq!(saved.u32_at(40).unwrap(), 0x1234_5678);
-        assert_eq!(cpu.state, old_state);
-        assert_eq!(cpu.cr0, old_cr0);
-        assert_eq!(cpu.tr, old_tr);
+        assert_eq!(cpu.cr2, incoming_base + 64);
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.cr0 & (1 << 3), 1 << 3);
+        assert_eq!(cpu.state.eip, 0x0040_2000);
+        assert_eq!(cpu.state.eax, 0xaaaa_0001);
+        assert_eq!(cpu.state.ebp, 0xeeee_0005);
+        assert_eq!(cpu.state.esi, 0x5555_6666);
     }
 
     #[test]
@@ -21380,27 +21372,6 @@ mod tests {
         );
         assert_eq!(cpu.tr.selector, 0x28);
         assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy32);
-    }
-
-    #[test]
-    fn incoming_16_bit_tss_accepts_exact_minimum_inclusive_limit() {
-        let mut mapped = image(&[0x90]);
-        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        let tss_base = 0x7100_0000;
-        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
-        cpu.memory.write_slice(tss_base, &[0; TaskState16::BYTE_LEN]).unwrap();
-        let descriptor = TssDescriptor {
-            selector: 0x30,
-            base: tss_base,
-            limit: (TaskState16::BYTE_LEN - 1) as u32,
-            dpl: 0,
-            present: true,
-            kind: TssDescriptorKind::Available16,
-        };
-
-        assert_eq!(descriptor.limit, 0x2b);
-        assert!(cpu.check_incoming_task_tss_readability(&mut mapped, descriptor).is_ok());
-        assert_eq!(cpu.pending_guest_fault, None);
     }
 
     #[test]
@@ -26244,54 +26215,6 @@ mod tests {
     }
 
     #[test]
-    fn incoming_tss_page_fault_occurs_after_outgoing_save_but_before_switch_commit() {
-        let mut mapped = image(&[0x90]);
-        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
-        // Map only the first page of the incoming TSS's two-page span.
-        cpu.memory.write_u32(0x1008, 0x2007).unwrap(); // PDE for 0x0080_0000
-        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // first TSS page
-        cpu.cr3 = 0x1000;
-        cpu.cr0 |= 1 << 31;
-
-        let outgoing_tss = 0x0080_0000;
-        cpu.memory.write_slice(0x3000, &[0xa5; TaskState32::BYTE_LEN]).unwrap();
-        cpu.tr = TaskRegister {
-            selector: 0x28, base: outgoing_tss, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true,
-        };
-        cpu.state.eip = 0x0040_1000;
-        cpu.state.eax = 0x1234_5678;
-        let before = cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap().to_vec();
-        let incoming = TssDescriptor {
-            selector: 0x30,
-            base: outgoing_tss + 0x0fc0,
-            limit: 0x67,
-            dpl: 0,
-            present: true,
-            kind: TssDescriptorKind::Available32,
-        };
-        let old_state = cpu.state;
-        let old_cr0 = cpu.cr0;
-        let old_tr = cpu.tr;
-
-        let plan = cpu.prepare_task_switch(
-            &mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005,
-        ).unwrap();
-        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
-        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
-        assert_eq!(cpu.cr2, incoming.base + (TaskState32::BYTE_LEN as u32 - 1));
-        let saved = TaskState32::from_slice(
-            cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(),
-        ).unwrap();
-        assert_ne!(cpu.memory.read_slice(0x3000, TaskState32::BYTE_LEN).unwrap(), before);
-        assert_eq!(saved.u32_at(32).unwrap(), 0x0040_1005);
-        assert_eq!(saved.u32_at(40).unwrap(), 0x1234_5678);
-        assert_eq!(cpu.state, old_state);
-        assert_eq!(cpu.cr0, old_cr0);
-        assert_eq!(cpu.tr, old_tr);
-    }
-
-    #[test]
     fn incoming_tss_descriptor_write_fault_precedes_backlink_and_tr_commit() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
@@ -26447,27 +26370,6 @@ mod tests {
         );
         assert_eq!(cpu.tr.selector, 0x28);
         assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy32);
-    }
-
-    #[test]
-    fn incoming_16_bit_tss_accepts_exact_minimum_inclusive_limit() {
-        let mut mapped = image(&[0x90]);
-        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        let tss_base = 0x7100_0000;
-        cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
-        cpu.memory.write_slice(tss_base, &[0; TaskState16::BYTE_LEN]).unwrap();
-        let descriptor = TssDescriptor {
-            selector: 0x30,
-            base: tss_base,
-            limit: (TaskState16::BYTE_LEN - 1) as u32,
-            dpl: 0,
-            present: true,
-            kind: TssDescriptorKind::Available16,
-        };
-
-        assert_eq!(descriptor.limit, 0x2b);
-        assert!(cpu.check_incoming_task_tss_readability(&mut mapped, descriptor).is_ok());
-        assert_eq!(cpu.pending_guest_fault, None);
     }
 
     #[test]
