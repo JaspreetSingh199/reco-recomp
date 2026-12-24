@@ -16554,7 +16554,7 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.ecx = 0x1b; // RPL3, descriptor DPL0
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x27 };
-        cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x91, 0xcf, 0]); // read-only data
+        cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x91, 0xcf, 0]).unwrap(); // read-only data
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
         cpu.state.ecx = 0x18;
@@ -16596,7 +16596,7 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eip, target);
         assert_eq!(cpu.state.esp, old_esp - 12);
-        assert_eq!(cpu.memory.read_u32(old_esp - 4).unwrap(), fault_eip);
+        assert_eq!(cpu.memory.read_u32(old_esp - 12).unwrap(), fault_eip);
     }
 
     #[test]
@@ -16615,8 +16615,8 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eip, target);
         assert_eq!(cpu.state.esp, old_esp - 16);
-        assert_eq!(cpu.memory.read_u32(old_esp - 4).unwrap(), 0); // #GP(0)
-        assert_eq!(cpu.memory.read_u32(old_esp - 8).unwrap(), fault_eip);
+        assert_eq!(cpu.memory.read_u32(old_esp - 16).unwrap(), 0); // #GP(0)
+        assert_eq!(cpu.memory.read_u32(old_esp - 12).unwrap(), fault_eip);
     }
 
     #[test]
@@ -16638,7 +16638,7 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eip, target);
         assert_eq!(cpu.state.esp, old_esp - 12);
-        assert_eq!(cpu.memory.read_u32(old_esp - 4).unwrap(), fault_eip);
+        assert_eq!(cpu.memory.read_u32(old_esp - 12).unwrap(), fault_eip);
     }
 
     #[test]
