@@ -6963,13 +6963,14 @@ impl Cpu {
                 };
                 let (_, flags) = Self::compute_alu(4, lhs, immediate, bits, false);
                 self.apply_flags(flags);
-                self.state.eip = next
-                    .checked_add(match bits {
+                self.state.eip = self.advance_code_offset(
+                    next,
+                    match bits {
                         8 => 1,
                         16 => 2,
                         _ => 4,
-                    })
-                    .ok_or("EIP overflow")?;
+                    },
+                )?;
             }
             0xa0 => {
                 let address = self.fetch_u32(mapped, next)?;
@@ -7165,9 +7166,7 @@ impl Cpu {
                         };
                         let (_, flags) = Self::compute_alu(4, lhs, immediate, width, false);
                         self.apply_flags(flags);
-                        self.state.eip = end
-                            .checked_add(immediate_size)
-                            .ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(end, immediate_size)?;
                     }
                     2 => {
                         // NOT does not modify flags.
@@ -9104,9 +9103,7 @@ impl Cpu {
                         if rm.reg_field != 0 {
                             return unsupported(start, opcode);
                         }
-                        self.state.eip = operand_start
-                            .checked_add(rm.consumed)
-                            .ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0x01 => {
                         let operand_start = self.advance_code_offset(next, 1)?;
@@ -9346,9 +9343,7 @@ impl Cpu {
                                 self.state.eax = destination;
                             }
                         }
-                        self.state.eip = operand_start
-                            .checked_add(rm.consumed)
-                            .ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0xa3 | 0xab | 0xb3 | 0xbb | 0xba => {
                         let operand_start = self.advance_code_offset(next, 1)?;
@@ -9449,9 +9444,7 @@ impl Cpu {
                             self.write_reg32(rm.reg_field, destination);
                             self.apply_flags(flags);
                         }
-                        self.state.eip = operand_start
-                            .checked_add(rm.consumed)
-                            .ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0xa2 => {
                         match self.state.eax {
@@ -9487,9 +9480,7 @@ impl Cpu {
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         let value = u8::from(self.condition(second & 0x0f));
                         self.write_rm8(mapped, &rm, fs_override, value)?;
-                        self.state.eip = operand_start
-                            .checked_add(rm.consumed)
-                            .ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0x02 | 0x03 => {
                         // LAR/LSL: invalid or privilege-inaccessible selectors
@@ -9627,9 +9618,7 @@ impl Cpu {
                             }
                             self.state.eflags = flags;
                         }
-                        self.state.eip = operand_start
-                            .checked_add(rm.consumed)
-                            .ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0x80..=0x8f => {
                         let displacement_address = self.advance_code_offset(next, 1)?;
