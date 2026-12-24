@@ -124,6 +124,7 @@ log_line "===== BOOT PROBE ====="
 log_line "Command: $runtime_bin boot-probe $exe_path --max-steps $max_steps --module MFC42.DLL=$mfc_path"
 set -lx RECOIL_API_TRACE 1
 set -lx RECOIL_EIP_TRACE 1
+set -lx RECOIL_CF_TRACE 1
 set -lx RECOIL_DDRAW_METHOD_TRACE 1
 set -lx RECOIL_WINDOW_TRACE 1
 set -lx RECOIL_MENU_TRACE 1
