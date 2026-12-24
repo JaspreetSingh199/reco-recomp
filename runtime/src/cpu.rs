@@ -16890,7 +16890,7 @@ mod tests {
         assert!(cpu.write_linear_bytes(&mut mapped, linear, &[0xaa, 0xbb]).is_err());
         assert_eq!(cpu.memory.read_slice(0x3fff, 1).unwrap(), &[0]);
         assert_eq!(cpu.cr2, linear + 1);
-        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(2)));
     }
 
     #[test]
