@@ -7657,7 +7657,9 @@ impl Cpu {
                 }
             }
             0xcf => {
-                if self.state.eflags & (1 << 14) != 0 {
+                // NT controls task return only in protected mode. In VM86,
+                // IRET remains the IOPL-sensitive 8086-style stack return.
+                if self.state.eflags & (1 << 17) == 0 && self.state.eflags & (1 << 14) != 0 {
                     self.task_return_iret(mapped, next)?;
                 } else {
                     if self.state.eflags & (1 << 17) != 0 {
@@ -16884,7 +16886,7 @@ mod tests {
         cpu.cs_base = 0x10000;
         cpu.state.eip = 0;
         cpu.state.esp = 0x0100;
-        cpu.state.eflags = (1 << 17) | (3 << 12) | 2;
+        cpu.state.eflags = (1 << 17) | (1 << 14) | (3 << 12) | 2;
         let mut frame = Vec::new();
         for value in [0x2222u16, 0x3333, 0x0202] {
             frame.extend_from_slice(&value.to_le_bytes());
@@ -16898,6 +16900,7 @@ mod tests {
         assert_eq!(cpu.cs_base, 0x33330);
         assert_eq!(cpu.state.esp, 0x0106);
         assert_eq!(cpu.state.eflags & (3 << 12), 3 << 12);
+        assert_eq!(cpu.state.eflags & (1 << 14), 0);
         assert_eq!(cpu.instructions_executed, 1);
     }
 

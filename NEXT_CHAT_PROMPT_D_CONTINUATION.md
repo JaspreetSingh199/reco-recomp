@@ -297,3 +297,14 @@ A final source-vs-handoff cross-check caught that the prior commit included the 
 - References: Intel 80386 Programmer's Reference Manual IRET operation, lines 123-205 (https://www.ardent-tool.com/CPU/docs/Intel/386/manuals/prref386/IRET.htm); §6.3.4.2 / Table 6-3 for RETF (https://www.ardent-tool.com/CPU/docs/Intel/386/manuals/prref386/s06_03.htm).
 - Source-only, uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase C remains 90% source-only; Phase D 82% source-only; validation 0%. This work does not close IRET/RETF semantics.
 - Next: review IRET EFLAGS privilege masks, RF/VM/NT behavior and VM86 frame edge cases; then audit descriptor accessed-bit update order and stack-page-fault partial commits.
+
+
+## 2026-12-24 continuation — VM86 IRET dispatch and NT semantics
+
+- The 80386 EFLAGS description states that NT is a protected-mode task-nesting flag; VM86 IRET is instead IOPL-sensitive and uses the 8086-style stack return when IOPL=3.
+- The opcode dispatch previously checked NT before checking VM. If a VM86 context had NT set, it incorrectly entered `task_return_iret` rather than the VM86 IRET path.
+- Changed dispatch so NT selects task return only when VM=0. VM86 mode continues through its IOPL check and 16/32-bit stack-frame return regardless of the NT bit.
+- Extended `vm86_mode_iret_restores_ip_cs_flags_at_iopl_three` to start with both VM and NT set, and verify the 16-bit VM86 IRET completes normally and restores NT from the popped FLAGS image.
+- Reference: Intel 80386 DX datasheet, EFLAGS NT description says NT applies to protected mode and IRET uses it to choose inter-task vs intra-task return; VM86-sensitive IRET behavior is described in the 80386 Programmer's Reference Manual §15.4 (https://pdos.csail.mit.edu/6.1810/2017/readings/i386/s15_04.htm).
+- Source-only; test uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase C remains 90% source-only; Phase D 82% source-only; validation 0%.
+- Current IRET audit still open: verify flags masks against original 80386 rules, check VM86 32-bit frame and segment-cache side effects, and validate descriptor accessed-bit write ordering and partial commits.
