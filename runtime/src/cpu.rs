@@ -12976,7 +12976,7 @@ mod tests {
         cpu.cs_base = 0x0040_0000;
         cpu.state.eip = 0xfff2;
 
-        assert!(cpu.step(&mut mapped).is_err());
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
         assert_eq!(cpu.state.eip, 0xfff2);
     }
@@ -15073,9 +15073,9 @@ mod tests {
     fn aam_zero_radix_raises_guest_divide_error() {
         let mut mapped = image(&[0xd4, 0x00]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        assert!(cpu.step(&mut mapped).is_err());
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::DivideError));
-        assert_eq!(cpu.state.eip, 0);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
     }
 
     #[test]
@@ -16562,7 +16562,8 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.cr0 |= 1 << 3;
         let before = cpu.fpu.clone();
-        assert!(cpu.step(&mut mapped).unwrap_err().contains("#NM"));
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::DeviceNotAvailable));
         assert_eq!(cpu.fpu, before);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va);
     }
@@ -16573,7 +16574,8 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.cr0 |= 1 << 2;
         let before = cpu.fpu.clone();
-        assert!(cpu.step(&mut mapped).unwrap_err().contains("#NM"));
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::DeviceNotAvailable));
         assert_eq!(cpu.fpu, before);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va);
     }
@@ -19236,15 +19238,15 @@ mod tests {
     fn bound_register_operand_and_arpl_real_mode_raise_invalid_opcode() {
         let mut bound_image = image(&[0x62, 0xc0]);
         let mut bound_cpu = Cpu::new(&bound_image, 0x7fff_f000).unwrap();
-        assert!(bound_cpu.step(&mut bound_image).is_err());
+        assert!(bound_cpu.step_inner_unchecked(&mut bound_image, None).is_err());
         assert_eq!(bound_cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
-        assert_eq!(bound_cpu.state.eip, 0);
+        assert_eq!(bound_cpu.state.eip, bound_image.entrypoint_va);
 
         let mut arpl_image = image(&[0x63, 0xc8]);
         let mut arpl_cpu = Cpu::new(&arpl_image, 0x7fff_f000).unwrap();
-        assert!(arpl_cpu.step(&mut arpl_image).is_err());
+        assert!(arpl_cpu.step_inner_unchecked(&mut arpl_image, None).is_err());
         assert_eq!(arpl_cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
-        assert_eq!(arpl_cpu.state.eip, 0);
+        assert_eq!(arpl_cpu.state.eip, arpl_image.entrypoint_va);
     }
 
     #[test]
@@ -24817,9 +24819,9 @@ mod tests {
         let mut mapped = image(&code);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
 
-        assert!(cpu.step(&mut mapped).is_err());
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
-        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
     }
 
     #[test]

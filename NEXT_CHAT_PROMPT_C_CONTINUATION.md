@@ -463,3 +463,60 @@ These percentages are planning estimates, not measured coverage. A/B source esti
 - Preserve branch `runtime/v0-bootstrap`; never touch `main`; never reset/rebase/force-push/discard user work; every commit message ends `[skip ci]`; no CI before 2027-01-01.
 - Latest checkpoint is intended to be the clean handoff point. Start the next session by reading all handoff files and this freeze section, then verify remote HEAD before any work.
 - Separate MFC42 `_EH_prolog` research remains unresolved and is not changed by this CPU audit checkpoint.
+
+
+## 2026-12-24 validation continuation — after DeepSeek quota exhaustion
+
+### Repository checkpoint
+
+- Branch: `runtime/v0-bootstrap`.
+- Parent checkpoint at start of this continuation: `c0b8761b76dd69c320db40c80a9db30a4d5c65e9` (commit message: `some incomplete`). This user-created commit contains the large CPU source/test-module cleanup and paging fixture corrections. Do not rewrite or amend it.
+- The working tree represented by the remote branch was inspected directly. No changes were made to `main`.
+
+### Validation evidence carried forward from the user's DeepSeek run
+
+- `cargo build --message-format short`: exit 0 (production build succeeds).
+- `cargo test paging::tests`: 11 passed, 0 failed after the large-page fixture corrections.
+- `cargo test --no-fail-fast`: last recorded full run was 477 passed, 153 failed (630 total); failures were in CPU tests. This count predates the raw-fault test-harness corrections below and must not be presented as the current post-edit result.
+- `cargo fmt --check`: still failing at the last recorded run; formatting has not been applied.
+- No CI was triggered. No retail runtime or differential verification was performed.
+
+### Source-level correction in this continuation
+
+Several tests were asserting `pending_guest_fault` after calling `Cpu::step`. That API intentionally consumes the pending fault and attempts architectural exception delivery through the guest IDT, so it is the wrong entry point for tests whose purpose is to inspect the raw fault produced by one instruction. Changed the following tests to use `step_inner_unchecked` and retain assertions on the typed pending fault and unchanged EIP:
+
+- `aam_zero_radix_raises_guest_divide_error`
+- `bound_register_operand_and_arpl_real_mode_raise_invalid_opcode`
+- `decoder_rejects_fifteen_prefix_bytes_without_an_opcode`
+- `protected_mode_use16_rejects_sixteenth_instruction_byte_past_ffff`
+- `x87_instruction_raises_nm_when_cr0_ts_is_set`
+- `x87_instruction_raises_nm_when_cr0_em_is_set`
+
+The AAM and BOUND/ARPL tests now assert the actual initialized entrypoint EIP (`mapped.entrypoint_va`) rather than zero. The x87 tests assert the typed `DeviceNotAvailable` fault instead of depending on an error string produced by exception-delivery failure. These are test-harness corrections, not a claim that the corresponding CPU behavior has passed validation.
+
+**Important:** these six test changes have not been compiled or executed in this continuation. No `cargo fmt`, `cargo test`, or `cargo build` was run after them. The last measured full-suite result remains 477/630, 153 failures.
+
+### Remaining work / next actions
+
+1. Obtain a local checkout/build environment and rerun `cargo fmt --check`, `cargo build`, and the full `cargo test --no-fail-fast` suite. Do not infer post-edit test counts.
+2. Triage remaining CPU failures in groups: bounded guest-memory/stack fixtures, stale EIP expectations, descriptor/task-switch fault precedence, x87 state/operand handling, VM86 and control-register instructions.
+3. Fix only failures whose root cause is established. Keep production memory bounds and architectural fault behavior intact; do not weaken tests to force green results.
+4. Run targeted tests after each repair batch, then the full suite. Keep exact command output, exit codes, warnings and failing test names in the handoff.
+5. Resolve the previously listed Intel 80386 acceptance items (RETF not-present outer SS #NP/#SF documentation conflict, accessed-bit write partial effects, descriptor/page-fault ordering, 16-bit TSS upper-GPR policy, task-gate collision precedence, IRET/VM86 and triple-fault paths).
+6. Update this handoff after each meaningful session. All new commits must end in `[skip ci]`; never touch `main`; no CI before 2027-01-01; no reset/rebase/force-push/discard of user changes.
+
+### Progress snapshot (not release readiness)
+
+| Area | Implementation estimate | Validation evidence |
+|---|---:|---|
+| A — task switching | 100% source | Not fully validated; full suite still has failures |
+| B — paging | 100% source | 11/11 paging tests passed in the recorded targeted run |
+| C — exceptions/interrupts | 90% source | Not validated; full suite still has failures |
+| D — CPU instructions | 82% source | Not validated; full suite still has failures |
+| E — independent differential verification | 0% | Not started |
+| F — retail menu/gameplay proof | 0% | Not achieved |
+| Build | — | Last recorded build passed |
+| Formatting | — | Last recorded `cargo fmt --check` failed |
+| Full test suite | — | Last recorded 477 passed / 153 failed, before the six test-harness edits |
+
+These are scope estimates, not measured correctness. Do not label Phase C/D complete, and do not treat a successful build or paging-only test run as proof of gameplay readiness.
