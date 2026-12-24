@@ -736,3 +736,6 @@ Validation is pending. User has validated both task-gate error-code tests after 
 - `cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::outgoing_16_bit_task_save_writes_dynamic_fields_only" -- --exact`
 - `cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::current_task_save_writes_architectural_state_and_preserves_reserved_bytes" -- --exact`
 - Then run the full `cpu::tests` suite (or full runtime test suite) and report the actual result. Preserve the existing warning inventory; do not blanket-suppress warnings.
+
+
+The follow-up test-only commit `4fc49b7c6c28bd6ac42b2d5fae423292bde876a9` adds `task_state16_write_preflights_all_pages_before_mutating_first_page`, covering the same all-pages-preflight behavior for a 16-bit TSS crossing a page boundary. This test is also pending local execution.
