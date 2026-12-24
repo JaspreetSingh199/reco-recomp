@@ -12381,7 +12381,7 @@ mod tests {
         mapped.bytes.resize(0x1_1000, 0);
         mapped.sections[0].rva = 0;
         mapped.sections[0].mapped_size = 0x1_1000;
-        // MOV AX, 0x1234 starts at IP=ffff: its immediate is fetched from
+        // MOV AX, 0x1234 starts at EIP=ffff: its immediate is fetched from
         // offsets 10000 and 10001; USE16 changes defaults, not EIP width.
         mapped.bytes[0xffff] = 0xb8;
         mapped.bytes[0x1_0000] = 0x34;
@@ -12470,6 +12470,34 @@ mod tests {
 
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eip, 0x1_0003);
+    }
+
+    #[test]
+    fn use16_default_operand_size_truncates_rel16_near_target() {
+        let mut mapped = image(&[0x90]);
+        mapped.bytes.resize(0x1_1000, 0);
+        mapped.sections[0].rva = 0;
+        mapped.sections[0].mapped_size = 0x1_1000;
+        // E9 rel16 at fffc has a fallthrough EIP of ffff. OperandSize=16
+        // truncates the computed near target (ffff + 2) to 0001.
+        mapped.bytes[0xfffc] = 0xe9;
+        mapped.bytes[0xfffd] = 0x02;
+        mapped.bytes[0xfffe] = 0x00;
+        mapped.bytes[0x0001] = 0x90;
+
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode([
+                0xff, 0xff, 0x00, 0x00, 0x40, 0x9a, 0x01, 0x00,
+            ]),
+            valid: true,
+        };
+        cpu.cs_base = 0x0040_0000;
+        cpu.state.eip = 0xfffc;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, 0x0001);
     }
 
     #[test]

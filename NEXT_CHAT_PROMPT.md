@@ -27522,3 +27522,11 @@ mod tests {
 - Intel 80386 references: PRM §17.1 (D-bit and 66h operand-size override), §16.4.1 (control-transfer pointer offset width follows operand-size), and JMP/conditional-branch operation pseudocode (EIP truncates only when OperandSize=16).
 - This is source-only and **not compiled or tested**. The broad earlier change touched many instruction cursor calculations, so a complete review is still needed to ensure VM86 fetch/length behavior and protected-mode USE16 behavior are consistent across all handlers.
 - Progress is revised conservatively: Phase C 90%; Phase D 88% (down from 93% because the previous wrap assumption was incorrect and the correction needs full review); validation 0%.
+
+
+## 2026-12-24 follow-up — rel16 vs rel32 control-transfer width
+
+- Added `use16_default_operand_size_truncates_rel16_near_target`: a USE16 near rel16 branch crosses the 16-bit numeric boundary and truncates its target to 0x0001.
+- Together with `use16_code_segment_uses_operand_size_for_near_branch_target`, this now distinguishes rel16 truncation from a 66h-prefixed rel32 target that remains 0x10003.
+- The five prior protected-mode USE16 boundary tests now fetch contiguous bytes across EIP=0xffff rather than wrapping. VM86 retains 16-bit IP wrapping through the dedicated VM flag check.
+- Still source-only, uncompiled and unexecuted. Phase C remains 90%; Phase D 88%; validation 0%.

@@ -217,3 +217,6 @@ Two additional Phase D source regressions now cover an exactly-15-byte instructi
 ## Phase D correction — protected-mode USE16 retains 32-bit EIP
 
 A source audit corrected the prior assumption that CS.D=0 wraps protected-mode instruction fetch at 0xffff. The 80386 D bit selects default operand/address sizes; EIP remains 32-bit in protected mode. Only VM86 uses 16-bit IP wrap here. Relative near targets truncate only for effective 16-bit operand size. The five earlier boundary regressions now exercise contiguous EIP crossing 0xffff, including rel32 target 0x10003. This change is uncompiled and untested; Phase D is revised to 88%, validation remains 0%.
+
+
+A further Phase D regression distinguishes rel16 target truncation from rel32 EIP preservation in a protected-mode USE16 segment. The source changes remain uncompiled and untested; Phase D remains 88%, validation 0%.
