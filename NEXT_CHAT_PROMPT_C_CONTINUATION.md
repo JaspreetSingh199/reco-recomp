@@ -1205,3 +1205,21 @@ User validation after pulling the write-fault expectation correction:
 Compiler output: **23 warnings** for this test build. Visible categories include unreachable opcode/dispatch patterns, five unnecessary-`mut` suggestions, and intentionally unfinished/dead-code scaffolding. This is a build diagnostic count, not 23 distinct runtime defects. The earlier full-suite baseline remains 569 passed / 68 failed; this focused pass does not establish a full-suite pass.
 
 Next: inspect the remaining 68 failures from the captured full-suite output, group them by actual architectural behavior, and isolate the next smallest reproducible case. Do not mass-edit page-fault expectations or suppress warnings globally. No release build, formatting check, or retail boot is established.
+
+
+## Shared page-fault write-bit root cause — 2026-12-25
+
+The full-suite log captured on `d6e5cc6` had 68 failures. A concrete shared root cause is now isolated: several interrupt-frame construction tests perform a guest memory **write** into an absent page but expected `#PF(0)`. On 386 page faults, error-code bit 1 (W/R) is set for a write access, so the correct not-present supervisor-write error is `#PF(2)`.
+
+The cross-page scalar write test was corrected in `4d68c2a` and its focused run passed 1/1. This batch corrects seven additional, independently named write-frame cases:
+- `same_privilege_interrupt_frame_page_fault_preflights_cross_page_write`
+- `same_privilege_16_bit_interrupt_frame_wrap_fault_preflights_both_regions`
+- `privilege_transition_16_bit_interrupt_frame_wrap_fault_preserves_old_context`
+- `privilege_transition_interrupt_frame_page_fault_preserves_old_context`
+- `task_gate_32_bit_error_code_push_page_fault_keeps_incoming_task_active`
+- `task_gate_16_bit_error_code_push_page_fault_keeps_incoming_task_active`
+- `vm86_extended_interrupt_frames_preflight_all_bytes_before_state_commit`
+
+These tests assert a missing-page fault on a frame/error-code write; their expected error code is updated from 0 to 2. This is test-only; no paging or interrupt-delivery implementation changed. Read-fault cases and user-mode writes retain their distinct expected bits. Validate the seven exact tests before applying the same classification elsewhere.
+
+A separate full-suite failure, `task_state_write_preflights_all_pages_before_mutating_first_page`, is **not** part of this cluster: its log shows the first 32 bytes were modified before the later page fault, indicating a possible task-state write preflight/atomicity defect. Keep it as a production-path investigation; do not change its expectation.

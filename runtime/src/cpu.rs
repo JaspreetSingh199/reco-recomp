@@ -17417,7 +17417,7 @@ mod tests {
                 &mut mapped, 13, return_eip, false, error_code,
             ).is_err());
 
-            assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+            assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(2)));
             assert_eq!(cpu.cr2, 0x8000);
             assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs_base), old_context);
             assert_eq!(cpu.cs, old_cs);
@@ -17774,7 +17774,7 @@ mod tests {
 
         assert!(cpu.deliver_software_interrupt(&mut mapped, 3, 0x4001, false, None).is_err());
 
-        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(2)));
         assert_eq!(cpu.cr2, 0x8000);
         assert_eq!((cpu.cs, cpu.ss, cpu.state.eip, cpu.state.esp, cpu.state.eflags), before);
         assert_eq!(cpu.memory.read_u32(0x7ffa).unwrap(), 0x1357_9bdf);
@@ -17857,7 +17857,7 @@ mod tests {
 
         assert!(cpu.deliver_software_interrupt(&mut mapped, 3, 0x4001, false, None).is_err());
 
-        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(2)));
         assert_eq!(cpu.cr2, 0x9000);
         assert_eq!((cpu.cs, cpu.ss, cpu.state.eip, cpu.state.esp, cpu.state.eflags), before);
         // The first four bytes must not be written when the wrapped second
@@ -17906,7 +17906,7 @@ mod tests {
         let before = (cpu.cs, cpu.ss, cpu.state.eip, cpu.state.esp, cpu.state.eflags);
 
         assert!(cpu.deliver_software_interrupt(&mut mapped, 3, 0x4001, false, None).is_err());
-        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(2)));
         assert_eq!(cpu.cr2, 0x6000);
         assert_eq!((cpu.cs, cpu.ss, cpu.state.eip, cpu.state.esp, cpu.state.eflags), before);
         assert_eq!(cpu.memory.read_u32(0x5ffc).unwrap(), 0x1357_9bdf);
@@ -17963,7 +17963,7 @@ mod tests {
         let before = (cpu.cs, cpu.ss, cpu.state.eip, cpu.state.esp, cpu.state.eflags);
 
         assert!(cpu.deliver_software_interrupt(&mut mapped, 3, 0x4001, false, None).is_err());
-        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(2)));
         assert_eq!(cpu.cr2, 0x6000);
         assert_eq!((cpu.cs, cpu.ss, cpu.state.eip, cpu.state.esp, cpu.state.eflags), before);
         assert_eq!(cpu.memory.read_u32(0x5ff4).unwrap(), 0x2468_ace0);
@@ -21257,7 +21257,7 @@ mod tests {
 
         // The task switch and its metadata have committed. Only the error-code
         // push failed, so the incoming task remains active with its pre-push ESP.
-        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(2)));
         assert_eq!(cpu.cr2, 0x8000);
         assert_eq!(cpu.tr.selector, 0x30);
         assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy32);
@@ -21320,7 +21320,7 @@ mod tests {
 
         // The incoming 16-bit task remains active; the error-code word did not
         // reach its absent stack page and SP remains the TSS-provided value.
-        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(2)));
         assert_eq!(cpu.cr2, 0x8000);
         assert_eq!(cpu.tr.selector, 0x30);
         assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy16);
