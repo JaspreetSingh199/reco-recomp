@@ -51,7 +51,8 @@ if test (count $target_filters) -eq 0; and test "$run_targets" = true
         stack_top_address_and_one_page_slack_are_mapped \
         stack_mapping_does_not_extend_below_original_guard \
         explicit_stack_region_inside_low_memory_reuses_bounded_ram \
-        stack_regions_partially_overlapping_low_memory_are_rejected
+        stack_regions_partially_overlapping_low_memory_are_rejected \
+        large_low_stack_fixture_fits_bounded_low_memory
 end
 
 set -l stamp (date '+%Y%m%d-%H%M%S')
