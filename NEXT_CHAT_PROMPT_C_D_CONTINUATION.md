@@ -1586,3 +1586,14 @@ Source inspection confirmed the following warning-only cleanups are behavior-pre
 - Removed the unused local `flags` in the rotate test; the test directly checks the computed changed-flag mask and did not consume this local.
 
 This is a source-level cleanup only. No test, build, formatting check, or boot probe has yet been run for this change. The remaining unreachable-pattern warnings and the separate dispatch warning are deliberately untouched pending semantic audit.
+
+
+## CPU test-group validation and follow-up warning audit — 2026-12-24
+
+User-run command after pulling commit `24b2dfa`:
+
+`cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::"`
+
+Result: 386 passed, 98 failed, 153 filtered out (484 CPU tests selected). Compilation succeeded and reported 24 warnings. The 98 failures span multiple existing CPU areas (including task switching, paging, segment validation, instruction decoding, and interrupt delivery); this run alone does not establish that the warning-only cleanup caused them. Preserve the full failure output as the current diagnostic evidence. No full-suite, release-build, formatting, or boot-probe result is claimed.
+
+The follow-up warning audit found additional safe cleanup candidates: an unused `mapped` parameter on `prepare_task_switch`, an unnecessary mutable test fixture, an unused `preserved` test local, and an overwritten initial `strcmp` result. The duplicate later PUSHA/POPA opcode arms are unreachable; the earlier arms are retained because they skip the saved SP/ESP slot without reading it, matching POPA semantics. The overlapping DirectDraw dispatch arm for method 13 is not removed: it needs semantic review rather than warning-driven deletion.

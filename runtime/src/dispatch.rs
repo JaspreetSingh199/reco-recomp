@@ -5955,13 +5955,11 @@ impl GuestCallRegistry {
             InternalProvider::CrtStrcmp => {
                 let mut left = frame.arguments[0];
                 let mut right = frame.arguments[1];
-                let mut result = 0i32;
-                loop {
+                let result = loop {
                     let a = io.read_bytes(left, 1).map_err(DispatchError::GuestIo)?[0];
                     let b = io.read_bytes(right, 1).map_err(DispatchError::GuestIo)?[0];
                     if a != b || a == 0 {
-                        result = i32::from(a) - i32::from(b);
-                        break;
+                        break i32::from(a) - i32::from(b);
                     }
                     left = left
                         .checked_add(1)
@@ -5969,7 +5967,7 @@ impl GuestCallRegistry {
                     right = right
                         .checked_add(1)
                         .ok_or_else(|| DispatchError::GuestIo("strcmp right overflow".into()))?;
-                }
+                };
                 Ok(ProviderReturn::U32(result as u32))
             }
             InternalProvider::CrtEhProlog => Ok(ProviderReturn::Void),

@@ -2188,7 +2188,7 @@ impl Cpu {
                 "NT IRET backlink target is not a busy TSS (#TS)",
             );
         }
-        let plan = self.prepare_task_switch(mapped, target, TaskSwitchReason::Iret, return_eip)?;
+        let plan = self.prepare_task_switch(target, TaskSwitchReason::Iret, return_eip)?;
         self.commit_task_switch_metadata(mapped, &plan)?;
         self.load_incoming_task_state(mapped, &plan)?;
         self.check_incoming_task_eip()
@@ -2287,7 +2287,7 @@ impl Cpu {
             return Ok(false);
         };
 
-        let plan = self.prepare_task_switch(mapped, target_tss, reason, return_eip)?;
+        let plan = self.prepare_task_switch(target_tss, reason, return_eip)?;
         self.commit_task_switch_metadata(mapped, &plan)?;
         self.load_incoming_task_state(mapped, &plan)?;
         self.check_incoming_task_eip()?;
@@ -2296,7 +2296,6 @@ impl Cpu {
 
     fn prepare_task_switch(
         &mut self,
-        mapped: &mut MappedImage,
         incoming_descriptor: TssDescriptor,
         reason: TaskSwitchReason,
         return_eip: u32,
@@ -3138,9 +3137,7 @@ impl Cpu {
                     "task gate target must be a valid 16-bit or 32-bit TSS (#TS)",
                 );
             }
-            let plan = self.prepare_task_switch(
-                mapped,
-                tss_descriptor,
+            let plan = self.prepare_task_switch(tss_descriptor,
                 TaskSwitchReason::Interrupt,
                 return_eip,
             )?;
@@ -7094,53 +7091,6 @@ impl Cpu {
                     self.state.eflags = (self.state.eflags & !(FLAG_PF | FLAG_ZF | FLAG_SF)) | flags;
                 }
                 self.state.eip = self.advance_code_offset(next, 1)?;
-            }
-            0x60 => {
-                // PUSHA/PUSHAD stores the original SP/ESP in the fifth slot.
-                if operand_override {
-                    let original_sp = self.state.esp as u16;
-                    for value in [
-                        self.read_reg16(0), self.read_reg16(1), self.read_reg16(2),
-                        self.read_reg16(3), original_sp, self.read_reg16(5),
-                        self.read_reg16(6), self.read_reg16(7),
-                    ] {
-                        self.push16_mapped(mapped, value)?;
-                    }
-                } else {
-                    let original_esp = self.state.esp;
-                    for value in [
-                        self.state.eax, self.state.ecx, self.state.edx, self.state.ebx,
-                        original_esp, self.state.ebp, self.state.esi, self.state.edi,
-                    ] {
-                        self.push_mapped(mapped, value)?;
-                    }
-                }
-                self.state.eip = next;
-            }
-            0x61 => {
-                // POPA/POPAD discards the saved SP/ESP slot rather than loading it.
-                if operand_override {
-                    for register in [7u8, 6, 5] {
-                        let value = self.pop16_mapped(mapped)?;
-                        self.write_reg16(register, value);
-                    }
-                    let _discarded_sp = self.pop16_mapped(mapped)?;
-                    for register in [3u8, 2, 1, 0] {
-                        let value = self.pop16_mapped(mapped)?;
-                        self.write_reg16(register, value);
-                    }
-                } else {
-                    for register in [7u8, 6, 5] {
-                        let value = self.pop32_mapped(mapped)?;
-                        self.write_reg32(register, value);
-                    }
-                    let _discarded_esp = self.pop32_mapped(mapped)?;
-                    for register in [3u8, 2, 1, 0] {
-                        let value = self.pop32_mapped(mapped)?;
-                        self.write_reg32(register, value);
-                    }
-                }
-                self.state.eip = next;
             }
             0x06 | 0x0e | 0x16 | 0x1e => {
                 // PUSH ES, CS, SS, DS.
@@ -13076,7 +13026,6 @@ mod tests {
 
     #[test]
     fn rotate_operations_preserve_non_cf_of_flags_and_handle_effective_zero_counts() {
-        let preserved = FLAG_PF | FLAG_AF | FLAG_ZF | FLAG_SF;
         for (operation, bits, count, carry) in [
             (0, 8, 8, false),   // ROL: masked count rotates to zero.
             (1, 16, 16, true),  // ROR: effective count zero.
@@ -21965,7 +21914,7 @@ mod tests {
             selector: 0x30, base: incoming_base, limit: 0x67,
             dpl: 0, present: true, kind: TssDescriptorKind::Available32,
         };
-        let plan = cpu.prepare_task_switch(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        let plan = cpu.prepare_task_switch(target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
         assert_eq!(plan.reason, TaskSwitchReason::Call);
         assert_eq!(plan.outgoing_descriptor.selector, 0x28);
         assert_eq!(plan.incoming_descriptor.selector, 0x30);
@@ -22023,7 +21972,7 @@ mod tests {
         cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.debug_registers[7] = 0x0000_07ff;
         let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
-        let plan = cpu.prepare_task_switch(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        let plan = cpu.prepare_task_switch(target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
         cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
         cpu.load_incoming_task_state(&mut mapped, &plan).unwrap();
 
@@ -22063,7 +22012,7 @@ mod tests {
         cpu.tr = TaskRegister { selector: 0x28, base: outgoing_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         cpu.state.eip = 0x0040_1000;
         let incoming = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
-        let plan = cpu.prepare_task_switch(&mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        let plan = cpu.prepare_task_switch(incoming, TaskSwitchReason::Call, 0x0040_1005).unwrap();
         cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
         assert_eq!(cpu.tr.selector, 0x30);
         assert_eq!(cpu.tr.base, incoming_base);
@@ -22107,7 +22056,7 @@ mod tests {
                     TssDescriptorKind::Available32
                 },
             };
-            let plan = cpu.prepare_task_switch(&mut mapped, target, reason, 0x1005).unwrap();
+            let plan = cpu.prepare_task_switch(target, reason, 0x1005).unwrap();
             cpu.commit_task_switch_backlink(&mut mapped, &plan).unwrap();
             assert_eq!(
                 u16::from_le_bytes(cpu.memory.read_slice(incoming_base, 2).unwrap().try_into().unwrap()),
@@ -22154,7 +22103,7 @@ mod tests {
             let incoming = TssDescriptor::from_fields(
                 0x30, incoming_base, 0x67, incoming_initial,
             ).unwrap();
-            let plan = cpu.prepare_task_switch(&mut mapped, incoming, reason, 0x1005).unwrap();
+            let plan = cpu.prepare_task_switch(incoming, reason, 0x1005).unwrap();
             cpu.commit_task_switch_busy_states(&mut mapped, &plan).unwrap();
             assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[outgoing_final], "{reason:?}");
             assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[incoming_final], "{reason:?}");
@@ -22490,8 +22439,7 @@ mod tests {
         cpu.es.selector = 0x10;
 
         let target = TssDescriptor::from_fields(0x30, new_tss, 0x67, 0x89).unwrap();
-        let plan = cpu.prepare_task_switch(
-            &mut mapped, target, TaskSwitchReason::Call, 0x1235,
+        let plan = cpu.prepare_task_switch(target, TaskSwitchReason::Call, 0x1235,
         ).unwrap();
         cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
         cpu.load_incoming_task_state(&mut mapped, &plan).unwrap();
@@ -22634,7 +22582,7 @@ mod tests {
             selector: 0x30, base: incoming_base, limit: 0x67,
             dpl: 0, present: true, kind: TssDescriptorKind::Available32,
         };
-        let plan = cpu.prepare_task_switch(&mut mapped, target, TaskSwitchReason::Jump, 0x0040_1005).unwrap();
+        let plan = cpu.prepare_task_switch(target, TaskSwitchReason::Jump, 0x0040_1005).unwrap();
         cpu.commit_outgoing_task_state(&mut mapped, &plan).unwrap();
         assert_eq!(cpu.read_guest_u32(outgoing_base + 32).unwrap(), 0x0040_1005);
         assert_eq!(cpu.read_guest_u32(outgoing_base + 40).unwrap(), 0x1234_5678);
@@ -22694,8 +22642,7 @@ mod tests {
         cpu.state.eax = 0x1234_5678;
         cpu.state.esi = 0x5555_6666;
         let incoming = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
-        let plan = cpu.prepare_task_switch(
-            &mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005,
+        let plan = cpu.prepare_task_switch(incoming, TaskSwitchReason::Call, 0x0040_1005,
         ).unwrap();
 
         cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
@@ -22757,7 +22704,7 @@ mod tests {
         cpu.state.eip = 0x0040_1000;
         let old_cr0 = cpu.cr0;
         let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
-        let plan = cpu.prepare_task_switch(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        let plan = cpu.prepare_task_switch(target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
 
         assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b011)));
@@ -22815,8 +22762,7 @@ mod tests {
         cpu.state.eip = 0x0040_1000;
         let old_cr0 = cpu.cr0;
         let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
-        let plan = cpu.prepare_task_switch(
-            &mut mapped, target, TaskSwitchReason::Call, 0x0040_1005,
+        let plan = cpu.prepare_task_switch(target, TaskSwitchReason::Call, 0x0040_1005,
         ).unwrap();
 
         assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
@@ -22941,8 +22887,7 @@ mod tests {
         cpu.state.eip = 0x0040_1000;
         let old_cr0 = cpu.cr0;
         let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
-        let plan = cpu.prepare_task_switch(
-            &mut mapped, target, TaskSwitchReason::Interrupt, 0x0040_1005,
+        let plan = cpu.prepare_task_switch(target, TaskSwitchReason::Interrupt, 0x0040_1005,
         ).unwrap();
 
         // IDT task gates use the Interrupt task-switch reason. The outgoing
@@ -22986,8 +22931,7 @@ mod tests {
             selector: 0x30, base: 0x7100_0000, limit: 0x67,
             dpl: 0, present: true, kind: TssDescriptorKind::Available32,
         };
-        let plan = cpu.prepare_task_switch(
-            &mut mapped, incoming, TaskSwitchReason::Jump, 0x0040_1005,
+        let plan = cpu.prepare_task_switch(incoming, TaskSwitchReason::Jump, 0x0040_1005,
         ).unwrap();
 
         assert!(cpu.commit_outgoing_task_state(&mut mapped, &plan).is_err());
@@ -23013,23 +22957,23 @@ mod tests {
             selector: 0x30, base: 0x7100_0000, limit: 0x67,
             dpl: 0, present: true, kind: TssDescriptorKind::Busy32,
         };
-        assert!(cpu.prepare_task_switch(&mut mapped, base, TaskSwitchReason::Call, 0x1005).is_err());
+        assert!(cpu.prepare_task_switch(base, TaskSwitchReason::Call, 0x1005).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x30)));
         assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
 
         cpu.pending_guest_fault = None;
         let absent = TssDescriptor { present: false, kind: TssDescriptorKind::Available32, ..base };
-        assert!(cpu.prepare_task_switch(&mut mapped, absent, TaskSwitchReason::Call, 0x1005).is_err());
+        assert!(cpu.prepare_task_switch(absent, TaskSwitchReason::Call, 0x1005).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x30)));
 
         cpu.pending_guest_fault = None;
         let short = TssDescriptor { present: true, kind: TssDescriptorKind::Available32, limit: 0x66, ..base };
-        assert!(cpu.prepare_task_switch(&mut mapped, short, TaskSwitchReason::Call, 0x1005).is_err());
+        assert!(cpu.prepare_task_switch(short, TaskSwitchReason::Call, 0x1005).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
 
         cpu.pending_guest_fault = None;
         let available_backlink = TssDescriptor { kind: TssDescriptorKind::Available32, ..base };
-        assert!(cpu.prepare_task_switch(&mut mapped, available_backlink, TaskSwitchReason::Iret, 0x1005).is_err());
+        assert!(cpu.prepare_task_switch(available_backlink, TaskSwitchReason::Iret, 0x1005).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
         assert_eq!(cpu.memory.read_slice(outgoing_base, TaskState32::BYTE_LEN).unwrap(), before);
     }
@@ -23051,8 +22995,7 @@ mod tests {
             dpl: 0, present: true, kind: TssDescriptorKind::Available16,
         };
 
-        assert!(cpu.prepare_task_switch(
-            &mut mapped, short_16_bit, TaskSwitchReason::Call, 0x1005,
+        assert!(cpu.prepare_task_switch(short_16_bit, TaskSwitchReason::Call, 0x1005,
         ).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x30)));
         assert_eq!(
@@ -23065,7 +23008,7 @@ mod tests {
 
     #[test]
     fn staged_current_task_state_uses_supplied_return_eip_without_writing_tss() {
-        let mut mapped = image(&[0x90]);
+        let mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let tss_base = 0x7000_0000;
         cpu.memory.map_stack_region(tss_base, 0x1000).unwrap();
@@ -23259,8 +23202,7 @@ mod tests {
             selector: 0x28, base: outgoing_base, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true,
         };
         let target = TssDescriptor::from_fields(0x30, incoming_base, 0x67, 0x89).unwrap();
-        let plan = cpu.prepare_task_switch(
-            &mut mapped, target, TaskSwitchReason::Jump, 0x0040_1005,
+        let plan = cpu.prepare_task_switch(target, TaskSwitchReason::Jump, 0x0040_1005,
         ).unwrap();
         cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
         cpu.load_incoming_task_state(&mut mapped, &plan).unwrap();
@@ -23318,7 +23260,7 @@ mod tests {
         };
 
         let target = TssDescriptor::from_fields(0x18, incoming_base, 0x67, 0x89).unwrap();
-        let plan = cpu.prepare_task_switch(&mut mapped, target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
+        let plan = cpu.prepare_task_switch(target, TaskSwitchReason::Call, 0x0040_1005).unwrap();
         cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
         assert!(cpu.load_incoming_task_state(&mut mapped, &plan).is_err());
 
@@ -23836,8 +23778,7 @@ mod tests {
                 kind,
             };
 
-            assert!(cpu.prepare_task_switch(
-                &mut mapped, incoming, reason, 0x0040_1005,
+            assert!(cpu.prepare_task_switch(incoming, reason, 0x0040_1005,
             ).is_err(), "{reason:?} with {kind:?}, present={present}");
             assert_eq!(cpu.pending_guest_fault, Some(expected_fault),
                 "{reason:?} with {kind:?}, present={present}");
@@ -24044,7 +23985,7 @@ mod tests {
 
         assert_eq!(cpu.translate_linear(&mut mapped, 0x9000, false, false).unwrap(), 0xa000);
         let target = TssDescriptor::from_fields(0x30, incoming_tss, 0x67, 0x89).unwrap();
-        let plan = cpu.prepare_task_switch(&mut mapped, target, TaskSwitchReason::Jump, 0x1005).unwrap();
+        let plan = cpu.prepare_task_switch(target, TaskSwitchReason::Jump, 0x1005).unwrap();
         cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
         cpu.load_incoming_task_state(&mut mapped, &plan).unwrap();
         cpu.check_incoming_task_eip().unwrap();
@@ -24085,8 +24026,7 @@ mod tests {
                 kind: TssDescriptorKind::Available32,
             };
 
-            assert!(cpu.prepare_task_switch(
-                &mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005,
+            assert!(cpu.prepare_task_switch(incoming, TaskSwitchReason::Call, 0x0040_1005,
             ).is_err());
             assert_eq!(cpu.pending_guest_fault, Some(expected_fault));
             assert_eq!(
@@ -24149,8 +24089,7 @@ mod tests {
         let incoming = TssDescriptor::from_fields(
             0x30, incoming_base, 0x67, 0x89,
         ).unwrap();
-        let plan = cpu.prepare_task_switch(
-            &mut mapped, incoming, TaskSwitchReason::Jump, 0x0040_1005,
+        let plan = cpu.prepare_task_switch(incoming, TaskSwitchReason::Jump, 0x0040_1005,
         ).unwrap();
         cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
 
@@ -24195,8 +24134,7 @@ mod tests {
         let old_cr0 = cpu.cr0;
         let old_tr = cpu.tr;
 
-        let plan = cpu.prepare_task_switch(
-            &mut mapped, incoming, TaskSwitchReason::Call, 0x0040_1005,
+        let plan = cpu.prepare_task_switch(incoming, TaskSwitchReason::Call, 0x0040_1005,
         ).unwrap();
         assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
@@ -24263,8 +24201,7 @@ mod tests {
         let incoming = TssDescriptor::from_fields(
             0x30, incoming_base, 0x67, 0x89,
         ).unwrap();
-        let plan = cpu.prepare_task_switch(
-            &mut mapped, incoming, TaskSwitchReason::Jump, 0x0040_1005,
+        let plan = cpu.prepare_task_switch(incoming, TaskSwitchReason::Jump, 0x0040_1005,
         ).unwrap();
 
         assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
@@ -24664,8 +24601,7 @@ mod tests {
         };
 
         let target = TssDescriptor::from_fields(0x28, incoming_tss, 0x67, 0x89).unwrap();
-        let plan = cpu.prepare_task_switch(
-            &mut mapped, target, TaskSwitchReason::Jump, 0x0040_1005,
+        let plan = cpu.prepare_task_switch(target, TaskSwitchReason::Jump, 0x0040_1005,
         ).unwrap();
         cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
         cpu.load_incoming_task_state(&mut mapped, &plan).unwrap();
@@ -24800,8 +24736,7 @@ mod tests {
         let incoming = TssDescriptor::from_fields(
             0x30, backlink_base, 0x67, 0x8b,
         ).unwrap();
-        let plan = cpu.prepare_task_switch(
-            &mut mapped, incoming, TaskSwitchReason::Iret, 0x0040_2001,
+        let plan = cpu.prepare_task_switch(incoming, TaskSwitchReason::Iret, 0x0040_2001,
         ).unwrap();
 
         assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
@@ -24980,8 +24915,7 @@ mod tests {
             present: true,
             kind: TssDescriptorKind::Available32,
         };
-        let plan = cpu.prepare_task_switch(
-            &mut mapped, incoming, TaskSwitchReason::Call, 0x1235,
+        let plan = cpu.prepare_task_switch(incoming, TaskSwitchReason::Call, 0x1235,
         ).unwrap();
 
         assert!(cpu.commit_outgoing_task_state(&mut mapped, &plan).is_err());
