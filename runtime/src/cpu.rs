@@ -21844,7 +21844,7 @@ mod tests {
                 .run_with_dispatch(&mut mapped, 1, &registry, &slots, &mut crt)
                 .unwrap_err();
             assert!(
-                error.contains("leaves guest stack"),
+                error.contains("guest range"),
                 "tail={tail_jump}: {error}"
             );
             assert_eq!(cpu.state.eip, start_eip);
