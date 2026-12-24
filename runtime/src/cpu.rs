@@ -15242,11 +15242,17 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_segment_override_is_not_silently_ignored() {
+    fn es_segment_override_is_supported_and_uses_es_cache() {
         let mut mapped = image(&[0x26, 0x8b, 0x00]); // ES override MOV EAX,[EAX]
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        let error = cpu.step(&mut mapped).unwrap_err();
-        assert!(error.contains("segment override"));
+        cpu.es.descriptor.effective_limit = 0xffff;
+        cpu.ds.descriptor.effective_limit = 0x10;
+        cpu.state.eax = 0x20;
+        cpu.memory.write_u32(0x20, 0x1234_5678).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 3);
     }
 
     #[test]
