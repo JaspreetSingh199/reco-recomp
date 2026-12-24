@@ -177,3 +177,13 @@ Review far-return descriptor/fault precedence against Intel 80386 pseudocode, es
 ### Next work
 
 Add invalid outer-SS and descriptor-fault precedence regressions for both 16-bit and 32-bit RETF. Then compare RETF and IRET descriptor validation and partial-commit ordering against the Intel 80386 Programmer's Reference Manual before considering the control-transfer audit complete.
+
+
+## 2026-12-24 continuation — far-return outer SS fault regression
+
+- Added `far_return_non_present_outer_stack_fault_preserves_current_context`.
+- The fixture returns from CPL0 to a present ring-3 code descriptor but supplies a non-present ring-3 SS descriptor. It expects #SS(selector 0x28), with the old ESP, EIP, CS and SS preserved.
+- This covers the non-present outer-SS branch of the new far-return path. It does not yet cover invalid SS type/RPL/DPL collisions or descriptor accessed-bit write faults.
+- Commit: `4701aab771b0212ce286ba1aaf32e181a2ea85df` — pushed to `runtime/v0-bootstrap`, remote HEAD verified.
+- The regression remains uncompiled/unexecuted. No Cargo formatting, tests, build, runtime probe, differential verification or CI was run.
+- Progress remains A 100% source implementation (validation deferred), B 100% source implementation (validation deferred), C 90% source-only, D 82% source-only, E 0%, F 0%; validation 0%. Far-return semantics and Phase D remain open.
