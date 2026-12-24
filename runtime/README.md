@@ -184,3 +184,6 @@ The task-switch phase ordering follows the 80386 Programmer's Reference Manual a
 ## Phase C/D implementation checkpoint — 2026-12-24
 
 The CPU implementation is still under source-level architectural audit. Phase C and Phase D are both open; the source-only estimates recorded in the handoff remain C 90% and D 93%, with validation deferred. In particular, interrupt stack-limit ordering has a same-privilege regression but still needs a privilege-transition collision regression. Phase D still has unresolved 16-bit CS:IP wrap/fetch precedence, flags and partial-commit review, and extended-precision 80-bit x87 semantics. No current Cargo/test/build/runtime/differential result should be inferred from the source additions. See the root `NEXT_CHAT_PROMPT.md` and `NEXT_CHAT_PROMPT_C_D_CONTINUATION.md` for the active audit log and next tasks.
+
+
+A source-only regression now also covers privilege-transition stack-limit versus invalid target-EIP precedence. It is uncompiled and unverified; Phase C remains open. See the two handoff files for the current audit checkpoint.

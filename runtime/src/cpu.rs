@@ -18313,6 +18313,64 @@ mod tests {
     }
 
     #[test]
+    fn privilege_transition_stack_limit_fault_precedes_invalid_target_eip() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x6000u32;
+        let idt_base = 0x5000u32;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
+
+        // The target ring-0 code segment has limit zero but the gate targets
+        // offset one. The candidate ring-0 stack segment is also too short
+        // for the 20-byte privilege-transition frame; #SS must win.
+        cpu.memory.write_slice(gdt_base + 8, &[0, 0, 0, 0, 0, 0x9a, 0x40, 0]).unwrap();
+        cpu.memory.write_slice(gdt_base + 16, &[7, 0, 0, 0, 0, 0x92, 0x40, 0]).unwrap();
+        cpu.memory.write_slice(gdt_base + 24, &[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]).unwrap();
+        cpu.memory.write_slice(gdt_base + 32, &[0xff, 0xff, 0, 0, 0, 0xf2, 0xcf, 0]).unwrap();
+
+        let gate = [1, 0, 0x08, 0, 0, 0x8e, 0, 0];
+        cpu.memory.write_slice(idt_base + 3 * 8, &gate).unwrap();
+
+        let tss_base = 0x7100u32;
+        cpu.tr = TaskRegister {
+            selector: 0x28,
+            base: tss_base,
+            limit: 0x67,
+            kind: TssDescriptorKind::Busy32,
+            valid: true,
+        };
+        cpu.memory.write_u32(tss_base + 4, 0x7000).unwrap();
+        cpu.memory.write_slice(tss_base + 8, &0x10u16.to_le_bytes()).unwrap();
+
+        cpu.cs = SegmentCache {
+            selector: 0x1b,
+            descriptor: SegmentDescriptor::decode([0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]),
+            valid: true,
+        };
+        cpu.ss = SegmentCache {
+            selector: 0x23,
+            descriptor: SegmentDescriptor::decode([0xff, 0xff, 0, 0, 0, 0xf2, 0xcf, 0]),
+            valid: true,
+        };
+        cpu.cs_base = 0;
+        cpu.state.eip = 0x4000;
+        cpu.state.esp = 0x7ff0;
+        cpu.state.eflags = 0x202;
+
+        let before = (cpu.cs.selector, cpu.ss.selector, cpu.state.eip, cpu.state.esp);
+        assert!(cpu.deliver_software_interrupt(
+            &mut mapped, 3, 0x4001, false, None,
+        ).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x10)));
+        assert_eq!(
+            (cpu.cs.selector, cpu.ss.selector, cpu.state.eip, cpu.state.esp),
+            before,
+            "fault must not commit the privilege transition",
+        );
+    }
+
+    #[test]
     fn interrupt_stack_limit_fault_precedes_invalid_target_eip() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();

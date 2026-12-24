@@ -523,3 +523,12 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - No new source correction is claimed in this checkpoint. The next source task is to construct and add the privilege-transition stack-limit-versus-invalid-target-EIP regression using a controlled TSS ring-0 stack fixture, then continue the task-gate/selector precedence audit. Do not invent fixture assumptions; inspect the current helpers and source first.
 - Validation remains intentionally deferred: no `cargo fmt`, `cargo test`, `cargo build`, runtime probe, differential run or CI. All previously added but unexecuted regressions remain unverified. Do not mark validation complete or raise the historical source-only estimates (C 90%, D 93%) without a fresh audit.
 - Preserve all repository guardrails: work only on `runtime/v0-bootstrap`; never touch `main`; preserve user changes; no reset/clean/rebase/force-push; every commit message ends with `[skip ci]`; no CI before 2027-01-01.
+
+
+## 2026-12-24 continuation — privilege-transition stack/EIP collision regression
+
+- Added `privilege_transition_stack_limit_fault_precedes_invalid_target_eip` to `runtime/src/cpu.rs`.
+- The fixture starts at CPL3, configures a present 32-bit interrupt gate targeting ring-0 CS offset 1 while that CS has limit 0, and supplies a TSS ESP0/SS0 pair whose candidate ring-0 stack segment has limit 7. The 20-byte privilege-transition frame cannot fit, so the expected first fault is `#SS(0x10)`, before the invalid target EIP can raise #GP.
+- The test asserts that the old CS, SS, EIP and ESP remain unchanged. It is a source-level regression only and has not been compiled or executed.
+- This closes the missing *test case* for privilege-transition stack-limit ordering, but does not close Phase C: fixture correctness and implementation still need compilation/test review, and the remaining task-gate, TSS/LDT, VM86 and final exception audits remain open.
+- No Cargo formatting/tests/build, runtime probe, differential verification or CI was run. Keep C/D source estimates unchanged and validation deferred.
