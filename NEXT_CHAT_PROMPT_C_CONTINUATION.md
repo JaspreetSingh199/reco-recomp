@@ -34,3 +34,11 @@ Phase C covers typed guest faults, exception delivery/escalation, protected-mode
 4. Finish VM86/IRET/EXT/error-code/triple-fault review.
 
 See the canonical combined handoff for the detailed history and Intel references.
+
+
+## 2026-12-24 correction — effective operand size is CS.D toggled by 66h
+
+- Found and corrected a second defect in the new near-target code: the previous condition treated the presence of 66h as selecting rel16, which is backwards in USE16. Effective operand size is the CS.D default toggled by 66h.
+- `near_target` now truncates iff `operand_override != CS.D`: USE16/no-66 => rel16; USE16/66 => rel32; USE32/no-66 => rel32; USE32/66 => rel16.
+- Added `use32_operand_override_truncates_rel16_near_target` to cover the fourth quadrant (USE32 + 66h => rel16). Existing USE16 rel16/rel32 regressions cover the other two relevant quadrants.
+- Source-only and uncompiled/unexecuted. Phase D estimate reduced to 86% pending a complete review of operand-size use in all near/far control transfers. Phase C remains 90%; validation 0%.

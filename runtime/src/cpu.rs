@@ -3337,9 +3337,10 @@ impl Cpu {
     }
 
     fn near_target(&self, fallthrough: u32, displacement: i32, operand_override: bool) -> Result<u32, String> {
-        // The operand-size attribute, not CS.D, determines the width of a
-        // relative near target. In USE16 code, 66h selects a 32-bit EIP result.
-        if operand_override {
+        // The effective operand size is the CS.D default toggled by 66h.
+        // OperandSize=16 truncates the near target; OperandSize=32 retains EIP.
+        let operand_size_16 = operand_override != self.cs.descriptor.default_32_bit();
+        if operand_size_16 {
             let target_ip = (fallthrough as u16).wrapping_add(displacement as u16);
             Ok(u32::from(target_ip))
         } else {
@@ -12498,6 +12499,35 @@ mod tests {
 
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eip, 0x0001);
+    }
+
+    #[test]
+    fn use32_operand_override_truncates_rel16_near_target() {
+        let mut mapped = image(&[0x90]);
+        mapped.bytes.resize(0x1_1000, 0);
+        mapped.sections[0].rva = 0;
+        mapped.sections[0].mapped_size = 0x1_1000;
+        // In USE32, 66h selects rel16. Fallthrough is 0x10002; rel16
+        // arithmetic truncates the target to 0x0004.
+        mapped.bytes[0xfffe] = 0x66;
+        mapped.bytes[0xffff] = 0xe9;
+        mapped.bytes[0x1_0000] = 0x02;
+        mapped.bytes[0x1_0001] = 0x00;
+        mapped.bytes[0x0004] = 0x90;
+
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode([
+                0xff, 0xff, 0x00, 0x00, 0x40, 0x9a, 0xcf, 0x00,
+            ]),
+            valid: true,
+        };
+        cpu.cs_base = 0x0040_0000;
+        cpu.state.eip = 0xfffe;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, 0x0004);
     }
 
     #[test]
