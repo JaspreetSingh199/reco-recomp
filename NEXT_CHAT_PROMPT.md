@@ -916,3 +916,8 @@ Latest source correction commit: `1da800bce7c922a682ae48118bd97c201e65927d`.
 - Focused validation is pending; see the detailed test list and rationale in `NEXT_CHAT_PROMPT_C_D_CONTINUATION.md`.
 Latest continuation-doc commit: `99f5552f1535731060e280b4abb3aef7447f35fe`.
 Do not infer full-suite health or boot/gameplay readiness from this narrow source correction. No CI was triggered; continue on `runtime/v0-bootstrap` only.
+
+
+## Latest divide-overflow test follow-up — 2026-12-25
+
+Source/test commit `66b7428d2b2b2e52ee5ef9e5e806670a008aa72a` corrects the signed-overflow test to advance EIP from the faulting unsigned DIV at 0x00401000 to the following IDIV at 0x00401003 before checking signed overflow. The production divide implementation was not changed. The other three tests in this focused batch passed; rerun the exact quotient-overflow test after pulling. Details and command are in `NEXT_CHAT_PROMPT_C_D_CONTINUATION.md`. Latest continuation-doc commit: `558bf0146def106e7e5e924e316f7e96880add6c`.
