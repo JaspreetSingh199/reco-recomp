@@ -9119,7 +9119,7 @@ impl Cpu {
                         if let Some(descriptor) = accessible {
                             let value = if second == 0x02 {
                                 (u32::from(descriptor.access) << 8)
-                                    | (u32::from(descriptor.flags & 0x0f) << 16)
+                                    | (u32::from(descriptor.flags & 0x0f) << 20)
                             } else {
                                 descriptor.effective_limit
                             };

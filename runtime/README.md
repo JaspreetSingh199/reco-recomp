@@ -736,3 +736,11 @@ A second fixture-only batch corrected 12 tests that still expected instruction-r
 - `ff_push_rm_uses_operand_width_and_stack_helpers`
 
 This does not alter production CPU code. These fixture corrections have not been compiled or executed; do not subtract them from the recorded 153 failures until a fresh full test run confirms the result. Continue checking each EIP assertion individually where tests deliberately install a nonzero CS base or explicitly exercise VM86/USE16 semantics.
+
+
+## 2026-12-24 continuation — LAR access-rights result layout
+
+- The validation failure in `lar_lsl_load_access_rights_and_effective_limit_from_gdt` exposed a production bug, not a stale fixture. The test expects the 32-bit LAR result mask `00FxFF00h`, as specified by the 80386 PRM: descriptor access byte in bits 8–15, descriptor AVL/L/D-B/G flags in bits 20–23, and bits 19–16 undefined. The implementation had shifted the descriptor flag nibble into bits 16–19.
+- Corrected the LAR result assembly to shift `descriptor.flags & 0x0f` by 20. The existing LAR/LSL regression checks the resulting value and the LSL limit separately; no production behavior outside LAR result formatting was changed.
+- Evidence: Intel 80386 Programmer's Reference Manual §6.3, LAR description says the second descriptor doubleword is masked by `00FxFF00h` (https://css.csail.mit.edu/6.858/2012/readings/i386.pdf#page=124; https://www.ardent-tool.com/CPU/docs/Intel/386/manuals/prref386/LAR.htm). The modern Intel instruction reference explicitly maps AVL/L/D-B/G to bits 20–23 (https://intel.github.io/SDM/instruction/LAR.html).
+- This production correction is source-only in this session: it has not been compiled or tested. Do not mark the LAR regression as passing until a fresh targeted test run confirms it.
