@@ -20547,14 +20547,9 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
         cpu.memory.write_u32(0x1000, 0x2007).unwrap();
-        cpu.memory.write_u32(0x2000, 0x3007).unwrap(); // outgoing TSS writable
-        cpu.memory.write_u32(0x2004, 0x4007).unwrap(); // incoming TSS writable
-        cpu.memory.write_u32(0x2008, 0x5005).unwrap(); // GDT read-only
-        for page in [0u32, 1, 2, 3, 4, 6, 7] {
-            if page == 0 { continue; }
-            // Page-table entries are stored in the already mapped page table.
-            if page == 5 { continue; }
-            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
+        for page in 0u32..8 {
+            let permissions = if page == 5 { 0x5 } else { 0x7 };
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | permissions).unwrap();
         }
         cpu.cr3 = 0x1000;
         cpu.cr0 |= (1 << 31) | (1 << 16); // PG + WP
