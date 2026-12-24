@@ -23004,7 +23004,7 @@ mod tests {
     }
 
     #[test]
-    fn outgoing_tss_partial_save_fault_keeps_earlier_dynamic_fields_only() {
+    fn outgoing_tss_save_preflights_all_dynamic_fields_before_mutation() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
@@ -23035,10 +23035,9 @@ mod tests {
 
         assert!(cpu.commit_outgoing_task_state(&mut mapped, &plan).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(2)));
-        assert_eq!(cpu.memory.read_u32(0x3fe0).unwrap(), 0x0040_1005);
-        assert_eq!(cpu.memory.read_u32(0x3fe4).unwrap(), 0x202);
-        assert_eq!(cpu.memory.read_u32(0x3fe8).unwrap(), 0x1111_1111);
-        assert_eq!(cpu.memory.read_u32(0x3ffc).unwrap(), 0x5555_5555);
+        // All fields are staged only after every destination page has been
+        // translated and checked; no prefix of the TSS save is committed.
+        assert_eq!(cpu.memory.read_slice(0x3fe0, 0x20).unwrap(), &[0xa5; 0x20]);
         assert_eq!(cpu.memory.read_u32(0x3000 + 64).unwrap(), 0xa5a5_a5a5);
         assert_eq!(cpu.memory.read_u16(0x3000 + 72).unwrap(), 0xa5a5);
     }
@@ -25048,7 +25047,7 @@ mod tests {
     }
 
     #[test]
-    fn outgoing_16_bit_tss_partial_save_fault_keeps_earlier_field() {
+    fn outgoing_16_bit_tss_save_preflights_all_fields_before_mutation() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
@@ -25083,7 +25082,9 @@ mod tests {
         assert!(cpu.commit_outgoing_task_state(&mut mapped, &plan).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b010)));
         assert_eq!(cpu.cr2, outgoing_base + 16);
-        assert_eq!(cpu.memory.read_slice(0x3ffe, 2).unwrap(), &0x1235u16.to_le_bytes());
+        // The runtime's TSS-save contract preflights all destination regions
+        // before committing any field; this is not a claim of hardware rollback.
+        assert_eq!(cpu.memory.read_slice(0x3ffe, 2).unwrap(), &[0xa5, 0xa5]);
         assert_eq!(cpu.memory.read_slice(0x3ffc, 2).unwrap(), &[0xa5, 0xa5]);
         assert_eq!(cpu.state.eip, 0x1234);
         assert_eq!(cpu.tr.selector, 0x28);
