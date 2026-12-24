@@ -33,7 +33,7 @@ while test (count $argv) -gt 0
             set -e argv[1]
         case -h --help
             echo "Usage: fish ./recoil-validation.fish [--target FILTER]... [--no-targets]"
-            echo "Default targeted test: movzx_and_movsx_extend_byte_and_word_operands"
+            echo "Default targeted tests: tail-jump memset, indirect IAT CALL/JMP, stdcall cleanup"
             exit 0
         case '*'
             echo "ERROR: Unknown argument: $argv[1]"
@@ -42,7 +42,11 @@ while test (count $argv) -gt 0
 end
 
 if test (count $target_filters) -eq 0; and test "$run_targets" = true
-    set target_filters movzx_and_movsx_extend_byte_and_word_operands
+    set target_filters \
+        indirect_iat_tail_jump_memset_reads_arguments_and_preserves_cdecl_stack \
+        indirect_iat_jump_dispatches_controlfp_and_consumes_return_address \
+        indirect_iat_call_dispatches_exact_crt_provider_and_returns_cdecl \
+        stdcall_provider_cleans_its_stack_arguments
 end
 
 set -l stamp (date '+%Y%m%d-%H%M%S')
