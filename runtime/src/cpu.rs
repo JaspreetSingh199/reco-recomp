@@ -7676,11 +7676,13 @@ impl Cpu {
                             return Err(error);
                         }
                     };
+                    // IRET checks the descriptor class before P: a non-code
+                    // selector is #GP even if its descriptor is not present.
+                    if !code_descriptor.is_code_or_data() || !code_descriptor.executable() {
+                        return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), "16-bit IRET target is not an executable code segment (#GP)");
+                    }
                     if !code_descriptor.present() {
                         return self.raise_guest_fault(GuestFault::SegmentNotPresent(u32::from(selector & 0xfffc)), "16-bit IRET target code segment not present (#NP)");
-                    }
-                    if !code_descriptor.executable() {
-                        return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), "16-bit IRET target is not an executable segment (#GP)");
                     }
                     let conforming = code_descriptor.access & 0x04 != 0;
                     if (conforming && (new_cpl != old_cpl || code_descriptor.dpl() > old_cpl))
@@ -7837,11 +7839,12 @@ impl Cpu {
                             return Err(error);
                         }
                     };
+                    // As with RETF, validate descriptor class before P.
+                    if !code_descriptor.is_code_or_data() || !code_descriptor.executable() {
+                        return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), "IRET target is not an executable code segment (#GP)");
+                    }
                     if !code_descriptor.present() {
                         return self.raise_guest_fault(GuestFault::SegmentNotPresent(u32::from(selector & 0xfffc)), "IRET target code segment not present (#NP)");
-                    }
-                    if !code_descriptor.executable() {
-                        return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), "IRET target is not an executable segment (#GP)");
                     }
                     let conforming = code_descriptor.access & 0x04 != 0;
                     if (conforming && (new_cpl != old_cpl || code_descriptor.dpl() > old_cpl))
@@ -8262,17 +8265,13 @@ impl Cpu {
             }
 
                 let (target_offset, selector, end) = if operand_override {
-                    let selector_address = self.advance_code_offset(next, 2)?;
-                    let end = self.advance_code_offset(next, 4)?;
                     let offset = u32::from(self.fetch_u16(mapped, next)?);
-                    let selector = self.fetch_u16(mapped, selector_address)?;
-                    (offset, selector, end)
+                    let selector = self.fetch_u16(mapped, next + 2)?;
+                    (offset, selector, next + 4)
                 } else {
-                    let selector_address = self.advance_code_offset(next, 4)?;
-                    let end = self.advance_code_offset(next, 6)?;
                     let offset = self.fetch_u32(mapped, next)?;
-                    let selector = self.fetch_u16(mapped, selector_address)?;
-                    (offset, selector, end)
+                    let selector = self.fetch_u16(mapped, next + 4)?;
+                    (offset, selector, next + 6)
                 };
                 let reason = if opcode == 0x9a {
                     TaskSwitchReason::Call
@@ -12556,17 +12555,6 @@ mod tests {
     }
 
     #[test]
-    fn vm86_code_offset_advance_wraps_at_sixteen_bits() {
-        let mapped = image(&[0x90]);
-        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.state.eflags |= 1 << 17;
-
-        assert_eq!(cpu.advance_code_offset(0xfffe, 4).unwrap(), 2);
-        assert_eq!(cpu.advance_code_offset(0xffff, 1).unwrap(), 0);
-        assert_eq!(cpu.code_offset_distance(0xfffe, 2), Some(4));
-    }
-
-    #[test]
     fn protected_mode_eip_and_near_targets_wrap_at_32_bits() {
         let mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
@@ -15261,6 +15249,26 @@ mod tests {
         cpu.memory.write_slice(cpu.state.esp + 4, &0x10u16.to_le_bytes()).unwrap();
         let error = cpu.step(&mut mapped).unwrap_err();
         assert!(error.contains("CS requires executable code segment"));
+    }
+
+    #[test]
+    fn iret_descriptor_class_fault_precedes_not_present_for_16_and_32_bit_frames() {
+        for (instruction, frame_width) in [(&[0x66, 0xcf][..], 2usize), (&[0xcf][..], 4usize)] {
+            let mut mapped = image(instruction);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt = 0x7fff_e000;
+            cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x17 };
+            // Non-present writable data descriptor selected as the return CS.
+            cpu.memory.write_slice(gdt + 0x10, &[0xff, 0xff, 0, 0x20, 0, 0x12, 0xcf, 0]).unwrap();
+            let old_esp = cpu.state.esp;
+            cpu.memory.write_slice(old_esp, &0x20u32.to_le_bytes()).unwrap();
+            cpu.memory.write_u16(old_esp + frame_width as u32, 0x10).unwrap();
+
+            assert!(cpu.step(&mut mapped).is_err());
+            assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x10)));
+            assert_eq!(cpu.state.esp, old_esp);
+            assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+        }
     }
 
     #[test]

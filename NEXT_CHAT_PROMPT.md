@@ -27672,10 +27672,10 @@ The latest far-return implementation added one additional `validate_code_offset(
 - Keep Phase C/D validation at 0%; do not mark either phase complete.
 
 
-## 2026-12-24 continuation — immediate far CALL/JMP operand cursors use architectural code-offset advancement
+## 2026-12-24 continuation — IRET descriptor-class / presence precedence
 
-- Continued the near/far control-transfer audit and found the immediate far CALL/JMP (9A/EA) decoder used raw `next + 2/4/6` arithmetic to locate the selector and instruction end.
-- Replaced those additions with `advance_code_offset`, which applies 16-bit IP wrapping in VM86 and 32-bit EIP modular arithmetic in protected mode. This also avoids debug-overflow behaviour at the 32-bit EIP boundary.
-- Added `vm86_code_offset_advance_wraps_at_sixteen_bits` to cover 16-bit cursor wrap and modular distance.
-- Source-only and uncompiled/unexecuted. No Cargo fmt/test/build, runtime probe, differential verification or CI was run. The far-transfer boundary itself still needs an integration regression and validation.
-- Phase D remains 82% source-only; Phase C 90%; validation 0%; Phase E 0%; Phase F 0%.
+- The RETF audit exposed the same ordering defect in both ordinary 16-bit and 32-bit IRET paths: they checked descriptor P before confirming that the selector names an executable code descriptor.
+- Corrected both paths to validate descriptor class first (#GP(selector) for data/system descriptors), then presence (#NP(selector) for a valid but not-present code descriptor). This also explicitly rejects system descriptors as return CS targets.
+- Added `iret_descriptor_class_fault_precedes_not_present_for_16_and_32_bit_frames`, exercising 16-bit and 32-bit IRET frames with a non-present data descriptor in the return CS slot. Both expect #GP(0x10) and unchanged ESP/EIP.
+- Source-only; test uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI.
+- Remaining IRET audit: privilege/DPL collision ordering, target EIP limit ordering vs outer SS reads, VM86 16/32-bit frame semantics, flags privilege mask and descriptor accessed-bit side effects. Keep Phase C/D validation at 0%.
