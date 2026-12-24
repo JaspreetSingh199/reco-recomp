@@ -2914,12 +2914,6 @@ impl Cpu {
                     format!("IDT vector {vector:#04x} has malformed task gate: {error} (#GP)"),
                 ),
             };
-            if task_gate.selector & 0xfffc == 0 {
-                return self.raise_guest_fault(
-                    GuestFault::InvalidTss(0),
-                    format!("IDT vector {vector:#04x} task gate has a null TSS selector (#TS)"),
-                );
-            }
             if software && self.current_cpl() > task_gate.dpl {
                 return self.raise_guest_fault(
                     GuestFault::GeneralProtection(idt_error),
@@ -2930,6 +2924,12 @@ impl Cpu {
                 return self.raise_guest_fault(
                     GuestFault::SegmentNotPresent(idt_error),
                     format!("IDT vector {vector:#04x} task gate not present (#NP)"),
+                );
+            }
+            if task_gate.selector & 0xfffc == 0 {
+                return self.raise_guest_fault(
+                    GuestFault::InvalidTss(0),
+                    format!("IDT vector {vector:#04x} task gate has a null TSS selector (#TS)"),
                 );
             }
             let tss_error = u32::from(task_gate.selector & 0xfffc);
@@ -3003,19 +3003,19 @@ impl Cpu {
         if attributes & 0x10 != 0 {
             return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), format!("IDT vector {vector:#04x} has invalid gate S bit (#GP)"));
         }
-        if selector & !3 == 0 {
-            return self.raise_guest_fault(GuestFault::GeneralProtection(0), format!("IDT vector {vector:#04x} has a null code selector (#GP)"));
-        }
-        if attributes & 0x80 == 0 {
-            return self.raise_guest_fault(GuestFault::SegmentNotPresent(idt_error), format!("IDT vector {vector:#04x} gate not present (#NP)"));
-        }
-        if software && self.current_cpl() > gate_dpl {
-            return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), format!("software INT {vector:#04x} violates gate DPL (#GP)"));
-        }
         let gate_32_bit = matches!(gate_type, 0x0e | 0x0f);
         let gate_16_bit = matches!(gate_type, 0x06 | 0x07);
         if !gate_16_bit && !gate_32_bit {
             return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), format!("IDT vector {vector:#04x} is not a supported 16-bit or 32-bit interrupt/trap gate (#GP)"));
+        }
+        if software && self.current_cpl() > gate_dpl {
+            return self.raise_guest_fault(GuestFault::GeneralProtection(idt_error), format!("software INT {vector:#04x} violates gate DPL (#GP)"));
+        }
+        if attributes & 0x80 == 0 {
+            return self.raise_guest_fault(GuestFault::SegmentNotPresent(idt_error), format!("IDT vector {vector:#04x} gate not present (#NP)"));
+        }
+        if selector & !3 == 0 {
+            return self.raise_guest_fault(GuestFault::GeneralProtection(0), format!("IDT vector {vector:#04x} has a null code selector (#GP)"));
         }
         if gate_16_bit && self.state.eflags & (1 << 17) != 0 {
             return self.raise_guest_fault(
@@ -18289,6 +18289,44 @@ mod tests {
         assert!(cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None)
             .unwrap_err().contains("gate S bit"));
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x1a)));
+    }
+
+    #[test]
+    fn software_interrupt_dpl_fault_precedes_not_present_interrupt_gate() {
+        let mut mapped = image(&[0xcd, 0x80]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs.selector = (cpu.cs.selector & !3) | 3;
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x80 * 8 + 7 };
+        // DPL 0 and P=0: #GP(DPL) must win over #NP(not present).
+        let gate = [0, 0, 0x08, 0, 0, 0x0e, 0, 0];
+        cpu.memory.write_slice(0x7fff_ed00 + 0x80 * 8, &gate).unwrap();
+
+        assert!(cpu.deliver_software_interrupt(
+            &mut mapped, 0x80, mapped.entrypoint_va, true, None,
+        ).is_err());
+        assert_eq!(
+            cpu.pending_guest_fault,
+            Some(GuestFault::GeneralProtection((0x80 << 3) | 2)),
+        );
+    }
+
+    #[test]
+    fn software_interrupt_task_gate_dpl_fault_precedes_not_present_and_null_target() {
+        let mut mapped = image(&[0xcd, 0x80]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs.selector = (cpu.cs.selector & !3) | 3;
+        cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x80 * 8 + 7 };
+        // DPL 0, P=0, and null target: the IDT gate DPL check wins first.
+        let gate = [0, 0, 0, 0, 0, 0x05, 0, 0];
+        cpu.memory.write_slice(0x7fff_ed00 + 0x80 * 8, &gate).unwrap();
+
+        assert!(cpu.deliver_software_interrupt(
+            &mut mapped, 0x80, mapped.entrypoint_va, true, None,
+        ).is_err());
+        assert_eq!(
+            cpu.pending_guest_fault,
+            Some(GuestFault::GeneralProtection((0x80 << 3) | 2)),
+        );
     }
 
     #[test]

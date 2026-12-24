@@ -402,3 +402,13 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - The 32-bit TSS reader now reads EFLAGS before EIP (LDTR was already moved to the first read position). This matters when a TSS field crosses an unmapped boundary: an EFLAGS read fault must not leave the incoming EIP committed.
 - Added `incoming_eflags_is_read_before_eip_during_32_bit_task_load`, using discontiguous guest-memory regions so LDTR and EIP bytes are accessible while EFLAGS is not; it checks #PF/CR2 and unchanged outgoing EIP/EFLAGS.
 - Source-only correction; no Cargo formatting/tests/build, runtime probe, differential verification or CI was run. The regression is uncompiled and unverified.
+
+
+## 2026-12-24 — Independent 80386 architectural review: IDT gate validation precedence
+
+- Cross-checked the protected-mode INT/interrupt operation sequence in Intel's 80386 Programmer's Reference Manual (Chapter 17 INT/INTO operation).
+- The documented order is: IDT bounds; gate type; software-interrupt DPL; gate present; then gate-specific target validation.
+- The ordinary interrupt/trap gate path previously checked P before software DPL and checked a null target selector before both. The IDT task-gate path checked a null TSS selector before software DPL and P.
+- Reordered both paths so a software DPL violation is raised as #GP(IDT error code) before a not-present gate can raise #NP. Task-gate target selector validation now occurs only after gate DPL and P checks. Ordinary gate target selector validation also follows those checks.
+- Added two precedence regressions: software INT through a P=0/DPL=0 ordinary gate from CPL3, and software INT through a P=0/DPL=0 task gate with a null target selector. Both expect #GP(IDT error code).
+- Source-only change; no Cargo fmt/test/build, runtime probe, differential verification or CI was run. Regressions remain uncompiled and unverified.
