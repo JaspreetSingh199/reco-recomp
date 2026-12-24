@@ -46,7 +46,12 @@ if test (count $target_filters) -eq 0; and test "$run_targets" = true
         indirect_iat_tail_jump_memset_reads_arguments_and_preserves_cdecl_stack \
         indirect_iat_jump_dispatches_controlfp_and_consumes_return_address \
         indirect_iat_call_dispatches_exact_crt_provider_and_returns_cdecl \
-        stdcall_provider_cleans_its_stack_arguments
+        stdcall_provider_cleans_its_stack_arguments \
+        low_memory_is_bounded_writable_ram \
+        stack_top_address_and_one_page_slack_are_mapped \
+        stack_mapping_does_not_extend_below_original_guard \
+        explicit_stack_region_inside_low_memory_reuses_bounded_ram \
+        stack_regions_partially_overlapping_low_memory_are_rejected
 end
 
 set -l stamp (date '+%Y%m%d-%H%M%S')
