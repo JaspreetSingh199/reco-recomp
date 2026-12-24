@@ -16224,6 +16224,110 @@ mod tests {
     }
 
     #[test]
+    fn privilege_transition_16_bit_interrupt_frame_wraps_tss_stack_and_iret_returns() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x8000, 0x1_0000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x3000, limit: 0x27 };
+        cpu.idtr = DescriptorTableRegister { base: 0x5000, limit: 3 * 8 + 7 };
+        cpu.memory.write_slice(0x3008, &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]).unwrap();
+        cpu.memory.write_slice(0x3010, &[0xff, 0xff, 0, 0x80, 0, 0x92, 0, 0]).unwrap();
+        cpu.memory.write_slice(0x3018, &[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]).unwrap();
+        cpu.memory.write_slice(0x3020, &[0xff, 0xff, 0, 0, 0, 0xf2, 0xcf, 0]).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x1b,
+            descriptor: SegmentDescriptor::decode([0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]),
+            valid: true,
+        };
+        cpu.ss = SegmentCache {
+            selector: 0x23,
+            descriptor: SegmentDescriptor::decode([0xff, 0xff, 0, 0, 0, 0xf2, 0xcf, 0]),
+            valid: true,
+        };
+        cpu.state.eip = 0x4000;
+        cpu.state.esp = 0x7ff0;
+        cpu.state.eflags = 0x202;
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: 0x4f00, limit: 0x67,
+            kind: TssDescriptorKind::Busy32, valid: true,
+        };
+        cpu.memory.write_u32(0x4f04, 0x0000_0004).unwrap();
+        cpu.memory.write_slice(0x4f08, &0x10u16.to_le_bytes()).unwrap();
+        let target = 0x4100u32;
+        cpu.memory.write_slice(0x5018, &[
+            target as u8, (target >> 8) as u8, 0x08, 0, 0, 0x86, 0, 0,
+        ]).unwrap();
+        let old_esp = cpu.state.esp;
+        let old_flags = cpu.state.eflags;
+
+        cpu.deliver_software_interrupt(&mut mapped, 3, 0x4001, false, None).unwrap();
+
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.ss.selector, 0x10);
+        assert_eq!(cpu.state.eip, target);
+        assert_eq!(cpu.state.esp, 0x0000_fffa);
+        assert_eq!(cpu.memory.read_u16(0x17ffa).unwrap(), 0x4001);
+        assert_eq!(cpu.memory.read_u16(0x17ffc).unwrap(), 0x1b);
+        assert_eq!(cpu.memory.read_u16(0x17ffe).unwrap(), old_flags as u16);
+        assert_eq!(cpu.memory.read_u16(0x8000).unwrap(), old_esp as u16);
+        assert_eq!(cpu.memory.read_u16(0x8002).unwrap(), 0x23);
+    }
+
+    #[test]
+    fn privilege_transition_16_bit_interrupt_frame_wrap_fault_preserves_old_context() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
+        cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+        // Identity-map the tables and TSS; map the first wrapped frame region
+        // (linear 0x17ffa) to physical 0x7ffa. Linear 0x8000 is intentionally absent.
+        for page in [0u32, 1, 2, 3, 4, 5, 7] {
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
+        }
+        cpu.memory.write_u32(0x2000 + 0x17 * 4, 0x7007).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x3000, limit: 0x27 };
+        cpu.idtr = DescriptorTableRegister { base: 0x5000, limit: 3 * 8 + 7 };
+        cpu.memory.write_slice(0x3008, &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]).unwrap();
+        cpu.memory.write_slice(0x3010, &[0xff, 0xff, 0, 0x80, 0, 0x92, 0, 0]).unwrap();
+        cpu.memory.write_slice(0x3018, &[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]).unwrap();
+        cpu.memory.write_slice(0x3020, &[0xff, 0xff, 0, 0, 0, 0xf2, 0xcf, 0]).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x1b,
+            descriptor: SegmentDescriptor::decode([0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]),
+            valid: true,
+        };
+        cpu.ss = SegmentCache {
+            selector: 0x23,
+            descriptor: SegmentDescriptor::decode([0xff, 0xff, 0, 0, 0, 0xf2, 0xcf, 0]),
+            valid: true,
+        };
+        cpu.state.eip = 0x4000;
+        cpu.state.esp = 0x7ff0;
+        cpu.state.eflags = 0x202;
+        cpu.tr = TaskRegister {
+            selector: 0x28, base: 0x4f00, limit: 0x67,
+            kind: TssDescriptorKind::Busy32, valid: true,
+        };
+        cpu.memory.write_u32(0x4f04, 0x0000_0004).unwrap();
+        cpu.memory.write_slice(0x4f08, &0x10u16.to_le_bytes()).unwrap();
+        cpu.memory.write_slice(0x5018, &[0x00, 0x41, 0x08, 0, 0, 0x86, 0, 0]).unwrap();
+        cpu.memory.write_u32(0x7ffa, 0x1357_9bdf).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        let before = (cpu.cs, cpu.ss, cpu.state.eip, cpu.state.esp, cpu.state.eflags);
+
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, 0x4001, false, None).is_err());
+
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, 0x8000);
+        assert_eq!((cpu.cs, cpu.ss, cpu.state.eip, cpu.state.esp, cpu.state.eflags), before);
+        assert_eq!(cpu.memory.read_u32(0x7ffa).unwrap(), 0x1357_9bdf);
+        // Both descriptor accessed bits precede the wrapped frame preflight.
+        assert_eq!(cpu.memory.read_u8(0x3015).unwrap(), 0x93);
+        assert_eq!(cpu.memory.read_u8(0x300d).unwrap(), 0x9b);
+    }
+
+    #[test]
     fn same_privilege_16_bit_interrupt_frame_wraps_stack_pointer_and_frame_bytes() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();

@@ -299,3 +299,14 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - Source-only Phase C estimate: 92% → 93%. Phase D remains 93%. Validation remains deferred / 0%.
 - No `cargo fmt`, `cargo test`, build, CI, differential runner or retail probe was run. These new regressions are uncompiled and unverified.
 - Next Phase C targets: 16-bit privilege-transition frame wrap/fault ordering and task-gate error-code push fault ordering; then perform the independent 80386 architectural audit. Preserve all current branch work and keep validation deferred until implementation freeze.
+
+
+## 2026-12-24 continuation — Phase C 16-bit privilege-transition frame wrap
+
+- Added two regressions for a ring-3 to ring-0 transition through a 16-bit interrupt gate and a 16-bit destination stack:
+  - Successful case: TSS supplies SP0=0004h; the ten-byte IP/CS/FLAGS/SP/SS frame wraps at the 16-bit stack boundary. Verifies the three pre-wrap words, two wrapped words, target CS/SS/EIP, and resulting SP=FFFAh.
+  - Fault case: the first six frame bytes translate through a mapped page, while the wrapped four-byte tail at linear 0x8000 is absent. Verifies #PF(0), CR2, preservation of old privilege context, no partial first-region write, and the earlier target stack/code descriptor accessed-bit commits.
+- Together with the preceding same-privilege tests, this covers both 16-bit interrupt-gate frame-write paths for wrap success and wrapped-tail preflight faults at source level.
+- Source-only Phase C estimate: 93% → 94%. Phase D remains 93%. Validation remains deferred / 0%.
+- No `cargo fmt`, `cargo test`, build, CI, differential runner or retail probe was run. The regressions are uncompiled and unverified.
+- Remaining C priorities: task-gate error-code push fault ordering, VM86 extended-frame fault boundaries, exception-delivery pair/escalation audit, and independent 80386 architectural review. Keep validation deferred until implementation freeze.
