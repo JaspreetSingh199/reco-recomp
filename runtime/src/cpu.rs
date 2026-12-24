@@ -8431,7 +8431,8 @@ impl Cpu {
                     (displacement, self.advance_code_offset(next, 4)?)
                 };
                 let target = self.near_target(return_address, displacement, operand_override)?;
-                self.validate_code_offset(mapped, self.cs, return_address)?;
+                // CALL validates its destination, not the saved return offset.
+                // The latter may be outside CS and will fault only if RET uses it.
                 self.validate_code_offset(mapped, self.cs, target)?;
                 let esp_before = self.state.esp;
                 if operand_override {
@@ -12474,6 +12475,26 @@ mod tests {
 
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eip, 0x1_0003);
+    }
+
+    #[test]
+    fn near_call_can_save_return_offset_past_cs_limit_when_target_is_valid() {
+        let mut mapped = image(&[0x90]);
+        mapped.sections[0].rva = 0;
+        mapped.sections[0].mapped_size = 0x2000;
+        mapped.bytes[0..3].copy_from_slice(&[0xe8, 0xfd, 0xff]); // call rel16 to offset 0
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs.descriptor.base = 0x0040_0000;
+        cpu.cs.descriptor.effective_limit = 2;
+        cpu.cs.descriptor.flags &= !0x04; // USE16
+        cpu.cs_base = 0x0040_0000;
+        cpu.state.eip = 0;
+        let original_esp = cpu.state.esp;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, 0);
+        assert_eq!(cpu.state.esp, original_esp - 2);
+        assert_eq!(cpu.memory.read_u16(cpu.state.esp).unwrap(), 3);
     }
 
     #[test]
