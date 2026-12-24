@@ -12442,6 +12442,37 @@ mod tests {
     }
 
     #[test]
+    fn sixteen_bit_code_segment_wraps_32_bit_near_branch_target() {
+        let mut mapped = image(&[0x90]);
+        mapped.bytes.resize(0x1_1000, 0);
+        mapped.sections[0].rva = 0;
+        mapped.sections[0].mapped_size = 0x1_1000;
+        // Operand-size override selects rel32, but CS.D=0 keeps IP 16-bit.
+        // The displacement crosses ffff->0000 and lands at IP=0003.
+        mapped.bytes[0xfffb] = 0x66;
+        mapped.bytes[0xfffc] = 0xe9;
+        mapped.bytes[0xfffd] = 0x02;
+        mapped.bytes[0xfffe] = 0x00;
+        mapped.bytes[0xffff] = 0x00;
+        mapped.bytes[0x0000] = 0x00;
+        mapped.bytes[0x0003] = 0x90;
+
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode([
+                0xff, 0xff, 0x00, 0x00, 0x40, 0x9a, 0x0f, 0x00,
+            ]),
+            valid: true,
+        };
+        cpu.cs_base = 0x0040_0000;
+        cpu.state.eip = 0xfffb;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, 0x0003);
+    }
+
+    #[test]
     fn pushad_popad_preserve_registers_and_skip_saved_esp() {
         let mut mapped = image(&[0x60, 0x61]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();

@@ -203,3 +203,6 @@ The shared decoder now advances offsets according to CS.D/B, wraps 16-bit code o
 
 
 A second Phase D regression covers ModR/M/displacement decoding across the 16-bit IP wrap. Fetch logic preflights all byte-level CS segment checks before page reads to preserve fault precedence. Both wrap regressions are uncompiled and unverified; Phase D remains open.
+
+
+A third Phase D regression now covers a 0x66-prefixed rel32 branch in a 16-bit CS: the displacement fetch crosses IP=0xffff and the target wraps as a 16-bit IP. The three wrap regressions remain uncompiled/unverified.

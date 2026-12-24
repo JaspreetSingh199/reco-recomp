@@ -27485,3 +27485,11 @@ mod tests {
 - The earlier immediate-wrap regression remains in place. Both regressions are source-only and uncompiled/unexecuted.
 - This review found and addressed a subtle ordering risk in the first bytewise-fetch implementation: memory/page reads must not happen before all relevant segment checks complete.
 - Progress estimates remain C 90%, D 93%; no validation phase was started. Continue review of 16-bit branch targets with 0x66, maximum instruction length across wrap, and all code-offset end calculations before considering this task closed.
+
+
+## 2026-12-24 continuation — operand-size override branch wrap
+
+- Added `sixteen_bit_code_segment_wraps_32_bit_near_branch_target`. It executes a 0x66-prefixed near relative branch in a 16-bit CS, fetches the 32-bit displacement across IP=0xffff, and asserts that the final EIP is truncated/wrapped according to the 16-bit code segment to IP=0x0003.
+- This specifically guards the distinction between operand size (rel32) and code-segment IP size (16-bit). It remains uncompiled and unexecuted.
+- The 16-bit wrap source change now has targeted regressions for immediate fetch, ModR/M/displacement fetch, and 32-bit near-branch displacement/target wrap. Further review remains necessary for maximum-length boundary cases, faults across the wrap, and non-relative control transfers.
+- Phase C remains 90%, Phase D remains 93%; validation remains deferred at 0%.
