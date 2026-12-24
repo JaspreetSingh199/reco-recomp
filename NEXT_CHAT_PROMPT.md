@@ -921,3 +921,8 @@ Do not infer full-suite health or boot/gameplay readiness from this narrow sourc
 ## Latest divide-overflow test follow-up — 2026-12-25
 
 Source/test commit `66b7428d2b2b2e52ee5ef9e5e806670a008aa72a` corrects the signed-overflow test to advance EIP from the faulting unsigned DIV at 0x00401000 to the following IDIV at 0x00401003 before checking signed overflow. The production divide implementation was not changed. The other three tests in this focused batch passed; rerun the exact quotient-overflow test after pulling. Details and command are in `NEXT_CHAT_PROMPT_C_D_CONTINUATION.md`. Latest continuation-doc commit: `558bf0146def106e7e5e924e316f7e96880add6c`.
+
+
+## Latest focused validation — divide and address-size batch — 2026-12-25
+
+The user confirmed the final quotient-overflow test passes after pulling `7aa24d6`. The four-test batch is now **4/4 locally passing**: signed 16-bit IMUL/IDIV; divide-by-zero fault; unsigned and signed quotient overflow; and 16-bit code-segment defaults/address-size override. Detailed evidence and caveats are in `NEXT_CHAT_PROMPT_C_D_CONTINUATION.md`. Latest continuation-doc commit: `6b365abde6cf4559822f05dae44953f3315c57e2`. This is focused validation only, not a full-suite, release-build, or boot/gameplay result.
