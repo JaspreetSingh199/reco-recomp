@@ -8262,13 +8262,17 @@ impl Cpu {
             }
 
                 let (target_offset, selector, end) = if operand_override {
+                    let selector_address = self.advance_code_offset(next, 2)?;
+                    let end = self.advance_code_offset(next, 4)?;
                     let offset = u32::from(self.fetch_u16(mapped, next)?);
-                    let selector = self.fetch_u16(mapped, next + 2)?;
-                    (offset, selector, next + 4)
+                    let selector = self.fetch_u16(mapped, selector_address)?;
+                    (offset, selector, end)
                 } else {
+                    let selector_address = self.advance_code_offset(next, 4)?;
+                    let end = self.advance_code_offset(next, 6)?;
                     let offset = self.fetch_u32(mapped, next)?;
-                    let selector = self.fetch_u16(mapped, next + 4)?;
-                    (offset, selector, next + 6)
+                    let selector = self.fetch_u16(mapped, selector_address)?;
+                    (offset, selector, end)
                 };
                 let reason = if opcode == 0x9a {
                     TaskSwitchReason::Call
@@ -12549,6 +12553,17 @@ mod tests {
         assert!(parse_native_export_forwarder("KERNEL32.").is_err());
         assert!(parse_native_export_forwarder("NTDLL.#not-an-ordinal").is_err());
         assert!(parse_native_export_forwarder("NTDLL.#65536").is_err());
+    }
+
+    #[test]
+    fn vm86_code_offset_advance_wraps_at_sixteen_bits() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eflags |= 1 << 17;
+
+        assert_eq!(cpu.advance_code_offset(0xfffe, 4).unwrap(), 2);
+        assert_eq!(cpu.advance_code_offset(0xffff, 1).unwrap(), 0);
+        assert_eq!(cpu.code_offset_distance(0xfffe, 2), Some(4));
     }
 
     #[test]

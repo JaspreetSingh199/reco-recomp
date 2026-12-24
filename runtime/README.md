@@ -392,3 +392,12 @@ The latest far-return implementation added one additional `validate_code_offset(
 - Source-only; regression uncompiled/unexecuted. No Cargo fmt/test/build, runtime or differential validation was run.
 - This is a narrow far-return ordering correction, not closure of the IRET/far-return audit. Outer SS validation, descriptor accessed-bit write timing, IRET selector/flags precedence, and VM86 return frame behavior remain open.
 - Keep Phase C/D validation at 0%; do not mark either phase complete.
+
+
+## 2026-12-24 continuation — immediate far CALL/JMP operand cursors use architectural code-offset advancement
+
+- Continued the near/far control-transfer audit and found the immediate far CALL/JMP (9A/EA) decoder used raw `next + 2/4/6` arithmetic to locate the selector and instruction end.
+- Replaced those additions with `advance_code_offset`, which applies 16-bit IP wrapping in VM86 and 32-bit EIP modular arithmetic in protected mode. This also avoids debug-overflow behaviour at the 32-bit EIP boundary.
+- Added `vm86_code_offset_advance_wraps_at_sixteen_bits` to cover 16-bit cursor wrap and modular distance.
+- Source-only and uncompiled/unexecuted. No Cargo fmt/test/build, runtime probe, differential verification or CI was run. The far-transfer boundary itself still needs an integration regression and validation.
+- Phase D remains 82% source-only; Phase C 90%; validation 0%; Phase E 0%; Phase F 0%.
