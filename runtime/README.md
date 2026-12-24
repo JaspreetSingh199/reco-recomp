@@ -845,3 +845,18 @@ The repository validation runner `recoil-validation.fish` now defaults to four f
 ## Validation runner logging correction (2026-12-24)
 
 The first run of `recoil-validation.fish` produced only `repository-state.log`, `run.log`, and `summary.txt`. Its summary reported zero focused-test failures and two broad-stage failures, but the individual command logs were missing, so the failing stages could not be identified. The runner's logging helper has now been changed to receive explicit master-log and per-stage log paths as arguments rather than relying on caller-local Fish variables. Each stage should now produce its own `.log` file and append its command/output/exit code to `run.log`. This correction is committed as `61ef5b37135e85aeb4b4bb9af5270db924a1d82a`; it has not yet been executed locally. Re-run `fish ./recoil-validation.fish` after pulling the branch, then inspect the generated per-stage logs before attempting another boot probe. Do not infer that the earlier two broad failures are source failures until their exact logs are available.
+
+
+## Validation evidence — 2026-12-24 17:37 IST
+
+Validation archive `20261224-173713.tar.gz` was captured on branch `runtime/v0-bootstrap`, HEAD `d3a7a349e33c87e0f39318d79df0ce4387892bda`, with tracked tree clean and upstream equal. The corrected runner successfully emitted per-stage logs. Results:
+
+- All four focused provider tests passed individually: tail-JMP memset argument/stack regression, indirect-IAT JMP/controlfp, indirect-IAT CALL/cdecl, and stdcall provider cleanup.
+- `cargo fmt --manifest-path runtime/Cargo.toml --check` failed. Rustfmt reported 979 diff blocks across four files: `runtime/src/cpu.rs`, `runtime/src/main.rs`, `runtime/src/paging.rs`, and `runtime/src/task.rs`. Do not run `cargo fmt` blindly yet; inspect toolchain/version and formatting policy before applying a broad rewrite.
+- Full `cargo test --manifest-path runtime/Cargo.toml` failed: 513 passed, 118 failed, 0 ignored. Failures span CPU tests and include guest-memory write-permission/range errors, segment/stack behavior, fault delivery, task switching, and instruction semantics. This is not isolated to the provider-thunk tests. The log does not establish whether these failures predate the tail-JMP fix; do not attribute them to that fix without a baseline comparison.
+- `cargo build --manifest-path runtime/Cargo.toml` passed (dev profile).
+- Summary: `TARGET_FAILURES=0`, `BROAD_FAILURES=2`.
+
+The runner had one remaining logging defect: top-level header calls still used the old one-argument `log_line` form after the helper was changed to take explicit destination and line arguments. That created untracked files named `RECOIL VALIDATION RUN` and `DATE: ...`, and omitted those header lines from the master log. Fixed in commit `064c0309caa77179065e661cad06df2a0a490252`; this follow-up has not yet been run locally. Next action: pull the latest branch and rerun the validation script to verify clean log creation, but do not use this rerun as a substitute for investigating the 118 failing tests or formatting policy. Preserve generated evidence; do not delete user files automatically.
+
+Do not run the retail boot probe until the full test suite and formatting policy are understood. No CI was triggered. All commits retain `[skip ci]`.
