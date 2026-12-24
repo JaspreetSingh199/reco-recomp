@@ -21321,11 +21321,14 @@ mod tests {
         // The incoming 16-bit task remains active; the error-code word did not
         // reach its absent stack page and SP remains the TSS-provided value.
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(2)));
-        assert_eq!(cpu.cr2, 0x8000);
+        // A 16-bit TSS loads the upper GPR halves as ones. The current task
+        // stack pointer is at TSS offset 26 (0x6000), not the CPL0 stack
+        // pointer at offset 2 (0x8002). The failed word push targets 0xffff5ffe.
+        assert_eq!(cpu.cr2, 0xffff_5ffe);
         assert_eq!(cpu.tr.selector, 0x30);
         assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy16);
         assert_eq!(cpu.state.eip, 0x2345);
-        assert_eq!(cpu.state.esp, 0x0000_8002);
+        assert_eq!(cpu.state.esp, 0xffff_6000);
         assert_eq!(cpu.memory.read_u16(incoming_tss).unwrap(), 0x28);
         assert_eq!(cpu.memory.read_u8(gdt_base + 0x2d).unwrap(), 0x89);
         assert_eq!(cpu.memory.read_u8(gdt_base + 0x35).unwrap(), 0x83);
