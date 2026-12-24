@@ -18301,8 +18301,9 @@ mod tests {
         let gate = [0, 0, 0x08, 0, 0, 0x0e, 0, 0];
         cpu.memory.write_slice(0x7fff_ed00 + 0x80 * 8, &gate).unwrap();
 
+        let return_eip = mapped.entrypoint_va;
         assert!(cpu.deliver_software_interrupt(
-            &mut mapped, 0x80, mapped.entrypoint_va, true, None,
+            &mut mapped, 0x80, return_eip, true, None,
         ).is_err());
         assert_eq!(
             cpu.pending_guest_fault,
@@ -18320,8 +18321,9 @@ mod tests {
         let gate = [0, 0, 0, 0, 0, 0x05, 0, 0];
         cpu.memory.write_slice(0x7fff_ed00 + 0x80 * 8, &gate).unwrap();
 
+        let return_eip = mapped.entrypoint_va;
         assert!(cpu.deliver_software_interrupt(
-            &mut mapped, 0x80, mapped.entrypoint_va, true, None,
+            &mut mapped, 0x80, return_eip, true, None,
         ).is_err());
         assert_eq!(
             cpu.pending_guest_fault,

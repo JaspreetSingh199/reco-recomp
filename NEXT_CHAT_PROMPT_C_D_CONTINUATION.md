@@ -412,3 +412,6 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - Reordered both paths so a software DPL violation is raised as #GP(IDT error code) before a not-present gate can raise #NP. Task-gate target selector validation now occurs only after gate DPL and P checks. Ordinary gate target selector validation also follows those checks.
 - Added two precedence regressions: software INT through a P=0/DPL=0 ordinary gate from CPL3, and software INT through a P=0/DPL=0 task gate with a null target selector. Both expect #GP(IDT error code).
 - Source-only change; no Cargo fmt/test/build, runtime probe, differential verification or CI was run. Regressions remain uncompiled and unverified.
+
+
+- Follow-up source review: captured `mapped.entrypoint_va` into a local before passing `&mut mapped` to the two new tests, avoiding a mutable/immutable borrow overlap in argument evaluation. This is a source inspection correction only; still no compilation or tests.
