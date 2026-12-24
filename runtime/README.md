@@ -837,3 +837,6 @@ The boot runner now enables `RECOIL_CF_TRACE=1` as well as API/EIP/DirectDraw/wi
 ### Additional handoff integrity finding
 
 The remote `NEXT_CHAT_PROMPT.md` blob currently begins with Rust source (`//! Deliberately small x86 bootstrap interpreter...`) and is about 1.36 MB, rather than being a Markdown handoff. Treat it as malformed; the canonical readable handoff is `NEXT_CHAT_PROMPT_C_D_CONTINUATION.md`. A concise root handoff is being restored to point at the canonical Phase C/D audit and runtime README.
+
+
+The repository validation runner `recoil-validation.fish` now defaults to four focused provider-boundary regressions before broad checks: the new tail-jump memset test, existing indirect IAT JMP/controlfp, indirect IAT CALL/cdecl, and stdcall cleanup. Use `fish ./recoil-validation.fish` from repo root; it writes timestamped logs under `recoil-validation-logs/`. Commit `36c8b873b14dfd81b963c917473bb952ecdf90bd`.
