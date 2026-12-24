@@ -2034,3 +2034,23 @@ Source audit established both remaining failures were test-fixture errors, not p
 2. The near CALL/RET and Jcc tests had a linear-looking EIP 0x00401000, a flat CS descriptor base, and only the separate legacy cs_base field set to 0x00400000. Instruction fetch uses the CS descriptor base and protected-mode EIP is an offset. Fixtures now set CS descriptor base=0x00400000 and EIP=0x1000, matching bytes mapped at linear 0x00401000. Expected EIPs are offsets 0x1005, 0x1004, and 0x1006 respectively.
 
 Commit 03505447e938a7902cbd6050fa33e07a28473765 changes tests only. No production CPU code changed. Next: pull and run the PUSHF/POPF, near CALL/RET, and near Jcc tests individually. Then decide next operand-size cases based on fresh results. No CI triggered; no full-suite result available.
+
+
+## Near CALL/RET return-IP assertion correction — 2026-12-25
+
+User pulled through `6c0f1b6` and reran the three focused operand-size control-flow tests:
+- `operand_override_selects_16_bit_pushf_popf_and_preserves_upper_eflags`: PASS (1/1).
+- `operand_override_near_jcc_uses_16_bit_ip_wrap_with_cs_base`: PASS (1/1).
+- `operand_override_near_call_and_ret_use_cs_relative_ip_words`: FAIL at the post-RET EIP assertion. Actual EIP was decimal 4100 (`0x1004`); expected was decimal 4198404 (`0x401004`).
+
+The current source already sets CS descriptor base to `0x00400000` and starts EIP at offset `0x1000`. The CALL target and return address are 16-bit IP offsets. RET restores EIP=`0x1004`; CS base is used for linear instruction fetch and must not be added to the architectural EIP value. The test's final assertion incorrectly expected the linear address.
+
+Commit `e1742f1ae274cbbdf543ed6a39c56a655406ba17` changes only that final CALL/RET test assertion from `0x0040_1004` to `0x0000_1004`. No production CPU code changed. **The corrected CALL/RET test has not yet been run locally.**
+
+Next:
+```fish
+git pull --ff-only origin runtime/v0-bootstrap
+cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::operand_override_near_call_and_ret_use_cs_relative_ip_words" -- --exact
+```
+
+If it passes, the three-test PUSHF/POPF + near CALL/RET + near Jcc batch is 3/3. The build still reports 23 warnings; they are not implicated in this assertion failure. No full-suite result, formatting check, release build, or boot probe is established by this validation. No CI was triggered.
