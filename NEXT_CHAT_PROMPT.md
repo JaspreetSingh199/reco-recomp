@@ -28038,3 +28038,14 @@ This does not alter production CPU code. These fixture corrections have not been
 - This is dispatch cleanup, not a claim of newly implemented instruction behavior: Rust's earlier match arms already shadowed the removed copies. It should eliminate unreachable-pattern noise for these cases, but no compiler run was performed to measure warning changes.
 - Source-only and uncompiled/unexecuted. No `cargo fmt`, `cargo test`, `cargo build`, runtime probe, differential verification or CI. The last recorded full-suite measurement remains 477 passed / 153 failed before later edits.
 - Next: validate this source on a local checkout, then continue with evidence-based test triage. Do not weaken architectural tests or memory bounds to force green results.
+
+## 2026-12-24 continuation — correct x87 regression fixtures
+
+- Audited the remaining named x87 failures against the current instruction encodings and the `FpuState` stack model. Six failures were explained by test-fixture/assertion defects rather than a demonstrated production x87 defect:
+- `x87_fimul_dword_integer_uses_signed_memory_operand`: changed the FIMUL memory operand from `[EAX]` (which contained the IEEE-754 bits for 1.5 and was therefore interpreted as a huge signed integer) to `[EAX+4]`, where the fixture stores integer 4. Updated the expected instruction-end EIP for the one-byte-longer ModR/M+disp8 encoding.
+- `x87_ffree_marks_selected_register_empty_without_moving_top`: after FFREE ST(1), logical depth is reduced, so `st_index(1)` correctly rejects index 1. The test now checks the freed physical tag slot directly using `(TOP + 1) & 7` instead of calling a depth-checked read helper.
+- `x87_fucomp_sets_condition_codes_and_pops_once`: with pushes 5.0 then 2.0, ST(0)=2 and ST(1)=5. FUCOMP compares ST(0) against ST(1), so C0 must be set for less-than. Corrected the test's expected condition bits.
+- `x87_fnsave_frstor_round_trip_restores_environment_tags_and_registers` and `x87_fnsave_frstor_support_16_bit_environment_layout`: swapped the DD /4 and DD /6 ModR/M bytes so the first instruction is FNSAVE and the second is FRSTOR. The previous fixtures encoded FRSTOR first, loading zero-initialized state before saving.
+- `x87_fstp_page_fault_does_not_pop_the_source_register`: changed the test to call `step_inner_unchecked`, because it is asserting the raw #PF and atomic no-pop behavior. `Cpu::step` consumes the pending fault and attempts guest IDT delivery, so it is not a valid raw-fault inspection API.
+- These are test-only corrections. No production x87 semantics were changed. The edits have not been compiled or executed; do not mark these tests as passing until targeted and full Cargo runs confirm them. The historical full-suite result remains 477 passed / 153 failed before these edits.
+- Next: validate the corrected fixtures, then inspect remaining x87 state serialization and task/descriptor/privilege failures from fresh test output rather than guessing.

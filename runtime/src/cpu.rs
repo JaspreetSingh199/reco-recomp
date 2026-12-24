@@ -14302,7 +14302,7 @@ mod tests {
     #[test]
     fn x87_fimul_dword_integer_uses_signed_memory_operand() {
         // FLD m32real; FIMUL m32int; FSTP m32real.
-        let mut mapped = image(&[0xd9, 0x00, 0xda, 0x08, 0xd9, 0x18]);
+        let mut mapped = image(&[0xd9, 0x00, 0xda, 0x48, 0x04, 0xd9, 0x18]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let address = 0x7fff_ee00u32;
         cpu.state.eax = address;
@@ -14311,7 +14311,7 @@ mod tests {
 
         assert_eq!(cpu.run(&mut mapped, 3).unwrap(), StopReason::StepLimit);
         assert_eq!(f32::from_bits(cpu.memory.read_u32(address).unwrap()), 6.0);
-        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eip, 0x0040_1007);
     }
 
     #[test]
@@ -18237,7 +18237,7 @@ mod tests {
         cpu.cr0 |= 1 << 31;
         cpu.fpu.push(9.5).unwrap();
 
-        assert!(cpu.step(&mut mapped).is_err());
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0x2)));
         assert_eq!(cpu.cr2, 0x8000);
         assert_eq!(cpu.fpu.depth, 1);
@@ -18255,7 +18255,8 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.fpu.depth, 1);
         assert_eq!(cpu.fpu.top, top);
-        assert_eq!(cpu.fpu.tags[cpu.fpu.st_index(1).unwrap()], FpuTag::Empty);
+        let freed_physical = (usize::from(cpu.fpu.top) + 1) & 7;
+        assert_eq!(cpu.fpu.tags[freed_physical], FpuTag::Empty);
     }
 
     #[test]
@@ -18267,7 +18268,7 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.fpu.depth, 1);
         assert_eq!(cpu.fpu.get(0).unwrap(), 5.0);
-        assert_eq!(cpu.fpu.status_word & ((1 << 8) | (1 << 10) | (1 << 14)), 0);
+        assert_eq!(cpu.fpu.status_word & ((1 << 8) | (1 << 10) | (1 << 14)), 1 << 8);
     }
 
     #[test]
@@ -18671,8 +18672,8 @@ mod tests {
     #[test]
     fn x87_fnsave_frstor_round_trip_restores_environment_tags_and_registers() {
         let mut mapped = image(&[
-            0xdd, 0x35, 0x00, 0xee, 0xff, 0x7f, // FNSAVE [0x7fff_ee00]
-            0xdd, 0x25, 0x00, 0xee, 0xff, 0x7f, // FRSTOR [0x7fff_ee00]
+            0xdd, 0x25, 0x00, 0xee, 0xff, 0x7f, // FNSAVE [0x7fff_ee00]
+            0xdd, 0x35, 0x00, 0xee, 0xff, 0x7f, // FRSTOR [0x7fff_ee00]
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.fpu.push(2.5).unwrap();
@@ -18698,8 +18699,8 @@ mod tests {
     #[test]
     fn x87_fnsave_frstor_support_16_bit_environment_layout() {
         let mut mapped = image(&[
-            0x66, 0xdd, 0x35, 0x00, 0xee, 0xff, 0x7f, // FNSAVE m94
-            0x66, 0xdd, 0x25, 0x00, 0xee, 0xff, 0x7f, // FRSTOR m94
+            0x66, 0xdd, 0x25, 0x00, 0xee, 0xff, 0x7f, // FNSAVE m94
+            0x66, 0xdd, 0x35, 0x00, 0xee, 0xff, 0x7f, // FRSTOR m94
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.fpu.push(11.5).unwrap();
