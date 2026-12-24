@@ -15044,13 +15044,15 @@ mod tests {
     fn far_return_immediate_fetch_fault_preserves_stack_pointer() {
         let mut mapped = image(&[0xca, 0x04, 0x00]); // RETF 4
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        // The return IP (1) is valid, but the second byte of RETF's immediate
-        // lies beyond the current code-segment limit. The immediate fetch must
-        // fault before either return-frame word is popped.
-        cpu.cs.descriptor.effective_limit = 1;
+        // The return IP at entrypoint+1 is valid, but the second byte of
+        // RETF's immediate lies beyond the current code-segment limit. The
+        // immediate fetch must fault before either return-frame word is popped.
+        let return_ip = mapped.entrypoint_va + 1;
+        cpu.cs.descriptor.effective_limit = return_ip;
         let old_esp = cpu.state.esp;
-        cpu.memory.write_u32(old_esp, 1).unwrap();
-        cpu.memory.write_u16(old_esp + 4, cpu.cs.selector).unwrap();
+        let cs_selector = cpu.cs.selector;
+        cpu.memory.write_u32(old_esp, return_ip).unwrap();
+        cpu.memory.write_u16(old_esp + 4, cs_selector).unwrap();
 
         assert!(cpu.step(&mut mapped).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
