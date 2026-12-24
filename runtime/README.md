@@ -1386,3 +1386,15 @@ This patch addresses three fixture causes identified from source:
 - VM86 RETF: paging was disabled, so an unmapped backing address did not produce a typed #PF. The fixture now enables paging and maps only the instruction page and SS:FFFE page, leaving wrapped SS:0000 absent to exercise #PF at 0x20000.
 
 Rerun focused IRET and far_return groups. Validation remains pending. No full suite, formatting, release build, or retail boot result is established.
+
+
+## Latest IRET/RETF validation — 2026-12-25
+
+User reran focused tests on `ae8954c`:
+- IRET: **33/33 passed**, including nested task IRET and the 16-bit interrupt-gate round trip.
+- Far return: 16/17 passed. The sole remaining VM86 wrapped second-slot test now reports `PageFault(4)` instead of expected `PageFault(0)`; CR2 is the intended wrapped second slot.
+- Warning count remains 23.
+
+The remaining mismatch is the page-fault error-code U/S bit: VM86 executes at virtual CPL3, so a not-present page read is a user access and #PF error code bit 2 must be set. The test expectation is corrected from 0 to 4; no runtime behavior change is made.
+
+Rerun `far_return` to validate this final focused case. Full suite/build/format/boot remain unvalidated.

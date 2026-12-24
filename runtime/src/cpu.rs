@@ -20842,7 +20842,7 @@ mod tests {
         let old_esp = cpu.state.esp;
 
         assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
-        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(4))); // VM86 access is user-mode.
         assert_eq!(cpu.cr2, 0x20000);
         assert_eq!(cpu.state.esp, old_esp);
         assert_eq!(cpu.state.eip, 0);
