@@ -12524,6 +12524,30 @@ mod tests {
     }
 
     #[test]
+    fn shift_counts_at_operand_width_boundary_preserve_width_and_update_result_flags() {
+        // SHL AL,8 produces zero for an 8-bit operand. AF is undefined by
+        // the architecture; this interpreter's deterministic policy preserves it.
+        let mut mapped = image(&[0xc0, 0xe0, 0x08]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_12a5;
+        cpu.state.eflags = 0x202 | FLAG_AF | FLAG_CF;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x1234_1200);
+        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+        assert_eq!(cpu.state.eflags & FLAG_AF, FLAG_AF);
+
+        // SAR AL,31 sign-fills an originally negative 8-bit operand.
+        let mut mapped = image(&[0xc0, 0xf8, 0x1f]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.state.eax = 0x1234_1280;
+        cpu.state.eflags = 0x202 | FLAG_AF;
+        assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+        assert_eq!(cpu.state.eax, 0x1234_12ff);
+        assert_ne!(cpu.state.eflags & FLAG_SF, 0);
+        assert_eq!(cpu.state.eflags & FLAG_AF, FLAG_AF);
+    }
+
+    #[test]
     fn operand_override_selects_16_bit_shift_width_for_immediate_and_one_counts() {
         let mut mapped = image(&[
             0x66, 0xc1, 0xe0, 0x04, // shl ax, 4
