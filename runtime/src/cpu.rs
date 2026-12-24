@@ -17649,7 +17649,7 @@ mod tests {
 
     #[test]
     fn protected_mode_16_bit_interrupt_gate_builds_16_bit_frame_and_iret_returns() {
-        let mut mapped = image(&[0x90, 0x66, 0xcf]);
+        let mut mapped = image(&[0x90, 0xcf]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
         cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
@@ -20136,7 +20136,7 @@ mod tests {
         assert_ne!(cpu.state.eflags & (1 << 14), 0);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va);
 
-        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.step_inner_unchecked(&mut mapped, None).unwrap(), None);
         assert_eq!(cpu.tr.selector, 0x20);
         assert_eq!(cpu.state.eip, old_return_eip);
         assert_eq!(cpu.state.eflags & (1 << 14), 0);
@@ -20813,7 +20813,7 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.memory.map_stack_region(0x10000, 0x1000).unwrap();
         cpu.memory.map_stack_region(0x2f000, 0x1000).unwrap();
-        cpu.memory.write_slice(0x10000, &[0x66, 0xcb]).unwrap();
+        cpu.memory.write_slice(0x10000, &[0xcb]).unwrap();
         cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
         cpu.ss = Cpu::vm86_segment_cache(0x2000, false);
         cpu.cs_base = 0x10000;

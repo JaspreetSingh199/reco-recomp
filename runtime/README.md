@@ -1356,3 +1356,18 @@ Follow-up source/fixture corrections:
 Still unresolved:
 - `nested_task_iret_restores_backlink_task_and_clears_abandoned_busy_nt` faults during task return; previous output only showed triple fault because the fixture IDTR excludes #GP/#DF. Underlying first fault remains unknown. Diagnose independently; do not claim nested task IRET success.
 - Rerun focused groups after this patch. No full-suite, formatting, release-build, or retail boot result is established.
+
+
+## Follow-up after focused IRET/RETF run — 2026-12-25
+
+Latest user run on `023149f`:
+- IRET: 31/33 passed. Remaining: nested task IRET and 16-bit interrupt-gate round trip.
+- Far return: 16/17 passed. Remaining: VM86 second-slot page-fault fixture.
+- Compiler warning count: 23.
+
+Inspected the three remaining fixtures:
+- The 16-bit interrupt test targeted a 16-bit code segment but handler bytes used `66 CF`, switching IRET to 32-bit operand size while the interrupt frame was 16-bit. Fixture corrected to plain `CF`.
+- VM86 defaults to 16-bit operand size. Its far-return fixture used `66 CB`, switching to a 32-bit EIP/CS slot; ESP=FFFE then correctly triggers #SS because a 4-byte slot crosses the 64-KiB SS limit. Fixture corrected to plain `CB` so two 16-bit slots exercise wrap and second-slot #PF.
+- Nested task IRET test now uses `step_inner_unchecked` instead of `step`, to expose the first task-return failure directly rather than converting it into a triple fault through an intentionally undersized IDT. This is diagnostic; successful task-return behavior remains unverified until the test passes.
+
+Rerun the IRET and far_return focused groups. No full suite, formatting, release build, or retail boot result is established.
