@@ -752,3 +752,53 @@ User pulled through `6807032` and ran the four focused tests:
 Commit `d462ea7ee4c83896d7861d6d125e48165760cd5b` updates that assertion to expect `0xA5A5A5A5`. This is a test expectation correction only; no production code changed in that commit. **The corrected fourth test has not yet been rerun.** The build reports 23 warnings, including unreachable patterns and unused/dead-code warnings; no compilation errors. No CI was triggered.
 
 Next: pull `runtime/v0-bootstrap`, rerun the corrected `current_task_save_writes_architectural_state_and_preserves_reserved_bytes` test, then run the full runtime test suite. If green, proceed with the remaining task-switch audit; do not infer full task-switch correctness from these focused save/preflight tests alone.
+
+
+## Full runtime suite regression checkpoint — 2026-12-24
+
+User pulled branch through `ea68c9f1eccf994917ac24a295beb491788b1eb5`. The corrected focused test
+`cpu::tests::current_task_save_writes_architectural_state_and_preserves_reserved_bytes`
+passes (1 passed, 0 failed). The full command
+`cargo test --manifest-path runtime/Cargo.toml` compiled successfully and ran
+638 tests, with **581 passed, 57 failed, 0 ignored**. The compiler emitted 23
+warnings and no errors. No CI was triggered.
+
+The 57 failures are broad, not confined to task switching: instruction decode/
+execution and operand-size behavior, stack and guest-memory bounds, descriptor
+and segment loading, exception/IDT delivery, paging, VM86, x87, port I/O, and
+task-switch/TSS behavior. Several panic messages show fixture/backing-range or
+fault-precedence mismatches; the output alone does not establish one common
+root cause. Do not bulk-edit expected values or classify these as harmless
+without isolating each cluster.
+
+Important task-state-specific finding: two tests named
+`outgoing_16_bit_tss_partial_save_fault_keeps_earlier_field` and
+`outgoing_tss_partial_save_fault_keeps_earlier_dynamic_fields_only` fail
+because they expect earlier TSS fields to remain written when a later field
+faults, whereas the new implementation preflights all dynamic regions before
+committing any writes. This is a real semantic conflict between the newly
+chosen transaction-wide preflight contract and the tests' prior partial-save
+contract. Intel documentation cited in the earlier notes does not establish
+transaction-wide rollback as a hardware guarantee. Do not simply rewrite these
+tests or revert the implementation yet; resolve the intended architectural/
+runtime contract with source inspection and, if possible, differential evidence.
+
+The focused 32-bit and 16-bit all-pages-preflight tests pass in this full run,
+as does the corrected CR3-preservation test. That proves those individual
+assertions execute successfully, not that all task-switch semantics are correct.
+
+Next diagnostic: run the entire suite serially to determine whether the broad
+failure set is affected by test concurrency/shared state:
+
+```fish
+cargo test --manifest-path runtime/Cargo.toml -- --test-threads=1
+```
+
+Compare the serial result by test name, not just pass count. If the same failures
+remain, cluster the 57 by first failing invariant and investigate representative
+tests. Prioritize the two outgoing partial-save tests as a contract decision,
+then incoming/outgoing TSS fault ordering and the unrelated CPU/fixture clusters.
+Do not run the retail boot probe while the suite is this far from green. Preserve
+the 23-warning inventory; no blanket warning suppression or whole-repo rustfmt
+run. The branch remains `runtime/v0-bootstrap`; never touch `main`, do not
+force-push, and retain `[skip ci]` on commits.
