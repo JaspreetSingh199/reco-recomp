@@ -18337,14 +18337,15 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va + 6);
 
-        cpu.write_reg16(1, 6); // BOUND CX, outside the signed [-5, 5] range.
+        cpu.state.eax = 11;
+        cpu.state.eip = mapped.entrypoint_va;
         assert!(cpu.step(&mut mapped).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::BoundRange));
-        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 6);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
 
         cpu.pending_guest_fault = None;
         cpu.state.eip = mapped.entrypoint_va + 6;
-        cpu.write_reg16(1, 6);
+        cpu.write_reg16(1, 6); // BOUND CX, outside the signed [-5, 5] range.
         assert!(cpu.step(&mut mapped).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::BoundRange));
         assert_eq!(cpu.state.eip, mapped.entrypoint_va + 6);
