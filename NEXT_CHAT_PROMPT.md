@@ -70,3 +70,8 @@ The previous root `NEXT_CHAT_PROMPT.md` content began with Rust source and was a
 
 
 The repository validation runner `recoil-validation.fish` now defaults to four focused provider-boundary regressions before broad checks: the new tail-jump memset test, existing indirect IAT JMP/controlfp, indirect IAT CALL/cdecl, and stdcall cleanup. Use `fish ./recoil-validation.fish` from repo root; it writes timestamped logs under `recoil-validation-logs/`. Commit `36c8b873b14dfd81b963c917473bb952ecdf90bd`.
+
+
+## Validation runner logging correction (2026-12-24)
+
+The first run of `recoil-validation.fish` produced only `repository-state.log`, `run.log`, and `summary.txt`. Its summary reported zero focused-test failures and two broad-stage failures, but the individual command logs were missing, so the failing stages could not be identified. The runner's logging helper has now been changed to receive explicit master-log and per-stage log paths as arguments rather than relying on caller-local Fish variables. Each stage should now produce its own `.log` file and append its command/output/exit code to `run.log`. This correction is committed as `61ef5b37135e85aeb4b4bb9af5270db924a1d82a`; it has not yet been executed locally. Re-run `fish ./recoil-validation.fish` after pulling the branch, then inspect the generated per-stage logs before attempting another boot probe. Do not infer that the earlier two broad failures are source failures until their exact logs are available.
