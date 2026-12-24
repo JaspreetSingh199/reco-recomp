@@ -15,7 +15,7 @@ The current branch already contains substantial Phase C/D work. The last recorde
 |---|---:|---|
 | A — task switching | 100% | Deferred |
 | B — paging | 100% | Deferred |
-| C — exception/interrupt delivery | 90% | Deferred |
+| C — exception/interrupt delivery | 91% | Deferred |
 | D — CPU instructions | 93% | Deferred |
 | E — independent differential verification | Not started | Not performed |
 | F — retail menu/gameplay proof | Not achieved | Not performed |
@@ -270,3 +270,26 @@ Work from the existing implementation; do not rewrite the exception subsystem wh
 - No formatting, Cargo tests, build, CI, differential runner or retail probe was run. The regression is uncompiled and unverified.
 
 - Branch HEAD after these two source-only regressions: `6321afbab2c67a3faf19eabf212a688828e23093`.
+
+## 2026-12-24 — Phase C subsection closed: ordinary GDT/LDT segment-descriptor access fault boundaries
+
+**Source implementation subsection status: closed (coverage added; validation deferred).**
+
+The ordinary segment-load descriptor access sequence now has explicit source regressions for both descriptor tables and all three relevant access boundaries:
+
+| Boundary | GDT | LDT |
+|---|---|---|
+| First descriptor dword read faults | Covered | Covered |
+| Second descriptor dword read faults | Covered | Covered |
+| Accessed-bit write faults under CR0.WP | Covered | Covered |
+
+Each case checks the typed #PF and CR2 address and that the destination segment's existing hidden cache is not committed. The accessed-bit write cases additionally check that the descriptor access byte remains unchanged. Existing tests also cover successful GDT and LDT segment loads, GDT selector-limit rejection, LDT loading, and non-present LDT descriptor handling.
+
+This closes only the **ordinary GDT/LDT descriptor fetch and accessed-bit write fault-injection subsection**. It does not close task-switch descriptor ordering, IDT target-descriptor delivery, privilege-transition stack faults, or VM86 boundaries.
+
+Source commits:
+- `17339384695533685e7a93e904628035c7d91898` — LDT second-dword page-fault regression.
+- `6321afbab2c67a3faf19eabf212a688828e23093` — LDT accessed-bit write-fault regression.
+- `5e17828c4a963a1a9ebf468d747ab21dc6018e7d` — handoff update.
+
+**Validation remains deferred**: no fmt, Cargo tests, build, CI, differential runner, or retail probe. The new regressions are not compiled or executed. C source-only estimate is now 91%; D remains 93%.
