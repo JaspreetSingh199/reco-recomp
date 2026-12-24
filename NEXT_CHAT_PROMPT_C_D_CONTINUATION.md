@@ -2054,3 +2054,17 @@ cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::
 ```
 
 If it passes, the three-test PUSHF/POPF + near CALL/RET + near Jcc batch is 3/3. The build still reports 23 warnings; they are not implicated in this assertion failure. No full-suite result, formatting check, release build, or boot probe is established by this validation. No CI was triggered.
+
+
+## Operand-size control-flow batch validation — 2026-12-25
+
+User pulled through `2086d43` and reran:
+`cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::operand_override_near_call_and_ret_use_cs_relative_ip_words" -- --exact`
+Result: **PASS (1 passed, 0 failed, 637 filtered out)**.
+
+Combined with the two preceding user runs on the same source batch:
+- `operand_override_selects_16_bit_pushf_popf_and_preserves_upper_eflags`: PASS.
+- `operand_override_near_jcc_uses_16_bit_ip_wrap_with_cs_base`: PASS.
+- `operand_override_near_call_and_ret_use_cs_relative_ip_words`: PASS.
+
+This closes this focused control-flow batch at **3/3 passing**. The compiler still emits 23 warnings and no compilation errors. These were test-fixture/assertion corrections only; no production CPU implementation changed in this batch. No fresh full-suite result, formatting check, release build, or retail boot is established. Continue by inspecting the remaining operand-size divide fault/overflow tests and code-segment default-size tests individually; do not extrapolate this 3/3 result to the full operand-size cluster. No CI was triggered.
