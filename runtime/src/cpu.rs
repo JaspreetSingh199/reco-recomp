@@ -13325,7 +13325,8 @@ mod tests {
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.eax, 0xaaaa_0006);
-        assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
+        // CMP AX, CX computes 6 - 3, so ZF must be clear.
+        assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
         assert_eq!(cpu.state.eip, 0x0040_1009);
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
