@@ -1456,3 +1456,21 @@ The cross-page scalar write test was corrected in `4d68c2a` and its focused run 
 These tests assert a missing-page fault on a frame/error-code write; their expected error code is updated from 0 to 2. This is test-only; no paging or interrupt-delivery implementation changed. Read-fault cases and user-mode writes retain their distinct expected bits. Validate the seven exact tests before applying the same classification elsewhere.
 
 A separate full-suite failure, `task_state_write_preflights_all_pages_before_mutating_first_page`, is **not** part of this cluster: its log shows the first 32 bytes were modified before the later page fault, indicating a possible task-state write preflight/atomicity defect. Keep it as a production-path investigation; do not change its expectation.
+
+
+## Interrupt-frame page-fault batch validation — 2026-12-25
+
+User ran the seven focused tests from commit `62c7ab6`. Five passed:
+- `same_privilege_interrupt_frame_page_fault_preflights_cross_page_write`
+- `same_privilege_16_bit_interrupt_frame_wrap_fault_preflights_both_regions`
+- `privilege_transition_16_bit_interrupt_frame_wrap_fault_preserves_old_context`
+- `privilege_transition_interrupt_frame_page_fault_preserves_old_context`
+- `vm86_extended_interrupt_frames_preflight_all_bytes_before_state_commit`
+
+Two task-gate tests progressed beyond the page-fault error-code assertion but exposed incorrect post-switch fixture expectations:
+- The 32-bit task-gate test expected the outgoing TSS descriptor busy bit to clear. For a nested task switch through an IDT task gate, the outgoing task remains busy (the incoming task's backlink permits nested-task return). Its expected access byte is corrected from `0x89` to `0x8b`.
+- The 16-bit task-gate test still fails at the CR2 assertion: observed decimal `4294926334` (`0xffffa002`) versus expected `0x8000`. This is not yet explained; leave the assertion and implementation unchanged pending focused inspection.
+
+The build reports 23 warnings in this test configuration, down from the earlier 32/44 snapshots. The warning set includes unreachable opcode/dispatch patterns, five unnecessary `mut` bindings, and dead-code warnings. Do not apply blanket warning suppression.
+
+The remaining task-state write atomicity failure remains a separate production-path investigation.
