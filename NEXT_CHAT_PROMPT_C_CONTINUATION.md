@@ -1108,3 +1108,18 @@ Clear issues addressed in this follow-up:
 Still unresolved:
 - `nested_task_iret_restores_backlink_task_and_clears_abandoned_busy_nt` triple-faults while delivering #GP. Investigate task-return descriptor/state sequence; do not paper over it with test changes.
 - Rerun all affected tests before marking this batch complete. No full suite, format check, release build, or retail boot result is established.
+
+
+## IRET/RETF follow-up validation — 2026-12-25
+
+User reran the focused groups on `c443c63`: IRET 29/33 passed (4 failures), RETF 16/17 passed (1 failure); 45/50 combined. Warning count remained 23.
+
+Follow-up source/fixture corrections:
+- VM86 IRET IOPL guard now actually enters VM86: VM86 CS/SS caches, code at CS base, EIP=0. Previous test only set EFLAGS.VM while retaining protected-mode CS.
+- NT IRET without a valid current TR now expects typed #TS(0), not the stale “unimplemented hardware task return” string.
+- 16-bit interrupt-gate fixture now uses a 16-bit code descriptor (D=0, G=0) and a 16-bit gate offset. Previous flags 0x0f set D/B and granularity; gate target used a linear address rather than a segment offset.
+- VM86 16-bit RETF wrap fixture now places a 2-byte EIP at SS:FFFE and makes the 2-byte CS slot wrap to SS:0000. The old ESP=FFFC/dword fixture did not wrap.
+
+Still unresolved:
+- `nested_task_iret_restores_backlink_task_and_clears_abandoned_busy_nt` faults during task return; previous output only showed triple fault because the fixture IDTR excludes #GP/#DF. Underlying first fault remains unknown. Diagnose independently; do not claim nested task IRET success.
+- Rerun focused groups after this patch. No full-suite, formatting, release-build, or retail boot result is established.

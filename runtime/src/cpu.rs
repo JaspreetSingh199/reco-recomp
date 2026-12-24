@@ -17653,8 +17653,8 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
         cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
-        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0x40,0x9b,0x0f,0]).unwrap();
-        let target = mapped.entrypoint_va + 1;
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0x40,0x9b,0,0]).unwrap();
+        let target = (mapped.entrypoint_va + 1) as u16;
         let gate = [
             target as u8, (target >> 8) as u8, 0x08, 0,
             0, 0x86, 0, 0,
@@ -19829,10 +19829,16 @@ mod tests {
 
     #[test]
     fn iret_from_vm86_mode_requires_iopl_three_without_state_change() {
-        let mut mapped = image(&[0xcf]);
+        let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.state.eflags |= 1 << 17;
-        cpu.state.eflags &= !(3 << 12);
+        cpu.memory.map_stack_region(0x10000, 0x1000).unwrap();
+        cpu.memory.map_stack_region(0x20000, 0x1000).unwrap();
+        cpu.memory.write_slice(0x10000, &[0xcf]).unwrap();
+        cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
+        cpu.ss = Cpu::vm86_segment_cache(0x2000, false);
+        cpu.cs_base = 0x10000;
+        cpu.state.eip = 0;
+        cpu.state.eflags = (1 << 17) | 2;
         let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss);
         assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
@@ -19923,10 +19929,9 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.eflags |= 1 << 14;
         let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss);
-        assert!(cpu.step_inner_unchecked(&mut mapped, None).unwrap_err()
-            .contains("unimplemented hardware task return"));
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0)));
         assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss), before);
-        assert_eq!(cpu.pending_guest_fault, None);
     }
 
     #[test]
@@ -20813,11 +20818,11 @@ mod tests {
         cpu.ss = Cpu::vm86_segment_cache(0x2000, false);
         cpu.cs_base = 0x10000;
         cpu.state.eip = 0;
-        cpu.state.esp = 0xfffc;
+        cpu.state.esp = 0xfffe;
         cpu.state.eflags = (1 << 17) | (3 << 12) | 2;
-        // The EIP dword is mapped at the end of the 64 KiB stack window.
-        // The CS dword wraps to SS:0000, whose backing page is deliberately absent.
-        cpu.memory.write_u32(0x2fffc, 0x2345).unwrap();
+        // The 16-bit EIP slot is mapped at SS:FFFE. The CS slot wraps
+        // to SS:0000, whose backing page is deliberately absent.
+        cpu.memory.write_u16(0x2fffe, 0x2345).unwrap();
         let old_esp = cpu.state.esp;
 
         assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
