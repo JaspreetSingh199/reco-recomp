@@ -14433,7 +14433,7 @@ mod tests {
         assert_eq!(cpu.memory.read_slice(cpu.state.esp, 2).unwrap(), &[0x04, 0x10]);
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
-        assert_eq!(cpu.state.eip, 0x0040_1004);
+        assert_eq!(cpu.state.eip, 0x0000_1004);
         assert_eq!(cpu.state.esp, 0x7fff_f000);
     }
 
