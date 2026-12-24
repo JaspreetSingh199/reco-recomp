@@ -321,3 +321,15 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - Source-only Phase C estimate: 94% → 95%. Phase D remains 93%. Validation remains deferred / 0%.
 - No `cargo fmt`, `cargo test`, build, CI, differential runner or retail probe was run. These tests are uncompiled and unverified.
 - Remaining C priorities: VM86 extended-frame fault boundaries, exception-delivery pair/escalation audit, and independent 80386 architectural review. Keep validation deferred until implementation freeze.
+
+
+## 2026-12-24 continuation — Phase C VM86 extended interrupt-frame fault boundary
+
+- Added `vm86_extended_interrupt_frames_preflight_all_bytes_before_state_commit`.
+- The regression exercises both 36-byte VM86 privilege-transition frames and 40-byte frames carrying an exception error code.
+- Both frame sizes straddle the mapped-page boundary: the first portion is writable and the next page is absent. The test checks #PF(0), CR2=0x8000, no partial frame writes, and preservation of the complete pre-entry VM86 register/segment-cache state.
+- It also asserts the earlier code/stack descriptor accessed-bit commits, separating those architectural side effects from the atomic frame write.
+- This closes the **VM86 extended interrupt-frame page-fault atomicity subsection** at source level.
+- Source-only Phase C estimate: 95% → 96%. Phase D remains 93%. Validation remains deferred / 0%.
+- No formatting, Cargo tests, build, CI, differential runner or retail probe was run. The regression is uncompiled and unverified.
+- Remaining C priorities: exception-delivery pair/escalation audit and independent 80386 architectural review. Do not start validation until implementation freeze is authorized.
