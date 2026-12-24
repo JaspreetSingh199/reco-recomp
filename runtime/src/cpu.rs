@@ -1747,10 +1747,10 @@ impl Cpu {
             ..LocalDescriptorTableRegister::default()
         };
 
-        task.eip = self.read_incoming_tss_u32(mapped, descriptor, 32)?;
-        self.state.eip = task.eip;
         task.eflags = self.read_incoming_tss_u32(mapped, descriptor, 36)?;
         self.state.eflags = Self::incoming_task_eflags(task.eflags, reason) | 0x2;
+        task.eip = self.read_incoming_tss_u32(mapped, descriptor, 32)?;
+        self.state.eip = task.eip;
 
         task.eax = self.read_incoming_tss_u32(mapped, descriptor, 40)?;
         self.state.eax = task.eax;
@@ -21909,6 +21909,33 @@ mod tests {
         assert_eq!(cpu.state.ebp, 0xeeee_0005);
         assert_eq!(cpu.state.esi, 0x4444);
         assert_eq!(cpu.state.edi, 0x5555);
+    }
+
+    #[test]
+    fn incoming_eflags_is_read_before_eip_during_32_bit_task_load() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let tss_base = 0x7000_0000;
+        // Map EIP bytes and the later LDTR selector, but leave EFLAGS unmapped.
+        // Architectural load order is LDTR, EFLAGS, then EIP.
+        cpu.memory.map_stack_region(tss_base, 36).unwrap();
+        cpu.memory.map_stack_region(tss_base + 96, 2).unwrap();
+        cpu.memory.write_u32(tss_base + 32, 0x0040_1234).unwrap();
+        cpu.memory.write_slice(tss_base + 96, &0u16.to_le_bytes()).unwrap();
+        cpu.state.eip = 0x1111_2222;
+        cpu.state.eflags = 0x0000_0202;
+
+        let descriptor = TssDescriptor {
+            selector: 0x30, base: tss_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Busy32,
+        };
+        assert!(cpu.read_incoming_task_state32(
+            &mut mapped, descriptor, TaskSwitchReason::Call,
+        ).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, tss_base + 36);
+        assert_eq!(cpu.state.eip, 0x1111_2222);
+        assert_eq!(cpu.state.eflags, 0x0000_0202);
     }
 
     #[test]

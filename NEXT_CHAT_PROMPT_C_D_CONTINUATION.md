@@ -394,3 +394,11 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - INT3 and the taken INTO path now advance EIP before attempting trap delivery. INT n remains unchanged because its IDT/DPL checks are faults of the INT instruction itself and must remain restartable.
 - Added `int3_and_into_keep_post_instruction_eip_when_handler_delivery_faults` to cover both trap instructions through the delivery-failure path.
 - Source-only change; no Cargo formatting/tests/build, runtime probe, differential verification or CI was run. The regression is uncompiled and unverified.
+
+
+## 2026-12-24 — Independent 80386 architectural review: EFLAGS/EIP TSS read order
+
+- The 80386 task-load sequence in §7.5 orders the incoming static LDTR selector first, then EFLAGS, then EIP and the general registers.
+- The 32-bit TSS reader now reads EFLAGS before EIP (LDTR was already moved to the first read position). This matters when a TSS field crosses an unmapped boundary: an EFLAGS read fault must not leave the incoming EIP committed.
+- Added `incoming_eflags_is_read_before_eip_during_32_bit_task_load`, using discontiguous guest-memory regions so LDTR and EIP bytes are accessible while EFLAGS is not; it checks #PF/CR2 and unchanged outgoing EIP/EFLAGS.
+- Source-only correction; no Cargo formatting/tests/build, runtime probe, differential verification or CI was run. The regression is uncompiled and unverified.
