@@ -16224,6 +16224,90 @@ mod tests {
     }
 
     #[test]
+    fn same_privilege_16_bit_interrupt_frame_wraps_stack_pointer_and_frame_bytes() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x9000, 0x1_0000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x3000, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: 0x5000, limit: 3 * 8 + 7 };
+        cpu.memory.write_slice(0x3008, &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]).unwrap();
+        cpu.memory.write_slice(0x5018, &[
+            0x00, 0x41, 0x08, 0, 0, 0x86, 0, 0,
+        ]).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode([0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]),
+            valid: true,
+        };
+        // A 16-bit stack segment with a non-zero base makes the wrapped
+        // second region independently observable in guest linear memory.
+        cpu.ss = SegmentCache {
+            selector: 0x10,
+            descriptor: SegmentDescriptor::decode([0xff, 0xff, 0, 0x90, 0, 0x92, 0, 0]),
+            valid: true,
+        };
+        cpu.cs_base = 0;
+        cpu.state.eip = 0x4000;
+        cpu.state.esp = 0x1234_0002;
+        cpu.state.eflags = 0x202;
+
+        cpu.deliver_software_interrupt(&mut mapped, 3, 0x4001, false, None).unwrap();
+
+        assert_eq!(cpu.state.eip, 0x4100);
+        assert_eq!(cpu.state.esp, 0x1234_fffc);
+        assert_eq!(cpu.memory.read_u16(0x18ffc).unwrap(), 0x4001);
+        assert_eq!(cpu.memory.read_u16(0x18ffe).unwrap(), 0x08);
+        assert_eq!(cpu.memory.read_u16(0x9000).unwrap(), 0x0202);
+    }
+
+    #[test]
+    fn same_privilege_16_bit_interrupt_frame_wrap_fault_preflights_both_regions() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x8000).unwrap();
+        cpu.memory.map_stack_region(0x18000, 0x1000).unwrap();
+        cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+        // Map the GDT, IDT, and the first wrapped stack region. The second
+        // region at linear 0x9000 is deliberately absent from the page table.
+        for page in [3u32, 5, 0x18] {
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
+        }
+        cpu.gdtr = DescriptorTableRegister { base: 0x3000, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: 0x5000, limit: 3 * 8 + 7 };
+        cpu.memory.write_slice(0x3008, &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]).unwrap();
+        cpu.memory.write_slice(0x5018, &[0x00, 0x41, 0x08, 0, 0, 0x86, 0, 0]).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode([0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]),
+            valid: true,
+        };
+        cpu.ss = SegmentCache {
+            selector: 0x10,
+            descriptor: SegmentDescriptor::decode([0xff, 0xff, 0, 0x90, 0, 0x92, 0, 0]),
+            valid: true,
+        };
+        cpu.cs_base = 0;
+        cpu.state.eip = 0x4000;
+        cpu.state.esp = 0x1234_0002;
+        cpu.state.eflags = 0x202;
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        cpu.memory.write_u32(0x18ffc, 0x1357_9bdf).unwrap();
+        let before = (cpu.cs, cpu.ss, cpu.state.eip, cpu.state.esp, cpu.state.eflags);
+
+        assert!(cpu.deliver_software_interrupt(&mut mapped, 3, 0x4001, false, None).is_err());
+
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, 0x9000);
+        assert_eq!((cpu.cs, cpu.ss, cpu.state.eip, cpu.state.esp, cpu.state.eflags), before);
+        // The first four bytes must not be written when the wrapped second
+        // region cannot be translated.
+        assert_eq!(cpu.memory.read_u32(0x18ffc).unwrap(), 0x1357_9bdf);
+        // Code-descriptor accessed-bit mutation precedes the frame attempt.
+        assert_eq!(cpu.memory.read_u8(0x300d).unwrap(), 0x9b);
+    }
+
+    #[test]
     fn same_privilege_interrupt_frame_page_fault_preflights_cross_page_write() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();

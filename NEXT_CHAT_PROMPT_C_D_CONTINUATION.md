@@ -288,3 +288,14 @@ Source commit:
 **Scope limitation:** this closes the 32-bit gate frame-write fault subsection only. It does not close 16-bit stack-wrap frame faults, VM86 extended frames, task-gate error-code push faults, or independent architectural verification.
 
 No formatting, Cargo tests, build, CI, differential runner, or retail probe was run. The new regressions are uncompiled and unverified. C source-only estimate is now 92%; D remains 93%.
+
+
+## 2026-12-24 continuation — Phase C 16-bit interrupt-frame wrap and preflight
+
+- Added two focused regressions in `runtime/src/cpu.rs` for same-privilege 16-bit interrupt gates:
+  - Successful wrap: a six-byte IP/CS/FLAGS frame begins at SP=0002h, wraps through FFFFh to offset 0000h, preserves the upper 16 bits of ESP, and writes the two linear regions using the stack segment base.
+  - Faulting wrapped tail: the first four frame bytes translate successfully, the wrapped two-byte region faults at linear 0x9000, and the test asserts #PF(0), CR2, unchanged CPU context, no partial write to the first region, and the earlier code-descriptor accessed-bit commit.
+- This closes the **same-privilege 16-bit interrupt-frame SP-wrap and destination preflight subsection at source level**. It does not close 16-bit privilege-transition frames, VM86 extended frames, task-gate error-code pushes, or independent architectural verification.
+- Source-only Phase C estimate: 92% → 93%. Phase D remains 93%. Validation remains deferred / 0%.
+- No `cargo fmt`, `cargo test`, build, CI, differential runner or retail probe was run. These new regressions are uncompiled and unverified.
+- Next Phase C targets: 16-bit privilege-transition frame wrap/fault ordering and task-gate error-code push fault ordering; then perform the independent 80386 architectural audit. Preserve all current branch work and keep validation deferred until implementation freeze.
