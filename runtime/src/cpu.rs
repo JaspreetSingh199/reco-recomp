@@ -8437,18 +8437,34 @@ impl Cpu {
                     0
                 };
                 if self.state.eflags & (1 << 17) != 0 {
-                    let width = if operand_override { 2i32 } else { 4i32 };
+                    let width = if operand_override { 2usize } else { 4usize };
+                    let old_esp = self.state.esp;
+                    // VM86 far RET uses real-mode segment semantics, but its
+                    // CS stack slot still has the effective operand width.
+                    // Read and validate the complete pair before committing
+                    // ESP so a fault leaves the original frame intact.
+                    let frame = self.read_stack_frame(
+                        mapped, self.ss, old_esp, width * 2, width, true,
+                    )?;
                     let return_offset = if operand_override {
-                        u32::from(self.pop16_mapped(mapped)?)
+                        u32::from(u16::from_le_bytes([frame[0], frame[1]]))
                     } else {
-                        self.pop32_mapped(mapped)?
+                        u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]])
                     };
-                    let selector = self.pop16_mapped(mapped)?;
+                    let selector = u16::from_le_bytes([frame[width], frame[width + 1]]);
                     let target_cache = Self::vm86_segment_cache(selector, true);
-                    self.validate_code_offset(target_cache, return_offset)?;
-                    self.adjust_esp(width + 2 + i32::from(extra))?;
+                    // Real/VM86 far RET loads the offset directly; an
+                    // out-of-range EIP faults on the subsequent instruction
+                    // fetch, not during the return itself.
+                    let new_esp = Self::adjusted_stack_pointer_for_segment(
+                        self.ss,
+                        old_esp,
+                        i64::try_from(width * 2 + usize::from(extra))
+                            .map_err(|_| "VM86 far return stack adjustment overflow")?,
+                    )?;
                     self.cs = target_cache;
                     self.cs_base = self.cs.descriptor.base;
+                    self.state.esp = new_esp;
                     self.state.eip = return_offset;
                 } else {
                     self.execute_far_return(mapped, operand_override, extra)?;
@@ -20682,6 +20698,51 @@ mod tests {
 
         assert!(cpu.check_io_permission32(&mut mapped, 0x87, 2).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+    }
+
+    #[test]
+    fn vm86_32_bit_far_return_consumes_operand_sized_cs_slot_and_immediate() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x10000, 0x1000).unwrap();
+        cpu.memory.map_stack_region(0x20000, 0x1000).unwrap();
+        cpu.memory.write_slice(0x10000, &[0x66, 0xca, 0x04, 0x00]).unwrap();
+        cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
+        cpu.ss = Cpu::vm86_segment_cache(0x2000, false);
+        cpu.cs_base = 0x10000;
+        cpu.state.eip = 0;
+        cpu.state.esp = 0x0100;
+        cpu.state.eflags = (1 << 17) | (3 << 12) | 2;
+        cpu.memory.write_u32(0x20100, 0x2345).unwrap();
+        cpu.memory.write_u32(0x20104, 0x3456).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cs.selector, 0x3456);
+        assert_eq!(cpu.cs_base, 0x34560);
+        assert_eq!(cpu.state.eip, 0x2345);
+        assert_eq!(cpu.state.esp, 0x010c);
+    }
+
+    #[test]
+    fn vm86_32_bit_far_return_loads_eip_without_protected_limit_check() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x10000, 0x1000).unwrap();
+        cpu.memory.map_stack_region(0x20000, 0x1000).unwrap();
+        cpu.memory.write_slice(0x10000, &[0x66, 0xcb]).unwrap();
+        cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
+        cpu.ss = Cpu::vm86_segment_cache(0x2000, false);
+        cpu.cs_base = 0x10000;
+        cpu.state.eip = 0;
+        cpu.state.esp = 0x0100;
+        cpu.state.eflags = (1 << 17) | (3 << 12) | 2;
+        cpu.memory.write_u32(0x20100, 0x1_0000).unwrap();
+        cpu.memory.write_u32(0x20104, 0x3456).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, 0x1_0000);
+        assert_eq!(cpu.cs.selector, 0x3456);
+        assert_eq!(cpu.state.esp, 0x0108);
     }
 
     #[test]

@@ -27818,3 +27818,18 @@ A final source-vs-handoff cross-check caught that the prior commit included the 
 - References: Intel 80386 RET operation pseudocode (https://www.ardent-tool.com/CPU/docs/Intel/386/manuals/prref386/RET.htm); §6.3.4.2 and Table 6-3 (https://www.ardent-tool.com/CPU/docs/Intel/386/manuals/prref386/s06_03.htm).
 - Source-only, uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase C remains 90% source-only; Phase D 82% source-only; validation 0%.
 - Next: verify RETF stack-frame/page-fault precedence with controlled page tables; resolve RET opcode pseudocode vs Table 6-3 SS fault-order conflict; then audit descriptor accessed-bit writes and VM86 far-return path.
+
+
+## 2026-12-24 continuation — VM86 far RET stack consumption
+
+- Audited the separate VM86 branch in the RETF opcode dispatch. It used `pop16_mapped`/`pop32_mapped` to mutate ESP for IP and CS, then applied another `width + 2 + immediate` adjustment. This double-consumed the return frame (the 16-bit path advanced twice the required base size; the 32-bit path also consumed an undersized CS slot and then adjusted again).
+- The VM86 branch also read CS with a 16-bit pop even for 32-bit operand size, despite the 80386 RET operation specifying a full operand-sized CS stack slot with only the low selector bits used.
+- Reworked VM86 RETF to read the complete operand-sized IP:CS frame without mutating ESP, validate/read it as one stack frame, compute the final ESP once as `old_esp + 2*operand_width + immediate` using the active VM86 stack's address-size behavior, then commit CS: EIP:ESP.
+- Removed the protected-mode code-segment limit check from VM86 far RET. The 80386 RET operation treats real/VM86 far RET as a direct segment:offset load; an out-of-range 32-bit EIP is not a protected-mode descriptor-validation fault during RETF itself and is left for the subsequent instruction fetch to handle.
+- Existing `vm86_far_call_and_return_use_real_mode_segment_values` is retained; its 16-bit call/return round-trip now exercises the single-commit stack adjustment.
+- Added:
+  - `vm86_32_bit_far_return_consumes_operand_sized_cs_slot_and_immediate`
+  - `vm86_32_bit_far_return_loads_eip_without_protected_limit_check`
+- References: Intel 80386 RET operation, real/VM86 branch and operand-size-specific CS pop (https://www.ardent-tool.com/CPU/docs/Intel/386/manuals/prref386/RET.htm).
+- Source-only, uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase C remains 90% source-only; Phase D 82% source-only; validation 0%.
+- Next: audit VM86 RET stack read fault atomicity, then run the deferred tests only when explicitly authorized. Continue resolving RETF operation-pseudocode vs Table 6-3 precedence conflict before declaring return semantics complete.
