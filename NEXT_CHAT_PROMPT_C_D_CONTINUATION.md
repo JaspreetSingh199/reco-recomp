@@ -345,3 +345,13 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - Source-only Phase C estimate: 96% → 97%. Phase D remains 93%. Validation remains deferred / 0%.
 - No formatting, Cargo tests, build, CI, differential runner or retail probe was run. The regression is uncompiled and unverified.
 - Remaining C priority: independent 80386 architectural review and any gaps it identifies. Do not start validation until implementation freeze is authorized.
+
+
+## 2026-12-24 — Independent 80386 architectural review: #DE classification correction
+
+- Compared the exception-class model against Intel's 80386 Programmer's Reference Manual, section 9.8 / Tables 9-3 and 9-4.
+- Found a concrete mismatch: #DE (Divide Error, vector 0) is a **contributory exception**, not benign. The prior classification incorrectly allowed #DE followed by #GP/#TS/#NP/#SS during exception delivery to avoid #DF escalation.
+- Corrected `GuestFault::class()` so #DE is contributory. Updated the direct pairing regression to require #DF for both #DE → #GP and #GP → #DE, and explicitly assert the class.
+- The exhaustive class-pair matrix now derives its expected result from the corrected classification.
+- This is a source-level correction only. No Cargo formatting, tests, build, runtime probe, differential test or CI was run. The changes remain uncompiled and unverified.
+- Audit remains open: continue checking architectural fault ordering, gate/selector validation, task-switch boundaries, saved return EIP, stack wrapping, and paging semantics before deciding whether Phase C is ready for deferred testing.

@@ -1080,7 +1080,8 @@ impl GuestFault {
             | Self::StackSegment(_) => GuestFaultClass::Contributory,
             Self::PageFault(_) => GuestFaultClass::PageFault,
             Self::DoubleFault => GuestFaultClass::DoubleFault,
-            Self::DivideError | Self::BoundRange | Self::InvalidOpcode | Self::DeviceNotAvailable => GuestFaultClass::Benign,
+            Self::DivideError => GuestFaultClass::Contributory,
+            Self::BoundRange | Self::InvalidOpcode | Self::DeviceNotAvailable => GuestFaultClass::Benign,
         }
     }
 
@@ -18462,10 +18463,15 @@ mod tests {
             GuestFault::PageFault(0),
             GuestFault::PageFault(0),
         ));
-        assert!(!GuestFault::requires_double_fault(
+        assert!(GuestFault::requires_double_fault(
             GuestFault::DivideError,
             GuestFault::GeneralProtection(0),
         ));
+        assert!(GuestFault::requires_double_fault(
+            GuestFault::GeneralProtection(0),
+            GuestFault::DivideError,
+        ));
+        assert_eq!(GuestFault::DivideError.class(), GuestFaultClass::Contributory);
         assert!(!GuestFault::requires_double_fault(
             GuestFault::InvalidOpcode,
             GuestFault::PageFault(0),
