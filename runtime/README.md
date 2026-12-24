@@ -367,3 +367,8 @@ Add invalid outer-SS and descriptor-fault precedence regressions for both 16-bit
 - Commit: `4701aab771b0212ce286ba1aaf32e181a2ea85df` — pushed to `runtime/v0-bootstrap`, remote HEAD verified.
 - The regression remains uncompiled/unexecuted. No Cargo formatting, tests, build, runtime probe, differential verification or CI was run.
 - Progress remains A 100% source implementation (validation deferred), B 100% source implementation (validation deferred), C 90% source-only, D 82% source-only, E 0%, F 0%; validation 0%. Far-return semantics and Phase D remain open.
+
+
+### Follow-up: far-return helper signature after latest implementation
+
+The latest far-return implementation added one additional `validate_code_offset(mapped, ...)` use after the earlier 19-callsite sweep. Updated this new callsite to the segment-only helper signature. Textual verification: 20 uses of `validate_code_offset`, zero remaining `validate_code_offset(mapped, ...)` calls. No compilation was performed.

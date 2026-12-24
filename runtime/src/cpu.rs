@@ -3305,7 +3305,7 @@ impl Cpu {
             descriptor: code_descriptor,
             valid: true,
         };
-        self.validate_code_offset(mapped, target_cs, return_offset)?;
+        self.validate_code_offset(target_cs, return_offset)?;
 
         let outer_stack = if new_cpl > old_cpl {
             let total_len = width * 2 + 4;
