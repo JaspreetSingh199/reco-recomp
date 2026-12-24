@@ -3339,7 +3339,7 @@ impl Cpu {
     fn near_target(&self, fallthrough: u32, displacement: i32, operand_override: bool) -> Result<u32, String> {
         // The effective operand size is the CS.D default toggled by 66h.
         // OperandSize=16 truncates the near target; OperandSize=32 retains EIP.
-        let operand_size_16 = operand_override != self.cs.descriptor.default_32_bit();
+        let operand_size_16 = operand_override == self.cs.descriptor.default_32_bit();
         if operand_size_16 {
             let target_ip = (fallthrough as u16).wrapping_add(displacement as u16);
             Ok(u32::from(target_ip))
