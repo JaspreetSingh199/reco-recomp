@@ -739,3 +739,16 @@ Validation is pending. User has validated both task-gate error-code tests after 
 
 
 The follow-up test-only commit `4fc49b7c6c28bd6ac42b2d5fae423292bde876a9` adds `task_state16_write_preflights_all_pages_before_mutating_first_page`, covering the same all-pages-preflight behavior for a 16-bit TSS crossing a page boundary. This test is also pending local execution.
+
+
+## Validation update — outgoing task-state preflight — 2026-12-25
+
+User pulled through `6807032` and ran the four focused tests:
+- `task_state_write_preflights_all_pages_before_mutating_first_page`: PASS.
+- `task_state16_write_preflights_all_pages_before_mutating_first_page`: PASS.
+- `outgoing_16_bit_task_save_writes_dynamic_fields_only`: PASS.
+- `current_task_save_writes_architectural_state_and_preserves_reserved_bytes`: initially FAILED only because its old CR3 assertion expected `0x12345000`; actual value was `0xA5A5A5A5`, which correctly reflects preservation of the static CR3 field in a TSS initialized with `0xA5` bytes.
+
+Commit `d462ea7ee4c83896d7861d6d125e48165760cd5b` updates that assertion to expect `0xA5A5A5A5`. This is a test expectation correction only; no production code changed in that commit. **The corrected fourth test has not yet been rerun.** The build reports 23 warnings, including unreachable patterns and unused/dead-code warnings; no compilation errors. No CI was triggered.
+
+Next: pull `runtime/v0-bootstrap`, rerun the corrected `current_task_save_writes_architectural_state_and_preserves_reserved_bytes` test, then run the full runtime test suite. If green, proceed with the remaining task-switch audit; do not infer full task-switch correctness from these focused save/preflight tests alone.
