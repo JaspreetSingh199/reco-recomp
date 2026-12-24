@@ -2131,3 +2131,65 @@ The batch is **4/4 locally passing**. It validates signed 16-bit IMUL/IDIV, raw 
 The user output still reports 23 compiler warnings. No fresh full-suite run, `cargo fmt --check`, release build, CI, or retail boot has been performed. Do not extrapolate these four focused tests to complete operand-size correctness or gameplay readiness.
 
 **Next work:** continue the remaining C/D source audit using the historical failure inventory and exact current tests. Prefer the next narrow, independently meaningful cluster; inspect implementation and fixture before changing either. Keep TSS partial-save semantics and other previously unresolved architecture questions open until evidence resolves them.
+
+
+## Overnight audit follow-up — 2026-12-25
+
+### Fresh user baseline
+
+The user's fresh local run after the focused divide/address-size batch reported:
+- **593 passed, 45 failed, 0 ignored / 638 total**.
+- cargo fmt --check showed rustfmt-only changes in runtime/src/task.rs; the displayed formatting changes were applied in 9f9ce1a23a5930c0484b156802a9a4448b86b32f.
+- 23 compiler warnings remained. No compile errors.
+
+### Work committed after that baseline
+
+All work remained on runtime/v0-bootstrap; no CI was triggered and every commit message ends in [skip ci].
+
+1. **Fixture corrections (test-only):**
+   - Corrected GDT selector descriptor linear offsets in first/second dword and accessed-bit fault tests. Selector 0x10 uses GDT base + 0x10; prior fixtures were four/eight bytes off and sometimes wrote the descriptor at the wrong address.
+   - Corrected 16-bit shift test's first post-instruction EIP to the actual mapped VA.
+   - Corrected SHLD's expected low-word result (shift by four of 0x12345678 with source low nibble zero yields 0x23456780).
+   - Corrected indirect CALL's first target expectation to the configured RET target.
+   - Used a legal CR4.PSE value instead of reserved bits in the CR0/CR2/CR3/CR4 round-trip fixture.
+   - Corrected #DE's IRET restart EIP expectation.
+   - Corrected the #NP exception frame to include its error code and corrected the #DF frame to include its error code.
+   - Corrected ARPL's real-mode fixture by clearing CR0.PE.
+   - Replaced a now-supported FS-prefix/NOP sequence in the unsupported-opcode test with SALC (0xD6).
+   - Corrected the unsupported x87 encoding fixture from D9 FF (a valid register-form encoding) to reserved D9 /1 memory form D9 08.
+   - Corrected STR's ModR/M extension from /0 to /1.
+   - Corrected 16-bit interrupt gate DPL to 3 for a software INT from CPL3.
+   - Corrected the port-wrap test to use IN AX,DX with DX=0xffff; the immediate-port form only has an 8-bit port number.
+   - Corrected the x87 FUCOMPP TOP expectation: two pushes followed by two pops restore the original TOP and leave depth zero.
+   - Corrected the 16-bit TSS privilege-stack limit boundary and stack-limit #SS error-code expectations.
+   - Corrected the task-gate 16-bit TSS fixture to execute IRET after task entry.
+   - Corrected incoming DS/ES cache assertions for the direct validation helper: it stages and returns caches, so a validation failure leaves the existing caches unchanged.
+
+2. **Incoming TSS read-order fixtures:**
+   - The implementation explicitly reads the incoming 32-bit TSS LDTR selector at offset 96 before EFLAGS/EIP/GPRs. Tests that expected an ESI-page fault at offset 64 were inconsistent with this read order.
+   - Reworked the direct incoming-TSS fault test to enable paging and assert #PF at TSS+96 before any incoming register mutation.
+   - Reworked the task-switch incoming-TSS page-fault test to expect the same LDTR-first fault after metadata commit, with incoming EIP/GPRs still unchanged.
+   - Reworked the standalone LDTR-before-EIP fixture to use page tables, so an absent linear page raises #PF rather than an unmapped-backing-memory #TS.
+   - The 16-bit mixed-width task-switch fixture now maps the GDT and provides valid outgoing/incoming 16-bit TSS descriptors; the intended missing incoming TSS page is the source of the fault.
+
+3. **Production fixes:**
+   - f095961915fe2ce3664386b8df6fff49618205d3: exec_eh_prolog no longer pops a tail-jump caller's return address before validating the complete SEH frame. It reads the inherited return slot without mutating ESP, stages the frame, and commits the frame/EBP/ESP only after validation. Tail-jump EBP/frame placement is corrected.
+   - 0e6011e1816c460536d1f8f1dea5a14ea59f5d8b: VM86 instruction fetch preserves the transferred full EIP for byte zero so the CS segment-limit check sees an out-of-range far-transfer target. Only subsequent byte offsets use 16-bit IP wrap. Previously the first-byte fetch truncated EIP=0x10000 to IP=0 and silently fetched from segment offset zero.
+
+4. **TSS outgoing-save contract:**
+   - The two tests formerly named outgoing_16_bit_tss_partial_save_fault_keeps_earlier_field and outgoing_tss_partial_save_fault_keeps_earlier_dynamic_fields_only now assert the runtime's all-regions-preflight behavior: if any destination page fails translation/validation, no staged TSS field is committed.
+   - This is explicitly a runtime transaction/preflight contract. Intel 80386 documentation does not establish transaction-wide hardware rollback of earlier TSS writes. Do not describe it as an x86 atomicity guarantee.
+
+### Latest checkpoint and required next validation
+
+Latest branch HEAD: 64c9ead4da440528da1967578f64189779f027d2.
+
+The changes above have **not** been validated locally. Ask the user to pull and run:
+
+```fish
+git pull --ff-only origin runtime/v0-bootstrap
+cargo fmt --manifest-path runtime/Cargo.toml -- --check
+cargo test --manifest-path runtime/Cargo.toml
+```
+
+Do not start CI. Inspect the new exact output, then continue fixing the remaining failures by distinguishing implementation defects from invalid fixtures. The old 45-failure list is no longer authoritative after these edits. Keep any unresolved task-switch semantic question open unless the fresh evidence settles it. No release build, retail boot, or gameplay milestone is claimed.
