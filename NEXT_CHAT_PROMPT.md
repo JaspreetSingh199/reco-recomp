@@ -720,3 +720,19 @@ The earlier local log recorded CR2 as decimal 4294926334 (`0xffff5ffe`). A previ
   - `cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime task_gate_error_code_push_page_fault_keeps_incoming_task_active -- --exact` (use the actual full module-qualified test name shown by the test inventory if this filter does not match).
   - `cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime task_gate_16_bit_error_code_push_page_fault_keeps_incoming_task_active`
 - Next production-path investigation remains `task_state_write_preflights_all_pages_before_mutating_first_page`. Source inspection shows `write_task_state32` currently writes dynamic TSS fields one at a time through `write_linear_bytes_for_access`; each field is individually preflighted, but the entire set is not. The shared `write_linear_regions_for_access` helper already preflights translations/backing for all supplied regions before committing any bytes. Review whether batching the dynamic fields through that helper is architecturally correct, then add/retain focused regression coverage. Do not claim the pair or preflight fix validated until fresh local output exists.
+
+
+## Outgoing TSS write preflight and static-field correction — 2026-12-25
+
+Commit `23b469e5db8a037415b305581a81e5845a50a66d` changes both outgoing task-state writers:
+- `write_task_state32` and `write_task_state16` now collect all dynamic TSS field regions and pass them together to `write_linear_regions_for_access`. That helper validates every translation/backing range before committing any region, satisfying the existing all-pages-preflight regression contract.
+- The outgoing save no longer writes the LDT selector (32-bit TSS offset 96; 16-bit TSS offset 42). The 80386 manual classifies the LDT selector as static/read-only during task switches; the 80286 manual likewise identifies the LDT selector and privilege-stack pointers as static. `stage_current_task_state` no longer stages these selectors as outgoing dynamic state.
+- Existing 16-bit and 32-bit save tests now verify the pre-existing LDT selector is preserved rather than overwritten. CR3, backlink, privilege stacks, I/O-map metadata, and reserved bytes remain untouched by outgoing save.
+
+**Important semantic distinction:** Intel's manuals document that task switching writes the outgoing TSS and that a page fault can occur during that access, but they do not promise transaction-wide rollback of earlier TSS stores. The all-regions-before-commit behavior is the runtime's current explicit memory-operation/preflight contract, asserted by `task_state_write_preflights_all_pages_before_mutating_first_page`; do not describe it as a hardware-guaranteed x86 atomicity rule. Revisit this policy if later differential testing demonstrates different real-CPU partial-write behavior.
+
+Validation is pending. User has validated both task-gate error-code tests after commit `aaf00ee` (1/1 each). The new task-state implementation commit has not yet been built or tested locally, and no CI was triggered. Next run:
+- `cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::task_state_write_preflights_all_pages_before_mutating_first_page" -- --exact`
+- `cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::outgoing_16_bit_task_save_writes_dynamic_fields_only" -- --exact`
+- `cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::current_task_save_writes_architectural_state_and_preserves_reserved_bytes" -- --exact`
+- Then run the full `cpu::tests` suite (or full runtime test suite) and report the actual result. Preserve the existing warning inventory; do not blanket-suppress warnings.
