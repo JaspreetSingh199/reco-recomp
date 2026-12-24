@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn supervisor_write_protection_and_reserved_large_page_faults() {
-        let (mut ram, mut context, linear) = mapped_ram(0x2, 0x2);
+        let (mut ram, mut context, linear) = mapped_ram(0x0, 0x0);
         assert_eq!(translate(&mut ram, context, linear, PageAccess { write: true, user: false }),
             Err(PageFault { linear, error_code: 0b011 }));
         let pte_address = 0x2000 + ((linear >> 12) & 0x3ff) * 4;
@@ -287,7 +287,7 @@ mod tests {
         let linear = 0x0052_3456;
         let cr3 = 0x1000;
         let pde_address = cr3 + ((linear >> 22) & 0x3ff) * 4;
-        ram.0.insert(pde_address, 0x0080_0000 | 0x7);
+        ram.0.insert(pde_address, 0x0080_0080 | 0x7);
         let context = PagingContext {
             cr0: (1 << 31) | (1 << 16),
             cr3,
@@ -312,7 +312,7 @@ mod tests {
             cr3,
             cr4: 1 << 4,
         };
-        ram.0.insert(pde_address, 0x0080_0001); // supervisor, read-only large page
+        ram.0.insert(pde_address, 0x0080_0081); // supervisor, read-only large page
         assert_eq!(
             translate(&mut ram, context, linear, PageAccess { write: false, user: true }),
             Err(PageFault { linear, error_code: 0b0101 }),
@@ -323,7 +323,7 @@ mod tests {
         );
         assert_eq!(ram.0[&pde_address] & (1 << 6), 0, "denied writes do not set dirty");
 
-        ram.0.insert(pde_address, 0x0080_0001 | (1 << 13));
+        ram.0.insert(pde_address, 0x0080_0081 | (1 << 13));
         assert_eq!(
             translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
             Err(PageFault { linear, error_code: 0b1001 }),
@@ -342,7 +342,7 @@ mod tests {
         let linear = 0x0052_3456;
         let cr3 = 0x1000;
         let pde_address = cr3 + ((linear >> 22) & 0x3ff) * 4;
-        ram.0.insert(pde_address, 0x0080_0001); // supervisor, read-only 4 MiB page
+        ram.0.insert(pde_address, 0x0080_0081); // supervisor, read-only 4 MiB page
         let context = PagingContext {
             cr0: (1 << 31) | (1 << 16),
             cr3,
