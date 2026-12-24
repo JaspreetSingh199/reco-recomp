@@ -800,3 +800,40 @@ This does not alter production CPU code. These fixture corrections have not been
 - Rechecked `task_gate_validation_reports_idt_and_target_tss_faults` against the earlier task-switch audit. Its present+busy TSS target case still expected `InvalidTss(0x18)`, contradicting the Intel 80386 Table 7-1 / §9.8.13 rule already applied in the implementation and covered by `idt_task_gate_to_busy_tss_raises_general_protection`: switching to an already-busy TSS target raises #GP(selector).
 - Corrected only that assertion to `GeneralProtection(0x18)`. The not-present TSS case remains #NP(0x18), preserving the present-before-BUSY precedence check.
 - Test-only expectation correction; no task-switch production code changed. Uncompiled/unexecuted; do not claim the test passes without validation.
+
+## 2026-12-24 retail boot-probe audit — MFC42 CRT tail-jump boundary
+
+Evidence received from `recoil-boot-logs/20261224-171104`:
+
+- Branch `runtime/v0-bootstrap`, HEAD `d1f8b1a77ef5852c84d33da612d05f613ee2be4f`; clean tracked tree, only generated log directory untracked.
+- Release build succeeded with Rust 1.100.1 / Cargo 1.100.1.
+- Recoil.exe SHA-256: `22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0`.
+- MFC42.DLL SHA-256: `f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1`.
+- Guest execution loaded MFC42 and reached `MSVCRT.dll!memset`, then stopped before framebuffer creation.
+- Trace: `ret=0x5f4076fb args=[0, 256, 1598864936]`; the final value is `0x5f4cbe28`. The provider rejected it as an oversized count. Do not relax the 256 MiB guard.
+
+### Source-level root cause and correction
+
+Reviewed `runtime/src/cpu.rs::invoke_provider_boundary`. For an indirect import thunk using `FF 25 [IAT]` (tail JMP), the thunk inherits the caller's return address at [ESP]. The dispatcher pops that return address, leaving ESP pointing at argument 0. The old code then incorrectly advanced the argument base by another four bytes and also added another four bytes to return cleanup. That shifted all extracted arguments and double-consumed stack space. The observed `memset` vector is consistent with this one-dword shift: expected argument order was destination, fill byte, count; the trace began with the next two arguments and the destination in the count slot.
+
+Committed source correction:
+- Tail-jump provider argument base is now the post-pop ESP, identical to the normal CALL path's argument-0 base.
+- Removed the extra four-byte tail-jump cleanup. The return address is already consumed by the pop. Cdecl leaves arguments for caller cleanup; stdcall removes only its declared argument bytes.
+- Added `indirect_iat_tail_jump_memset_reads_arguments_and_preserves_cdecl_stack`, which exercises a real synthetic FF 25 thunk, verifies the memset destination contents and return value, and asserts the cdecl caller still owns argument cleanup.
+- Commit: `3b35f3398692d4fc43b8fcd47068253f6576fea2` — `fix: correct tail-jump provider argument frame [skip ci]`.
+
+The boot runner now enables `RECOIL_CF_TRACE=1` as well as API/EIP/DirectDraw/window/menu traces:
+- Commit: `ce54abd23cc2bc0dc54165bec2551aa82ab5b4c7` — `chore: capture guest control-flow trace in boot probe [skip ci]`.
+
+### Validation status — do not overstate
+
+- The original release build passed at the pre-fix HEAD.
+- The new production correction and regression test have **not** been compiled or executed in this environment.
+- The boot probe has **not** yet been rerun after the correction.
+- No framebuffer was produced by the first probe.
+- Next validation must run the targeted new test, the existing indirect-IAT call/jump tests, `cargo fmt --check`, the full runtime test suite and release build. Only after those pass should the controlled boot probe be rerun with the same executable/DLL hashes.
+- If the probe advances, use the next exact failure as the next audit boundary. Do not claim MFC attach, InitApplication, AfxWinMain, Recoil InitInstance, menu or gameplay completion until trace evidence demonstrates each.
+
+### Additional handoff integrity finding
+
+The remote `NEXT_CHAT_PROMPT.md` blob currently begins with Rust source (`//! Deliberately small x86 bootstrap interpreter...`) and is about 1.36 MB, rather than being a Markdown handoff. Treat it as malformed; the canonical readable handoff is `NEXT_CHAT_PROMPT_C_D_CONTINUATION.md`. A concise root handoff is being restored to point at the canonical Phase C/D audit and runtime README.
