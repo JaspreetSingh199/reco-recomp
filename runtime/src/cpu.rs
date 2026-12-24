@@ -15519,7 +15519,7 @@ mod tests {
                 cpu.memory.write_u32(old_esp + 12, 0x7fff_ef00).unwrap();
                 cpu.memory.write_u32(old_esp + 16, 0x22).unwrap();
             }
-            assert!(cpu.step(&mut mapped).is_err());
+            assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
             assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x20)));
             assert_eq!(cpu.state.esp, old_esp);
             assert_eq!(cpu.state.eip, mapped.entrypoint_va);
@@ -15550,7 +15550,7 @@ mod tests {
                 cpu.memory.write_u32(old_esp + 12, 0x7fff_ef00).unwrap();
                 cpu.memory.write_u32(old_esp + 16, 0x23).unwrap();
             }
-            assert!(cpu.step(&mut mapped).is_err());
+            assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
             assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x20)));
             assert_eq!(cpu.state.esp, old_esp);
             assert_eq!(cpu.state.eip, mapped.entrypoint_va);
@@ -15582,7 +15582,7 @@ mod tests {
                 cpu.memory.write_u32(old_esp + 12, 0x7fff_ef00).unwrap();
                 cpu.memory.write_u32(old_esp + 16, 0x23).unwrap();
             }
-            assert!(cpu.step(&mut mapped).is_err());
+            assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
             assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
             assert_eq!(cpu.state.esp, old_esp);
             assert_eq!(cpu.state.eip, mapped.entrypoint_va);
@@ -15614,7 +15614,7 @@ mod tests {
                 cpu.memory.write_u32(old_esp + 12, 0x7fff_ef00).unwrap();
                 cpu.memory.write_u32(old_esp + 16, 0x23).unwrap();
             }
-            assert!(cpu.step(&mut mapped).is_err());
+            assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
             assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x20)));
             assert_eq!(cpu.state.esp, old_esp);
             assert_eq!(cpu.state.eip, mapped.entrypoint_va);
@@ -15677,7 +15677,7 @@ mod tests {
                 cpu.memory.write_u32(old_esp + 12, 0x7fff_ef00).unwrap();
                 cpu.memory.write_u32(old_esp + 16, 0x23).unwrap();
             }
-            assert!(cpu.step(&mut mapped).is_err());
+            assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
             assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x20)));
             assert_eq!(cpu.state.esp, old_esp);
             assert_eq!(cpu.state.eip, mapped.entrypoint_va);
@@ -15697,7 +15697,7 @@ mod tests {
             cpu.memory.write_slice(old_esp, &0x20u32.to_le_bytes()).unwrap();
             cpu.memory.write_u16(old_esp + frame_width as u32, 0x10).unwrap();
 
-            assert!(cpu.step(&mut mapped).is_err());
+            assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
             assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x10)));
             assert_eq!(cpu.state.esp, old_esp);
             assert_eq!(cpu.state.eip, mapped.entrypoint_va);
@@ -15717,7 +15717,7 @@ mod tests {
         cpu.memory.write_u32(old_esp, 0x20).unwrap();
         cpu.memory.write_u16(old_esp + 4, 0x10).unwrap();
 
-        assert!(cpu.step(&mut mapped).is_err());
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x10)));
         assert_eq!(cpu.state.esp, old_esp);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va);
@@ -15737,7 +15737,7 @@ mod tests {
         cpu.memory.write_u32(old_esp, return_ip).unwrap();
         cpu.memory.write_u16(old_esp + 4, cs_selector).unwrap();
 
-        assert!(cpu.step(&mut mapped).is_err());
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
         assert_eq!(cpu.state.esp, old_esp);
         assert_eq!(cpu.cs.selector, 0x08);
@@ -15796,7 +15796,7 @@ mod tests {
         cpu.memory.write_u32(old_esp, mapped.entrypoint_va).unwrap();
         cpu.memory.write_u32(old_esp + 4, 0xdead_001b).unwrap();
 
-        assert!(cpu.step(&mut mapped).is_err());
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0)));
         assert_eq!(cpu.state.esp, old_esp);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va);
@@ -15901,7 +15901,7 @@ mod tests {
         cpu.memory.write_u32(old_esp + 8, 0x7fff_ef00).unwrap();
         cpu.memory.write_u16(old_esp + 12, 0x23).unwrap();
 
-        assert!(cpu.step(&mut mapped).is_err());
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
         assert_eq!(cpu.state.esp, old_esp);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va);
@@ -15923,7 +15923,7 @@ mod tests {
         cpu.memory.write_u32(old_esp + 8, 0x7fff_ef00).unwrap();
         cpu.memory.write_u16(old_esp + 12, 0x22).unwrap();
 
-        assert!(cpu.step(&mut mapped).is_err());
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x20)));
         assert_eq!(cpu.state.esp, old_esp);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va);
@@ -15945,7 +15945,7 @@ mod tests {
         cpu.memory.write_u32(old_esp + 8, 0x7fff_ef00).unwrap();
         cpu.memory.write_u16(old_esp + 12, 0x23).unwrap();
 
-        assert!(cpu.step(&mut mapped).is_err());
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x20)));
         assert_eq!(cpu.state.esp, old_esp);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va);
@@ -15967,7 +15967,7 @@ mod tests {
         cpu.memory.write_u32(old_esp + 8, 0x7fff_ef00).unwrap();
         cpu.memory.write_u16(old_esp + 12, 0x23).unwrap();
 
-        assert!(cpu.step(&mut mapped).is_err());
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x20)));
         assert_eq!(cpu.state.esp, old_esp);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va);
@@ -15997,7 +15997,7 @@ mod tests {
         cpu.memory.write_u32(old_esp + 8, 0x7fff_ef00).unwrap();
         cpu.memory.write_u16(old_esp + 12, 0x2b).unwrap();
 
-        assert!(cpu.step(&mut mapped).is_err());
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x28)));
         assert_eq!(cpu.state.esp, old_esp);
         assert_eq!(cpu.state.eip, old_eip);
