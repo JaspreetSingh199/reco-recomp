@@ -14884,7 +14884,7 @@ mod tests {
     #[test]
     fn push_and_pop16_obey_ss_segment_limit() {
         // PUSH checks the decremented stack pointer before committing ESP.
-        let mut mapped = image(&[0x90]);
+        let mapped = image(&[0x90]);
         let mut push_cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         push_cpu.ss.descriptor.effective_limit = 0x100;
         push_cpu.state.esp = 0x7fff_f000;
