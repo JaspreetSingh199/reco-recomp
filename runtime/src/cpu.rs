@@ -14535,13 +14535,16 @@ mod tests {
     }
 
     #[test]
-    fn lgdt_and_lidt_fail_closed_as_privileged_operations() {
-        let mut mapped = image(&[0x0f, 0x01, 0x10]); // lgdt [eax]
+    fn lgdt_and_lidt_load_descriptor_table_registers_at_ring_zero() {
+        let mut mapped = image(&[0x0f, 0x01, 0x10, 0x0f, 0x01, 0x18]); // lgdt [eax]; lidt [eax]
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let pseudo_descriptor = [0x34, 0x12, 0x78, 0x56, 0x34, 0x12];
+        cpu.memory.write_slice(0x7fff_ee00, &pseudo_descriptor).unwrap();
         cpu.state.eax = 0x7fff_ee00;
-        let error = cpu.step(&mut mapped).unwrap_err();
-        assert!(error.contains("#GP"));
-        assert!(error.contains("LGDT"));
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.gdtr, DescriptorTableRegister { base: 0x1234_5678, limit: 0x1234 });
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.idtr, DescriptorTableRegister { base: 0x1234_5678, limit: 0x1234 });
     }
 
     #[test]
@@ -14731,8 +14734,9 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_e000, limit: 0x0f };
         cpu.state.eax = 0x10;
-        let error = cpu.run(&mut mapped, 1).unwrap_err();
-        assert!(error.contains("GDT selector exceeds GDTR limit"));
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x10)));
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
     }
 
     #[test]
@@ -16253,7 +16257,9 @@ mod tests {
         cpu.state.eax = 0x18;
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x27 };
         cpu.memory.write_slice(0x7fff_ed18, &[0x67, 0x00, 0x00, 0xe0, 0xff, 0x8b, 0x00, 0x7f]).unwrap();
-        assert!(cpu.step(&mut mapped).unwrap_err().contains("available"));
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
     }
 
     #[test]
@@ -16532,7 +16538,9 @@ mod tests {
     fn invlpg_rejects_register_operand() {
         let mut mapped = image(&[0x0f, 0x01, 0xf8]); // invalid invlpg eax
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        assert!(cpu.step(&mut mapped).unwrap_err().contains("memory operand"));
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
     }
 
     #[test]
@@ -16585,7 +16593,9 @@ mod tests {
         let mut mapped = image(&[0x0f, 0x22, 0xd8]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.eax = 0x1234_5020; // reserved CR3 bit 5
-        assert!(cpu.step(&mut mapped).unwrap_err().contains("reserved CR3 bits"));
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
         assert_eq!(cpu.cr3, 0);
     }
 
@@ -16596,7 +16606,9 @@ mod tests {
         cpu.cr0 &= !1;
         cpu.state.eax = 1 << 31;
         let before = cpu.cr0;
-        assert!(cpu.step(&mut mapped).unwrap_err().contains("PG while PE is clear"));
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
         assert_eq!(cpu.cr0, before);
     }
 
