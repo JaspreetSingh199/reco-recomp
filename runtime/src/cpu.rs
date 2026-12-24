@@ -18502,6 +18502,63 @@ mod tests {
     }
 
     #[test]
+    fn page_fault_during_contributory_gp_delivery_enters_double_fault_gate() {
+        let mut mapped = image(&[0x8e, 0xd8, 0x90]); // mov ds,ax; nop
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
+        cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+        // Page 6 is absent: the #GP target selector's descriptor is there.
+        for page in [0u32, 1, 2, 3, 4, 5, 7] {
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
+        }
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+
+        let gdt_base = 0x5ff0;
+        let idt_base = 0x4fb8;
+        let handler = 0x4100u32;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x1f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 13 * 8 + 7 };
+        // The #DF target descriptor (selector 0x08) is fully mapped.
+        cpu.memory.write_slice(gdt_base + 8, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]).unwrap();
+        let make_gate = |selector: u16| [
+            handler as u8, (handler >> 8) as u8, selector as u8, (selector >> 8) as u8,
+            0, 0x8e, (handler >> 16) as u8, (handler >> 24) as u8,
+        ];
+        // Vector 13's gate is readable but its target descriptor at 0x6008
+        // faults. Vector 8's gate and target descriptor remain accessible.
+        cpu.memory.write_slice(idt_base + 8 * 8, &make_gate(0x08)).unwrap();
+        cpu.memory.write_slice(idt_base + 13 * 8, &make_gate(0x18)).unwrap();
+        cpu.memory.write_slice(0x4000, &[0x8e, 0xd8]).unwrap();
+        cpu.memory.write_slice(handler, &[0x90]).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode([0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]),
+            valid: true,
+        };
+        cpu.ss = SegmentCache {
+            selector: 0x10,
+            descriptor: SegmentDescriptor::decode([0xff, 0xff, 0, 0, 0, 0x93, 0xcf, 0]),
+            valid: true,
+        };
+        cpu.cs_base = 0;
+        cpu.state.eip = 0x4000;
+        cpu.state.esp = 0x7ff0;
+        cpu.state.eax = 0x20; // Outside the GDT limit: original #GP(0x20).
+        cpu.state.eflags = 0x202;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cr2, 0x6008);
+        assert_eq!(cpu.state.eip, handler);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.state.esp, 0x7fe4);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x4000);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), 0x08);
+        assert_eq!(cpu.pending_guest_fault, None);
+    }
+
+    #[test]
     fn failed_double_fault_delivery_reports_triple_fault() {
         let mut mapped = image(&[0x8e, 0xd8, 0x90, 0xcf]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();

@@ -333,3 +333,15 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - Source-only Phase C estimate: 95% → 96%. Phase D remains 93%. Validation remains deferred / 0%.
 - No formatting, Cargo tests, build, CI, differential runner or retail probe was run. The regression is uncompiled and unverified.
 - Remaining C priorities: exception-delivery pair/escalation audit and independent 80386 architectural review. Do not start validation until implementation freeze is authorized.
+
+
+## 2026-12-24 continuation — Phase C contributory/page-fault delivery escalation
+
+- Added `page_fault_during_contributory_gp_delivery_enters_double_fault_gate`.
+- The guest instruction first raises #GP(0x20). While delivering that contributory exception, fetching the target code descriptor for the #GP gate faults with #PF at 0x6008.
+- The delivery loop must classify the contributory + page-fault pair as #DF, then successfully enter the valid #DF gate.
+- The regression checks CR2, the #DF error code and saved return frame, handler CS:EIP, and that no pending guest fault remains after successful #DF delivery.
+- This closes an additional **integrated contributory-to-page-fault escalation path** and strengthens the exception-delivery pairing audit beyond the existing pure class matrix and contributory/contributory case.
+- Source-only Phase C estimate: 96% → 97%. Phase D remains 93%. Validation remains deferred / 0%.
+- No formatting, Cargo tests, build, CI, differential runner or retail probe was run. The regression is uncompiled and unverified.
+- Remaining C priority: independent 80386 architectural review and any gaps it identifies. Do not start validation until implementation freeze is authorized.
