@@ -16166,7 +16166,7 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eax & 0xffff, 0x8001);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eax & 0xffff, 0xffff_8001);
+        assert_eq!(cpu.state.eax, 0xffff_8001);
     }
 
     #[test]

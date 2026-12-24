@@ -1112,3 +1112,10 @@ This does not alter production CPU code. These fixture corrections have not been
 - Corrected the LAR result assembly to shift `descriptor.flags & 0x0f` by 20. The existing LAR/LSL regression checks the resulting value and the LSL limit separately; no production behavior outside LAR result formatting was changed.
 - Evidence: Intel 80386 Programmer's Reference Manual §6.3, LAR description says the second descriptor doubleword is masked by `00FxFF00h` (https://css.csail.mit.edu/6.858/2012/readings/i386.pdf#page=124; https://www.ardent-tool.com/CPU/docs/Intel/386/manuals/prref386/LAR.htm). The modern Intel instruction reference explicitly maps AVL/L/D-B/G to bits 20–23 (https://intel.github.io/SDM/instruction/LAR.html).
 - This production correction is source-only in this session: it has not been compiled or tested. Do not mark the LAR regression as passing until a fresh targeted test run confirms it.
+
+
+## 2026-12-24 continuation — MOVSX 16-bit destination assertion
+
+- The recorded failure in `movzx_and_movsx_extend_byte_and_word_operands` was a malformed test assertion, not a production MOVSX defect. The instruction is `66 0F BF C2` (`MOVSX AX, DX`): it sign-extends the 16-bit source into a 16-bit destination, then writes AX while preserving EAX[31:16]. The test masked EAX with `0xffff` but compared that 16-bit result against `0xffff8001`, which can never be correct.
+- Corrected the assertion to check the complete EAX value `0xffff8001`, which verifies that the upper half remains preserved from the preceding 32-bit MOVSX/MOVZX sequence and the final 16-bit destination write does not clear it.
+- This is a test-only correction and remains uncompiled/unexecuted. No test pass is claimed.
