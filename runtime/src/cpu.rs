@@ -18569,7 +18569,9 @@ mod tests {
         cpu.memory.write_slice(0x7fff_ee04, &0x10u16.to_le_bytes()).unwrap();
         cpu.state.eax = 0xdead_beef;
         let old_ss = cpu.ss;
-        assert!(cpu.step(&mut mapped).is_err());
+        // Inspect the instruction's raw guest fault before step() attempts
+        // architectural exception delivery (which consumes pending_guest_fault).
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x10)));
         assert_eq!(cpu.state.eax, 0xdead_beef);
         assert_eq!(cpu.ss, old_ss);
