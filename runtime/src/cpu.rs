@@ -14060,6 +14060,27 @@ mod tests {
     }
 
     #[test]
+    fn gdt_first_dword_fetch_fault_preserves_existing_segment_cache() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
+        cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+        // Identity-map every page needed by the test except page 5, which
+        // contains the selected GDT descriptor at linear 0x5008.
+        for page in [0u32, 1, 2, 3, 4, 6, 7] {
+            cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
+        }
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        cpu.gdtr = DescriptorTableRegister { base: 0x5000, limit: 0x17 };
+        let old_ds = cpu.ds;
+        assert!(cpu.load_segment(3, 0x10, &mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, 0x5008);
+        assert_eq!(cpu.ds, old_ds);
+    }
+
+    #[test]
     fn mov_ds_from_gdt_selector_loads_descriptor_cache() {
         let mut mapped = image(&[0x8e, 0xd8]); // mov ds,ax
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
