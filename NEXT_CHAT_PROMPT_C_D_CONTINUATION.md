@@ -233,3 +233,19 @@ Work from the existing implementation; do not rewrite the exception subsystem wh
 - C remains open: task-gate end-to-end injected faults, descriptor first-dword/accessed-bit writes across selector-load families, task-gate BUSY-bit write failure, frame read/write fault ordering, VM86 boundaries and independent 80386 review.
 - D remains open: 16-bit CS:IP wrap and fetch-fault precedence, systematic flags/undefined flags and memory-fault commit matrices, legal-prefix audit, and a real extended80 FPU representation with arithmetic, precision/rounding and exception semantics.
 - Estimates unchanged: C 90% source-only; D 93% source-only; validation 0%; differential verification not started; retail gameplay not demonstrated.
+
+
+## 2026-12-24 continuation — descriptor and task-gate fault ordering
+
+- New Phase C regressions in `runtime/src/cpu.rs`:
+  - GDT first-dword fetch fault during MOV DS: #PF(0), CR2=0x5008, existing DS cache preserved.
+  - GDT second-dword fetch fault: low dword succeeds, high dword page-faults at 0x6000; DS remains unchanged.
+  - GDT accessed-bit write fault under CR0.WP: #PF(3) at 0x500d; access byte and DS cache remain unchanged.
+  - LDT first-dword fetch fault during MOV DS: #PF(0) at 0x5008; DS remains unchanged.
+  - Task-gate incoming BUSY-bit write fault: outgoing TSS save remains committed, but incoming backlink/BUSY state, outgoing BUSY state, TR and CR0.TS remain uncommitted; expected #PF(3) at 0x5035.
+- Commits: `b40fe80e4e0f557c7631e1a45e994c8d482e88f3`, `f193534b281d0c946143f6a73a59c3c506f7327c`, `e04fb9903f147070e3e9b0435482d755040a062b`, `c82378177da72bc8ad24781dea982ac306e28a56`, `bb9c52343c6e679b15fba56846edb090df435f53`.
+- The task-gate paging fixture was reviewed and corrected in `c8237817`; do not revert that correction.
+- Phase D was inspected but not changed. Remaining work is still substantive: 16-bit CS:IP wrap semantics throughout fetch/decode/commit, broader flags and partial-commit audit, and replacement of f64-backed x87 registers with true extended80 arithmetic and exception/rounding state.
+- Remaining C includes LDT second-dword fault through segment-load path, additional VM86/TSS/frame boundaries and independent 80386 review.
+- No Cargo format/test/build/CI, differential runner or retail probe. All tests remain uncompiled/unverified.
+- Source estimates remain C 90%, D 93%; validation 0%; E/F not demonstrated.
