@@ -3084,10 +3084,6 @@ impl Cpu {
         };
         let target_selector = (selector & !3) | u16::from(target_cpl);
         let target_cs = SegmentCache { selector: target_selector, descriptor: code_descriptor, valid: true };
-        let target = match target_cs.check(target_offset, 1, false, true) {
-            Ok(target) => target,
-            Err(error) => return self.raise_guest_fault(GuestFault::GeneralProtection(0), format!("{error} (#GP)")),
-        };
         let old_flags = self.state.eflags | 0x2;
         let old_cs = self.cs.selector;
         let old_ss = self.ss.selector;
@@ -3158,6 +3154,16 @@ impl Cpu {
                     frame.extend_from_slice(&value.to_le_bytes());
                 }
             }
+            // The 80386 checks destination SS:ESP stack room before the
+            // target instruction offset. This is a segment-limit-only check:
+            // do not walk pages or write the frame until target EIP is valid.
+            self.check_stack_frame_limits(new_ss, new_esp, &frame)?;
+            let _target = match target_cs.check(target_offset, 1, false, true) {
+                Ok(target) => target,
+                Err(error) => return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(0), format!("{error} (#GP)"),
+                ),
+            };
             // Resolve descriptor accessed-bit writes before committing the
             // stack frame. The frame writer then preflights every wrapped stack
             // range/page before changing any destination-stack byte.
@@ -3195,6 +3201,15 @@ impl Cpu {
                     frame.extend_from_slice(&value.to_le_bytes());
                 }
             }
+            // Same-privilege delivery has the same stack-limit-before-IP
+            // ordering as an outer-privilege transition.
+            self.check_stack_frame_limits(self.ss, old_esp, &frame)?;
+            let _target = match target_cs.check(target_offset, 1, false, true) {
+                Ok(target) => target,
+                Err(error) => return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(0), format!("{error} (#GP)"),
+                ),
+            };
             self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
             let new_stack_esp = self.write_stack_frame(
                 mapped,
@@ -4122,6 +4137,40 @@ impl Cpu {
             );
         }
         Ok(output)
+    }
+
+    /// Validate only the architectural SS:ESP frame range. This deliberately
+    /// avoids paging and memory writes so interrupt delivery can report a stack
+    /// segment fault before checking the target EIP, without committing frame
+    /// side effects before the target has also passed validation.
+    fn check_stack_frame_limits(
+        &mut self,
+        stack: SegmentCache,
+        old_esp: u32,
+        frame: &[u8],
+    ) -> Result<u32, String> {
+        let new_esp = Self::adjusted_stack_pointer_for_segment(
+            stack,
+            old_esp,
+            -i64::try_from(frame.len()).map_err(|_| "guest stack frame too large")?,
+        )?;
+        let start = Self::stack_offset_for_segment(stack, new_esp);
+        if stack.descriptor.default_32_bit() {
+            self.check_segment_access(stack, start, frame.len(), true, false, true)?;
+        } else {
+            if frame.len() > 0x1_0000 {
+                return self.raise_guest_fault(
+                    GuestFault::StackSegment(0),
+                    "16-bit guest stack frame exceeds one stack address space (#SS)",
+                );
+            }
+            let first_len = frame.len().min(0x1_0000usize - start as usize);
+            self.check_segment_access(stack, start, first_len, true, false, true)?;
+            if first_len < frame.len() {
+                self.check_segment_access(stack, 0, frame.len() - first_len, true, false, true)?;
+            }
+        }
+        Ok(new_esp)
     }
 
     fn write_stack_frame(

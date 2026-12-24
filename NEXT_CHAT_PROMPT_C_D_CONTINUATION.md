@@ -486,3 +486,19 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - Reordered the recognized incoming TSS checks so not-present wins over BUSY. The shared task-switch path now checks P before reason-specific BUSY/type validation; the IDT task-gate path checks P before rejecting a busy TSS.
 - Extended task_switch_busy_and_presence_fault_precedence_matches_transfer_reason with a CALL to a busy, not-present TSS, expecting #NP before any outgoing TSS save. Extended idt_task_gate_to_busy_tss_raises_general_protection to repeat with the target descriptor's P bit cleared and expect #NP(selector), while retaining the present+busy #GP case.
 - This is a source-level correction and regression addition only. No Cargo fmt/test/build, runtime probe, differential verification or CI was run. The new/changed regression is uncompiled and unverified.
+
+
+## 2026-12-24 — Interrupt/trap gate stack-limit versus target-EIP ordering
+
+- Corrected the ordinary 16/32-bit interrupt/trap gate delivery path so SS:ESP frame-range validation occurs before target CS:EIP limit validation, matching the 80386 INT/INTO operation ordering.
+- Added `check_stack_frame_limits`, which computes the post-push stack pointer and checks the complete SS segment range (including 16-bit wrap) without performing page walks or memory writes. This preserves the architectural fault precedence while ensuring no destination frame bytes are committed before target EIP validation.
+- Applied the check for both same-privilege frames and privilege-transition frames. On privilege transitions, incoming SS descriptor validation still occurs first; the stack range is checked against the candidate SS/ESP, then target EIP, then descriptor accessed-bit updates and actual frame writes.
+- The target CS:EIP check is now performed within each stack branch after stack-limit validation. Existing `write_stack_frame` remains responsible for paging preflight and actual writes after both architectural checks pass.
+- This source-level refactor has not been compiled or executed. No collision regression was added in this pass because the existing interrupt-gate fixtures need a carefully controlled mapped/unmapped stack and target-limit setup; add same-privilege and privilege-transition simultaneous-invalid tests before declaring this item closed.
+- No Cargo fmt/test/build, runtime probe, differential verification or CI was run.
+
+### Audit status after this correction
+- Stack-limit-before-target-EIP ordering: implementation reordered, but **regression coverage and compilation remain outstanding**.
+- 16-bit TSS upper-GPR-half value remains unresolved; current `0xffff` fill is not yet claimed as proven 80386 behaviour.
+- Continue with task-gate/selector simultaneous-invalid precedence, incoming TSS/LDT fault context and final exception/IRET/VM86/triple-fault review.
+- Phase C remains **not ready for testing**.
