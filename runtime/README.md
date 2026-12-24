@@ -716,3 +716,23 @@ The AAM and BOUND/ARPL tests now assert the actual initialized entrypoint EIP (`
 | Full test suite | — | Last recorded 477 passed / 153 failed, before the six test-harness edits |
 
 These are scope estimates, not measured correctness. Do not label Phase C/D complete, and do not treat a successful build or paging-only test run as proof of gameplay readiness.
+
+
+## 2026-12-24 continuation — stale linear-EIP assertions
+
+A second fixture-only batch corrected 12 tests that still expected instruction-relative offsets in `CpuState::eip`, even though the default test image starts at `mapped.entrypoint_va == 0x0040_1000` and the initial flat CS base is zero. The implementation's EIP is therefore the linear guest offset/VA in these fixtures, not a zero-based byte count. Updated only the final EIP assertions to `mapped.entrypoint_va + instruction_length` in:
+
+- `arpl_raises_destination_rpl_only_when_source_is_higher`
+- `accumulator_sign_extension_instructions_cover_16_and_32_bit_forms`
+- `bit_test_and_modify_register_forms_set_only_carry`
+- `bsf_bsr_find_bit_indices_and_preserve_destination_on_zero`
+- `decimal_adjust_instructions_update_accumulator_and_documented_flags`
+- `legacy_segment_push_pop_supports_operand_size_and_ss_load`
+- `push_pop_fs_gs_honor_operand_size_and_restore_stack`
+- `pusha_popa_round_trip_16_and_32_bit_register_sets`
+- `sahf_lahf_transfer_only_documented_status_flags`
+- `setcc_covers_all_conditions_and_preserves_eflags`
+- `segment_override_prefix_is_ignored_by_nop`
+- `ff_push_rm_uses_operand_width_and_stack_helpers`
+
+This does not alter production CPU code. These fixture corrections have not been compiled or executed; do not subtract them from the recorded 153 failures until a fresh full test run confirms the result. Continue checking each EIP assertion individually where tests deliberately install a nonzero CS base or explicitly exercise VM86/USE16 semantics.

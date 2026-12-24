@@ -14895,7 +14895,7 @@ mod tests {
         cpu.state.eax = 0x0000_8000;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.read_reg16(2), 0xffff);
-        assert_eq!(cpu.state.eip, 6);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 6);
     }
 
     #[test]
@@ -14911,7 +14911,7 @@ mod tests {
         cpu.state.eflags = (cpu.state.eflags & !0xd5) | 0x85;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!((cpu.state.eax >> 8) as u8, 0x87); // status bits plus fixed bit 1
-        assert_eq!(cpu.state.eip, 2);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 2);
     }
 
     #[test]
@@ -14969,7 +14969,7 @@ mod tests {
             assert_eq!(cpu.read_reg8(0), expected);
             assert_eq!(cpu.state.eflags, before);
         }
-        assert_eq!(cpu.state.eip, 48);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 48);
     }
 
     #[test]
@@ -15001,7 +15001,7 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.read_reg16(0), 8);
         assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
-        assert_eq!(cpu.state.eip, 17);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 17);
     }
 
     #[test]
@@ -15045,7 +15045,7 @@ mod tests {
         assert_eq!(cpu.state.eax as u16, 0x0909);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eax as u16, 0x0063);
-        assert_eq!(cpu.state.eip, 8);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 8);
     }
 
     #[test]
@@ -15133,7 +15133,7 @@ mod tests {
         assert_eq!(cpu.read_reg16(5), 0x0005);
         assert_eq!(cpu.read_reg16(6), 0x0006);
         assert_eq!(cpu.read_reg16(7), 0x0007);
-        assert_eq!(cpu.state.eip, 6);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 6);
     }
 
     #[test]
@@ -15166,7 +15166,7 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.ss.selector, 0x10);
         assert_eq!(cpu.state.esp, original_esp);
-        assert_eq!(cpu.state.eip, 6);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 6);
     }
 
     #[test]
@@ -15198,7 +15198,7 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.fs.selector, 0x10);
         assert_eq!(cpu.state.esp, original_esp);
-        assert_eq!(cpu.state.eip, 10);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 10);
     }
 
     #[test]
@@ -15244,7 +15244,7 @@ mod tests {
         let mut mapped = image(&[0x64, 0x90]); // FS: NOP
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eip, 2);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 2);
     }
 
     #[test]
@@ -18956,7 +18956,7 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eax, 1 << 3);
         assert_eq!(cpu.state.eflags & FLAG_CF, 0);
-        assert_eq!(cpu.state.eip, 12);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 12);
     }
 
     #[test]
@@ -19074,7 +19074,7 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.read_reg16(0), 0x5678);
         assert_eq!(cpu.state.esp, original_esp);
-        assert_eq!(cpu.state.eip, 8);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 8);
     }
 
     #[test]
@@ -19266,7 +19266,7 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.read_reg16(0), 0x2b);
         assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
-        assert_eq!(cpu.state.eip, 4);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 4);
     }
 
     #[test]
