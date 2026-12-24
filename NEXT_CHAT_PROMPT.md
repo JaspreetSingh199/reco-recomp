@@ -711,3 +711,12 @@ The remaining task-state write atomicity failure remains a separate production-p
 Follow-up inspection of `read_incoming_task_state16` and `IncomingTaskState16::decode` confirms that the active stack pointer is read from TSS offset 26. Offset 2 is the CPL0 privilege-stack pointer and is not used as the current task's ESP during this task-gate entry. The 386 model deliberately loads upper GPR halves as ones, so the test's current ESP is `0xffff6000`; the attempted word push faults at `0xffff5ffe`. The fixture now expects CR2 `0xffff5ffe` and verifies ESP remains `0xffff6000` after the failed write.
 
 The earlier local log recorded CR2 as decimal 4294926334 (`0xffff5ffe`). A previous handoff note contained a different decimal/hex observation; the current correction is based on the actual supplied run and source-level TSS offsets. Re-run the 16-bit task-gate test to validate. No production implementation changed.
+
+
+## Task-gate expectation correction — 2026-12-25
+
+- Commit `271408430fc38c80ca474eebe9eb26d1511b1284` changes the 16-bit task-gate error-code test's outgoing 32-bit TSS access-byte expectation from `0x89` to `0x8b`. An IDT task-gate nested switch leaves the outgoing task busy; the incoming 16-bit TSS becomes busy (`0x83`). This is test-only.
+- **Validation is pending.** The GitHub source interface cannot execute the local Cargo test binary, and no CI was triggered. Run both exact tests locally:
+  - `cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime task_gate_error_code_push_page_fault_keeps_incoming_task_active -- --exact` (use the actual full module-qualified test name shown by the test inventory if this filter does not match).
+  - `cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime task_gate_16_bit_error_code_push_page_fault_keeps_incoming_task_active`
+- Next production-path investigation remains `task_state_write_preflights_all_pages_before_mutating_first_page`. Source inspection shows `write_task_state32` currently writes dynamic TSS fields one at a time through `write_linear_bytes_for_access`; each field is individually preflighted, but the entire set is not. The shared `write_linear_regions_for_access` helper already preflights translations/backing for all supplied regions before committing any bytes. Review whether batching the dynamic fields through that helper is architecturally correct, then add/retain focused regression coverage. Do not claim the pair or preflight fix validated until fresh local output exists.
