@@ -270,3 +270,21 @@ Work from the existing implementation; do not rewrite the exception subsystem wh
 - No formatting, Cargo tests, build, CI, differential runner or retail probe was run. The regression is uncompiled and unverified.
 
 - Branch HEAD after these two source-only regressions: `6321afbab2c67a3faf19eabf212a688828e23093`.
+
+## 2026-12-24 — Phase C subsection closed: 32-bit interrupt-frame destination write fault ordering
+
+**Source implementation subsection: closed (same-privilege and privilege-changing 32-bit gate paths).**
+
+Added two integration regressions for an interrupt frame that starts in a mapped stack page and crosses into an absent page:
+
+1. **Same privilege:** the code descriptor accessed-bit update occurs, then the frame write faults at the page boundary. The test checks #PF(0), CR2, unchanged CS/SS/EIP/ESP/EFLAGS, and no partial frame bytes in the mapped prefix.
+2. **Privilege transition:** the TSS-supplied ring-0 stack is resolved, both target code and stack descriptor accessed bits are committed, and the 20-byte frame write faults at the page boundary. The test checks #PF(0), CR2, unchanged old privilege context and stack pointer, and no partial destination frame bytes.
+
+This captures an important partial-commit boundary: descriptor accessed-bit writes precede the frame write, while the new SS/ESP/CS/EIP and frame bytes do not commit when destination preflight faults.
+
+Source commit:
+- `3ec40938c21e95ea07f76d98fc4495a4d9a4585b` — `test: cover interrupt frame write fault boundaries [skip ci]`.
+
+**Scope limitation:** this closes the 32-bit gate frame-write fault subsection only. It does not close 16-bit stack-wrap frame faults, VM86 extended frames, task-gate error-code push faults, or independent architectural verification.
+
+No formatting, Cargo tests, build, CI, differential runner, or retail probe was run. The new regressions are uncompiled and unverified. C source-only estimate is now 92%; D remains 93%.
