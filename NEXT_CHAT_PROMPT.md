@@ -552,3 +552,22 @@ Do not infer that this test-only correction resolves unrelated IRET implementati
 
 
 Follow-up audit correction: two boundary tests were outside the first source-range edit and are now included: `iret_outer_ss_dpl_fault_precedes_not_present_for_16_and_32_bit_frames` and `iret16_nonpresent_outer_stack_fault_preserves_current_context`. Both also inspect `pending_guest_fault`, so they now use `step_inner_unchecked` for the same reason. The complete affected set is 16 IRET/RETF descriptor-fault tests. Validation remains pending.
+
+
+## IRET/RETF validation triage — 2026-12-24
+
+Latest user run on commit `2645847`: IRET group 26 passed / 7 failed (33 executed); far-return group 14 passed / 3 failed (17 executed). Combined 40/50 passed. Compiler still reports 23 warnings.
+
+Clear issues addressed in this follow-up:
+- Protected-mode IRET loading a non-present outer SS reports #SS(selector), not #NP; corrected both 16-bit and 32-bit IRET paths and updated the typed-fault expectation.
+- VM86 IRET is implemented when IOPL=3; replaced the stale “fails closed in VM86” test with an IOPL<3 #GP guard.
+- IRET-to-VM86 now asserts the typed #GP and unchanged context instead of relying on an obsolete diagnostic phrase.
+- Far-return non-code test now inspects raw #GP rather than a stale error string.
+- VM86 far-return page-fault test now uses the unchecked instruction path to inspect the original #PF before delivery.
+- 16-bit IRET wrap fixture maps the linear page backing the pre-wrap frame.
+- 16-bit interrupt-gate round trip uses a code-segment base of 0x00400000 and checks the architectural 16-bit EIP offset.
+- Same-level 32-bit RETF fixture installs a GDT code descriptor for selector 0x08 rather than relying on an uninitialized GDTR.
+
+Still unresolved:
+- `nested_task_iret_restores_backlink_task_and_clears_abandoned_busy_nt` triple-faults while delivering #GP. Investigate task-return descriptor/state sequence; do not paper over it with test changes.
+- Rerun all affected tests before marking this batch complete. No full suite, format check, release build, or retail boot result is established.

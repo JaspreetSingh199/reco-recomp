@@ -7876,7 +7876,7 @@ impl Cpu {
                             return self.raise_guest_fault(GuestFault::GeneralProtection(ss_error), error);
                         }
                         if !stack_descriptor.present() {
-                            return self.raise_guest_fault(GuestFault::SegmentNotPresent(ss_error), "16-bit IRET outer SS not present (#NP)");
+                            return self.raise_guest_fault(GuestFault::StackSegment(ss_error), "16-bit IRET outer SS not present (#SS)");
                         }
                         let stack = SegmentCache {
                             selector: (new_ss_selector & !3) | u16::from(new_cpl),
@@ -8047,7 +8047,7 @@ impl Cpu {
                             return self.raise_guest_fault(GuestFault::GeneralProtection(ss_error), error);
                         }
                         if !stack_descriptor.present() {
-                            return self.raise_guest_fault(GuestFault::SegmentNotPresent(ss_error), "IRET outer SS not present (#NP)");
+                            return self.raise_guest_fault(GuestFault::StackSegment(ss_error), "IRET outer SS not present (#SS)");
                         }
                         let stack = SegmentCache {
                             selector: (new_ss_selector & !3) | u16::from(new_cpl),
@@ -15460,8 +15460,8 @@ mod tests {
         cpu.memory.write_slice(gdt + 0x10, &[0xff, 0xff, 0x00, 0x20, 0, 0x92, 0xcf, 0]).unwrap();
         cpu.memory.write_u32(cpu.state.esp, 0x20).unwrap();
         cpu.memory.write_slice(cpu.state.esp + 4, &0x10u16.to_le_bytes()).unwrap();
-        let error = cpu.step(&mut mapped).unwrap_err();
-        assert!(error.contains("CS requires executable code segment"));
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x10)));
     }
 
     #[test]
@@ -15527,7 +15527,7 @@ mod tests {
     }
 
     #[test]
-    fn iret_outer_ss_not_present_raises_np_after_selector_type_and_dpl_checks() {
+    fn iret_outer_ss_not_present_raises_ss_after_selector_type_and_dpl_checks() {
         for (instruction, width) in [(&[0x66, 0xcf][..], 2usize), (&[0xcf][..], 4usize)] {
             let mut mapped = image(instruction);
             let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
@@ -15551,7 +15551,7 @@ mod tests {
                 cpu.memory.write_u32(old_esp + 16, 0x23).unwrap();
             }
             assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
-            assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x20)));
+            assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x20)));
             assert_eq!(cpu.state.esp, old_esp);
             assert_eq!(cpu.state.eip, mapped.entrypoint_va);
         }
@@ -15748,6 +15748,9 @@ mod tests {
     fn far_return_same_level_32_bit_operand_consumes_full_cs_slot() {
         let mut mapped = image(&[0xcb]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt = 0x7fff_e000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x0f };
+        cpu.memory.write_slice(gdt + 8, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]).unwrap();
         let old_esp = cpu.state.esp;
         cpu.memory.write_u32(old_esp, mapped.entrypoint_va).unwrap();
         cpu.memory.write_u32(old_esp + 4, 0xdead_0008).unwrap();
@@ -17650,7 +17653,7 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
         cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
-        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9b,0x0f,0]).unwrap();
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0x40,0x9b,0x0f,0]).unwrap();
         let target = mapped.entrypoint_va + 1;
         let gate = [
             target as u8, (target >> 8) as u8, 0x08, 0,
@@ -17661,7 +17664,7 @@ mod tests {
         let old_flags = cpu.state.eflags;
         let return_eip = mapped.entrypoint_va;
         cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).unwrap();
-        assert_eq!(cpu.state.eip, target);
+        assert_eq!(cpu.state.eip, u32::from(target as u16));
         assert_eq!(cpu.state.esp, old_esp - 6);
         assert_eq!(cpu.memory.read_u16(old_esp - 6).unwrap(), mapped.entrypoint_va as u16);
         assert_eq!(cpu.memory.read_u16(old_esp - 4).unwrap(), 0x08);
@@ -18467,6 +18470,7 @@ mod tests {
         cpu.memory.write_slice(0x7fff_ec20, &[0xff,0xff,0,0,0,0xf2,0xcf,0]).unwrap();
 
         let stack_base = 0x7fff_e000;
+        cpu.memory.map_stack_region(0x8000_d000, 0x1000).unwrap();
         cpu.ss = SegmentCache {
             selector: 0x10,
             descriptor: SegmentDescriptor::decode([0xff,0xff,0x00,0xe0,0xff,0x93,0x00,0x7f]),
@@ -19824,13 +19828,14 @@ mod tests {
     }
 
     #[test]
-    fn iret_from_vm86_mode_fails_closed_without_state_change() {
+    fn iret_from_vm86_mode_requires_iopl_three_without_state_change() {
         let mut mapped = image(&[0xcf]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.eflags |= 1 << 17;
+        cpu.state.eflags &= !(3 << 12);
         let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss);
-        assert!(cpu.step_inner_unchecked(&mut mapped, None).unwrap_err()
-            .contains("IRET executed in VM86 mode"));
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
         assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss), before);
     }
 
@@ -19850,8 +19855,8 @@ mod tests {
         cpu.memory.write_slice(frame, &bytes).unwrap();
         cpu.state.esp = frame;
         let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss);
-        assert!(cpu.step_inner_unchecked(&mut mapped, None).unwrap_err()
-            .contains("IRET to VM86 mode"));
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
         assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss), before);
     }
 
@@ -20815,7 +20820,7 @@ mod tests {
         cpu.memory.write_u32(0x2fffc, 0x2345).unwrap();
         let old_esp = cpu.state.esp;
 
-        assert!(cpu.step(&mut mapped).is_err());
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
         assert_eq!(cpu.cr2, 0x20000);
         assert_eq!(cpu.state.esp, old_esp);
