@@ -555,3 +555,13 @@ This does not alter production CPU code. These fixture corrections have not been
 - The recorded failure in `movzx_and_movsx_extend_byte_and_word_operands` was a malformed test assertion, not a production MOVSX defect. The instruction is `66 0F BF C2` (`MOVSX AX, DX`): it sign-extends the 16-bit source into a 16-bit destination, then writes AX while preserving EAX[31:16]. The test masked EAX with `0xffff` but compared that 16-bit result against `0xffff8001`, which can never be correct.
 - Corrected the assertion to check the complete EAX value `0xffff8001`, which verifies that the upper half remains preserved from the preceding 32-bit MOVSX/MOVZX sequence and the final 16-bit destination write does not clear it.
 - This is a test-only correction and remains uncompiled/unexecuted. No test pass is claimed.
+
+
+## 2026-12-24 continuation — reconcile duplicate LAR decode and regression expectations
+
+- Re-read the current `runtime/src/cpu.rs` at the latest remote HEAD rather than relying only on the prior DeepSeek notes.
+- Found two `0x02 | 0x03` LAR/LSL arms in the same `0F` secondary-opcode match. The first arm is the active implementation and correctly formats LAR as `(access << 8) | ((flags & 0x0f) << 20)`, while preserving descriptor-read page faults and handling the documented descriptor classes. The later duplicate arm was unreachable and retained stale, weaker logic. Removed only that duplicate arm; the earlier active implementation remains unchanged.
+- Corrected `lar_lsl_load_access_rights_and_effective_limit` to expect `0x00c0_9200` for access byte `0x92` and descriptor flag nibble `0x0c` (AVL/L/D-B/G in bits 20–23). Also corrected its final EIP expectation to `mapped.entrypoint_va + 9`, consistent with the test image's `0x0040_1000` entrypoint and flat initial CS.
+- This is a source/test-fixture correction based on direct inspection; it has **not** been compiled or executed in this session. Do not count the LAR test as passing or reduce the recorded 153 failures without a fresh test run.
+- Validation status remains: last recorded full suite 477 passed / 153 failed before subsequent source/test edits; last recorded `cargo build` passed; last recorded `cargo fmt --check` failed; paging-only suite previously passed 11/11. These are historical measurements, not current post-edit results.
+- Next: obtain a local checkout and run formatting/build/full tests; triage remaining failures from current output. Keep all architectural uncertainty explicit, do not weaken tests, and preserve `runtime/v0-bootstrap` / `[skip ci]` / no-CI-before-2027-01-01 restrictions.

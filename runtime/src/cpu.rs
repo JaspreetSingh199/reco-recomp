@@ -9836,46 +9836,6 @@ impl Cpu {
                         self.write_rm8(mapped, &rm, fs_override, value)?;
                         self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
-                    0x02 | 0x03 => {
-                        // LAR/LSL: invalid or privilege-inaccessible selectors
-                        // clear ZF and leave the destination unchanged.
-                        let operand_start = self.advance_code_offset(next, 1)?;
-                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
-                        let selector = if rm.is_reg {
-                            self.read_reg16(rm.rm_reg)
-                        } else {
-                            self.read_rm16(mapped, &rm, fs_override)?
-                        };
-                        let resolved = self.read_selector_descriptor(selector, mapped);
-                        let value = resolved.ok().and_then(|(descriptor, _)| {
-                            let rpl = (selector & 3) as u8;
-                            let privilege = self.current_cpl().max(rpl);
-                            let allowed_type = if descriptor.is_code_or_data() {
-                                true
-                            } else {
-                                matches!(descriptor.access & 0x0f, 0x01 | 0x02 | 0x03 | 0x09 | 0x0b | 0x0c)
-                            };
-                            if !allowed_type || !descriptor.present() || privilege > descriptor.dpl() {
-                                return None;
-                            }
-                            Some(if second == 0x02 {
-                                (u32::from(descriptor.access) << 8) | (u32::from(descriptor.flags) << 20)
-                            } else {
-                                descriptor.effective_limit
-                            })
-                        });
-                        if let Some(value) = value {
-                            self.state.eflags |= FLAG_ZF;
-                            if operand_override {
-                                self.write_reg16(rm.reg_field, value as u16);
-                            } else {
-                                self.write_reg32(rm.reg_field, value);
-                            }
-                        } else {
-                            self.state.eflags &= !FLAG_ZF;
-                        }
-                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
-                    }
                     0xb2 | 0xb4 | 0xb5 => {
                         let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
@@ -18920,7 +18880,7 @@ mod tests {
         cpu.state.eax = 0xdead_beef;
 
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eax, 0x000c_9200);
+        assert_eq!(cpu.state.eax, 0x00c0_9200);
         assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eax, 0x00ff_ffff);
@@ -18929,7 +18889,7 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eax, 0x1234_5678);
         assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
-        assert_eq!(cpu.state.eip, 9);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 9);
     }
 
     #[test]
