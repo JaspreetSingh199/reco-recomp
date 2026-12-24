@@ -27627,3 +27627,21 @@ Current branch: `runtime/v0-bootstrap`. Latest source checkpoint: near-target br
 - Added `branch_target_page_fault_occurs_after_eip_commits_to_target`: map the branch instruction but leave the target page absent; the branch should commit EIP to 0x00402000, and the following step should raise #PF with CR2 and EIP at that target.
 - This is source-only. The regression is uncompiled/unexecuted. No Cargo formatting, tests, build, runtime probe or differential verification was run.
 - Phase D remains 82% source-only; Phase C 90%; validation 0%. Control-transfer and exception-return audit remains open.
+
+
+## 2026-12-24 continuation — far-return privilege semantics and 16-bit path
+
+- Extended the protected-mode far-return implementation after reviewing it against the existing IRET outer-privilege path.
+- Reordered target descriptor checks to test presence before executable/type validity, matching the current IRET/ordinary code-segment validation order.
+- Far-return target EIP now goes through `validate_code_offset`, preserving the existing instruction-target validation behaviour (segment limit plus executable-memory check).
+- Added `far_return_16_bit_operand_restores_outer_stack_pointer`: a 66h-prefixed RETF returns from CPL0 to a 16-bit CPL3 code segment and 16-bit CPL3 stack. It checks the restored 16-bit SP semantics and the resulting CS/SS/CPL/EIP.
+- Corrected the test's ring-3 stack descriptor base to encode 0x7fff0000 exactly (base high byte and upper base byte are separate descriptor fields).
+- Commits:
+  - `fdada8fbbee558fff6eb8b28a22ed3922e169965` — target descriptor precedence, executable target validation, and 16-bit outer-return regression.
+  - `8c9c76315f2067ae31deac1b1d84959909f416fb` — correct the 16-bit outer stack descriptor base fixture.
+- These changes remain uncompiled and unexecuted. No Cargo formatting/tests/build, runtime probe, differential verification or CI was run. The far-return matrix is still incomplete: invalid outer SS and simultaneous-invalid CS/SS cases, conforming code, selector RPL/DPL collisions, page-fault partial commits, and VM86 edge cases remain open.
+- Progress remains Phase A 100% source implementation (validation deferred), Phase B 100% source implementation (validation deferred), Phase C 90% source-only, Phase D 82% source-only, Phase E 0%, Phase F 0%; validation 0%. Do not claim Phase D or far-return semantics complete.
+
+### Next work
+
+Add invalid outer-SS and descriptor-fault precedence regressions for both 16-bit and 32-bit RETF. Then compare RETF and IRET descriptor validation and partial-commit ordering against the Intel 80386 Programmer's Reference Manual before considering the control-transfer audit complete.
