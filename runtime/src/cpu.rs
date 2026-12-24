@@ -17002,6 +17002,10 @@ mod tests {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        // The PTE maps the instruction fetch to guest RAM, not to the
+        // MappedImage's host-side byte buffer.
+        cpu.memory.map_stack_region(0x0040_1000, 0x1000).unwrap();
+        cpu.memory.write_u8(0x0040_1000, 0x90).unwrap();
         let linear = 0x0080_1234;
         let pde = 0x1000 + ((linear >> 22) & 0x3ff) * 4;
         let pte = 0x2000 + ((linear >> 12) & 0x3ff) * 4;
@@ -19738,7 +19742,9 @@ mod tests {
         assert!(cpu.deliver_software_interrupt(
             &mut mapped, 3, 0x4001, false, None,
         ).is_err());
-        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x10)));
+        // A stack-limit violation carries error code zero; selector-specific
+        // #SS codes are reserved for selector/presence faults.
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0)));
         assert_eq!(
             (cpu.cs.selector, cpu.ss.selector, cpu.state.eip, cpu.state.esp),
             before,
