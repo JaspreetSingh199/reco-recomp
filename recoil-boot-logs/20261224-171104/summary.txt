@@ -1,0 +1,13 @@
+BOOT_PROBE_EXIT_CODE=1
+BUILD_EXIT_CODE=0
+FINAL_HEAD=d1f8b1a77ef5852c84d33da612d05f613ee2be4f
+FINAL_STATUS:
+## runtime/v0-bootstrap...origin/runtime/v0-bootstrap
+?? recoil-boot-logs/
+OUTPUT_FILES:
+boot-probe.log 1606 bytes
+build.log 16366 bytes
+environment.log 1033 bytes
+run.log 19005 bytes
+summary.txt 196 bytes
+FRAMEBUFFER_NOT_CREATED

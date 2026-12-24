@@ -1,0 +1,10 @@
+commit d3a7a349e33c87e0f39318d79df0ce4387892bda
+Author:     JaspreetSingh199 <66516148+JaspreetSingh199@users.noreply.github.com>
+AuthorDate: Thu Dec 24 17:30:53 2026 +0530
+Commit:     JaspreetSingh199 <66516148+JaspreetSingh199@users.noreply.github.com>
+CommitDate: Thu Dec 24 17:30:53 2026 +0530
+
+    docs: record validation runner logging correction [skip ci]
+
+ runtime/README.md | 5 +++++
+ 1 file changed, 5 insertions(+)

@@ -1,0 +1,23 @@
+===== REPOSITORY STATE =====
+BRANCH:
+runtime/v0-bootstrap
+HEAD:
+e198b04e9f09dd098c7d702ac3ecc2aa3325d25a
+HEAD SUBJECT:
+e198b04 2026-12-24T17:19:42+05:30 docs: document focused provider validation runner [skip ci]
+UPSTREAM:
+origin/runtime/v0-bootstrap
+STATUS:
+## runtime/v0-bootstrap...origin/runtime/v0-bootstrap
+?? recoil-boot-logs/
+?? recoil-validation-logs/
+DIFF STAT (tracked unstaged):
+DIFF STAT (staged):
+UNTRACKED FILES:
+recoil-boot-logs/20261224-171104.tar.gz
+recoil-boot-logs/20261224-171104/boot-probe.log
+recoil-boot-logs/20261224-171104/build.log
+recoil-boot-logs/20261224-171104/environment.log
+recoil-boot-logs/20261224-171104/run.log
+recoil-boot-logs/20261224-171104/summary.txt
+recoil-validation-logs/20261224-172619/repository-state.log

@@ -1,0 +1,10 @@
+commit 9147b1d28e615e03aeba0b515f95b6f7c40e2cbd
+Author:     JaspreetSingh199 <66516148+JaspreetSingh199@users.noreply.github.com>
+AuthorDate: Thu Dec 24 17:38:54 2026 +0530
+Commit:     JaspreetSingh199 <66516148+JaspreetSingh199@users.noreply.github.com>
+CommitDate: Thu Dec 24 17:38:54 2026 +0530
+
+    docs: record runtime validation failures and next gate [skip ci]
+
+ runtime/README.md | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)

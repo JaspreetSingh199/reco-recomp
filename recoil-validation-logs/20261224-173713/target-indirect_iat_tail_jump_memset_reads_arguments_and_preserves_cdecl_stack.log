@@ -1,0 +1,466 @@
+warning: unused variable: `mapped`
+    --> src/cpu.rs:1964:9
+     |
+1964 |         mapped: &mut MappedImage,
+     |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_mapped`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> src/cpu.rs:3429:18
+     |
+3429 |             let (mut stack_descriptor, stack_address) =
+     |                  ----^^^^^^^^^^^^^^^^
+     |                  |
+     |                  help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+    --> src/cpu.rs:7019:13
+     |
+6878 |             0x60 => {
+     |             ---- matches all the relevant values
+...
+7019 |             0x60 => {
+     |             ^^^^ no value can reach this
+     |
+     = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+    --> src/cpu.rs:7041:13
+     |
+6911 |             0x61 => {
+     |             ---- matches all the relevant values
+...
+7041 |             0x61 => {
+     |             ^^^^ no value can reach this
+
+warning: unreachable pattern
+    --> src/cpu.rs:9872:13
+     |
+9872 |             0xfe | 0xff => {
+     |             ^^^^^^^^^^^ no value can reach this
+     |
+note: multiple earlier patterns match some of the same values
+    --> src/cpu.rs:9872:13
+     |
+8160 |             0xfe => {
+     |             ---- matches some of the same values
+...
+8185 |             0xff => {
+     |             ---- matches some of the same values
+...
+9872 |             0xfe | 0xff => {
+     |             ^^^^^^^^^^^ collectively making this unreachable
+
+warning: variable does not need to be mutable
+    --> src/cpu.rs:7831:30
+     |
+7831 | ...   let (mut stack_descriptor, stack_address) = match self.read_selector_descriptor(new_ss_selector, mapped) {
+     |            ----^^^^^^^^^^^^^^^^
+     |            |
+     |            help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> src/cpu.rs:8002:30
+     |
+8002 | ...   let (mut stack_descriptor, stack_address) = match self.read_selector_descriptor(new_ss_selector, mapped) {
+     |            ----^^^^^^^^^^^^^^^^
+     |            |
+     |            help: remove this `mut`
+
+warning: variable `last_prefix` is assigned to, but never used
+    --> src/cpu.rs:6711:13
+     |
+6711 |         let mut last_prefix: Option<u8> = None;
+     |             ^^^^^^^^^^^^^^^
+     |
+     = note: consider using `_last_prefix` instead
+
+warning: value assigned to `last_prefix` is never read
+    --> src/cpu.rs:6730:21
+     |
+6730 |                     last_prefix = Some(byte);
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+6735 |                     last_prefix = Some(byte);
+     |                     ------------------------ `last_prefix` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `last_prefix` is never read
+    --> src/cpu.rs:6735:21
+     |
+6735 |                     last_prefix = Some(byte);
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+6740 |                     last_prefix = Some(byte);
+     |                     ------------------------ `last_prefix` is overwritten here before the previous value is read
+
+warning: value assigned to `last_prefix` is never read
+    --> src/cpu.rs:6740:21
+     |
+6740 |                     last_prefix = Some(byte);
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+6748 |                     last_prefix = Some(byte);
+     |                     ------------------------ `last_prefix` is overwritten here before the previous value is read
+
+warning: value assigned to `last_prefix` is never read
+    --> src/cpu.rs:6748:21
+     |
+6748 |                     last_prefix = Some(byte);
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+6754 |                     last_prefix = Some(byte);
+     |                     ------------------------ `last_prefix` is overwritten here before the previous value is read
+
+warning: value assigned to `last_prefix` is never read
+    --> src/cpu.rs:6754:21
+     |
+6754 |                     last_prefix = Some(byte);
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: unreachable pattern
+     --> src/cpu.rs:11202:27
+      |
+11150 |                         | 0x42e520
+      |                           -------- matches all the relevant values
+...
+11202 |                         | 0x42e520
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:11203:27
+      |
+11171 |                         | 0x42e5da
+      |                           -------- matches all the relevant values
+...
+11203 |                         | 0x42e5da
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:11250:27
+      |
+11223 |                         | 0x431730
+      |                           -------- matches all the relevant values
+...
+11250 |                         | 0x431730
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:11305:27
+      |
+11187 |                         | 0x42ee70
+      |                           -------- matches all the relevant values
+...
+11305 |                         | 0x42ee70
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:11306:27
+      |
+11189 |                         | 0x42ee8f
+      |                           -------- matches all the relevant values
+...
+11306 |                         | 0x42ee8f
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unused variable: `flags`
+     --> src/cpu.rs:13001:13
+      |
+13001 |         let flags = preserved | FLAG_CF | FLAG_OF;
+      |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_flags`
+
+warning: variable does not need to be mutable
+     --> src/cpu.rs:14775:13
+      |
+14775 |         let mut mapped = image(&[0x90]);
+      |             ----^^^^^^
+      |             |
+      |             help: remove this `mut`
+
+warning: unreachable pattern
+    --> src/dispatch.rs:8199:21
+     |
+8159 |                     13 | 18 => {
+     |                     ------- matches all the relevant values
+...
+8199 |                     13 => {
+     |                     ^^ no value can reach this
+
+warning: value assigned to `result` is never read
+    --> src/dispatch.rs:5958:34
+     |
+5958 |                 let mut result = 0i32;
+     |                                  ^^^^ this value is reassigned later and never used
+...
+5963 |                         result = i32::from(a) - i32::from(b);
+     |                         ------------------------------------ `result` is overwritten here before the previous value is read
+
+warning: variants `NativePe32` and `HostModule` are never constructed
+  --> src/compat.rs:22:5
+   |
+18 | pub enum ProviderKind {
+   |          ------------ variants in this enum
+...
+22 |     NativePe32 { path: String, sha256: String },
+   |     ^^^^^^^^^^
+23 |     /// Supplied by an explicitly approved host facility.
+24 |     HostModule { module: String },
+   |     ^^^^^^^^^^
+   |
+   = note: `ProviderKind` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: methods `len` and `is_empty` are never used
+   --> src/compat.rs:97:12
+    |
+ 61 | impl ImportRegistry {
+    | ------------------- methods in this implementation
+...
+ 97 |     pub fn len(&self) -> usize {
+    |            ^^^
+...
+101 |     pub fn is_empty(&self) -> bool {
+    |            ^^^^^^^^
+
+warning: function `validate_stack_segment_privilege` is never used
+   --> src/cpu.rs:593:4
+    |
+593 | fn validate_stack_segment_privilege(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: variants `GdiSelectObject` and `GdiGetObjectA` are never constructed
+   --> src/dispatch.rs:341:5
+    |
+ 81 | pub enum InternalProvider {
+    |          ---------------- variants in this enum
+...
+341 |     GdiSelectObject,
+    |     ^^^^^^^^^^^^^^^
+...
+344 |     GdiGetObjectA,
+    |     ^^^^^^^^^^^^^
+    |
+    = note: `InternalProvider` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `next_palette_handle` is never read
+   --> src/dispatch.rs:497:9
+    |
+490 | pub struct DdrawState {
+    |            ---------- field in this struct
+...
+497 |     pub next_palette_handle: u32,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `DdrawState` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: function `map_guest_path` is never used
+    --> src/dispatch.rs:1547:4
+     |
+1547 | fn map_guest_path(path: &str) -> Option<PathBuf> {
+     |    ^^^^^^^^^^^^^^
+
+warning: constant `DDERR_UNSUPPORTED` is never used
+    --> src/dispatch.rs:2347:7
+     |
+2347 | const DDERR_UNSUPPORTED: u32 = 0x8000_4001;
+     |       ^^^^^^^^^^^^^^^^^
+
+warning: constant `DDSCAPS_FRONTBUFFER` is never used
+    --> src/dispatch.rs:2360:7
+     |
+2360 | const DDSCAPS_FRONTBUFFER: u32 = 0x0000_0020;
+     |       ^^^^^^^^^^^^^^^^^^^
+
+warning: field `provider_address` is never read
+   --> src/iat.rs:107:9
+    |
+102 | pub struct IatPlanEntry {
+    |            ------------ field in this struct
+...
+107 |     pub provider_address: Option<ProviderAddress>,
+    |         ^^^^^^^^^^^^^^^^
+    |
+    = note: `IatPlanEntry` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: methods `export_names` and `export_ordinals` are never used
+   --> src/pe.rs:507:19
+    |
+ 94 | impl<'a> Pe<'a> {
+    | --------------- methods in this implementation
+...
+507 |     pub(crate) fn export_names(&self) -> Result<Vec<(String, u32)>, String> {
+    |                   ^^^^^^^^^^^^
+...
+563 |     pub(crate) fn export_ordinals(&self) -> Result<Vec<(u16, u32)>, String> {
+    |                   ^^^^^^^^^^^^^^^
+
+warning: field `ordinal` is never read
+   --> src/pe.rs:856:19
+    |
+856 |     OrdinalOnly { ordinal: u16, rva: u32 },
+    |     -----------   ^^^^^^^
+    |     |
+    |     field in this variant
+    |
+    = note: `ExportResolution` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16334:9
+      |
+16334 |         cpu.memory.write_slice(0x7fff_ed18, &[0x45, 0x23, 0, 0, 0, 0x93, 0xc1, 0]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+      = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+      |
+16334 |         let _ = cpu.memory.write_slice(0x7fff_ed18, &[0x45, 0x23, 0, 0, 0, 0x93, 0xc1, 0]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16351:9
+      |
+16351 |         cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x93, 0xcf, 0]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16351 |         let _ = cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x93, 0xcf, 0]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16366:9
+      |
+16366 |         cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x93, 0xcf, 0]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16366 |         let _ = cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x93, 0xcf, 0]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16382:9
+      |
+16382 |         cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x91, 0xcf, 0]); // read-only data
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16382 |         let _ = cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x91, 0xcf, 0]); // read-only data
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16415:9
+      |
+16415 |         cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16415 |         let _ = cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16434:9
+      |
+16434 |         cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0xfb, 0xcf, 0]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16434 |         let _ = cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0xfb, 0xcf, 0]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16454:9
+      |
+16454 |         cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16454 |         let _ = cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16521:9
+      |
+16521 |         cpu.memory.write_slice(0x7fff_ee00, &[0x34, 0x12, 0x78, 0x56, 0x34, 0x12]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16521 |         let _ = cpu.memory.write_slice(0x7fff_ee00, &[0x34, 0x12, 0x78, 0x56, 0x34, 0x12]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16524:9
+      |
+16524 |         cpu.memory.write_slice(0x7fff_ee00, &[0x21, 0x43, 0xef, 0xcd, 0xab, 0x90]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16524 |         let _ = cpu.memory.write_slice(0x7fff_ee00, &[0x21, 0x43, 0xef, 0xcd, 0xab, 0x90]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16534:9
+      |
+16534 |         cpu.memory.write_slice(0x7fff_ee00, &[0x34, 0x12, 0x78, 0x56, 0xab]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16534 |         let _ = cpu.memory.write_slice(0x7fff_ee00, &[0x34, 0x12, 0x78, 0x56, 0xab]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:17942:9
+      |
+17942 |         cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+17942 |         let _ = cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:19455:9
+      |
+19455 |         cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+19455 |         let _ = cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+      |         +++++++
+
+warning: `recoil-runtime` (bin "recoil-runtime" test) generated 45 warnings (run `cargo fix --bin "recoil-runtime" -p recoil-runtime --tests` to apply 6 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running unittests src/main.rs (runtime/target/debug/build/recoil-runtime/4490f2213b120e59/out/recoil_runtime-4490f2213b120e59)
+
+running 1 test
+test cpu::tests::indirect_iat_tail_jump_memset_reads_arguments_and_preserves_cdecl_stack ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 630 filtered out; finished in 0.00s
+

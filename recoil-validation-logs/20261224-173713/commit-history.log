@@ -1,0 +1,48 @@
+d3a7a349e33c87e0f39318d79df0ce4387892bda
+2026-12-24T17:30:53+05:30
+docs: record validation runner logging correction [skip ci]
+
+f128baa266e7b5def6831b7afb1dbb208a0f4246
+2026-12-24T17:30:49+05:30
+docs: record validation runner logging correction [skip ci]
+
+61ef5b37135e85aeb4b4bb9af5270db924a1d82a
+2026-12-24T17:30:42+05:30
+fix: pass explicit log paths to validation stages [skip ci]
+
+6c75253da043592f9fa3f58c546ae3def5a7e7f3
+2026-12-24T17:30:36+05:30
+fix: preserve validation stage logs across fish scopes [skip ci]
+
+e198b04e9f09dd098c7d702ac3ecc2aa3325d25a
+2026-12-24T17:19:42+05:30
+docs: document focused provider validation runner [skip ci]
+
+5f4e1a95c398c157844fa711986096e3b2064bf2
+2026-12-24T17:19:38+05:30
+docs: document focused provider validation runner [skip ci]
+
+0b4ba3eae4db768b8eba4fb17e86b0316af46576
+2026-12-24T17:19:35+05:30
+docs: document focused provider validation runner [skip ci]
+
+36c8b873b14dfd81b963c917473bb952ecdf90bd
+2026-12-24T17:19:30+05:30
+test: target provider thunk regressions in validation runner [skip ci]
+
+87277904978b295878910bff138f2e532c076a8e
+2026-12-24T17:19:07+05:30
+docs: restore root Recoil handoff entry point [skip ci]
+
+f647a8e4b435b670843274e016d9c48960a2fd0d
+2026-12-24T17:18:51+05:30
+docs: link phase handoffs to boot probe correction [skip ci]
+
+eebe90cd617f5ddf317e1f1098c27b252c20ed86
+2026-12-24T17:18:48+05:30
+docs: link phase handoffs to boot probe correction [skip ci]
+
+a9fbe5fb20404cc14db0f971e7e1b5ab24fea814
+2026-12-24T17:18:42+05:30
+docs: record MFC42 boot probe audit and provider fix [skip ci]
+

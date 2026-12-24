@@ -1,0 +1,31 @@
+===== REPOSITORY STATE =====
+BRANCH:
+runtime/v0-bootstrap
+HEAD:
+d3a7a349e33c87e0f39318d79df0ce4387892bda
+HEAD SUBJECT:
+d3a7a34 2026-12-24T17:30:53+05:30 docs: record validation runner logging correction [skip ci]
+UPSTREAM:
+origin/runtime/v0-bootstrap
+STATUS:
+## runtime/v0-bootstrap...origin/runtime/v0-bootstrap
+?? "DATE: 2026-12-24T17:37:13+05:30"
+?? "RECOIL VALIDATION RUN"
+?? recoil-boot-logs/
+?? recoil-validation-logs/
+DIFF STAT (tracked unstaged):
+DIFF STAT (staged):
+UNTRACKED FILES:
+DATE: 2026-12-24T17:37:13+05:30
+RECOIL VALIDATION RUN
+recoil-boot-logs/20261224-171104.tar.gz
+recoil-boot-logs/20261224-171104/boot-probe.log
+recoil-boot-logs/20261224-171104/build.log
+recoil-boot-logs/20261224-171104/environment.log
+recoil-boot-logs/20261224-171104/run.log
+recoil-boot-logs/20261224-171104/summary.txt
+recoil-validation-logs/20261224-172619.tar.gz
+recoil-validation-logs/20261224-172619/repository-state.log
+recoil-validation-logs/20261224-172619/run.log
+recoil-validation-logs/20261224-172619/summary.txt
+recoil-validation-logs/20261224-173713/repository-state.log

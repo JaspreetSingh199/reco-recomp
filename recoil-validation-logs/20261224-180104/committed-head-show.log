@@ -1,0 +1,10 @@
+commit 78154b3219f237063f016277edded5e969857aad
+Author:     JaspreetSingh199 <66516148+JaspreetSingh199@users.noreply.github.com>
+AuthorDate: Thu Dec 24 17:57:53 2026 +0530
+Commit:     JaspreetSingh199 <66516148+JaspreetSingh199@users.noreply.github.com>
+CommitDate: Thu Dec 24 17:57:53 2026 +0530
+
+    docs: record bounded guest memory implementation and validation gate [skip ci]
+
+ runtime/README.md | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)

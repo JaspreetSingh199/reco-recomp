@@ -1,0 +1,5 @@
+d3a7a34 (HEAD -> runtime/v0-bootstrap, origin/runtime/v0-bootstrap) docs: record validation runner logging correction [skip ci]
+f128baa docs: record validation runner logging correction [skip ci]
+61ef5b3 fix: pass explicit log paths to validation stages [skip ci]
+6c75253 fix: preserve validation stage logs across fish scopes [skip ci]
+e198b04 docs: document focused provider validation runner [skip ci]

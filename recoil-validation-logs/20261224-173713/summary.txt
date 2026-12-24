@@ -1,0 +1,9 @@
+TARGET_FAILURES=0
+BROAD_FAILURES=2
+FINAL_HEAD=d3a7a349e33c87e0f39318d79df0ce4387892bda
+FINAL_STATUS:
+## runtime/v0-bootstrap...origin/runtime/v0-bootstrap
+?? "DATE: 2026-12-24T17:37:13+05:30"
+?? "RECOIL VALIDATION RUN"
+?? recoil-boot-logs/
+?? recoil-validation-logs/

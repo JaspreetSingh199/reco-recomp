@@ -1,0 +1,16 @@
+===== REPOSITORY STATE =====
+BRANCH: runtime/v0-bootstrap
+HEAD: d1f8b1a77ef5852c84d33da612d05f613ee2be4f
+HEAD_SUBJECT: d1f8b1a 2026-12-24T17:07:43+05:30 fix: run built guest runtime directly in boot probe [skip ci]
+STATUS:
+## runtime/v0-bootstrap...origin/runtime/v0-bootstrap
+?? recoil-boot-logs/
+===== INPUT FILES =====
+22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0  /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe
+f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1  /home/jaspreets/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll
+/home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe:                                   PE32 executable for MS Windows 4.00 (GUI), Intel i386, 4 sections
+/home/jaspreets/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll: PE32 executable for MS Windows 4.00 (DLL), Intel i386 (stripped to external PDB), 6 sections
+===== TOOLCHAIN =====
+rustc 1.100.1 (20ddd0171 2026-11-25)
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+fish, version 4.9.3

@@ -1,0 +1,48 @@
+9147b1d28e615e03aeba0b515f95b6f7c40e2cbd
+2026-12-24T17:38:54+05:30
+docs: record runtime validation failures and next gate [skip ci]
+
+f1efb0f27ff47df1eca721e16efd2f53d9af578c
+2026-12-24T17:38:51+05:30
+docs: record runtime validation failures and next gate [skip ci]
+
+896797324be3de3565c75118272b949796b7283d
+2026-12-24T17:38:47+05:30
+docs: record runtime validation failures and next gate [skip ci]
+
+f4500b167d26f3693b71ed822c8a88ef19ab2ade
+2026-12-24T17:38:44+05:30
+docs: record runtime validation failures and next gate [skip ci]
+
+a21dac3ae53d989062b842b6e77885eef7bed656
+2026-12-24T17:38:41+05:30
+docs: record runtime validation failures and next gate [skip ci]
+
+064c0309caa77179065e661cad06df2a0a490252
+2026-12-24T17:38:33+05:30
+fix: route validation header into master log [skip ci]
+
+d3a7a349e33c87e0f39318d79df0ce4387892bda
+2026-12-24T17:30:53+05:30
+docs: record validation runner logging correction [skip ci]
+
+f128baa266e7b5def6831b7afb1dbb208a0f4246
+2026-12-24T17:30:49+05:30
+docs: record validation runner logging correction [skip ci]
+
+61ef5b37135e85aeb4b4bb9af5270db924a1d82a
+2026-12-24T17:30:42+05:30
+fix: pass explicit log paths to validation stages [skip ci]
+
+6c75253da043592f9fa3f58c546ae3def5a7e7f3
+2026-12-24T17:30:36+05:30
+fix: preserve validation stage logs across fish scopes [skip ci]
+
+e198b04e9f09dd098c7d702ac3ecc2aa3325d25a
+2026-12-24T17:19:42+05:30
+docs: document focused provider validation runner [skip ci]
+
+5f4e1a95c398c157844fa711986096e3b2064bf2
+2026-12-24T17:19:38+05:30
+docs: document focused provider validation runner [skip ci]
+

@@ -1,0 +1,66 @@
+===== REPOSITORY STATE =====
+BRANCH:
+runtime/v0-bootstrap
+HEAD:
+78154b3219f237063f016277edded5e969857aad
+HEAD SUBJECT:
+78154b3 2026-12-24T17:57:53+05:30 docs: record bounded guest memory implementation and validation gate [skip ci]
+UPSTREAM:
+origin/runtime/v0-bootstrap
+STATUS:
+## runtime/v0-bootstrap...origin/runtime/v0-bootstrap
+?? "DATE: 2026-12-24T17:37:13+05:30"
+?? "RECOIL VALIDATION RUN"
+?? recoil-boot-logs/
+?? recoil-validation-logs/
+DIFF STAT (tracked unstaged):
+DIFF STAT (staged):
+UNTRACKED FILES:
+DATE: 2026-12-24T17:37:13+05:30
+RECOIL VALIDATION RUN
+recoil-boot-logs/20261224-171104.tar.gz
+recoil-boot-logs/20261224-171104/boot-probe.log
+recoil-boot-logs/20261224-171104/build.log
+recoil-boot-logs/20261224-171104/environment.log
+recoil-boot-logs/20261224-171104/run.log
+recoil-boot-logs/20261224-171104/summary.txt
+recoil-validation-logs/20261224-172619.tar.gz
+recoil-validation-logs/20261224-172619/repository-state.log
+recoil-validation-logs/20261224-172619/run.log
+recoil-validation-logs/20261224-172619/summary.txt
+recoil-validation-logs/20261224-173713.tar.gz
+recoil-validation-logs/20261224-173713/build.log
+recoil-validation-logs/20261224-173713/commit-history.log
+recoil-validation-logs/20261224-173713/committed-diff-head.log
+recoil-validation-logs/20261224-173713/committed-head-show.log
+recoil-validation-logs/20261224-173713/fmt-check.log
+recoil-validation-logs/20261224-173713/full-test.log
+recoil-validation-logs/20261224-173713/recent-committed-diff.log
+recoil-validation-logs/20261224-173713/repository-state.log
+recoil-validation-logs/20261224-173713/run.log
+recoil-validation-logs/20261224-173713/staged-whitespace-check.log
+recoil-validation-logs/20261224-173713/summary.txt
+recoil-validation-logs/20261224-173713/target-indirect_iat_call_dispatches_exact_crt_provider_and_returns_cdecl.log
+recoil-validation-logs/20261224-173713/target-indirect_iat_jump_dispatches_controlfp_and_consumes_return_address.log
+recoil-validation-logs/20261224-173713/target-indirect_iat_tail_jump_memset_reads_arguments_and_preserves_cdecl_stack.log
+recoil-validation-logs/20261224-173713/target-stdcall_provider_cleans_its_stack_arguments.log
+recoil-validation-logs/20261224-173713/whitespace-check.log
+recoil-validation-logs/20261224-174128.tar.gz
+recoil-validation-logs/20261224-174128/build.log
+recoil-validation-logs/20261224-174128/commit-history.log
+recoil-validation-logs/20261224-174128/committed-diff-head.log
+recoil-validation-logs/20261224-174128/committed-head-show.log
+recoil-validation-logs/20261224-174128/fmt-check.log
+recoil-validation-logs/20261224-174128/full-test.log
+recoil-validation-logs/20261224-174128/recent-committed-diff.log
+recoil-validation-logs/20261224-174128/repository-state.log
+recoil-validation-logs/20261224-174128/run.log
+recoil-validation-logs/20261224-174128/staged-whitespace-check.log
+recoil-validation-logs/20261224-174128/summary.txt
+recoil-validation-logs/20261224-174128/target-indirect_iat_call_dispatches_exact_crt_provider_and_returns_cdecl.log
+recoil-validation-logs/20261224-174128/target-indirect_iat_jump_dispatches_controlfp_and_consumes_return_address.log
+recoil-validation-logs/20261224-174128/target-indirect_iat_tail_jump_memset_reads_arguments_and_preserves_cdecl_stack.log
+recoil-validation-logs/20261224-174128/target-stdcall_provider_cleans_its_stack_arguments.log
+recoil-validation-logs/20261224-174128/whitespace-check.log
+recoil-validation-logs/20261224-180104/repository-state.log
+recoil-validation-logs/20261224-180104/run.log

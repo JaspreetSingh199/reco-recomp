@@ -1,0 +1,472 @@
+   Compiling recoil-runtime v0.1.0 (/home/jaspreets/Desktop/HW/reco-recomp/runtime)
+warning: unused variable: `mapped`
+    --> src/cpu.rs:2050:9
+     |
+2050 |         mapped: &mut MappedImage,
+     |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_mapped`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> src/cpu.rs:3515:18
+     |
+3515 |             let (mut stack_descriptor, stack_address) =
+     |                  ----^^^^^^^^^^^^^^^^
+     |                  |
+     |                  help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+    --> src/cpu.rs:7105:13
+     |
+6964 |             0x60 => {
+     |             ---- matches all the relevant values
+...
+7105 |             0x60 => {
+     |             ^^^^ no value can reach this
+     |
+     = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+    --> src/cpu.rs:7127:13
+     |
+6997 |             0x61 => {
+     |             ---- matches all the relevant values
+...
+7127 |             0x61 => {
+     |             ^^^^ no value can reach this
+
+warning: unreachable pattern
+    --> src/cpu.rs:9958:13
+     |
+9958 |             0xfe | 0xff => {
+     |             ^^^^^^^^^^^ no value can reach this
+     |
+note: multiple earlier patterns match some of the same values
+    --> src/cpu.rs:9958:13
+     |
+8246 |             0xfe => {
+     |             ---- matches some of the same values
+...
+8271 |             0xff => {
+     |             ---- matches some of the same values
+...
+9958 |             0xfe | 0xff => {
+     |             ^^^^^^^^^^^ collectively making this unreachable
+
+warning: variable does not need to be mutable
+    --> src/cpu.rs:7917:30
+     |
+7917 | ...   let (mut stack_descriptor, stack_address) = match self.read_selector_descriptor(new_ss_selector, mapped) {
+     |            ----^^^^^^^^^^^^^^^^
+     |            |
+     |            help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> src/cpu.rs:8088:30
+     |
+8088 | ...   let (mut stack_descriptor, stack_address) = match self.read_selector_descriptor(new_ss_selector, mapped) {
+     |            ----^^^^^^^^^^^^^^^^
+     |            |
+     |            help: remove this `mut`
+
+warning: variable `last_prefix` is assigned to, but never used
+    --> src/cpu.rs:6797:13
+     |
+6797 |         let mut last_prefix: Option<u8> = None;
+     |             ^^^^^^^^^^^^^^^
+     |
+     = note: consider using `_last_prefix` instead
+
+warning: value assigned to `last_prefix` is never read
+    --> src/cpu.rs:6816:21
+     |
+6816 |                     last_prefix = Some(byte);
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+6821 |                     last_prefix = Some(byte);
+     |                     ------------------------ `last_prefix` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `last_prefix` is never read
+    --> src/cpu.rs:6821:21
+     |
+6821 |                     last_prefix = Some(byte);
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+6826 |                     last_prefix = Some(byte);
+     |                     ------------------------ `last_prefix` is overwritten here before the previous value is read
+
+warning: value assigned to `last_prefix` is never read
+    --> src/cpu.rs:6826:21
+     |
+6826 |                     last_prefix = Some(byte);
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+6834 |                     last_prefix = Some(byte);
+     |                     ------------------------ `last_prefix` is overwritten here before the previous value is read
+
+warning: value assigned to `last_prefix` is never read
+    --> src/cpu.rs:6834:21
+     |
+6834 |                     last_prefix = Some(byte);
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+6840 |                     last_prefix = Some(byte);
+     |                     ------------------------ `last_prefix` is overwritten here before the previous value is read
+
+warning: value assigned to `last_prefix` is never read
+    --> src/cpu.rs:6840:21
+     |
+6840 |                     last_prefix = Some(byte);
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: unreachable pattern
+     --> src/cpu.rs:11288:27
+      |
+11236 |                         | 0x42e520
+      |                           -------- matches all the relevant values
+...
+11288 |                         | 0x42e520
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:11289:27
+      |
+11257 |                         | 0x42e5da
+      |                           -------- matches all the relevant values
+...
+11289 |                         | 0x42e5da
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:11336:27
+      |
+11309 |                         | 0x431730
+      |                           -------- matches all the relevant values
+...
+11336 |                         | 0x431730
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:11391:27
+      |
+11273 |                         | 0x42ee70
+      |                           -------- matches all the relevant values
+...
+11391 |                         | 0x42ee70
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:11392:27
+      |
+11275 |                         | 0x42ee8f
+      |                           -------- matches all the relevant values
+...
+11392 |                         | 0x42ee8f
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+    --> src/dispatch.rs:8199:21
+     |
+8159 |                     13 | 18 => {
+     |                     ------- matches all the relevant values
+...
+8199 |                     13 => {
+     |                     ^^ no value can reach this
+
+warning: value assigned to `result` is never read
+    --> src/dispatch.rs:5958:34
+     |
+5958 |                 let mut result = 0i32;
+     |                                  ^^^^ this value is reassigned later and never used
+...
+5963 |                         result = i32::from(a) - i32::from(b);
+     |                         ------------------------------------ `result` is overwritten here before the previous value is read
+
+warning: variants `InternalShim`, `NativePe32`, and `HostModule` are never constructed
+  --> src/compat.rs:20:5
+   |
+18 | pub enum ProviderKind {
+   |          ------------ variants in this enum
+19 |     /// Implemented by our Rust runtime; no external DLL is required.
+20 |     InternalShim { component: String },
+   |     ^^^^^^^^^^^^
+21 |     /// Supplied by a separately validated PE32 DLL loaded in the guest.
+22 |     NativePe32 { path: String, sha256: String },
+   |     ^^^^^^^^^^
+23 |     /// Supplied by an explicitly approved host facility.
+24 |     HostModule { module: String },
+   |     ^^^^^^^^^^
+   |
+   = note: `ProviderKind` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: methods `register`, `len`, and `is_empty` are never used
+   --> src/compat.rs:66:12
+    |
+ 61 | impl ImportRegistry {
+    | ------------------- methods in this implementation
+...
+ 66 |     pub fn register(
+    |            ^^^^^^^^
+...
+ 97 |     pub fn len(&self) -> usize {
+    |            ^^^
+...
+101 |     pub fn is_empty(&self) -> bool {
+    |            ^^^^^^^^
+
+warning: methods `read_u8`, `read_u16`, `write_u8`, and `write_u16` are never used
+   --> src/cpu.rs:387:8
+    |
+134 | impl GuestMemory {
+    | ---------------- methods in this implementation
+...
+387 |     fn read_u8(&self, address: u32) -> Result<u8, String> {
+    |        ^^^^^^^
+...
+391 |     fn read_u16(&self, address: u32) -> Result<u16, String> {
+    |        ^^^^^^^^
+...
+405 |     fn write_u8(&mut self, address: u32, value: u8) -> Result<(), String> {
+    |        ^^^^^^^^
+...
+409 |     fn write_u16(&mut self, address: u32, value: u16) -> Result<(), String> {
+    |        ^^^^^^^^^
+
+warning: function `validate_stack_segment_privilege` is never used
+   --> src/cpu.rs:679:4
+    |
+679 | fn validate_stack_segment_privilege(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `cpl` is never read
+   --> src/cpu.rs:782:5
+    |
+774 | struct IncomingTaskSegments {
+    |        -------------------- field in this struct
+...
+782 |     cpl: u8,
+    |     ^^^
+
+warning: associated items `decode` and `encode` are never used
+   --> src/cpu.rs:792:8
+    |
+791 | impl DescriptorTableRegister {
+    | ---------------------------- associated items in this implementation
+792 |     fn decode(bytes: [u8; 6]) -> Self {
+    |        ^^^^^^
+...
+799 |     fn encode(self) -> [u8; 6] {
+    |        ^^^^^^
+
+warning: multiple methods are never used
+    --> src/cpu.rs:2820:8
+     |
+1303 | impl Cpu {
+     | -------- methods in this implementation
+...
+2820 |     fn commit_task_switch_busy_states(
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+2841 |     fn save_current_task_state(&mut self, mapped: &mut MappedImage) -> Result<(), String> {
+     |        ^^^^^^^^^^^^^^^^^^^^^^^
+...
+3875 |     fn push(&mut self, value: u32) -> Result<(), String> {
+     |        ^^^^
+...
+3953 |     fn pop32(&mut self) -> Result<u32, String> {
+     |        ^^^^^
+...
+3962 |     fn push16(&mut self, value: u16) -> Result<(), String> {
+     |        ^^^^^^
+...
+3972 |     fn pop16(&mut self) -> Result<u16, String> {
+     |        ^^^^^
+...
+4342 |     fn translate_linear(
+     |        ^^^^^^^^^^^^^^^^
+
+warning: methods `request_external_interrupt`, `interrupt_shadow_remaining`, `step`, and `run` are never used
+     --> src/cpu.rs:6492:12
+      |
+ 4965 | impl Cpu {
+      | -------- methods in this implementation
+...
+ 6492 |     pub fn request_external_interrupt(&mut self, vector: u8) -> Result<(), String> {
+      |            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 6500 |     pub fn interrupt_shadow_remaining(&self) -> u8 {
+      |            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 6504 |     pub fn step(&mut self, mapped: &mut MappedImage) -> Result<Option<StopReason>, String> {
+      |            ^^^^
+...
+10119 |     pub fn run(
+      |            ^^^
+
+warning: variants `GdiSelectObject` and `GdiGetObjectA` are never constructed
+   --> src/dispatch.rs:341:5
+    |
+ 81 | pub enum InternalProvider {
+    |          ---------------- variants in this enum
+...
+341 |     GdiSelectObject,
+    |     ^^^^^^^^^^^^^^^
+...
+344 |     GdiGetObjectA,
+    |     ^^^^^^^^^^^^^
+    |
+    = note: `InternalProvider` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `next_palette_handle` is never read
+   --> src/dispatch.rs:497:9
+    |
+490 | pub struct DdrawState {
+    |            ---------- field in this struct
+...
+497 |     pub next_palette_handle: u32,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `DdrawState` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: function `map_guest_path` is never used
+    --> src/dispatch.rs:1547:4
+     |
+1547 | fn map_guest_path(path: &str) -> Option<PathBuf> {
+     |    ^^^^^^^^^^^^^^
+
+warning: constant `DDCAPS_3D` is never used
+    --> src/dispatch.rs:2340:7
+     |
+2340 | const DDCAPS_3D: u32 = 0x0000_2000;
+     |       ^^^^^^^^^
+
+warning: constant `DDERR_UNSUPPORTED` is never used
+    --> src/dispatch.rs:2347:7
+     |
+2347 | const DDERR_UNSUPPORTED: u32 = 0x8000_4001;
+     |       ^^^^^^^^^^^^^^^^^
+
+warning: constant `DDSCAPS_FRONTBUFFER` is never used
+    --> src/dispatch.rs:2360:7
+     |
+2360 | const DDSCAPS_FRONTBUFFER: u32 = 0x0000_0020;
+     |       ^^^^^^^^^^^^^^^^^^^
+
+warning: struct `NoGuestIo` is never constructed
+    --> src/dispatch.rs:4650:12
+     |
+4650 | pub struct NoGuestIo;
+     |            ^^^^^^^^^
+
+warning: method `invoke` is never used
+    --> src/dispatch.rs:4926:12
+     |
+4727 | impl GuestCallRegistry {
+     | ---------------------- method in this implementation
+...
+4926 |     pub fn invoke(
+     |            ^^^^^^
+
+warning: field `provider_address` is never read
+   --> src/iat.rs:107:9
+    |
+102 | pub struct IatPlanEntry {
+    |            ------------ field in this struct
+...
+107 |     pub provider_address: Option<ProviderAddress>,
+    |         ^^^^^^^^^^^^^^^^
+    |
+    = note: `IatPlanEntry` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: method `write_u32_va` is never used
+   --> src/image.rs:402:12
+    |
+139 | impl MappedImage {
+    | ---------------- method in this implementation
+...
+402 |     pub fn write_u32_va(&mut self, address: u32, value: u32) -> Result<(), String> {
+    |            ^^^^^^^^^^^^
+
+warning: struct `Va` is never constructed
+  --> src/pe.rs:29:19
+   |
+29 | pub(crate) struct Va(pub(crate) u32);
+   |                   ^^
+
+warning: methods `rva_to_va`, `export_names`, and `export_ordinals` are never used
+   --> src/pe.rs:375:19
+    |
+ 94 | impl<'a> Pe<'a> {
+    | --------------- methods in this implementation
+...
+375 |     pub(crate) fn rva_to_va(&self, rva: Rva) -> Result<Va, String> {
+    |                   ^^^^^^^^^
+...
+507 |     pub(crate) fn export_names(&self) -> Result<Vec<(String, u32)>, String> {
+    |                   ^^^^^^^^^^^^
+...
+563 |     pub(crate) fn export_ordinals(&self) -> Result<Vec<(u16, u32)>, String> {
+    |                   ^^^^^^^^^^^^^^^
+
+warning: field `ordinal` is never read
+   --> src/pe.rs:856:19
+    |
+856 |     OrdinalOnly { ordinal: u16, rva: u32 },
+    |     -----------   ^^^^^^^
+    |     |
+    |     field in this variant
+    |
+    = note: `ExportResolution` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: methods `privilege_stack` and `set_privilege_stack` are never used
+   --> src/task.rs:201:19
+    |
+168 | impl TaskState16 {
+    | ---------------- methods in this implementation
+...
+201 |     pub(crate) fn privilege_stack(&self, cpl: u8) -> Result<(u16, u16), &'static str> {
+    |                   ^^^^^^^^^^^^^^^
+...
+209 |     pub(crate) fn set_privilege_stack(
+    |                   ^^^^^^^^^^^^^^^^^^^
+
+warning: associated function `decode` is never used
+   --> src/task.rs:247:19
+    |
+246 | impl IncomingTaskState16 {
+    | ------------------------ associated function in this implementation
+247 |     pub(crate) fn decode(task: &TaskState16) -> Result<Self, &'static str> {
+    |                   ^^^^^^
+
+warning: methods `u16_at`, `privilege_stack`, and `set_privilege_stack` are never used
+   --> src/task.rs:292:19
+    |
+276 | impl TaskState32 {
+    | ---------------- methods in this implementation
+...
+292 |     pub(crate) fn u16_at(&self, offset: usize) -> Result<u16, &'static str> {
+    |                   ^^^^^^
+...
+318 |     pub(crate) fn privilege_stack(&self, cpl: u8) -> Result<(u32, u16), &'static str> {
+    |                   ^^^^^^^^^^^^^^^
+...
+326 |     pub(crate) fn set_privilege_stack(
+    |                   ^^^^^^^^^^^^^^^^^^^
+
+warning: associated function `decode` is never used
+   --> src/task.rs:373:19
+    |
+372 | impl IncomingTaskState32 {
+    | ------------------------ associated function in this implementation
+373 |     pub(crate) fn decode(task: &TaskState32) -> Result<Self, &'static str> {
+    |                   ^^^^^^
+
+warning: `recoil-runtime` (bin "recoil-runtime") generated 45 warnings (run `cargo fix --bin "recoil-runtime" -p recoil-runtime` to apply 4 suggestions)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.13s

@@ -1,0 +1,1917 @@
+warning: unused variable: `mapped`
+    --> src/cpu.rs:1964:9
+     |
+1964 |         mapped: &mut MappedImage,
+     |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_mapped`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> src/cpu.rs:3429:18
+     |
+3429 |             let (mut stack_descriptor, stack_address) =
+     |                  ----^^^^^^^^^^^^^^^^
+     |                  |
+     |                  help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+    --> src/cpu.rs:7019:13
+     |
+6878 |             0x60 => {
+     |             ---- matches all the relevant values
+...
+7019 |             0x60 => {
+     |             ^^^^ no value can reach this
+     |
+     = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+    --> src/cpu.rs:7041:13
+     |
+6911 |             0x61 => {
+     |             ---- matches all the relevant values
+...
+7041 |             0x61 => {
+     |             ^^^^ no value can reach this
+
+warning: unreachable pattern
+    --> src/cpu.rs:9872:13
+     |
+9872 |             0xfe | 0xff => {
+     |             ^^^^^^^^^^^ no value can reach this
+     |
+note: multiple earlier patterns match some of the same values
+    --> src/cpu.rs:9872:13
+     |
+8160 |             0xfe => {
+     |             ---- matches some of the same values
+...
+8185 |             0xff => {
+     |             ---- matches some of the same values
+...
+9872 |             0xfe | 0xff => {
+     |             ^^^^^^^^^^^ collectively making this unreachable
+
+warning: variable does not need to be mutable
+    --> src/cpu.rs:7831:30
+     |
+7831 | ...   let (mut stack_descriptor, stack_address) = match self.read_selector_descriptor(new_ss_selector, mapped) {
+     |            ----^^^^^^^^^^^^^^^^
+     |            |
+     |            help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> src/cpu.rs:8002:30
+     |
+8002 | ...   let (mut stack_descriptor, stack_address) = match self.read_selector_descriptor(new_ss_selector, mapped) {
+     |            ----^^^^^^^^^^^^^^^^
+     |            |
+     |            help: remove this `mut`
+
+warning: variable `last_prefix` is assigned to, but never used
+    --> src/cpu.rs:6711:13
+     |
+6711 |         let mut last_prefix: Option<u8> = None;
+     |             ^^^^^^^^^^^^^^^
+     |
+     = note: consider using `_last_prefix` instead
+
+warning: value assigned to `last_prefix` is never read
+    --> src/cpu.rs:6730:21
+     |
+6730 |                     last_prefix = Some(byte);
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+6735 |                     last_prefix = Some(byte);
+     |                     ------------------------ `last_prefix` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `last_prefix` is never read
+    --> src/cpu.rs:6735:21
+     |
+6735 |                     last_prefix = Some(byte);
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+6740 |                     last_prefix = Some(byte);
+     |                     ------------------------ `last_prefix` is overwritten here before the previous value is read
+
+warning: value assigned to `last_prefix` is never read
+    --> src/cpu.rs:6740:21
+     |
+6740 |                     last_prefix = Some(byte);
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+6748 |                     last_prefix = Some(byte);
+     |                     ------------------------ `last_prefix` is overwritten here before the previous value is read
+
+warning: value assigned to `last_prefix` is never read
+    --> src/cpu.rs:6748:21
+     |
+6748 |                     last_prefix = Some(byte);
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+6754 |                     last_prefix = Some(byte);
+     |                     ------------------------ `last_prefix` is overwritten here before the previous value is read
+
+warning: value assigned to `last_prefix` is never read
+    --> src/cpu.rs:6754:21
+     |
+6754 |                     last_prefix = Some(byte);
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: unreachable pattern
+     --> src/cpu.rs:11202:27
+      |
+11150 |                         | 0x42e520
+      |                           -------- matches all the relevant values
+...
+11202 |                         | 0x42e520
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:11203:27
+      |
+11171 |                         | 0x42e5da
+      |                           -------- matches all the relevant values
+...
+11203 |                         | 0x42e5da
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:11250:27
+      |
+11223 |                         | 0x431730
+      |                           -------- matches all the relevant values
+...
+11250 |                         | 0x431730
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:11305:27
+      |
+11187 |                         | 0x42ee70
+      |                           -------- matches all the relevant values
+...
+11305 |                         | 0x42ee70
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+     --> src/cpu.rs:11306:27
+      |
+11189 |                         | 0x42ee8f
+      |                           -------- matches all the relevant values
+...
+11306 |                         | 0x42ee8f
+      |                           ^^^^^^^^ no value can reach this
+
+warning: unused variable: `flags`
+     --> src/cpu.rs:13001:13
+      |
+13001 |         let flags = preserved | FLAG_CF | FLAG_OF;
+      |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_flags`
+
+warning: variable does not need to be mutable
+     --> src/cpu.rs:14775:13
+      |
+14775 |         let mut mapped = image(&[0x90]);
+      |             ----^^^^^^
+      |             |
+      |             help: remove this `mut`
+
+warning: unreachable pattern
+    --> src/dispatch.rs:8199:21
+     |
+8159 |                     13 | 18 => {
+     |                     ------- matches all the relevant values
+...
+8199 |                     13 => {
+     |                     ^^ no value can reach this
+
+warning: value assigned to `result` is never read
+    --> src/dispatch.rs:5958:34
+     |
+5958 |                 let mut result = 0i32;
+     |                                  ^^^^ this value is reassigned later and never used
+...
+5963 |                         result = i32::from(a) - i32::from(b);
+     |                         ------------------------------------ `result` is overwritten here before the previous value is read
+
+warning: variants `NativePe32` and `HostModule` are never constructed
+  --> src/compat.rs:22:5
+   |
+18 | pub enum ProviderKind {
+   |          ------------ variants in this enum
+...
+22 |     NativePe32 { path: String, sha256: String },
+   |     ^^^^^^^^^^
+23 |     /// Supplied by an explicitly approved host facility.
+24 |     HostModule { module: String },
+   |     ^^^^^^^^^^
+   |
+   = note: `ProviderKind` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: methods `len` and `is_empty` are never used
+   --> src/compat.rs:97:12
+    |
+ 61 | impl ImportRegistry {
+    | ------------------- methods in this implementation
+...
+ 97 |     pub fn len(&self) -> usize {
+    |            ^^^
+...
+101 |     pub fn is_empty(&self) -> bool {
+    |            ^^^^^^^^
+
+warning: function `validate_stack_segment_privilege` is never used
+   --> src/cpu.rs:593:4
+    |
+593 | fn validate_stack_segment_privilege(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: variants `GdiSelectObject` and `GdiGetObjectA` are never constructed
+   --> src/dispatch.rs:341:5
+    |
+ 81 | pub enum InternalProvider {
+    |          ---------------- variants in this enum
+...
+341 |     GdiSelectObject,
+    |     ^^^^^^^^^^^^^^^
+...
+344 |     GdiGetObjectA,
+    |     ^^^^^^^^^^^^^
+    |
+    = note: `InternalProvider` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `next_palette_handle` is never read
+   --> src/dispatch.rs:497:9
+    |
+490 | pub struct DdrawState {
+    |            ---------- field in this struct
+...
+497 |     pub next_palette_handle: u32,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `DdrawState` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: function `map_guest_path` is never used
+    --> src/dispatch.rs:1547:4
+     |
+1547 | fn map_guest_path(path: &str) -> Option<PathBuf> {
+     |    ^^^^^^^^^^^^^^
+
+warning: constant `DDERR_UNSUPPORTED` is never used
+    --> src/dispatch.rs:2347:7
+     |
+2347 | const DDERR_UNSUPPORTED: u32 = 0x8000_4001;
+     |       ^^^^^^^^^^^^^^^^^
+
+warning: constant `DDSCAPS_FRONTBUFFER` is never used
+    --> src/dispatch.rs:2360:7
+     |
+2360 | const DDSCAPS_FRONTBUFFER: u32 = 0x0000_0020;
+     |       ^^^^^^^^^^^^^^^^^^^
+
+warning: field `provider_address` is never read
+   --> src/iat.rs:107:9
+    |
+102 | pub struct IatPlanEntry {
+    |            ------------ field in this struct
+...
+107 |     pub provider_address: Option<ProviderAddress>,
+    |         ^^^^^^^^^^^^^^^^
+    |
+    = note: `IatPlanEntry` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: methods `export_names` and `export_ordinals` are never used
+   --> src/pe.rs:507:19
+    |
+ 94 | impl<'a> Pe<'a> {
+    | --------------- methods in this implementation
+...
+507 |     pub(crate) fn export_names(&self) -> Result<Vec<(String, u32)>, String> {
+    |                   ^^^^^^^^^^^^
+...
+563 |     pub(crate) fn export_ordinals(&self) -> Result<Vec<(u16, u32)>, String> {
+    |                   ^^^^^^^^^^^^^^^
+
+warning: field `ordinal` is never read
+   --> src/pe.rs:856:19
+    |
+856 |     OrdinalOnly { ordinal: u16, rva: u32 },
+    |     -----------   ^^^^^^^
+    |     |
+    |     field in this variant
+    |
+    = note: `ExportResolution` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16334:9
+      |
+16334 |         cpu.memory.write_slice(0x7fff_ed18, &[0x45, 0x23, 0, 0, 0, 0x93, 0xc1, 0]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+      = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+      |
+16334 |         let _ = cpu.memory.write_slice(0x7fff_ed18, &[0x45, 0x23, 0, 0, 0, 0x93, 0xc1, 0]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16351:9
+      |
+16351 |         cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x93, 0xcf, 0]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16351 |         let _ = cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x93, 0xcf, 0]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16366:9
+      |
+16366 |         cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x93, 0xcf, 0]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16366 |         let _ = cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x93, 0xcf, 0]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16382:9
+      |
+16382 |         cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x91, 0xcf, 0]); // read-only data
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16382 |         let _ = cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x91, 0xcf, 0]); // read-only data
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16415:9
+      |
+16415 |         cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16415 |         let _ = cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16434:9
+      |
+16434 |         cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0xfb, 0xcf, 0]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16434 |         let _ = cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0xfb, 0xcf, 0]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16454:9
+      |
+16454 |         cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16454 |         let _ = cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16521:9
+      |
+16521 |         cpu.memory.write_slice(0x7fff_ee00, &[0x34, 0x12, 0x78, 0x56, 0x34, 0x12]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16521 |         let _ = cpu.memory.write_slice(0x7fff_ee00, &[0x34, 0x12, 0x78, 0x56, 0x34, 0x12]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16524:9
+      |
+16524 |         cpu.memory.write_slice(0x7fff_ee00, &[0x21, 0x43, 0xef, 0xcd, 0xab, 0x90]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16524 |         let _ = cpu.memory.write_slice(0x7fff_ee00, &[0x21, 0x43, 0xef, 0xcd, 0xab, 0x90]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:16534:9
+      |
+16534 |         cpu.memory.write_slice(0x7fff_ee00, &[0x34, 0x12, 0x78, 0x56, 0xab]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+16534 |         let _ = cpu.memory.write_slice(0x7fff_ee00, &[0x34, 0x12, 0x78, 0x56, 0xab]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:17942:9
+      |
+17942 |         cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+17942 |         let _ = cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+      |         +++++++
+
+warning: unused `Result` that must be used
+     --> src/cpu.rs:19455:9
+      |
+19455 |         cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: this `Result` may be an `Err` variant, which should be handled
+help: use `let _ = ...` to ignore the resulting value
+      |
+19455 |         let _ = cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+      |         +++++++
+
+warning: `recoil-runtime` (bin "recoil-runtime" test) generated 45 warnings (run `cargo fix --bin "recoil-runtime" -p recoil-runtime --tests` to apply 6 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running unittests src/main.rs (runtime/target/debug/build/recoil-runtime/4490f2213b120e59/out/recoil_runtime-4490f2213b120e59)
+
+running 631 tests
+test compat::tests::module_matching_is_case_insensitive_and_adds_dll_extension ... ok
+test compat::tests::ordinal_identity_is_preserved_without_name_guessing ... ok
+test compat::tests::missing_symbol_does_not_fall_back_to_another_module ... ok
+test cpu::differential_tests::reference_runner_rejects_non_ascii_instruction_hex_without_panicking ... ok
+test cpu::tests::aam_zero_radix_raises_guest_divide_error ... ok
+test cpu::tests::arpl_raises_destination_rpl_only_when_source_is_higher ... ok
+test cpu::tests::address_size_override_decodes_16_bit_bx_si_and_bp_forms ... FAILED
+test cpu::tests::absent_idt_gate_raises_typed_np_with_idt_error_code ... ok
+test cpu::tests::address_override_rep_movsb_wraps_si_di_and_cx_at_16_bits ... ok
+test cpu::tests::address_size_override_direct_disp16_uses_ds_not_ss ... FAILED
+test cpu::tests::bit_test_and_modify_register_forms_set_only_carry ... ok
+test cpu::differential_tests::pinned_reference_vectors_match_guest_cpu ... ok
+test cpu::tests::benign_exception_delivery_fault_replaces_original_with_second_exception ... FAILED
+test cpu::tests::absent_data_and_stack_segments_raise_distinct_typed_faults ... ok
+test cpu::tests::accumulator_sign_extension_instructions_cover_16_and_32_bit_forms ... ok
+test cpu::tests::bound_register_operand_and_arpl_real_mode_raise_invalid_opcode ... FAILED
+test cpu::tests::bit_test_memory_register_index_adjusts_word_address ... FAILED
+test cpu::tests::bit_test_immediate_group_supports_16_bit_operands ... FAILED
+test cpu::tests::bound_checks_signed_16_and_32_bit_ranges_and_raises_br ... FAILED
+test cpu::tests::adds_sign_extended_imm8_to_esp_within_guest_stack ... ok
+test cpu::tests::bsf_bsr_find_lowest_and_highest_set_bits ... ok
+test cpu::tests::bswap_selects_each_encoded_register_without_modrm ... ok
+test cpu::tests::bswap_preserves_eflags ... ok
+test cpu::tests::bswap_all_register_encodings_reverse_all_four_bytes ... ok
+test cpu::tests::bswap_reverses_all_four_bytes_of_register ... ok
+test cpu::differential_tests::reference_runner_rejects_duplicate_vector_ids ... ok
+test cpu::tests::bounded_guest_stdcall_restores_loader_state_after_dll_return ... ok
+test cpu::tests::bsf_bsr_find_bit_indices_and_preserve_destination_on_zero ... ok
+test cpu::tests::carry_and_direction_flag_instructions_update_only_their_flag ... ok
+test cpu::tests::branch_target_page_fault_occurs_after_eip_commits_to_target ... FAILED
+test cpu::tests::bsf_zero_sets_zf_and_preserves_destination ... ok
+test cpu::tests::cbw_sign_extends_al_into_ax_only ... ok
+test cpu::tests::clts_clears_task_switched_bit_at_ring_zero ... ok
+test cpu::tests::clts_rejects_nonzero_privilege_level ... ok
+test cpu::tests::cmovcc_false_condition_preserves_destination ... ok
+test cpu::tests::cmpxchg_and_xadd_update_operands_and_arithmetic_flags ... ok
+test cpu::tests::cmovne_word_moves_only_low_destination_half_when_condition_is_true ... ok
+test cpu::tests::cmpxchg_success_writes_source_and_xadd_16_bit_preserves_upper_halves ... ok
+test cpu::tests::cmovz_moves_dword_when_zero_flag_is_set_and_preserves_flags ... ok
+test cpu::tests::bswap_reverses_bytes_in_each_general_purpose_register ... ok
+test cpu::tests::code_segment_default_size_controls_operand_and_address_overrides ... FAILED
+test cpu::tests::committed_task_switch_loads_incoming_registers_cr3_and_segment_caches ... ok
+test cpu::tests::configured_guest_path_is_used_as_the_crt_command_line ... ok
+test cpu::tests::cr4_de_enables_io_breakpoints_and_disables_dr4_dr5_aliases ... ok
+test cpu::tests::cross_page_dword_write_is_atomic_when_wp_rejects_second_page ... ok
+test cpu::tests::current_task_save_rejects_short_tss_without_writing_memory ... ok
+test cpu::tests::cross_page_guest_write_preflights_all_translations_before_mutation ... FAILED
+test cpu::tests::contributory_fault_during_gp_delivery_enters_double_fault_gate ... ok
+test cpu::tests::current_task_save_writes_architectural_state_and_preserves_reserved_bytes ... FAILED
+test cpu::tests::daa_das_apply_high_digit_adjust_and_carry ... ok
+test cpu::tests::data_segment_load_resolves_descriptor_from_ldt ... ok
+test cpu::tests::data_write_breakpoint_traps_after_store_and_sets_dr6 ... ok
+test cpu::tests::decimal_adjust_instructions_update_accumulator_and_documented_flags ... ok
+test cpu::tests::data_read_breakpoint_traps_after_instruction_and_sets_dr6 ... ok
+test cpu::tests::cli_and_sti_require_cpl_not_to_exceed_iopl ... ok
+test cpu::tests::decoder_accepts_fourteen_prefixes_before_a_one_byte_opcode ... ok
+test cpu::tests::descriptor_table_register_round_trips_six_byte_pseudodescriptor ... ok
+test cpu::tests::data_segment_not_present_faults_as_np_on_memory_operand ... ok
+test cpu::tests::decoder_enforces_fifteen_byte_limit_through_displacement_and_immediate ... ok
+test cpu::tests::descriptor_decode_honours_base_limit_granularity_and_access ... ok
+test cpu::tests::debug_register_general_detect_traps_mov_dr_and_clears_gd ... ok
+test cpu::tests::direct_relative_call_and_ret_use_guest_stack ... ok
+test cpu::tests::divide_error_is_delivered_through_vector_zero_gate ... FAILED
+test cpu::tests::decoder_rejects_fifteen_prefix_bytes_without_an_opcode ... ok
+test cpu::tests::double_fault_pairing_covers_every_guest_fault_class_combination ... ok
+test cpu::tests::ebp_based_modrm_defaults_to_ss_segment ... FAILED
+test cpu::tests::eh_prolog_call_builds_retail_seh_frame_and_returns_to_callsite ... ok
+test cpu::tests::executes_mfc_inc_byte_with_carry_preserved ... ok
+test cpu::tests::directdraw_create_populates_guest_com_object_and_returns_ddraw_ok ... ok
+test cpu::tests::eh_prolog_rejects_guest_stack_boundary_without_mutation ... FAILED
+test cpu::tests::executes_fe_dec_byte_memory_and_register_forms ... ok
+test cpu::tests::exception_gate_entry_pushes_error_code_after_return_frame ... ok
+test cpu::tests::eh_prolog_tail_jump_builds_same_seh_frame_and_returns_to_thunk_caller ... FAILED
+test cpu::tests::executes_fs_mov_eax_from_initial_teb_exception_chain ... ok
+test cpu::tests::executes_recoil_entrypoint_prologue_with_real_guest_stack ... ok
+test cpu::tests::executes_word_immediate_store_with_operand_override_and_two_byte_immediate ... ok
+test cpu::tests::executes_push_register_opcodes_using_guest_stack_ram ... ok
+test cpu::tests::enter_leave_support_16_and_32_bit_frames_and_nesting ... FAILED
+test cpu::tests::expand_down_data_segment_rejects_lower_bound_and_accepts_upper_range ... ok
+test cpu::tests::external_event_error_code_bit_is_applied_only_to_selector_faults ... ok
+test cpu::tests::execution_breakpoint_stops_before_instruction_and_sets_dr6 ... ok
+test cpu::tests::external_interrupt_waits_for_if_and_rejects_second_pending_vector ... ok
+test cpu::tests::executes_retail_crt_mode_global_copies_through_guest_pointers ... ok
+test cpu::tests::executes_word_store_preserving_adjacent_bytes ... ok
+test cpu::tests::far_call_32_bit_uses_mapped_stack_and_retf_restores_it ... ok
+test cpu::tests::far_code_selector_resolution_checks_gdt_and_code_type ... ok
+test cpu::tests::directdraw_create_surface_creates_guest_surface_object ... ok
+test cpu::tests::eh_prolog_epilogue_restores_fs0_ebp_and_esp ... ok
+test cpu::tests::far_indirect_16_bit_call_uses_16_bit_pointer_and_return_frame ... ok
+test cpu::tests::far_call_and_jump_to_tss_descriptors_switch_tasks ... ok
+test cpu::tests::far_call_from_32_bit_task_switches_into_16_bit_tss ... ok
+test cpu::tests::failed_double_fault_delivery_reports_triple_fault ... ok
+test cpu::tests::external_interrupt_delivery_sets_ext_on_selector_errors_but_not_page_faults ... ok
+test cpu::tests::far_indirect_call_and_jump_to_tss_descriptors_switch_tasks ... ok
+test cpu::tests::far_indirect_register_encoding_raises_invalid_opcode ... ok
+test cpu::tests::far_indirect_call_and_jump_from_32_bit_task_switch_into_16_bit_tss ... ok
+test cpu::tests::far_jmp_and_call_load_validated_code_segment ... FAILED
+test cpu::tests::far_return_16_bit_operand_restores_outer_stack_pointer ... FAILED
+test cpu::tests::far_return_16_bit_outer_immediate_skips_parameters_before_saved_stack_pair ... FAILED
+test cpu::tests::far_jump_from_32_bit_task_switches_into_16_bit_tss_without_nested_link ... ok
+test cpu::tests::far_indirect_pointer_selector_wraps_with_16_bit_address_size ... ok
+test cpu::tests::far_return_immediate_fetch_fault_preserves_stack_pointer ... FAILED
+test cpu::tests::far_return_non_present_outer_stack_fault_preserves_current_context ... FAILED
+test cpu::tests::far_indirect_call_and_jump_use_memory_pointer_and_transfer_code_segment ... ok
+test cpu::tests::far_return_non_code_descriptor_fault_precedes_not_present ... FAILED
+test cpu::tests::far_return_outer_ss_dpl_fault_precedes_not_present ... FAILED
+test cpu::tests::far_return_code_dpl_fault_precedes_not_present ... FAILED
+test cpu::tests::far_return_outer_frame_stack_limit_fault_precedes_return_cs_descriptor_fault ... FAILED
+test cpu::tests::far_return_rejects_non_code_selector ... FAILED
+test cpu::tests::far_return_outer_ss_selector_rpl_is_checked_before_descriptor_type ... FAILED
+test cpu::tests::far_indirect_call_and_jump_to_code_segments_keep_ordinary_semantics ... ok
+test cpu::tests::far_return_to_outer_privilege_restores_saved_stack_without_adjusting_it ... FAILED
+test cpu::tests::far_return_to_outer_conforming_code_uses_return_selector_rpl_as_cpl ... FAILED
+test cpu::tests::fe_ff_inc_dec_preserve_carry_for_register_and_memory_operands ... FAILED
+test cpu::tests::far_return_outer_ss_type_fault_precedes_not_present ... FAILED
+test cpu::tests::ff_push_rm_uses_operand_width_and_stack_helpers ... ok
+test cpu::tests::first_dword_of_page_fault_gate_fetch_faults_and_escalates_to_double_fault ... ok
+test cpu::tests::gdt_accessed_bit_write_fault_preserves_existing_segment_cache ... FAILED
+test cpu::tests::ff_indirect_call_pushes_return_and_indirect_jmp_changes_eip ... FAILED
+test cpu::tests::guest_command_line_cannot_overlap_the_crt_argv_table ... ok
+test cpu::tests::guest_fault_classes_follow_386_double_fault_pairing ... ok
+test cpu::tests::gdt_first_dword_fetch_fault_preserves_existing_segment_cache ... FAILED
+test cpu::tests::fs_override_applies_to_movs_source_but_not_es_destination ... ok
+test cpu::tests::far_return_same_level_32_bit_operand_consumes_full_cs_slot ... FAILED
+test cpu::tests::guest_callback_frame_uses_active_mapped_stack_and_is_atomic ... FAILED
+test cpu::tests::guest_heap_aligned_allocations_honor_64k_granularity ... ok
+test cpu::tests::guest_memory_maps_independent_bounded_stack_regions ... ok
+test cpu::tests::hlt_at_nonzero_cpl_raises_general_protection ... ok
+test cpu::tests::idt_limit_violation_raises_typed_gp_with_idt_error_code ... ok
+test cpu::tests::idt_task_gate_enters_16_bit_tss_and_pushes_error_code ... FAILED
+test cpu::tests::immediate_and_dx_port_io_use_virtual_port_bus ... ok
+test cpu::tests::incoming_task_backlink_write_fault_preserves_outgoing_save_before_tr_commit ... ok
+test cpu::tests::incoming_task_data_selector_fault_order_checks_ds_before_es ... FAILED
+test cpu::tests::gdt_second_dword_fetch_fault_preserves_existing_segment_cache ... FAILED
+test cpu::tests::incoming_task_data_segment_checks_selector_rpl_against_dpl ... ok
+test cpu::tests::incoming_task_nt_flag_follows_task_switch_reason_table ... ok
+test cpu::tests::incoming_task_load_ignores_tss_cr3_when_paging_is_disabled ... ok
+test cpu::tests::incoming_ldtr_selector_is_read_before_eip_during_32_bit_task_load ... FAILED
+test cpu::tests::idt_task_gate_to_busy_tss_raises_general_protection ... ok
+test cpu::tests::hlt_stops_execution_and_eligible_external_interrupt_wakes_cpu ... ok
+test cpu::tests::incoming_task_segment_validation_loads_ldtr_cs_and_ss_in_order ... ok
+test cpu::tests::incoming_task_segment_validation_rejects_execute_only_data_segment ... ok
+test cpu::tests::incoming_task_segment_validation_reports_missing_ldt_as_invalid_tss ... ok
+test cpu::tests::incoming_task_segment_validation_types_absent_cs_and_invalid_ss ... ok
+test cpu::tests::incoming_task_state_read_requires_busy_descriptor_after_commit ... ok
+test cpu::tests::incoming_tss_debug_trap_is_delivered_after_task_gate_error_code_push ... ok
+test cpu::tests::incoming_task_state_reads_dynamic_fields_without_early_cr3_access ... ok
+test cpu::tests::incoming_tss_field_fault_preserves_earlier_register_loads ... FAILED
+test cpu::tests::incoming_tss_descriptor_write_fault_precedes_backlink_and_tr_commit ... ok
+test cpu::tests::incoming_tss_page_fault_occurs_after_switch_commit_in_new_task_context ... FAILED
+test cpu::tests::get_username_reports_required_size_and_writes_guest_buffer ... ok
+test cpu::tests::incoming_task_segment_fault_precedence_checks_presence_before_privilege ... ok
+test cpu::tests::indirect_iat_jump_dispatches_controlfp_and_consumes_return_address ... ok
+test cpu::tests::indirect_iat_call_to_purecall_fails_closed_without_mutation ... ok
+test cpu::tests::indirect_iat_jump_rejects_unregistered_target_without_mutation ... ok
+test cpu::tests::indirect_iat_call_dispatches_exact_crt_provider_and_returns_cdecl ... ok
+test cpu::tests::indirect_iat_call_rejects_unresolved_disk_thunk_without_mutation ... ok
+test cpu::tests::indirect_iat_tail_jump_memset_reads_arguments_and_preserves_cdecl_stack ... ok
+test cpu::tests::instruction_fetch_from_guest_ram_is_executable_without_nx ... ok
+test cpu::tests::integrated_task_switch_enters_vm86_from_32_bit_tss ... ok
+test cpu::tests::instruction_fetch_segment_limit_faults_as_gp_zero ... ok
+test cpu::tests::initterm_empty_table_returns_without_scheduling_callbacks ... ok
+test cpu::tests::instruction_fetch_page_fault_uses_read_error_code_and_faulting_eip ... ok
+test cpu::tests::int3_delivers_through_present_32_bit_interrupt_gate_and_iret_returns ... ok
+test cpu::tests::into_traps_on_overflow_and_skips_interrupt_when_of_is_clear ... ok
+test cpu::tests::interrupt_gate_reserved_byte_faults_before_context_commit ... ok
+test cpu::tests::iced_x86_decoder_describes_guest_instruction ... ok
+test cpu::tests::invalid_incoming_ldtr_faults_after_new_task_registers_are_loaded ... ok
+test cpu::tests::initterm_invokes_non_null_callbacks_in_order_before_returning ... ok
+test cpu::tests::invalid_tss_stack_selector_leaves_ring3_state_and_stack_unchanged ... ok
+test cpu::tests::interrupt_stack_limit_fault_precedes_invalid_target_eip ... ok
+test cpu::tests::initterm_rejects_non_executable_callback_without_mutation ... ok
+test cpu::tests::invlpg_rejects_register_operand ... ok
+test cpu::tests::io_permission_denies_privileged_io_for_16_bit_tss_without_bitmap ... ok
+test cpu::tests::io_breakpoint_traps_after_port_read_when_cr4_de_is_enabled ... ok
+test cpu::tests::io_privilege_level_three_bypasses_tss_bitmap ... ok
+test cpu::tests::invlpg_is_accepted_at_ring_zero_with_memory_operand ... ok
+test cpu::tests::iret16_outer_frame_wraps_sixteen_bit_stack_pointer ... FAILED
+test cpu::tests::iret_code_dpl_fault_precedes_not_present_for_16_and_32_bit_frames ... FAILED
+test cpu::tests::iret16_returns_to_outer_privilege_and_restores_sp_ss ... ok
+test cpu::tests::iret16_nonpresent_outer_stack_fault_preserves_current_context ... FAILED
+test cpu::tests::iret_descriptor_class_fault_precedes_not_present_for_16_and_32_bit_frames ... FAILED
+test cpu::tests::iret_flags_restore_respects_cpl_iopl_operand_size_and_rf ... ok
+test cpu::tests::iret_outer_ss_dpl_fault_precedes_not_present_for_16_and_32_bit_frames ... FAILED
+test cpu::tests::iret_from_vm86_mode_fails_closed_without_state_change ... FAILED
+test cpu::tests::iret_outer_ss_validation_precedes_target_ip_limit_fault_for_16_and_32_bit_frames ... FAILED
+test cpu::tests::iret_outer_ss_not_present_raises_np_after_selector_type_and_dpl_checks ... FAILED
+test cpu::tests::int3_and_into_keep_post_instruction_eip_when_handler_delivery_faults ... ok
+test cpu::tests::iret_outer_ss_type_fault_precedes_not_present_for_16_and_32_bit_frames ... FAILED
+test cpu::tests::iret_outer_ss_selector_rpl_fault_precedes_type_for_16_and_32_bit_frames ... FAILED
+test cpu::tests::iret_with_nt_set_does_not_masquerade_as_stack_return ... FAILED
+test cpu::tests::iret_to_outer_conforming_code_uses_return_selector_rpl_as_cpl ... FAILED
+test cpu::tests::lar_lsl_clear_zf_and_preserve_destination_for_inaccessible_selector ... ok
+test cpu::tests::iret_to_vm86_mode_fails_closed_without_state_change ... FAILED
+test cpu::tests::invlpg_rejects_nonzero_privilege_level ... ok
+test cpu::tests::lar_lsl_load_access_rights_and_effective_limit ... ok
+test cpu::tests::lar_lsl_load_access_rights_and_effective_limit_from_gdt ... ok
+test cpu::tests::last_group_one_prefix_wins ... ok
+test cpu::tests::ldt_first_dword_fetch_fault_preserves_existing_segment_cache ... ok
+test cpu::tests::leave_uses_an_independent_mapped_privilege_stack ... ok
+test cpu::tests::legacy_segment_push_pop_supports_operand_size_and_ss_load ... ok
+test cpu::tests::ldt_second_descriptor_dword_page_fault_preserves_existing_segment_cache ... ok
+test cpu::tests::lgdt_and_lidt_load_32_bit_pseudo_descriptors ... ok
+test cpu::tests::lfs_and_lgs_load_offset_and_segment_selector ... FAILED
+test cpu::tests::lgdt_and_lidt_load_descriptor_table_registers_at_ring_zero ... ok
+test cpu::tests::lgdt_privilege_violation_is_typed_general_protection ... ok
+test cpu::tests::lgdt_loads_24_bit_base_with_operand_override ... ok
+test cpu::tests::lfs_and_lgs_load_far_data_pointers ... FAILED
+test cpu::tests::lgdt_and_lidt_reject_nonzero_privilege_level ... ok
+test cpu::tests::lldt_loads_gdt_ldt_descriptor_and_sldt_stores_selector ... ok
+test cpu::tests::lldt_null_selector_invalidates_ldtr ... ok
+test cpu::tests::lmsw_can_set_protected_mode_enable ... ok
+test cpu::tests::lmsw_cannot_clear_protected_mode_enable ... ok
+test cpu::tests::lmsw_memory_operand_updates_cr0 ... ok
+test cpu::tests::lldt_non_present_descriptor_raises_np_and_privileged_checks_raise_gp ... ok
+test cpu::tests::lldt_preserves_granular_20_bit_limit ... ok
+test cpu::tests::lock_prefix_allows_memory_rmw_and_preserves_atomic_instruction_result ... ok
+test cpu::tests::lss_loads_stack_pointer_and_stack_segment_from_far_pointer ... ok
+test cpu::tests::lss_interrupt_shadow_defers_pending_external_interrupt ... FAILED
+test cpu::tests::lss_loads_stack_selector_and_enables_interrupt_shadow ... FAILED
+test cpu::tests::ltr_loads_available_32_bit_tss_and_marks_descriptor_busy ... ok
+test cpu::tests::ltr_loads_available_16_bit_tss_and_marks_descriptor_busy ... ok
+test cpu::tests::ltr_non_present_tss_raises_np_without_loading_tr ... ok
+test cpu::tests::lgdt_register_operand_and_reserved_0f01_extensions_raise_ud ... ok
+test cpu::tests::mixed_width_incoming_16_bit_tss_page_fault_follows_outgoing_save ... FAILED
+test cpu::tests::mixed_width_switch_limit_faults_preserve_16_bit_outgoing_tss ... ok
+test cpu::tests::lss_nonpresent_stack_selector_faults_before_destination_commit ... FAILED
+test cpu::tests::lss_register_operand_raises_ud_without_mutating_destination ... ok
+test cpu::tests::ltr_rejects_non_available_tss_descriptor ... ok
+test cpu::tests::mov_cr0_can_enable_paging_after_protected_mode ... ok
+test cpu::tests::lmsw_updates_cr0_protection_bits_without_clearing_pe ... ok
+test cpu::tests::mov_control_register_rejects_memory_operand ... ok
+test cpu::tests::lock_prefix_supports_memory_bit_modify_instructions ... ok
+test cpu::tests::mov_cr0_rejects_paging_without_protected_mode ... ok
+test cpu::tests::mfc_initterm_word_store_keeps_following_dword_store_aligned ... ok
+test cpu::tests::lock_prefix_rejects_register_and_non_lockable_operands_with_ud ... ok
+test cpu::tests::mov_ds_from_gdt_selector_loads_descriptor_cache ... ok
+test cpu::tests::mov_cr4_allows_pse_for_4k_pages_but_rejects_pae ... ok
+test cpu::tests::mov_debug_registers_round_trip_dr6_and_dr7 ... ok
+test cpu::tests::movzx_and_movsx_extend_byte_and_word_operands ... ok
+test cpu::tests::mov_ds_rejects_selector_outside_gdt_limit ... ok
+test cpu::tests::mov_cr4_rejects_unimplemented_and_reserved_feature_bits ... ok
+test cpu::tests::mov_ss_interrupt_shadow_allows_following_instruction ... FAILED
+test cpu::tests::native_export_forwarder_parser_accepts_named_and_ordinal_targets ... ok
+test cpu::tests::movzx_word_and_movsx_word_obey_operand_size_override ... ok
+test cpu::tests::modrm_memory_reads_and_writes_use_segment_cache_limits ... FAILED
+test cpu::tests::movzx_and_movsx_read_memory_operands ... ok
+test cpu::tests::movzx_and_movsx_extend_byte_operands_to_dword ... ok
+test cpu::tests::mov_from_and_to_control_registers_round_trip_cr0_cr2_cr3_cr4 ... FAILED
+test cpu::tests::native_guest_export_registration_keeps_guest_va_and_import_identity ... ok
+test cpu::tests::native_module_dependency_order_loads_dependencies_first ... ok
+test cpu::tests::native_export_forwarder_parser_rejects_malformed_targets ... ok
+test cpu::tests::native_module_dependency_order_rejects_cycles ... ok
+test cpu::tests::native_module_dependency_order_rejects_invalid_dependency_indices ... ok
+test cpu::tests::mov_to_control_register_rejects_nonzero_privilege_level ... ok
+test cpu::tests::near_call_can_save_return_offset_past_cs_limit_when_target_is_valid ... ok
+test cpu::tests::multi_byte_nop_consumes_modrm_sib_and_displacement_without_side_effects ... ok
+test cpu::tests::non_present_tss_stack_segment_raises_ss_without_transition ... ok
+test cpu::tests::near_ret_defers_target_page_fault_until_after_return_state_commits ... FAILED
+test cpu::tests::mov_cr3_preserves_cache_bits_and_rejects_reserved_bits ... ok
+test cpu::tests::nested_task_iret_restores_backlink_task_and_clears_abandoned_busy_nt ... FAILED
+test cpu::tests::nt_iret_backlink_page_fault_precedes_outgoing_tss_save ... ok
+test cpu::tests::nt_iret_backlink_descriptor_page_fault_precedes_outgoing_tss_save ... ok
+test cpu::tests::nt_iret_outgoing_busy_mismatch_faults_before_return_task_commit ... ok
+test cpu::tests::operand_override_near_call_and_ret_use_cs_relative_ip_words ... FAILED
+test cpu::tests::operand_override_selects_16_bit_inc_dec_and_preserves_carry ... ok
+test cpu::tests::nt_iret_from_16_bit_task_returns_to_busy_32_bit_backlink_task ... ok
+test cpu::tests::operand_override_selects_16_bit_lea_destination ... ok
+test cpu::tests::operand_override_selects_16_bit_immediate_imul ... ok
+test cpu::tests::nt_iret_from_32_bit_task_returns_to_busy_16_bit_backlink_task ... ok
+test cpu::tests::operand_override_selects_16_bit_pusha_popa ... ok
+test cpu::tests::operand_override_selects_16_bit_f7_test_not_neg_mul_and_div ... FAILED
+test cpu::tests::operand_override_selects_16_bit_pushf_popf_and_preserves_upper_eflags ... FAILED
+test cpu::tests::operand_override_selects_16_bit_moffs_load_and_store ... ok
+test cpu::tests::operand_override_selects_16_bit_register_memory_alu_forms ... FAILED
+test cpu::tests::operand_override_selects_16_bit_push_immediates_and_mov_register_immediate ... ok
+test cpu::tests::nt_iret_backlink_validation_reports_exact_faults_before_outgoing_save ... ok
+test cpu::tests::operand_override_selects_16_bit_shift_width_for_immediate_and_one_counts ... ok
+test cpu::tests::operand_override_selects_16_bit_two_operand_imul ... FAILED
+test cpu::tests::operand_override_selects_signed_word_imul_and_idiv ... ok
+test cpu::tests::not_present_data_segment_fault_enters_np_idt_gate ... FAILED
+test cpu::tests::outer_iret_invalidates_inaccessible_data_segments_for_new_cpl ... ok
+test cpu::tests::operand_override_word_divide_by_zero_is_reported_without_host_panic ... FAILED
+test cpu::tests::operand_override_word_divide_reports_unsigned_and_signed_quotient_overflow ... FAILED
+test cpu::tests::outgoing_16_bit_task_save_writes_dynamic_fields_only ... ok
+test cpu::tests::outer_iret_rejects_mismatched_ss_rpl_without_state_change ... ok
+test cpu::tests::outgoing_tss_partial_save_fault_keeps_earlier_dynamic_fields_only ... FAILED
+test cpu::tests::outgoing_tss_busy_type_mismatch_faults_before_incoming_busy_commit ... ok
+test cpu::tests::page_fault_guest_exception_uses_vector_14_and_error_code ... ok
+test cpu::tests::narrow_divide_quotient_overflow_raises_typed_de ... ok
+test cpu::tests::paging_translation_is_used_by_cpu_and_sets_cr2_on_fault ... ok
+test cpu::tests::page_fault_target_code_descriptor_fetch_fault_escalates_to_double_fault ... ok
+test cpu::tests::paging_translation_is_used_for_non_identity_instruction_fetch ... FAILED
+test cpu::tests::operand_override_selects_16_bit_push_pop_and_preserves_upper_register_bits ... ok
+test cpu::tests::page_fault_during_contributory_gp_delivery_enters_double_fault_gate ... FAILED
+test cpu::tests::pending_external_interrupt_pushes_ext_bit_in_delivery_fault_error_code ... ok
+test cpu::tests::popad_and_ret_imm_use_segment_checked_stack_reads ... FAILED
+test cpu::tests::outgoing_16_bit_tss_partial_save_fault_keeps_earlier_field ... ok
+test cpu::tests::operand_override_near_jcc_uses_16_bit_ip_wrap_with_cs_base ... FAILED
+test cpu::tests::privilege_transition_16_bit_interrupt_frame_wraps_tss_stack_and_writes_frame ... ok
+test cpu::tests::privilege_transition_stack_limit_fault_precedes_invalid_target_eip ... FAILED
+test cpu::tests::privilege_transition_interrupt_frame_page_fault_preserves_old_context ... FAILED
+test cpu::tests::privilege_interrupt_switch_preserves_upper_esp_for_16_bit_ring0_stack ... ok
+test cpu::tests::protected_mode_iret_restores_full_vm86_frame ... ok
+test cpu::tests::protected_mode_16_bit_gate_rejects_nonzero_reserved_offset_bytes ... ok
+test cpu::tests::protected_mode_eip_and_near_targets_wrap_at_32_bits ... ok
+test cpu::tests::protected_mode_16_bit_interrupt_gate_builds_16_bit_frame_and_iret_returns ... FAILED
+test cpu::tests::privileged_mov_cr_at_cpl3_enters_general_protection_handler ... FAILED
+test cpu::tests::provider_guest_io_reads_use_the_cpu_paging_translation ... ok
+test cpu::tests::provider_guest_io_byte_write_is_atomic_across_page_faults ... ok
+test cpu::tests::protected_mode_use16_rejects_sixteenth_instruction_byte_past_ffff ... ok
+test cpu::tests::protected_mode_use16_accepts_fifteen_byte_instruction_past_ffff ... ok
+test cpu::tests::protected_mode_use16_code_fetches_instruction_immediate_past_ffff ... ok
+test cpu::tests::privilege_transition_16_bit_interrupt_frame_wrap_fault_preserves_old_context ... FAILED
+test cpu::tests::push_pop_fs_gs_honor_operand_size_and_restore_stack ... ok
+test cpu::tests::protected_mode_use16_modrm_decode_fetches_displacement_past_ffff ... ok
+test cpu::tests::push_and_pop_use_16_bit_ss_stack_pointer_without_clobbering_upper_esp ... ok
+test cpu::tests::push_and_pop_wrap_32_bit_esp_at_address_space_boundary ... ok
+test cpu::tests::push_and_pop16_obey_ss_segment_limit ... FAILED
+test cpu::tests::pusha_popa_round_trip_16_and_32_bit_register_sets ... ok
+test cpu::tests::push_stack_limit_violation_raises_typed_ss_without_committing_esp ... ok
+test cpu::tests::pushad_popad_preserve_registers_and_skip_saved_esp ... ok
+test cpu::tests::refuses_instruction_fetch_from_non_executable_section ... ok
+test cpu::tests::rejects_absolute_store_to_read_only_image_section_without_mutation ... ok
+test cpu::tests::remaining_guest_steps_accounts_for_prior_native_execution ... ok
+test cpu::tests::rejects_ebp_relative_store_outside_guest_memory ... ok
+test cpu::tests::remaining_guest_steps_rejects_exhausted_or_exceeded_budget ... ok
+test cpu::tests::real_paged_memory_access_fault_is_delivered_through_page_fault_idt_gate ... ok
+test cpu::tests::rejects_imm32_ebp_relative_store_outside_guest_memory ... ok
+test cpu::tests::real_page_fault_during_page_fault_gate_fetch_escalates_to_double_fault ... ok
+test cpu::tests::rep_movsb_data_breakpoint_preserves_remaining_count_and_restart_eip ... ok
+test cpu::tests::rep_insb_writes_virtual_port_value_to_es_memory ... ok
+test cpu::tests::rep_prefix_on_non_string_instruction_is_ignored ... ok
+test cpu::tests::repe_cmpsb_stops_after_first_mismatch ... ok
+test cpu::tests::ring3_16_bit_interrupt_gate_switches_tss_stack_and_writes_word_frame ... FAILED
+test cpu::tests::repne_scasb_stops_after_first_match ... ok
+test cpu::tests::rep_outsb_reads_ds_memory_and_writes_virtual_port ... ok
+test cpu::tests::ring3_interrupt_frame_cross_page_fault_keeps_old_privilege_state_and_bytes ... ok
+test cpu::tests::repeats_stosd_until_ecx_is_exhausted ... ok
+test cpu::tests::ring3_interrupt_gate_switches_to_tss_ring0_stack_atomically ... ok
+test cpu::tests::resume_flag_suppresses_one_execution_breakpoint ... ok
+test cpu::tests::ring3_interrupt_tss_ss_field_page_fault_precedes_frame_mutation ... ok
+test cpu::tests::ring3_interrupt_gate_uses_16_bit_tss_sp0_ss0_and_iret_returns ... ok
+test cpu::tests::ret_imm16_validates_return_ip_before_applying_immediate_stack_adjustment ... FAILED
+test cpu::tests::ret16_target_uses_cs_cache_limit_and_base ... FAILED
+test cpu::tests::ring3_interrupt_tss_stack_pointer_page_fault_precedes_frame_mutation ... ok
+test cpu::tests::rotate_operations_preserve_non_cf_of_flags_and_handle_effective_zero_counts ... ok
+test cpu::tests::scalar_guest_read_spans_two_translated_pages ... ok
+test cpu::tests::rotate_execution_preserves_upper_register_and_non_rotate_flags ... ok
+test cpu::tests::segment_cache_checks_limit_permissions_and_linear_base ... ok
+test cpu::tests::same_privilege_16_bit_interrupt_frame_wrap_fault_preflights_both_regions ... FAILED
+test cpu::tests::sahf_lahf_and_direction_flag_instructions_match_x86_semantics ... ok
+test cpu::tests::sahf_lahf_transfer_only_documented_status_flags ... ok
+test cpu::tests::same_privilege_16_bit_interrupt_frame_wraps_stack_pointer_and_frame_bytes ... FAILED
+test cpu::tests::ring3_iret_cannot_raise_iopl_or_enable_if ... ok
+test cpu::tests::same_privilege_interrupt_frame_page_fault_preflights_cross_page_write ... FAILED
+test cpu::tests::segment_cache_typed_access_faults_distinguish_gp_np_and_ss ... ok
+test cpu::tests::second_dword_of_page_fault_gate_fetch_faults_and_escalates_to_double_fault ... ok
+test cpu::tests::scalar_dword_read_and_write_span_two_translated_pages ... ok
+test cpu::tests::segment_load_validation_checks_null_present_type_and_privilege ... ok
+test cpu::tests::segment_load_second_descriptor_dword_page_fault_preserves_cache ... ok
+test cpu::tests::segment_load_sets_descriptor_accessed_bit_in_gdt ... ok
+test cpu::tests::segment_override_prefix_is_ignored_by_nop ... ok
+test cpu::tests::segment_override_selects_es_cache_for_modrm_access ... FAILED
+test cpu::tests::second_dword_of_ldt_target_descriptor_fetch_fault_escalates_to_double_fault ... FAILED
+test cpu::tests::sgdt_and_sidt_store_six_byte_table_registers ... ok
+test cpu::tests::setcc_covers_all_conditions_and_preserves_eflags ... ok
+test cpu::tests::software_interrupt_dpl_fault_precedes_not_present_interrupt_gate ... FAILED
+test cpu::tests::sgdt_sidt_store_24_bit_base_with_operand_override ... ok
+test cpu::tests::selector_table_limit_violations_raise_typed_gp ... FAILED
+test cpu::tests::software_interrupt_rejects_gate_with_system_bit_set ... ok
+test cpu::tests::shld_shrd_zero_count_preserves_destination_and_flags ... ok
+test cpu::tests::shld_shrd_cover_16_and_32_bit_immediate_and_cl_counts ... FAILED
+test cpu::tests::smsw_reports_low_cr0_word ... ok
+test cpu::tests::software_interrupt_rejects_gate_dpl_violation ... FAILED
+test cpu::tests::sixteen_bit_iret_restores_outer_sp_and_ss ... ok
+test cpu::tests::staged_current_task_state_uses_supplied_return_eip_without_writing_tss ... ok
+test cpu::tests::software_interrupt_rejects_nonzero_reserved_gate_byte ... ok
+test cpu::tests::stack_pointer_adjustment_supports_independent_privilege_stack_regions ... ok
+test cpu::tests::sti_followed_by_hlt_consumes_shadow_then_wakes_on_pending_irq ... ok
+test cpu::tests::software_interrupt_task_gate_dpl_fault_precedes_not_present_and_null_target ... FAILED
+test cpu::tests::stores_imm32_to_absolute_writable_image_data ... ok
+test cpu::tests::sti_interrupt_shadow_allows_one_instruction_before_external_delivery ... ok
+test cpu::tests::stops_at_first_unsupported_instruction_without_advancing_eip ... FAILED
+test cpu::tests::stores_esp_to_ebp_relative_stack_local ... ok
+test cpu::tests::stores_imm32_to_ebp_relative_stack_local ... ok
+test cpu::tests::str_stores_task_register_selector ... FAILED
+test cpu::tests::system_table_accesses_use_supervisor_page_permissions ... ok
+test cpu::tests::shift_counts_at_operand_width_boundary_preserve_width_and_update_result_flags ... ok
+test cpu::tests::target_code_descriptor_accessed_bit_write_fault_escalates_to_double_fault ... ok
+test cpu::tests::task_gate_16_bit_error_code_push_page_fault_keeps_incoming_task_active ... FAILED
+test cpu::tests::task_gate_32_bit_error_code_push_page_fault_keeps_incoming_task_active ... FAILED
+test cpu::tests::software_interrupt_rejects_null_gate_selector ... ok
+test cpu::tests::stdcall_provider_cleans_its_stack_arguments ... ok
+test cpu::tests::task_gate_backlink_write_fault_preserves_outgoing_save_before_tr_commit ... ok
+test cpu::tests::task_gate_busy_bit_write_fault_precedes_backlink_and_tr_commit ... ok
+test cpu::tests::task_state_write_preflights_all_pages_before_mutating_first_page ... FAILED
+test cpu::tests::task_gate_software_interrupt_enforces_gate_dpl ... ok
+test cpu::tests::task_switch_backlink_is_written_only_for_call_and_interrupt_reasons ... ok
+test cpu::tests::task_switch_busy_commit_applies_call_jump_and_iret_effects ... ok
+test cpu::tests::task_switch_clears_local_debug_enables_but_preserves_global_controls ... ok
+test cpu::tests::task_switch_from_16_bit_to_32_bit_tss_saves_16_bit_dynamic_state ... FAILED
+test cpu::tests::task_switch_preparation_checks_busy_present_and_limit_faults_before_outgoing_save ... ok
+test cpu::tests::task_switch_preparation_stages_outgoing_state_and_validates_target_without_mutation ... ok
+test cpu::tests::task_switch_cr3_change_selects_the_incoming_page_directory ... ok
+test cpu::tests::task_switch_rejects_short_16_bit_tss_limit_before_outgoing_save ... ok
+test cpu::tests::task_switch_outgoing_commit_writes_the_staged_post_instruction_state ... ok
+test cpu::tests::system_parameters_info_writes_work_area_rect ... ok
+test cpu::tests::task_switch_metadata_commit_saves_old_task_and_installs_new_tr_and_ts ... FAILED
+test cpu::tests::trap_gate_entry_clears_tf_nt_and_rf_but_preserves_if ... ok
+test cpu::tests::tss_busy_state_update_rejects_unexpected_busy_state_without_mutation ... ok
+test cpu::tests::tss_busy_state_update_changes_only_the_descriptor_type_nibble ... ok
+test cpu::tests::tss_io_bitmap_denies_set_bits_and_allows_clear_bits ... ok
+test cpu::tests::tss_busy_state_update_preserves_16_bit_descriptor_type ... ok
+test cpu::tests::tss_io_bitmap_limit_overrun_denies_port_access ... ok
+test cpu::tests::tss_io_bitmap_checks_every_port_bit_in_multi_byte_access ... ok
+test cpu::tests::tss_privilege_stack_reads_esp0_ss0_and_checks_limit ... FAILED
+test cpu::tests::tss_privilege_stack_reads_sp_ss_pairs_from_16_bit_tss ... ok
+test cpu::tests::tss_stack_selector_with_wrong_rpl_raises_ts_without_transition ... ok
+test cpu::tests::tss_privilege_stack_limit_fault_is_typed_ts ... ok
+test cpu::tests::ud2_enters_invalid_opcode_handler_with_restart_eip ... FAILED
+test cpu::tests::unsupported_segment_override_is_not_silently_ignored ... FAILED
+test cpu::tests::valid_task_gate_switches_to_incoming_32_bit_task ... ok
+test cpu::tests::verr_verw_clear_zf_for_inaccessible_and_read_only_selectors ... ok
+test cpu::tests::task_gate_validation_reports_idt_and_target_tss_faults ... ok
+test cpu::tests::use16_code_segment_uses_operand_size_for_near_branch_target ... ok
+test cpu::tests::unsupported_x87_encoding_propagates_typed_invalid_opcode ... FAILED
+test cpu::tests::use16_default_operand_size_truncates_rel16_near_target ... ok
+test cpu::tests::vm86_32_bit_far_call_loads_eip_without_protected_limit_check ... FAILED
+test cpu::tests::task_switch_busy_and_presence_fault_precedence_matches_transfer_reason ... ok
+test cpu::tests::test_eax_and_jnz_short_follow_zero_flag ... ok
+test cpu::tests::use32_operand_override_truncates_rel16_near_target ... ok
+test cpu::tests::vm86_32_bit_far_return_consumes_operand_sized_cs_slot_and_immediate ... ok
+test cpu::tests::vm86_exception_gate_pushes_full_real_mode_frame_and_clears_segments ... ok
+test cpu::tests::vm86_extended_interrupt_frames_preflight_all_bytes_before_state_commit ... FAILED
+test cpu::tests::vm86_32_bit_iret_restores_eip_cs_eflags_and_keeps_vm86_mode ... ok
+test cpu::tests::vm86_far_call_and_return_use_real_mode_segment_values ... ok
+test cpu::tests::vm86_far_return_second_slot_page_fault_preserves_original_esp ... FAILED
+test cpu::tests::vm86_interrupt_delivery_rejects_16_bit_gate_before_target_lookup ... ok
+test cpu::tests::vm86_incoming_task_uses_real_mode_segment_bases_and_cpl_three ... ok
+test cpu::tests::vm86_interrupt_rejects_non_ring_zero_gate_target_without_state_change ... ok
+test cpu::tests::vm86_io_bypasses_bitmap_only_at_iopl_three ... ok
+test cpu::tests::vm86_loop_uses_cx_for_default_16_bit_address_size ... ok
+test cpu::tests::vm86_mode_iret_restores_ip_cs_flags_at_iopl_three ... ok
+test cpu::tests::vm86_popf_below_iopl_three_faults_without_popping_stack ... FAILED
+test cpu::tests::vm86_pushfd_hides_vm_and_popfd_preserves_vm_and_iopl ... FAILED
+test cpu::tests::vm86_relative_branch_uses_ip_offset_not_linear_address ... ok
+test cpu::tests::word_dword_port_io_and_port_number_wrap_are_little_endian ... FAILED
+test cpu::tests::vm86_task_debug_trap_enters_ring_zero_with_full_vm86_frame ... ok
+test cpu::tests::vm86_32_bit_far_return_loads_eip_without_protected_limit_check ... ok
+test cpu::tests::window_creation_reevaluates_wndproc_and_honors_nccreate_failure ... ok
+test cpu::tests::word_immediate_store_register_form_preserves_upper_half ... ok
+test cpu::tests::vm86_far_jump_immediate_loads_real_mode_segment_cache ... FAILED
+test cpu::tests::x87_environment_16_bit_layout_preserves_full_code_selector ... ok
+test cpu::tests::x87_environment_round_trips_instruction_and_data_pointers ... ok
+test cpu::tests::x87_extended80_round_trips_representable_values ... ok
+test cpu::tests::verr_accepts_readable_data_segment_and_verw_requires_writable_data ... ok
+test cpu::tests::writes_esp_to_fs_zero_for_retail_seh_registration ... ok
+test cpu::tests::x87_environment_16_bit_layout_is_fourteen_bytes ... ok
+test cpu::tests::x87_fcmovb_copies_sti_when_carry_is_set ... ok
+test cpu::tests::wait_message_stops_headless_probe_at_idle_boundary ... ok
+test cpu::tests::x87_dc_register_arithmetic_writes_sti_with_correct_operand_order ... ok
+test cpu::tests::x87_fcmovnb_does_not_move_when_carry_is_set ... ok
+test cpu::tests::x87_dc_fcomp_compares_st0_with_sti_and_pops_once ... ok
+test cpu::tests::x87_fcomi_sets_integer_flags_and_clears_of_sf_af ... ok
+test cpu::tests::x87_fcomip_sets_integer_flags_and_pops_once ... ok
+test cpu::tests::x87_environment_store_and_load_preserve_control_status_and_tags ... ok
+test cpu::tests::x87_ffree_marks_selected_register_empty_without_moving_top ... ok
+test cpu::tests::x87_fistp_obeys_control_word_rounding_mode ... ok
+test cpu::tests::x87_fimul_dword_integer_uses_signed_memory_operand ... ok
+test cpu::tests::x87_fnsave_frstor_round_trip_restores_environment_tags_and_registers ... ok
+test cpu::tests::x87_fnsave_frstor_support_16_bit_environment_layout ... ok
+test cpu::tests::x87_fninit_resets_control_status_top_and_tags ... ok
+test cpu::tests::x87_fstp_page_fault_does_not_pop_the_source_register ... ok
+test cpu::tests::x87_fucomp_sets_condition_codes_and_pops_once ... ok
+test cpu::tests::x87_instruction_raises_nm_when_cr0_em_is_set ... ok
+test cpu::tests::x87_fld_fstp_extended80_memory_forms ... ok
+test cpu::tests::x87_fucomip_unordered_sets_zf_pf_cf_and_pops ... ok
+test cpu::tests::x87_fucompp_sets_unordered_condition_for_nan ... ok
+test cpu::tests::x87_fnstsw_ax_and_fnclex_update_expected_state ... ok
+test cpu::tests::x87_packed_bcd_rejects_overflow_and_non_finite_store ... ok
+test cpu::tests::x87_fucompp_compares_and_pops_two_registers ... FAILED
+test cpu::tests::x87_nm_fault_enters_idt_handler_and_preserves_restart_eip ... FAILED
+test cpu::tests::x87_stack_fault_sets_invalid_and_stack_fault_status_bits ... ok
+test cpu::tests::x87_tag_word_tracks_valid_zero_special_and_empty_registers ... ok
+test cpu::tests::x87_single_precision_multiply_round_trips_through_guest_memory ... ok
+test dispatch::injected_command_tests::directdraw_16_bit_channel_masks_roundtrip_argb1555_and_argb4444 ... ok
+test cpu::tests::x87_packed_bcd_load_store_round_trips_signed_value ... ok
+test cpu::tests::x87_packed_bcd_rejects_invalid_digits_instead_of_silently_coercing ... ok
+test cpu::tests::x87_instruction_raises_nm_when_cr0_ts_is_set ... ok
+test dispatch::injected_command_tests::directdraw_surface_status_reports_lost_and_busy_states ... ok
+test dispatch::injected_command_tests::directdraw_surface_getdc_stages_rgb565_and_releases_back_to_surface ... ok
+test dispatch::injected_command_tests::directinput_headless_keyboard_mouse_and_empty_poll_are_supported ... ok
+test dispatch::injected_command_tests::draw_text_a_calcrect_updates_bounds_without_drawing ... ok
+test dispatch::injected_command_tests::draw_text_a_rasterizes_glyphs_into_selected_bitmap ... ok
+test dispatch::injected_command_tests::draw_text_a_rasterizes_window_dc_into_primary_rgb565_surface ... ok
+test dispatch::injected_command_tests::explicit_command_window_must_be_registered ... ok
+test dispatch::injected_command_tests::extended_ddsurface_desc_reads_caps2_only_when_present ... ok
+test cpu::tests::x86_reference_vectors_match_guest_state ... ok
+test dispatch::injected_command_tests::gdi_blit_to_window_surface_uses_actual_argb1555_masks ... ok
+test dispatch::injected_command_tests::gdi_delete_dc_only_removes_compatible_memory_dcs ... ok
+test dispatch::injected_command_tests::gdi_delete_object_rejects_selected_bitmap_then_frees_it ... ok
+test dispatch::injected_command_tests::gdi_solid_brush_retains_color_and_selected_brush_cannot_be_deleted ... ok
+test dispatch::injected_command_tests::gdi_text_extent_uses_same_advance_widths_as_text_rasterizer ... ok
+test dispatch::injected_command_tests::gdi_text_metrics_reflect_selected_font_weight_and_italic_state ... ok
+test dispatch::injected_command_tests::injected_command_prefers_a_top_level_window_with_a_menu ... ok
+test dispatch::injected_command_tests::injected_command_targets_the_focused_window_root ... ok
+test dispatch::injected_command_tests::legacy_ddsurface_desc_stays_within_108_byte_boundary ... ok
+test dispatch::injected_command_tests::directinput_provider_registration_uses_retail_stack_arity ... ok
+test dispatch::injected_command_tests::parses_decimal_and_hex_wm_command_ids ... ok
+test dispatch::injected_command_tests::primary_directdraw_caps_do_not_advertise_hardware_3d ... ok
+test dispatch::tests::active_screen_object_requires_drained_queue_and_reads_top_stack_entry ... ok
+test dispatch::tests::classic_menu_popup_uses_second_word_as_first_label_character ... ok
+test dispatch::tests::avi_stream_open_fails_cleanly_when_video_backend_is_unavailable ... ok
+test dispatch::tests::bootstrap_crt_provider_is_registered_under_exact_import_identity ... ok
+test dispatch::tests::cdecl_provider_reads_argument_and_updates_crt_state ... ok
+test dispatch::tests::controlfp_applies_precision_mask_and_preserves_denormal_mask ... ok
+test dispatch::tests::create_file_dispositions_follow_win32_semantics ... ok
+test dispatch::tests::controlfp_rejects_wrong_argument_count_without_changing_state ... ok
+test dispatch::tests::crt_adjust_fdiv_is_bound_as_data_not_a_callable_provider ... ok
+test dispatch::tests::archive_file_reader_supports_case_insensitive_open_and_end_relative_seek ... ok
+test dispatch::tests::codepage_conversion_uses_cp1252_and_cp437_tables_and_reports_defaults ... ok
+test dispatch::tests::crt_mode_accessors_return_distinct_guest_storage_pointers ... ok
+test dispatch::tests::crt_user_math_error_setter_records_guest_callback_pointer ... ok
+test dispatch::tests::crt_stat_resolves_windows_asset_paths_case_insensitively ... ok
+test dispatch::tests::dllonexit_initializes_null_table_before_appending_callback ... ok
+test dispatch::tests::dllonexit_appends_to_preallocated_mfc_dll_table ... ok
+test dispatch::tests::dllonexit_appends_callback_and_grows_guest_table ... ok
+test dispatch::tests::dllonexit_rejects_half_initialized_table_without_mutating_pointers ... ok
+test dispatch::tests::find_window_a_honors_title_and_ignores_child_windows ... ok
+test dispatch::tests::find_window_a_matches_registered_top_level_class ... ok
+test dispatch::tests::find_window_a_supports_registered_class_atoms ... ok
+test dispatch::tests::environment_string_blocks_are_double_nul_and_freed_once ... ok
+test dispatch::tests::initial_synthetic_messages_target_visible_top_level_menu_window ... ok
+test dispatch::tests::injected_command_sequence_parses_screen_gated_steps ... ok
+test dispatch::tests::exit_process_reports_guest_exit_code_without_exiting_host ... ok
+test dispatch::tests::mfc42_get_module_state_returns_stable_initialized_guest_storage ... ok
+test dispatch::tests::get_proc_address_resolves_guest_export_ordinals ... ok
+test dispatch::tests::native_guest_data_export_aliases_share_storage_address ... ok
+test dispatch::injected_command_tests::draw_menu_bar_rasterizes_attached_menu_captions_into_primary_surface ... ok
+test dispatch::tests::get_string_type_providers_classify_bootstrap_characters ... ok
+test dispatch::tests::get_system_directory_a_writes_windows_system_path_and_reports_required_size ... ok
+test dispatch::tests::kernel_heap_providers_allocate_free_and_destroy_guest_memory ... ok
+test dispatch::tests::bootstrap_provider_registries_have_disjoint_addresses ... ok
+test dispatch::tests::menu_object_model_preserves_relationships_and_checked_state ... ok
+test dispatch::tests::ole32_cocreateinstance_fails_closed_and_clears_output ... ok
+test dispatch::tests::ole32_rejects_invalid_reserved_pointer_and_null_output ... ok
+test dispatch::tests::recoil_video_and_optional_audio_imports_have_explicit_fallbacks ... ok
+test dispatch::tests::open_guest_path_reads_case_insensitive_retail_asset ... ok
+test dispatch::tests::mfc_codepage_and_process_version_providers_match_retail_expectations ... ok
+test dispatch::tests::lcmap_string_providers_case_map_and_size_strings ... ok
+test dispatch::tests::purecall_fails_closed_with_the_guest_return_site ... ok
+test dispatch::tests::provider_rejects_wrong_argument_count_and_invalid_app_type ... ok
+test dispatch::tests::ole32_initialization_tracks_s_ok_s_false_and_uninitialize ... ok
+test dispatch::tests::startup_message_target_waits_for_top_level_instead_of_child_only ... ok
+test dispatch::tests::mfc_system_colors_and_desktop_dc_are_available ... ok
+test dispatch::tests::rejects_duplicate_guest_targets_and_zero_provider_addresses ... ok
+test dispatch::tests::startup_messages_are_not_consumed_before_any_window_exists ... ok
+test dispatch::tests::mfc_dll_attach_and_pre_initapplication_imports_have_explicit_providers ... ok
+test dispatch::tests::registered_window_messages_and_clipboard_formats_are_stable ... ok
+test dispatch::tests::remove_menu_by_position_shifts_later_submenu_indices_without_destroying_handles ... ok
+test dispatch::tests::native_guest_export_aliases_share_an_address_but_keep_iat_identity ... ok
+test dispatch::tests::standard_handle_providers_report_character_devices ... ok
+test dispatch::tests::recoil_run_message_loop_imports_have_explicit_providers ... ok
+test dispatch::tests::startup_messages_include_process_and_nonclient_activation_before_focus ... ok
+test dispatch::tests::unregister_class_a_refuses_live_windows_then_removes_class ... ok
+test dispatch::tests::winmm_time_get_time_uses_monotonic_guest_clock ... ok
+test dispatch::tests::user32_existing_instance_restore_and_foreground_path ... ok
+test dispatch::tests::scheduled_command_waits_for_target_screen_and_pending_events ... ok
+test dispatch::tests::winmm_optional_audio_devices_fail_without_trapping_guest_startup ... ok
+test dispatch::tests::unresolved_or_raw_on_disk_iat_values_are_rejected ... ok
+test iat::tests::transaction_preflights_every_slot_before_any_write ... ok
+test iat::tests::transaction_writes_all_staged_iat_slots ... ok
+test image::guest_memory_tests::does_not_map_raw_file_padding_beyond_virtual_extent ... ok
+test dispatch::tests::wide_and_multibyte_conversions_round_trip_bootstrap_strings ... ok
+test image::guest_memory_tests::guest_virtual_address_reads_and_writes_are_checked ... ok
+test image::guest_memory_tests::guest_writes_obey_section_permissions ... ok
+test dispatch::tests::user32_defwindowproc_and_window_long_common_paths ... ok
+test image::guest_memory_tests::loader_fixups_can_write_read_only_sections_without_changing_final_permissions ... ok
+test dispatch::tests::virtual_alloc_aligns_reservations_and_tracks_commit_and_decommit_pages ... ok
+test image::guest_memory_tests::maps_exact_virtual_extent_when_raw_and_virtual_sizes_match ... ok
+test image::guest_memory_tests::maps_raw_data_and_zero_fills_virtual_tail_when_raw_is_smaller ... ok
+test dispatch::tests::recoil_initinstance_imports_have_explicit_providers ... ok
+test paging::tests::absent_pde_and_pte_report_non_present_faults ... ok
+test iat::tests::loader_transaction_can_fix_up_read_only_iat_section ... ok
+test image::guest_memory_tests::added_native_module_participates_in_checked_guest_memory ... ok
+test paging::tests::page_walk_sets_directory_accessed_before_missing_or_reserved_pte_fault ... ok
+test paging::tests::enforces_user_and_write_protection_with_386_wp_semantics ... ok
+test paging::tests::pse_large_page_enforces_permissions_and_reserved_bits ... ok
+test dispatch::tests::virtual_alloc_reserves_commits_and_releases_guest_ranges ... ok
+test paging::tests::pse_large_page_sets_accessed_but_not_dirty_on_protection_fault ... ok
+test image::guest_memory_tests::guest_access_cannot_cross_section_boundaries ... ok
+test paging::tests::pae_mode_is_rejected_as_reserved_page_fault ... ok
+test paging::tests::pse_large_page_translates_and_sets_accessed_dirty ... ok
+test paging::tests::pse_mode_allows_4k_pages_but_rejects_large_pdes ... ok
+test paging::tests::reserved_386_pde_and_pte_bits_raise_rsvd_page_faults ... ok
+test dispatch::tests::writable_asset_opens_are_redirected_to_runtime_filesystem ... ok
+test paging::tests::supervisor_write_protection_and_reserved_large_page_faults ... ok
+test paging::tests::translates_non_identity_linear_address_and_sets_accessed_dirty ... ok
+test pe::export_key_tests::named_and_ordinal_export_enumeration_preserves_forwarders ... ok
+test pe::export_key_tests::named_export_lookup_returns_forwarder_entry ... ok
+test pe::export_key_tests::ordinal_export_key_is_nul_prefixed_and_stable ... ok
+test pe_hardening_tests::accepts_a_terminated_import_directory_and_reads_exact_identity ... ok
+test pe_hardening_tests::accepts_minimal_valid_pe32_and_translates_only_file_backed_rvas ... ok
+test pe_hardening_tests::export_forwarder_string_is_bounded_by_export_directory ... ok
+test pe_hardening_tests::export_name_table_and_ordinal_index_are_range_checked ... ok
+test pe_hardening_tests::import_descriptor_walk_must_terminate_inside_directory_size ... ok
+test pe_hardening_tests::rejects_directory_count_larger_than_optional_header_storage ... ok
+test pe_hardening_tests::rejects_overlapping_virtual_sections ... ok
+test pe_hardening_tests::rejects_unterminated_import_dll_name ... ok
+test pe_hardening_tests::security_directory_uses_file_offset_not_rva ... ok
+test task::tests::incoming_task_state32_accepts_null_ldtr_with_nonzero_rpl_bits ... ok
+test task::tests::incoming_task_state32_checks_cr3_reserved_bits_and_preserves_ldtr_for_cpu_validation ... ok
+test task::tests::incoming_task_state32_decodes_architectural_register_and_selector_offsets ... ok
+test task::tests::task_gate_decodes_selector_privilege_and_presence ... ok
+test task::tests::task_gate_rejects_nonzero_reserved_fields_and_wrong_type ... ok
+test task::tests::task_state16_decodes_architectural_offsets_and_preserves_static_fields ... ok
+test task::tests::task_state16_rejects_short_images_and_out_of_range_fields ... ok
+test task::tests::task_state32_preserves_reserved_bytes_and_round_trips_fields ... ok
+test task::tests::task_state32_reads_and_writes_ring_stack_pairs_at_architectural_offsets ... ok
+test task::tests::task_state32_rejects_truncated_images_and_out_of_range_fields ... ok
+test task::tests::task_switch_reason_effects_match_80386_busy_nt_and_backlink_table ... ok
+test task::tests::tss_descriptor_classifies_16_and_32_bit_available_and_busy_types ... ok
+test task::tests::tss_descriptor_rejects_null_ldt_and_non_tss_selectors ... ok
+test tests::classifies_graphics_and_runtime_modules ... ok
+test tests::emits_resolved_export_name_without_discarding_ordinal ... ok
+test tests::json_escaping_handles_quotes_and_control_characters ... ok
+test tests::import_registry_audit_distinguishes_missing_module_and_symbol ... ok
+test tests::preserves_ordinal_imports_as_ordinals ... ok
+test pe_hardening_tests::rejects_all_truncated_prefixes_without_panicking ... ok
+test pe_hardening_tests::arbitrary_input_never_panics ... ok
+
+failures:
+
+---- cpu::tests::address_size_override_decodes_16_bit_bx_si_and_bp_forms stdout ----
+
+thread 'cpu::tests::address_size_override_decodes_16_bit_bx_si_and_bp_forms' (114858) panicked at src/cpu.rs:15274:50:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x00000120"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- cpu::tests::address_size_override_direct_disp16_uses_ds_not_ss stdout ----
+
+thread 'cpu::tests::address_size_override_direct_disp16_uses_ds_not_ss' (114859) panicked at src/cpu.rs:15293:49:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x00000020"
+
+---- cpu::tests::benign_exception_delivery_fault_replaces_original_with_second_exception stdout ----
+
+thread 'cpu::tests::benign_exception_delivery_fault_replaces_original_with_second_exception' (114862) panicked at src/cpu.rs:24135:46:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x00005000"
+
+---- cpu::tests::bound_register_operand_and_arpl_real_mode_raise_invalid_opcode stdout ----
+
+thread 'cpu::tests::bound_register_operand_and_arpl_real_mode_raise_invalid_opcode' (114867) panicked at src/cpu.rs:19164:9:
+assertion failed: arpl_cpu.step_inner_unchecked(&mut arpl_image, None).is_err()
+
+---- cpu::tests::bit_test_memory_register_index_adjusts_word_address stdout ----
+
+thread 'cpu::tests::bit_test_memory_register_index_adjusts_word_address' (114865) panicked at src/cpu.rs:18888:61:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x00007004"
+
+---- cpu::tests::bit_test_immediate_group_supports_16_bit_operands stdout ----
+
+thread 'cpu::tests::bit_test_immediate_group_supports_16_bit_operands' (114864) panicked at src/cpu.rs:18908:61:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x00007000"
+
+---- cpu::tests::bound_checks_signed_16_and_32_bit_ranges_and_raises_br stdout ----
+
+thread 'cpu::tests::bound_checks_signed_16_and_32_bit_ranges_and_raises_br' (114866) panicked at src/cpu.rs:18215:65:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x00007000"
+
+---- cpu::tests::branch_target_page_fault_occurs_after_eip_commits_to_target stdout ----
+
+thread 'cpu::tests::branch_target_page_fault_occurs_after_eip_commits_to_target' (114869) panicked at src/cpu.rs:16825:9:
+assertion failed: error.contains("page fault")
+
+---- cpu::tests::code_segment_default_size_controls_operand_and_address_overrides stdout ----
+
+thread 'cpu::tests::code_segment_default_size_controls_operand_and_address_overrides' (114888) panicked at src/cpu.rs:20489:44:
+called `Result::unwrap()` on an `Err` value: "guest data read failed: EIP=0x00401009, address=0xa1671000, width=0x2, ESP=0x7ffff000, EBP=0x00000000, EAX=0x12345678, EBX=0x00000000, ECX=0x00000000, EDX=0x00000000, ESI=0x00000000, EDI=0x00000000: guest range 0xa1671000+0x2 exceeds mapped image"
+
+---- cpu::tests::cross_page_guest_write_preflights_all_translations_before_mutation stdout ----
+
+thread 'cpu::tests::cross_page_guest_write_preflights_all_translations_before_mutation' (114894) panicked at src/cpu.rs:16774:9:
+assertion `left == right` failed
+  left: Some(PageFault(2))
+ right: Some(PageFault(0))
+
+---- cpu::tests::current_task_save_writes_architectural_state_and_preserves_reserved_bytes stdout ----
+
+thread 'cpu::tests::current_task_save_writes_architectural_state_and_preserves_reserved_bytes' (114896) panicked at src/cpu.rs:22949:9:
+assertion `left == right` failed
+  left: 2779096485
+ right: 305418240
+
+---- cpu::tests::divide_error_is_delivered_through_vector_zero_gate stdout ----
+
+thread 'cpu::tests::divide_error_is_delivered_through_vector_zero_gate' (114912) panicked at src/cpu.rs:19445:9:
+assertion `left == right` failed
+  left: 4198400
+ right: 4198402
+
+---- cpu::tests::ebp_based_modrm_defaults_to_ss_segment stdout ----
+
+thread 'cpu::tests::ebp_based_modrm_defaults_to_ss_segment' (114914) panicked at src/cpu.rs:15265:9:
+assertion failed: error.contains("segment limit violation")
+
+---- cpu::tests::eh_prolog_rejects_guest_stack_boundary_without_mutation stdout ----
+
+thread 'cpu::tests::eh_prolog_rejects_guest_stack_boundary_without_mutation' (114917) panicked at src/cpu.rs:21647:13:
+tail=false: guest range 0x7ffeeffc+0x4 exceeds mapped image
+
+---- cpu::tests::eh_prolog_tail_jump_builds_same_seh_frame_and_returns_to_thunk_caller stdout ----
+
+thread 'cpu::tests::eh_prolog_tail_jump_builds_same_seh_frame_and_returns_to_thunk_caller' (114918) panicked at src/cpu.rs:21604:18:
+called `Result::unwrap()` on an `Err` value: "guest range 0x7ffff000+0x4 exceeds mapped image"
+
+---- cpu::tests::enter_leave_support_16_and_32_bit_frames_and_nesting stdout ----
+
+thread 'cpu::tests::enter_leave_support_16_and_32_bit_frames_and_nesting' (114919) panicked at src/cpu.rs:19210:66:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x00007efe"
+
+---- cpu::tests::far_jmp_and_call_load_validated_code_segment stdout ----
+
+thread 'cpu::tests::far_jmp_and_call_load_validated_code_segment' (114946) panicked at src/cpu.rs:15325:9:
+assertion `left == right` failed
+  left: 32
+ right: 8224
+
+---- cpu::tests::far_return_16_bit_operand_restores_outer_stack_pointer stdout ----
+
+thread 'cpu::tests::far_return_16_bit_operand_restores_outer_stack_pointer' (114948) panicked at src/cpu.rs:15760:47:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::far_return_16_bit_outer_immediate_skips_parameters_before_saved_stack_pair stdout ----
+
+thread 'cpu::tests::far_return_16_bit_outer_immediate_skips_parameters_before_saved_stack_pair' (114949) panicked at src/cpu.rs:15659:47:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::far_return_immediate_fetch_fault_preserves_stack_pointer stdout ----
+
+thread 'cpu::tests::far_return_immediate_fetch_fault_preserves_stack_pointer' (114951) panicked at src/cpu.rs:15621:50:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::far_return_non_present_outer_stack_fault_preserves_current_context stdout ----
+
+thread 'cpu::tests::far_return_non_present_outer_stack_fault_preserves_current_context' (114953) panicked at src/cpu.rs:15879:61:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::far_return_non_code_descriptor_fault_precedes_not_present stdout ----
+
+thread 'cpu::tests::far_return_non_code_descriptor_fault_precedes_not_present' (114952) panicked at src/cpu.rs:15601:45:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::far_return_outer_ss_dpl_fault_precedes_not_present stdout ----
+
+thread 'cpu::tests::far_return_outer_ss_dpl_fault_precedes_not_present' (114955) panicked at src/cpu.rs:15827:61:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::far_return_code_dpl_fault_precedes_not_present stdout ----
+
+thread 'cpu::tests::far_return_code_dpl_fault_precedes_not_present' (114950) panicked at src/cpu.rs:15783:61:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::far_return_outer_frame_stack_limit_fault_precedes_return_cs_descriptor_fault stdout ----
+
+thread 'cpu::tests::far_return_outer_frame_stack_limit_fault_precedes_return_cs_descriptor_fault' (114954) panicked at src/cpu.rs:15680:61:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::far_return_rejects_non_code_selector stdout ----
+
+thread 'cpu::tests::far_return_rejects_non_code_selector' (114958) panicked at src/cpu.rs:15345:51:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::far_return_outer_ss_selector_rpl_is_checked_before_descriptor_type stdout ----
+
+thread 'cpu::tests::far_return_outer_ss_selector_rpl_is_checked_before_descriptor_type' (114956) panicked at src/cpu.rs:15805:61:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::far_return_to_outer_privilege_restores_saved_stack_without_adjusting_it stdout ----
+
+thread 'cpu::tests::far_return_to_outer_privilege_restores_saved_stack_without_adjusting_it' (114961) panicked at src/cpu.rs:15729:61:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::far_return_to_outer_conforming_code_uses_return_selector_rpl_as_cpl stdout ----
+
+thread 'cpu::tests::far_return_to_outer_conforming_code_uses_return_selector_rpl_as_cpl' (114960) panicked at src/cpu.rs:15699:61:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::fe_ff_inc_dec_preserve_carry_for_register_and_memory_operands stdout ----
+
+thread 'cpu::tests::fe_ff_inc_dec_preserve_carry_for_register_and_memory_operands' (114962) panicked at src/cpu.rs:18931:65:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x00007000"
+
+---- cpu::tests::far_return_outer_ss_type_fault_precedes_not_present stdout ----
+
+thread 'cpu::tests::far_return_outer_ss_type_fault_precedes_not_present' (114957) panicked at src/cpu.rs:15849:61:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::gdt_accessed_bit_write_fault_preserves_existing_segment_cache stdout ----
+
+thread 'cpu::tests::gdt_accessed_bit_write_fault_preserves_existing_segment_cache' (114967) panicked at src/cpu.rs:14693:9:
+assertion `left == right` failed
+  left: Some(SegmentNotPresent(16))
+ right: Some(PageFault(3))
+
+---- cpu::tests::ff_indirect_call_pushes_return_and_indirect_jmp_changes_eip stdout ----
+
+thread 'cpu::tests::ff_indirect_call_pushes_return_and_indirect_jmp_changes_eip' (114963) panicked at src/cpu.rs:18964:9:
+assertion `left == right` failed
+  left: 4198405
+ right: 4198403
+
+---- cpu::tests::gdt_first_dword_fetch_fault_preserves_existing_segment_cache stdout ----
+
+thread 'cpu::tests::gdt_first_dword_fetch_fault_preserves_existing_segment_cache' (114968) panicked at src/cpu.rs:14650:9:
+assertion `left == right` failed
+  left: 20496
+ right: 20488
+
+---- cpu::tests::far_return_same_level_32_bit_operand_consumes_full_cs_slot stdout ----
+
+thread 'cpu::tests::far_return_same_level_32_bit_operand_consumes_full_cs_slot' (114959) panicked at src/cpu.rs:15636:61:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::guest_callback_frame_uses_active_mapped_stack_and_is_atomic stdout ----
+
+thread 'cpu::tests::guest_callback_frame_uses_active_mapped_stack_and_is_atomic' (114971) panicked at src/cpu.rs:18192:9:
+assertion failed: wrapped_cpu.push_guest_call_frame(&mut mapped,
+        &[0xaaaa_0001, 0xbbbb_0002]).is_err()
+
+---- cpu::tests::idt_task_gate_enters_16_bit_tss_and_pushes_error_code stdout ----
+
+thread 'cpu::tests::idt_task_gate_enters_16_bit_tss_and_pushes_error_code' (114980) panicked at src/cpu.rs:21054:9:
+assertion `left == right` failed
+  left: 48
+ right: 40
+
+---- cpu::tests::incoming_task_data_selector_fault_order_checks_ds_before_es stdout ----
+
+thread 'cpu::tests::incoming_task_data_selector_fault_order_checks_ds_before_es' (114986) panicked at src/cpu.rs:23255:9:
+assertion `left == right` failed
+  left: 16
+ right: 24
+
+---- cpu::tests::gdt_second_dword_fetch_fault_preserves_existing_segment_cache stdout ----
+
+thread 'cpu::tests::gdt_second_dword_fetch_fault_preserves_existing_segment_cache' (114969) panicked at src/cpu.rs:14671:9:
+assertion `left == right` failed
+  left: 24580
+ right: 24576
+
+---- cpu::tests::incoming_ldtr_selector_is_read_before_eip_during_32_bit_task_load stdout ----
+
+thread 'cpu::tests::incoming_ldtr_selector_is_read_before_eip_during_32_bit_task_load' (114983) panicked at src/cpu.rs:23440:9:
+assertion `left == right` failed
+  left: Some(InvalidTss(48))
+ right: Some(PageFault(0))
+
+---- cpu::tests::incoming_tss_field_fault_preserves_earlier_register_loads stdout ----
+
+thread 'cpu::tests::incoming_tss_field_fault_preserves_earlier_register_loads' (114998) panicked at src/cpu.rs:23411:9:
+assertion `left == right` failed
+  left: Some(InvalidTss(48))
+ right: Some(PageFault(0))
+
+---- cpu::tests::incoming_tss_page_fault_occurs_after_switch_commit_in_new_task_context stdout ----
+
+thread 'cpu::tests::incoming_tss_page_fault_occurs_after_switch_commit_in_new_task_context' (114999) panicked at src/cpu.rs:22543:9:
+assertion `left == right` failed
+  left: 8392736
+ right: 8392704
+
+---- cpu::tests::iret16_outer_frame_wraps_sixteen_bit_stack_pointer stdout ----
+
+thread 'cpu::tests::iret16_outer_frame_wraps_sixteen_bit_stack_pointer' (115027) panicked at src/cpu.rs:18364:61:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x8000dffc"
+
+---- cpu::tests::iret_code_dpl_fault_precedes_not_present_for_16_and_32_bit_frames stdout ----
+
+thread 'cpu::tests::iret_code_dpl_fault_precedes_not_present_for_16_and_32_bit_frames' (115029) panicked at src/cpu.rs:15457:50:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::iret16_nonpresent_outer_stack_fault_preserves_current_context stdout ----
+
+thread 'cpu::tests::iret16_nonpresent_outer_stack_fault_preserves_current_context' (115026) panicked at src/cpu.rs:18393:9:
+assertion `left == right` failed
+  left: None
+ right: Some(StackSegment(32))
+
+---- cpu::tests::iret_descriptor_class_fault_precedes_not_present_for_16_and_32_bit_frames stdout ----
+
+thread 'cpu::tests::iret_descriptor_class_fault_precedes_not_present_for_16_and_32_bit_frames' (115030) panicked at src/cpu.rs:15581:69:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::iret_outer_ss_dpl_fault_precedes_not_present_for_16_and_32_bit_frames stdout ----
+
+thread 'cpu::tests::iret_outer_ss_dpl_fault_precedes_not_present_for_16_and_32_bit_frames' (115033) panicked at src/cpu.rs:15362:50:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::iret_from_vm86_mode_fails_closed_without_state_change stdout ----
+
+thread 'cpu::tests::iret_from_vm86_mode_fails_closed_without_state_change' (115032) panicked at src/cpu.rs:19715:9:
+assertion failed: cpu.step_inner_unchecked(&mut mapped,
+            None).unwrap_err().contains("IRET executed in VM86 mode")
+
+---- cpu::tests::iret_outer_ss_validation_precedes_target_ip_limit_fault_for_16_and_32_bit_frames stdout ----
+
+thread 'cpu::tests::iret_outer_ss_validation_precedes_target_ip_limit_fault_for_16_and_32_bit_frames' (115037) panicked at src/cpu.rs:15489:50:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::iret_outer_ss_not_present_raises_np_after_selector_type_and_dpl_checks stdout ----
+
+thread 'cpu::tests::iret_outer_ss_not_present_raises_np_after_selector_type_and_dpl_checks' (115034) panicked at src/cpu.rs:15425:50:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::iret_outer_ss_type_fault_precedes_not_present_for_16_and_32_bit_frames stdout ----
+
+thread 'cpu::tests::iret_outer_ss_type_fault_precedes_not_present_for_16_and_32_bit_frames' (115036) panicked at src/cpu.rs:15552:50:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::iret_outer_ss_selector_rpl_fault_precedes_type_for_16_and_32_bit_frames stdout ----
+
+thread 'cpu::tests::iret_outer_ss_selector_rpl_fault_precedes_type_for_16_and_32_bit_frames' (115035) panicked at src/cpu.rs:15394:50:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::iret_with_nt_set_does_not_masquerade_as_stack_return stdout ----
+
+thread 'cpu::tests::iret_with_nt_set_does_not_masquerade_as_stack_return' (115040) panicked at src/cpu.rs:19804:9:
+assertion failed: cpu.step_inner_unchecked(&mut mapped,
+            None).unwrap_err().contains("unimplemented hardware task return")
+
+---- cpu::tests::iret_to_outer_conforming_code_uses_return_selector_rpl_as_cpl stdout ----
+
+thread 'cpu::tests::iret_to_outer_conforming_code_uses_return_selector_rpl_as_cpl' (115038) panicked at src/cpu.rs:15520:50:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff000"
+
+---- cpu::tests::iret_to_vm86_mode_fails_closed_without_state_change stdout ----
+
+thread 'cpu::tests::iret_to_vm86_mode_fails_closed_without_state_change' (115039) panicked at src/cpu.rs:19736:9:
+assertion failed: cpu.step_inner_unchecked(&mut mapped,
+            None).unwrap_err().contains("IRET to VM86 mode")
+
+---- cpu::tests::lfs_and_lgs_load_offset_and_segment_selector stdout ----
+
+thread 'cpu::tests::lfs_and_lgs_load_offset_and_segment_selector' (115050) panicked at src/cpu.rs:16112:9:
+assertion `left == right` failed
+  left: 0
+ right: 305419896
+
+---- cpu::tests::lfs_and_lgs_load_far_data_pointers stdout ----
+
+thread 'cpu::tests::lfs_and_lgs_load_far_data_pointers' (115049) panicked at src/cpu.rs:18427:42:
+called `Result::unwrap()` on an `Err` value: "guest data read failed: EIP=0x00401000, address=0x7ffee000, width=0x4, ESP=0x7ffff000, EBP=0x00000000, EAX=0x00000000, EBX=0x00000000, ECX=0x00000000, EDX=0x00000000, ESI=0x00000000, EDI=0x00000000: guest range 0x7ffee000+0x4 exceeds mapped image"
+
+---- cpu::tests::lss_interrupt_shadow_defers_pending_external_interrupt stdout ----
+
+thread 'cpu::tests::lss_interrupt_shadow_defers_pending_external_interrupt' (115068) panicked at src/cpu.rs:19108:71:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x00007000"
+
+---- cpu::tests::lss_loads_stack_selector_and_enables_interrupt_shadow stdout ----
+
+thread 'cpu::tests::lss_loads_stack_selector_and_enables_interrupt_shadow' (115070) panicked at src/cpu.rs:18407:42:
+called `Result::unwrap()` on an `Err` value: "guest data read failed: EIP=0x00401000, address=0x7ffee000, width=0x4, ESP=0x7ffff000, EBP=0x00000000, EAX=0xdeadbeef, EBX=0x00000000, ECX=0x00000000, EDX=0x00000000, ESI=0x00000000, EDI=0x00000000: guest range 0x7ffee000+0x4 exceeds mapped image"
+
+---- cpu::tests::mixed_width_incoming_16_bit_tss_page_fault_follows_outgoing_save stdout ----
+
+thread 'cpu::tests::mixed_width_incoming_16_bit_tss_page_fault_follows_outgoing_save' (115078) panicked at src/cpu.rs:24035:9:
+assertion `left == right` failed
+  left: Some(GeneralProtection(48))
+ right: Some(PageFault(0))
+
+---- cpu::tests::lss_nonpresent_stack_selector_faults_before_destination_commit stdout ----
+
+thread 'cpu::tests::lss_nonpresent_stack_selector_faults_before_destination_commit' (115071) panicked at src/cpu.rs:18448:9:
+assertion `left == right` failed
+  left: None
+ right: Some(StackSegment(16))
+
+---- cpu::tests::mov_ss_interrupt_shadow_allows_following_instruction stdout ----
+
+thread 'cpu::tests::mov_ss_interrupt_shadow_allows_following_instruction' (115091) panicked at src/cpu.rs:19145:9:
+assertion `left == right` failed
+  left: 0
+ right: 1
+
+---- cpu::tests::modrm_memory_reads_and_writes_use_segment_cache_limits stdout ----
+
+thread 'cpu::tests::modrm_memory_reads_and_writes_use_segment_cache_limits' (115080) panicked at src/cpu.rs:14629:9:
+assertion failed: error.contains("segment limit violation")
+
+---- cpu::tests::mov_from_and_to_control_registers_round_trip_cr0_cr2_cr3_cr4 stdout ----
+
+thread 'cpu::tests::mov_from_and_to_control_registers_round_trip_cr0_cr2_cr3_cr4' (115090) panicked at src/cpu.rs:16593:9:
+assertion `left == right` failed
+  left: 0
+ right: 305418240
+
+---- cpu::tests::near_ret_defers_target_page_fault_until_after_return_state_commits stdout ----
+
+thread 'cpu::tests::near_ret_defers_target_page_fault_until_after_return_state_commits' (115106) panicked at src/cpu.rs:15221:46:
+called `Result::unwrap()` on an `Err` value: "triple fault while delivering #DF at 0x00401000: IDT vector 0x08 exceeds IDTR limit (#GP); prior fault: IDT vector 0x0e exceeds IDTR limit (#GP)"
+
+---- cpu::tests::nested_task_iret_restores_backlink_task_and_clears_abandoned_busy_nt stdout ----
+
+thread 'cpu::tests::nested_task_iret_restores_backlink_task_and_clears_abandoned_busy_nt' (115107) panicked at src/cpu.rs:20012:42:
+called `Result::unwrap()` on an `Err` value: "triple fault while delivering #DF at 0x00401001: IDT vector 0x08 exceeds IDTR limit (#GP); prior fault: IDT vector 0x0d exceeds IDTR limit (#GP)"
+
+---- cpu::tests::operand_override_near_call_and_ret_use_cs_relative_ip_words stdout ----
+
+thread 'cpu::tests::operand_override_near_call_and_ret_use_cs_relative_ip_words' (115116) panicked at src/cpu.rs:14400:9:
+assertion `left == right` failed
+  left: 4101
+ right: 4198405
+
+---- cpu::tests::operand_override_selects_16_bit_f7_test_not_neg_mul_and_div stdout ----
+
+thread 'cpu::tests::operand_override_selects_16_bit_f7_test_not_neg_mul_and_div' (115118) panicked at src/cpu.rs:13169:9:
+assertion `left == right` failed
+  left: 2863267856
+ right: 2863267852
+
+---- cpu::tests::operand_override_selects_16_bit_pushf_popf_and_preserves_upper_eflags stdout ----
+
+thread 'cpu::tests::operand_override_selects_16_bit_pushf_popf_and_preserves_upper_eflags' (115126) panicked at src/cpu.rs:12993:44:
+called `Result::unwrap()` on an `Err` value: "guest address 0x00001002 is below image base"
+
+---- cpu::tests::operand_override_selects_16_bit_register_memory_alu_forms stdout ----
+
+thread 'cpu::tests::operand_override_selects_16_bit_register_memory_alu_forms' (115127) panicked at src/cpu.rs:13301:9:
+assertion `left != right` failed
+  left: 0
+ right: 0
+
+---- cpu::tests::operand_override_selects_16_bit_two_operand_imul stdout ----
+
+thread 'cpu::tests::operand_override_selects_16_bit_two_operand_imul' (115129) panicked at src/cpu.rs:13132:9:
+assertion `left == right` failed
+  left: 3149606912
+ right: 3149611008
+
+---- cpu::tests::not_present_data_segment_fault_enters_np_idt_gate stdout ----
+
+thread 'cpu::tests::not_present_data_segment_fault_enters_np_idt_gate' (115109) panicked at src/cpu.rs:19351:9:
+assertion `left == right` failed
+  left: 2147479536
+ right: 2147479540
+
+---- cpu::tests::operand_override_word_divide_by_zero_is_reported_without_host_panic stdout ----
+
+thread 'cpu::tests::operand_override_word_divide_by_zero_is_reported_without_host_panic' (115131) panicked at src/cpu.rs:13214:9:
+assertion failed: error.contains("divide error")
+
+---- cpu::tests::operand_override_word_divide_reports_unsigned_and_signed_quotient_overflow stdout ----
+
+thread 'cpu::tests::operand_override_word_divide_reports_unsigned_and_signed_quotient_overflow' (115132) panicked at src/cpu.rs:13230:9:
+assertion failed: unsigned_error.contains("divide overflow")
+
+---- cpu::tests::outgoing_tss_partial_save_fault_keeps_earlier_dynamic_fields_only stdout ----
+
+thread 'cpu::tests::outgoing_tss_partial_save_fault_keeps_earlier_dynamic_fields_only' (115138) panicked at src/cpu.rs:22831:9:
+assertion `left == right` failed
+  left: 1717986918
+ right: 1431655765
+
+---- cpu::tests::paging_translation_is_used_for_non_identity_instruction_fetch stdout ----
+
+thread 'cpu::tests::paging_translation_is_used_for_non_identity_instruction_fetch' (115143) panicked at src/cpu.rs:16863:9:
+assertion `left == right` failed
+  left: 0
+ right: 144
+
+---- cpu::tests::page_fault_during_contributory_gp_delivery_enters_double_fault_gate stdout ----
+
+thread 'cpu::tests::page_fault_during_contributory_gp_delivery_enters_double_fault_gate' (115139) panicked at src/cpu.rs:19946:9:
+assertion `left == right` failed
+  left: 32736
+ right: 32740
+
+---- cpu::tests::popad_and_ret_imm_use_segment_checked_stack_reads stdout ----
+
+thread 'cpu::tests::popad_and_ret_imm_use_segment_checked_stack_reads' (115145) panicked at src/cpu.rs:15173:9:
+assertion failed: error.contains("segment limit violation")
+
+---- cpu::tests::operand_override_near_jcc_uses_16_bit_ip_wrap_with_cs_base stdout ----
+
+thread 'cpu::tests::operand_override_near_jcc_uses_16_bit_ip_wrap_with_cs_base' (115117) panicked at src/cpu.rs:14421:9:
+assertion `left == right` failed
+  left: 4102
+ right: 4198406
+
+---- cpu::tests::privilege_transition_stack_limit_fault_precedes_invalid_target_eip stdout ----
+
+thread 'cpu::tests::privilege_transition_stack_limit_fault_precedes_invalid_target_eip' (115150) panicked at src/cpu.rs:19565:9:
+assertion `left == right` failed
+  left: Some(StackSegment(0))
+ right: Some(StackSegment(16))
+
+---- cpu::tests::privilege_transition_interrupt_frame_page_fault_preserves_old_context stdout ----
+
+thread 'cpu::tests::privilege_transition_interrupt_frame_page_fault_preserves_old_context' (115149) panicked at src/cpu.rs:17843:9:
+assertion `left == right` failed
+  left: Some(PageFault(2))
+ right: Some(PageFault(0))
+
+---- cpu::tests::protected_mode_16_bit_interrupt_gate_builds_16_bit_frame_and_iret_returns stdout ----
+
+thread 'cpu::tests::protected_mode_16_bit_interrupt_gate_builds_16_bit_frame_and_iret_returns' (115153) panicked at src/cpu.rs:17548:9:
+assertion `left == right` failed
+  left: 4097
+ right: 4198401
+
+---- cpu::tests::privileged_mov_cr_at_cpl3_enters_general_protection_handler stdout ----
+
+thread 'cpu::tests::privileged_mov_cr_at_cpl3_enters_general_protection_handler' (115151) panicked at src/cpu.rs:16443:9:
+assertion `left == right` failed
+  left: 2
+ right: 0
+
+---- cpu::tests::privilege_transition_16_bit_interrupt_frame_wrap_fault_preserves_old_context stdout ----
+
+thread 'cpu::tests::privilege_transition_16_bit_interrupt_frame_wrap_fault_preserves_old_context' (115147) panicked at src/cpu.rs:17654:9:
+assertion `left == right` failed
+  left: Some(PageFault(2))
+ right: Some(PageFault(0))
+
+---- cpu::tests::push_and_pop16_obey_ss_segment_limit stdout ----
+
+thread 'cpu::tests::push_and_pop16_obey_ss_segment_limit' (115162) panicked at src/cpu.rs:14780:9:
+assertion failed: error.contains("segment limit violation")
+
+---- cpu::tests::ring3_16_bit_interrupt_gate_switches_tss_stack_and_writes_word_frame stdout ----
+
+thread 'cpu::tests::ring3_16_bit_interrupt_gate_switches_tss_stack_and_writes_word_frame' (115187) panicked at src/cpu.rs:17919:80:
+called `Result::unwrap()` on an `Err` value: "software INT 0x03 violates gate DPL (#GP)"
+
+---- cpu::tests::ret_imm16_validates_return_ip_before_applying_immediate_stack_adjustment stdout ----
+
+thread 'cpu::tests::ret_imm16_validates_return_ip_before_applying_immediate_stack_adjustment' (115186) panicked at src/cpu.rs:15195:9:
+assertion failed: error.contains("segment limit violation")
+
+---- cpu::tests::ret16_target_uses_cs_cache_limit_and_base stdout ----
+
+thread 'cpu::tests::ret16_target_uses_cs_cache_limit_and_base' (115185) panicked at src/cpu.rs:15243:9:
+assertion failed: error.contains("segment limit violation")
+
+---- cpu::tests::same_privilege_16_bit_interrupt_frame_wrap_fault_preflights_both_regions stdout ----
+
+thread 'cpu::tests::same_privilege_16_bit_interrupt_frame_wrap_fault_preflights_both_regions' (115198) panicked at src/cpu.rs:17737:9:
+assertion `left == right` failed
+  left: Some(PageFault(2))
+ right: Some(PageFault(0))
+
+---- cpu::tests::same_privilege_16_bit_interrupt_frame_wraps_stack_pointer_and_frame_bytes stdout ----
+
+thread 'cpu::tests::same_privilege_16_bit_interrupt_frame_wraps_stack_pointer_and_frame_bytes' (115199) panicked at src/cpu.rs:17670:79:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x00003008"
+
+---- cpu::tests::same_privilege_interrupt_frame_page_fault_preflights_cross_page_write stdout ----
+
+thread 'cpu::tests::same_privilege_interrupt_frame_page_fault_preflights_cross_page_write' (115200) panicked at src/cpu.rs:17786:9:
+assertion `left == right` failed
+  left: Some(PageFault(2))
+ right: Some(PageFault(0))
+
+---- cpu::tests::segment_override_selects_es_cache_for_modrm_access stdout ----
+
+thread 'cpu::tests::segment_override_selects_es_cache_for_modrm_access' (115211) panicked at src/cpu.rs:15254:9:
+assertion failed: error.contains("segment limit violation")
+
+---- cpu::tests::second_dword_of_ldt_target_descriptor_fetch_fault_escalates_to_double_fault stdout ----
+
+thread 'cpu::tests::second_dword_of_ldt_target_descriptor_fetch_fault_escalates_to_double_fault' (115203) panicked at src/cpu.rs:24299:42:
+called `Result::unwrap()` on an `Err` value: "triple fault while delivering #DF at 0x00004000: IDT vector 0x08 conforming code DPL exceeds CPL (#GP); prior fault: guest linear page fault at 0x00006000 (error 0x0, #PF)"
+
+---- cpu::tests::software_interrupt_dpl_fault_precedes_not_present_interrupt_gate stdout ----
+
+thread 'cpu::tests::software_interrupt_dpl_fault_precedes_not_present_interrupt_gate' (115221) panicked at src/cpu.rs:19647:63:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff100"
+
+---- cpu::tests::selector_table_limit_violations_raise_typed_gp stdout ----
+
+thread 'cpu::tests::selector_table_limit_violations_raise_typed_gp' (115212) panicked at src/cpu.rs:19333:9:
+assertion `left == right` failed
+  left: 2147479552
+ right: 2147479532
+
+---- cpu::tests::shld_shrd_cover_16_and_32_bit_immediate_and_cl_counts stdout ----
+
+thread 'cpu::tests::shld_shrd_cover_16_and_32_bit_immediate_and_cl_counts' (115217) panicked at src/cpu.rs:14838:9:
+assertion `left == right` failed
+  left: 591751040
+ right: 591751048
+
+---- cpu::tests::software_interrupt_rejects_gate_dpl_violation stdout ----
+
+thread 'cpu::tests::software_interrupt_rejects_gate_dpl_violation' (115222) panicked at src/cpu.rs:19686:63:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff100"
+
+---- cpu::tests::software_interrupt_task_gate_dpl_fault_precedes_not_present_and_null_target stdout ----
+
+thread 'cpu::tests::software_interrupt_task_gate_dpl_fault_precedes_not_present_and_null_target' (115226) panicked at src/cpu.rs:19667:63:
+called `Result::unwrap()` on an `Err` value: "guest write is not permitted at 0x7ffff100"
+
+---- cpu::tests::stops_at_first_unsupported_instruction_without_advancing_eip stdout ----
+
+thread 'cpu::tests::stops_at_first_unsupported_instruction_without_advancing_eip' (115232) panicked at src/cpu.rs:14043:37:
+called `Result::unwrap()` on an `Err` value: "guest data read failed: EIP=0x00401003, address=0x00000000, width=0x1, ESP=0x7fffeffc, EBP=0x00000000, EAX=0x00000000, EBX=0x00000000, ECX=0x00000000, EDX=0x00000000, ESI=0x00000000, EDI=0x00000000: guest address 0x00000000 is below image base"
+
+---- cpu::tests::str_stores_task_register_selector stdout ----
+
+thread 'cpu::tests::str_stores_task_register_selector' (115236) panicked at src/cpu.rs:16246:9:
+assertion `left == right` failed
+  left: 0
+ right: 40
+
+---- cpu::tests::task_gate_16_bit_error_code_push_page_fault_keeps_incoming_task_active stdout ----
+
+thread 'cpu::tests::task_gate_16_bit_error_code_push_page_fault_keeps_incoming_task_active' (115240) panicked at src/cpu.rs:21180:9:
+assertion `left == right` failed
+  left: Some(PageFault(2))
+ right: Some(PageFault(0))
+
+---- cpu::tests::task_gate_32_bit_error_code_push_page_fault_keeps_incoming_task_active stdout ----
+
+thread 'cpu::tests::task_gate_32_bit_error_code_push_page_fault_keeps_incoming_task_active' (115241) panicked at src/cpu.rs:21117:9:
+assertion `left == right` failed
+  left: Some(PageFault(2))
+ right: Some(PageFault(0))
+
+---- cpu::tests::task_state_write_preflights_all_pages_before_mutating_first_page stdout ----
+
+thread 'cpu::tests::task_state_write_preflights_all_pages_before_mutating_first_page' (115246) panicked at src/cpu.rs:22985:9:
+assertion `left == right` failed
+  left: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90]
+ right: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+---- cpu::tests::task_switch_from_16_bit_to_32_bit_tss_saves_16_bit_dynamic_state stdout ----
+
+thread 'cpu::tests::task_switch_from_16_bit_to_32_bit_tss_saves_16_bit_dynamic_state' (115252) panicked at src/cpu.rs:22340:9:
+assertion `left == right` failed
+  left: [0, 0]
+ right: [165, 165]
+
+---- cpu::tests::task_switch_metadata_commit_saves_old_task_and_installs_new_tr_and_ts stdout ----
+
+thread 'cpu::tests::task_switch_metadata_commit_saves_old_task_and_installs_new_tr_and_ts' (115253) panicked at src/cpu.rs:21907:9:
+assertion `left == right` failed
+  left: [0, 0]
+ right: [165, 165]
+
+---- cpu::tests::tss_privilege_stack_reads_esp0_ss0_and_checks_limit stdout ----
+
+thread 'cpu::tests::tss_privilege_stack_reads_esp0_ss0_and_checks_limit' (115267) panicked at src/cpu.rs:23535:57:
+called `Result::unwrap_err()` on an `Ok` value: (1879064576, 32)
+
+---- cpu::tests::ud2_enters_invalid_opcode_handler_with_restart_eip stdout ----
+
+thread 'cpu::tests::ud2_enters_invalid_opcode_handler_with_restart_eip' (115270) panicked at src/cpu.rs:16424:9:
+assertion `left == right` failed
+  left: 2
+ right: 4198400
+
+---- cpu::tests::unsupported_segment_override_is_not_silently_ignored stdout ----
+
+thread 'cpu::tests::unsupported_segment_override_is_not_silently_ignored' (115271) panicked at src/cpu.rs:15163:9:
+assertion failed: error.contains("segment override")
+
+---- cpu::tests::unsupported_x87_encoding_propagates_typed_invalid_opcode stdout ----
+
+thread 'cpu::tests::unsupported_x87_encoding_propagates_typed_invalid_opcode' (115272) panicked at src/cpu.rs:18711:9:
+assertion `left == right` failed
+  left: None
+ right: Some(InvalidOpcode)
+
+---- cpu::tests::vm86_32_bit_far_call_loads_eip_without_protected_limit_check stdout ----
+
+thread 'cpu::tests::vm86_32_bit_far_call_loads_eip_without_protected_limit_check' (115279) panicked at src/cpu.rs:20392:42:
+called `Result::unwrap()` on an `Err` value: "guest data read failed: EIP=0x00010000, address=0x00000000, width=0x1, ESP=0x000000f8, EBP=0x00000000, EAX=0x00000000, EBX=0x00000000, ECX=0x00000000, EDX=0x00000000, ESI=0x00000000, EDI=0x00000000: guest address 0x00000000 is below image base"
+
+---- cpu::tests::vm86_extended_interrupt_frames_preflight_all_bytes_before_state_commit stdout ----
+
+thread 'cpu::tests::vm86_extended_interrupt_frames_preflight_all_bytes_before_state_commit' (115284) panicked at src/cpu.rs:17301:13:
+assertion `left == right` failed
+  left: Some(PageFault(2))
+ right: Some(PageFault(0))
+
+---- cpu::tests::vm86_far_return_second_slot_page_fault_preserves_original_esp stdout ----
+
+thread 'cpu::tests::vm86_far_return_second_slot_page_fault_preserves_original_esp' (115287) panicked at src/cpu.rs:20702:9:
+assertion `left == right` failed
+  left: None
+ right: Some(PageFault(0))
+
+---- cpu::tests::vm86_popf_below_iopl_three_faults_without_popping_stack stdout ----
+
+thread 'cpu::tests::vm86_popf_below_iopl_three_faults_without_popping_stack' (115294) panicked at src/cpu.rs:17014:9:
+assertion `left == right` failed
+  left: None
+ right: Some(GeneralProtection(0))
+
+---- cpu::tests::vm86_pushfd_hides_vm_and_popfd_preserves_vm_and_iopl stdout ----
+
+thread 'cpu::tests::vm86_pushfd_hides_vm_and_popfd_preserves_vm_and_iopl' (115295) panicked at src/cpu.rs:16990:44:
+called `Result::unwrap()` on an `Err` value: "guest address 0x00010000 is below image base"
+
+---- cpu::tests::word_dword_port_io_and_port_number_wrap_are_little_endian stdout ----
+
+thread 'cpu::tests::word_dword_port_io_and_port_number_wrap_are_little_endian' (115300) panicked at src/cpu.rs:20284:9:
+assertion `left == right` failed
+  left: 0
+ right: 22136
+
+---- cpu::tests::vm86_far_jump_immediate_loads_real_mode_segment_cache stdout ----
+
+thread 'cpu::tests::vm86_far_jump_immediate_loads_real_mode_segment_cache' (115286) panicked at src/cpu.rs:20433:54:
+called `Result::unwrap()` on an `Err` value: "guest stack region base and size must be 4 KiB aligned"
+
+---- cpu::tests::x87_fucompp_compares_and_pops_two_registers stdout ----
+
+thread 'cpu::tests::x87_fucompp_compares_and_pops_two_registers' (115326) panicked at src/cpu.rs:14355:9:
+assertion `left == right` failed
+  left: 0
+ right: 2
+
+---- cpu::tests::x87_nm_fault_enters_idt_handler_and_preserves_restart_eip stdout ----
+
+thread 'cpu::tests::x87_nm_fault_enters_idt_handler_and_preserves_restart_eip' (115330) panicked at src/cpu.rs:16466:9:
+assertion `left == right` failed
+  left: 2
+ right: 4198400
+
+
+failures:
+    cpu::tests::address_size_override_decodes_16_bit_bx_si_and_bp_forms
+    cpu::tests::address_size_override_direct_disp16_uses_ds_not_ss
+    cpu::tests::benign_exception_delivery_fault_replaces_original_with_second_exception
+    cpu::tests::bit_test_immediate_group_supports_16_bit_operands
+    cpu::tests::bit_test_memory_register_index_adjusts_word_address
+    cpu::tests::bound_checks_signed_16_and_32_bit_ranges_and_raises_br
+    cpu::tests::bound_register_operand_and_arpl_real_mode_raise_invalid_opcode
+    cpu::tests::branch_target_page_fault_occurs_after_eip_commits_to_target
+    cpu::tests::code_segment_default_size_controls_operand_and_address_overrides
+    cpu::tests::cross_page_guest_write_preflights_all_translations_before_mutation
+    cpu::tests::current_task_save_writes_architectural_state_and_preserves_reserved_bytes
+    cpu::tests::divide_error_is_delivered_through_vector_zero_gate
+    cpu::tests::ebp_based_modrm_defaults_to_ss_segment
+    cpu::tests::eh_prolog_rejects_guest_stack_boundary_without_mutation
+    cpu::tests::eh_prolog_tail_jump_builds_same_seh_frame_and_returns_to_thunk_caller
+    cpu::tests::enter_leave_support_16_and_32_bit_frames_and_nesting
+    cpu::tests::far_jmp_and_call_load_validated_code_segment
+    cpu::tests::far_return_16_bit_operand_restores_outer_stack_pointer
+    cpu::tests::far_return_16_bit_outer_immediate_skips_parameters_before_saved_stack_pair
+    cpu::tests::far_return_code_dpl_fault_precedes_not_present
+    cpu::tests::far_return_immediate_fetch_fault_preserves_stack_pointer
+    cpu::tests::far_return_non_code_descriptor_fault_precedes_not_present
+    cpu::tests::far_return_non_present_outer_stack_fault_preserves_current_context
+    cpu::tests::far_return_outer_frame_stack_limit_fault_precedes_return_cs_descriptor_fault
+    cpu::tests::far_return_outer_ss_dpl_fault_precedes_not_present
+    cpu::tests::far_return_outer_ss_selector_rpl_is_checked_before_descriptor_type
+    cpu::tests::far_return_outer_ss_type_fault_precedes_not_present
+    cpu::tests::far_return_rejects_non_code_selector
+    cpu::tests::far_return_same_level_32_bit_operand_consumes_full_cs_slot
+    cpu::tests::far_return_to_outer_conforming_code_uses_return_selector_rpl_as_cpl
+    cpu::tests::far_return_to_outer_privilege_restores_saved_stack_without_adjusting_it
+    cpu::tests::fe_ff_inc_dec_preserve_carry_for_register_and_memory_operands
+    cpu::tests::ff_indirect_call_pushes_return_and_indirect_jmp_changes_eip
+    cpu::tests::gdt_accessed_bit_write_fault_preserves_existing_segment_cache
+    cpu::tests::gdt_first_dword_fetch_fault_preserves_existing_segment_cache
+    cpu::tests::gdt_second_dword_fetch_fault_preserves_existing_segment_cache
+    cpu::tests::guest_callback_frame_uses_active_mapped_stack_and_is_atomic
+    cpu::tests::idt_task_gate_enters_16_bit_tss_and_pushes_error_code
+    cpu::tests::incoming_ldtr_selector_is_read_before_eip_during_32_bit_task_load
+    cpu::tests::incoming_task_data_selector_fault_order_checks_ds_before_es
+    cpu::tests::incoming_tss_field_fault_preserves_earlier_register_loads
+    cpu::tests::incoming_tss_page_fault_occurs_after_switch_commit_in_new_task_context
+    cpu::tests::iret16_nonpresent_outer_stack_fault_preserves_current_context
+    cpu::tests::iret16_outer_frame_wraps_sixteen_bit_stack_pointer
+    cpu::tests::iret_code_dpl_fault_precedes_not_present_for_16_and_32_bit_frames
+    cpu::tests::iret_descriptor_class_fault_precedes_not_present_for_16_and_32_bit_frames
+    cpu::tests::iret_from_vm86_mode_fails_closed_without_state_change
+    cpu::tests::iret_outer_ss_dpl_fault_precedes_not_present_for_16_and_32_bit_frames
+    cpu::tests::iret_outer_ss_not_present_raises_np_after_selector_type_and_dpl_checks
+    cpu::tests::iret_outer_ss_selector_rpl_fault_precedes_type_for_16_and_32_bit_frames
+    cpu::tests::iret_outer_ss_type_fault_precedes_not_present_for_16_and_32_bit_frames
+    cpu::tests::iret_outer_ss_validation_precedes_target_ip_limit_fault_for_16_and_32_bit_frames
+    cpu::tests::iret_to_outer_conforming_code_uses_return_selector_rpl_as_cpl
+    cpu::tests::iret_to_vm86_mode_fails_closed_without_state_change
+    cpu::tests::iret_with_nt_set_does_not_masquerade_as_stack_return
+    cpu::tests::lfs_and_lgs_load_far_data_pointers
+    cpu::tests::lfs_and_lgs_load_offset_and_segment_selector
+    cpu::tests::lss_interrupt_shadow_defers_pending_external_interrupt
+    cpu::tests::lss_loads_stack_selector_and_enables_interrupt_shadow
+    cpu::tests::lss_nonpresent_stack_selector_faults_before_destination_commit
+    cpu::tests::mixed_width_incoming_16_bit_tss_page_fault_follows_outgoing_save
+    cpu::tests::modrm_memory_reads_and_writes_use_segment_cache_limits
+    cpu::tests::mov_from_and_to_control_registers_round_trip_cr0_cr2_cr3_cr4
+    cpu::tests::mov_ss_interrupt_shadow_allows_following_instruction
+    cpu::tests::near_ret_defers_target_page_fault_until_after_return_state_commits
+    cpu::tests::nested_task_iret_restores_backlink_task_and_clears_abandoned_busy_nt
+    cpu::tests::not_present_data_segment_fault_enters_np_idt_gate
+    cpu::tests::operand_override_near_call_and_ret_use_cs_relative_ip_words
+    cpu::tests::operand_override_near_jcc_uses_16_bit_ip_wrap_with_cs_base
+    cpu::tests::operand_override_selects_16_bit_f7_test_not_neg_mul_and_div
+    cpu::tests::operand_override_selects_16_bit_pushf_popf_and_preserves_upper_eflags
+    cpu::tests::operand_override_selects_16_bit_register_memory_alu_forms
+    cpu::tests::operand_override_selects_16_bit_two_operand_imul
+    cpu::tests::operand_override_word_divide_by_zero_is_reported_without_host_panic
+    cpu::tests::operand_override_word_divide_reports_unsigned_and_signed_quotient_overflow
+    cpu::tests::outgoing_tss_partial_save_fault_keeps_earlier_dynamic_fields_only
+    cpu::tests::page_fault_during_contributory_gp_delivery_enters_double_fault_gate
+    cpu::tests::paging_translation_is_used_for_non_identity_instruction_fetch
+    cpu::tests::popad_and_ret_imm_use_segment_checked_stack_reads
+    cpu::tests::privilege_transition_16_bit_interrupt_frame_wrap_fault_preserves_old_context
+    cpu::tests::privilege_transition_interrupt_frame_page_fault_preserves_old_context
+    cpu::tests::privilege_transition_stack_limit_fault_precedes_invalid_target_eip
+    cpu::tests::privileged_mov_cr_at_cpl3_enters_general_protection_handler
+    cpu::tests::protected_mode_16_bit_interrupt_gate_builds_16_bit_frame_and_iret_returns
+    cpu::tests::push_and_pop16_obey_ss_segment_limit
+    cpu::tests::ret16_target_uses_cs_cache_limit_and_base
+    cpu::tests::ret_imm16_validates_return_ip_before_applying_immediate_stack_adjustment
+    cpu::tests::ring3_16_bit_interrupt_gate_switches_tss_stack_and_writes_word_frame
+    cpu::tests::same_privilege_16_bit_interrupt_frame_wrap_fault_preflights_both_regions
+    cpu::tests::same_privilege_16_bit_interrupt_frame_wraps_stack_pointer_and_frame_bytes
+    cpu::tests::same_privilege_interrupt_frame_page_fault_preflights_cross_page_write
+    cpu::tests::second_dword_of_ldt_target_descriptor_fetch_fault_escalates_to_double_fault
+    cpu::tests::segment_override_selects_es_cache_for_modrm_access
+    cpu::tests::selector_table_limit_violations_raise_typed_gp
+    cpu::tests::shld_shrd_cover_16_and_32_bit_immediate_and_cl_counts
+    cpu::tests::software_interrupt_dpl_fault_precedes_not_present_interrupt_gate
+    cpu::tests::software_interrupt_rejects_gate_dpl_violation
+    cpu::tests::software_interrupt_task_gate_dpl_fault_precedes_not_present_and_null_target
+    cpu::tests::stops_at_first_unsupported_instruction_without_advancing_eip
+    cpu::tests::str_stores_task_register_selector
+    cpu::tests::task_gate_16_bit_error_code_push_page_fault_keeps_incoming_task_active
+    cpu::tests::task_gate_32_bit_error_code_push_page_fault_keeps_incoming_task_active
+    cpu::tests::task_state_write_preflights_all_pages_before_mutating_first_page
+    cpu::tests::task_switch_from_16_bit_to_32_bit_tss_saves_16_bit_dynamic_state
+    cpu::tests::task_switch_metadata_commit_saves_old_task_and_installs_new_tr_and_ts
+    cpu::tests::tss_privilege_stack_reads_esp0_ss0_and_checks_limit
+    cpu::tests::ud2_enters_invalid_opcode_handler_with_restart_eip
+    cpu::tests::unsupported_segment_override_is_not_silently_ignored
+    cpu::tests::unsupported_x87_encoding_propagates_typed_invalid_opcode
+    cpu::tests::vm86_32_bit_far_call_loads_eip_without_protected_limit_check
+    cpu::tests::vm86_extended_interrupt_frames_preflight_all_bytes_before_state_commit
+    cpu::tests::vm86_far_jump_immediate_loads_real_mode_segment_cache
+    cpu::tests::vm86_far_return_second_slot_page_fault_preserves_original_esp
+    cpu::tests::vm86_popf_below_iopl_three_faults_without_popping_stack
+    cpu::tests::vm86_pushfd_hides_vm_and_popfd_preserves_vm_and_iopl
+    cpu::tests::word_dword_port_io_and_port_number_wrap_are_little_endian
+    cpu::tests::x87_fucompp_compares_and_pops_two_registers
+    cpu::tests::x87_nm_fault_enters_idt_handler_and_preserves_restart_eip
+
+test result: FAILED. 513 passed; 118 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+error: test failed, to rerun pass `--bin recoil-runtime`
