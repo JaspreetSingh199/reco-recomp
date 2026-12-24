@@ -457,3 +457,23 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 ### Readiness status
 - Phase C is **not yet declared ready for testing**. Source-level review has found and corrected multiple architectural mismatches, but the independent audit is still open and all changes since the last test run are uncompiled/unverified.
 - Continue source review only. Do not run Cargo fmt/test/build, runtime probes or CI until the user authorizes the implementation freeze/testing phase.
+
+
+## 2026-12-24 — Independent 80386 audit: 16-bit TSS compatibility pass
+
+- Rechecked the 16-bit task-state path against the Intel 80386 Programmer's Reference Manual's 286-format TSS layout and the compatibility notes for 16-bit TSS operation.
+- Confirmed the implemented 44-byte layout and offsets: backlink 0; privilege stacks 2..0x0d; IP 0x0e; FLAGS 0x10; AX/CX/DX/BX/SP/BP/SI/DI 0x12..0x20; ES/CS/SS/DS 0x22..0x28; LDTR 0x2a. The minimum inclusive limit 0x2b is consistent with this format.
+- Confirmed the compatibility boundaries: a 16-bit TSS has no CR3/PDBR field, no FS/GS fields, and no I/O-map base. The current path keeps the existing page-directory context, invalidates FS/GS, and does not synthesize an I/O map from a 16-bit TSS.
+- Confirmed that saving to a 16-bit TSS stores only the low 16 bits of EIP, EFLAGS and each general-purpose register; upper EIP/EFLAGS bits are lost and upper GPR halves are not maintained. The outgoing save path writes the corresponding 16-bit fields and leaves backlink/privilege-stack fields untouched.
+- **Still unresolved:** the incoming path currently fills each GPR's upper half with 0xffff. Intel's compatibility wording says those halves are modified/not maintained, but this pass did not establish a sufficiently precise 80386-specific deterministic value to justify treating 0xffff as architecturally guaranteed. Keep this as an explicit hardware-compatibility question; do not claim it is proven by the 16-bit TSS layout alone.
+- No source change was made in this pass because no independently verified correction was established. No Cargo fmt/test/build, runtime probe, differential verification or CI was run.
+
+### Updated remaining audit priorities
+
+1. Interrupt/trap gate target-EIP versus stack-limit precedence remains the immediate source-level target. Current code checks target CS:EIP before the branch-specific stack-limit checks. Any correction must preserve the rule that destination stack writes/page effects do not become visible before target-IP validation.
+2. Resolve 16-bit TSS upper-GPR-half behaviour against primary 80386 documentation or hardware evidence; current 0xffff fill is deterministic emulator policy, not yet proven architectural behaviour.
+3. Finish incoming TSS selector validation/error-class ordering and task-gate simultaneous-invalid-condition cases.
+4. Reconcile incoming TSS/LDT page-fault context with staged CR3 loading and task-switch ordering.
+5. Final pass over exception return EIP, EXT/IDT error-code bits, privilege/VM86 stack frames, and triple-fault handling.
+
+- Phase C remains **not ready for testing**. This was a source/documentation audit only; the implementation and all outstanding regressions remain uncompiled and unverified.
