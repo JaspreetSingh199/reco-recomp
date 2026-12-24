@@ -256,7 +256,7 @@ Work from the existing implementation; do not rewrite the exception subsystem wh
 - The LDT selector's low descriptor dword is readable at 0x5ffc; the high dword faults at 0x6000 on an absent page.
 - Expected #PF(0), CR2=0x6000, and the pre-existing DS hidden cache remains unchanged.
 - This complements the existing LDT first-dword fault and generic GDT second-dword fault coverage.
-- Commit: pending in this continuation.
+- Commit: `17339384695533685e7a93e904628035c7d91898` (`test: cover LDT descriptor high-dword page fault [skip ci]`).
 - No formatting, Cargo tests, build, CI, differential runner or retail probe was run. The new regression is uncompiled and unverified.
 - C remains open: descriptor access/write cases across selector-load families, task-gate end-to-end fault ordering, frame read/write boundaries, VM86 fault cases and independent 80386 review. D remains open as previously documented.
 
@@ -266,5 +266,7 @@ Work from the existing implementation; do not rewrite the exception subsystem wh
 - The LDT descriptor read succeeds from a supervisor read-only page; with CR0.WP set, the accessed-bit write faults with #PF(3) at 0x500d.
 - The test asserts the DS hidden cache and original descriptor access byte remain unchanged.
 - Complements the existing GDT accessed-bit write-fault regression.
-- Commit: pending in this continuation.
+- Commit: `6321afbab2c67a3faf19eabf212a688828e23093` (`test: cover LDT accessed-bit write fault [skip ci]`).
 - No formatting, Cargo tests, build, CI, differential runner or retail probe was run. The regression is uncompiled and unverified.
+
+- Branch HEAD after these two source-only regressions: `6321afbab2c67a3faf19eabf212a688828e23093`.
