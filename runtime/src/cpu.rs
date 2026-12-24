@@ -3722,7 +3722,14 @@ impl Cpu {
     /// VM86 uses a 16-bit IP and therefore wraps at 0xffff.
     fn advance_code_offset(&self, offset: u32, amount: u32) -> Result<u32, String> {
         if self.state.eflags & (1 << 17) != 0 {
-            Ok(u32::from((offset as u16).wrapping_add(amount as u16)))
+            if amount == 0 {
+                // Preserve the transferred EIP for the first-byte segment
+                // check. Truncating here would turn an out-of-range 32-bit
+                // far-transfer target into offset zero before #GP validation.
+                Ok(offset)
+            } else {
+                Ok(u32::from((offset as u16).wrapping_add(amount as u16)))
+            }
         } else {
             // Protected-mode EIP is a 32-bit register and wraps modulo 2^32.
             Ok(offset.wrapping_add(amount))
@@ -20568,7 +20575,6 @@ mod tests {
         cpu.memory.write_slice(
             0x10000, &[0x66, 0x9a, 0x00, 0x00, 0x01, 0x00, 0x00, 0x20],
         ).unwrap();
-        cpu.memory.write_u8(0x30000, 0x90).unwrap();
         cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
         cpu.ss = Cpu::vm86_segment_cache(0x3000, false);
         cpu.cs_base = 0x10000;
@@ -20584,8 +20590,10 @@ mod tests {
         assert_eq!(cpu.state.esp, old_esp - 8);
         assert_eq!(cpu.memory.read_u32(0x300f8).unwrap(), 8);
         assert_eq!(cpu.memory.read_u32(0x300fc).unwrap(), 0x1000);
-        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eip, 0x1_0001);
+        let fetch_error = cpu.step_inner_unchecked(&mut mapped, None).unwrap_err();
+        assert!(fetch_error.contains("protected-mode segment access fault"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+        assert_eq!(cpu.state.eip, 0x1_0000);
     }
 
     #[test]
