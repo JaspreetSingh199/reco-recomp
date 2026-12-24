@@ -780,3 +780,9 @@ This does not alter production CPU code. These fixture corrections have not been
 - `x87_fstp_page_fault_does_not_pop_the_source_register`: changed the test to call `step_inner_unchecked`, because it is asserting the raw #PF and atomic no-pop behavior. `Cpu::step` consumes the pending fault and attempts guest IDT delivery, so it is not a valid raw-fault inspection API.
 - These are test-only corrections. No production x87 semantics were changed. The edits have not been compiled or executed; do not mark these tests as passing until targeted and full Cargo runs confirm them. The historical full-suite result remains 477 passed / 153 failed before these edits.
 - Next: validate the corrected fixtures, then inspect remaining x87 state serialization and task/descriptor/privilege failures from fresh test output rather than guessing.
+
+## 2026-12-24 continuation — correct DC FCOMP comparison fixture
+
+- Corrected `x87_dc_fcomp_compares_st0_with_sti_and_pops_once`: FCOMP compares ST(0) against its source operand and then pops ST(0). The old fixture pushed 2 then 3, making ST(0)=3 and ST(1)=2 while incorrectly expecting the less-than condition. It now pushes 3 then 2, so ST(0)=2 < ST(1)=3, expects C0=1, and verifies the remaining ST(0) is 3 after the pop.
+- This follows the 80387 Programmer's Reference Manual §4.5.1–4.5.2: FCOM compares the stack top with its source, and FCOMP performs the same comparison before popping. References: https://www.bitsavers.org/components/intel/80386/231917-001_80387_Programmers_Reference_Manual_1987.pdf#page=91 and https://www.dosdays.co.uk/media/intel/231917-001_80387_Programmers_Reference_Manual_1987.pdf#page=91.
+- Test-fixture-only correction; no production x87 comparison code changed. Uncompiled/unexecuted. No test pass is claimed.

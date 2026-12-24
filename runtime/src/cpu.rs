@@ -18652,11 +18652,11 @@ mod tests {
     fn x87_dc_fcomp_compares_st0_with_sti_and_pops_once() {
         let mut mapped = image(&[0xdc, 0xd9]); // FCOMP ST(1)
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.fpu.push(2.0).unwrap();
         cpu.fpu.push(3.0).unwrap();
+        cpu.fpu.push(2.0).unwrap();
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.fpu.depth, 1);
-        assert_eq!(cpu.fpu.get(0).unwrap(), 2.0);
+        assert_eq!(cpu.fpu.get(0).unwrap(), 3.0);
         assert_eq!(cpu.fpu.status_word & ((1 << 8) | (1 << 10) | (1 << 14)), 1 << 8);
     }
 
