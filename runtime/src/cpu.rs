@@ -3520,12 +3520,14 @@ impl Cpu {
 
     fn validate_code_offset(
         &mut self,
-        mapped: &mut MappedImage,
         segment: SegmentCache,
         offset: u32,
     ) -> Result<(), String> {
-        let linear = self.check_segment_access(segment, offset, 1, false, true, false)?;
-        self.validate_executable_va(mapped, linear)
+        // Control transfers check the destination's CS limit here. They do
+        // not prefetch the target byte: paging faults belong to the next
+        // instruction fetch, after EIP/CS and any CALL/RET stack effects commit.
+        self.check_segment_access(segment, offset, 1, false, true, false)?;
+        Ok(())
     }
 
     /// Advance the 32-bit EIP cursor. Protected-mode CS.D selects default
@@ -8102,7 +8104,7 @@ impl Cpu {
                                     start,
                                 )?;
                             } else {
-                                self.validate_code_offset(mapped, self.cs, target)?;
+                                self.validate_code_offset(self.cs, target)?;
                                 let esp_before = self.state.esp;
                                 if !is_tail_jump {
                                     self.push_mapped(mapped, instruction_end)?;
@@ -8157,7 +8159,7 @@ impl Cpu {
                                     start,
                                 )?;
                             } else {
-                                self.validate_code_offset(mapped, self.cs, target_offset)?;
+                                self.validate_code_offset(self.cs, target_offset)?;
                                 let esp_before = self.state.esp;
                                 if !is_tail_jump {
                                     if operand_override {
@@ -8213,7 +8215,7 @@ impl Cpu {
                         };
                         if self.state.eflags & (1 << 17) != 0 {
                             let target_cache = Self::vm86_segment_cache(selector, true);
-                            self.validate_code_offset(mapped, target_cache, target_offset)?;
+                            self.validate_code_offset(target_cache, target_offset)?;
                             if rm.reg_field == 3 {
                                 if operand_override {
                                     self.push16_mapped(mapped, self.cs.selector)?;
@@ -8228,7 +8230,7 @@ impl Cpu {
                             self.state.eip = target_offset;
                         } else if !self.try_task_switch_selector(mapped, selector, reason, instruction_end)? {
                             let target_cache = self.resolve_code_segment(selector, mapped)?;
-                            self.validate_code_offset(mapped, target_cache, target_offset)?;
+                            self.validate_code_offset(target_cache, target_offset)?;
                             if rm.reg_field == 3 {
                                 if operand_override {
                                     self.push16_mapped(mapped, self.cs.selector)?;
@@ -8273,7 +8275,7 @@ impl Cpu {
                 };
                 if self.state.eflags & (1 << 17) != 0 {
                     let target_cache = Self::vm86_segment_cache(selector, true);
-                    self.validate_code_offset(mapped, target_cache, target_offset)?;
+                    self.validate_code_offset(target_cache, target_offset)?;
                     if opcode == 0x9a {
                         if operand_override {
                             self.push16_mapped(mapped, self.cs.selector)?;
@@ -8288,7 +8290,7 @@ impl Cpu {
                     self.state.eip = target_offset;
                 } else if !self.try_task_switch_selector(mapped, selector, reason, end)? {
                     let target_cache = self.resolve_code_segment(selector, mapped)?;
-                    self.validate_code_offset(mapped, target_cache, target_offset)?;
+                    self.validate_code_offset(target_cache, target_offset)?;
                     if opcode == 0x9a {
                         if operand_override {
                             self.push16_mapped(mapped, self.cs.selector)?;
@@ -8319,7 +8321,7 @@ impl Cpu {
                     };
                     let selector = self.pop16_mapped(mapped)?;
                     let target_cache = Self::vm86_segment_cache(selector, true);
-                    self.validate_code_offset(mapped, target_cache, return_offset)?;
+                    self.validate_code_offset(target_cache, return_offset)?;
                     self.adjust_esp(width + 2 + i32::from(extra))?;
                     self.cs = target_cache;
                     self.cs_base = self.cs.descriptor.base;
@@ -8595,7 +8597,7 @@ impl Cpu {
                 let target = self.near_target(return_address, displacement, operand_override)?;
                 // CALL validates its destination, not the saved return offset.
                 // The latter may be outside CS and will fault only if RET uses it.
-                self.validate_code_offset(mapped, self.cs, target)?;
+                self.validate_code_offset(self.cs, target)?;
                 let esp_before = self.state.esp;
                 if operand_override {
                     self.push16_mapped(mapped, return_address as u16)?;
@@ -8615,7 +8617,7 @@ impl Cpu {
                     (self.fetch_u32(mapped, next)? as i32, self.advance_code_offset(next, 4)?)
                 };
                 let target = self.near_target(fallthrough, displacement, operand_override)?;
-                self.validate_code_offset(mapped, self.cs, target)?;
+                self.validate_code_offset(self.cs, target)?;
                 let esp = self.state.esp;
                 self.state.eip = target;
                 self.trace_control_transfer(
@@ -8627,7 +8629,7 @@ impl Cpu {
                 let displacement = self.fetch_u8(mapped, next)? as i8 as i32;
                 let fallthrough = self.advance_code_offset(next, 1)?;
                 let target = self.near_target(fallthrough, displacement, operand_override)?;
-                self.validate_code_offset(mapped, self.cs, target)?;
+                self.validate_code_offset(self.cs, target)?;
                 let esp = self.state.esp;
                 self.state.eip = target;
                 self.trace_control_transfer(
@@ -8759,7 +8761,7 @@ impl Cpu {
             0xc3 => {
                 if operand_override {
                     let return_ip = self.pop16_mapped(mapped)?;
-                    self.validate_code_offset(mapped, self.cs, u32::from(return_ip))?;
+                    self.validate_code_offset(self.cs, u32::from(return_ip))?;
                     let esp_before = self.state.esp.wrapping_sub(2);
                     self.state.eip = u32::from(return_ip);
                     self.trace_control_transfer("ret16", start, u32::from(return_ip), esp_before, self.state.esp, None, Some(u32::from(return_ip)));
@@ -8804,7 +8806,7 @@ impl Cpu {
                     let return_ip = self.pop16_mapped(mapped)?;
                     // RET validates the popped instruction pointer before
                     // applying the optional immediate stack adjustment.
-                    self.validate_code_offset(mapped, self.cs, u32::from(return_ip))?;
+                    self.validate_code_offset(self.cs, u32::from(return_ip))?;
                     self.adjust_esp(i32::from(pop_bytes))?;
                     self.state.eip = u32::from(return_ip);
                 } else {
@@ -8876,7 +8878,7 @@ impl Cpu {
                 } else {
                     fallthrough
                 };
-                self.validate_code_offset(mapped, self.cs, target)?;
+                self.validate_code_offset(self.cs, target)?;
                 self.state.eip = target;
             }
             0x70..=0x7f => {
@@ -8887,7 +8889,7 @@ impl Cpu {
                 } else {
                     fallthrough
                 };
-                self.validate_code_offset(mapped, self.cs, target)?;
+                self.validate_code_offset(self.cs, target)?;
                 self.state.eip = target;
             }
             0x0f => {
@@ -9806,7 +9808,7 @@ impl Cpu {
                         } else {
                             fallthrough
                         };
-                        self.validate_code_offset(mapped, self.cs, target)?;
+                        self.validate_code_offset(self.cs, target)?;
                         self.state.eip = target;
                     }
                     0xc8..=0xcf => {
@@ -9867,7 +9869,7 @@ impl Cpu {
                         } else {
                             self.read_rm32(mapped, &rm, fs_override)?
                         };
-                        self.validate_code_offset(mapped, self.cs, target)?;
+                        self.validate_code_offset(self.cs, target)?;
                         let esp_before = self.state.esp;
                         if operand_override {
                             self.push16_mapped(mapped, end as u16)?;
@@ -9887,7 +9889,7 @@ impl Cpu {
                         } else {
                             self.read_rm32(mapped, &rm, fs_override)?
                         };
-                        self.validate_code_offset(mapped, self.cs, target)?;
+                        self.validate_code_offset(self.cs, target)?;
                         let esp = self.state.esp;
                         self.state.eip = target;
                         self.trace_control_transfer(
@@ -9929,7 +9931,7 @@ impl Cpu {
                         };
                         if self.state.eflags & (1 << 17) != 0 {
                             let target_cache = Self::vm86_segment_cache(selector, true);
-                            self.validate_code_offset(mapped, target_cache, target_offset)?;
+                            self.validate_code_offset(target_cache, target_offset)?;
                             if rm.reg_field == 3 {
                                 if operand_override {
                                     self.push16_mapped(mapped, self.cs.selector)?;
@@ -9944,7 +9946,7 @@ impl Cpu {
                             self.state.eip = target_offset;
                         } else if !self.try_task_switch_selector(mapped, selector, reason, end)? {
                             let target_cache = self.resolve_code_segment(selector, mapped)?;
-                            self.validate_code_offset(mapped, target_cache, target_offset)?;
+                            self.validate_code_offset(target_cache, target_offset)?;
                             if rm.reg_field == 3 {
                                 if operand_override {
                                     self.push16_mapped(mapped, self.cs.selector)?;
@@ -16160,6 +16162,31 @@ mod tests {
             assert_eq!(cpu.cr4, 0, "CR4 must remain unchanged for {value:#010x}");
             assert_eq!(cpu.state.eip, mapped.entrypoint_va);
         }
+    }
+
+    #[test]
+    fn branch_target_page_fault_occurs_after_eip_commits_to_target() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let code_physical = 0x7000_0000;
+        let page_directory = 0x7fff_0000;
+        let page_table = 0x7fff_1000;
+        cpu.memory.map_stack_region(code_physical, 0x1000).unwrap();
+        cpu.memory.write_slice(code_physical, &[0xe9, 0xfb, 0x0f, 0, 0]).unwrap();
+        cpu.memory.write_u32(page_directory + 4, page_table | 0x7).unwrap();
+        cpu.memory.write_u32(page_table + 4, code_physical | 0x7).unwrap();
+        cpu.cr3 = page_directory;
+        cpu.cr0 |= 1 << 31;
+        cpu.state.eip = mapped.entrypoint_va;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, 0x0040_2000);
+
+        let error = cpu.step(&mut mapped).unwrap_err();
+        assert!(error.contains("page fault"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, 0x0040_2000);
+        assert_eq!(cpu.state.eip, 0x0040_2000);
     }
 
     #[test]

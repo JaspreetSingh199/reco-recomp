@@ -329,3 +329,13 @@ Current branch: `runtime/v0-bootstrap`. Latest source checkpoint: near-target br
 ### Next control-transfer audit
 
 Review far-return descriptor/fault precedence against Intel 80386 pseudocode, especially conforming-code returns and SS/CS descriptor accessed-bit write ordering. Add 16-bit and invalid-outer-SS regressions, then audit IRET/RETF consistency. Keep the implementation freeze/testing restriction in force.
+
+
+## 2026-12-24 continuation — control-transfer target paging fault timing
+
+- Re-audited every `validate_code_offset` callsite. The helper previously checked the CS limit and then read the destination byte through the paging-aware instruction-fetch path.
+- That prefetch caused a target-page #PF during CALL/JMP/RET itself, before the transfer's EIP/CS and stack effects had committed. Ordinary control transfers validate the destination offset against the code-segment limit; the actual instruction fetch happens after the transfer, with EIP already set to the target.
+- Changed `validate_code_offset` to perform only the code-segment access/limit check. Removed its now-unneeded MappedImage argument from all 19 callsites. `validate_executable_va` remains for explicit runtime/provider callback validation where preflight is intentional.
+- Added `branch_target_page_fault_occurs_after_eip_commits_to_target`: map the branch instruction but leave the target page absent; the branch should commit EIP to 0x00402000, and the following step should raise #PF with CR2 and EIP at that target.
+- This is source-only. The regression is uncompiled/unexecuted. No Cargo formatting, tests, build, runtime probe or differential verification was run.
+- Phase D remains 82% source-only; Phase C 90%; validation 0%. Control-transfer and exception-return audit remains open.
