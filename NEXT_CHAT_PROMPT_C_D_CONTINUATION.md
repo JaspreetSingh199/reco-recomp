@@ -2182,7 +2182,7 @@ All work remained on runtime/v0-bootstrap; no CI was triggered and every commit 
 
 ### Latest checkpoint and required next validation
 
-Latest branch HEAD: 64c9ead4da440528da1967578f64189779f027d2.
+Latest source-code checkpoint before handoff-doc updates: 64c9ead4da440528da1967578f64189779f027d2. Latest branch HEAD after handoff-doc updates: dc1e982ce48e60adc7501171b01f2281832672ea.
 
 The changes above have **not** been validated locally. Ask the user to pull and run:
 
