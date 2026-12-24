@@ -7295,14 +7295,22 @@ impl Cpu {
                 )?;
             }
             0xa0 => {
-                let address = self.fetch_u32(mapped, next)?;
+                let (address, address_size) = if address_override {
+                    (u32::from(self.fetch_u16(mapped, next)?), 2)
+                } else {
+                    (self.fetch_u32(mapped, next)?, 4)
+                };
                 let effective = self.checked_moffs_address(address, fs_override, 1, false)?;
                 self.state.eax = (self.state.eax & !0xff)
                     | u32::from(self.read_mem(mapped, effective, 1)? as u8);
-                self.state.eip = self.advance_code_offset(next, 4)?;
+                self.state.eip = self.advance_code_offset(next, address_size)?;
             }
             0xa1 => {
-                let address = self.fetch_u32(mapped, next)?;
+                let (address, address_size) = if address_override {
+                    (u32::from(self.fetch_u16(mapped, next)?), 2)
+                } else {
+                    (self.fetch_u32(mapped, next)?, 4)
+                };
                 let effective = self.checked_moffs_address(address, fs_override, if operand_override { 2 } else { 4 }, false)?;
                 if operand_override {
                     let value = self.read_mem(mapped, effective, 2)? as u16;
@@ -7310,24 +7318,32 @@ impl Cpu {
                 } else {
                     self.state.eax = self.read_mem(mapped, effective, 4)?;
                 }
-                self.state.eip = self.advance_code_offset(next, 4)?;
+                self.state.eip = self.advance_code_offset(next, address_size)?;
             }
             0xa2 => {
-                let address = self.fetch_u32(mapped, next)?;
+                let (address, address_size) = if address_override {
+                    (u32::from(self.fetch_u16(mapped, next)?), 2)
+                } else {
+                    (self.fetch_u32(mapped, next)?, 4)
+                };
                 let effective = self.checked_moffs_address(address, fs_override, 1, true)?;
                 let value = self.state.eax & 0xff;
                 self.write_mem(mapped, effective, 1, value)?;
-                self.state.eip = self.advance_code_offset(next, 4)?;
+                self.state.eip = self.advance_code_offset(next, address_size)?;
             }
             0xa3 => {
-                let address = self.fetch_u32(mapped, next)?;
+                let (address, address_size) = if address_override {
+                    (u32::from(self.fetch_u16(mapped, next)?), 2)
+                } else {
+                    (self.fetch_u32(mapped, next)?, 4)
+                };
                 let effective = self.checked_moffs_address(address, fs_override, if operand_override { 2 } else { 4 }, true)?;
                 if operand_override {
                     self.write_mem(mapped, effective, 2, u32::from(self.read_reg16(0)))?;
                 } else {
                     self.write_mem(mapped, effective, 4, self.state.eax)?;
                 }
-                self.state.eip = self.advance_code_offset(next, 4)?;
+                self.state.eip = self.advance_code_offset(next, address_size)?;
             }
             0xb8..=0xbf => {
                 let register = opcode - 0xb8;
@@ -13232,13 +13248,13 @@ mod tests {
 
     #[test]
     fn operand_override_word_divide_by_zero_is_reported_without_host_panic() {
-        let mut mapped = image(&[0x66, 0xf7, 0xf1]); // idiv cx
+        let mut mapped = image(&[0x66, 0xf7, 0xf9]); // idiv cx
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.eax = 0x1234_5678;
         cpu.state.edx = 0x9abc_def0;
         cpu.state.ecx = 0;
 
-        let error = cpu.run(&mut mapped, 1).unwrap_err();
+        let error = cpu.step_inner_unchecked(&mut mapped, None).unwrap_err();
         assert!(error.contains("divide error"));
         assert_eq!(cpu.state.eip, 0x0040_1000);
     }
@@ -13247,21 +13263,21 @@ mod tests {
     fn operand_override_word_divide_reports_unsigned_and_signed_quotient_overflow() {
         let mut mapped = image(&[
             0x66, 0xf7, 0xf1, // div cx
-            0x66, 0xf7, 0xf1, // div cx
+            0x66, 0xf7, 0xf9, // idiv cx
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.ecx = 1;
         cpu.state.edx = 1;
         cpu.state.eax = 0;
 
-        let unsigned_error = cpu.run(&mut mapped, 1).unwrap_err();
+        let unsigned_error = cpu.step_inner_unchecked(&mut mapped, None).unwrap_err();
         assert!(unsigned_error.contains("divide overflow"));
         assert_eq!(cpu.state.eip, 0x0040_1000);
 
         // Signed dividend +32768 cannot fit in a signed 16-bit quotient.
         cpu.state.edx = 0;
         cpu.state.eax = 0x0000_8000;
-        let signed_error = cpu.run(&mut mapped, 1).unwrap_err();
+        let signed_error = cpu.step_inner_unchecked(&mut mapped, None).unwrap_err();
         assert!(signed_error.contains("signed divide overflow"));
         assert_eq!(cpu.state.eip, 0x0040_1000);
     }
