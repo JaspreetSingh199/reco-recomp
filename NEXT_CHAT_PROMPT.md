@@ -906,3 +906,13 @@ Commit 03505447e938a7902cbd6050fa33e07a28473765 changes tests only. No productio
 ## Latest operand-size focused validation — 2026-12-25
 
 After pulling `6c0f1b6`, the PUSHF/POPF and near-Jcc focused tests passed. Near CALL/RET exposed one stale test expectation: post-RET EIP was correctly `0x1004`, not linear address `0x401004`. Commit `e1742f1ae274cbbdf543ed6a39c56a655406ba17` corrects that test-only assertion; corrected test validation is pending. Detailed evidence and next command are in `NEXT_CHAT_PROMPT_C_D_CONTINUATION.md`. No production CPU code changed and no CI was triggered.
+
+
+## Latest C/D continuation pointer — 2026-12-25
+
+Latest source correction commit: `1da800bce7c922a682ae48118bd97c201e65927d`.
+- Corrected 16-bit effective-address handling for moffs opcodes A0–A3 (16-bit offsets/two-byte instruction operands in 16-bit address mode; 32-bit otherwise).
+- Corrected divide #DE tests to inspect raw faults before delivery and encode IDIV with F7 F9 rather than F7 F1.
+- Focused validation is pending; see the detailed test list and rationale in `NEXT_CHAT_PROMPT_C_D_CONTINUATION.md`.
+Latest continuation-doc commit: `99f5552f1535731060e280b4abb3aef7447f35fe`.
+Do not infer full-suite health or boot/gameplay readiness from this narrow source correction. No CI was triggered; continue on `runtime/v0-bootstrap` only.
