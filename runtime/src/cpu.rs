@@ -8786,7 +8786,10 @@ impl Cpu {
                         Some(return_address),
                     );
                 } else {
-                    self.fetch_u8(mapped, return_address)?;
+                    // RET validates the architectural CS limit here, but
+                    // instruction paging belongs to the next fetch after EIP
+                    // and the popped stack pointer have committed.
+                    self.validate_code_offset(self.cs, return_address)?;
                     self.state.eip = return_address;
                     self.trace_control_transfer(
                         "ret",
@@ -8831,7 +8834,9 @@ impl Cpu {
                         Some(return_address),
                     );
                 } else {
-                    self.fetch_u8(mapped, return_address)?;
+                    // Validate CS only; paging for the destination belongs
+                    // to the next instruction fetch after RET commits its frame.
+                    self.validate_code_offset(self.cs, return_address)?;
                     self.adjust_esp(i32::from(pop_bytes))?;
                     self.state.eip = return_address;
                     self.trace_control_transfer(
@@ -15090,6 +15095,38 @@ mod tests {
         // must not be committed when validating that IP raises #GP.
         assert_eq!(cpu.state.esp, original_esp + 2);
         assert_eq!(cpu.state.eip, 0);
+    }
+
+    #[test]
+    fn near_ret_defers_target_page_fault_until_after_return_state_commits() {
+        for (instruction, expected_stack_delta) in [
+            (&[0xc3][..], 4u32),
+            (&[0xc2, 0x04, 0x00][..], 8u32),
+        ] {
+            let mut mapped = image(instruction);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            cpu.memory.map_stack_region(0x1000, 0x8000).unwrap();
+            // Identity-map the instruction page and return-stack page, but
+            // leave the valid-CS target at 0x5000 non-present.
+            cpu.memory.write_u32(0x1000, 0x2007).unwrap();
+            cpu.memory.write_u32(0x2000, 0x0007).unwrap();
+            cpu.memory.write_u32(0x2000 + 7 * 4, 0x7007).unwrap();
+            cpu.cr3 = 0x1000;
+            cpu.cr0 |= 1 << 31;
+            cpu.state.esp = 0x7ff0;
+            cpu.memory.write_u32(0x7ff0, 0x5000).unwrap();
+
+            assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+            assert_eq!(cpu.state.eip, 0x5000);
+            assert_eq!(cpu.state.esp, 0x7ff0 + expected_stack_delta);
+
+            let error = cpu.step(&mut mapped).unwrap_err();
+            assert!(error.contains("page fault"), "{error}");
+            assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+            assert_eq!(cpu.cr2, 0x5000);
+            assert_eq!(cpu.state.eip, 0x5000);
+            assert_eq!(cpu.state.esp, 0x7ff0 + expected_stack_delta);
+        }
     }
 
     #[test]
