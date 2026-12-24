@@ -15291,6 +15291,38 @@ mod tests {
     }
 
     #[test]
+    fn far_return_non_present_outer_stack_fault_preserves_current_context() {
+        let mut mapped = image(&[0xcb]); // RETF
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt = 0x7fff_e000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x2f };
+        cpu.memory.write_slice(
+            gdt + 0x18,
+            &[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0], // present ring-3 code
+        ).unwrap();
+        cpu.memory.write_slice(
+            gdt + 0x28,
+            &[0xff, 0xff, 0, 0, 0, 0x72, 0xcf, 0], // not-present ring-3 data
+        ).unwrap();
+
+        let old_esp = cpu.state.esp;
+        let old_cs = cpu.cs;
+        let old_ss = cpu.ss;
+        let old_eip = cpu.state.eip;
+        cpu.memory.write_u32(old_esp, mapped.entrypoint_va).unwrap();
+        cpu.memory.write_u16(old_esp + 4, 0x1b).unwrap();
+        cpu.memory.write_u32(old_esp + 6, 0x7fff_ef00).unwrap();
+        cpu.memory.write_u16(old_esp + 10, 0x2b).unwrap();
+
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x28)));
+        assert_eq!(cpu.state.esp, old_esp);
+        assert_eq!(cpu.state.eip, old_eip);
+        assert_eq!(cpu.cs, old_cs);
+        assert_eq!(cpu.ss, old_ss);
+    }
+
+    #[test]
     fn expand_down_data_segment_rejects_lower_bound_and_accepts_upper_range() {
         let descriptor = SegmentDescriptor::decode([0xff, 0x0f, 0, 0, 0, 0x96, 0x00, 0]);
         let cache = SegmentCache { selector: 0x10, descriptor, valid: true };
