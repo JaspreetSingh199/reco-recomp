@@ -572,3 +572,11 @@ A final source-vs-handoff cross-check caught that the prior commit included the 
 - The fixture places the first 32-bit EIP slot at the end of a 16-bit VM86 stack window and leaves the wrapped CS slot's backing page unmapped. The intended outcome is a page fault while reading the second operand-sized slot, with original ESP/EIP unchanged.
 - This specifically protects the new VM86 RETF implementation's read-then-commit behavior against a future regression to sequential POP operations.
 - Source-only, uncompiled/unexecuted; expected fault fixture still needs runtime confirmation. No Cargo fmt/test/build/runtime/differential/CI.
+
+
+## 2026-12-24 continuation — final VM86 RETF read/commit audit
+
+- Added a page-fault atomicity regression for the VM86 far-return path. It places the first operand-sized slot at the end of a 16-bit stack window and makes the wrapped CS slot unmapped; expected behavior is a page fault with ESP/EIP unchanged.
+- The new VM86 path now obtains both IP/EIP and the full operand-sized CS slot through `read_stack_frame`, computes the final stack pointer only after target state is prepared, and commits ESP once. The test is specifically intended to catch a future reintroduction of incremental POP side effects.
+- Note: the test's page mapping and expected CR2/error code are source-fixture assumptions until Cargo tests run. Do not report it as passing.
+- VM86 far CALL still has a separate target-offset validation path; compare its real/VM86 semantics with the RET behavior in a later pass rather than assuming they share the same protected-mode checks.
