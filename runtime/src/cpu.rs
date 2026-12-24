@@ -15252,6 +15252,36 @@ mod tests {
     }
 
     #[test]
+    fn iret_outer_ss_type_fault_precedes_not_present_for_16_and_32_bit_frames() {
+        for (instruction, width) in [(&[0x66, 0xcf][..], 2usize), (&[0xcf][..], 4usize)] {
+            let mut mapped = image(instruction);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt = 0x7fff_e000;
+            cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x27 };
+            cpu.memory.write_slice(gdt + 0x18, &[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]).unwrap();
+            cpu.memory.write_slice(gdt + 0x20, &[0xff, 0xff, 0, 0, 0, 0x7a, 0xcf, 0]).unwrap();
+            let old_esp = cpu.state.esp;
+            if width == 2 {
+                cpu.memory.write_u16(old_esp, 0).unwrap();
+                cpu.memory.write_u16(old_esp + 2, 0x1b).unwrap();
+                cpu.memory.write_u16(old_esp + 4, 0x202).unwrap();
+                cpu.memory.write_u16(old_esp + 6, 0xef00).unwrap();
+                cpu.memory.write_u16(old_esp + 8, 0x23).unwrap();
+            } else {
+                cpu.memory.write_u32(old_esp, 0).unwrap();
+                cpu.memory.write_u32(old_esp + 4, 0x1b).unwrap();
+                cpu.memory.write_u32(old_esp + 8, 0x202).unwrap();
+                cpu.memory.write_u32(old_esp + 12, 0x7fff_ef00).unwrap();
+                cpu.memory.write_u32(old_esp + 16, 0x23).unwrap();
+            }
+            assert!(cpu.step(&mut mapped).is_err());
+            assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x20)));
+            assert_eq!(cpu.state.esp, old_esp);
+            assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+        }
+    }
+
+    #[test]
     fn iret_descriptor_class_fault_precedes_not_present_for_16_and_32_bit_frames() {
         for (instruction, frame_width) in [(&[0x66, 0xcf][..], 2usize), (&[0xcf][..], 4usize)] {
             let mut mapped = image(instruction);
@@ -15369,6 +15399,28 @@ mod tests {
         assert_eq!(cpu.ss.selector, 0x23);
         assert_eq!(cpu.state.eip, 0x1000);
         assert_eq!(cpu.state.esp, 0x7fff_ef00);
+    }
+
+    #[test]
+    fn far_return_outer_ss_type_fault_precedes_not_present() {
+        let mut mapped = image(&[0xcb]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt = 0x7fff_e000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x27 };
+        cpu.memory.write_slice(gdt + 0x18, &[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]).unwrap();
+        // Non-present code descriptor used as outer SS: wrong type must #GP,
+        // rather than the #SS reserved for a valid-but-not-present stack.
+        cpu.memory.write_slice(gdt + 0x20, &[0xff, 0xff, 0, 0, 0, 0x7a, 0xcf, 0]).unwrap();
+        let old_esp = cpu.state.esp;
+        cpu.memory.write_u32(old_esp, mapped.entrypoint_va).unwrap();
+        cpu.memory.write_u16(old_esp + 4, 0x1b).unwrap();
+        cpu.memory.write_u32(old_esp + 6, 0x7fff_ef00).unwrap();
+        cpu.memory.write_u16(old_esp + 10, 0x23).unwrap();
+
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x20)));
+        assert_eq!(cpu.state.esp, old_esp);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
     }
 
     #[test]

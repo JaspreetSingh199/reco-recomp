@@ -410,3 +410,16 @@ The latest far-return implementation added one additional `validate_code_offset(
 - Added `iret_descriptor_class_fault_precedes_not_present_for_16_and_32_bit_frames`, exercising 16-bit and 32-bit IRET frames with a non-present data descriptor in the return CS slot. Both expect #GP(0x10) and unchanged ESP/EIP.
 - Source-only; test uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI.
 - Remaining IRET audit: privilege/DPL collision ordering, target EIP limit ordering vs outer SS reads, VM86 16/32-bit frame semantics, flags privilege mask and descriptor accessed-bit side effects. Keep Phase C/D validation at 0%.
+
+
+## 2026-12-24 continuation — enforce outer-SS validation order without shared-helper side effects
+
+- Follow-up source inspection caught an important flaw in the first implementation of the Table 6-3 ordering correction: the shared `validate_segment_load` helper itself checks P before descriptor type. Merely moving that call before the explicit P check did not actually change the observed precedence.
+- Replaced that attempted ordering with two narrowly scoped helpers:
+  - `validate_stack_segment_type`: non-null selector, segment descriptor, writable data type; no P or DPL/RPL check.
+  - `validate_stack_segment_privilege`: DPL and RPL must equal the return CPL.
+- RETF, 16-bit IRET and 32-bit IRET outer-stack paths now perform the Table 6-3 order explicitly: type -> P (#SS if absent) -> privilege. The existing generic segment-load helper remains unchanged for unrelated instructions.
+- Added `far_return_outer_ss_type_fault_precedes_not_present` and `iret_outer_ss_type_fault_precedes_not_present_for_16_and_32_bit_frames`; these use a non-present executable descriptor in the SS slot and expect #GP(selector) before #SS, while preserving ESP/EIP.
+- This replaces the previous attempted correction in this session. The source is now split so the ordering is real, not merely apparent from call order.
+- Source-only; tests uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase A/B source completion claims remain unvalidated; Phase C 90%, Phase D 82%, Phase E/F 0%, validation 0%.
+- Next: add the complementary simultaneous-invalid SS privilege-vs-presence collision (#SS should win for a not-present writable data descriptor whose DPL/RPL are also wrong), and descriptor-table-limit vs type/presence collision tests. Then review descriptor accessed-bit update timing and flags restoration.
