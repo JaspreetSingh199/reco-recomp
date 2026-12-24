@@ -55,21 +55,23 @@ mkdir -p "$log_dir"
 set -l master_log "$log_dir/run.log"
 
 function log_line
-    set -l line $argv[1]
+    set -l destination $argv[1]
+    set -l line $argv[2]
     echo $line
-    echo $line >> "$master_log"
+    echo $line >> "$destination"
 end
 
 function run_logged
-    set -l label $argv[1]
-    set -e argv[1]
-    set -l logfile "$log_dir/$label.log"
-    log_line ""
-    log_line "===== $label ====="
-    log_line "COMMAND: $argv"
-    command $argv 2>&1 | tee "$logfile" | tee -a "$master_log"
+    set -l destination $argv[1]
+    set -l label $argv[2]
+    set -l logfile $argv[3]
+    set -e argv[1..3]
+    log_line "$destination" ""
+    log_line "$destination" "===== $label ====="
+    log_line "$destination" "COMMAND: $argv"
+    command $argv 2>&1 | tee "$logfile" | tee -a "$destination"
     set -l result $pipestatus[1]
-    log_line "EXIT_CODE[$label]=$result"
+    log_line "$destination" "EXIT_CODE[$label]=$result"
     return $result
 end
 
