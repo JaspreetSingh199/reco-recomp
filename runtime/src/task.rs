@@ -422,10 +422,21 @@ mod tests {
     fn task_state16_decodes_architectural_offsets_and_preserves_static_fields() {
         let mut raw = [0xa5u8; TaskState16::BYTE_LEN];
         for (offset, value) in [
-            (0, 0x0018u16), (14, 0x1234), (16, 0x0202),
-            (18, 0x1111), (20, 0x2222), (22, 0x3333), (24, 0x4444),
-            (26, 0x5555), (28, 0x6666), (30, 0x7777), (32, 0x8888),
-            (34, 0x0010), (36, 0x0008), (38, 0x0010), (40, 0x0010),
+            (0, 0x0018u16),
+            (14, 0x1234),
+            (16, 0x0202),
+            (18, 0x1111),
+            (20, 0x2222),
+            (22, 0x3333),
+            (24, 0x4444),
+            (26, 0x5555),
+            (28, 0x6666),
+            (30, 0x7777),
+            (32, 0x8888),
+            (34, 0x0010),
+            (36, 0x0008),
+            (38, 0x0010),
+            (40, 0x0010),
             (42, 0x0020),
         ] {
             raw[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
@@ -435,10 +446,18 @@ mod tests {
         assert_eq!(state.backlink, 0x0018);
         assert_eq!(state.ip, 0x1234);
         assert_eq!(state.flags, 0x0202);
-        assert_eq!((state.ax, state.cx, state.dx, state.bx), (0x1111, 0x2222, 0x3333, 0x4444));
-        assert_eq!((state.sp, state.bp, state.si, state.di), (0x5555, 0x6666, 0x7777, 0x8888));
-        assert_eq!((state.es, state.cs, state.ss, state.ds, state.ldtr),
-            (0x0010, 0x0008, 0x0010, 0x0010, 0x0020));
+        assert_eq!(
+            (state.ax, state.cx, state.dx, state.bx),
+            (0x1111, 0x2222, 0x3333, 0x4444)
+        );
+        assert_eq!(
+            (state.sp, state.bp, state.si, state.di),
+            (0x5555, 0x6666, 0x7777, 0x8888)
+        );
+        assert_eq!(
+            (state.es, state.cs, state.ss, state.ds, state.ldtr),
+            (0x0010, 0x0008, 0x0010, 0x0010, 0x0020)
+        );
 
         task.set_u16(14, 0xabcd).unwrap();
         assert_eq!(task.u16_at(14).unwrap(), 0xabcd);
@@ -572,16 +591,31 @@ mod tests {
     fn incoming_task_state32_decodes_architectural_register_and_selector_offsets() {
         let mut raw = [0u8; TaskState32::BYTE_LEN];
         for (offset, value) in [
-            (0, 0x38u16), (72, 0x20), (76, 0x08), (80, 0x10),
-            (84, 0x18), (88, 0x28), (92, 0x30), (96, 0x40),
-            (100, 1), (102, 104),
+            (0, 0x38u16),
+            (72, 0x20),
+            (76, 0x08),
+            (80, 0x10),
+            (84, 0x18),
+            (88, 0x28),
+            (92, 0x30),
+            (96, 0x40),
+            (100, 1),
+            (102, 104),
         ] {
             raw[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
         }
         for (offset, value) in [
-            (28, 0x1234_5000u32), (32, 0x0040_1234), (36, 0x0000_4202),
-            (40, 1), (44, 2), (48, 3), (52, 4), (56, 5), (60, 6),
-            (64, 7), (68, 8),
+            (28, 0x1234_5000u32),
+            (32, 0x0040_1234),
+            (36, 0x0000_4202),
+            (40, 1),
+            (44, 2),
+            (48, 3),
+            (52, 4),
+            (56, 5),
+            (60, 6),
+            (64, 7),
+            (68, 8),
         ] {
             raw[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
@@ -592,8 +626,10 @@ mod tests {
         assert_eq!((state.eip, state.eflags), (0x0040_1234, 0x4202));
         assert_eq!((state.eax, state.ecx, state.edx, state.ebx), (1, 2, 3, 4));
         assert_eq!((state.esp, state.ebp, state.esi, state.edi), (5, 6, 7, 8));
-        assert_eq!((state.es, state.cs, state.ss, state.ds, state.fs, state.gs),
-            (0x20, 0x08, 0x10, 0x18, 0x28, 0x30));
+        assert_eq!(
+            (state.es, state.cs, state.ss, state.ds, state.fs, state.gs),
+            (0x20, 0x08, 0x10, 0x18, 0x28, 0x30)
+        );
         assert_eq!(state.ldtr, 0x40);
         assert!(state.debug_trap);
         assert_eq!(state.iomap_base, 104);
@@ -606,20 +642,25 @@ mod tests {
         let task = TaskState32::from_slice(&raw).unwrap();
         let state = IncomingTaskState32::decode(&task).unwrap();
         assert_eq!(state.page_directory_base(false).unwrap(), None);
-        assert_eq!(state.page_directory_base(true),
-            Err("incoming 32-bit TSS CR3 has reserved low bits set"));
+        assert_eq!(
+            state.page_directory_base(true),
+            Err("incoming 32-bit TSS CR3 has reserved low bits set")
+        );
 
         raw[28..32].copy_from_slice(&0x1234_5018u32.to_le_bytes());
-        let with_cache_flags = IncomingTaskState32::decode(
-            &TaskState32::from_slice(&raw).unwrap(),
-        ).unwrap();
-        assert_eq!(with_cache_flags.page_directory_base(true).unwrap(), Some(0x1234_5018));
+        let with_cache_flags =
+            IncomingTaskState32::decode(&TaskState32::from_slice(&raw).unwrap()).unwrap();
+        assert_eq!(
+            with_cache_flags.page_directory_base(true).unwrap(),
+            Some(0x1234_5018)
+        );
 
         raw[28..32].copy_from_slice(&0x1234_5000u32.to_le_bytes());
-        let aligned = IncomingTaskState32::decode(
-            &TaskState32::from_slice(&raw).unwrap(),
-        ).unwrap();
-        assert_eq!(aligned.page_directory_base(true).unwrap(), Some(0x1234_5000));
+        let aligned = IncomingTaskState32::decode(&TaskState32::from_slice(&raw).unwrap()).unwrap();
+        assert_eq!(
+            aligned.page_directory_base(true).unwrap(),
+            Some(0x1234_5000)
+        );
         raw[96..98].copy_from_slice(&0x000cu16.to_le_bytes());
         let task = TaskState32::from_slice(&raw).unwrap();
         assert_eq!(IncomingTaskState32::decode(&task).unwrap().ldtr, 0x000c);
