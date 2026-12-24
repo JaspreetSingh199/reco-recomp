@@ -2004,3 +2004,18 @@ cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::
 ```
 
 Do not label the whole operand-size cluster fixed. The historical log has other failures in PUSHF/POPF, register-memory ALU, near CALL/Jcc, divide fault delivery, and code-segment default-size behavior. These need separate source/fixture analysis. The historical 581/57 inventory predates the LSS/far-pointer corrections; no fresh full-suite count exists after those changes. Compiler warnings remain 23 in the latest focused build. No CI, formatting check, release build, or retail boot was run.
+
+
+## Operand-size follow-up — compare flag fixture correction — 2026-12-25
+
+The user validated both prior arithmetic expectation fixes after pulling d4b86a9:
+- operand_override_selects_16_bit_two_operand_imul: PASS (1/1).
+- operand_override_selects_16_bit_f7_test_not_neg_mul_and_div: PASS (1/1).
+
+A source-level audit of operand_override_selects_16_bit_register_memory_alu_forms found a separate deterministic test expectation error. The sequence computes AX=5+3=8, then AX=8-2=6, then executes CMP AX,CX with CX=3. The subtraction is 6-3=3, so ZF must be clear; the old test incorrectly asserted ZF set. Commit 850a93a0d5581754904df0a658a4f023c2657c40 changes only that test assertion and adds a short explanation. No production ALU implementation changed.
+
+Other inspected paths:
+- 16-bit PUSHF/POPF uses push16_mapped/pop16_mapped; the pop reads 2 bytes and advances ESP by 2. restore_iret_flags preserves EFLAGS[31:16] for 16-bit POPF. The old historical failure is not enough to justify a production change; reproduce it against the current branch.
+- Near CALL/RET and near Jcc tests set cs_base=0x00400000 while retaining the initial linear-looking EIP around 0x00401000. The runtime's 16-bit near-target helper truncates to a 16-bit IP. These fixtures likely mix linear VA and CS-relative offset; inspect the fetch/CS setup and validate before editing.
+
+Next local validation after pulling the latest branch: run the register-memory ALU test and the PUSHF/POPF test exactly, then run both near-control-flow tests exactly. Do not call the operand-size cluster fixed based on these focused cases. No production implementation changed, no CI was triggered, and no full-suite result is available after the latest corrections.
