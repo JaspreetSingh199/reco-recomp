@@ -1972,28 +1972,28 @@ impl Cpu {
                 self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
                 "current 32-bit TSS image address overflows linear address space (#TS)".to_string()
             })?;
-        // Save architecturally dynamic fields, including the LDTR selector,
-        // in ascending TSS offset order. CR3, the I/O-map base, and reserved
-        // bytes remain owned by the task image and must stay untouched.
+        // Preflight every architecturally dynamic field before committing
+        // any outgoing TSS bytes. The LDT selector (offset 96), CR3, the
+        // privilege stacks, I/O-map base, and reserved bytes are static.
+        let mut regions = Vec::with_capacity(16);
         for (offset, width) in [
             (32usize, 4usize), // EIP
             (36, 4),           // EFLAGS
             (40, 4), (44, 4), (48, 4), (52, 4),
             (56, 4), (60, 4), (64, 4), (68, 4), // GPRs
             (72, 2), (76, 2), (80, 2), (84, 2), (88, 2), (92, 2), // segments
-            (96, 2), // LDTR selector
         ] {
             let address = descriptor.base.checked_add(offset as u32).ok_or_else(|| {
                 self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
                 "outgoing TSS field address overflows (#TS)".to_string()
             })?;
-            let bytes = &task.as_bytes()[offset..offset + width];
-            if let Err(error) = self.write_linear_bytes_for_access(mapped, address, bytes, false) {
-                if self.pending_guest_fault.is_none() {
-                    self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
-                }
-                return Err(error);
+            regions.push((address, &task.as_bytes()[offset..offset + width]));
+        }
+        if let Err(error) = self.write_linear_regions_for_access(mapped, &regions, false) {
+            if self.pending_guest_fault.is_none() {
+                self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
             }
+            return Err(error);
         }
         Ok(())
     }
@@ -2027,20 +2027,22 @@ impl Cpu {
                 self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
                 "current 16-bit TSS image address overflows linear address space (#TS)".to_string()
             })?;
-        // Store the dynamic 16-bit task state, including the LDTR selector.
-        // Backlink and privilege-stack pointers remain owned by the task image.
-        for offset in [14usize, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42] {
+        // Preflight every architecturally dynamic field before committing
+        // any outgoing TSS bytes. The LDT selector (offset 42), backlink,
+        // and privilege-stack pointers are static.
+        let mut regions = Vec::with_capacity(14);
+        for offset in [14usize, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40] {
             let address = descriptor.base.checked_add(offset as u32).ok_or_else(|| {
                 self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
                 "outgoing 16-bit TSS field address overflows (#TS)".to_string()
             })?;
-            let bytes = &task.as_bytes()[offset..offset + 2];
-            if let Err(error) = self.write_linear_bytes_for_access(mapped, address, bytes, false) {
-                if self.pending_guest_fault.is_none() {
-                    self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
-                }
-                return Err(error);
+            regions.push((address, &task.as_bytes()[offset..offset + 2]));
+        }
+        if let Err(error) = self.write_linear_regions_for_access(mapped, &regions, false) {
+            if self.pending_guest_fault.is_none() {
+                self.pending_guest_fault = Some(GuestFault::InvalidTss(u32::from(descriptor.selector & 0xfffc)));
             }
+            return Err(error);
         }
         Ok(())
     }
@@ -2084,7 +2086,6 @@ impl Cpu {
                     (36, self.cs.selector),
                     (38, self.ss.selector),
                     (40, self.ds.selector),
-                    (42, self.ldtr.selector),
                 ] {
                     task.set_u16(offset, value).map_err(|error| error.to_string())?;
                 }
@@ -2125,7 +2126,6 @@ impl Cpu {
                     (84, self.ds.selector),
                     (88, self.fs.selector),
                     (92, self.gs.selector),
-                    (96, self.ldtr.selector),
                 ] {
                     task.set_u16(offset, selector).map_err(|error| error.to_string())?;
                 }
@@ -22236,7 +22236,7 @@ mod tests {
         assert_eq!(cpu.memory.read_u16(tss_base + 18).unwrap(), 0x5678);
         assert_eq!(cpu.memory.read_u16(tss_base + 26).unwrap(), 0x4321);
         assert_eq!(cpu.memory.read_slice(tss_base, 14).unwrap(), static_before[0]);
-        assert_eq!(cpu.memory.read_u16(tss_base + 42).unwrap(), 0x38);
+        assert_eq!(cpu.memory.read_u16(tss_base + 42).unwrap(), 0xa5a5);
     }
 
     #[test]
@@ -23095,7 +23095,7 @@ mod tests {
         assert_eq!(saved.u16_at(72).unwrap(), 0x20);
         assert_eq!(saved.u16_at(76).unwrap(), 0x08);
         assert_eq!(saved.u16_at(80).unwrap(), 0x10);
-        assert_eq!(saved.u16_at(96).unwrap(), 0x38);
+        assert_eq!(saved.u16_at(96).unwrap(), 0xa5a5);
         assert_eq!(saved.as_bytes()[2], 0xa5);
         assert_eq!(saved.as_bytes()[100], 0xa5);
     }
