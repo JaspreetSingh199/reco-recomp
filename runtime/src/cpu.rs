@@ -3337,9 +3337,9 @@ impl Cpu {
     }
 
     fn near_target(&self, fallthrough: u32, displacement: i32, operand_override: bool) -> Result<u32, String> {
-        // EIP is stored as a segment offset. Segment base is applied only
-        // when translating the fetch, never folded into the architectural IP.
-        if operand_override || (self.cs.valid && !self.cs.descriptor.default_32_bit()) {
+        // The operand-size attribute, not CS.D, determines the width of a
+        // relative near target. In USE16 code, 66h selects a 32-bit EIP result.
+        if operand_override {
             let target_ip = (fallthrough as u16).wrapping_add(displacement as u16);
             Ok(u32::from(target_ip))
         } else {
@@ -3366,11 +3366,11 @@ impl Cpu {
         self.validate_executable_va(mapped, linear)
     }
 
-    /// Advance an instruction offset using the active CS default size.
-    /// A 16-bit code segment wraps IP at 0xffff even when an operand-size
-    /// override makes the instruction's data operands 32-bit.
+    /// Advance the 32-bit EIP cursor. Protected-mode CS.D selects default
+    /// operand/address sizes; it does not truncate sequential EIP advancement.
+    /// VM86 uses a 16-bit IP and therefore wraps at 0xffff.
     fn advance_code_offset(&self, offset: u32, amount: u32) -> Result<u32, String> {
-        if self.cs.valid && !self.cs.descriptor.default_32_bit() {
+        if self.state.eflags & (1 << 17) != 0 {
             Ok(u32::from((offset as u16).wrapping_add(amount as u16)))
         } else {
             offset.checked_add(amount).ok_or_else(|| "EIP overflow".into())
@@ -3378,7 +3378,7 @@ impl Cpu {
     }
 
     fn code_offset_distance(&self, start: u32, address: u32) -> Option<usize> {
-        if self.cs.valid && !self.cs.descriptor.default_32_bit() {
+        if self.state.eflags & (1 << 17) != 0 {
             Some(usize::from((address as u16).wrapping_sub(start as u16)))
         } else {
             address.checked_sub(start).and_then(|distance| usize::try_from(distance).ok())
@@ -12376,22 +12376,22 @@ mod tests {
     }
 
     #[test]
-    fn sixteen_bit_code_segment_wraps_instruction_fetch_and_immediate_ip() {
+    fn protected_mode_use16_code_fetches_instruction_immediate_past_ffff() {
         let mut mapped = image(&[0x90]);
         mapped.bytes.resize(0x1_1000, 0);
         mapped.sections[0].rva = 0;
         mapped.sections[0].mapped_size = 0x1_1000;
         // MOV AX, 0x1234 starts at IP=ffff: its immediate is fetched from
-        // offsets 0000 and 0001 after the 16-bit code-offset wrap.
+        // offsets 10000 and 10001; USE16 changes defaults, not EIP width.
         mapped.bytes[0xffff] = 0xb8;
-        mapped.bytes[0x0000] = 0x34;
-        mapped.bytes[0x0001] = 0x12;
+        mapped.bytes[0x1_0000] = 0x34;
+        mapped.bytes[0x1_0001] = 0x12;
 
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.cs = SegmentCache {
             selector: 0x08,
             descriptor: SegmentDescriptor::decode([
-                0xff, 0xff, 0x00, 0x00, 0x40, 0x9a, 0x0f, 0x00,
+                0xff, 0xff, 0x00, 0x00, 0x40, 0x9a, 0x01, 0x00,
             ]),
             valid: true,
         };
@@ -12400,11 +12400,11 @@ mod tests {
 
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.read_reg16(0), 0x1234);
-        assert_eq!(cpu.state.eip, 0x0002);
+        assert_eq!(cpu.state.eip, 0x1_0002);
     }
 
     #[test]
-    fn sixteen_bit_modrm_decode_wraps_displacement_fetch_at_ip_boundary() {
+    fn protected_mode_use16_modrm_decode_fetches_displacement_past_ffff() {
         let mut mapped = image(&[0x90]);
         mapped.bytes.resize(0x1_1000, 0);
         mapped.sections[0].rva = 0;
@@ -12413,7 +12413,7 @@ mod tests {
         // displacement byte is fetched from wrapped IP=0000.
         mapped.bytes[0xfffe] = 0x8b;
         mapped.bytes[0xffff] = 0x47;
-        mapped.bytes[0x0000] = 0x00;
+        mapped.bytes[0x1_0000] = 0x00;
         mapped.bytes[0x0020] = 0x78;
         mapped.bytes[0x0021] = 0x56;
 
@@ -12421,7 +12421,7 @@ mod tests {
         cpu.cs = SegmentCache {
             selector: 0x08,
             descriptor: SegmentDescriptor::decode([
-                0xff, 0xff, 0x00, 0x00, 0x40, 0x9a, 0x0f, 0x00,
+                0xff, 0xff, 0x00, 0x00, 0x40, 0x9a, 0x01, 0x00,
             ]),
             valid: true,
         };
@@ -12438,30 +12438,30 @@ mod tests {
 
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.read_reg16(0), 0x5678);
-        assert_eq!(cpu.state.eip, 0x0001);
+        assert_eq!(cpu.state.eip, 0x1_0001);
     }
 
     #[test]
-    fn sixteen_bit_code_segment_wraps_32_bit_near_branch_target() {
+    fn use16_code_segment_uses_operand_size_for_near_branch_target() {
         let mut mapped = image(&[0x90]);
         mapped.bytes.resize(0x1_1000, 0);
         mapped.sections[0].rva = 0;
         mapped.sections[0].mapped_size = 0x1_1000;
-        // Operand-size override selects rel32, but CS.D=0 keeps IP 16-bit.
-        // The displacement crosses ffff->0000 and lands at IP=0003.
+        // Operand-size override selects rel32. The instruction and displacement
+        // cross EIP=ffff contiguously; the 32-bit target is 0x10003.
         mapped.bytes[0xfffb] = 0x66;
         mapped.bytes[0xfffc] = 0xe9;
         mapped.bytes[0xfffd] = 0x02;
         mapped.bytes[0xfffe] = 0x00;
         mapped.bytes[0xffff] = 0x00;
-        mapped.bytes[0x0000] = 0x00;
-        mapped.bytes[0x0003] = 0x90;
+        mapped.bytes[0x1_0000] = 0x00;
+        mapped.bytes[0x1_0003] = 0x90;
 
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.cs = SegmentCache {
             selector: 0x08,
             descriptor: SegmentDescriptor::decode([
-                0xff, 0xff, 0x00, 0x00, 0x40, 0x9a, 0x0f, 0x00,
+                0xff, 0xff, 0x00, 0x00, 0x40, 0x9a, 0x01, 0x00,
             ]),
             valid: true,
         };
@@ -12469,24 +12469,24 @@ mod tests {
         cpu.state.eip = 0xfffb;
 
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eip, 0x0003);
+        assert_eq!(cpu.state.eip, 0x1_0003);
     }
 
     #[test]
-    fn sixteen_bit_code_segment_accepts_fifteen_byte_instruction_across_ip_wrap() {
+    fn protected_mode_use16_accepts_fifteen_byte_instruction_past_ffff() {
         let mut mapped = image(&[0x90]);
         mapped.bytes.resize(0x1_1000, 0);
         mapped.sections[0].rva = 0;
         mapped.sections[0].mapped_size = 0x1_1000;
-        // Fourteen prefixes occupy fff2..ffff; NOP is fetched at wrapped IP=0.
+        // Fourteen prefixes occupy fff2..ffff; NOP is fetched at EIP=10000.
         mapped.bytes[0xfff2..0x1_0000].fill(0x66);
-        mapped.bytes[0] = 0x90;
+        mapped.bytes[0x1_0000] = 0x90;
 
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.cs = SegmentCache {
             selector: 0x08,
             descriptor: SegmentDescriptor::decode([
-                0xff, 0xff, 0x00, 0x00, 0x40, 0x9a, 0x0f, 0x00,
+                0xff, 0xff, 0x00, 0x00, 0x40, 0x9a, 0x01, 0x00,
             ]),
             valid: true,
         };
@@ -12494,27 +12494,27 @@ mod tests {
         cpu.state.eip = 0xfff2;
 
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eip, 0x0001);
+        assert_eq!(cpu.state.eip, 0x1_0001);
     }
 
     #[test]
-    fn sixteen_bit_code_segment_rejects_sixteenth_instruction_byte_after_ip_wrap() {
+    fn protected_mode_use16_rejects_sixteenth_instruction_byte_past_ffff() {
         let mut mapped = image(&[0x90]);
         mapped.bytes.resize(0x1_1000, 0);
         mapped.sections[0].rva = 0;
         mapped.sections[0].mapped_size = 0x1_1000;
         // Thirteen prefixes + MOV AX,imm16 = sixteen bytes. The opcode is
-        // at ffff and the immediate starts at wrapped IP=0000.
+        // at ffff and the immediate starts at EIP=10000.
         mapped.bytes[0xfff2..0xffff].fill(0x66);
         mapped.bytes[0xffff] = 0xb8;
-        mapped.bytes[0] = 0x34;
-        mapped.bytes[1] = 0x12;
+        mapped.bytes[0x1_0000] = 0x34;
+        mapped.bytes[0x1_0001] = 0x12;
 
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.cs = SegmentCache {
             selector: 0x08,
             descriptor: SegmentDescriptor::decode([
-                0xff, 0xff, 0x00, 0x00, 0x40, 0x9a, 0x0f, 0x00,
+                0xff, 0xff, 0x00, 0x00, 0x40, 0x9a, 0x01, 0x00,
             ]),
             valid: true,
         };

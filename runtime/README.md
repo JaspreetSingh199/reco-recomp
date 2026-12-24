@@ -212,3 +212,8 @@ Latest review: 127 simple plus 7 multiline instruction-offset calculations were 
 
 
 Two additional Phase D source regressions now cover an exactly-15-byte instruction across 16-bit IP wrap and rejection of a 16th byte after wrap. Neither has been compiled or executed. Phase C's privilege-transition stack-limit collision regression already exists; further Phase C work should focus on task-selector and incoming-task fault ordering.
+
+
+## Phase D correction — protected-mode USE16 retains 32-bit EIP
+
+A source audit corrected the prior assumption that CS.D=0 wraps protected-mode instruction fetch at 0xffff. The 80386 D bit selects default operand/address sizes; EIP remains 32-bit in protected mode. Only VM86 uses 16-bit IP wrap here. Relative near targets truncate only for effective 16-bit operand size. The five earlier boundary regressions now exercise contiguous EIP crossing 0xffff, including rel32 target 0x10003. This change is uncompiled and untested; Phase D is revised to 88%, validation remains 0%.

@@ -588,3 +588,14 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - Added `sixteen_bit_code_segment_rejects_sixteenth_instruction_byte_after_ip_wrap`: thirteen prefixes, MOV AX,imm16 opcode at IP=ffff, then a two-byte immediate beginning at IP=0000. The 16th byte must raise #UD and preserve the starting EIP.
 - These extend the previous three wrap regressions to cover both sides of the architectural 15-byte instruction cap at the 16-bit wrap boundary. Both are source-only and remain uncompiled/unexecuted.
 - Phase C remains 90%; Phase D remains 93%; validation remains 0%. The Phase C privilege-transition stack-limit collision regression already exists in the current source (do not duplicate it); continue the selector/descriptor and incoming-task fault-order audit instead.
+
+
+## 2026-12-24 correction — protected-mode EIP width vs USE16 defaults
+
+- Re-audited the previous "16-bit CS:IP wrapping" change against Intel 80386 rules. **The previous conclusion was wrong for protected mode.** CS.D selects default operand/address sizes; it does not force sequential EIP to wrap at 0xffff. EIP remains 32-bit. The operand-size attribute controls relative near-branch target truncation: rel16 truncates to 16 bits; rel32 retains the 32-bit result.
+- Changed `advance_code_offset` and instruction-length distance accounting to use checked 32-bit EIP in protected mode; 16-bit wrap is now limited to VM86, where IP is 16-bit.
+- Changed `near_target` to truncate only when the effective operand size is 16-bit, rather than whenever CS.D=0.
+- Reworked the five earlier boundary regressions to test protected-mode USE16 code crossing EIP=0xffff contiguously: immediate fetch, ModR/M/displacement fetch, rel32 branch target, exactly-15-byte instruction, and 16th-byte #UD. The rel32 test now expects EIP=0x10003.
+- Intel 80386 references: PRM §17.1 (D-bit and 66h operand-size override), §16.4.1 (control-transfer pointer offset width follows operand-size), and JMP/conditional-branch operation pseudocode (EIP truncates only when OperandSize=16).
+- This is source-only and **not compiled or tested**. The broad earlier change touched many instruction cursor calculations, so a complete review is still needed to ensure VM86 fetch/length behavior and protected-mode USE16 behavior are consistent across all handlers.
+- Progress is revised conservatively: Phase C 90%; Phase D 88% (down from 93% because the previous wrap assumption was incorrect and the correction needs full review); validation 0%.
