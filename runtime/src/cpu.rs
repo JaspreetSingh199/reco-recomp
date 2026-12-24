@@ -15322,17 +15322,21 @@ mod tests {
     fn ret_imm16_validates_return_ip_before_applying_immediate_stack_adjustment() {
         let mut mapped = image(&[0x66, 0xc2, 0x04, 0x00]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        // Fetch the RET from the mapped image through CS.base while keeping
+        // the 16-bit return target (0x0200) beyond the configured CS limit.
+        cpu.cs.descriptor.base = 0x0040_1000;
         cpu.cs.descriptor.effective_limit = 0x100;
         let original_esp = 0x7fff_e000;
         cpu.state.esp = original_esp;
         cpu.state.eip = 0;
         cpu.memory.write_slice(original_esp, &0x0200u16.to_le_bytes()).unwrap();
 
-        let error = cpu.step(&mut mapped).unwrap_err();
+        let error = cpu.step_inner_unchecked(&mut mapped, None).unwrap_err();
 
-        assert!(error.contains("segment limit violation"));
-        // The near RET has popped the return IP, but the imm16 adjustment
-        // must not be committed when validating that IP raises #GP.
+        assert!(error.contains("protected-mode segment access fault"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+        // RET pops the return IP, but must not commit the imm16 adjustment
+        // or the invalid target EIP when validating that IP raises #GP.
         assert_eq!(cpu.state.esp, original_esp + 2);
         assert_eq!(cpu.state.eip, 0);
     }
