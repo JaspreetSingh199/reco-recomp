@@ -1738,6 +1738,15 @@ impl Cpu {
             ldtr: 0, debug_trap: false, iomap_base: 104,
         };
 
+        // The 80386 loads the LDTR selector before EIP/GPRs and segment
+        // selectors. Validate the descriptor only after the remaining TSS
+        // register values have been loaded, but preserve this memory-read order.
+        task.ldtr = self.read_incoming_tss_u16(mapped, descriptor, 96)?;
+        self.ldtr = LocalDescriptorTableRegister {
+            selector: task.ldtr,
+            ..LocalDescriptorTableRegister::default()
+        };
+
         task.eip = self.read_incoming_tss_u32(mapped, descriptor, 32)?;
         self.state.eip = task.eip;
         task.eflags = self.read_incoming_tss_u32(mapped, descriptor, 36)?;
@@ -1779,11 +1788,6 @@ impl Cpu {
         self.state.fs_base = 0;
         task.gs = self.read_incoming_tss_u16(mapped, descriptor, 92)?;
         self.gs = invalid_cache(task.gs);
-        task.ldtr = self.read_incoming_tss_u16(mapped, descriptor, 96)?;
-        self.ldtr = LocalDescriptorTableRegister {
-            selector: task.ldtr,
-            ..LocalDescriptorTableRegister::default()
-        };
         Ok(task)
     }
 
@@ -21875,6 +21879,34 @@ mod tests {
         assert_eq!(cpu.state.ebp, 0xeeee_0005);
         assert_eq!(cpu.state.esi, 0x4444);
         assert_eq!(cpu.state.edi, 0x5555);
+    }
+
+    #[test]
+    fn incoming_ldtr_selector_is_read_before_eip_during_32_bit_task_load() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let mapped_page = 0x7000_0000;
+        let tss_base = mapped_page + 0x0fc0;
+        cpu.memory.map_stack_region(mapped_page, 0x1000).unwrap();
+        // EIP is in the mapped prefix; the LDTR selector at TSS+96 is on
+        // the absent next page and must fault before EIP is loaded.
+        cpu.memory.write_u32(tss_base + 32, 0x0040_1234).unwrap();
+        cpu.state.eip = 0x1111_2222;
+        cpu.state.eax = 0x3333_4444;
+        cpu.ldtr.selector = 0x38;
+
+        let descriptor = TssDescriptor {
+            selector: 0x30, base: tss_base, limit: 0x67,
+            dpl: 0, present: true, kind: TssDescriptorKind::Busy32,
+        };
+        assert!(cpu.read_incoming_task_state32(
+            &mut mapped, descriptor, TaskSwitchReason::Call,
+        ).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, tss_base + 96);
+        assert_eq!(cpu.state.eip, 0x1111_2222);
+        assert_eq!(cpu.state.eax, 0x3333_4444);
+        assert_eq!(cpu.ldtr.selector, 0x38);
     }
 
     #[test]

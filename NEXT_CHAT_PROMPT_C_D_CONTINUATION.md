@@ -376,3 +376,12 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - Updated the transfer-reason matrix and added `idt_task_gate_to_busy_tss_raises_general_protection` to exercise the real IDT task-gate path.
 - Source-only change; no Cargo formatting/tests/build, runtime probe, differential verification or CI was run. The regression is uncompiled and unverified.
 - Architectural review remains open. Continue with return-EIP/fault-versus-trap behavior, gate validation precedence, and scope boundaries before making a Phase C testing-readiness decision.
+
+
+## 2026-12-24 — Independent 80386 architectural review: incoming TSS field-read order
+
+- Intel 80386 Programmer's Reference Manual §7.5 lists the incoming task load order as LDTR, EFLAGS, EIP/general registers, segment registers, then PDBR.
+- The 32-bit TSS reader was fetching EIP and GPRs before the LDTR selector at offset 96. A page fault while fetching LDTR could therefore leave EIP/GPRs loaded when the 80386 ordering requires the LDTR field read first.
+- Moved the LDTR selector read to the start of incoming 32-bit TSS loading while keeping descriptor validation in the later selector-validation phase. This preserves the distinction between field-read ordering and descriptor validation ordering.
+- Added `incoming_ldtr_selector_is_read_before_eip_during_32_bit_task_load`, which faults the LDTR field across a page boundary and checks that EIP/GPR state remains outgoing.
+- Source-only change; no Cargo formatting/tests/build, runtime probe, differential verification or CI was run. The regression is uncompiled and unverified.
