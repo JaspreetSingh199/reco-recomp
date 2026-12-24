@@ -111,20 +111,13 @@ Current branch: `runtime/v0-bootstrap`. Latest source checkpoint: near-target br
 - Phase D remains 82% source-only; Phase C 90%; validation 0%. Full control-transfer audit remains open.
 
 
-## 2026-12-24 continuation — far RET immediate fetch ordering
+## 2026-12-24 continuation — protected-mode 32-bit EIP arithmetic wraps
 
-- Re-read the current near/far CALL, JMP, RET and task-switch paths at the current branch HEAD.
-- Found that `RETF imm16` (`0xCA`) popped the far return offset and selector, validated the destination, and only then fetched its two-byte immediate stack adjustment. If the immediate instruction bytes crossed the CS limit or faulted during paging, the return frame had already been consumed.
-- Corrected the handler to fetch the optional immediate adjustment before any return-frame pops. It applies the adjustment only after the return selector/offset have been resolved and the target offset validated.
-- Added `far_return_immediate_fetch_fault_preserves_stack_pointer`: a valid return offset is arranged at the end of the code-segment limit, while the second byte of RETF's immediate lies beyond it. The expected #GP occurs before the stack pointer or return context changes.
-- The regression fixture was reviewed against `Cpu::new` and the test `image` layout: EIP/CS base are linear-flat, so the limit and return offset use `mapped.entrypoint_va + 1`, not a small offset. This fixture correction is source-only.
-- Commits:
-  - `615704e88ece9511bb98314687673818c1e7639a` — fetch RETF immediate before stack pops.
-  - `ec755524a2c4e6d7f6ce581f6936b9e852f6092f` — correct the regression's flat-CS offset fixture.
-- Both commits are on `runtime/v0-bootstrap`; remote HEAD was verified after each update.
-- No Cargo fmt/test/build, runtime probe, differential verification or CI was run. The regression is uncompiled and unexecuted.
-- Progress remains Phase A 100% source implementation (validation deferred), Phase B 100% source implementation (validation deferred), Phase C 90% source-only, Phase D 82% source-only, Phase E 0%, Phase F 0%; current validation remains 0%. No phase closure is claimed.
-
-### Next source audit
-
-Continue checking control-transfer ordering with collision fixtures: RETF selector/offset reads and privilege-changing returns, immediate fetch vs stack access, near/far CALL target validation vs stack writes, indirect far pointers, task-switch descriptor paths, and VM86 return boundaries. Preserve the user's deferred-test instruction.
+- Continued the control-transfer/fetch audit and found protected-mode 32-bit EIP arithmetic used checked arithmetic:
+  - sequential cursor advancement returned a host error on 32-bit overflow;
+  - instruction-length accounting rejected a cursor wrapping from FFFFFFFFh to 00000000h;
+  - 32-bit relative near-target arithmetic returned an error instead of wrapping.
+- Corrected protected-mode cursor advancement and 32-bit relative targets to use 32-bit wrapping arithmetic. Instruction-length distance now uses modular 32-bit subtraction (VM86 retains 16-bit modular arithmetic).
+- Added `protected_mode_eip_and_near_targets_wrap_at_32_bits` covering cursor wrap, instruction-length distance across wrap, positive rel32 wrap and negative rel32 arithmetic.
+- Source-only; regression uncompiled/unexecuted. No Cargo formatting, tests, build, runtime probe or differential verification.
+- Phase D remains 82% source-only pending review/validation; Phase C 90%; validation 0%. The control-transfer/fetch audit remains open.

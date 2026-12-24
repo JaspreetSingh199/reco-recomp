@@ -3345,8 +3345,8 @@ impl Cpu {
             let target_ip = (fallthrough as u16).wrapping_add(displacement as u16);
             Ok(u32::from(target_ip))
         } else {
-            u32::try_from(i64::from(fallthrough) + i64::from(displacement))
-                .map_err(|_| "relative near target outside 32-bit EIP range".into())
+            // EIP arithmetic is 32-bit modular arithmetic in OperandSize=32.
+            Ok(fallthrough.wrapping_add(displacement as u32))
         }
     }
 
@@ -3375,7 +3375,8 @@ impl Cpu {
         if self.state.eflags & (1 << 17) != 0 {
             Ok(u32::from((offset as u16).wrapping_add(amount as u16)))
         } else {
-            offset.checked_add(amount).ok_or_else(|| "EIP overflow".into())
+            // Protected-mode EIP is a 32-bit register and wraps modulo 2^32.
+            Ok(offset.wrapping_add(amount))
         }
     }
 
@@ -3383,7 +3384,7 @@ impl Cpu {
         if self.state.eflags & (1 << 17) != 0 {
             Some(usize::from((address as u16).wrapping_sub(start as u16)))
         } else {
-            address.checked_sub(start).and_then(|distance| usize::try_from(distance).ok())
+            Some(address.wrapping_sub(start) as usize)
         }
     }
 
@@ -12385,6 +12386,18 @@ mod tests {
         assert!(parse_native_export_forwarder("KERNEL32.").is_err());
         assert!(parse_native_export_forwarder("NTDLL.#not-an-ordinal").is_err());
         assert!(parse_native_export_forwarder("NTDLL.#65536").is_err());
+    }
+
+    #[test]
+    fn protected_mode_eip_and_near_targets_wrap_at_32_bits() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.instruction_start = Some(0xffff_fffe);
+
+        assert_eq!(cpu.advance_code_offset(0xffff_fffe, 2).unwrap(), 0);
+        assert_eq!(cpu.code_offset_distance(0xffff_fffe, 0), Some(2));
+        assert_eq!(cpu.near_target(0xffff_fffe, 4, false).unwrap(), 2);
+        assert_eq!(cpu.near_target(0xffff_fffe, -4, false).unwrap(), 0xffff_fffa);
     }
 
     #[test]
