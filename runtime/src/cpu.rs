@@ -3531,8 +3531,9 @@ impl Cpu {
     fn restore_iret_flags(&self, popped: u32, operand_override: bool, old_cpl: u8) -> u32 {
         let current = self.state.eflags;
         let mut restored = if operand_override {
-            // A 16-bit IRET restores only FLAGS and clears RF.
-            (current & 0xffff_0000 & !(1 << 16)) | (popped & 0xffff)
+            // A 16-bit IRET writes only FLAGS[15:0]. RF is in the
+            // preserved upper half of EFLAGS and is therefore unaffected.
+            (current & 0xffff_0000) | (popped & 0xffff)
         } else {
             popped
         };
@@ -17065,8 +17066,8 @@ mod tests {
         cpu.state.eflags = current16;
         let restored16 = cpu.restore_iret_flags(popped, true, 3);
         assert_eq!(restored16 & 0xffff, ((popped & 0xffff) & !(3 << 12 | 1 << 9)) | (1 << 12) | 0x2);
-        assert_eq!(restored16 & 0xffff_0000, current16 & 0xffff_0000 & !(1 << 16),
-            "16-bit IRET preserves upper EFLAGS but clears RF");
+        assert_eq!(restored16 & 0xffff_0000, current16 & 0xffff_0000,
+            "16-bit IRET leaves the upper EFLAGS half, including RF, unchanged");
     }
 
     #[test]

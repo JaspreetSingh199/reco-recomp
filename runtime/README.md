@@ -514,3 +514,13 @@ A final source-vs-handoff cross-check caught that the prior commit included the 
 - Descriptor accessed-bit write ordering and page-fault partial commits remain open. The current outer IRET code validates candidate descriptors before setting accessed bits, then writes the outer SS accessed bit before the CS accessed bit. This order needs a focused fault-injection test and manual confirmation before changing it.
 - Source-only, uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase C remains 90% source-only; Phase D 82% source-only; validation 0%.
 - Next: audit IRET descriptor-table read faults and accessed-bit write failures; then check RETF and IRET target limit vs stack page fault ordering and ensure no descriptor/state partial commit violates the 80386 sequence.
+
+
+## 2026-12-24 continuation — corrected 16-bit IRET RF preservation
+
+- The new flags matrix prompted a manual check of the Intel 80386 IRET operation and RF documentation. The 16-bit form writes FLAGS[15:0], not the upper half of EFLAGS. RF is bit 16, so it must remain unchanged; clearing RF was an implementation error.
+- Corrected `restore_iret_flags` 16-bit path from `(current & 0xffff_0000 & !(1 << 16)) | (popped & 0xffff)` to `(current & 0xffff_0000) | (popped & 0xffff)`.
+- Updated `iret_flags_restore_respects_cpl_iopl_operand_size_and_rf` to require RF and the entire upper half to remain unchanged for 16-bit IRET. The 32-bit case continues to restore RF from the stack image.
+- Evidence: Intel 80386 IRET operation distinguishes 32-bit EFLAGS pop from 16-bit FLAGS pop; Intel manual §12.3.1.2 explicitly notes a 16-bit IRET does not affect RF. References: https://read.seas.harvard.edu/~kohler/class/aosref/i386/IRET.htm and https://pdos.csail.mit.edu/6.828/2018/readings/i386/s12_03.htm.
+- This supersedes the earlier note claiming that 16-bit IRET clears RF. That prior assertion was wrong.
+- Source-only, uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase C remains 90% source-only; Phase D 82% source-only; validation 0%.
