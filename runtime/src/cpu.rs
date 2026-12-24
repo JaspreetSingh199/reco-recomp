@@ -20432,7 +20432,7 @@ mod tests {
             0x66, 0xe7, 0x82, // out 82h,ax
             0xe5, 0x84,       // in eax,84h
             0xe7, 0x88,       // out 88h,eax
-            0x66, 0xe5, 0xff, // in ax,ffffh (second byte wraps to port 0)
+            0x66, 0xed,       // in ax,dx (DX=ffffh; second byte wraps to port 0)
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.io_ports[0x80] = 0x34;
@@ -20449,6 +20449,7 @@ mod tests {
         assert_eq!(cpu.state.eax, 0x7856_3412);
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(&cpu.io_ports[0x88..0x8c], &[0x12, 0x34, 0x56, 0x78]);
+        cpu.state.edx = 0xffff;
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.eax as u16, 0x5678);
     }
@@ -24347,7 +24348,7 @@ mod tests {
 
     #[test]
     fn benign_exception_delivery_fault_replaces_original_with_second_exception() {
-        let mut mapped = image(&[0xf7, 0xf1]); // DIV ECX; ECX=0 raises #DE.
+        let mut mapped = image(&[0x0f, 0x0b]); // UD2 raises benign #UD.
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.memory.map_stack_region(0x6000, 0x1000).unwrap();
         let code_descriptor = [0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0];
@@ -24360,9 +24361,9 @@ mod tests {
             0, 0x8e, (offset >> 16) as u8, (offset >> 24) as u8,
         ];
         let mut idt = vec![0u8; 14 * 8];
-        // The #DE gate points outside the GDT limit, so its attempted
+        // The #UD gate points outside the GDT limit, so its attempted
         // delivery raises #GP(0x10). The #GP gate itself is valid.
-        idt[0..8].copy_from_slice(&make_gate(0x10, 0x1111));
+        idt[6 * 8..7 * 8].copy_from_slice(&make_gate(0x10, 0x1111));
         idt[13 * 8..14 * 8].copy_from_slice(&make_gate(0x08, 0x1234));
         cpu.memory.write_slice(0x5000, &idt).unwrap();
         cpu.idtr = DescriptorTableRegister { base: 0x5000, limit: (idt.len() - 1) as u16 };
