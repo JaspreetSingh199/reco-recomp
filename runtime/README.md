@@ -564,3 +564,11 @@ A final source-vs-handoff cross-check caught that the prior commit included the 
 - References: Intel 80386 RET operation, real/VM86 branch and operand-size-specific CS pop (https://www.ardent-tool.com/CPU/docs/Intel/386/manuals/prref386/RET.htm).
 - Source-only, uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase C remains 90% source-only; Phase D 82% source-only; validation 0%.
 - Next: audit VM86 RET stack read fault atomicity, then run the deferred tests only when explicitly authorized. Continue resolving RETF operation-pseudocode vs Table 6-3 precedence conflict before declaring return semantics complete.
+
+
+## 2026-12-24 continuation — VM86 RETF page-fault atomicity coverage
+
+- Added `vm86_far_return_second_slot_page_fault_preserves_original_esp`.
+- The fixture places the first 32-bit EIP slot at the end of a 16-bit VM86 stack window and leaves the wrapped CS slot's backing page unmapped. The intended outcome is a page fault while reading the second operand-sized slot, with original ESP/EIP unchanged.
+- This specifically protects the new VM86 RETF implementation's read-then-commit behavior against a future regression to sequential POP operations.
+- Source-only, uncompiled/unexecuted; expected fault fixture still needs runtime confirmation. No Cargo fmt/test/build/runtime/differential/CI.

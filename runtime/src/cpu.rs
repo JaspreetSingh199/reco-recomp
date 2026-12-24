@@ -20701,6 +20701,31 @@ mod tests {
     }
 
     #[test]
+    fn vm86_far_return_second_slot_page_fault_preserves_original_esp() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x10000, 0x1000).unwrap();
+        cpu.memory.map_stack_region(0x2f000, 0x1000).unwrap();
+        cpu.memory.write_slice(0x10000, &[0x66, 0xcb]).unwrap();
+        cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
+        cpu.ss = Cpu::vm86_segment_cache(0x2000, false);
+        cpu.cs_base = 0x10000;
+        cpu.state.eip = 0;
+        cpu.state.esp = 0xfffc;
+        cpu.state.eflags = (1 << 17) | (3 << 12) | 2;
+        // The EIP dword is mapped at the end of the 64 KiB stack window.
+        // The CS dword wraps to SS:0000, whose backing page is deliberately absent.
+        cpu.memory.write_u32(0x2fffc, 0x2345).unwrap();
+        let old_esp = cpu.state.esp;
+
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
+        assert_eq!(cpu.cr2, 0x20000);
+        assert_eq!(cpu.state.esp, old_esp);
+        assert_eq!(cpu.state.eip, 0);
+    }
+
+    #[test]
     fn vm86_32_bit_far_return_consumes_operand_sized_cs_slot_and_immediate() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
