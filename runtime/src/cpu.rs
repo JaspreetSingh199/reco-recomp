@@ -14085,7 +14085,7 @@ mod tests {
 
     #[test]
     fn stops_at_first_unsupported_instruction_without_advancing_eip() {
-        let mut mapped = image(&[0x55, 0x64, 0x90]);
+        let mut mapped = image(&[0x55, 0xd6, 0x90]); // PUSH EBP; unsupported SALC opcode.
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         assert_eq!(
             cpu.run(&mut mapped, 8).unwrap(),
@@ -19265,9 +19265,9 @@ mod tests {
         cpu.memory.write_slice(0x7000, &0x1234_5678u32.to_le_bytes()).unwrap();
         cpu.memory.write_slice(0x7004, &0x10u16.to_le_bytes()).unwrap();
         cpu.state.eflags |= 1 << 9;
-        cpu.request_external_interrupt(0x20).unwrap();
 
         assert_eq!(cpu.step(&mut mapped).unwrap(), None); // LSS
+        cpu.request_external_interrupt(0x20).unwrap();
         assert_eq!(cpu.state.eax, 0x1234_5678);
         assert_eq!(cpu.ss.selector, 0x10);
         assert_eq!(cpu.interrupt_shadow_remaining(), 1);
@@ -19296,9 +19296,9 @@ mod tests {
         cpu.memory.write_slice(idt_base + 0x20 * 8, &gate).unwrap();
         cpu.state.eflags |= 1 << 9;
         cpu.state.eax = 0x10;
-        cpu.request_external_interrupt(0x20).unwrap();
 
         assert_eq!(cpu.step(&mut mapped).unwrap(), None); // MOV SS
+        cpu.request_external_interrupt(0x20).unwrap();
         assert_eq!(cpu.interrupt_shadow_remaining(), 1);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None); // protected NOP
         assert_eq!(cpu.interrupt_shadow_remaining(), 0);
