@@ -940,6 +940,6 @@ Source and test work subsequently committed on this branch (all commits end in [
 - Fixed SEH tail-jump prolog handling: read the inherited return address without popping ESP, stage the frame, and commit stack state only after frame validation. This also corrects the tail-jump EBP/frame placement.
 - Fixed VM86 instruction fetch so the first-byte segment check preserves a full transferred EIP instead of truncating it to IP=0 before checking the VM86 segment limit. The next fetch must now report the out-of-range target rather than silently executing at segment offset zero.
 
-Latest branch HEAD at this checkpoint: 64c9ead4da440528da1967578f64189779f027d2.
+Latest source-code checkpoint before handoff-doc updates: 64c9ead4da440528da1967578f64189779f027d2. Latest branch HEAD after the two handoff-doc commits: dc1e982ce48e60adc7501171b01f2281832672ea.
 
 **Validation status:** none of the commits after the user's 593/45 run has been locally tested. Do not claim the suite is green or the fixes are validated. User must pull and run cargo fmt --manifest-path runtime/Cargo.toml -- --check and cargo test --manifest-path runtime/Cargo.toml. Continue from the new failure output. The two TSS partial-save failures have been resolved at the test-contract level, but require the fresh local suite to confirm. No release build, CI, or retail boot has been performed.
