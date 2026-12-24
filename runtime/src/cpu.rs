@@ -3342,12 +3342,6 @@ impl Cpu {
                 "far return target is not an executable code segment (#GP)",
             );
         }
-        if !code_descriptor.present() {
-            return self.raise_guest_fault(
-                GuestFault::SegmentNotPresent(error_code),
-                "far return target code segment is not present (#NP)",
-            );
-        }
         let conforming = code_descriptor.access & 0x04 != 0;
         if (conforming && code_descriptor.dpl() > rpl)
             || (!conforming && code_descriptor.dpl() != rpl)
@@ -3355,6 +3349,12 @@ impl Cpu {
             return self.raise_guest_fault(
                 GuestFault::GeneralProtection(error_code),
                 "far return code privilege check failed (#GP)",
+            );
+        }
+        if !code_descriptor.present() {
+            return self.raise_guest_fault(
+                GuestFault::SegmentNotPresent(error_code),
+                "far return target code segment is not present (#NP)",
             );
         }
         let new_cpl = rpl;
@@ -3412,7 +3412,19 @@ impl Cpu {
                         return Err(error);
                     }
                 };
+            if let Err(error) = validate_stack_segment_selector_rpl(new_ss_selector, new_cpl) {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(ss_error),
+                    format!("{error} (#GP)"),
+                );
+            }
             if let Err(error) = validate_stack_segment_type(new_ss_selector, stack_descriptor) {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(ss_error),
+                    format!("{error} (#GP)"),
+                );
+            }
+            if let Err(error) = validate_stack_segment_dpl(stack_descriptor, new_cpl) {
                 return self.raise_guest_fault(
                     GuestFault::GeneralProtection(ss_error),
                     format!("{error} (#GP)"),
@@ -3424,23 +3436,16 @@ impl Cpu {
                     "far return outer SS is not present (#SS)",
                 );
             }
-            if let Err(error) = validate_stack_segment_privilege(
-                new_ss_selector, stack_descriptor, new_cpl,
-            ) {
-                return self.raise_guest_fault(
-                    GuestFault::GeneralProtection(ss_error),
-                    format!("{error} (#GP)"),
-                );
-            }
             let stack = SegmentCache {
                 selector: (new_ss_selector & !3) | u16::from(new_cpl),
                 descriptor: stack_descriptor,
                 valid: true,
             };
-            let adjusted_esp = Self::adjusted_stack_pointer_for_segment(
-                stack, new_esp, i64::from(extra),
-            )?;
-            Some((adjusted_esp, stack, stack_address, stack_descriptor))
+            // RET imm16 advances the returning (inner) stack while
+            // locating the saved outer ESP:SS pair. The restored outer ESP
+            // itself is loaded exactly as saved; do not apply the immediate
+            // to the caller's stack pointer.
+            Some((new_esp, stack, stack_address, stack_descriptor))
         } else {
             None
         };
@@ -8398,8 +8403,10 @@ impl Cpu {
                     TaskSwitchReason::Jump
                 };
                 if self.state.eflags & (1 << 17) != 0 {
+                    // Real/VM86 far CALL loads CS:EIP directly. Protected-mode
+                    // descriptor-limit validation does not apply to this path;
+                    // an out-of-range EIP is handled by the next instruction fetch.
                     let target_cache = Self::vm86_segment_cache(selector, true);
-                    self.validate_code_offset(target_cache, target_offset)?;
                     if opcode == 0x9a {
                         if operand_override {
                             self.push16_mapped(mapped, self.cs.selector)?;
@@ -15705,7 +15712,7 @@ mod tests {
         assert_eq!(cpu.cs.selector, 0x1b);
         assert_eq!(cpu.ss.selector, 0x23);
         assert_eq!(cpu.state.eip, 0x1000);
-        assert_eq!(cpu.state.esp, 0x7fff_ef04);
+        assert_eq!(cpu.state.esp, 0x7fff_ef00);
     }
 
     #[test]
@@ -15747,7 +15754,7 @@ mod tests {
         assert_eq!(cpu.cs.selector, 0x1b);
         assert_eq!(cpu.ss.selector, 0x23);
         assert_eq!(cpu.state.eip, 0x1000);
-        assert_eq!(cpu.state.esp, 0x7fff_ef04);
+        assert_eq!(cpu.state.esp, 0x7fff_ef00);
     }
 
     #[test]
@@ -15790,7 +15797,7 @@ mod tests {
     }
 
     #[test]
-    fn far_return_to_outer_privilege_restores_stack_and_applies_immediate() {
+    fn far_return_to_outer_privilege_restores_saved_stack_without_adjusting_it() {
         let mut mapped = image(&[0xca, 0x04, 0x00]); // RETF 4
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let gdt = 0x7fff_e000;
@@ -15817,7 +15824,7 @@ mod tests {
         assert_eq!(cpu.cs.selector, 0x1b);
         assert_eq!(cpu.ss.selector, 0x23);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va);
-        assert_eq!(cpu.state.esp, new_esp + 4);
+        assert_eq!(cpu.state.esp, new_esp);
     }
 
     #[test]
@@ -15851,14 +15858,57 @@ mod tests {
     }
 
     #[test]
-    fn far_return_outer_ss_presence_fault_precedes_privilege_fault() {
+    fn far_return_code_dpl_fault_precedes_not_present() {
+        let mut mapped = image(&[0xcb]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt = 0x7fff_e000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x27 };
+        // Non-present nonconforming code, DPL=2, selector RPL=3.
+        cpu.memory.write_slice(gdt + 0x18, &[0xff, 0xff, 0, 0, 0, 0x5a, 0xcf, 0]).unwrap();
+        cpu.memory.write_slice(gdt + 0x20, &[0xff, 0xff, 0, 0, 0, 0xf2, 0xcf, 0]).unwrap();
+        let old_esp = cpu.state.esp;
+        cpu.memory.write_u32(old_esp, mapped.entrypoint_va).unwrap();
+        cpu.memory.write_u16(old_esp + 4, 0x1b).unwrap();
+        cpu.memory.write_u32(old_esp + 8, 0x7fff_ef00).unwrap();
+        cpu.memory.write_u16(old_esp + 12, 0x23).unwrap();
+
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
+        assert_eq!(cpu.state.esp, old_esp);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+    }
+
+    #[test]
+    fn far_return_outer_ss_selector_rpl_is_checked_before_descriptor_type() {
         let mut mapped = image(&[0xcb]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let gdt = 0x7fff_e000;
         cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x27 };
         cpu.memory.write_slice(gdt + 0x18, &[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]).unwrap();
-        // Writable data, P=0, DPL=2; saved selector RPL=3. Presence must
-        // raise #SS before the otherwise-invalid SS DPL check raises #GP.
+        // Writable, present ring-3 data descriptor, but selector RPL=2
+        // differs from return CS RPL=3.
+        cpu.memory.write_slice(gdt + 0x20, &[0xff, 0xff, 0, 0, 0, 0xf2, 0xcf, 0]).unwrap();
+        let old_esp = cpu.state.esp;
+        cpu.memory.write_u32(old_esp, mapped.entrypoint_va).unwrap();
+        cpu.memory.write_u16(old_esp + 4, 0x1b).unwrap();
+        cpu.memory.write_u32(old_esp + 8, 0x7fff_ef00).unwrap();
+        cpu.memory.write_u16(old_esp + 12, 0x22).unwrap();
+
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x20)));
+        assert_eq!(cpu.state.esp, old_esp);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+    }
+
+    #[test]
+    fn far_return_outer_ss_dpl_fault_precedes_not_present() {
+        let mut mapped = image(&[0xcb]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt = 0x7fff_e000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x27 };
+        cpu.memory.write_slice(gdt + 0x18, &[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]).unwrap();
+        // Writable data, P=0, DPL=2; saved selector RPL=3. The SS DPL
+        // mismatch must raise #GP before the later presence check.
         cpu.memory.write_slice(gdt + 0x20, &[0xff, 0xff, 0, 0, 0, 0x52, 0xcf, 0]).unwrap();
         let old_esp = cpu.state.esp;
         cpu.memory.write_u32(old_esp, mapped.entrypoint_va).unwrap();
@@ -15867,7 +15917,7 @@ mod tests {
         cpu.memory.write_u16(old_esp + 12, 0x23).unwrap();
 
         assert!(cpu.step(&mut mapped).is_err());
-        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x20)));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x20)));
         assert_eq!(cpu.state.esp, old_esp);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va);
     }
@@ -20411,6 +20461,38 @@ mod tests {
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.eip, 2);
         assert_eq!(cpu.state.ecx, 0xabcd_0000);
+    }
+
+    #[test]
+    fn vm86_32_bit_far_call_loads_eip_without_protected_limit_check() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        for base in [0x10000, 0x20000, 0x30000] {
+            cpu.memory.map_stack_region(base, 0x1000).unwrap();
+        }
+        // Operand-size override selects ptr16:32. The target offset is
+        // greater than the VM86 segment's nominal 64 KiB limit.
+        cpu.memory.write_slice(
+            0x10000, &[0x66, 0x9a, 0x00, 0x00, 0x01, 0x00, 0x00, 0x20],
+        ).unwrap();
+        cpu.memory.write_u8(0x30000, 0x90).unwrap();
+        cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
+        cpu.ss = Cpu::vm86_segment_cache(0x3000, false);
+        cpu.cs_base = 0x10000;
+        cpu.state.eip = 0;
+        cpu.state.esp = 0x0100;
+        cpu.state.eflags = (1 << 17) | (3 << 12) | 2;
+        let old_esp = cpu.state.esp;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.cs.selector, 0x2000);
+        assert_eq!(cpu.cs_base, 0x20000);
+        assert_eq!(cpu.state.eip, 0x1_0000);
+        assert_eq!(cpu.state.esp, old_esp - 8);
+        assert_eq!(cpu.memory.read_u32(0x300f8).unwrap(), 8);
+        assert_eq!(cpu.memory.read_u32(0x300fc).unwrap(), 0x1000);
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, 0x1_0001);
     }
 
     #[test]
