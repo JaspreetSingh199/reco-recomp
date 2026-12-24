@@ -18336,8 +18336,9 @@ mod tests {
         };
         cpu.state.esp = 0x1000;
 
+        let return_eip = mapped.entrypoint_va;
         assert!(cpu.deliver_software_interrupt(
-            &mut mapped, 3, mapped.entrypoint_va, false, None,
+            &mut mapped, 3, return_eip, false, None,
         ).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0)));
         assert_eq!(cpu.state.esp, 0x1000, "fault must not commit the stack pointer");

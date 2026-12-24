@@ -510,3 +510,5 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - This directly exercises the same-privilege stack-limit-before-target-EIP ordering corrected above. It is source-only and uncompiled/unexecuted under the deferred-test instruction.
 - A privilege-transition collision regression remains outstanding; it needs a controlled TSS ring-0 stack descriptor and candidate SS with a deliberately short limit, alongside an invalid target EIP.
 - Phase C remains not ready for testing. No Cargo commands, runtime probes, differential verification or CI were run.
+
+- Follow-up source review captured `mapped.entrypoint_va` into a local before passing `&mut mapped` to the regression call, avoiding an overlapping mutable/immutable borrow at the call site. Still uncompiled.
