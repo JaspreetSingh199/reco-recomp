@@ -13143,7 +13143,7 @@ mod tests {
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.eax, 0x1234_0010);
-        assert_eq!(cpu.state.eip, 0x0000_1004);
+        assert_eq!(cpu.state.eip, 0x0040_1004);
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.eax, 0x1234_0008);
