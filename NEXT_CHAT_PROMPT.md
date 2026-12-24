@@ -27767,3 +27767,19 @@ A final source-vs-handoff cross-check caught that the prior commit included the 
 - Reference: Intel 80386 DX datasheet, EFLAGS NT description says NT applies to protected mode and IRET uses it to choose inter-task vs intra-task return; VM86-sensitive IRET behavior is described in the 80386 Programmer's Reference Manual §15.4 (https://pdos.csail.mit.edu/6.1810/2017/readings/i386/s15_04.htm).
 - Source-only; test uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase C remains 90% source-only; Phase D 82% source-only; validation 0%.
 - Current IRET audit still open: verify flags masks against original 80386 rules, check VM86 32-bit frame and segment-cache side effects, and validate descriptor accessed-bit write ordering and partial commits.
+
+
+## 2026-12-24 continuation — IRET flags matrix and VM86 32-bit return coverage
+
+- Audited `restore_iret_flags` directly. Its intended 80386 rules are:
+  - IRET with 32-bit operand size restores the supplied EFLAGS image, except IOPL is retained from current EFLAGS when current CPL is nonzero.
+  - IF is retained from current EFLAGS when current CPL exceeds current IOPL; otherwise IF is restored from the frame.
+  - The fixed EFLAGS bit 1 remains set.
+  - A 16-bit IRET restores only FLAGS[15:0], retains the old upper EFLAGS half, and clears RF.
+- Added `iret_flags_restore_respects_cpl_iopl_operand_size_and_rf`, a direct matrix over CPL0, CPL1 at IOPL1, CPL3 above IOPL1, and 16-bit operand size. It checks IOPL, IF, RF, VM/high-half preservation and ordinary writable flags.
+- Added `vm86_32_bit_iret_restores_eip_cs_eflags_and_keeps_vm86_mode`. It executes an operand-size-overridden IRET in VM86 and checks 32-bit EIP/ESP frame consumption, CS real-mode base, VM retention, NT restoration, and IOPL=3/IF behavior.
+- This extends the earlier VM86+NT dispatch regression to both default 16-bit and 32-bit operand-size paths.
+- No implementation change to the flags helper was justified by this pass; the new tests make its existing privilege-mask contract explicit. Do not treat that as hardware validation until the tests are run and compared.
+- Descriptor accessed-bit write ordering and page-fault partial commits remain open. The current outer IRET code validates candidate descriptors before setting accessed bits, then writes the outer SS accessed bit before the CS accessed bit. This order needs a focused fault-injection test and manual confirmation before changing it.
+- Source-only, uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase C remains 90% source-only; Phase D 82% source-only; validation 0%.
+- Next: audit IRET descriptor-table read faults and accessed-bit write failures; then check RETF and IRET target limit vs stack page fault ordering and ensure no descriptor/state partial commit violates the 80386 sequence.

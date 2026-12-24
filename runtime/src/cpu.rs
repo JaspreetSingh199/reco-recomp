@@ -16905,6 +16905,36 @@ mod tests {
     }
 
     #[test]
+    fn vm86_32_bit_iret_restores_eip_cs_eflags_and_keeps_vm86_mode() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x10000, 0x1000).unwrap();
+        cpu.memory.map_stack_region(0x20000, 0x1000).unwrap();
+        cpu.memory.write_slice(0x10000, &[0x66, 0xcf]).unwrap();
+        cpu.cs = Cpu::vm86_segment_cache(0x1000, true);
+        cpu.ss = Cpu::vm86_segment_cache(0x2000, false);
+        cpu.cs_base = 0x10000;
+        cpu.state.eip = 0;
+        cpu.state.esp = 0x0100;
+        cpu.state.eflags = (1 << 17) | (1 << 14) | (3 << 12) | 2;
+        let return_flags = (1 << 14) | (3 << 12) | (1 << 9) | 0x202;
+        cpu.memory.write_u32(0x20100, 0x2345).unwrap();
+        cpu.memory.write_u32(0x20104, 0x3456).unwrap();
+        cpu.memory.write_u32(0x20108, return_flags).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, 0x2345);
+        assert_eq!(cpu.cs.selector, 0x3456);
+        assert_eq!(cpu.cs_base, 0x34560);
+        assert_eq!(cpu.state.esp, 0x010c);
+        assert_ne!(cpu.state.eflags & (1 << 17), 0, "VM must remain set");
+        assert_ne!(cpu.state.eflags & (1 << 14), 0, "NT is restored from the 32-bit frame");
+        assert_eq!(cpu.state.eflags & (3 << 12), 3 << 12, "VM86 IOPL=3 remains intact");
+        assert_ne!(cpu.state.eflags & (1 << 9), 0, "VM86 IOPL=3 permits IF restoration");
+        assert_eq!(cpu.instructions_executed, 1);
+    }
+
+    #[test]
     fn protected_mode_iret_restores_full_vm86_frame() {
         let mut mapped = image(&[0xcf, 0x90]); // iretd
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
@@ -17008,6 +17038,35 @@ mod tests {
         assert_eq!(cpu.read_guest_u32(frame + 28).unwrap(), 0x4000);
         assert_eq!(cpu.read_guest_u32(frame + 32).unwrap(), 0x5000);
         assert_eq!(cpu.read_guest_u32(frame + 36).unwrap(), 0x6000);
+    }
+
+    #[test]
+    fn iret_flags_restore_respects_cpl_iopl_operand_size_and_rf() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let current = 0x0002_0002 | (1 << 12) | (1 << 16);
+        let popped = 0x0002_0001 | (3 << 12) | (1 << 9) | (1 << 16) | (1 << 14);
+
+        cpu.state.eflags = current;
+        let cpl3 = cpu.restore_iret_flags(popped, false, 3);
+        assert_eq!(cpl3 & (3 << 12), 1 << 12, "nonzero CPL cannot change IOPL");
+        assert_eq!(cpl3 & (1 << 9), 0, "CPL above IOPL cannot change IF");
+        assert_ne!(cpl3 & (1 << 16), 0, "32-bit IRET restores RF from the frame");
+        assert_ne!(cpl3 & (1 << 14), 0, "other writable flags are restored");
+
+        let cpl1 = cpu.restore_iret_flags(popped, false, 1);
+        assert_eq!(cpl1 & (3 << 12), 1 << 12, "nonzero CPL cannot change IOPL");
+        assert_ne!(cpl1 & (1 << 9), 0, "CPL equal to IOPL may restore IF");
+
+        let cpl0 = cpu.restore_iret_flags(popped, false, 0);
+        assert_eq!(cpl0, popped | 0x2, "CPL0 restores the 32-bit flags image");
+
+        let current16 = current | (1 << 17) | (1 << 14) | (1 << 8);
+        cpu.state.eflags = current16;
+        let restored16 = cpu.restore_iret_flags(popped, true, 3);
+        assert_eq!(restored16 & 0xffff, ((popped & 0xffff) & !(3 << 12 | 1 << 9)) | (1 << 12) | 0x2);
+        assert_eq!(restored16 & 0xffff_0000, current16 & 0xffff_0000 & !(1 << 16),
+            "16-bit IRET preserves upper EFLAGS but clears RF");
     }
 
     #[test]
