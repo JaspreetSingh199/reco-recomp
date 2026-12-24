@@ -449,3 +449,20 @@ The latest far-return implementation added one additional `validate_code_offset(
 ### Verification follow-up — ensure RETF conforming-return hunk is present
 
 A final source-vs-handoff cross-check caught that the prior commit included the 16/32-bit IRET conforming-return change but did not include the corresponding RETF source hunk or its regression, despite the preceding note describing both. This continuation now applies the RETF CPL/RPL correction and adds `far_return_to_outer_conforming_code_uses_return_selector_rpl_as_cpl`. The IRET correction and its test remain present. Both source paths are now included in the next commit; this is a textual check, not a test result.
+
+
+## 2026-12-24 continuation — make the outer-SS validation-order fix real in the current source
+
+- Reopened the current branch source instead of relying on the previous handoff claim. The RETF and 16/32-bit IRET outer-SS paths still had the old sequence: P check before the generic `validate_segment_load` helper. That helper also checks P before type, so the prior claimed type -> presence -> privilege correction was not actually present in the source at HEAD.
+- Corrected the source now by introducing two explicit helpers:
+  - `validate_stack_segment_type`: non-null selector, system-vs-segment descriptor class, writable data type.
+  - `validate_stack_segment_privilege`: SS DPL and selector RPL must both equal the return CPL.
+- RETF, 16-bit IRET and 32-bit IRET now explicitly execute type -> presence -> privilege. The existing generic helper remains unchanged for unrelated segment loads.
+- Existing source regressions are retained:
+  - `far_return_outer_ss_type_fault_precedes_not_present`
+  - `far_return_outer_ss_presence_fault_precedes_privilege_fault`
+  - `iret_outer_ss_type_fault_precedes_not_present_for_16_and_32_bit_frames`
+  - `iret_outer_ss_presence_fault_precedes_privilege_for_16_and_32_bit_frames`
+- This is a correction to the prior handoff/status assertion: do not treat the outer-SS ordering fix as implemented until this commit containing the actual helpers and reordered source is on the branch.
+- Source-only, uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase C/D validation remains 0%; phase estimates remain C 90% and D 82% pending broader audit and eventual validation.
+- Next: audit IRET flag masks and VM86 return transitions against 80386 pseudocode, and verify descriptor accessed-bit update ordering for RETF/IRET. Do not change the user's test deferral without explicit authorization.

@@ -538,6 +538,31 @@ enum SegmentLoadKind {
     Code,
 }
 
+fn validate_stack_segment_type(
+    selector: u16,
+    descriptor: SegmentDescriptor,
+) -> Result<(), String> {
+    if selector & 0xfffc == 0 {
+        return Err("null selector cannot be loaded into SS".into());
+    }
+    if !descriptor.is_code_or_data() || descriptor.executable() || !descriptor.writable() {
+        return Err("SS requires writable data segment".into());
+    }
+    Ok(())
+}
+
+fn validate_stack_segment_privilege(
+    selector: u16,
+    descriptor: SegmentDescriptor,
+    cpl: u8,
+) -> Result<(), String> {
+    let rpl = (selector & 3) as u8;
+    if descriptor.dpl() != cpl || rpl != cpl {
+        return Err("SS selector RPL and descriptor DPL must equal CPL".into());
+    }
+    Ok(())
+}
+
 fn validate_segment_load(
     selector: u16,
     descriptor: SegmentDescriptor,
@@ -3347,18 +3372,19 @@ impl Cpu {
                     return Err(error);
                 }
             };
+            if let Err(error) = validate_stack_segment_type(new_ss_selector, stack_descriptor) {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(ss_error),
+                    format!("{error} (#GP)"),
+                );
+            }
             if !stack_descriptor.present() {
                 return self.raise_guest_fault(
                     GuestFault::StackSegment(ss_error),
                     "far return outer SS is not present (#SS)",
                 );
             }
-            if let Err(error) = validate_segment_load(
-                new_ss_selector,
-                stack_descriptor,
-                new_cpl,
-                SegmentLoadKind::Stack,
-            ) {
+            if let Err(error) = validate_stack_segment_privilege(new_ss_selector, stack_descriptor, new_cpl) {
                 return self.raise_guest_fault(
                     GuestFault::GeneralProtection(ss_error),
                     format!("{error} (#GP)"),
@@ -7720,10 +7746,13 @@ impl Cpu {
                                 return Err(error);
                             }
                         };
+                        if let Err(error) = validate_stack_segment_type(new_ss_selector, stack_descriptor) {
+                            return self.raise_guest_fault(GuestFault::GeneralProtection(ss_error), error);
+                        }
                         if !stack_descriptor.present() {
                             return self.raise_guest_fault(GuestFault::StackSegment(ss_error), "16-bit IRET outer SS not present (#SS)");
                         }
-                        if let Err(error) = validate_segment_load(new_ss_selector, stack_descriptor, new_cpl, SegmentLoadKind::Stack) {
+                        if let Err(error) = validate_stack_segment_privilege(new_ss_selector, stack_descriptor, new_cpl) {
                             return self.raise_guest_fault(GuestFault::GeneralProtection(ss_error), error);
                         }
                         let stack = SegmentCache {
@@ -7884,10 +7913,13 @@ impl Cpu {
                                 return Err(error);
                             }
                         };
+                        if let Err(error) = validate_stack_segment_type(new_ss_selector, stack_descriptor) {
+                            return self.raise_guest_fault(GuestFault::GeneralProtection(ss_error), error);
+                        }
                         if !stack_descriptor.present() {
                             return self.raise_guest_fault(GuestFault::StackSegment(ss_error), "IRET outer SS not present (#SS)");
                         }
-                        if let Err(error) = validate_segment_load(new_ss_selector, stack_descriptor, new_cpl, SegmentLoadKind::Stack) {
+                        if let Err(error) = validate_stack_segment_privilege(new_ss_selector, stack_descriptor, new_cpl) {
                             return self.raise_guest_fault(GuestFault::GeneralProtection(ss_error), error);
                         }
                         let stack = SegmentCache {
