@@ -3235,6 +3235,166 @@ impl Cpu {
         Ok(())
     }
 
+    fn execute_far_return(
+        &mut self,
+        mapped: &mut MappedImage,
+        operand_size_16: bool,
+        extra: u16,
+    ) -> Result<(), String> {
+        let width = if operand_size_16 { 2usize } else { 4usize };
+        let old_esp = self.state.esp;
+        let old_cpl = self.current_cpl();
+        let base_frame_len = width + 2;
+        let frame = self.read_stack_frame(mapped, self.ss, old_esp, base_frame_len, 2, old_cpl == 3)?;
+        let return_offset = if operand_size_16 {
+            u32::from(u16::from_le_bytes([frame[0], frame[1]]))
+        } else {
+            u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]])
+        };
+        let selector_at = width;
+        let selector = u16::from_le_bytes([frame[selector_at], frame[selector_at + 1]]);
+        if selector & 0xfffc == 0 {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(0),
+                "far return through null CS selector (#GP(0))",
+            );
+        }
+        let error_code = u32::from(selector & 0xfffc);
+        let (mut code_descriptor, code_address) = match self.read_selector_descriptor(selector, mapped) {
+            Ok(value) => value,
+            Err(error) => {
+                if self.pending_guest_fault.is_none() {
+                    self.pending_guest_fault = Some(GuestFault::GeneralProtection(error_code));
+                }
+                return Err(error);
+            }
+        };
+        if !code_descriptor.is_code_or_data() || !code_descriptor.executable() {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(error_code),
+                "far return target is not an executable code segment (#GP)",
+            );
+        }
+        if !code_descriptor.present() {
+            return self.raise_guest_fault(
+                GuestFault::SegmentNotPresent(error_code),
+                "far return target code segment is not present (#NP)",
+            );
+        }
+        let rpl = (selector & 3) as u8;
+        let conforming = code_descriptor.access & 0x04 != 0;
+        let new_cpl = if conforming {
+            if rpl != old_cpl || code_descriptor.dpl() > old_cpl {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(error_code),
+                    "far return conforming code privilege check failed (#GP)",
+                );
+            }
+            old_cpl
+        } else {
+            if rpl < old_cpl || code_descriptor.dpl() != rpl {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(error_code),
+                    "far return non-conforming code privilege check failed (#GP)",
+                );
+            }
+            rpl
+        };
+        let target_cs = SegmentCache {
+            selector: (selector & !3) | u16::from(new_cpl),
+            descriptor: code_descriptor,
+            valid: true,
+        };
+        self.check_segment_access(target_cs, return_offset, 1, false, true, false)?;
+
+        let outer_stack = if new_cpl > old_cpl {
+            let total_len = width * 2 + 4;
+            let outer_frame = self.read_stack_frame(mapped, self.ss, old_esp, total_len, 2, old_cpl == 3)?;
+            let stack_pointer_at = width + 2;
+            let new_esp = if operand_size_16 {
+                (old_esp & 0xffff_0000)
+                    | u32::from(u16::from_le_bytes([
+                        outer_frame[stack_pointer_at],
+                        outer_frame[stack_pointer_at + 1],
+                    ]))
+            } else {
+                u32::from_le_bytes([
+                    outer_frame[stack_pointer_at],
+                    outer_frame[stack_pointer_at + 1],
+                    outer_frame[stack_pointer_at + 2],
+                    outer_frame[stack_pointer_at + 3],
+                ])
+            };
+            let ss_at = stack_pointer_at + width;
+            let new_ss_selector = u16::from_le_bytes([outer_frame[ss_at], outer_frame[ss_at + 1]]);
+            if new_ss_selector & 0xfffc == 0 {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(0),
+                    "far return outer stack has null SS selector (#GP(0))",
+                );
+            }
+            let ss_error = u32::from(new_ss_selector & 0xfffc);
+            let (mut stack_descriptor, stack_address) = match self.read_selector_descriptor(new_ss_selector, mapped) {
+                Ok(value) => value,
+                Err(error) => {
+                    if self.pending_guest_fault.is_none() {
+                        self.pending_guest_fault = Some(GuestFault::GeneralProtection(ss_error));
+                    }
+                    return Err(error);
+                }
+            };
+            if !stack_descriptor.present() {
+                return self.raise_guest_fault(
+                    GuestFault::StackSegment(ss_error),
+                    "far return outer SS is not present (#SS)",
+                );
+            }
+            if let Err(error) = validate_segment_load(
+                new_ss_selector,
+                stack_descriptor,
+                new_cpl,
+                SegmentLoadKind::Stack,
+            ) {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(ss_error),
+                    format!("{error} (#GP)"),
+                );
+            }
+            self.mark_descriptor_accessed(mapped, stack_address, &mut stack_descriptor)?;
+            let stack = SegmentCache {
+                selector: (new_ss_selector & !3) | u16::from(new_cpl),
+                descriptor: stack_descriptor,
+                valid: true,
+            };
+            let adjusted_esp = Self::adjusted_stack_pointer_for_segment(
+                stack,
+                new_esp,
+                i64::from(extra),
+            )?;
+            Some((adjusted_esp, stack))
+        } else {
+            None
+        };
+
+        self.mark_descriptor_accessed(mapped, code_address, &mut code_descriptor)?;
+        if let Some((new_esp, stack)) = outer_stack {
+            self.invalidate_data_segments_for_cpl(new_cpl);
+            self.ss = stack;
+            self.state.esp = new_esp;
+        } else {
+            self.state.esp = Self::adjusted_stack_pointer_for_segment(
+                self.ss,
+                old_esp,
+                i64::try_from(base_frame_len).map_err(|_| "far return frame length overflow")?
+                    + i64::from(extra),
+            )?;
+        }
+        self.cs = SegmentCache { descriptor: code_descriptor, ..target_cs };
+        self.cs_base = self.cs.descriptor.base;
+        self.state.eip = return_offset;
+        Ok(())
+    }
+
     fn resolve_code_segment(&mut self, selector: u16, mapped: &mut MappedImage) -> Result<SegmentCache, String> {
         if selector & 0xfffc == 0 {
             self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
@@ -8144,35 +8304,29 @@ impl Cpu {
                 }
             }
             0xcb | 0xca => {
-                // RETF's immediate stack adjustment is part of the instruction
-                // encoding. Fetch it before consuming the return frame so an
-                // instruction-fetch fault cannot leave ESP partially advanced.
+                // Fetch RETF's immediate before touching the return frame.
                 let extra = if opcode == 0xca {
-                    Some(self.fetch_u16(mapped, next)?)
+                    self.fetch_u16(mapped, next)?
                 } else {
-                    None
+                    0
                 };
-                let (target_offset, selector) = if operand_override {
-                    let offset = u32::from(self.pop16_mapped(mapped)?);
+                if self.state.eflags & (1 << 17) != 0 {
+                    let width = if operand_override { 2i64 } else { 4i64 };
+                    let return_offset = if operand_override {
+                        u32::from(self.pop16_mapped(mapped)?)
+                    } else {
+                        self.pop32_mapped(mapped)?
+                    };
                     let selector = self.pop16_mapped(mapped)?;
-                    (offset, selector)
+                    let target_cache = Self::vm86_segment_cache(selector, true);
+                    self.validate_code_offset(mapped, target_cache, return_offset)?;
+                    self.adjust_esp(width + 2 + i64::from(extra))?;
+                    self.cs = target_cache;
+                    self.cs_base = self.cs.descriptor.base;
+                    self.state.eip = return_offset;
                 } else {
-                    let offset = self.pop32_mapped(mapped)?;
-                    let selector = self.pop16_mapped(mapped)?;
-                    (offset, selector)
-                };
-                let target_cache = if self.state.eflags & (1 << 17) != 0 {
-                    Self::vm86_segment_cache(selector, true)
-                } else {
-                    self.resolve_code_segment(selector, mapped)?
-                };
-                self.validate_code_offset(mapped, target_cache, target_offset)?;
-                if let Some(extra) = extra {
-                    self.adjust_esp(i32::from(extra))?;
+                    self.execute_far_return(mapped, operand_override, extra)?;
                 }
-                self.cs = target_cache;
-                self.cs_base = self.cs.descriptor.base;
-                self.state.eip = target_offset;
             }
             0x9b => {
                 self.state.eip = next;
@@ -15072,6 +15226,36 @@ mod tests {
         assert_eq!(cpu.state.esp, old_esp);
         assert_eq!(cpu.cs.selector, 0x08);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+    }
+
+    #[test]
+    fn far_return_to_outer_privilege_restores_stack_and_applies_immediate() {
+        let mut mapped = image(&[0xca, 0x04, 0x00]); // RETF 4
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt = 0x7fff_e000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x27 };
+        cpu.memory.write_slice(
+            gdt + 0x18,
+            &[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0], // ring-3 code
+        ).unwrap();
+        cpu.memory.write_slice(
+            gdt + 0x20,
+            &[0xff, 0xff, 0, 0, 0, 0xf2, 0xcf, 0], // ring-3 writable data
+        ).unwrap();
+
+        let old_esp = cpu.state.esp;
+        let new_esp = 0x7fff_ef00u32;
+        cpu.memory.write_u32(old_esp, mapped.entrypoint_va).unwrap();
+        cpu.memory.write_u16(old_esp + 4, 0x1b).unwrap();
+        cpu.memory.write_u32(old_esp + 6, new_esp).unwrap();
+        cpu.memory.write_u16(old_esp + 10, 0x23).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.current_cpl(), 3);
+        assert_eq!(cpu.cs.selector, 0x1b);
+        assert_eq!(cpu.ss.selector, 0x23);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+        assert_eq!(cpu.state.esp, new_esp + 4);
     }
 
     #[test]
