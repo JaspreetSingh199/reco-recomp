@@ -832,3 +832,18 @@ cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::
 ```
 
 Do not assume the remaining failures share this cause. Next cluster candidates must be inspected independently: operand-size/near-control-flow tests, exception delivery and IDT fixtures, descriptor/page-fault precedence, and task-switch sequencing. The two outgoing-TSS partial-save failures remain a separate unresolved contract conflict; do not alter them based only on this run. No release build, formatting check, or retail boot is established.
+
+
+## Far-pointer fixture validation and raw LSS fault-test correction — 2026-12-25
+
+User validation after the far-pointer fixture commit:
+- `lss_loads_stack_selector_and_enables_interrupt_shadow`: **PASS**.
+- `lfs_and_lgs_load_far_data_pointers`: **PASS**.
+- `lfs_and_lgs_load_offset_and_segment_selector`: **PASS**.
+- `lss_nonpresent_stack_selector_faults_before_destination_commit`: failed its pending-fault assertion; actual `pending_guest_fault` was `None`.
+
+Source inspection explains the last result: the test called public `Cpu::step()`. That wrapper catches the raw guest fault, consumes `pending_guest_fault`, and attempts architectural exception delivery. With the fixture's IDT not configured for successful delivery, the wrapper returns a host error after consuming the original fault. The LSS implementation's `load_segment(index=2)` path correctly sets `GuestFault::StackSegment(selector & 0xfffc)` for a non-present SS descriptor.
+
+Commit `973831da60cc2ea16ea7920465782715e3d2b4fc` changes this test to call `step_inner_unchecked()`, matching the test's intent: inspect the raw instruction fault before exception delivery consumes it. It retains assertions that EAX and SS are unchanged. This is a test-harness correction only; no production code changed.
+
+**Validation pending:** pull and rerun the exact LSS non-present test. Then rerun the four far-pointer tests together. The other three are already confirmed passing from the user's output. Compiler warning count remains 23. No CI, format check, release build, or retail boot was run.
