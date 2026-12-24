@@ -2093,3 +2093,22 @@ cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::
 ```
 
 Do not call the batch fixed until fresh local output confirms it. This is not a full-suite result. Compiler warning count in the user's previous run was 23. No formatting check, release build, CI, or retail boot was run.
+
+
+## Operand-size focused validation and overflow-test sequencing correction — 2026-12-25
+
+User pulled through `e82a589` and ran the four requested tests:
+- `operand_override_selects_signed_word_imul_and_idiv`: PASS (1/1).
+- `operand_override_word_divide_by_zero_is_reported_without_host_panic`: PASS (1/1).
+- `operand_override_word_divide_reports_unsigned_and_signed_quotient_overflow`: FAIL (1/1 test failure): the second assertion called `step_inner_unchecked()` while EIP still pointed at the first instruction, `DIV CX`. The first unsigned-overflow fault correctly left EIP unchanged at 0x00401000. The test then changed EDX:EAX to 0x0000:8000 and retried the same unsigned DIV; 32768 fits an unsigned 16-bit quotient, so the step correctly returned `Ok(None)`. It never executed the following `IDIV CX`.
+- `code_segment_default_size_controls_operand_and_address_overrides`: PASS (1/1), confirming the 16-bit moffs offset and 32-bit address override behavior in this fixture.
+
+Commit `66b7428d2b2b2e52ee5ef9e5e806670a008aa72a` changes only the overflow test sequencing: after validating unsigned DIV overflow, it sets EIP to 0x00401003 (the second instruction, IDIV CX) before checking signed overflow, and expects EIP to remain there after #DE. No production code changed in this follow-up.
+
+**Next validation:** pull and rerun the exact quotient-overflow test:
+```fish
+git pull --ff-only origin runtime/v0-bootstrap
+cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::operand_override_word_divide_reports_unsigned_and_signed_quotient_overflow" -- --exact
+```
+
+The other three tests from the batch are confirmed passing. Compiler output still reports 23 warnings. No fresh full-suite result, fmt check, release build, CI, or retail boot is established.
