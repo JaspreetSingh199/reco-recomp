@@ -75,10 +75,10 @@ function run_logged
     return $result
 end
 
-log_line "RECOIL VALIDATION RUN"
-log_line "DATE: "(date --iso-8601=seconds)
-log_line "ROOT: $repo_root"
-log_line "LOG_DIR: $log_dir"
+log_line "$master_log" "RECOIL VALIDATION RUN"
+log_line "$master_log" "DATE: "(date --iso-8601=seconds)
+log_line "$master_log" "ROOT: $repo_root"
+log_line "$master_log" "LOG_DIR: $log_dir"
 
 # Establish branch, HEAD, upstream, and exact working-tree state.
 begin
