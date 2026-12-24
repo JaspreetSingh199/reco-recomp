@@ -16224,10 +16224,10 @@ mod tests {
     }
 
     #[test]
-    fn privilege_transition_16_bit_interrupt_frame_wraps_tss_stack_and_iret_returns() {
+    fn privilege_transition_16_bit_interrupt_frame_wraps_tss_stack_and_writes_frame() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.memory.map_stack_region(0x8000, 0x1_0000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x1_7000).unwrap();
         cpu.gdtr = DescriptorTableRegister { base: 0x3000, limit: 0x27 };
         cpu.idtr = DescriptorTableRegister { base: 0x5000, limit: 3 * 8 + 7 };
         cpu.memory.write_slice(0x3008, &[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]).unwrap();
