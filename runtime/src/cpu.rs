@@ -3339,9 +3339,8 @@ impl Cpu {
     fn near_target(&self, fallthrough: u32, displacement: i32, operand_override: bool) -> Result<u32, String> {
         // EIP is stored as a segment offset. Segment base is applied only
         // when translating the fetch, never folded into the architectural IP.
-        if operand_override {
-            let ip = fallthrough as u16;
-            let target_ip = ip.wrapping_add(displacement as i16 as u16);
+        if operand_override || (self.cs.valid && !self.cs.descriptor.default_32_bit()) {
+            let target_ip = (fallthrough as u16).wrapping_add(displacement as u16);
             Ok(u32::from(target_ip))
         } else {
             u32::try_from(i64::from(fallthrough) + i64::from(displacement))
@@ -3367,20 +3366,55 @@ impl Cpu {
         self.validate_executable_va(mapped, linear)
     }
 
+    /// Advance an instruction offset using the active CS default size.
+    /// A 16-bit code segment wraps IP at 0xffff even when an operand-size
+    /// override makes the instruction's data operands 32-bit.
+    fn advance_code_offset(&self, offset: u32, amount: u32) -> Result<u32, String> {
+        if self.cs.valid && !self.cs.descriptor.default_32_bit() {
+            Ok(u32::from((offset as u16).wrapping_add(amount as u16)))
+        } else {
+            offset.checked_add(amount).ok_or_else(|| "EIP overflow".into())
+        }
+    }
+
+    fn code_offset_distance(&self, start: u32, address: u32) -> Option<usize> {
+        if self.cs.valid && !self.cs.descriptor.default_32_bit() {
+            Some(usize::from((address as u16).wrapping_sub(start as u16)))
+        } else {
+            address.checked_sub(start).and_then(|distance| usize::try_from(distance).ok())
+        }
+    }
+
+    fn fetch_instruction_bytes(
+        &mut self,
+        mapped: &mut MappedImage,
+        address: u32,
+        width: usize,
+    ) -> Result<Vec<u8>, String> {
+        self.validate_instruction_fetch_length(address, width)?;
+        let mut bytes = Vec::with_capacity(width);
+        for index in 0..width {
+            let offset = self.advance_code_offset(
+                address,
+                u32::try_from(index).map_err(|_| "instruction fetch width overflow")?,
+            )?;
+            let linear = self.check_segment_access(self.cs, offset, 1, false, true, false)?;
+            bytes.push(self.read_linear_bytes(mapped, linear, 1, true)?[0]);
+        }
+        Ok(bytes)
+    }
+
     fn validate_instruction_fetch_length(&mut self, address: u32, width: usize) -> Result<(), String> {
         let Some(start) = self.instruction_start else {
             return Ok(());
         };
-        let Some(offset) = address.checked_sub(start) else {
+        let Some(offset) = self.code_offset_distance(start, address) else {
             return self.raise_guest_fault(
                 GuestFault::InvalidOpcode,
                 format!("instruction fetch wrapped before its start at {start:#010x} (#UD)"),
             );
         };
-        let end = usize::try_from(offset)
-            .ok()
-            .and_then(|offset| offset.checked_add(width))
-            .ok_or("instruction length accounting overflow")?;
+        let end = offset.checked_add(width).ok_or("instruction length accounting overflow")?;
         if end > 15 {
             return self.raise_guest_fault(
                 GuestFault::InvalidOpcode,
@@ -3391,22 +3425,16 @@ impl Cpu {
     }
 
     fn fetch_u8(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u8, String> {
-        self.validate_instruction_fetch_length(address, 1)?;
-        let linear = self.check_segment_access(self.cs, address, 1, false, true, false)?;
-        Ok(self.read_linear_bytes(mapped, linear, 1, true)?[0])
+        Ok(self.fetch_instruction_bytes(mapped, address, 1)?[0])
     }
 
     fn fetch_u32(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u32, String> {
-        self.validate_instruction_fetch_length(address, 4)?;
-        let linear = self.check_segment_access(self.cs, address, 4, false, true, false)?;
-        let bytes = self.read_linear_bytes(mapped, linear, 4, true)?;
+        let bytes = self.fetch_instruction_bytes(mapped, address, 4)?;
         Ok(u32::from_le_bytes(bytes.try_into().expect("four-byte instruction read")))
     }
 
     fn fetch_u16(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u16, String> {
-        self.validate_instruction_fetch_length(address, 2)?;
-        let linear = self.check_segment_access(self.cs, address, 2, false, true, false)?;
-        let bytes = self.read_linear_bytes(mapped, linear, 2, true)?;
+        let bytes = self.fetch_instruction_bytes(mapped, address, 2)?;
         Ok(u16::from_le_bytes(bytes.try_into().expect("two-byte instruction read")))
     }
 
@@ -4277,7 +4305,7 @@ impl Cpu {
     fn decode_modrm(&mut self, mapped: &mut MappedImage, start: u32, address_override: bool) -> Result<DecodedRm, String> {
         let mut cursor = start;
         let modrm = self.fetch_u8(mapped, cursor)?;
-        cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+        cursor = self.advance_code_offset(cursor, 1)?;
         let mode = modrm >> 6;
         let reg_field = (modrm >> 3) & 7;
         let rm = modrm & 7;
@@ -4287,7 +4315,7 @@ impl Cpu {
                 is_reg: true,
                 rm_reg: rm,
                 offset: 0,
-                consumed: cursor - start,
+                consumed: self.code_offset_distance(start, cursor).ok_or("ModR/M cursor precedes instruction start")? as u32,
                 default_ss: false,
             });
         }
@@ -4314,25 +4342,25 @@ impl Cpu {
             offset = match mode {
                 0 if rm == 6 => {
                     let disp = self.fetch_u16(mapped, cursor)?;
-                    cursor = cursor.checked_add(2).ok_or("EIP overflow")?;
+                    cursor = self.advance_code_offset(cursor, 2)?;
                     u32::from(disp)
                 }
                 0 => base,
                 1 => {
                     let disp = self.fetch_u8(mapped, cursor)? as i8 as i16 as u16;
-                    cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+                    cursor = self.advance_code_offset(cursor, 1)?;
                     base.wrapping_add(u32::from(disp))
                 }
                 2 => {
                     let disp = self.fetch_u16(mapped, cursor)? as i16 as i32 as u16;
-                    cursor = cursor.checked_add(2).ok_or("EIP overflow")?;
+                    cursor = self.advance_code_offset(cursor, 2)?;
                     base.wrapping_add(u32::from(disp))
                 }
                 _ => unreachable!(),
             } & 0xffff;
         } else if rm == 4 {
             let sib = self.fetch_u8(mapped, cursor)?;
-            cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+            cursor = self.advance_code_offset(cursor, 1)?;
             let scale = sib >> 6;
             let index = (sib >> 3) & 7;
             let base = sib & 7;
@@ -4347,24 +4375,24 @@ impl Cpu {
             match mode {
                 0 if base == 5 => {
                     let disp = self.fetch_u32(mapped, cursor)?;
-                    cursor = cursor.checked_add(4).ok_or("EIP overflow")?;
+                    cursor = self.advance_code_offset(cursor, 4)?;
                     offset = offset.wrapping_add(disp);
                 }
                 1 => {
                     let disp = self.fetch_u8(mapped, cursor)? as i8 as i32 as u32;
-                    cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+                    cursor = self.advance_code_offset(cursor, 1)?;
                     offset = offset.wrapping_add(disp);
                 }
                 2 => {
                     let disp = self.fetch_u32(mapped, cursor)?;
-                    cursor = cursor.checked_add(4).ok_or("EIP overflow")?;
+                    cursor = self.advance_code_offset(cursor, 4)?;
                     offset = offset.wrapping_add(disp);
                 }
                 _ => {}
             }
         } else if mode == 0 && rm == 5 {
             offset = self.fetch_u32(mapped, cursor)?;
-            cursor = cursor.checked_add(4).ok_or("EIP overflow")?;
+            cursor = self.advance_code_offset(cursor, 4)?;
         } else {
             default_ss = rm == 4 || rm == 5;
             offset = self.read_reg32(rm);
@@ -4372,12 +4400,12 @@ impl Cpu {
                 0 => {}
                 1 => {
                     let disp = self.fetch_u8(mapped, cursor)? as i8 as i32 as u32;
-                    cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+                    cursor = self.advance_code_offset(cursor, 1)?;
                     offset = offset.wrapping_add(disp);
                 }
                 2 => {
                     let disp = self.fetch_u32(mapped, cursor)?;
-                    cursor = cursor.checked_add(4).ok_or("EIP overflow")?;
+                    cursor = self.advance_code_offset(cursor, 4)?;
                     offset = offset.wrapping_add(disp);
                 }
                 _ => unreachable!(),
@@ -6407,17 +6435,17 @@ impl Cpu {
                     });
                     fs_override = byte == 0x64;
                     last_prefix = Some(byte);
-                    cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+                    cursor = self.advance_code_offset(cursor, 1)?;
                 }
                 0x67 => {
                     address_override = default_32_bit_code;
                     last_prefix = Some(byte);
-                    cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+                    cursor = self.advance_code_offset(cursor, 1)?;
                 }
                 0x66 => {
                     operand_override = default_32_bit_code;
                     last_prefix = Some(byte);
-                    cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+                    cursor = self.advance_code_offset(cursor, 1)?;
                 }
                 // Group 1 prefixes are mutually exclusive: the last
                 // encountered F0/F2/F3 prefix determines the effective one.
@@ -6425,13 +6453,13 @@ impl Cpu {
                     rep_prefix = Some(byte);
                     lock_prefix = false;
                     last_prefix = Some(byte);
-                    cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+                    cursor = self.advance_code_offset(cursor, 1)?;
                 }
                 0xf0 => {
                     lock_prefix = true;
                     rep_prefix = None;
                     last_prefix = Some(byte);
-                    cursor = cursor.checked_add(1).ok_or("EIP overflow")?;
+                    cursor = self.advance_code_offset(cursor, 1)?;
                 }
                 _ => {
                     opcode_found = true;
@@ -6457,21 +6485,21 @@ impl Cpu {
                 );
             }
             let modrm_at = if opcode == 0x0f {
-                let second = self.fetch_u8(mapped, cursor.checked_add(1).ok_or("EIP overflow")?)?;
+                let second = self.fetch_u8(mapped, self.advance_code_offset(cursor, 1)?)?;
                 if !matches!(second, 0xb0 | 0xb1 | 0xc0 | 0xc1 | 0xab | 0xb3 | 0xbb | 0xba) {
                     return self.raise_guest_fault(
                         GuestFault::InvalidOpcode,
                         format!("LOCK is invalid for 0F {second:02x} at {start:#010x} (#UD)"),
                     );
                 }
-                cursor.checked_add(2).ok_or("EIP overflow")?
+                self.advance_code_offset(cursor, 2)?
             } else if matches!(
                 opcode,
                 0x00 | 0x01 | 0x08 | 0x09 | 0x10 | 0x11 | 0x18 | 0x19
                     | 0x20 | 0x21 | 0x28 | 0x29 | 0x30 | 0x31
                     | 0x80 | 0x81 | 0x83 | 0x86 | 0x87 | 0xf6 | 0xf7 | 0xfe | 0xff
             ) {
-                cursor.checked_add(1).ok_or("EIP overflow")?
+                self.advance_code_offset(cursor, 1)?
             } else {
                 return self.raise_guest_fault(
                     GuestFault::InvalidOpcode,
@@ -6484,7 +6512,7 @@ impl Cpu {
                 0xf6 | 0xf7 => matches!(rm.reg_field, 2 | 3),
                 0xfe | 0xff => matches!(rm.reg_field, 0 | 1),
                 0x0f => {
-                    let second = self.fetch_u8(mapped, cursor.checked_add(1).ok_or("EIP overflow")?)?;
+                    let second = self.fetch_u8(mapped, self.advance_code_offset(cursor, 1)?)?;
                     second != 0xba || matches!(rm.reg_field, 5 | 6 | 7)
                 }
                 _ => true,
@@ -6496,7 +6524,7 @@ impl Cpu {
                 );
             }
         }
-        let next = cursor.checked_add(1).ok_or("EIP overflow")?;
+        let next = self.advance_code_offset(cursor, 1)?;
         let unsupported =
             |address: u32, opcode: u8| Ok(Some(StopReason::UnsupportedOpcode { address, opcode }));
         match opcode {
@@ -6522,7 +6550,7 @@ impl Cpu {
                     _ => self.state.eax = value,
                 }
                 self.state.eip = if matches!(opcode, 0xe4 | 0xe5) {
-                    next.checked_add(1).ok_or("EIP overflow")?
+                    self.advance_code_offset(next, 1)?
                 } else {
                     next
                 };
@@ -6549,7 +6577,7 @@ impl Cpu {
                 self.write_io_port(port, width, value);
                 self.record_io_breakpoint_hits(port, width);
                 self.state.eip = if matches!(opcode, 0xe6 | 0xe7) {
-                    next.checked_add(1).ok_or("EIP overflow")?
+                    self.advance_code_offset(next, 1)?
                 } else {
                     next
                 };
@@ -6693,7 +6721,7 @@ impl Cpu {
                     let flags = Self::result_flags(u32::from(value), 8);
                     self.state.eflags = (self.state.eflags & !(FLAG_PF | FLAG_ZF | FLAG_SF)) | flags;
                 }
-                self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, 1)?;
             }
             0x60 => {
                 // PUSHA/PUSHAD stores the original SP/ESP in the fifth slot.
@@ -6794,7 +6822,7 @@ impl Cpu {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
                 let value = self.read_reg8(rm.reg_field);
                 self.write_rm8(mapped, &rm, fs_override, value)?;
-                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, rm.consumed)?;
             }
             0x89 => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
@@ -6805,13 +6833,13 @@ impl Cpu {
                     let value = self.read_reg32(rm.reg_field);
                     self.write_rm32(mapped, &rm, fs_override, value)?;
                 }
-                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, rm.consumed)?;
             }
             0x8a => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
                 let value = self.read_rm8(mapped, &rm, fs_override)?;
                 self.write_reg8(rm.reg_field, value);
-                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, rm.consumed)?;
             }
             0x8b => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
@@ -6822,7 +6850,7 @@ impl Cpu {
                     let value = self.read_rm32(mapped, &rm, fs_override)?;
                     self.write_reg32(rm.reg_field, value);
                 }
-                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, rm.consumed)?;
             }
             0x8c => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
@@ -6830,7 +6858,7 @@ impl Cpu {
                     return unsupported(start, opcode);
                 }
                 self.write_rm16(mapped, &rm, fs_override, self.segment_selector(rm.reg_field)?)?;
-                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, rm.consumed)?;
             }
             0x8e => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
@@ -6843,7 +6871,7 @@ impl Cpu {
                 }
                 let selector = self.read_rm16(mapped, &rm, fs_override)?;
                 self.load_segment(rm.reg_field, selector, mapped)?;
-                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, rm.consumed)?;
             }
             0x8d => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
@@ -6855,7 +6883,7 @@ impl Cpu {
                 } else {
                     self.write_reg32(rm.reg_field, rm.offset);
                 }
-                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, rm.consumed)?;
             }
             0x6c | 0x6d | 0x6e | 0x6f => {
                 let completed = self.exec_string_io(
@@ -6898,17 +6926,17 @@ impl Cpu {
                 } else {
                     self.push_mapped(mapped, immediate as i32 as u32)?;
                 }
-                self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, 1)?;
             }
             0x68 => {
                 if operand_override {
                     let immediate = self.fetch_u16(mapped, next)?;
                     self.push16_mapped(mapped, immediate)?;
-                    self.state.eip = next.checked_add(2).ok_or("EIP overflow")?;
+                    self.state.eip = self.advance_code_offset(next, 2)?;
                 } else {
                     let immediate = self.fetch_u32(mapped, next)?;
                     self.push_mapped(mapped, immediate)?;
-                    self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
+                    self.state.eip = self.advance_code_offset(next, 4)?;
                 }
             }
             0xa8 | 0xa9 => {
@@ -6948,7 +6976,7 @@ impl Cpu {
                 let effective = self.checked_moffs_address(address, fs_override, 1, false)?;
                 self.state.eax = (self.state.eax & !0xff)
                     | u32::from(self.read_mem(mapped, effective, 1)? as u8);
-                self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, 4)?;
             }
             0xa1 => {
                 let address = self.fetch_u32(mapped, next)?;
@@ -6959,14 +6987,14 @@ impl Cpu {
                 } else {
                     self.state.eax = self.read_mem(mapped, effective, 4)?;
                 }
-                self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, 4)?;
             }
             0xa2 => {
                 let address = self.fetch_u32(mapped, next)?;
                 let effective = self.checked_moffs_address(address, fs_override, 1, true)?;
                 let value = self.state.eax & 0xff;
                 self.write_mem(mapped, effective, 1, value)?;
-                self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, 4)?;
             }
             0xa3 => {
                 let address = self.fetch_u32(mapped, next)?;
@@ -6976,49 +7004,49 @@ impl Cpu {
                 } else {
                     self.write_mem(mapped, effective, 4, self.state.eax)?;
                 }
-                self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, 4)?;
             }
             0xb8..=0xbf => {
                 let register = opcode - 0xb8;
                 if operand_override {
                     let immediate = self.fetch_u16(mapped, next)?;
                     self.write_reg16(register, immediate);
-                    self.state.eip = next.checked_add(2).ok_or("EIP overflow")?;
+                    self.state.eip = self.advance_code_offset(next, 2)?;
                 } else {
                     let immediate = self.fetch_u32(mapped, next)?;
                     self.write_reg32(register, immediate);
-                    self.state.eip = next.checked_add(4).ok_or("EIP overflow")?;
+                    self.state.eip = self.advance_code_offset(next, 4)?;
                 }
             }
             0xb0..=0xb7 => {
                 let immediate = self.fetch_u8(mapped, next)?;
                 self.write_reg8(opcode - 0xb0, immediate);
-                self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, 1)?;
             }
             0xc6 => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
                 if rm.reg_field != 0 {
                     return unsupported(start, opcode);
                 }
-                let immediate_address = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                let immediate_address = self.advance_code_offset(next, rm.consumed)?;
                 let immediate = self.fetch_u8(mapped, immediate_address)?;
                 self.write_rm8(mapped, &rm, fs_override, immediate)?;
-                self.state.eip = immediate_address.checked_add(1).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(immediate_address, 1)?;
             }
             0xc7 => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
                 if rm.reg_field != 0 {
                     return unsupported(start, opcode);
                 }
-                let immediate_address = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                let immediate_address = self.advance_code_offset(next, rm.consumed)?;
                 if operand_override {
                     let immediate = self.fetch_u16(mapped, immediate_address)?;
                     self.write_rm16(mapped, &rm, fs_override, immediate)?;
-                    self.state.eip = immediate_address.checked_add(2).ok_or("EIP overflow")?;
+                    self.state.eip = self.advance_code_offset(immediate_address, 2)?;
                 } else {
                     let immediate = self.fetch_u32(mapped, immediate_address)?;
                     self.write_rm32(mapped, &rm, fs_override, immediate)?;
-                    self.state.eip = immediate_address.checked_add(4).ok_or("EIP overflow")?;
+                    self.state.eip = self.advance_code_offset(immediate_address, 4)?;
                 }
             }
             0xc0 | 0xc1 | 0xd0 | 0xd1 | 0xd2 | 0xd3 => {
@@ -7032,16 +7060,16 @@ impl Cpu {
                 };
                 let (count, end) = match opcode {
                     0xc0 | 0xc1 => {
-                        let at = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        let at = self.advance_code_offset(next, rm.consumed)?;
                         (
                             self.fetch_u8(mapped, at)?,
-                            at.checked_add(1).ok_or("EIP overflow")?,
+                            self.advance_code_offset(at, 1)?,
                         )
                     }
-                    0xd0 | 0xd1 => (1, next.checked_add(rm.consumed).ok_or("EIP overflow")?),
+                    0xd0 | 0xd1 => (1, self.advance_code_offset(next, rm.consumed)?),
                     0xd2 | 0xd3 => (
                         (self.state.ecx & 0xff) as u8,
-                        next.checked_add(rm.consumed).ok_or("EIP overflow")?,
+                        self.advance_code_offset(next, rm.consumed)?,
                     ),
                     _ => unreachable!(),
                 };
@@ -7051,17 +7079,17 @@ impl Cpu {
             }
             0x69 | 0x6b => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
-                let immediate_at = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                let immediate_at = self.advance_code_offset(next, rm.consumed)?;
                 if operand_override {
                     let (immediate, end) = if opcode == 0x69 {
                         (
                             self.fetch_u16(mapped, immediate_at)? as i16 as i32,
-                            immediate_at.checked_add(2).ok_or("EIP overflow")?,
+                            self.advance_code_offset(immediate_at, 2)?,
                         )
                     } else {
                         (
                             self.fetch_u8(mapped, immediate_at)? as i8 as i32,
-                            immediate_at.checked_add(1).ok_or("EIP overflow")?,
+                            self.advance_code_offset(immediate_at, 1)?,
                         )
                     };
                     let source = self.read_rm16(mapped, &rm, fs_override)? as i16 as i32;
@@ -7079,12 +7107,12 @@ impl Cpu {
                     let (immediate, end) = if opcode == 0x69 {
                         (
                             self.fetch_u32(mapped, immediate_at)? as i32,
-                            immediate_at.checked_add(4).ok_or("EIP overflow")?,
+                            self.advance_code_offset(immediate_at, 4)?,
                         )
                     } else {
                         (
                             self.fetch_u8(mapped, immediate_at)? as i8 as i32,
-                            immediate_at.checked_add(1).ok_or("EIP overflow")?,
+                            self.advance_code_offset(immediate_at, 1)?,
                         )
                     };
                     let source = self.read_rm32(mapped, &rm, fs_override)?;
@@ -7110,7 +7138,7 @@ impl Cpu {
                 };
                 let rm = self.decode_modrm(mapped, next, address_override)?;
                 let extension = rm.reg_field;
-                let end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                let end = self.advance_code_offset(next, rm.consumed)?;
                 match extension {
                     0 => {
                         // TEST r/m, immediate. The immediate is the operand width,
@@ -7393,7 +7421,7 @@ impl Cpu {
             }
             0xcd => {
                 let vector = self.fetch_u8(mapped, next)?;
-                let return_eip = next.checked_add(1).ok_or("EIP overflow")?;
+                let return_eip = self.advance_code_offset(next, 1)?;
                 self.deliver_software_interrupt(mapped, vector, return_eip, true, None)?;
             }
             0xce => {
@@ -7820,7 +7848,7 @@ impl Cpu {
             }
             0xfe => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
-                let instruction_end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                let instruction_end = self.advance_code_offset(next, rm.consumed)?;
                 match rm.reg_field {
                     0 | 1 => {
                         let value = u32::from(self.read_rm8(mapped, &rm, fs_override)?);
@@ -7846,7 +7874,7 @@ impl Cpu {
             0xff => {
 
                 let rm = self.decode_modrm(mapped, next, address_override)?;
-                let instruction_end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                let instruction_end = self.advance_code_offset(next, rm.consumed)?;
                 match rm.reg_field {
                     0 | 1 => {
                         let old_cf = self.state.eflags & FLAG_CF;
@@ -8159,28 +8187,28 @@ impl Cpu {
             }
             0x80 => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
-                let immediate_address = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                let immediate_address = self.advance_code_offset(next, rm.consumed)?;
                 let immediate = self.fetch_u8(mapped, immediate_address)?;
                 self.alu_rm8(mapped, &rm, fs_override, rm.reg_field, immediate)?;
-                self.state.eip = immediate_address.checked_add(1).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(immediate_address, 1)?;
             }
             0x81 => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
-                let immediate_address = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                let immediate_address = self.advance_code_offset(next, rm.consumed)?;
                 let op = rm.reg_field;
                 if operand_override {
                     let immediate = self.fetch_u16(mapped, immediate_address)?;
                     self.alu_rm16(mapped, &rm, fs_override, op, immediate)?;
-                    self.state.eip = immediate_address.checked_add(2).ok_or("EIP overflow")?;
+                    self.state.eip = self.advance_code_offset(immediate_address, 2)?;
                 } else {
                     let immediate = self.fetch_u32(mapped, immediate_address)?;
                     self.alu_rm32(mapped, &rm, fs_override, op, immediate)?;
-                    self.state.eip = immediate_address.checked_add(4).ok_or("EIP overflow")?;
+                    self.state.eip = self.advance_code_offset(immediate_address, 4)?;
                 }
             }
             0x83 => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
-                let immediate_address = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                let immediate_address = self.advance_code_offset(next, rm.consumed)?;
                 let immediate = self.fetch_u8(mapped, immediate_address)?;
                 let op = rm.reg_field;
                 if operand_override {
@@ -8189,7 +8217,7 @@ impl Cpu {
                 } else {
                     self.alu_rm32(mapped, &rm, fs_override, op, immediate as i8 as i32 as u32)?;
                 }
-                self.state.eip = immediate_address.checked_add(1).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(immediate_address, 1)?;
             }
             0x84 => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
@@ -8197,7 +8225,7 @@ impl Cpu {
                 let rhs = u32::from(self.read_reg8(rm.reg_field));
                 let (_, flags) = Self::compute_alu(4, lhs, rhs, 8, false);
                 self.apply_flags(flags);
-                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, rm.consumed)?;
             }
             0x85 => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
@@ -8216,7 +8244,7 @@ impl Cpu {
                 };
                 let (_, flags) = Self::compute_alu(4, lhs, rhs, bits, false);
                 self.apply_flags(flags);
-                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, rm.consumed)?;
             }
             0x86 => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
@@ -8224,7 +8252,7 @@ impl Cpu {
                 let memory_value = self.read_rm8(mapped, &rm, fs_override)?;
                 self.write_rm8(mapped, &rm, fs_override, register_value)?;
                 self.write_reg8(rm.reg_field, memory_value);
-                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, rm.consumed)?;
             }
             0x87 => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
@@ -8239,7 +8267,7 @@ impl Cpu {
                     self.write_rm32(mapped, &rm, fs_override, register_value)?;
                     self.write_reg32(rm.reg_field, memory_value);
                 }
-                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, rm.consumed)?;
             }
             0x04 | 0x0c | 0x14 | 0x1c | 0x24 | 0x2c | 0x34 | 0x3c => {
                 let immediate = self.fetch_u8(mapped, next)?;
@@ -8266,19 +8294,19 @@ impl Cpu {
                     self.state.eax = (self.state.eax & !0xff) | (result & 0xff);
                 }
                 self.apply_flags(flags);
-                self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, 1)?;
             }
             0x05 | 0x0d | 0x15 | 0x1d | 0x25 | 0x2d | 0x35 | 0x3d => {
                 let bits = if operand_override { 16 } else { 32 };
                 let (immediate, end) = if operand_override {
                     (
                         u32::from(self.fetch_u16(mapped, next)?),
-                        next.checked_add(2).ok_or("EIP overflow")?,
+                        self.advance_code_offset(next, 2)?,
                     )
                 } else {
                     (
                         self.fetch_u32(mapped, next)?,
-                        next.checked_add(4).ok_or("EIP overflow")?,
+                        self.advance_code_offset(next, 4)?,
                     )
                 };
                 let op = match opcode {
@@ -8342,7 +8370,7 @@ impl Cpu {
                     }
                     self.apply_flags(flags);
                 }
-                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, rm.consumed)?;
             }
             0x01 | 0x03 | 0x09 | 0x0b | 0x11 | 0x13 | 0x19 | 0x1b | 0x21 | 0x23 | 0x29 | 0x2b
             | 0x31 | 0x33 | 0x39 | 0x3b => {
@@ -8386,15 +8414,15 @@ impl Cpu {
                     }
                     self.apply_flags(flags);
                 }
-                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, rm.consumed)?;
             }
             0xe8 => {
                 let (displacement, return_address) = if operand_override {
                     let displacement = self.fetch_u16(mapped, next)? as i16 as i32;
-                    (displacement, next.checked_add(2).ok_or("EIP overflow")?)
+                    (displacement, self.advance_code_offset(next, 2)?)
                 } else {
                     let displacement = self.fetch_u32(mapped, next)? as i32;
-                    (displacement, next.checked_add(4).ok_or("EIP overflow")?)
+                    (displacement, self.advance_code_offset(next, 4)?)
                 };
                 let target = self.near_target(return_address, displacement, operand_override)?;
                 self.validate_code_offset(mapped, self.cs, return_address)?;
@@ -8413,9 +8441,9 @@ impl Cpu {
             }
             0xe9 => {
                 let (displacement, fallthrough) = if operand_override {
-                    (self.fetch_u16(mapped, next)? as i16 as i32, next.checked_add(2).ok_or("EIP overflow")?)
+                    (self.fetch_u16(mapped, next)? as i16 as i32, self.advance_code_offset(next, 2)?)
                 } else {
-                    (self.fetch_u32(mapped, next)? as i32, next.checked_add(4).ok_or("EIP overflow")?)
+                    (self.fetch_u32(mapped, next)? as i32, self.advance_code_offset(next, 4)?)
                 };
                 let target = self.near_target(fallthrough, displacement, operand_override)?;
                 self.validate_code_offset(mapped, self.cs, target)?;
@@ -8428,7 +8456,7 @@ impl Cpu {
             }
             0xeb => {
                 let displacement = self.fetch_u8(mapped, next)? as i8 as i32;
-                let fallthrough = next.checked_add(1).ok_or("EIP overflow")?;
+                let fallthrough = self.advance_code_offset(next, 1)?;
                 let target = self.near_target(fallthrough, displacement, operand_override)?;
                 self.validate_code_offset(mapped, self.cs, target)?;
                 let esp = self.state.esp;
@@ -8445,8 +8473,8 @@ impl Cpu {
             }
             0xc8 => {
                 let allocation = self.fetch_u16(mapped, next)?;
-                let nesting = self.fetch_u8(mapped, next.checked_add(2).ok_or("EIP overflow")?)? & 0x1f;
-                let end = next.checked_add(3).ok_or("EIP overflow")?;
+                let nesting = self.fetch_u8(mapped, self.advance_code_offset(next, 2)?)? & 0x1f;
+                let end = self.advance_code_offset(next, 3)?;
                 let width = if operand_override { 2u32 } else { 4u32 };
                 let old_frame = if operand_override {
                     u32::from(self.read_reg16(5))
@@ -8521,7 +8549,7 @@ impl Cpu {
                     self.pending_guest_fault = Some(GuestFault::BoundRange);
                     return Err(format!("BOUND range exceeded; #BR at {start:#010x}"));
                 }
-                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, rm.consumed)?;
             }
             0x63 => {
                 // ARPL is valid only in protected mode outside virtual-8086 mode.
@@ -8539,7 +8567,7 @@ impl Cpu {
                 } else {
                     self.state.eflags &= !FLAG_ZF;
                 }
-                self.state.eip = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                self.state.eip = self.advance_code_offset(next, rm.consumed)?;
             }
             0xc9 => {
                 if operand_override {
@@ -8647,7 +8675,7 @@ impl Cpu {
             }
             0xe0..=0xe3 => {
                 let displacement = self.fetch_u8(mapped, next)? as i8 as i32;
-                let fallthrough = next.checked_add(1).ok_or("EIP overflow")?;
+                let fallthrough = self.advance_code_offset(next, 1)?;
                 let zf = self.state.eflags & FLAG_ZF != 0;
                 let take = if opcode == 0xe3 {
                     if address_override {
@@ -8682,7 +8710,7 @@ impl Cpu {
             }
             0x70..=0x7f => {
                 let displacement = self.fetch_u8(mapped, next)? as i8 as i32;
-                let fallthrough = next.checked_add(1).ok_or("EIP overflow")?;
+                let fallthrough = self.advance_code_offset(next, 1)?;
                 let target = if self.condition(opcode & 0x0f) {
                     self.near_target(fallthrough, displacement, operand_override)?
                 } else {
@@ -8698,7 +8726,7 @@ impl Cpu {
                         // LAR/LSL suppress invalid-selector and privilege
                         // failures into ZF=0; actual descriptor-memory faults
                         // remain architectural guest faults.
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         let selector = self.read_rm16(mapped, &rm, fs_override)?;
                         let descriptor_result = if selector & 0xfffc == 0 {
@@ -8753,7 +8781,7 @@ impl Cpu {
                         } else {
                             self.state.eflags &= !FLAG_ZF;
                         }
-                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0xa0 | 0xa8 => {
                         let selector = if second == 0xa0 { self.fs.selector } else { self.gs.selector };
@@ -8762,7 +8790,7 @@ impl Cpu {
                         } else {
                             self.push_mapped(mapped, u32::from(selector))?;
                         }
-                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(next, 1)?;
                     }
                     0xa1 | 0xa9 => {
                         let selector = if operand_override {
@@ -8771,13 +8799,13 @@ impl Cpu {
                             self.pop32_mapped(mapped)? as u16
                         };
                         self.load_segment(if second == 0xa1 { 4 } else { 5 }, selector, mapped)?;
-                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(next, 1)?;
                     }
                     0x40..=0x4f => {
                         // CMOVcc r16/r32, r/m16/r/m32. Read the source
                         // operand even when the condition is false; only the
                         // destination register update is conditional.
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         let value = if operand_override {
                             u32::from(self.read_rm16(mapped, &rm, fs_override)?)
@@ -8791,7 +8819,7 @@ impl Cpu {
                                 self.write_reg32(rm.reg_field, value);
                             }
                         }
-                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0xc8..=0xcf => {
                         // BSWAP r32 (486+). The opcode embeds the register;
@@ -8799,15 +8827,15 @@ impl Cpu {
                         let register = second & 7;
                         let value = self.read_reg32(register).swap_bytes();
                         self.write_reg32(register, value);
-                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(next, 1)?;
                     }
                     0x90..=0x9f => {
                         // SETcc writes a byte result without modifying flags.
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         let value = u8::from(self.condition(second & 0x0f));
                         self.write_rm8(mapped, &rm, fs_override, value)?;
-                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0xa4 | 0xa5 | 0xac | 0xad => {
                         // SHLD/SHRD use a 5-bit masked count. The result for
@@ -8815,10 +8843,10 @@ impl Cpu {
                         // undefined; this implementation gives a deterministic
                         // concatenated-shift result while retaining CF from the
                         // shifted-out destination bit stream.
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         let bits = if operand_override { 16u32 } else { 32u32 };
-                        let count_at = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        let count_at = self.advance_code_offset(operand_start, rm.consumed)?;
                         let raw_count = if second == 0xa4 || second == 0xac {
                             self.fetch_u8(mapped, count_at)?
                         } else {
@@ -8826,7 +8854,7 @@ impl Cpu {
                         };
                         let count = u32::from(raw_count & 0x1f);
                         let end = if second == 0xa4 || second == 0xac {
-                            count_at.checked_add(1).ok_or("EIP overflow")?
+                            self.advance_code_offset(count_at, 1)?
                         } else {
                             count_at
                         };
@@ -8881,7 +8909,7 @@ impl Cpu {
                         // LSS/LFS/LGS load the complete far pointer before
                         // changing either destination. A failed selector load
                         // therefore leaves the destination GPR unchanged.
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         if rm.is_reg {
                             return self.raise_guest_fault(
@@ -8906,11 +8934,11 @@ impl Cpu {
                         } else {
                             self.write_reg32(rm.reg_field, offset);
                         }
-                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0xb6 | 0xb7 | 0xbe | 0xbf => {
                         // MOVZX/MOVSX r16/r32, r/m8/r/m16.
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         let source_width = if matches!(second, 0xb6 | 0xbe) { 1 } else { 2 };
                         let raw = if source_width == 1 {
@@ -8929,12 +8957,12 @@ impl Cpu {
                         } else {
                             self.write_reg32(rm.reg_field, value);
                         }
-                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0xbc | 0xbd => {
                         // BSF/BSR leave the destination unchanged when the
                         // source is zero; only ZF is architecturally defined.
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         let source = if operand_override {
                             u32::from(self.read_rm16(mapped, &rm, fs_override)?)
@@ -8956,14 +8984,14 @@ impl Cpu {
                                 self.write_reg32(rm.reg_field, index);
                             }
                         }
-                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0x0b => {
                         self.pending_guest_fault = Some(GuestFault::InvalidOpcode);
                         return Err(format!("UD2 raised #UD at {start:#010x}"));
                     }
                     0x00 => {
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         let selector = if rm.is_reg {
                             self.read_reg16(rm.rm_reg)
@@ -9019,13 +9047,13 @@ impl Cpu {
                             }
                             _ => return unsupported(start, opcode),
                         }
-                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0x31 => {
                         self.tsc = self.tsc.wrapping_add(1000);
                         self.state.eax = self.tsc as u32;
                         self.state.edx = (self.tsc >> 32) as u32;
-                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(next, 1)?;
                     }
                     0x21 | 0x23 => {
                         if self.debug_registers[7] & (1 << 13) != 0 {
@@ -9038,7 +9066,7 @@ impl Cpu {
                             self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
                             return Err(format!("privileged MOV DR raised #GP at {start:#010x}"));
                         }
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         if !rm.is_reg {
                             self.pending_guest_fault = Some(GuestFault::InvalidOpcode);
@@ -9067,11 +9095,11 @@ impl Cpu {
                                 _ => value,
                             };
                         }
-                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0x1f => {
                         // Multi-byte NOP uses a ModRM/SIB/displacement encoding but has no side effects.
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         if rm.reg_field != 0 {
                             return unsupported(start, opcode);
@@ -9081,7 +9109,7 @@ impl Cpu {
                             .ok_or("EIP overflow")?;
                     }
                     0x01 => {
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         let address = if matches!(rm.reg_field, 0 | 1 | 2 | 3) && !rm.is_reg {
                             self.checked_effective_address(&rm, fs_override, 6, rm.reg_field <= 1)?
@@ -9182,12 +9210,12 @@ impl Cpu {
                                 );
                             }
                         }
-                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0xc8..=0xcf => {
                         let register = second - 0xc8;
                         self.write_reg32(register, self.read_reg32(register).swap_bytes());
-                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(next, 1)?;
                     }
                     0x20 | 0x22 => {
                         // MOV r32, CRn / MOV CRn, r32. Only register-direct
@@ -9196,7 +9224,7 @@ impl Cpu {
                             self.pending_guest_fault = Some(GuestFault::GeneralProtection(0));
                             return Err(format!("privileged MOV CR raised #GP at {start:#010x}"));
                         }
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         if !rm.is_reg {
                             return Err(format!("MOV CR requires register-direct ModRM at {start:#010x}"));
@@ -9258,7 +9286,7 @@ impl Cpu {
                                 index => return Err(format!("unsupported control register CR{index} at {start:#010x}")),
                             }
                         }
-                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0x06 => {
                         // CLTS clears CR0.TS. It is privileged and faults outside CPL 0.
@@ -9267,10 +9295,10 @@ impl Cpu {
                             return Err(format!("privileged CLTS raised #GP at {start:#010x}"));
                         }
                         self.cr0 &= !(1 << 3);
-                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(next, 1)?;
                     }
                     0xb0 | 0xb1 => {
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         if second == 0xb0 {
                             let source = self.read_reg8(rm.reg_field);
@@ -9323,7 +9351,7 @@ impl Cpu {
                             .ok_or("EIP overflow")?;
                     }
                     0xa3 | 0xab | 0xb3 | 0xbb | 0xba => {
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         let bits = if operand_override { 16u32 } else { 32u32 };
                         let width = (bits / 8) as usize;
@@ -9332,12 +9360,12 @@ impl Cpu {
                                 self.pending_guest_fault = Some(GuestFault::InvalidOpcode);
                                 return Err(format!("invalid 0F BA group extension /{} at {start:#010x}", rm.reg_field));
                             }
-                            let immediate_at = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                            let immediate_at = self.advance_code_offset(operand_start, rm.consumed)?;
                             let immediate = self.fetch_u8(mapped, immediate_at)?;
                             (
                                 rm.reg_field - 4,
                                 i32::from(immediate),
-                                immediate_at.checked_add(1).ok_or("EIP overflow")?,
+                                self.advance_code_offset(immediate_at, 1)?,
                             )
                         } else {
                             let operation = match second {
@@ -9353,7 +9381,7 @@ impl Cpu {
                                 self.read_reg32(rm.reg_field)
                             };
                             (operation, if operand_override { raw as i16 as i32 } else { raw as i32 },
-                                operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?)
+                                self.advance_code_offset(operand_start, rm.consumed)?)
                         };
                         let mut destination = rm;
                         let bit = if rm.is_reg || second == 0xba {
@@ -9397,7 +9425,7 @@ impl Cpu {
                         self.state.eip = end;
                     }
                     0xc1 => {
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         if operand_override {
                             let source = self.read_reg16(rm.reg_field);
@@ -9452,10 +9480,10 @@ impl Cpu {
                                 self.state.edx = 0;
                             }
                         }
-                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(next, 1)?;
                     }
                     0x90..=0x9f => {
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         let value = u8::from(self.condition(second & 0x0f));
                         self.write_rm8(mapped, &rm, fs_override, value)?;
@@ -9466,7 +9494,7 @@ impl Cpu {
                     0x02 | 0x03 => {
                         // LAR/LSL: invalid or privilege-inaccessible selectors
                         // clear ZF and leave the destination unchanged.
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         let selector = if rm.is_reg {
                             self.read_reg16(rm.rm_reg)
@@ -9501,10 +9529,10 @@ impl Cpu {
                         } else {
                             self.state.eflags &= !FLAG_ZF;
                         }
-                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0xb2 | 0xb4 | 0xb5 => {
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         if rm.is_reg {
                             return Err(format!("LSS/LFS/LGS require a memory far pointer at {start:#010x}"));
@@ -9525,12 +9553,12 @@ impl Cpu {
                         } else {
                             self.write_reg32(rm.reg_field, offset);
                         }
-                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0xbc | 0xbd => {
                         // BSF/BSR leave the destination unchanged and set ZF
                         // when the source operand is zero.
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         let source = if operand_override {
                             u32::from(self.read_rm16(mapped, &rm, fs_override)?)
@@ -9552,10 +9580,10 @@ impl Cpu {
                                 self.write_reg32(rm.reg_field, index);
                             }
                         }
-                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0xb6 | 0xb7 | 0xbe | 0xbf => {
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         let source = match second {
                             0xb6 => u32::from(self.read_rm8(mapped, &rm, fs_override)?),
@@ -9569,10 +9597,10 @@ impl Cpu {
                         } else {
                             self.write_reg32(rm.reg_field, source);
                         }
-                        self.state.eip = operand_start.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
                     0xaf => {
-                        let operand_start = next.checked_add(1).ok_or("EIP overflow")?;
+                        let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
                         if operand_override {
                             let source = self.read_rm16(mapped, &rm, fs_override)? as i16 as i32;
@@ -9604,13 +9632,13 @@ impl Cpu {
                             .ok_or("EIP overflow")?;
                     }
                     0x80..=0x8f => {
-                        let displacement_address = next.checked_add(1).ok_or("EIP overflow")?;
+                        let displacement_address = self.advance_code_offset(next, 1)?;
                         let (displacement, fallthrough) = if operand_override {
                             (self.fetch_u16(mapped, displacement_address)? as i16 as i32,
-                             displacement_address.checked_add(2).ok_or("EIP overflow")?)
+                             self.advance_code_offset(displacement_address, 2)?)
                         } else {
                             (self.fetch_u32(mapped, displacement_address)? as i32,
-                             displacement_address.checked_add(4).ok_or("EIP overflow")?)
+                             self.advance_code_offset(displacement_address, 4)?)
                         };
                         let target = if self.condition(second & 0x0f) {
                             self.near_target(fallthrough, displacement, operand_override)?
@@ -9625,7 +9653,7 @@ impl Cpu {
                         // opcode; operand-size override does not change it.
                         let register = second - 0xc8;
                         self.write_reg32(register, self.read_reg32(register).swap_bytes());
-                        self.state.eip = next.checked_add(1).ok_or("EIP overflow")?;
+                        self.state.eip = self.advance_code_offset(next, 1)?;
                     }
                     _ => return unsupported(start, opcode),
                 }
@@ -9633,7 +9661,7 @@ impl Cpu {
             0xfe | 0xff => {
                 let rm = self.decode_modrm(mapped, next, address_override)?;
                 let mut transferred = false;
-                let end = next.checked_add(rm.consumed).ok_or("EIP overflow")?;
+                let end = self.advance_code_offset(next, rm.consumed)?;
                 match (opcode, rm.reg_field) {
                     (0xfe, 0 | 1) => {
                         let old_cf = self.state.eflags & FLAG_CF;
