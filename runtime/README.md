@@ -257,3 +257,21 @@ The decoder initializes `operand_override` to `!CS.D`, then sets it to `CS.D` wh
 This supersedes the earlier equality-predicate notes in this file and previous checkpoints. The existing regressions cover USE16 rel16, USE16+66 rel32, and USE32+66 rel16. They are still uncompiled/unexecuted.
 
 Latest source-only progress estimate: Phase C 90%, Phase D 82%, validation 0%. No tests, formatting, build, runtime or differential verification performed. Phase C/D remain open.
+
+
+## Authoritative phase inventory and progress — 2026-12-24
+
+This section supersedes older conflicting percentage snapshots earlier in the chronological handoff. Use these estimates until a fresh source audit changes them:
+
+| Phase | Scope | Implementation / evidence status |
+|---|---|---:|
+| A | Task switching | 100% source implementation; validation deferred |
+| B | Paging | 100% source implementation; validation deferred |
+| C | Exception and interrupt delivery | 90% source-only; audit open |
+| D | CPU instruction semantics | 82% source-only; audit open |
+| E | Independent differential verification | 0%; not started |
+| F | Retail menu/gameplay proof | 0%; not achieved |
+
+Separate validation status: **0% for the current unverified source changes**. No Cargo formatting, tests, build, runtime probe, independent QEMU/Bochs differential run or current-revision retail boot has been performed. Phase A/B's 100% values describe implementation scope only, not validated correctness. Phase F is not demonstrated by the historical splash-screen/message-loop milestone; it requires the actual retail menu/gameplay proof defined by the project.
+
+Current branch: `runtime/v0-bootstrap`. Latest source checkpoint: near-target branch width uses the decoder's effective OperandSize=16 flag (`operand_override`). Current HEAD is recorded by the GitHub ref; always fetch it again before any future commit.
