@@ -477,3 +477,12 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 5. Final pass over exception return EIP, EXT/IDT error-code bits, privilege/VM86 stack frames, and triple-fault handling.
 
 - Phase C remains **not ready for testing**. This was a source/documentation audit only; the implementation and all outstanding regressions remain uncompiled and unverified.
+
+
+## 2026-12-24 — Independent 80386 audit: incoming TSS presence/BUSY precedence
+
+- Intel 80386 Programmer's Reference Manual §7.5, Table 7-1 orders incoming task descriptor checks as: (1) TSS present, (2) BUSY state, (3) minimum TSS limit. These checks occur before outgoing task state is saved.
+- Found a concrete collision-order bug: the shared task-switch preparation checked BUSY/type before P, and the IDT task-gate path also rejected a busy target before checking P. A busy but not-present TSS therefore incorrectly raised #GP instead of the earlier #NP.
+- Reordered the recognized incoming TSS checks so not-present wins over BUSY. The shared task-switch path now checks P before reason-specific BUSY/type validation; the IDT task-gate path checks P before rejecting a busy TSS.
+- Extended task_switch_busy_and_presence_fault_precedence_matches_transfer_reason with a CALL to a busy, not-present TSS, expecting #NP before any outgoing TSS save. Extended idt_task_gate_to_busy_tss_raises_general_protection to repeat with the target descriptor's P bit cleared and expect #NP(selector), while retaining the present+busy #GP case.
+- This is a source-level correction and regression addition only. No Cargo fmt/test/build, runtime probe, differential verification or CI was run. The new/changed regression is uncompiled and unverified.

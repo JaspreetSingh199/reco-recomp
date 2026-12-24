@@ -2158,6 +2158,15 @@ impl Cpu {
                 "task switch target must be a non-null GDT TSS selector (#GP)",
             );
         }
+        // Intel 80386 Table 7-1 checks TSS presence before its BUSY
+        // state and minimum limit. Preserve that precedence when multiple
+        // descriptor conditions are invalid simultaneously.
+        if !incoming_descriptor.present {
+            return self.raise_guest_fault(
+                GuestFault::SegmentNotPresent(selector_error),
+                "incoming task TSS is not present (#NP)",
+            );
+        }
         let effects = reason.effects();
         if effects.incoming_must_already_be_busy {
             if !matches!(incoming_descriptor.kind, TssDescriptorKind::Busy16 | TssDescriptorKind::Busy32) {
@@ -2175,12 +2184,6 @@ impl Cpu {
             return self.raise_guest_fault(
                 GuestFault::InvalidTss(selector_error),
                 "incoming task selector is not an available TSS (#TS)",
-            );
-        }
-        if !incoming_descriptor.present {
-            return self.raise_guest_fault(
-                GuestFault::SegmentNotPresent(selector_error),
-                "incoming task TSS is not present (#NP)",
             );
         }
         let required_tss_limit = match incoming_descriptor.kind {
@@ -2961,6 +2964,14 @@ impl Cpu {
                     format!("task gate target is not a valid TSS descriptor: {error} (#TS)"),
                 ),
             };
+            // For a recognized TSS descriptor, the 80386 task-switch
+            // checks report not-present before the BUSY-state fault.
+            if !tss_descriptor.present {
+                return self.raise_guest_fault(
+                    GuestFault::SegmentNotPresent(tss_error),
+                    "task gate target TSS is not present (#NP)",
+                );
+            }
             if matches!(tss_descriptor.kind, TssDescriptorKind::Busy16 | TssDescriptorKind::Busy32) {
                 return self.raise_guest_fault(
                     GuestFault::GeneralProtection(tss_error),
@@ -2971,12 +2982,6 @@ impl Cpu {
                 return self.raise_guest_fault(
                     GuestFault::InvalidTss(tss_error),
                     "task gate target must be a valid 16-bit or 32-bit TSS (#TS)",
-                );
-            }
-            if !tss_descriptor.present {
-                return self.raise_guest_fault(
-                    GuestFault::SegmentNotPresent(tss_error),
-                    "task gate target TSS is not present (#NP)",
                 );
             }
             let plan = self.prepare_task_switch(
@@ -22177,6 +22182,18 @@ mod tests {
             cpu.pending_guest_fault,
             Some(GuestFault::GeneralProtection(0x18)),
         );
+
+        // The same busy TSS with P=0 must fault as #NP first (Table 7-1
+        // test 1 precedes test 2), not as #GP for BUSY.
+        cpu.memory.write_slice(gdt_base + 0x18 + 5, &[0x0b]).unwrap();
+        cpu.pending_guest_fault = None;
+        assert!(cpu.deliver_software_interrupt(
+            &mut mapped, 3, return_eip, false, None,
+        ).is_err());
+        assert_eq!(
+            cpu.pending_guest_fault,
+            Some(GuestFault::SegmentNotPresent(0x18)),
+        );
     }
 
     #[test]
@@ -22185,6 +22202,7 @@ mod tests {
             (TaskSwitchReason::Call, TssDescriptorKind::Busy32, true, GuestFault::GeneralProtection(0x30)),
             (TaskSwitchReason::Jump, TssDescriptorKind::Busy16, true, GuestFault::GeneralProtection(0x30)),
             (TaskSwitchReason::Interrupt, TssDescriptorKind::Busy32, true, GuestFault::GeneralProtection(0x30)),
+            (TaskSwitchReason::Call, TssDescriptorKind::Busy32, false, GuestFault::SegmentNotPresent(0x30)),
             (TaskSwitchReason::Iret, TssDescriptorKind::Busy16, false, GuestFault::SegmentNotPresent(0x30)),
             (TaskSwitchReason::Iret, TssDescriptorKind::Available32, true, GuestFault::InvalidTss(0x30)),
         ] {
