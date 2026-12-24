@@ -200,3 +200,6 @@ A source-only regression now also covers privilege-transition stack-limit versus
 ## Phase D update — 16-bit code-offset wrapping
 
 The shared decoder now advances offsets according to CS.D/B, wraps 16-bit code offsets, and fetches multi-byte instruction fields byte-by-byte across the IP wrap. A regression covers a 16-bit immediate crossing IP=0xffff. This source change is uncompiled and untested; Phase D remains open and validation remains deferred. Review the full diff before running Cargo. See both handoff files for details.
+
+
+A second Phase D regression covers ModR/M/displacement decoding across the 16-bit IP wrap. Fetch logic preflights all byte-level CS segment checks before page reads to preserve fault precedence. Both wrap regressions are uncompiled and unverified; Phase D remains open.

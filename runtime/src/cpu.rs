@@ -3392,13 +3392,18 @@ impl Cpu {
         width: usize,
     ) -> Result<Vec<u8>, String> {
         self.validate_instruction_fetch_length(address, width)?;
-        let mut bytes = Vec::with_capacity(width);
+        let mut linear_addresses = Vec::with_capacity(width);
         for index in 0..width {
             let offset = self.advance_code_offset(
                 address,
                 u32::try_from(index).map_err(|_| "instruction fetch width overflow")?,
             )?;
-            let linear = self.check_segment_access(self.cs, offset, 1, false, true, false)?;
+            linear_addresses.push(self.check_segment_access(self.cs, offset, 1, false, true, false)?);
+        }
+        // Complete all segment-limit checks before any page walk so a later
+        // #GP/#SS-style segment fault cannot be hidden by an earlier #PF.
+        let mut bytes = Vec::with_capacity(width);
+        for linear in linear_addresses {
             bytes.push(self.read_linear_bytes(mapped, linear, 1, true)?[0]);
         }
         Ok(bytes)
@@ -12396,6 +12401,44 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.read_reg16(0), 0x1234);
         assert_eq!(cpu.state.eip, 0x0002);
+    }
+
+    #[test]
+    fn sixteen_bit_modrm_decode_wraps_displacement_fetch_at_ip_boundary() {
+        let mut mapped = image(&[0x90]);
+        mapped.bytes.resize(0x1_1000, 0);
+        mapped.sections[0].rva = 0;
+        mapped.sections[0].mapped_size = 0x1_1000;
+        // MOV AX,[BX+disp8] starts at fffe; ModR/M is at ffff and the
+        // displacement byte is fetched from wrapped IP=0000.
+        mapped.bytes[0xfffe] = 0x8b;
+        mapped.bytes[0xffff] = 0x47;
+        mapped.bytes[0x0000] = 0x00;
+        mapped.bytes[0x0020] = 0x78;
+        mapped.bytes[0x0021] = 0x56;
+
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode([
+                0xff, 0xff, 0x00, 0x00, 0x40, 0x9a, 0x0f, 0x00,
+            ]),
+            valid: true,
+        };
+        cpu.cs_base = 0x0040_0000;
+        cpu.ds = SegmentCache {
+            selector: 0x10,
+            descriptor: SegmentDescriptor::decode([
+                0xff, 0xff, 0x00, 0x00, 0x40, 0x92, 0x0f, 0x00,
+            ]),
+            valid: true,
+        };
+        cpu.state.ebx = 0x20;
+        cpu.state.eip = 0xfffe;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_reg16(0), 0x5678);
+        assert_eq!(cpu.state.eip, 0x0001);
     }
 
     #[test]

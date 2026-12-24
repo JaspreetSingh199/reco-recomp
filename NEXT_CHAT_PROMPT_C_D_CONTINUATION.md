@@ -553,3 +553,12 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - Added `sixteen_bit_code_segment_wraps_instruction_fetch_and_immediate_ip`: a 16-bit code segment executes `MOV AX,imm16` beginning at IP=0xffff, fetches the immediate from IP=0 and IP=1, and expects AX=0x1234 and final IP=2.
 - This is a broad source-level correction and a new regression, **not validated**. No Cargo fmt/test/build, runtime probe, differential verification or CI was run. Review the generated diff carefully in the next session before testing; the decoder has many instruction-end expressions and this change touched 127 checked-offset expressions.
 - Progress estimates remain Phase C 90%, Phase D 93% until the change is reviewed and validated. Validation remains 0% for the deferred test/build phase.
+
+
+## 2026-12-24 continuation — fetch precedence and ModR/M wrap coverage
+
+- Refined wrapped instruction fetch to preflight every byte's CS segment limit before performing any paging/memory reads. This preserves segment-fault-before-page-fault precedence when a multi-byte instruction field straddles a segment boundary, while still allowing the 16-bit IP wrap.
+- Added `sixteen_bit_modrm_decode_wraps_displacement_fetch_at_ip_boundary`: `MOV AX,[BX+disp8]` begins at IP=0xfffe, reads its ModR/M byte at 0xffff and displacement at 0x0000, then completes at IP=1.
+- The earlier immediate-wrap regression remains in place. Both regressions are source-only and uncompiled/unexecuted.
+- This review found and addressed a subtle ordering risk in the first bytewise-fetch implementation: memory/page reads must not happen before all relevant segment checks complete.
+- Progress estimates remain C 90%, D 93%; no validation phase was started. Continue review of 16-bit branch targets with 0x66, maximum instruction length across wrap, and all code-offset end calculations before considering this task closed.
