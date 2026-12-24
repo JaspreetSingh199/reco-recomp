@@ -1398,3 +1398,18 @@ User reran focused tests on `ae8954c`:
 The remaining mismatch is the page-fault error-code U/S bit: VM86 executes at virtual CPL3, so a not-present page read is a user access and #PF error code bit 2 must be set. The test expectation is corrected from 0 to 4; no runtime behavior change is made.
 
 Rerun `far_return` to validate this final focused case. Full suite/build/format/boot remain unvalidated.
+
+
+## IRET/RETF focused batch closed — 2026-12-25
+
+User validation after pulling `5c1e3a8`:
+- IRET group: **33 passed, 0 failed** (604 filtered out).
+- Far-return group: **17 passed, 0 failed** (620 filtered out).
+- Combined focused coverage: **50/50 passing**.
+- Test build still emits 23 warnings. Warning classes include unreachable opcode/dispatch patterns, five unnecessary `mut` bindings, and dead-code items. No warning suppression was added.
+
+The final VM86 RETF fixture expectation is now validated: the wrapped second-slot read produces `PageFault(4)`, as expected for a not-present user-mode access from VM86. The IRET group includes nested task IRET and the 16-bit interrupt-gate round trip, both passing.
+
+This closes the focused BOUND/ENTER + IRET/RETF work already recorded above. It does **not** establish a full-suite pass, release build, format check, or retail boot.
+
+Next step: refresh the full runtime test inventory on the current branch and classify the remaining failures by shared root cause. Do not immediately edit multiple unrelated tests. Pick one cluster, inspect its common production/test path, make the smallest correction, and rerun the exact affected tests before proceeding.
