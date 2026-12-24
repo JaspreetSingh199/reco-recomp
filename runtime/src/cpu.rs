@@ -14703,17 +14703,42 @@ mod tests {
 
     #[test]
     fn modrm_memory_reads_and_writes_use_segment_cache_limits() {
-        let mut mapped = image(&[
-            0x8b, 0x00, // mov eax,[eax]
-            0x89, 0x08, // mov [eax],ecx
-        ]);
+        // A read through [EAX] must be checked against DS before the
+        // destination register is modified.
+        let mut mapped = image(&[0x8b, 0x00]); // mov eax,[eax]
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.ds.descriptor.effective_limit = 0x0fff;
+        cpu.state.eax = 0x7fff_ee00;
+
+        let initial_eip = cpu.state.eip;
+        let initial_eax = cpu.state.eax;
+        let error = cpu.step_inner_unchecked(&mut mapped, None).unwrap_err();
+
+        assert!(error.contains("protected-mode segment access fault"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+        assert_eq!(cpu.state.eip, initial_eip);
+        assert_eq!(cpu.state.eax, initial_eax);
+        assert_eq!(cpu.ds.descriptor.effective_limit, 0x0fff);
+
+        // Exercise the write path independently: the prior read fault must
+        // not mask a write-side segment-limit check.
+        let mut mapped = image(&[0x89, 0x08]); // mov [eax],ecx
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.ds.descriptor.effective_limit = 0x0fff;
         cpu.state.eax = 0x7fff_ee00;
         cpu.state.ecx = 0x1234_5678;
-        let error = cpu.run(&mut mapped, 1).unwrap_err();
-        assert!(error.contains("segment limit violation"));
-        assert_eq!(cpu.state.eip, 0x0040_1000);
+
+        let initial_eip = cpu.state.eip;
+        let initial_eax = cpu.state.eax;
+        let initial_ecx = cpu.state.ecx;
+        let error = cpu.step_inner_unchecked(&mut mapped, None).unwrap_err();
+
+        assert!(error.contains("protected-mode segment access fault"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+        assert_eq!(cpu.state.eip, initial_eip);
+        assert_eq!(cpu.state.eax, initial_eax);
+        assert_eq!(cpu.state.ecx, initial_ecx);
+        assert_eq!(cpu.ds.descriptor.effective_limit, 0x0fff);
     }
 
     #[test]
