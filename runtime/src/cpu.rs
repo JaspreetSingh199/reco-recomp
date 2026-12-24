@@ -20108,10 +20108,11 @@ mod tests {
         assert_eq!(cpu.cr2, 0x6008);
         assert_eq!(cpu.state.eip, handler);
         assert_eq!(cpu.cs.selector, 0x08);
-        assert_eq!(cpu.state.esp, 0x7fe4);
+        assert_eq!(cpu.state.esp, 0x7fe0);
         assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0);
         assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x4000);
         assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), 0x08);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 12).unwrap(), 0x202);
         assert_eq!(cpu.pending_guest_fault, None);
     }
 
