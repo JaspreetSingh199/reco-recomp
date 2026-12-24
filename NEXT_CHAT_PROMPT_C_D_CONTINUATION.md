@@ -512,3 +512,14 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - Phase C remains not ready for testing. No Cargo commands, runtime probes, differential verification or CI were run.
 
 - Follow-up source review captured `mapped.entrypoint_va` into a local before passing `&mut mapped` to the regression call, avoiding an overlapping mutable/immutable borrow at the call site. Still uncompiled.
+
+
+## 2026-12-24 — Current continuation checkpoint (C/D audit)
+
+- Latest inspected branch head before this documentation update: `2a648d6f3650dca073e1662dc894abba2ef6c2df`.
+- This checkpoint is mirrored in both `NEXT_CHAT_PROMPT.md` and `NEXT_CHAT_PROMPT_C_D_CONTINUATION.md`; use the C/D continuation file for the concise execution brief and this file for the chronological record.
+- Phase C is **not complete and not ready for testing**. The same-privilege interrupt stack-limit/target-EIP collision correction and regression are present, but the privilege-transition collision regression is still missing. The remaining audit also includes task-gate/selector simultaneous-invalid precedence, 16-bit TSS upper-GPR-half semantics, incoming TSS/LDT fault context, and the final IRET/VM86/triple-fault pass.
+- Phase D remains **open**. Existing prefix and full instruction-length work does not close the phase. Outstanding high-risk work includes 16-bit CS:IP wrapping and fetch-fault precedence, systematic flags/undefined-flag and memory-fault partial-commit review, plus the separate 80-bit x87 representation/arithmetic/rounding/exception workstream.
+- No new source correction is claimed in this checkpoint. The next source task is to construct and add the privilege-transition stack-limit-versus-invalid-target-EIP regression using a controlled TSS ring-0 stack fixture, then continue the task-gate/selector precedence audit. Do not invent fixture assumptions; inspect the current helpers and source first.
+- Validation remains intentionally deferred: no `cargo fmt`, `cargo test`, `cargo build`, runtime probe, differential run or CI. All previously added but unexecuted regressions remain unverified. Do not mark validation complete or raise the historical source-only estimates (C 90%, D 93%) without a fresh audit.
+- Preserve all repository guardrails: work only on `runtime/v0-bootstrap`; never touch `main`; preserve user changes; no reset/clean/rebase/force-push; every commit message ends with `[skip ci]`; no CI before 2027-01-01.
