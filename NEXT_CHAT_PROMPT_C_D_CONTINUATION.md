@@ -249,3 +249,13 @@ Work from the existing implementation; do not rewrite the exception subsystem wh
 - Remaining C includes LDT second-dword fault through segment-load path, additional VM86/TSS/frame boundaries and independent 80386 review.
 - No Cargo format/test/build/CI, differential runner or retail probe. All tests remain uncompiled/unverified.
 - Source estimates remain C 90%, D 93%; validation 0%; E/F not demonstrated.
+
+## 2026-12-24 continuation — LDT second-dword descriptor fetch
+
+- Added `ldt_second_descriptor_dword_page_fault_preserves_existing_segment_cache` in `runtime/src/cpu.rs`.
+- The LDT selector's low descriptor dword is readable at 0x5ffc; the high dword faults at 0x6000 on an absent page.
+- Expected #PF(0), CR2=0x6000, and the pre-existing DS hidden cache remains unchanged.
+- This complements the existing LDT first-dword fault and generic GDT second-dword fault coverage.
+- Commit: pending in this continuation.
+- No formatting, Cargo tests, build, CI, differential runner or retail probe was run. The new regression is uncompiled and unverified.
+- C remains open: descriptor access/write cases across selector-load families, task-gate end-to-end fault ordering, frame read/write boundaries, VM86 fault cases and independent 80386 review. D remains open as previously documented.
