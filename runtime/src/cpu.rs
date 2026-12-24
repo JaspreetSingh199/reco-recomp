@@ -23451,12 +23451,13 @@ mod tests {
             fs: 0, gs: 0, ldtr: 0, debug_trap: false, iomap_base: 104,
         };
 
+        let old_ds = cpu.ds;
+        let old_es = cpu.es;
         assert!(cpu.validate_incoming_task_segments(&mut mapped, task).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
-        assert_eq!(cpu.ds.selector, 0x18);
-        assert!(!cpu.ds.valid);
-        assert_eq!(cpu.es.selector, 0x20);
-        assert!(!cpu.es.valid);
+        // The helper validates before committing its returned segment caches.
+        assert_eq!(cpu.ds, old_ds);
+        assert_eq!(cpu.es, old_es);
     }
 
     #[test]
