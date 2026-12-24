@@ -415,3 +415,10 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 
 
 - Follow-up source review: captured `mapped.entrypoint_va` into a local before passing `&mut mapped` to the two new tests, avoiding a mutable/immutable borrow overlap in argument evaluation. This is a source inspection correction only; still no compilation or tests.
+
+
+## 2026-12-24 — Audit regression-fixture correction
+
+- Removed `incoming_eflags_is_read_before_eip_during_32_bit_task_load`: its attempted 36-byte mapping violates the guest-memory helper's 4 KiB alignment/size contract. More importantly, EFLAGS and LDTR fields are too close to isolate using that page-granular fixture in the way it was written; the test could not validly prove the intended ordering.
+- Kept the implementation's architectural EFLAGS-before-EIP read order and the separate LDTR-first page-fault regression. The removed test must not be counted as coverage.
+- No compilation or tests were run.
