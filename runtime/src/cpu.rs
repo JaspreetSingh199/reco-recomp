@@ -23580,7 +23580,14 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let mapped_page = 0x7000_0000;
         let tss_base = mapped_page + 0xfc0;
+        cpu.memory.map_stack_region(0x1000, 0x2000).unwrap();
         cpu.memory.map_stack_region(mapped_page, 0x1000).unwrap();
+        let pde = 0x1000 + ((tss_base >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((tss_base >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2007).unwrap();
+        cpu.memory.write_u32(pte, mapped_page | 0x7).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
         cpu.state.eip = 0x1111;
         cpu.state.eax = 0x2222;
         cpu.state.ebp = 0x3333;
@@ -23597,8 +23604,8 @@ mod tests {
         prefix[24..28].copy_from_slice(&0x7000_0f00u32.to_le_bytes()); // ESP
         prefix[28..32].copy_from_slice(&0xeeee_0005u32.to_le_bytes()); // EBP
         prefix[32..36].copy_from_slice(&0xffff_0006u32.to_le_bytes()); // ESI
-        // The TSS begins at page offset 0xfc0. The ESI field starts at the
-        // first byte of the unmapped next page, after EIP..EBP were loaded.
+        // The LDTR selector is read before EIP/GPRs. It is the first field
+        // on the absent next page, so no incoming register may be committed.
         cpu.memory.write_slice(tss_base + 32, &prefix[..32]).unwrap();
 
         let descriptor = TssDescriptor {
@@ -23609,9 +23616,10 @@ mod tests {
             &mut mapped, descriptor, TaskSwitchReason::Call,
         ).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
-        assert_eq!(cpu.state.eip, 0x0040_1234);
-        assert_eq!(cpu.state.eax, 0xaaaa_0001);
-        assert_eq!(cpu.state.ebp, 0xeeee_0005);
+        assert_eq!(cpu.cr2, tss_base + 96);
+        assert_eq!(cpu.state.eip, 0x1111);
+        assert_eq!(cpu.state.eax, 0x2222);
+        assert_eq!(cpu.state.ebp, 0x3333);
         assert_eq!(cpu.state.esi, 0x4444);
         assert_eq!(cpu.state.edi, 0x5555);
     }
@@ -23622,7 +23630,14 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let mapped_page = 0x7000_0000;
         let tss_base = mapped_page + 0x0fc0;
+        cpu.memory.map_stack_region(0x1000, 0x2000).unwrap();
         cpu.memory.map_stack_region(mapped_page, 0x1000).unwrap();
+        let pde = 0x1000 + ((tss_base >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((tss_base >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2007).unwrap();
+        cpu.memory.write_u32(pte, mapped_page | 0x7).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
         // EIP is in the mapped prefix; the LDTR selector at TSS+96 is on
         // the absent next page and must fault before EIP is loaded.
         cpu.memory.write_u32(tss_base + 32, 0x0040_1234).unwrap();
