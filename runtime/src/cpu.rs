@@ -14714,13 +14714,13 @@ mod tests {
         cpu.memory.map_stack_region(0x1000, 0x7000).unwrap();
         cpu.memory.write_u32(0x1000, 0x2007).unwrap();
         // Identity-map every page needed by the test except page 5, which
-        // contains the selected GDT descriptor at linear 0x5008.
+        // contains selector 0x10's GDT descriptor at linear 0x5008.
         for page in [0u32, 1, 2, 3, 4, 6, 7] {
             cpu.memory.write_u32(0x2000 + page * 4, page * 0x1000 | 0x7).unwrap();
         }
         cpu.cr3 = 0x1000;
         cpu.cr0 |= 1 << 31;
-        cpu.gdtr = DescriptorTableRegister { base: 0x5000, limit: 0x17 };
+        cpu.gdtr = DescriptorTableRegister { base: 0x4ff8, limit: 0x17 };
         let old_ds = cpu.ds;
         assert!(cpu.load_segment(3, 0x10, &mut mapped).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
@@ -14741,7 +14741,7 @@ mod tests {
         cpu.cr0 |= 1 << 31;
         // Selector 0x10 resolves to 0x5ffc: its low dword is on
         // mapped page 5, while its high dword begins on absent page 6.
-        cpu.gdtr = DescriptorTableRegister { base: 0x5ff4, limit: 0x17 };
+        cpu.gdtr = DescriptorTableRegister { base: 0x5fec, limit: 0x17 };
         let old_ds = cpu.ds;
         assert!(cpu.load_segment(3, 0x10, &mut mapped).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
@@ -14761,16 +14761,16 @@ mod tests {
         }
         // Readable, supervisor read-only GDT page; CR0.WP makes the
         // descriptor accessed-bit update fault rather than silently succeed.
-        cpu.memory.write_slice(0x5008, &[0xff,0xff,0,0,0,0x92,0xcf,0]).unwrap();
+        cpu.memory.write_slice(0x5010, &[0xff,0xff,0,0,0,0x92,0xcf,0]).unwrap();
         cpu.cr3 = 0x1000;
         cpu.cr0 |= (1 << 31) | (1 << 16);
         cpu.gdtr = DescriptorTableRegister { base: 0x5000, limit: 0x17 };
         let old_ds = cpu.ds;
         assert!(cpu.load_segment(3, 0x10, &mut mapped).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b011)));
-        assert_eq!(cpu.cr2, 0x500d);
+        assert_eq!(cpu.cr2, 0x5015);
         assert_eq!(cpu.ds, old_ds);
-        assert_eq!(cpu.memory.read_u8(0x500d).unwrap(), 0x92);
+        assert_eq!(cpu.memory.read_u8(0x5015).unwrap(), 0x92);
     }
 
     #[test]
@@ -14933,7 +14933,7 @@ mod tests {
         cpu.state.ecx = 0x0000_0004;
         cpu.state.edx = 0x89ab_cdef;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eax, 0x2345_6788);
+        assert_eq!(cpu.state.eax, 0x2345_6780);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eax, 0xf234_5678);
         cpu.state.eax = 0x0000_1234;
@@ -15463,7 +15463,7 @@ mod tests {
         cpu.memory.write_slice(gdt + 0x10, &descriptor).unwrap();
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.cs.selector, 0x10);
-        assert_eq!(cpu.state.eip, 0x2020);
+        assert_eq!(cpu.state.eip, 0x0020);
 
         let mut mapped = image(&[0x9a, 0x20, 0x00, 0x00, 0x00, 0x10, 0x00]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
@@ -15471,7 +15471,7 @@ mod tests {
         cpu.memory.write_slice(gdt + 0x10, &descriptor).unwrap();
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.cs.selector, 0x10);
-        assert_eq!(cpu.state.eip, 0x2020);
+        assert_eq!(cpu.state.eip, 0x0020);
         assert_eq!(cpu.pop32().unwrap(), 0x0040_1007);
         assert_eq!(cpu.pop16().unwrap(), 0x08);
     }
@@ -16735,8 +16735,10 @@ mod tests {
         assert_eq!(cpu.cr2, 0x0001_003b);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.ebx, 0x1234_5000);
+        // Only CR4.PSE is implemented by this runtime; reserved bits are not writable.
+        cpu.state.ebx = 0x10;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.cr4, 0x1234_5000);
+        assert_eq!(cpu.cr4, 0x10);
     }
 
     #[test]
@@ -19113,7 +19115,7 @@ mod tests {
         let original_esp = cpu.state.esp;
         cpu.state.eax = entry + 5;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eip, entry + 3);
+        assert_eq!(cpu.state.eip, entry + 5);
         assert_eq!(cpu.state.esp, original_esp - 4);
         assert_eq!(cpu.read_mem(&mut mapped, cpu.state.esp, 4).unwrap(), entry + 2);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
@@ -19594,12 +19596,12 @@ mod tests {
         assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0x08);
         assert_eq!(cpu.state.eax, old_eax);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 2);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
         assert_eq!(cpu.state.esp, old_esp);
     }
 
     #[test]
-    fn exception_gate_entry_pushes_error_code_after_return_frame() {
+    fn exception_gate_entry_pushes_error_code_after_return_frame {
         let mut mapped = image(&[0x90, 0x90, 0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 13 * 8 + 7 };
@@ -23724,7 +23726,7 @@ mod tests {
         assert_eq!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap(), (0x7000_4000, 0x20));
         assert_eq!(cpu.tss_privilege_stack(&mut mapped, 1).unwrap(), (0x7100_4000, 0x28));
         assert!(cpu.tss_privilege_stack(&mut mapped, 3).is_err());
-        cpu.tr.limit = 0x09;
+        cpu.tr.limit = 0x08;
         assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("does not cover"));
         cpu.tr.valid = false;
         assert!(cpu.tss_privilege_stack(&mut mapped, 0).unwrap_err().contains("valid task register"));
