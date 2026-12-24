@@ -22,7 +22,7 @@ use std::{fs, path::Path};
 const STACK_SIZE: usize = 0x1_0000;
 const STACK_TOP_SLACK: usize = 0x1000;
 const LOW_MEMORY_BASE: u32 = 0;
-const LOW_MEMORY_SIZE: usize = 0x1_0000;
+const LOW_MEMORY_SIZE: usize = 0x2_0000;
 const TEB_BASE: u32 = 0x7ffd_e000;
 const TEB_SIZE: usize = 0x1000;
 const CRT_DATA_SIZE: usize = 0x1000;
@@ -457,7 +457,17 @@ mod guest_memory_region_tests {
     #[test]
     fn stack_regions_partially_overlapping_low_memory_are_rejected() {
         let mut memory = GuestMemory::new(0x7fff_f000, "Recoil.exe").unwrap();
-        assert!(memory.map_stack_region(0xf000, 0x2000).is_err());
+        assert!(memory.map_stack_region(0x1f000, 0x2000).is_err());
+    }
+
+    #[test]
+    fn large_low_stack_fixture_fits_bounded_low_memory() {
+        let mut memory = GuestMemory::new(0x7fff_f000, "Recoil.exe").unwrap();
+        memory.map_stack_region(0x1000, 0x1_7000).unwrap();
+        memory.write_u32(0x1000, 0x1234_5678).unwrap();
+        memory.write_u32(0x17ffc, 0xaabb_ccdd).unwrap();
+        assert_eq!(memory.read_u32(0x1000).unwrap(), 0x1234_5678);
+        assert_eq!(memory.read_u32(0x17ffc).unwrap(), 0xaabb_ccdd);
     }
 }
 
