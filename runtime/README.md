@@ -195,3 +195,8 @@ A source-only regression now also covers privilege-transition stack-limit versus
 - Task-gate and incoming task-segment ordering were re-read; no additional source correction was made without a proven precedence mismatch.
 - The 16-bit CS:IP wrap boundary remains open across fetch, decode and final EIP commit. Do not infer correctness from 16-bit operand or stack tests.
 - See `NEXT_CHAT_PROMPT.md` and `NEXT_CHAT_PROMPT_C_D_CONTINUATION.md` for the complete audit and next tasks. No Cargo commands, runtime probes, differential verification or CI were run.
+
+
+## Phase D update — 16-bit code-offset wrapping
+
+The shared decoder now advances offsets according to CS.D/B, wraps 16-bit code offsets, and fetches multi-byte instruction fields byte-by-byte across the IP wrap. A regression covers a 16-bit immediate crossing IP=0xffff. This source change is uncompiled and untested; Phase D remains open and validation remains deferred. Review the full diff before running Cargo. See both handoff files for details.

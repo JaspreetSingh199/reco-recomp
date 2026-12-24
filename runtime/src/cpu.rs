@@ -12382,6 +12382,34 @@ mod tests {
     }
 
     #[test]
+    fn sixteen_bit_code_segment_wraps_instruction_fetch_and_immediate_ip() {
+        let mut mapped = image(&[0x90]);
+        mapped.bytes.resize(0x1_1000, 0);
+        mapped.sections[0].rva = 0;
+        mapped.sections[0].mapped_size = 0x1_1000;
+        // MOV AX, 0x1234 starts at IP=ffff: its immediate is fetched from
+        // offsets 0000 and 0001 after the 16-bit code-offset wrap.
+        mapped.bytes[0xffff] = 0xb8;
+        mapped.bytes[0x0000] = 0x34;
+        mapped.bytes[0x0001] = 0x12;
+
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode([
+                0xff, 0xff, 0x00, 0x00, 0x40, 0x9a, 0x0f, 0x00,
+            ]),
+            valid: true,
+        };
+        cpu.cs_base = 0x0040_0000;
+        cpu.state.eip = 0xffff;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.read_reg16(0), 0x1234);
+        assert_eq!(cpu.state.eip, 0x0002);
+    }
+
+    #[test]
     fn pushad_popad_preserve_registers_and_skip_saved_esp() {
         let mut mapped = image(&[0x60, 0x61]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();

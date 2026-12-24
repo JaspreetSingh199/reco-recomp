@@ -27466,3 +27466,13 @@ mod tests {
 - No source correction or test was added in this pass: no sufficiently grounded architectural fix was established without a controlled fixture and a complete review of all cursor/commit paths.
 - **Progress (source implementation only): Phase C 90%, Phase D 93%.** These remain the last defensible estimates; this pass did not justify an increase. **Validation 0% for the deferred current changes**: no Cargo fmt/test/build, runtime probe, differential verification or CI. These percentages are not gameplay readiness.
 - Next tasks: (1) prove or correct 16-bit CS:IP wrap across instruction fetch, prefix/ModR/M/immediate decode and final EIP commit; (2) add collision/fault-injection tests for incoming LDT/CS/SS and task-gate descriptor ordering; (3) continue VM86/IRET/triple-fault and D flag/partial-commit audits.
+
+
+## 2026-12-24 continuation — 16-bit instruction-offset wrapping
+
+- Corrected the shared instruction-offset advancement path for 16-bit CS segments. Instruction cursor advancement now wraps at 16 bits independently of operand size; 32-bit CS retains checked 32-bit advancement.
+- Updated ModR/M decoding and the instruction decoder's instruction-address calculations to use the shared code-offset helper. Relative near-target calculation now respects 16-bit CS wrapping even when a 0x66 operand-size override selects a 32-bit displacement.
+- Instruction fetch length accounting now uses modular 16-bit distance in 16-bit CS. Multi-byte fetches read each byte through the wrapped code offset, allowing an immediate or opcode sequence to cross IP=0xffff to IP=0 without treating it as a host-side address overflow.
+- Added `sixteen_bit_code_segment_wraps_instruction_fetch_and_immediate_ip`: a 16-bit code segment executes `MOV AX,imm16` beginning at IP=0xffff, fetches the immediate from IP=0 and IP=1, and expects AX=0x1234 and final IP=2.
+- This is a broad source-level correction and a new regression, **not validated**. No Cargo fmt/test/build, runtime probe, differential verification or CI was run. Review the generated diff carefully in the next session before testing; the decoder has many instruction-end expressions and this change touched 127 checked-offset expressions.
+- Progress estimates remain Phase C 90%, Phase D 93% until the change is reviewed and validated. Validation remains 0% for the deferred test/build phase.
