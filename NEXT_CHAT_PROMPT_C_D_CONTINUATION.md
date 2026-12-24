@@ -259,3 +259,12 @@ Work from the existing implementation; do not rewrite the exception subsystem wh
 - Commit: pending in this continuation.
 - No formatting, Cargo tests, build, CI, differential runner or retail probe was run. The new regression is uncompiled and unverified.
 - C remains open: descriptor access/write cases across selector-load families, task-gate end-to-end fault ordering, frame read/write boundaries, VM86 fault cases and independent 80386 review. D remains open as previously documented.
+
+## 2026-12-24 continuation — LDT accessed-bit write fault
+
+- Added `ldt_accessed_bit_write_fault_preserves_existing_segment_cache` in `runtime/src/cpu.rs`.
+- The LDT descriptor read succeeds from a supervisor read-only page; with CR0.WP set, the accessed-bit write faults with #PF(3) at 0x500d.
+- The test asserts the DS hidden cache and original descriptor access byte remain unchanged.
+- Complements the existing GDT accessed-bit write-fault regression.
+- Commit: pending in this continuation.
+- No formatting, Cargo tests, build, CI, differential runner or retail probe was run. The regression is uncompiled and unverified.
