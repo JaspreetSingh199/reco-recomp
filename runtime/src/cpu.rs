@@ -2047,7 +2047,6 @@ impl Cpu {
 
     fn stage_current_task_state(
         &mut self,
-        mapped: &mut MappedImage,
         saved_eip: u32,
     ) -> Result<(TssDescriptor, TaskState32, Option<TaskState16>), String> {
         if !self.tr.valid {
@@ -2355,7 +2354,7 @@ impl Cpu {
             );
         }
         let (outgoing_descriptor, mut outgoing_state, mut outgoing_state16) =
-            self.stage_current_task_state(mapped, return_eip)?;
+            self.stage_current_task_state(return_eip)?;
         if effects.outgoing_nt == super::task::NestedTaskEffect::Clear {
             if let Some(task16) = outgoing_state16.as_mut() {
                 let saved_flags = task16.u16_at(16).map_err(|error| error.to_string())?;
@@ -2839,7 +2838,7 @@ impl Cpu {
     }
 
     fn save_current_task_state(&mut self, mapped: &mut MappedImage) -> Result<(), String> {
-        let (descriptor, task32, task16) = self.stage_current_task_state(mapped, self.state.eip)?;
+        let (descriptor, task32, task16) = self.stage_current_task_state(self.state.eip)?;
         if let Some(task16) = task16.as_ref() {
             self.write_task_state16(mapped, descriptor, task16)
         } else {
@@ -3512,7 +3511,7 @@ impl Cpu {
                 );
             }
             let ss_error = u32::from(new_ss_selector & 0xfffc);
-            let (mut stack_descriptor, stack_address) =
+            let (stack_descriptor, stack_address) =
                 match self.read_selector_descriptor(new_ss_selector, mapped) {
                     Ok(value) => value,
                     Err(error) => {
@@ -6794,7 +6793,6 @@ impl Cpu {
         let mut rep_prefix: Option<u8> = None;
         let mut lock_prefix = false;
         let mut address_override = !default_32_bit_code;
-        let mut last_prefix: Option<u8> = None;
         // x86 instructions are at most 15 bytes long. Permit a full
         // prefix train (up to 14 prefixes followed by the opcode) instead
         // of imposing an unrelated eight-prefix implementation limit.
@@ -6813,17 +6811,14 @@ impl Cpu {
                         _ => unreachable!(),
                     });
                     fs_override = byte == 0x64;
-                    last_prefix = Some(byte);
                     cursor = self.advance_code_offset(cursor, 1)?;
                 }
                 0x67 => {
                     address_override = default_32_bit_code;
-                    last_prefix = Some(byte);
                     cursor = self.advance_code_offset(cursor, 1)?;
                 }
                 0x66 => {
                     operand_override = default_32_bit_code;
-                    last_prefix = Some(byte);
                     cursor = self.advance_code_offset(cursor, 1)?;
                 }
                 // Group 1 prefixes are mutually exclusive: the last
@@ -6831,13 +6826,11 @@ impl Cpu {
                 0xf2 | 0xf3 => {
                     rep_prefix = Some(byte);
                     lock_prefix = false;
-                    last_prefix = Some(byte);
                     cursor = self.advance_code_offset(cursor, 1)?;
                 }
                 0xf0 => {
                     lock_prefix = true;
                     rep_prefix = None;
-                    last_prefix = Some(byte);
                     cursor = self.advance_code_offset(cursor, 1)?;
                 }
                 _ => {
@@ -7914,7 +7907,7 @@ impl Cpu {
                             return self.raise_guest_fault(GuestFault::GeneralProtection(0), "16-bit IRET outer return has null SS selector (#GP)");
                         }
                         let ss_error = u32::from(new_ss_selector & 0xfffc);
-                        let (mut stack_descriptor, stack_address) = match self.read_selector_descriptor(new_ss_selector, mapped) {
+                        let (stack_descriptor, stack_address) = match self.read_selector_descriptor(new_ss_selector, mapped) {
                             Ok(result) => result,
                             Err(error) => {
                                 if self.pending_guest_fault.is_none() {
@@ -8085,7 +8078,7 @@ impl Cpu {
                             return self.raise_guest_fault(GuestFault::GeneralProtection(0), "IRET outer return has null SS selector (#GP)");
                         }
                         let ss_error = u32::from(new_ss_selector & 0xfffc);
-                        let (mut stack_descriptor, stack_address) = match self.read_selector_descriptor(new_ss_selector, mapped) {
+                        let (stack_descriptor, stack_address) = match self.read_selector_descriptor(new_ss_selector, mapped) {
                             Ok(result) => result,
                             Err(error) => {
                                 if self.pending_guest_fault.is_none() {
@@ -13084,7 +13077,6 @@ mod tests {
     #[test]
     fn rotate_operations_preserve_non_cf_of_flags_and_handle_effective_zero_counts() {
         let preserved = FLAG_PF | FLAG_AF | FLAG_ZF | FLAG_SF;
-        let flags = preserved | FLAG_CF | FLAG_OF;
         for (operation, bits, count, carry) in [
             (0, 8, 8, false),   // ROL: masked count rotates to zero.
             (1, 16, 16, true),  // ROR: effective count zero.
@@ -23083,7 +23075,7 @@ mod tests {
         cpu.state.eip = 0x0040_1000;
         cpu.state.eax = 0x1111_2222;
         let before = cpu.memory.read_slice(tss_base, TaskState32::BYTE_LEN).unwrap().to_vec();
-        let (descriptor, staged, staged16) = cpu.stage_current_task_state(&mut mapped, 0x0040_1005).unwrap();
+        let (descriptor, staged, staged16) = cpu.stage_current_task_state(0x0040_1005).unwrap();
         assert!(staged16.is_none());
         assert_eq!(descriptor.selector, 0x28);
         assert_eq!(staged.u32_at(28).unwrap(), 0x1234_5000);
