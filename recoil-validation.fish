@@ -103,17 +103,17 @@ end > "$log_dir/repository-state.log" 2>&1
 cat "$log_dir/repository-state.log" | tee -a "$master_log"
 
 # Capture recent commit history and committed source changes for audit.
-run_logged commit-history git log -12 --date=iso-strict --format='%H%n%ad%n%s%n'
+run_logged "$master_log" commit-history "$log_dir/commit-history.log" git log -12 --date=iso-strict --format='%H%n%ad%n%s%n'
 or true
-run_logged committed-head-show git show --format=fuller --stat --summary HEAD
+run_logged "$master_log" committed-head-show "$log_dir/committed-head-show.log" git show --format=fuller --stat --summary HEAD
 or true
-run_logged committed-diff-head git show --format= --find-renames --find-copies HEAD
+run_logged "$master_log" committed-diff-head "$log_dir/committed-diff-head.log" git show --format= --find-renames --find-copies HEAD
 or true
-run_logged recent-committed-diff git log -5 --oneline --decorate
+run_logged "$master_log" recent-committed-diff "$log_dir/recent-committed-diff.log" git log -5 --oneline --decorate
 or true
-run_logged whitespace-check git diff --check
+run_logged "$master_log" whitespace-check "$log_dir/whitespace-check.log" git diff --check
 or true
-run_logged staged-whitespace-check git diff --cached --check
+run_logged "$master_log" staged-whitespace-check "$log_dir/staged-whitespace-check.log" git diff --cached --check
 or true
 
 # Targeted tests always precede broad validation.
@@ -121,7 +121,7 @@ set -l target_failures 0
 if test "$run_targets" = true
     for filter in $target_filters
         set -l safe_filter (string replace -ra '[^A-Za-z0-9_.-]' '_' -- "$filter")
-        run_logged "target-$safe_filter" cargo test --manifest-path "$manifest" "$filter" -- --nocapture
+        run_logged "$master_log" "target-$safe_filter" "$log_dir/target-$safe_filter.log" cargo test --manifest-path "$manifest" "$filter" -- --nocapture
         if test $status -ne 0
             set target_failures (math $target_failures + 1)
         end
@@ -130,15 +130,15 @@ end
 
 # Run every broad stage even if an earlier stage fails, preserving full evidence.
 set -l broad_failures 0
-run_logged fmt-check cargo fmt --manifest-path "$manifest" --check
+run_logged "$master_log" fmt-check "$log_dir/fmt-check.log" cargo fmt --manifest-path "$manifest" --check
 if test $status -ne 0
     set broad_failures (math $broad_failures + 1)
 end
-run_logged full-test cargo test --manifest-path "$manifest"
+run_logged "$master_log" full-test "$log_dir/full-test.log" cargo test --manifest-path "$manifest"
 if test $status -ne 0
     set broad_failures (math $broad_failures + 1)
 end
-run_logged build cargo build --manifest-path "$manifest"
+run_logged "$master_log" build "$log_dir/build.log" cargo build --manifest-path "$manifest"
 if test $status -ne 0
     set broad_failures (math $broad_failures + 1)
 end
