@@ -18313,6 +18313,37 @@ mod tests {
     }
 
     #[test]
+    fn interrupt_stack_limit_fault_precedes_invalid_target_eip() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x0f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
+
+        // Target code has a zero limit, while the present gate targets offset
+        // one. The stack can hold only a tiny range, so both checks fail.
+        cpu.memory.write_slice(
+            gdt_base + 8,
+            &[0, 0, 0, 0, 0, 0x9a, 0x40, 0],
+        ).unwrap();
+        let gate = [1, 0, 0x08, 0, 0, 0x8e, 0, 0];
+        cpu.memory.write_slice(idt_base + 3 * 8, &gate).unwrap();
+        cpu.ss = SegmentCache {
+            selector: 0x10,
+            descriptor: SegmentDescriptor::decode([7, 0, 0, 0, 0, 0x92, 0x40, 0]),
+            valid: true,
+        };
+        cpu.state.esp = 0x1000;
+
+        assert!(cpu.deliver_software_interrupt(
+            &mut mapped, 3, mapped.entrypoint_va, false, None,
+        ).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0)));
+        assert_eq!(cpu.state.esp, 0x1000, "fault must not commit the stack pointer");
+    }
+
+    #[test]
     fn software_interrupt_rejects_null_gate_selector() {
         let mut mapped = image(&[0xcc]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();

@@ -502,3 +502,11 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - 16-bit TSS upper-GPR-half value remains unresolved; current `0xffff` fill is not yet claimed as proven 80386 behaviour.
 - Continue with task-gate/selector simultaneous-invalid precedence, incoming TSS/LDT fault context and final exception/IRET/VM86/triple-fault review.
 - Phase C remains **not ready for testing**.
+
+
+## 2026-12-24 — Stack/EIP collision regression added
+
+- Added `interrupt_stack_limit_fault_precedes_invalid_target_eip`: constructs a present 32-bit interrupt gate whose target code limit rejects the target offset and a current SS whose limit rejects the interrupt frame. The expected first fault is #SS(0), and ESP must remain unchanged.
+- This directly exercises the same-privilege stack-limit-before-target-EIP ordering corrected above. It is source-only and uncompiled/unexecuted under the deferred-test instruction.
+- A privilege-transition collision regression remains outstanding; it needs a controlled TSS ring-0 stack descriptor and candidate SS with a deliberately short limit, alongside an invalid target EIP.
+- Phase C remains not ready for testing. No Cargo commands, runtime probes, differential verification or CI were run.
