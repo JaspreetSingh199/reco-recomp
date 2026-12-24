@@ -15105,12 +15105,17 @@ mod tests {
         ] {
             let mut mapped = image(instruction);
             let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-            cpu.memory.map_stack_region(0x1000, 0x8000).unwrap();
-            // Identity-map the instruction page and return-stack page, but
-            // leave the valid-CS target at 0x5000 non-present.
+            cpu.memory.map_stack_region(0x1000, 0x9000).unwrap();
+            // Map the image entrypoint page and return-stack page, but leave
+            // the valid-CS target at 0x5000 non-present.
+            let code_page = mapped.entrypoint_va & !0x0fff;
+            let code_directory_index = code_page >> 22;
+            let code_table_index = (code_page >> 12) & 0x3ff;
+            assert_ne!(code_directory_index, 0);
             cpu.memory.write_u32(0x1000, 0x2007).unwrap();
-            cpu.memory.write_u32(0x2000, 0x0007).unwrap();
+            cpu.memory.write_u32(0x1004, 0x3007).unwrap();
             cpu.memory.write_u32(0x2000 + 7 * 4, 0x7007).unwrap();
+            cpu.memory.write_u32(0x3000 + code_table_index * 4, code_page | 0x7).unwrap();
             cpu.cr3 = 0x1000;
             cpu.cr0 |= 1 << 31;
             cpu.state.esp = 0x7ff0;

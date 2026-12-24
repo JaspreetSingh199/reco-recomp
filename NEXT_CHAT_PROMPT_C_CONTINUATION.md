@@ -185,3 +185,10 @@ The latest far-return implementation added one additional `validate_code_offset(
 - Added source regression `near_ret_defers_target_page_fault_until_after_return_state_commits`, covering C3 and C2 with a readable return stack and a valid-CS target on a non-present page. It expects EIP/ESP to commit, then #PF(0) with CR2 at the target on the next step.
 - This is source-only. The regression, page-table fixture and changed paths have not been compiled or executed. No Cargo fmt/test/build, runtime probe, differential verification or CI was run.
 - Phase D remains 82% source-only pending broader control-transfer audit and eventual validation; Phase C remains 90%. Validation remains 0%; Phase E 0%; Phase F 0%.
+
+
+## 2026-12-24 follow-up — correct the RET paging regression's code-page fixture
+
+- Reviewed the new near-RET paging regression fixture against `Cpu::new`'s image entrypoint. The initial draft mapped linear page zero as executable, but the test starts at the mapped PE entrypoint page; that would have faulted before reaching RET.
+- Corrected the fixture to map the entrypoint page through PDE 1 and the return-stack page through PDE 0, while leaving target page 0x5000 non-present. The fixture remains source-only and unverified.
+- Do not treat this correction as proof the test passes. Compilation and execution remain deferred.
