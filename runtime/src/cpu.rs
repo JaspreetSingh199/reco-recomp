@@ -5371,17 +5371,21 @@ impl Cpu {
         fallthrough_return: u32,
         start: u32,
     ) -> Result<(), String> {
-        let return_address = if is_tail_jump {
-            self.pop32_mapped(mapped)?
+        // A tail-jump thunk inherits the caller's return slot. Read it
+        // without popping ESP: the complete SEH frame must validate before
+        // any architectural stack/register state is committed.
+        let original_esp = self.state.esp;
+        let (return_address, s0) = if is_tail_jump {
+            let offset = self.stack_offset_for_esp(original_esp);
+            let linear = self.check_stack_access(offset, 4, false)?;
+            (self.read_mem(mapped, linear, 4)?, original_esp)
         } else {
-            fallthrough_return
+            (
+                fallthrough_return,
+                self.adjusted_stack_pointer(original_esp, -4)?,
+            )
         };
         self.validate_executable_va(mapped, return_address)?;
-        let s0 = if is_tail_jump {
-            self.state.esp
-        } else {
-            self.adjusted_stack_pointer(self.state.esp, -4)?
-        };
         let frame_top = self.adjusted_stack_pointer(s0, 4)?;
         let old_fs0 = self.read_mem(mapped, self.state.fs_base, 4)?;
         let handler = self.state.eax;
