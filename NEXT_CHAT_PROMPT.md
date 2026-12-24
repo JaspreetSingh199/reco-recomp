@@ -926,3 +926,20 @@ Source/test commit `66b7428d2b2b2e52ee5ef9e5e806670a008aa72a` corrects the signe
 ## Latest focused validation — divide and address-size batch — 2026-12-25
 
 The user confirmed the final quotient-overflow test passes after pulling `7aa24d6`. The four-test batch is now **4/4 locally passing**: signed 16-bit IMUL/IDIV; divide-by-zero fault; unsigned and signed quotient overflow; and 16-bit code-segment defaults/address-size override. Detailed evidence and caveats are in `NEXT_CHAT_PROMPT_C_D_CONTINUATION.md`. Latest continuation-doc commit: `6b365abde6cf4559822f05dae44953f3315c57e2`. This is focused validation only, not a full-suite, release-build, or boot/gameplay result.
+
+
+## Overnight C/D audit checkpoint — 2026-12-25
+
+The user supplied a fresh full-suite run: **593 passed, 45 failed, 0 ignored (638 total)**. cargo fmt --check also reported formatting changes in runtime/src/task.rs; that file's reported rustfmt changes were applied in commit 9f9ce1a. This new baseline supersedes the older 581/57 result. No test result exists yet for the changes below.
+
+Source and test work subsequently committed on this branch (all commits end in [skip ci]):
+- Corrected test fixtures for GDT descriptor offsets, operand-size shift EIP, SHLD result, indirect CALL target, CR4 reserved bits, #DE restart EIP, stack-fault error code, double-fault error-code frame, VM86 code/stack mappings, STR ModR/M extension, ARPL real-mode setup, 16-bit interrupt gate DPL, port-wrap use of DX, and x87 TOP after two pops.
+- Reworked incoming TSS page-fault fixtures to respect the implementation's architectural LDTR-first read order. The 32-bit incoming TSS LDTR read now uses real paging to distinguish #PF from an unmapped backing-memory #TS.
+- Reworked the 16-bit mixed-width task-switch fixture to provide a valid GDT descriptor and target an actual absent TSS page.
+- Codified the runtime's all-regions-preflight TSS-save transaction contract in the outgoing 16/32-bit TSS tests. This is a runtime memory-operation guarantee, **not** a claim that x86 hardware transactionally rolls back earlier TSS stores.
+- Fixed SEH tail-jump prolog handling: read the inherited return address without popping ESP, stage the frame, and commit stack state only after frame validation. This also corrects the tail-jump EBP/frame placement.
+- Fixed VM86 instruction fetch so the first-byte segment check preserves a full transferred EIP instead of truncating it to IP=0 before checking the VM86 segment limit. The next fetch must now report the out-of-range target rather than silently executing at segment offset zero.
+
+Latest branch HEAD at this checkpoint: 64c9ead4da440528da1967578f64189779f027d2.
+
+**Validation status:** none of the commits after the user's 593/45 run has been locally tested. Do not claim the suite is green or the fixes are validated. User must pull and run cargo fmt --manifest-path runtime/Cargo.toml -- --check and cargo test --manifest-path runtime/Cargo.toml. Continue from the new failure output. The two TSS partial-save failures have been resolved at the test-contract level, but require the fresh local suite to confirm. No release build, CI, or retail boot has been performed.
