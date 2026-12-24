@@ -233,3 +233,13 @@ The latest far-return implementation added one additional `validate_code_offset(
 - This replaces the previous attempted correction in this session. The source is now split so the ordering is real, not merely apparent from call order.
 - Source-only; tests uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase A/B source completion claims remain unvalidated; Phase C 90%, Phase D 82%, Phase E/F 0%, validation 0%.
 - Next: add the complementary simultaneous-invalid SS privilege-vs-presence collision (#SS should win for a not-present writable data descriptor whose DPL/RPL are also wrong), and descriptor-table-limit vs type/presence collision tests. Then review descriptor accessed-bit update timing and flags restoration.
+
+
+### Follow-up regression coverage — outer SS presence precedes DPL/RPL
+
+- Added the complementary collision tests for the Table 6-3 SS ordering:
+  - `far_return_outer_ss_presence_fault_precedes_privilege_fault`
+  - `iret_outer_ss_presence_fault_precedes_privilege_for_16_and_32_bit_frames`
+- The candidate outer SS is a writable data descriptor with P=0 and DPL=2, while the saved SS selector has RPL=3 and the return CPL is 3. The descriptor type is valid, but both presence and privilege checks fail. Expected result is #SS(selector), proving the P check precedes the DPL/RPL check.
+- These complement the prior not-present executable-SS tests, which expect #GP for type before presence. Together the tests encode type -> presence -> privilege.
+- Source-only, uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase C/D percentages unchanged; validation remains 0%.
