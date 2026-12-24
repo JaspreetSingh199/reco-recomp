@@ -22718,12 +22718,13 @@ mod tests {
 
         assert!(cpu.load_incoming_task_state(&mut mapped, &plan).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
-        assert_eq!(cpu.cr2, incoming_base + 64);
+        // The incoming LDTR selector at TSS+96 is fetched before EIP/GPRs.
+        assert_eq!(cpu.cr2, incoming_base + 96);
         assert_eq!(cpu.tr.selector, 0x30);
         assert_eq!(cpu.cr0 & (1 << 3), 1 << 3);
-        assert_eq!(cpu.state.eip, 0x0040_2000);
-        assert_eq!(cpu.state.eax, 0xaaaa_0001);
-        assert_eq!(cpu.state.ebp, 0xeeee_0005);
+        assert_eq!(cpu.state.eip, 0x0040_1000);
+        assert_eq!(cpu.state.eax, 0x1234_5678);
+        assert_eq!(cpu.state.ebp, 0);
         assert_eq!(cpu.state.esi, 0x5555_6666);
     }
 
