@@ -8311,7 +8311,7 @@ impl Cpu {
                     0
                 };
                 if self.state.eflags & (1 << 17) != 0 {
-                    let width = if operand_override { 2i64 } else { 4i64 };
+                    let width = if operand_override { 2i32 } else { 4i32 };
                     let return_offset = if operand_override {
                         u32::from(self.pop16_mapped(mapped)?)
                     } else {
@@ -8320,7 +8320,7 @@ impl Cpu {
                     let selector = self.pop16_mapped(mapped)?;
                     let target_cache = Self::vm86_segment_cache(selector, true);
                     self.validate_code_offset(mapped, target_cache, return_offset)?;
-                    self.adjust_esp(width + 2 + i64::from(extra))?;
+                    self.adjust_esp(width + 2 + i32::from(extra))?;
                     self.cs = target_cache;
                     self.cs_base = self.cs.descriptor.base;
                     self.state.eip = return_offset;
