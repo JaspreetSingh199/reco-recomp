@@ -27455,3 +27455,14 @@ mod tests {
 - The test asserts that the old CS, SS, EIP and ESP remain unchanged. It is a source-level regression only and has not been compiled or executed.
 - This closes the missing *test case* for privilege-transition stack-limit ordering, but does not close Phase C: fixture correctness and implementation still need compilation/test review, and the remaining task-gate, TSS/LDT, VM86 and final exception audits remain open.
 - No Cargo formatting/tests/build, runtime probe, differential verification or CI was run. Keep C/D source estimates unchanged and validation deferred.
+
+
+## 2026-12-24 continuation — follow-up task-switch and 16-bit fetch audit
+
+- Re-read the current task-gate path, `prepare_task_switch`, incoming task selector validation, the 16/32-bit TSS decoders, and the instruction fetch/decode path on the current branch.
+- The task-gate path currently checks IDT task-gate DPL (for software INT), gate presence, null selector, GDT-vs-LDT selector, descriptor type/presence, BUSY state, then delegates to shared task-switch preparation. The shared preparation checks TSS presence before BUSY and minimum limit. No new correction was made in this pass because the source inspection alone did not establish a further wrong precedence rule.
+- Incoming task segment loading is deliberately staged: LDTR is validated/installed first; VM86 selectors are materialized as real-mode caches; protected-mode CS is validated/installed before SS, then DS/ES/FS/GS. Faults after task-switch metadata commit therefore retain the incoming-task context and partial state. This still needs independent manual-order review and fault-injection coverage; source structure is not proof of correctness.
+- Phase D audit reconfirmed that the decoder enforces the 15-byte length through fetch helpers, but the 16-bit code-segment IP wrap boundary remains an explicit open item. The decoder uses a 32-bit cursor and multiple checked increments; do not assume 16-bit IP wrap is correct merely because operand-size overrides and 16-bit stack wrapping are covered elsewhere. A focused fetch/decode/commit regression and correction are still needed.
+- No source correction or test was added in this pass: no sufficiently grounded architectural fix was established without a controlled fixture and a complete review of all cursor/commit paths.
+- **Progress (source implementation only): Phase C 90%, Phase D 93%.** These remain the last defensible estimates; this pass did not justify an increase. **Validation 0% for the deferred current changes**: no Cargo fmt/test/build, runtime probe, differential verification or CI. These percentages are not gameplay readiness.
+- Next tasks: (1) prove or correct 16-bit CS:IP wrap across instruction fetch, prefix/ModR/M/immediate decode and final EIP commit; (2) add collision/fault-injection tests for incoming LDT/CS/SS and task-gate descriptor ordering; (3) continue VM86/IRET/triple-fault and D flag/partial-commit audits.
