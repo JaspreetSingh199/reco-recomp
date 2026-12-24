@@ -102,6 +102,7 @@ end > "$log_dir/environment.log" 2>&1
 cat "$log_dir/environment.log" | tee -a "$master_log"
 
 set -l build_status 0
+set -l runtime_bin "$repo_root/runtime/target/release/recoil-runtime"
 if test "$do_build" = true
     log_line ""
     log_line "===== RELEASE BUILD ====="
@@ -113,18 +114,21 @@ if test "$do_build" = true
         echo "Logs saved to: $log_dir"
         exit $build_status
     end
+else if not test -x "$runtime_bin"
+    echo "ERROR: --no-build requested, but $runtime_bin is missing or not executable."
+    exit 2
 end
 
 log_line ""
 log_line "===== BOOT PROBE ====="
-log_line "Command: cargo run --manifest-path runtime/Cargo.toml --release -- boot-probe $exe_path --max-steps $max_steps --module MFC42.DLL=$mfc_path"
+log_line "Command: $runtime_bin boot-probe $exe_path --max-steps $max_steps --module MFC42.DLL=$mfc_path"
 set -lx RECOIL_API_TRACE 1
 set -lx RECOIL_EIP_TRACE 1
 set -lx RECOIL_DDRAW_METHOD_TRACE 1
 set -lx RECOIL_WINDOW_TRACE 1
 set -lx RECOIL_MENU_TRACE 1
 set -lx RECOIL_FRAMEBUFFER_OUT "$frame_path"
-cargo run --manifest-path runtime/Cargo.toml --release -- boot-probe "$exe_path" --max-steps "$max_steps" --module "MFC42.DLL=$mfc_path" 2>&1 | tee "$log_dir/boot-probe.log" | tee -a "$master_log"
+"$runtime_bin" boot-probe "$exe_path" --max-steps "$max_steps" --module "MFC42.DLL=$mfc_path" 2>&1 | tee "$log_dir/boot-probe.log" | tee -a "$master_log"
 set -l probe_status $pipestatus[1]
 log_line "BOOT_PROBE_EXIT_CODE=$probe_status"
 
