@@ -20,6 +20,9 @@ use super::task::{IncomingTaskState16, IncomingTaskState32, TaskGateDescriptor, 
 use std::{fs, path::Path};
 
 const STACK_SIZE: usize = 0x1_0000;
+const STACK_TOP_SLACK: usize = 0x1000;
+const LOW_MEMORY_BASE: u32 = 0;
+const LOW_MEMORY_SIZE: usize = 0x1_0000;
 const TEB_BASE: u32 = 0x7ffd_e000;
 const TEB_SIZE: usize = 0x1000;
 const CRT_DATA_SIZE: usize = 0x1000;
@@ -112,6 +115,8 @@ impl CpuState {
 /// The stack is writable; the TEB exposes the initial SEH chain head at FS:[0].
 #[derive(Debug)]
 struct GuestMemory {
+    low_memory_base: u32,
+    low_memory: Vec<u8>,
     stack_base: u32,
     stack: Vec<u8>,
     /// Additional independently bounded guest stacks for privilege transitions.
@@ -132,6 +137,15 @@ impl GuestMemory {
         let stack_base = stack_top
             .checked_sub(stack_size)
             .ok_or("guest stack base underflow")?;
+        let stack_capacity = STACK_SIZE
+            .checked_add(STACK_TOP_SLACK)
+            .ok_or("guest stack capacity overflow")?;
+        let stack_end = u64::from(stack_base)
+            .checked_add(u64::try_from(stack_capacity).map_err(|_| "guest stack capacity overflow")?)
+            .ok_or("guest stack address overflow")?;
+        if stack_end > u64::from(u32::MAX) + 1 {
+            return Err("guest stack region exceeds the 32-bit address space".into());
+        }
         let mut teb = vec![0; TEB_SIZE];
         teb[..4].copy_from_slice(&u32::MAX.to_le_bytes());
         let mut crt = vec![0; CRT_DATA_SIZE];
@@ -174,8 +188,10 @@ impl GuestMemory {
             .map_err(|_| "CRT env offset overflow")?;
         crt[env_offset..env_offset + 4].copy_from_slice(&0u32.to_le_bytes());
         Ok(Self {
+            low_memory_base: LOW_MEMORY_BASE,
+            low_memory: vec![0; LOW_MEMORY_SIZE],
             stack_base,
-            stack: vec![0; STACK_SIZE],
+            stack: vec![0; stack_capacity],
             stack_regions: BTreeMap::new(),
             teb_base: TEB_BASE,
             teb,
@@ -213,7 +229,13 @@ impl GuestMemory {
                 .ok_or("guest region address overflow")?;
             Ok(u64::from(base) < other_end && u64::from(other_base) < end)
         };
+        let low_end = u64::from(self.low_memory_base) + self.low_memory.len() as u64;
+        let region_is_low_memory = u64::from(base) >= u64::from(self.low_memory_base) && end <= low_end;
+        if region_is_low_memory {
+            return Ok(base);
+        }
         for (other_base, other_size) in [
+            (self.low_memory_base, self.low_memory.len()),
             (self.stack_base, self.stack.len()),
             (self.teb_base, self.teb.len()),
             (self.crt_base, self.crt.len()),
@@ -233,7 +255,8 @@ impl GuestMemory {
     }
 
     fn contains(&self, address: u32, length: usize) -> bool {
-        Self::region_offset(address, self.stack_base, self.stack.len(), length).is_some()
+        Self::region_offset(address, self.low_memory_base, self.low_memory.len(), length).is_some()
+            || Self::region_offset(address, self.stack_base, self.stack.len(), length).is_some()
             || self.stack_regions.iter().any(|(&base, bytes)| {
                 Self::region_offset(address, base, bytes.len(), length).is_some()
             })
@@ -244,6 +267,9 @@ impl GuestMemory {
 
     fn read_slice(&self, address: u32, length: usize) -> Result<&[u8], String> {
         let end = || format!("unmapped guest read at {address:#010x}+{length:#x}");
+        if let Some(offset) = Self::region_offset(address, self.low_memory_base, self.low_memory.len(), length) {
+            return Ok(&self.low_memory[offset..offset + length]);
+        }
         if let Some(offset) =
             Self::region_offset(address, self.stack_base, self.stack.len(), length)
         {
@@ -269,6 +295,10 @@ impl GuestMemory {
 
     fn write_slice(&mut self, address: u32, data: &[u8]) -> Result<(), String> {
         let length = data.len();
+        if let Some(offset) = Self::region_offset(address, self.low_memory_base, self.low_memory.len(), length) {
+            self.low_memory[offset..offset + length].copy_from_slice(data);
+            return Ok(());
+        }
         if let Some(offset) =
             Self::region_offset(address, self.stack_base, self.stack.len(), length)
         {
@@ -382,6 +412,52 @@ impl GuestMemory {
 
     fn write_u32(&mut self, address: u32, value: u32) -> Result<(), String> {
         self.write_slice(address, &value.to_le_bytes())
+    }
+}
+
+
+#[cfg(test)]
+mod guest_memory_region_tests {
+    use super::*;
+
+    #[test]
+    fn low_memory_is_bounded_writable_ram() {
+        let mut memory = GuestMemory::new(0x7fff_f000, "Recoil.exe").unwrap();
+        memory.write_u32(0x20, 0x1234_5678).unwrap();
+        memory.write_u32(0x7000, 0xaabb_ccdd).unwrap();
+        assert_eq!(memory.read_u32(0x20).unwrap(), 0x1234_5678);
+        assert_eq!(memory.read_u32(0x7000).unwrap(), 0xaabb_ccdd);
+        assert!(memory.write_u8(LOW_MEMORY_SIZE as u32, 1).is_err());
+        assert!(memory.read_u8(LOW_MEMORY_SIZE as u32).is_err());
+    }
+
+    #[test]
+    fn stack_top_address_and_one_page_slack_are_mapped() {
+        let mut memory = GuestMemory::new(0x7fff_f000, "Recoil.exe").unwrap();
+        memory.write_u32(0x7fff_f000, 0x1234_5678).unwrap();
+        memory.write_u32(0x7fff_f100, 0xaabb_ccdd).unwrap();
+        assert_eq!(memory.read_u32(0x7fff_f000).unwrap(), 0x1234_5678);
+        assert_eq!(memory.read_u32(0x7fff_f100).unwrap(), 0xaabb_ccdd);
+    }
+
+    #[test]
+    fn stack_mapping_does_not_extend_below_original_guard() {
+        let mut memory = GuestMemory::new(0x7fff_f000, "Recoil.exe").unwrap();
+        assert!(memory.write_u32(0x7ffe_effc, 0x1234_5678).is_err());
+    }
+
+    #[test]
+    fn explicit_stack_region_inside_low_memory_reuses_bounded_ram() {
+        let mut memory = GuestMemory::new(0x7fff_f000, "Recoil.exe").unwrap();
+        assert_eq!(memory.map_stack_region(0x1000, 0x7000).unwrap(), 0x1000);
+        memory.write_u32(0x5ffc, 0x1234_5678).unwrap();
+        assert_eq!(memory.read_u32(0x5ffc).unwrap(), 0x1234_5678);
+    }
+
+    #[test]
+    fn stack_regions_partially_overlapping_low_memory_are_rejected() {
+        let mut memory = GuestMemory::new(0x7fff_f000, "Recoil.exe").unwrap();
+        assert!(memory.map_stack_region(0xf000, 0x2000).is_err());
     }
 }
 
