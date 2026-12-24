@@ -15392,8 +15392,21 @@ mod tests {
         cpu.ss.descriptor.effective_limit = 0x100;
         cpu.ds.descriptor.effective_limit = 0xffff;
         cpu.write_reg16(5, 0x120);
-        let error = cpu.step(&mut mapped).unwrap_err();
-        assert!(error.contains("segment limit violation"));
+
+        let initial_eip = cpu.state.eip;
+        let initial_eax = cpu.state.eax;
+        let initial_ebp = cpu.state.ebp;
+        let initial_esp = cpu.state.esp;
+        let error = cpu.step_inner_unchecked(&mut mapped, None).unwrap_err();
+
+        assert!(error.contains("protected-mode segment access fault"));
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0)));
+        assert_eq!(cpu.state.eip, initial_eip);
+        assert_eq!(cpu.state.eax, initial_eax);
+        assert_eq!(cpu.state.ebp, initial_ebp);
+        assert_eq!(cpu.state.esp, initial_esp);
+        assert_eq!(cpu.ss.descriptor.effective_limit, 0x100);
+        assert_eq!(cpu.ds.descriptor.effective_limit, 0xffff);
     }
 
     #[test]
