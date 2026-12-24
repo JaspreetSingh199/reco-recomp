@@ -221,3 +221,15 @@ Work from the existing implementation; do not rewrite the exception subsystem wh
 - Remaining D: 16-bit CS:IP wrapping and fetch-fault precedence; systematic undefined-flag/flag-preservation vectors; memory-fault partial-commit audit; broad legal-prefix/opcode coverage; true 80-bit x87 register representation and arithmetic, precision/rounding, exception masks/sticky flags, stack faults and condition-code semantics.
 - No `cargo fmt`, `cargo test`, build, CI, differential runner or retail probe. New tests remain uncompiled and unverified.
 - Estimates unchanged: C 90% source-only, D 93% source-only, validation 0%; Phase E not started; Phase F not demonstrated.
+
+
+## 2026-12-24 continuation — task-gate, segment-descriptor and shift boundary regressions
+
+- Added Phase C test `task_gate_backlink_write_fault_preserves_outgoing_save_before_tr_commit`. It exercises the `TaskSwitchReason::Interrupt` metadata path used by IDT task gates with a read-only incoming TSS. The outgoing task save occurs before the backlink #PF(3); incoming descriptor BUSY, TR and CR0.TS are not committed.
+- Added Phase C test `segment_load_second_descriptor_dword_page_fault_preserves_cache`. A selector descriptor's low dword is readable, its high dword crosses into an absent page, and the DS cache remains unchanged after #PF(0).
+- Added Phase D test `shift_counts_at_operand_width_boundary_preserve_width_and_update_result_flags`. It covers 8-bit SHL by 8 and SAR by 31, upper EAX preservation, SF/ZF results and deterministic AF preservation (AF is architecturally undefined for these shifts).
+- Commits: `912b7863505aa6837b10e46be235120244b48ccc`, `74324e62d665cbcf4c60906c9766e21d8700f88d`, `e1ccab0b40b63b62f261bdef54f58aa611efdad9`.
+- All changes remain uncompiled/unverified. No Cargo commands, formatting, build, CI, differential runner or retail probe.
+- C remains open: task-gate end-to-end injected faults, descriptor first-dword/accessed-bit writes across selector-load families, task-gate BUSY-bit write failure, frame read/write fault ordering, VM86 boundaries and independent 80386 review.
+- D remains open: 16-bit CS:IP wrap and fetch-fault precedence, systematic flags/undefined flags and memory-fault commit matrices, legal-prefix audit, and a real extended80 FPU representation with arithmetic, precision/rounding and exception semantics.
+- Estimates unchanged: C 90% source-only; D 93% source-only; validation 0%; differential verification not started; retail gameplay not demonstrated.
