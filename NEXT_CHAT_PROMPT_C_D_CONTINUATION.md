@@ -430,3 +430,30 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - The 80386 data-segment privilege rule is DPL >= max(CPL, RPL), except conforming readable code uses its conforming-code rule. An incoming task with CPL 0, selector RPL 3, and DPL 0 was incorrectly accepted.
 - Updated the check to use `cpl.max(rpl)` for non-conforming data/readable-code selectors and added `incoming_task_data_segment_checks_selector_rpl_against_dpl`.
 - Source-only fix/regression. No Cargo fmt/test/build, runtime probe, differential verification or CI was run; uncompiled/unverified.
+
+
+## 2026-12-24 — Independent 80386 architectural audit checkpoint
+
+### Confirmed source corrections committed
+- #DE is classified as contributory for double-fault pairing.
+- Incoming TSS memory reads occur after task-switch metadata commit; removed the pre-commit readability probe.
+- 32-bit incoming TSS dynamic field reads now follow the manual's order: LDTR, EFLAGS, EIP/GPRs, then segment selectors. Added LDTR-first fault coverage; corrected EFLAGS-before-EIP ordering.
+- Busy incoming TSS targets report #GP according to 80386 Table 7-1, including IDT task-gate targets.
+- INT3 and taken INTO preserve post-instruction EIP if handler delivery itself faults.
+- IDT software-interrupt DPL checks now precede the gate present check; task-gate target selector validation follows DPL and P checks.
+- Incoming task data-segment privilege validation now uses max(CPL,RPL), rather than CPL alone.
+
+### Regression fixture caveat
+- Removed the attempted EFLAGS-before-EIP page-fault test because its 36-byte guest mapping violated the page-aligned memory-region contract and could not isolate the fields as intended. Do not count it as coverage.
+- All newly added/changed regressions remain uncompiled and unexecuted.
+
+### Remaining audit items before Phase C exit decision
+1. Interrupt/trap gate target-EIP versus stack-limit fault precedence: the implementation currently validates target CS:EIP before the branch-specific stack-limit checks. Intel's INT operation orders stack validation/room before checking the target instruction pointer. Inspect and correct without making stack writes observable before target-IP validation.
+2. Re-check exact 80386 ordering/error classes for incoming TSS selector validation and task-gate descriptor corner cases (especially simultaneous invalid conditions).
+3. Review 16-bit task-switch register upper-half semantics and 16-bit TSS load/validation ordering against the 80386/286 compatibility rules.
+4. Reconcile page-fault context during incoming TSS/LDT reads with the implementation's staged CR3 load and the manual's task-switch fault-context description.
+5. Final pass over exception return EIP, EXT/I-DT error-code bits, privilege stack frames, VM86 frames, and triple-fault handling.
+
+### Readiness status
+- Phase C is **not yet declared ready for testing**. Source-level review has found and corrected multiple architectural mismatches, but the independent audit is still open and all changes since the last test run are uncompiled/unverified.
+- Continue source review only. Do not run Cargo fmt/test/build, runtime probes or CI until the user authorizes the implementation freeze/testing phase.
