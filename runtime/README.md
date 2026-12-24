@@ -209,3 +209,6 @@ A third Phase D regression now covers a 0x66-prefixed rel32 branch in a 16-bit C
 
 
 Latest review: 127 simple plus 7 multiline instruction-offset calculations were routed through the 16-bit-aware helper. Three source-only regressions cover immediate, ModR/M/displacement, and 0x66 rel32 wrap cases. Maximum-length/fault-boundary and control-transfer review remain open; validation has not been run.
+
+
+Two additional Phase D source regressions now cover an exactly-15-byte instruction across 16-bit IP wrap and rejection of a 16th byte after wrap. Neither has been compiled or executed. Phase C's privilege-transition stack-limit collision regression already exists; further Phase C work should focus on task-selector and incoming-task fault ordering.

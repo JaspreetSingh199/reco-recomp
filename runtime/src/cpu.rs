@@ -12473,6 +12473,60 @@ mod tests {
     }
 
     #[test]
+    fn sixteen_bit_code_segment_accepts_fifteen_byte_instruction_across_ip_wrap() {
+        let mut mapped = image(&[0x90]);
+        mapped.bytes.resize(0x1_1000, 0);
+        mapped.sections[0].rva = 0;
+        mapped.sections[0].mapped_size = 0x1_1000;
+        // Fourteen prefixes occupy fff2..ffff; NOP is fetched at wrapped IP=0.
+        mapped.bytes[0xfff2..0x1_0000].fill(0x66);
+        mapped.bytes[0] = 0x90;
+
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode([
+                0xff, 0xff, 0x00, 0x00, 0x40, 0x9a, 0x0f, 0x00,
+            ]),
+            valid: true,
+        };
+        cpu.cs_base = 0x0040_0000;
+        cpu.state.eip = 0xfff2;
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, 0x0001);
+    }
+
+    #[test]
+    fn sixteen_bit_code_segment_rejects_sixteenth_instruction_byte_after_ip_wrap() {
+        let mut mapped = image(&[0x90]);
+        mapped.bytes.resize(0x1_1000, 0);
+        mapped.sections[0].rva = 0;
+        mapped.sections[0].mapped_size = 0x1_1000;
+        // Thirteen prefixes + MOV AX,imm16 = sixteen bytes. The opcode is
+        // at ffff and the immediate starts at wrapped IP=0000.
+        mapped.bytes[0xfff2..0xffff].fill(0x66);
+        mapped.bytes[0xffff] = 0xb8;
+        mapped.bytes[0] = 0x34;
+        mapped.bytes[1] = 0x12;
+
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            descriptor: SegmentDescriptor::decode([
+                0xff, 0xff, 0x00, 0x00, 0x40, 0x9a, 0x0f, 0x00,
+            ]),
+            valid: true,
+        };
+        cpu.cs_base = 0x0040_0000;
+        cpu.state.eip = 0xfff2;
+
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::InvalidOpcode));
+        assert_eq!(cpu.state.eip, 0xfff2);
+    }
+
+    #[test]
     fn pushad_popad_preserve_registers_and_skip_saved_esp() {
         let mut mapped = image(&[0x60, 0x61]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();

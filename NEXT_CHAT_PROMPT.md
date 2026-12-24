@@ -27503,3 +27503,11 @@ mod tests {
 - Still outstanding for this change: review the maximum 15-byte instruction boundary across wrap, fetch faults after the wrap, far/indirect control-transfer return addresses, all instruction handlers whose EIP commit is not a direct cursor expression, and interaction with 16-bit code segment limits below 0xffff.
 - Progress remains **Phase C 90%, Phase D 93%** (source-only estimates). Validation remains **0%** because no formatting, Cargo tests, build, runtime probe, differential verification or CI has been run. The three new regressions are uncompiled and unexecuted.
 - Continue from the current branch head and do not start the deferred validation phase until the user authorizes it.
+
+
+## 2026-12-24 continuation — 15-byte limit across 16-bit IP wrap
+
+- Added `sixteen_bit_code_segment_accepts_fifteen_byte_instruction_across_ip_wrap`: fourteen prefixes at IP=fff2..ffff followed by NOP at wrapped IP=0000. Expected final IP is 0001.
+- Added `sixteen_bit_code_segment_rejects_sixteenth_instruction_byte_after_ip_wrap`: thirteen prefixes, MOV AX,imm16 opcode at IP=ffff, then a two-byte immediate beginning at IP=0000. The 16th byte must raise #UD and preserve the starting EIP.
+- These extend the previous three wrap regressions to cover both sides of the architectural 15-byte instruction cap at the 16-bit wrap boundary. Both are source-only and remain uncompiled/unexecuted.
+- Phase C remains 90%; Phase D remains 93%; validation remains 0%. The Phase C privilege-transition stack-limit collision regression already exists in the current source (do not duplicate it); continue the selector/descriptor and incoming-task fault-order audit instead.
