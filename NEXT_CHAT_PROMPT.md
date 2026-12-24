@@ -901,3 +901,8 @@ Source audit established both remaining failures were test-fixture errors, not p
 2. The near CALL/RET and Jcc tests had a linear-looking EIP 0x00401000, a flat CS descriptor base, and only the separate legacy cs_base field set to 0x00400000. Instruction fetch uses the CS descriptor base and protected-mode EIP is an offset. Fixtures now set CS descriptor base=0x00400000 and EIP=0x1000, matching bytes mapped at linear 0x00401000. Expected EIPs are offsets 0x1005, 0x1004, and 0x1006 respectively.
 
 Commit 03505447e938a7902cbd6050fa33e07a28473765 changes tests only. No production CPU code changed. Next: pull and run the PUSHF/POPF, near CALL/RET, and near Jcc tests individually. Then decide next operand-size cases based on fresh results. No CI triggered; no full-suite result available.
+
+
+## Latest operand-size focused validation — 2026-12-25
+
+After pulling `6c0f1b6`, the PUSHF/POPF and near-Jcc focused tests passed. Near CALL/RET exposed one stale test expectation: post-RET EIP was correctly `0x1004`, not linear address `0x401004`. Commit `e1742f1ae274cbbdf543ed6a39c56a655406ba17` corrects that test-only assertion; corrected test validation is pending. Detailed evidence and next command are in `NEXT_CHAT_PROMPT_C_D_CONTINUATION.md`. No production CPU code changed and no CI was triggered.
