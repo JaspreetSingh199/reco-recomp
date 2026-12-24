@@ -802,3 +802,33 @@ Do not run the retail boot probe while the suite is this far from green. Preserv
 the 23-warning inventory; no blanket warning suppression or whole-repo rustfmt
 run. The branch remains `runtime/v0-bootstrap`; never touch `main`, do not
 force-push, and retain `[skip ci]` on commits.
+
+
+## Serial full-suite confirmation and far-pointer fixture repair — 2026-12-25
+
+User pulled through `f4b79a3` and ran the full runtime suite serially:
+
+```fish
+cargo test --manifest-path runtime/Cargo.toml -- --test-threads=1
+```
+
+Result is unchanged: **581 passed, 57 failed, 638 total**. The same 57 test names fail as in the parallel run. This rules out test-thread concurrency as the explanation for this failure set. The build still emits 23 warnings; no compile errors. No CI was triggered.
+
+A source-level audit isolated one concrete test-fixture cluster among the failures: four far-pointer tests were not reading the buffers they initialized.
+- `lss_loads_stack_selector_and_enables_interrupt_shadow`, `lss_nonpresent_stack_selector_faults_before_destination_commit`, and `lfs_and_lgs_load_far_data_pointers` encoded absolute addresses around `0x7ffee000`, while their test buffers were written at `0x7fff_ee00` / `0x7fff_ee10`.
+- `lfs_and_lgs_load_offset_and_segment_selector` used `[eax]` for both instructions while its two pointer records were placed at `eax+0x20` and `eax+0x28`; its base and second ModRM addressing were inconsistent with those records.
+
+Commit `e633fef950425cea819bb2472122586202fb9cad` corrects those four **test fixtures only**:
+- Absolute far-pointer operands now address the actual `0x7fff_ee00` buffers.
+- The register-based LFS/LGS fixture points EAX at its first record and encodes the second LGS operand as `[eax+8]`.
+
+This is a source-inspected fixture correction, **not yet locally validated**. Pull the commit and run these exact focused tests before interpreting the broader suite:
+```fish
+git pull --ff-only origin runtime/v0-bootstrap
+cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::lss_loads_stack_selector_and_enables_interrupt_shadow" -- --exact
+cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::lss_nonpresent_stack_selector_faults_before_destination_commit" -- --exact
+cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::lfs_and_lgs_load_far_data_pointers" -- --exact
+cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::lfs_and_lgs_load_offset_and_segment_selector" -- --exact
+```
+
+Do not assume the remaining failures share this cause. Next cluster candidates must be inspected independently: operand-size/near-control-flow tests, exception delivery and IDT fixtures, descriptor/page-fault precedence, and task-switch sequencing. The two outgoing-TSS partial-save failures remain a separate unresolved contract conflict; do not alter them based only on this run. No release build, formatting check, or retail boot is established.
