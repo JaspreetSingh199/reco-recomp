@@ -708,3 +708,24 @@ Follow-up commits:
 - `9a8a145aeb362489f8c6d45ac2b77b2c8ae35903` — include the new regression in the validation runner.
 
 **Follow-up code is not yet compiled or tested.** Pull latest branch and rerun the validation script. Confirm the new tenth focused test passes, the previously failing 16-bit task/interrupt test is fixed, and the full failure count falls from 110 without new failures. Build and formatting status must be read from fresh output. Do not run the boot probe yet. The generated log artifacts and baseline worktree remain user evidence and must not be deleted.
+
+
+## Validation follow-up — 2026-12-24 18:11 (+05:30)
+
+Fresh validation archive: `20261224-181102.tar.gz`, captured on branch `runtime/v0-bootstrap` at HEAD `9c9a13318e3c132d1b112f7807514809133686f9`. The tracked worktree is clean and the branch is synced with `origin/runtime/v0-bootstrap`; preserve the listed untracked validation/boot logs and marker files.
+
+Results:
+- All 10 focused tests passed, including `large_low_stack_fixture_fits_bounded_low_memory`.
+- The prior regression `privilege_transition_16_bit_interrupt_frame_wraps_tss_stack_and_writes_frame` now passes in the full suite.
+- Full runtime suite: **529 passed, 108 failed** (previous run: 526 passed, 110 failed). This is a net improvement of 3 passes and 2 fewer failures; the broad suite is still not green.
+- `cargo build`: passed (45 warnings; warnings include existing unreachable-pattern and unused-code warnings).
+- `cargo fmt --check`: failed. Formatting debt remains substantial in `runtime/src/cpu.rs`; do not run whole-file formatting blindly because it may create large unrelated churn.
+- No CI was triggered.
+
+Next:
+1. Keep the low-memory correction; do not reduce the 128 KiB bound or remove its regression tests.
+2. Audit the remaining 108 failures by grouping shared causes and comparing against the previous baseline before changing CPU semantics. Prioritize a small coherent cluster, not scattered one-off expectation changes.
+3. Resolve formatting debt separately and narrowly, with a diff review.
+4. Do not run the retail boot probe yet; the full suite still has 108 failures. Preserve all untracked user logs.
+5. Keep commits on `runtime/v0-bootstrap`, never touch `main`, and end every commit message with `[skip ci]`.
+
