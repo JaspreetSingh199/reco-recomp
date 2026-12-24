@@ -16216,10 +16216,10 @@ mod tests {
     fn lfs_and_lgs_load_offset_and_segment_selector() {
         let mut mapped = image(&[
             0x0f, 0xb4, 0x08, // lfs ecx, [eax]
-            0x0f, 0xb5, 0x10, // lgs edx, [eax]
+            0x0f, 0xb5, 0x50, 0x08, // lgs edx, [eax + 8]
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.state.eax = 0x7fff_ee00;
+        cpu.state.eax = 0x7fff_ee20;
         // GDT descriptor at selector 0x18: present writable data segment, base 0, 4GiB.
         let descriptor = [0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0];
         cpu.memory.write_slice(0x7fff_ee20, &[0x78, 0x56, 0x34, 0x12, 0x18, 0x00]).unwrap();
@@ -18521,7 +18521,7 @@ mod tests {
 
     #[test]
     fn lss_loads_stack_selector_and_enables_interrupt_shadow() {
-        let mut mapped = image(&[0x0f, 0xb2, 0x05, 0x00, 0xe0, 0xfe, 0x7f]);
+        let mut mapped = image(&[0x0f, 0xb2, 0x05, 0x00, 0xee, 0xff, 0x7f]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x17 };
         cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
@@ -18538,8 +18538,8 @@ mod tests {
     #[test]
     fn lfs_and_lgs_load_far_data_pointers() {
         let mut mapped = image(&[
-            0x0f, 0xb4, 0x05, 0x00, 0xe0, 0xfe, 0x7f,
-            0x0f, 0xb5, 0x1d, 0x10, 0xe0, 0xfe, 0x7f,
+            0x0f, 0xb4, 0x05, 0x00, 0xee, 0xff, 0x7f,
+            0x0f, 0xb5, 0x1d, 0x10, 0xee, 0xff, 0x7f,
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x17 };
@@ -18559,7 +18559,7 @@ mod tests {
 
     #[test]
     fn lss_nonpresent_stack_selector_faults_before_destination_commit() {
-        let mut mapped = image(&[0x0f, 0xb2, 0x05, 0x00, 0xe0, 0xfe, 0x7f]);
+        let mut mapped = image(&[0x0f, 0xb2, 0x05, 0x00, 0xee, 0xff, 0x7f]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x17 };
         cpu.memory.write_slice(0x7fff_ec08, &[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
