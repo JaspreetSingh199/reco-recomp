@@ -366,3 +366,13 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - Removed the standalone probe-only 16-bit test because it exercised the deleted implementation helper rather than architectural task-switch behavior; the 16-bit TSS minimum limit remains enforced by task-switch preparation.
 - Source-only correction and regression; no Cargo fmt/test/build, runtime probe, differential verification or CI was run. The change remains uncompiled and unverified.
 - Architectural review remains open; next inspect selector validation and task-switch error classes/order, then gate and exception return-address semantics.
+
+
+## 2026-12-24 — Independent 80386 architectural review: busy task target fault class
+
+- Intel 80386 Programmer's Reference Manual §7.5, Table 7-1 assigns #GP to an incoming TSS descriptor that is already busy; §9.8.13 also lists switching to a busy task as a General Protection condition.
+- Removed the special-case #TS classification for interrupt/task-gate switches. The shared task-switch validation now reports #GP(selector) for an already-busy incoming TSS.
+- Corrected the IDT task-gate path, which previously rejected busy TSS descriptors as #TS before reaching shared task-switch validation.
+- Updated the transfer-reason matrix and added `idt_task_gate_to_busy_tss_raises_general_protection` to exercise the real IDT task-gate path.
+- Source-only change; no Cargo formatting/tests/build, runtime probe, differential verification or CI was run. The regression is uncompiled and unverified.
+- Architectural review remains open. Continue with return-EIP/fault-versus-trap behavior, gate validation precedence, and scope boundaries before making a Phase C testing-readiness decision.

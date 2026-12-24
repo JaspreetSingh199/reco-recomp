@@ -2162,14 +2162,9 @@ impl Cpu {
                 );
             }
         } else if matches!(incoming_descriptor.kind, TssDescriptorKind::Busy16 | TssDescriptorKind::Busy32) {
-            let fault = if reason == TaskSwitchReason::Interrupt {
-                GuestFault::InvalidTss(selector_error)
-            } else {
-                GuestFault::GeneralProtection(selector_error)
-            };
             return self.raise_guest_fault(
-                fault,
-                "incoming task TSS is already busy (#GP/#TS by transfer type)",
+                GuestFault::GeneralProtection(selector_error),
+                "incoming task TSS is already busy (#GP)",
             );
         } else if !matches!(incoming_descriptor.kind, TssDescriptorKind::Available16 | TssDescriptorKind::Available32) {
             return self.raise_guest_fault(
@@ -2961,10 +2956,16 @@ impl Cpu {
                     format!("task gate target is not a valid TSS descriptor: {error} (#TS)"),
                 ),
             };
+            if matches!(tss_descriptor.kind, TssDescriptorKind::Busy16 | TssDescriptorKind::Busy32) {
+                return self.raise_guest_fault(
+                    GuestFault::GeneralProtection(tss_error),
+                    "task gate target TSS is already busy (#GP)",
+                );
+            }
             if !matches!(tss_descriptor.kind, TssDescriptorKind::Available16 | TssDescriptorKind::Available32) {
                 return self.raise_guest_fault(
                     GuestFault::InvalidTss(tss_error),
-                    "task gate target must be an available 16-bit or 32-bit TSS (#TS)",
+                    "task gate target must be a valid 16-bit or 32-bit TSS (#TS)",
                 );
             }
             if !tss_descriptor.present {
@@ -22031,11 +22032,38 @@ mod tests {
     }
 
     #[test]
+    fn idt_task_gate_to_busy_tss_raises_general_protection() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7fff_ec00;
+        let idt_base = 0x7fff_ed00;
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x1f };
+        cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
+        // Selector 0x18 identifies a present, already-busy 32-bit TSS.
+        cpu.memory.write_slice(
+            gdt_base + 0x18,
+            &[0x67, 0, 0, 0, 0, 0x8b, 0, 0],
+        ).unwrap();
+        // Present IDT task gate for vector 3, targeting selector 0x18.
+        let task_gate = [0, 0, 0x18, 0, 0, 0x85, 0, 0];
+        cpu.memory.write_slice(idt_base + 3 * 8, &task_gate).unwrap();
+
+        let return_eip = cpu.state.eip;
+        assert!(cpu.deliver_software_interrupt(
+            &mut mapped, 3, return_eip, false, None,
+        ).is_err());
+        assert_eq!(
+            cpu.pending_guest_fault,
+            Some(GuestFault::GeneralProtection(0x18)),
+        );
+    }
+
+    #[test]
     fn task_switch_busy_and_presence_fault_precedence_matches_transfer_reason() {
         for (reason, kind, present, expected_fault) in [
             (TaskSwitchReason::Call, TssDescriptorKind::Busy32, true, GuestFault::GeneralProtection(0x30)),
             (TaskSwitchReason::Jump, TssDescriptorKind::Busy16, true, GuestFault::GeneralProtection(0x30)),
-            (TaskSwitchReason::Interrupt, TssDescriptorKind::Busy32, true, GuestFault::InvalidTss(0x30)),
+            (TaskSwitchReason::Interrupt, TssDescriptorKind::Busy32, true, GuestFault::GeneralProtection(0x30)),
             (TaskSwitchReason::Iret, TssDescriptorKind::Busy16, false, GuestFault::SegmentNotPresent(0x30)),
             (TaskSwitchReason::Iret, TssDescriptorKind::Available32, true, GuestFault::InvalidTss(0x30)),
         ] {
