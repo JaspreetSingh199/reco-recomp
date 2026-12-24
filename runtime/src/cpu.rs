@@ -13156,7 +13156,7 @@ mod tests {
         cpu.state.edx = 0xcccc_8000;
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
-        assert_eq!(cpu.state.ecx, 0xbbbb_4000);
+        assert_eq!(cpu.state.ecx, 0xbbbb_3000);
         assert_eq!(cpu.state.eip, 0x0040_1004);
         assert_eq!(cpu.state.eflags & (FLAG_CF | FLAG_OF), 0);
 
@@ -13193,13 +13193,13 @@ mod tests {
         assert_eq!(cpu.state.eip, 0x0040_100b);
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
-        assert_eq!(cpu.state.eax, 0xaaaa_000c);
+        assert_eq!(cpu.state.eax, 0xaaaa_0010);
         assert_eq!(cpu.state.edx as u16, 0);
         assert_eq!(cpu.state.eip, 0x0040_100e);
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
-        assert_eq!(cpu.state.eax, 0xaaaa_0004);
-        assert_eq!(cpu.state.edx as u16, 0);
+        assert_eq!(cpu.state.eax, 0xaaaa_0005); // 16 / 3 = 5.
+        assert_eq!(cpu.state.edx as u16, 1); // remainder
         assert_eq!(cpu.state.eip, 0x0040_1011);
     }
 
