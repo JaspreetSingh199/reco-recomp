@@ -8143,6 +8143,14 @@ impl Cpu {
                 }
             }
             0xcb | 0xca => {
+                // RETF's immediate stack adjustment is part of the instruction
+                // encoding. Fetch it before consuming the return frame so an
+                // instruction-fetch fault cannot leave ESP partially advanced.
+                let extra = if opcode == 0xca {
+                    Some(self.fetch_u16(mapped, next)?)
+                } else {
+                    None
+                };
                 let (target_offset, selector) = if operand_override {
                     let offset = u32::from(self.pop16_mapped(mapped)?);
                     let selector = self.pop16_mapped(mapped)?;
@@ -8158,8 +8166,7 @@ impl Cpu {
                     self.resolve_code_segment(selector, mapped)?
                 };
                 self.validate_code_offset(mapped, target_cache, target_offset)?;
-                if opcode == 0xca {
-                    let extra = self.fetch_u16(mapped, next)?;
+                if let Some(extra) = extra {
                     self.adjust_esp(i32::from(extra))?;
                 }
                 self.cs = target_cache;
@@ -15031,6 +15038,25 @@ mod tests {
         cpu.memory.write_slice(cpu.state.esp + 4, &0x10u16.to_le_bytes()).unwrap();
         let error = cpu.step(&mut mapped).unwrap_err();
         assert!(error.contains("CS requires executable code segment"));
+    }
+
+    #[test]
+    fn far_return_immediate_fetch_fault_preserves_stack_pointer() {
+        let mut mapped = image(&[0xca, 0x04, 0x00]); // RETF 4
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        // The return IP (1) is valid, but the second byte of RETF's immediate
+        // lies beyond the current code-segment limit. The immediate fetch must
+        // fault before either return-frame word is popped.
+        cpu.cs.descriptor.effective_limit = 1;
+        let old_esp = cpu.state.esp;
+        cpu.memory.write_u32(old_esp, 1).unwrap();
+        cpu.memory.write_u16(old_esp + 4, cpu.cs.selector).unwrap();
+
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
+        assert_eq!(cpu.state.esp, old_esp);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
     }
 
     #[test]
