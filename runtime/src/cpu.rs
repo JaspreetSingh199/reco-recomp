@@ -3269,16 +3269,18 @@ impl Cpu {
                 return Err(error);
             }
         };
-        if !code_descriptor.present() {
-            return self.raise_guest_fault(
-                GuestFault::SegmentNotPresent(error_code),
-                "far return target code segment is not present (#NP)",
-            );
-        }
+        // RETF validates the descriptor class before its present bit:
+        // a non-code selector is #GP even when that descriptor is not present.
         if !code_descriptor.is_code_or_data() || !code_descriptor.executable() {
             return self.raise_guest_fault(
                 GuestFault::GeneralProtection(error_code),
                 "far return target is not an executable code segment (#GP)",
+            );
+        }
+        if !code_descriptor.present() {
+            return self.raise_guest_fault(
+                GuestFault::SegmentNotPresent(error_code),
+                "far return target code segment is not present (#NP)",
             );
         }
         let rpl = (selector & 3) as u8;
@@ -15105,17 +15107,12 @@ mod tests {
         ] {
             let mut mapped = image(instruction);
             let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-            cpu.memory.map_stack_region(0x1000, 0x9000).unwrap();
-            // Map the image entrypoint page and return-stack page, but leave
-            // the valid-CS target at 0x5000 non-present.
-            let code_page = mapped.entrypoint_va & !0x0fff;
-            let code_directory_index = code_page >> 22;
-            let code_table_index = (code_page >> 12) & 0x3ff;
-            assert_ne!(code_directory_index, 0);
+            cpu.memory.map_stack_region(0x1000, 0x8000).unwrap();
+            // Identity-map the instruction page and return-stack page, but
+            // leave the valid-CS target at 0x5000 non-present.
             cpu.memory.write_u32(0x1000, 0x2007).unwrap();
-            cpu.memory.write_u32(0x1004, 0x3007).unwrap();
+            cpu.memory.write_u32(0x2000, 0x0007).unwrap();
             cpu.memory.write_u32(0x2000 + 7 * 4, 0x7007).unwrap();
-            cpu.memory.write_u32(0x3000 + code_table_index * 4, code_page | 0x7).unwrap();
             cpu.cr3 = 0x1000;
             cpu.cr0 |= 1 << 31;
             cpu.state.esp = 0x7ff0;
@@ -15249,6 +15246,25 @@ mod tests {
         cpu.memory.write_slice(cpu.state.esp + 4, &0x10u16.to_le_bytes()).unwrap();
         let error = cpu.step(&mut mapped).unwrap_err();
         assert!(error.contains("CS requires executable code segment"));
+    }
+
+    #[test]
+    fn far_return_non_code_descriptor_fault_precedes_not_present() {
+        let mut mapped = image(&[0xcb]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt = 0x7fff_e000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x17 };
+        // Writable data descriptor with P=0: type validation must win over
+        // the not-present check for a RETF target selector.
+        cpu.memory.write_slice(gdt + 0x10, &[0xff, 0xff, 0, 0x20, 0, 0x12, 0xcf, 0]).unwrap();
+        let old_esp = cpu.state.esp;
+        cpu.memory.write_u32(old_esp, 0x20).unwrap();
+        cpu.memory.write_u16(old_esp + 4, 0x10).unwrap();
+
+        assert!(cpu.step(&mut mapped).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x10)));
+        assert_eq!(cpu.state.esp, old_esp);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va);
     }
 
     #[test]

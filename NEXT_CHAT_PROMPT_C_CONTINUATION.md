@@ -187,8 +187,12 @@ The latest far-return implementation added one additional `validate_code_offset(
 - Phase D remains 82% source-only pending broader control-transfer audit and eventual validation; Phase C remains 90%. Validation remains 0%; Phase E 0%; Phase F 0%.
 
 
-## 2026-12-24 follow-up — correct the RET paging regression's code-page fixture
+## 2026-12-24 continuation — RETF descriptor-class / presence precedence
 
-- Reviewed the new near-RET paging regression fixture against `Cpu::new`'s image entrypoint. The initial draft mapped linear page zero as executable, but the test starts at the mapped PE entrypoint page; that would have faulted before reaching RET.
-- Corrected the fixture to map the entrypoint page through PDE 1 and the return-stack page through PDE 0, while leaving target page 0x5000 non-present. The fixture remains source-only and unverified.
-- Do not treat this correction as proof the test passes. Compilation and execution remain deferred.
+- Continued the far-return validation audit and found `execute_far_return` checked the target descriptor's P bit before checking whether it was an executable code descriptor.
+- This reverses selector-validation precedence for a collision case: a not-present data descriptor used as RETF's CS target must fail the descriptor-class check with #GP(selector), rather than #NP(selector). RETF target validation requires a code segment before checking presence.
+- Reordered the checks: descriptor must first be a code segment (#GP otherwise), then its present bit is checked (#NP).
+- Added `far_return_non_code_descriptor_fault_precedes_not_present`, using a non-present data descriptor as the return CS and asserting #GP(0x10), with ESP and EIP unchanged.
+- Source-only; regression uncompiled/unexecuted. No Cargo fmt/test/build, runtime or differential validation was run.
+- This is a narrow far-return ordering correction, not closure of the IRET/far-return audit. Outer SS validation, descriptor accessed-bit write timing, IRET selector/flags precedence, and VM86 return frame behavior remain open.
+- Keep Phase C/D validation at 0%; do not mark either phase complete.
