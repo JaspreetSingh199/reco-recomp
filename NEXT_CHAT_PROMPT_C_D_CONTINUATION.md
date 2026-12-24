@@ -310,3 +310,14 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - Source-only Phase C estimate: 93% → 94%. Phase D remains 93%. Validation remains deferred / 0%.
 - No `cargo fmt`, `cargo test`, build, CI, differential runner or retail probe was run. The regressions are uncompiled and unverified.
 - Remaining C priorities: task-gate error-code push fault ordering, VM86 extended-frame fault boundaries, exception-delivery pair/escalation audit, and independent 80386 architectural review. Keep validation deferred until implementation freeze.
+
+
+## 2026-12-24 continuation — Phase C task-gate error-code push faults
+
+- Added 32-bit and 16-bit IDT task-gate regressions where task switching succeeds but the post-switch error-code push faults on an absent incoming-stack page.
+- Both cases assert the architectural commit boundary: the incoming task remains current (TR, task kind, EIP and TSS backlink/BUSY metadata reflect the switch), while the failed push leaves the TSS-provided ESP/SP unchanged and records #PF(0) with CR2=0x8000.
+- Both cases also verify that the outgoing task save occurred before the failed incoming-stack push.
+- This closes the **post-task-switch error-code push fault ordering subsection** at source level for both 16-bit and 32-bit incoming TSS paths.
+- Source-only Phase C estimate: 94% → 95%. Phase D remains 93%. Validation remains deferred / 0%.
+- No `cargo fmt`, `cargo test`, build, CI, differential runner or retail probe was run. These tests are uncompiled and unverified.
+- Remaining C priorities: VM86 extended-frame fault boundaries, exception-delivery pair/escalation audit, and independent 80386 architectural review. Keep validation deferred until implementation freeze.
