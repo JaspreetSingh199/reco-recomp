@@ -9562,11 +9562,6 @@ impl Cpu {
                         }
                         self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
                     }
-                    0xc8..=0xcf => {
-                        let register = second - 0xc8;
-                        self.write_reg32(register, self.read_reg32(register).swap_bytes());
-                        self.state.eip = self.advance_code_offset(next, 1)?;
-                    }
                     0x20 | 0x22 => {
                         // MOV r32, CRn / MOV CRn, r32. Only register-direct
                         // ModRM is architecturally valid for control registers.
@@ -9829,81 +9824,6 @@ impl Cpu {
                         }
                         self.state.eip = self.advance_code_offset(next, 1)?;
                     }
-                    0x90..=0x9f => {
-                        let operand_start = self.advance_code_offset(next, 1)?;
-                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
-                        let value = u8::from(self.condition(second & 0x0f));
-                        self.write_rm8(mapped, &rm, fs_override, value)?;
-                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
-                    }
-                    0xb2 | 0xb4 | 0xb5 => {
-                        let operand_start = self.advance_code_offset(next, 1)?;
-                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
-                        if rm.is_reg {
-                            return Err(format!("LSS/LFS/LGS require a memory far pointer at {start:#010x}"));
-                        }
-                        let width = if operand_override { 2 } else { 4 };
-                        let address = self.checked_effective_address(&rm, fs_override, width + 2, false)?;
-                        let offset = self.read_mem(mapped, address, width)?;
-                        let selector = self.read_mem(mapped, address.wrapping_add(width as u32), 2)? as u16;
-                        let segment_index = match second {
-                            0xb2 => 2, // LSS
-                            0xb4 => 4, // LFS
-                            0xb5 => 5, // LGS
-                            _ => unreachable!(),
-                        };
-                        self.load_segment(segment_index, selector, mapped)?;
-                        if operand_override {
-                            self.write_reg16(rm.reg_field, offset as u16);
-                        } else {
-                            self.write_reg32(rm.reg_field, offset);
-                        }
-                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
-                    }
-                    0xbc | 0xbd => {
-                        // BSF/BSR leave the destination unchanged and set ZF
-                        // when the source operand is zero.
-                        let operand_start = self.advance_code_offset(next, 1)?;
-                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
-                        let source = if operand_override {
-                            u32::from(self.read_rm16(mapped, &rm, fs_override)?)
-                        } else {
-                            self.read_rm32(mapped, &rm, fs_override)?
-                        };
-                        if source == 0 {
-                            self.state.eflags |= FLAG_ZF;
-                        } else {
-                            self.state.eflags &= !FLAG_ZF;
-                            let index = if second == 0xbc {
-                                source.trailing_zeros()
-                            } else {
-                                31 - source.leading_zeros()
-                            };
-                            if operand_override {
-                                self.write_reg16(rm.reg_field, index as u16);
-                            } else {
-                                self.write_reg32(rm.reg_field, index);
-                            }
-                        }
-                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
-                    }
-                    0xb6 | 0xb7 | 0xbe | 0xbf => {
-                        let operand_start = self.advance_code_offset(next, 1)?;
-                        let rm = self.decode_modrm(mapped, operand_start, address_override)?;
-                        let source = match second {
-                            0xb6 => u32::from(self.read_rm8(mapped, &rm, fs_override)?),
-                            0xb7 => u32::from(self.read_rm16(mapped, &rm, fs_override)?),
-                            0xbe => (self.read_rm8(mapped, &rm, fs_override)? as i8 as i32) as u32,
-                            0xbf => (self.read_rm16(mapped, &rm, fs_override)? as i16 as i32) as u32,
-                            _ => unreachable!(),
-                        };
-                        if operand_override {
-                            self.write_reg16(rm.reg_field, source as u16);
-                        } else {
-                            self.write_reg32(rm.reg_field, source);
-                        }
-                        self.state.eip = self.advance_code_offset(operand_start, rm.consumed)?;
-                    }
                     0xaf => {
                         let operand_start = self.advance_code_offset(next, 1)?;
                         let rm = self.decode_modrm(mapped, operand_start, address_override)?;
@@ -9950,13 +9870,6 @@ impl Cpu {
                         };
                         self.validate_code_offset(self.cs, target)?;
                         self.state.eip = target;
-                    }
-                    0xc8..=0xcf => {
-                        // BSWAP r32 (486+). Register is encoded in the
-                        // opcode; operand-size override does not change it.
-                        let register = second - 0xc8;
-                        self.write_reg32(register, self.read_reg32(register).swap_bytes());
-                        self.state.eip = self.advance_code_offset(next, 1)?;
                     }
                     _ => return unsupported(start, opcode),
                 }
