@@ -21330,7 +21330,7 @@ mod tests {
         assert_eq!(cpu.state.eip, 0x2345);
         assert_eq!(cpu.state.esp, 0xffff_6000);
         assert_eq!(cpu.memory.read_u16(incoming_tss).unwrap(), 0x28);
-        assert_eq!(cpu.memory.read_u8(gdt_base + 0x2d).unwrap(), 0x89);
+        assert_eq!(cpu.memory.read_u8(gdt_base + 0x2d).unwrap(), 0x8b);
         assert_eq!(cpu.memory.read_u8(gdt_base + 0x35).unwrap(), 0x83);
         assert_eq!(cpu.memory.read_u32(outgoing_tss + 32).unwrap(), old_eip + 1);
     }
