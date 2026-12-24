@@ -15487,7 +15487,7 @@ mod tests {
                 cpu.memory.write_u32(old_esp + 12, 0x7fff_ef00).unwrap();
                 cpu.memory.write_u32(old_esp + 16, 0x23).unwrap();
             }
-            assert!(cpu.step(&mut mapped).is_err());
+            assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
             assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x20)));
             assert_eq!(cpu.state.esp, old_esp);
             assert_eq!(cpu.state.eip, mapped.entrypoint_va);
@@ -18506,7 +18506,7 @@ mod tests {
         cpu.memory.write_slice(frame, &bytes).unwrap();
         cpu.state.esp = frame;
         let before = (cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss);
-        assert!(cpu.step(&mut mapped).is_err());
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x20)));
         assert_eq!((cpu.state.eip, cpu.state.esp, cpu.state.eflags, cpu.cs, cpu.ss), before);
     }
