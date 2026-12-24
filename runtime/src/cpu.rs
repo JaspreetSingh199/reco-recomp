@@ -8639,8 +8639,10 @@ impl Cpu {
                 let pop_bytes = self.fetch_u16(mapped, next)?;
                 if operand_override {
                     let return_ip = self.pop16_mapped(mapped)?;
-                    self.adjust_esp(i32::from(pop_bytes))?;
+                    // RET validates the popped instruction pointer before
+                    // applying the optional immediate stack adjustment.
                     self.validate_code_offset(mapped, self.cs, u32::from(return_ip))?;
+                    self.adjust_esp(i32::from(pop_bytes))?;
                     self.state.eip = u32::from(return_ip);
                 } else {
                 let esp_before = self.state.esp;
@@ -14872,6 +14874,25 @@ mod tests {
         cpu.state.esp = 0x7fff_f000;
         let error = cpu.step(&mut mapped).unwrap_err();
         assert!(error.contains("segment limit violation"));
+    }
+
+    #[test]
+    fn ret_imm16_validates_return_ip_before_applying_immediate_stack_adjustment() {
+        let mut mapped = image(&[0x66, 0xc2, 0x04, 0x00]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.cs.descriptor.effective_limit = 0x100;
+        let original_esp = 0x7fff_e000;
+        cpu.state.esp = original_esp;
+        cpu.state.eip = 0;
+        cpu.memory.write_slice(original_esp, &0x0200u16.to_le_bytes()).unwrap();
+
+        let error = cpu.step(&mut mapped).unwrap_err();
+
+        assert!(error.contains("segment limit violation"));
+        // The near RET has popped the return IP, but the imm16 adjustment
+        // must not be committed when validating that IP raises #GP.
+        assert_eq!(cpu.state.esp, original_esp + 2);
+        assert_eq!(cpu.state.eip, 0);
     }
 
     #[test]
