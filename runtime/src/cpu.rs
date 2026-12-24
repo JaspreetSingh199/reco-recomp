@@ -16506,7 +16506,7 @@ mod tests {
         cpu.state.edx = 0x18;
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x27 };
         // Present ring-0 writable data descriptor, base 0, granular limit 0x12345fff.
-        cpu.memory.write_slice(0x7fff_ed18, &[0x45, 0x23, 0, 0, 0, 0x93, 0xc1, 0]);
+        cpu.memory.write_slice(0x7fff_ed18, &[0x45, 0x23, 0, 0, 0, 0x93, 0xc1, 0]).unwrap();
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
         assert_eq!(cpu.state.eax, (0x93 << 8) | (0x0c << 20));
@@ -16523,7 +16523,7 @@ mod tests {
         cpu.state.eax = 0xfeed_beef;
         cpu.state.eflags |= FLAG_ZF;
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x27 };
-        cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x93, 0xcf, 0]);
+        cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x93, 0xcf, 0]).unwrap();
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eflags & FLAG_ZF, 0);
         assert_eq!(cpu.state.eax, 0xfeed_beef);
@@ -16538,7 +16538,7 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.ecx = 0x18;
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 0x27 };
-        cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x93, 0xcf, 0]);
+        cpu.memory.write_slice(0x7fff_ed18, &[0xff, 0xff, 0, 0, 0, 0x93, 0xcf, 0]).unwrap();
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_ne!(cpu.state.eflags & FLAG_ZF, 0);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
@@ -16587,7 +16587,7 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 6 * 8 + 7 };
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
-        cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]).unwrap();
         let target = mapped.entrypoint_va + 2;
         let gate = [target as u8, (target >> 8) as u8, 8, 0, 0, 0x8e, (target >> 16) as u8, (target >> 24) as u8];
         cpu.memory.write_slice(0x7fff_ed00 + 6 * 8, &gate).unwrap();
@@ -16606,7 +16606,7 @@ mod tests {
         cpu.cs.selector = (cpu.cs.selector & !3) | 3;
         cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 13 * 8 + 7 };
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
-        cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0xfb, 0xcf, 0]);
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0xfb, 0xcf, 0]).unwrap();
         let target = mapped.entrypoint_va + 2;
         let gate = [target as u8, (target >> 8) as u8, 0x0b, 0, 0, 0x8e, (target >> 16) as u8, (target >> 24) as u8];
         cpu.memory.write_slice(0x7fff_ed00 + 13 * 8, &gate).unwrap();
@@ -16626,7 +16626,7 @@ mod tests {
         cpu.cr0 |= 1 << 3;
         cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 7 * 8 + 7 };
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
-        cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]).unwrap();
         let target = mapped.entrypoint_va + 2;
         let gate = [
             target as u8, (target >> 8) as u8, 0x08, 0,
@@ -16693,10 +16693,10 @@ mod tests {
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.eax = 0x7fff_ee00;
-        cpu.memory.write_slice(0x7fff_ee00, &[0x34, 0x12, 0x78, 0x56, 0x34, 0x12]);
+        cpu.memory.write_slice(0x7fff_ee00, &[0x34, 0x12, 0x78, 0x56, 0x34, 0x12]).unwrap();
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.gdtr, DescriptorTableRegister { limit: 0x1234, base: 0x1234_5678 });
-        cpu.memory.write_slice(0x7fff_ee00, &[0x21, 0x43, 0xef, 0xcd, 0xab, 0x90]);
+        cpu.memory.write_slice(0x7fff_ee00, &[0x21, 0x43, 0xef, 0xcd, 0xab, 0x90]).unwrap();
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.idtr, DescriptorTableRegister { limit: 0x4321, base: 0x90ab_cdef });
     }
@@ -16706,7 +16706,7 @@ mod tests {
         let mut mapped = image(&[0x66, 0x0f, 0x01, 0x10]); // lgdt [eax]
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.state.eax = 0x7fff_ee00;
-        cpu.memory.write_slice(0x7fff_ee00, &[0x34, 0x12, 0x78, 0x56, 0xab]);
+        cpu.memory.write_slice(0x7fff_ee00, &[0x34, 0x12, 0x78, 0x56, 0xab]).unwrap();
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.gdtr, DescriptorTableRegister { limit: 0x1234, base: 0x00ab_5678 });
     }
@@ -18114,7 +18114,7 @@ mod tests {
         cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 3 * 8 + 7 };
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
         // Ring-0 flat executable code descriptor at GDT index 1.
-        cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]).unwrap();
         // Vector 3: 32-bit interrupt gate, selector 0x08, target entrypoint+2.
         let target = mapped.entrypoint_va + 2;
         let gate = [
@@ -19627,7 +19627,7 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 13 * 8 + 7 };
         cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x0f };
-        cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]);
+        cpu.memory.write_slice(0x7fff_ec08, &[0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0]).unwrap();
         let target = mapped.entrypoint_va + 1;
         let gate = [
             target as u8, (target >> 8) as u8, 0x08, 0x00,
