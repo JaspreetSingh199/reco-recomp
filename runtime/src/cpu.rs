@@ -14404,7 +14404,8 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let initial_top = cpu.fpu.top;
         assert_eq!(cpu.run(&mut mapped, 3).unwrap(), StopReason::StepLimit);
-        assert_eq!(cpu.fpu.top, (initial_top + 2) & 7);
+        assert_eq!(cpu.fpu.top, initial_top, "two pushes followed by two pops restore TOP");
+        assert_eq!(cpu.fpu.depth, 0);
         assert_eq!(cpu.fpu.status_word & ((1 << 8) | (1 << 10) | (1 << 14)), 1 << 8);
     }
 
@@ -24522,8 +24523,8 @@ mod tests {
 
         // The #DF target is a complete GDT descriptor on page 5.
         let code_descriptor = [0xff, 0xff, 0, 0, 0, 0x9b, 0xcf, 0];
-        cpu.memory.write_slice(0x5ff8, &code_descriptor).unwrap();
-        cpu.gdtr = DescriptorTableRegister { base: 0x5ff0, limit: 0x0f };
+        cpu.memory.write_slice(0x5ff0, &code_descriptor).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: 0x5fe8, limit: 0x0f };
         // The #PF target is an LDT descriptor beginning at 0x5ffc. Its low
         // dword is mapped; its high dword starts on absent page 6.
         cpu.memory.write_slice(0x5ffc, &code_descriptor).unwrap();
