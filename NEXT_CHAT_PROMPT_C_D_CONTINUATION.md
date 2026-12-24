@@ -2019,3 +2019,18 @@ Other inspected paths:
 - Near CALL/RET and near Jcc tests set cs_base=0x00400000 while retaining the initial linear-looking EIP around 0x00401000. The runtime's 16-bit near-target helper truncates to a 16-bit IP. These fixtures likely mix linear VA and CS-relative offset; inspect the fetch/CS setup and validate before editing.
 
 Next local validation after pulling the latest branch: run the register-memory ALU test and the PUSHF/POPF test exactly, then run both near-control-flow tests exactly. Do not call the operand-size cluster fixed based on these focused cases. No production implementation changed, no CI was triggered, and no full-suite result is available after the latest corrections.
+
+
+## Operand-size validation update — flags and CS-relative control flow — 2026-12-25
+
+User's focused validation on the previous HEAD:
+- operand_override_selects_16_bit_register_memory_alu_forms: PASS (1/1).
+- operand_override_selects_16_bit_pushf_popf_and_preserves_upper_eflags: FAIL; ESP remained two bytes below original after POPF.
+- operand_override_near_call_and_ret_use_cs_relative_ip_words: FAIL; actual EIP 0x1005, old expectation 0x401005.
+- operand_override_near_jcc_uses_16_bit_ip_wrap_with_cs_base was not run because the submitted command ended with an accidental `]` (`--exact]` was rejected).
+
+Source audit established both remaining failures were test-fixture errors, not production CPU defects:
+1. The POPF test assigned EFLAGS=0x5a5a0000 before POPF. This sets EFLAGS.VM (bit 17), while IOPL remains 0. POPF in VM86 with IOPL != 3 correctly raises #GP before popping, leaving ESP unchanged. The test now uses 0x5a580000, which preserves a distinctive upper-half pattern while keeping VM=0; expected restored flags updated accordingly.
+2. The near CALL/RET and Jcc tests had a linear-looking EIP 0x00401000, a flat CS descriptor base, and only the separate legacy cs_base field set to 0x00400000. Instruction fetch uses the CS descriptor base and protected-mode EIP is an offset. Fixtures now set CS descriptor base=0x00400000 and EIP=0x1000, matching bytes mapped at linear 0x00401000. Expected EIPs are offsets 0x1005, 0x1004, and 0x1006 respectively.
+
+Commit 03505447e938a7902cbd6050fa33e07a28473765 changes tests only. No production CPU code changed. Next: pull and run the PUSHF/POPF, near CALL/RET, and near Jcc tests individually. Then decide next operand-size cases based on fresh results. No CI triggered; no full-suite result available.
