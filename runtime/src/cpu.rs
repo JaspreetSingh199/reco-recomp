@@ -18316,8 +18316,8 @@ mod tests {
     fn privilege_transition_stack_limit_fault_precedes_invalid_target_eip() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        let gdt_base = 0x6000u32;
-        let idt_base = 0x5000u32;
+        let gdt_base = 0x7fff_ec00u32;
+        let idt_base = 0x7fff_ed00u32;
         cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x27 };
         cpu.idtr = DescriptorTableRegister { base: idt_base, limit: 3 * 8 + 7 };
 
@@ -18332,7 +18332,7 @@ mod tests {
         let gate = [1, 0, 0x08, 0, 0, 0x8e, 0, 0];
         cpu.memory.write_slice(idt_base + 3 * 8, &gate).unwrap();
 
-        let tss_base = 0x7100u32;
+        let tss_base = 0x7fff_e000u32;
         cpu.tr = TaskRegister {
             selector: 0x28,
             base: tss_base,
@@ -18340,7 +18340,7 @@ mod tests {
             kind: TssDescriptorKind::Busy32,
             valid: true,
         };
-        cpu.memory.write_u32(tss_base + 4, 0x7000).unwrap();
+        cpu.memory.write_u32(tss_base + 4, 0x7fff_e800).unwrap();
         cpu.memory.write_slice(tss_base + 8, &0x10u16.to_le_bytes()).unwrap();
 
         cpu.cs = SegmentCache {
@@ -18355,7 +18355,7 @@ mod tests {
         };
         cpu.cs_base = 0;
         cpu.state.eip = 0x4000;
-        cpu.state.esp = 0x7ff0;
+        cpu.state.esp = 0x7fff_f000;
         cpu.state.eflags = 0x202;
 
         let before = (cpu.cs.selector, cpu.ss.selector, cpu.state.eip, cpu.state.esp);
