@@ -23101,6 +23101,33 @@ mod tests {
     }
 
     #[test]
+    fn task_state16_write_preflights_all_pages_before_mutating_first_page() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.map_stack_region(0x1000, 0x3000).unwrap();
+        let linear_base = 0x0080_0ff0;
+        let pde = 0x1000 + ((linear_base >> 22) & 0x3ff) * 4;
+        let pte = 0x2000 + ((linear_base >> 12) & 0x3ff) * 4;
+        cpu.memory.write_u32(pde, 0x2007).unwrap();
+        cpu.memory.write_u32(pte, 0x3007).unwrap();
+        cpu.cr3 = 0x1000;
+        cpu.cr0 |= 1 << 31;
+        let descriptor = TssDescriptor {
+            selector: 0x28,
+            base: linear_base,
+            limit: TaskState16::MIN_LIMIT,
+            dpl: 0,
+            present: true,
+            kind: TssDescriptorKind::Busy16,
+        };
+        let task = TaskState16::from_slice(&[0x5a; TaskState16::BYTE_LEN]).unwrap();
+        assert!(cpu.write_task_state16(&mut mapped, descriptor, &task).is_err());
+        assert_eq!(cpu.memory.read_slice(0x3ff0, 16).unwrap(), &[0; 16]);
+        assert_eq!(cpu.cr2, linear_base + 16);
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0b010)));
+    }
+
+    #[test]
     fn task_state_write_preflights_all_pages_before_mutating_first_page() {
         let mut mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
