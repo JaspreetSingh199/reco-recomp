@@ -276,3 +276,24 @@ A final source-vs-handoff cross-check caught that the prior commit included the 
 - This is a correction to the prior handoff/status assertion: do not treat the outer-SS ordering fix as implemented until this commit containing the actual helpers and reordered source is on the branch.
 - Source-only, uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase C/D validation remains 0%; phase estimates remain C 90% and D 82% pending broader audit and eventual validation.
 - Next: audit IRET flag masks and VM86 return transitions against 80386 pseudocode, and verify descriptor accessed-bit update ordering for RETF/IRET. Do not change the user's test deferral without explicit authorization.
+
+
+## 2026-12-24 continuation — distinguish RETF and IRET outer-return validation order
+
+- Rechecked the implementation against the actual 80386 instruction pseudocode rather than carrying the RETF Table 6-3 sequence over to IRET. The two instructions have related but not identical outer-stack checks.
+- **RETF:** Intel 80386 §6.3.4.2 / Table 6-3 orders the outer SS checks as selector non-null and in-table, writable data type, present (#SS), then saved SS DPL/RPL equality with saved CS RPL. The RETF helper path remains type -> presence -> privilege.
+- **IRET:** Intel 80386 IRET pseudocode orders outer SS checks as selector non-null and in-table, SS selector RPL equals return-CS selector RPL, writable-data type, SS DPL equals return-CS selector RPL, then SS presence. A not-present SS in this IRET path raises #NP(selector), not #SS. Split the IRET checks into selector-RPL, type, DPL and presence steps; do not use the RETF helper's combined privilege check.
+- IRET's return-CS descriptor checks also require class, then privilege (nonconforming DPL == return CS RPL; conforming DPL <= return CS RPL), then presence. Reordered both 16-bit and 32-bit paths accordingly.
+- IRET outer-level ordering validates the candidate outer SS descriptor before checking the return IP/EIP against the target CS limit. Moved the target limit check after the outer SS validation in both operand-size paths.
+- Replaced the earlier misleading IRET regression that expected SS presence to beat privilege. New source regressions cover:
+  - SS selector RPL mismatch before descriptor type;
+  - SS type fault before #NP;
+  - SS DPL mismatch before #NP;
+  - valid writable SS with P=0 produces #NP;
+  - return-CS DPL mismatch before #NP;
+  - outer SS descriptor fault before invalid target IP limit;
+  - each applicable matrix runs 16-bit and 32-bit IRET.
+- The previous handoff statement that IRET used RETF's type -> presence -> privilege ordering was incorrect. The latest source and this note supersede it. RETF still uses its own Table 6-3 order.
+- References: Intel 80386 Programmer's Reference Manual IRET operation, lines 123-205 (https://www.ardent-tool.com/CPU/docs/Intel/386/manuals/prref386/IRET.htm); §6.3.4.2 / Table 6-3 for RETF (https://www.ardent-tool.com/CPU/docs/Intel/386/manuals/prref386/s06_03.htm).
+- Source-only, uncompiled/unexecuted. No Cargo fmt/test/build/runtime/differential/CI. Phase C remains 90% source-only; Phase D 82% source-only; validation 0%. This work does not close IRET/RETF semantics.
+- Next: review IRET EFLAGS privilege masks, RF/VM/NT behavior and VM86 frame edge cases; then audit descriptor accessed-bit update order and stack-page-fault partial commits.

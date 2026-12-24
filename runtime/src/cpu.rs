@@ -551,6 +551,26 @@ fn validate_stack_segment_type(
     Ok(())
 }
 
+fn validate_stack_segment_selector_rpl(
+    selector: u16,
+    return_cpl: u8,
+) -> Result<(), String> {
+    if ((selector & 3) as u8) != return_cpl {
+        return Err("SS selector RPL must equal return CS selector RPL".into());
+    }
+    Ok(())
+}
+
+fn validate_stack_segment_dpl(
+    descriptor: SegmentDescriptor,
+    return_cpl: u8,
+) -> Result<(), String> {
+    if descriptor.dpl() != return_cpl {
+        return Err("SS descriptor DPL must equal return CS selector RPL".into());
+    }
+    Ok(())
+}
+
 fn validate_stack_segment_privilege(
     selector: u16,
     descriptor: SegmentDescriptor,
@@ -7709,23 +7729,19 @@ impl Cpu {
                     if !code_descriptor.is_code_or_data() || !code_descriptor.executable() {
                         return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), "16-bit IRET target is not an executable code segment (#GP)");
                     }
-                    if !code_descriptor.present() {
-                        return self.raise_guest_fault(GuestFault::SegmentNotPresent(u32::from(selector & 0xfffc)), "16-bit IRET target code segment not present (#NP)");
-                    }
                     let conforming = code_descriptor.access & 0x04 != 0;
                     if (conforming && code_descriptor.dpl() > new_cpl)
                         || (!conforming && code_descriptor.dpl() != new_cpl)
                     {
                         return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), "16-bit IRET target code privilege check failed (#GP)");
                     }
+                    if !code_descriptor.present() {
+                        return self.raise_guest_fault(GuestFault::SegmentNotPresent(u32::from(selector & 0xfffc)), "16-bit IRET target code segment not present (#NP)");
+                    }
                     let target_cs = SegmentCache {
                         selector: (selector & !3) | u16::from(new_cpl),
                         descriptor: code_descriptor,
                         valid: true,
-                    };
-                    let target = match target_cs.check(u32::from(return_eip), 1, false, true) {
-                        Ok(target) => target,
-                        Err(error) => return self.raise_guest_fault(GuestFault::GeneralProtection(0), format!("{error} (#GP)")),
                     };
                     let outer_stack = if new_cpl > old_cpl {
                         let outer_frame = self.read_stack_frame(mapped, self.ss, old_esp, 10, 2, old_cpl == 3)?;
@@ -7746,14 +7762,17 @@ impl Cpu {
                                 return Err(error);
                             }
                         };
+                        if let Err(error) = validate_stack_segment_selector_rpl(new_ss_selector, new_cpl) {
+                            return self.raise_guest_fault(GuestFault::GeneralProtection(ss_error), error);
+                        }
                         if let Err(error) = validate_stack_segment_type(new_ss_selector, stack_descriptor) {
                             return self.raise_guest_fault(GuestFault::GeneralProtection(ss_error), error);
                         }
-                        if !stack_descriptor.present() {
-                            return self.raise_guest_fault(GuestFault::StackSegment(ss_error), "16-bit IRET outer SS not present (#SS)");
-                        }
-                        if let Err(error) = validate_stack_segment_privilege(new_ss_selector, stack_descriptor, new_cpl) {
+                        if let Err(error) = validate_stack_segment_dpl(stack_descriptor, new_cpl) {
                             return self.raise_guest_fault(GuestFault::GeneralProtection(ss_error), error);
+                        }
+                        if !stack_descriptor.present() {
+                            return self.raise_guest_fault(GuestFault::SegmentNotPresent(ss_error), "16-bit IRET outer SS not present (#NP)");
                         }
                         let stack = SegmentCache {
                             selector: (new_ss_selector & !3) | u16::from(new_cpl),
@@ -7764,6 +7783,11 @@ impl Cpu {
                     } else {
                         None
                     };
+                    // IRET validates the outer SS descriptor before checking
+                    // the return IP against the target CS limit.
+                    if let Err(error) = target_cs.check(u32::from(return_eip), 1, false, true) {
+                        return self.raise_guest_fault(GuestFault::GeneralProtection(0), format!("{error} (#GP)"));
+                    }
                     let outer_stack = if let Some((new_esp, stack, stack_address, mut stack_descriptor)) = outer_stack {
                         self.mark_descriptor_accessed(mapped, stack_address, &mut stack_descriptor)?;
                         Some((new_esp, SegmentCache { descriptor: stack_descriptor, ..stack }))
@@ -7874,23 +7898,19 @@ impl Cpu {
                     if !code_descriptor.is_code_or_data() || !code_descriptor.executable() {
                         return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), "IRET target is not an executable code segment (#GP)");
                     }
-                    if !code_descriptor.present() {
-                        return self.raise_guest_fault(GuestFault::SegmentNotPresent(u32::from(selector & 0xfffc)), "IRET target code segment not present (#NP)");
-                    }
                     let conforming = code_descriptor.access & 0x04 != 0;
                     if (conforming && code_descriptor.dpl() > new_cpl)
                         || (!conforming && code_descriptor.dpl() != new_cpl)
                     {
                         return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), "IRET target code privilege check failed (#GP)");
                     }
+                    if !code_descriptor.present() {
+                        return self.raise_guest_fault(GuestFault::SegmentNotPresent(u32::from(selector & 0xfffc)), "IRET target code segment not present (#NP)");
+                    }
                     let target_cs = SegmentCache {
                         selector: (selector & !3) | u16::from(new_cpl),
                         descriptor: code_descriptor,
                         valid: true,
-                    };
-                    let target = match target_cs.check(return_eip, 1, false, true) {
-                        Ok(target) => target,
-                        Err(error) => return self.raise_guest_fault(GuestFault::GeneralProtection(0), format!("{error} (#GP)")),
                     };
                     let outer_stack = if new_cpl > old_cpl {
                         let outer_frame = self.read_stack_frame(mapped, self.ss, old_esp, 20, 4, old_cpl == 3)?;
@@ -7913,14 +7933,17 @@ impl Cpu {
                                 return Err(error);
                             }
                         };
+                        if let Err(error) = validate_stack_segment_selector_rpl(new_ss_selector, new_cpl) {
+                            return self.raise_guest_fault(GuestFault::GeneralProtection(ss_error), error);
+                        }
                         if let Err(error) = validate_stack_segment_type(new_ss_selector, stack_descriptor) {
                             return self.raise_guest_fault(GuestFault::GeneralProtection(ss_error), error);
                         }
-                        if !stack_descriptor.present() {
-                            return self.raise_guest_fault(GuestFault::StackSegment(ss_error), "IRET outer SS not present (#SS)");
-                        }
-                        if let Err(error) = validate_stack_segment_privilege(new_ss_selector, stack_descriptor, new_cpl) {
+                        if let Err(error) = validate_stack_segment_dpl(stack_descriptor, new_cpl) {
                             return self.raise_guest_fault(GuestFault::GeneralProtection(ss_error), error);
+                        }
+                        if !stack_descriptor.present() {
+                            return self.raise_guest_fault(GuestFault::SegmentNotPresent(ss_error), "IRET outer SS not present (#NP)");
                         }
                         let stack = SegmentCache {
                             selector: (new_ss_selector & !3) | u16::from(new_cpl),
@@ -7931,6 +7954,11 @@ impl Cpu {
                     } else {
                         None
                     };
+                    // IRET validates the outer SS descriptor before checking
+                    // the return EIP against the target CS limit.
+                    if let Err(error) = target_cs.check(return_eip, 1, false, true) {
+                        return self.raise_guest_fault(GuestFault::GeneralProtection(0), format!("{error} (#GP)"));
+                    }
                     let outer_stack = if let Some((new_esp, stack, stack_address, mut stack_descriptor)) = outer_stack {
                         self.mark_descriptor_accessed(mapped, stack_address, &mut stack_descriptor)?;
                         Some((new_esp, SegmentCache { descriptor: stack_descriptor, ..stack }))
@@ -15286,7 +15314,7 @@ mod tests {
     }
 
     #[test]
-    fn iret_outer_ss_presence_fault_precedes_privilege_for_16_and_32_bit_frames() {
+    fn iret_outer_ss_dpl_fault_precedes_not_present_for_16_and_32_bit_frames() {
         for (instruction, width) in [(&[0x66, 0xcf][..], 2usize), (&[0xcf][..], 4usize)] {
             let mut mapped = image(instruction);
             let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
@@ -15309,7 +15337,134 @@ mod tests {
                 cpu.memory.write_u32(old_esp + 16, 0x23).unwrap();
             }
             assert!(cpu.step(&mut mapped).is_err());
-            assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x20)));
+            assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x20)));
+            assert_eq!(cpu.state.esp, old_esp);
+            assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+        }
+    }
+
+    #[test]
+    fn iret_outer_ss_selector_rpl_fault_precedes_type_for_16_and_32_bit_frames() {
+        for (instruction, width) in [(&[0x66, 0xcf][..], 2usize), (&[0xcf][..], 4usize)] {
+            let mut mapped = image(instruction);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt = 0x7fff_e000;
+            cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x27 };
+            cpu.memory.write_slice(gdt + 0x18, &[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]).unwrap();
+            // Selector RPL=2 mismatches return CS RPL=3; descriptor is also
+            // a non-present code segment, so the selector check must win.
+            cpu.memory.write_slice(gdt + 0x20, &[0xff, 0xff, 0, 0, 0, 0x7a, 0xcf, 0]).unwrap();
+            let old_esp = cpu.state.esp;
+            if width == 2 {
+                cpu.memory.write_u16(old_esp, 0).unwrap();
+                cpu.memory.write_u16(old_esp + 2, 0x1b).unwrap();
+                cpu.memory.write_u16(old_esp + 4, 0x202).unwrap();
+                cpu.memory.write_u16(old_esp + 6, 0xef00).unwrap();
+                cpu.memory.write_u16(old_esp + 8, 0x22).unwrap();
+            } else {
+                cpu.memory.write_u32(old_esp, 0).unwrap();
+                cpu.memory.write_u32(old_esp + 4, 0x1b).unwrap();
+                cpu.memory.write_u32(old_esp + 8, 0x202).unwrap();
+                cpu.memory.write_u32(old_esp + 12, 0x7fff_ef00).unwrap();
+                cpu.memory.write_u32(old_esp + 16, 0x22).unwrap();
+            }
+            assert!(cpu.step(&mut mapped).is_err());
+            assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x20)));
+            assert_eq!(cpu.state.esp, old_esp);
+            assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+        }
+    }
+
+    #[test]
+    fn iret_outer_ss_not_present_raises_np_after_selector_type_and_dpl_checks() {
+        for (instruction, width) in [(&[0x66, 0xcf][..], 2usize), (&[0xcf][..], 4usize)] {
+            let mut mapped = image(instruction);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt = 0x7fff_e000;
+            cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x27 };
+            cpu.memory.write_slice(gdt + 0x18, &[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]).unwrap();
+            // Writable data, DPL=3 and RPL=3 are valid; only P is clear.
+            cpu.memory.write_slice(gdt + 0x20, &[0xff, 0xff, 0, 0, 0, 0x72, 0xcf, 0]).unwrap();
+            let old_esp = cpu.state.esp;
+            if width == 2 {
+                cpu.memory.write_u16(old_esp, 0).unwrap();
+                cpu.memory.write_u16(old_esp + 2, 0x1b).unwrap();
+                cpu.memory.write_u16(old_esp + 4, 0x202).unwrap();
+                cpu.memory.write_u16(old_esp + 6, 0xef00).unwrap();
+                cpu.memory.write_u16(old_esp + 8, 0x23).unwrap();
+            } else {
+                cpu.memory.write_u32(old_esp, 0).unwrap();
+                cpu.memory.write_u32(old_esp + 4, 0x1b).unwrap();
+                cpu.memory.write_u32(old_esp + 8, 0x202).unwrap();
+                cpu.memory.write_u32(old_esp + 12, 0x7fff_ef00).unwrap();
+                cpu.memory.write_u32(old_esp + 16, 0x23).unwrap();
+            }
+            assert!(cpu.step(&mut mapped).is_err());
+            assert_eq!(cpu.pending_guest_fault, Some(GuestFault::SegmentNotPresent(0x20)));
+            assert_eq!(cpu.state.esp, old_esp);
+            assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+        }
+    }
+
+    #[test]
+    fn iret_code_dpl_fault_precedes_not_present_for_16_and_32_bit_frames() {
+        for (instruction, width) in [(&[0x66, 0xcf][..], 2usize), (&[0xcf][..], 4usize)] {
+            let mut mapped = image(instruction);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt = 0x7fff_e000;
+            cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x27 };
+            // Non-present non-conforming code descriptor, DPL=2, return
+            // selector RPL=3. DPL mismatch must win over #NP.
+            cpu.memory.write_slice(gdt + 0x18, &[0xff, 0xff, 0, 0, 0, 0x5a, 0xcf, 0]).unwrap();
+            cpu.memory.write_slice(gdt + 0x20, &[0xff, 0xff, 0, 0, 0, 0xf2, 0xcf, 0]).unwrap();
+            let old_esp = cpu.state.esp;
+            if width == 2 {
+                cpu.memory.write_u16(old_esp, 0).unwrap();
+                cpu.memory.write_u16(old_esp + 2, 0x1b).unwrap();
+                cpu.memory.write_u16(old_esp + 4, 0x202).unwrap();
+                cpu.memory.write_u16(old_esp + 6, 0xef00).unwrap();
+                cpu.memory.write_u16(old_esp + 8, 0x23).unwrap();
+            } else {
+                cpu.memory.write_u32(old_esp, 0).unwrap();
+                cpu.memory.write_u32(old_esp + 4, 0x1b).unwrap();
+                cpu.memory.write_u32(old_esp + 8, 0x202).unwrap();
+                cpu.memory.write_u32(old_esp + 12, 0x7fff_ef00).unwrap();
+                cpu.memory.write_u32(old_esp + 16, 0x23).unwrap();
+            }
+            assert!(cpu.step(&mut mapped).is_err());
+            assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
+            assert_eq!(cpu.state.esp, old_esp);
+            assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+        }
+    }
+
+    #[test]
+    fn iret_outer_ss_validation_precedes_target_ip_limit_fault_for_16_and_32_bit_frames() {
+        for (instruction, width) in [(&[0x66, 0xcf][..], 2usize), (&[0xcf][..], 4usize)] {
+            let mut mapped = image(instruction);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt = 0x7fff_e000;
+            cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x27 };
+            // Present ring-3 code segment with limit zero; return IP=1 is
+            // invalid. The SS descriptor is also invalid and must fault first.
+            cpu.memory.write_slice(gdt + 0x18, &[0, 0, 0, 0, 0, 0xfa, 0x40, 0]).unwrap();
+            cpu.memory.write_slice(gdt + 0x20, &[0xff, 0xff, 0, 0, 0, 0xfa, 0xcf, 0]).unwrap();
+            let old_esp = cpu.state.esp;
+            if width == 2 {
+                cpu.memory.write_u16(old_esp, 1).unwrap();
+                cpu.memory.write_u16(old_esp + 2, 0x1b).unwrap();
+                cpu.memory.write_u16(old_esp + 4, 0x202).unwrap();
+                cpu.memory.write_u16(old_esp + 6, 0xef00).unwrap();
+                cpu.memory.write_u16(old_esp + 8, 0x23).unwrap();
+            } else {
+                cpu.memory.write_u32(old_esp, 1).unwrap();
+                cpu.memory.write_u32(old_esp + 4, 0x1b).unwrap();
+                cpu.memory.write_u32(old_esp + 8, 0x202).unwrap();
+                cpu.memory.write_u32(old_esp + 12, 0x7fff_ef00).unwrap();
+                cpu.memory.write_u32(old_esp + 16, 0x23).unwrap();
+            }
+            assert!(cpu.step(&mut mapped).is_err());
+            assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x20)));
             assert_eq!(cpu.state.esp, old_esp);
             assert_eq!(cpu.state.eip, mapped.entrypoint_va);
         }
