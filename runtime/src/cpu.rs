@@ -14883,14 +14883,35 @@ mod tests {
 
     #[test]
     fn push_and_pop16_obey_ss_segment_limit() {
+        // PUSH checks the decremented stack pointer before committing ESP.
         let mut mapped = image(&[0x90]);
-        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.ss.descriptor.effective_limit = 0x100;
-        cpu.state.esp = 0x7fff_f000;
-        let error = cpu.push16(0x1234).unwrap_err();
-        assert!(error.contains("segment limit violation"));
-        cpu.state.esp = 0x80;
-        assert!(cpu.pop16().is_err());
+        let mut push_cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        push_cpu.ss.descriptor.effective_limit = 0x100;
+        push_cpu.state.esp = 0x7fff_f000;
+        let initial_push_esp = push_cpu.state.esp;
+        let initial_push_eip = push_cpu.state.eip;
+        let error = push_cpu.push16(0x1234).unwrap_err();
+
+        assert!(error.contains("protected-mode segment access fault"));
+        assert_eq!(push_cpu.pending_guest_fault, Some(GuestFault::StackSegment(0)));
+        assert_eq!(push_cpu.state.esp, initial_push_esp);
+        assert_eq!(push_cpu.state.eip, initial_push_eip);
+
+        // POP checks the full two-byte read range; 0x100..=0x101
+        // crosses the configured inclusive SS limit of 0x100.
+        let mut pop_cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        pop_cpu.ss.descriptor.effective_limit = 0x100;
+        pop_cpu.state.esp = 0x100;
+        let initial_pop_esp = pop_cpu.state.esp;
+        let initial_pop_eip = pop_cpu.state.eip;
+        let initial_pop_eax = pop_cpu.state.eax;
+        let error = pop_cpu.pop16().unwrap_err();
+
+        assert!(error.contains("protected-mode segment access fault"));
+        assert_eq!(pop_cpu.pending_guest_fault, Some(GuestFault::StackSegment(0)));
+        assert_eq!(pop_cpu.state.esp, initial_pop_esp);
+        assert_eq!(pop_cpu.state.eip, initial_pop_eip);
+        assert_eq!(pop_cpu.state.eax, initial_pop_eax);
     }
 
     #[test]
