@@ -21182,7 +21182,7 @@ mod tests {
         busy_cpu.memory.write_slice(0x7fff_ec18, &[0x67,0,0,0xe0,0xff,0x8b,0,0x7f]).unwrap();
         busy_cpu.memory.write_slice(0x7fff_ed18, &[0,0,0x18,0,0,0x85,0,0]).unwrap();
         assert!(busy_cpu.deliver_software_interrupt(&mut busy, 3, return_eip, false, None).is_err());
-        assert_eq!(busy_cpu.pending_guest_fault, Some(GuestFault::InvalidTss(0x18)));
+        assert_eq!(busy_cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
 
         let mut not_present_tss = image(&[0x90]);
         let mut not_present_cpu = Cpu::new(&not_present_tss, 0x7fff_f000).unwrap();

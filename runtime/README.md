@@ -794,3 +794,9 @@ This does not alter production CPU code. These fixture corrections have not been
 - Updated `invlpg_rejects_register_operand` to assert typed #UD; `mov_cr3_preserves_cache_bits_and_rejects_reserved_bits` and `mov_cr0_rejects_paging_without_protected_mode` to assert typed #GP(0); `ltr_rejects_non_available_tss_descriptor` to assert #GP(0x18); and `mov_ds_rejects_selector_outside_gdt_limit` to assert #GP(0x10). These preserve the intended architecture and no longer depend on host-facing exception-delivery text.
 - These are test-harness/fixture corrections; production instruction handlers were not changed. All edits are uncompiled/unexecuted. Do not claim they pass until targeted and full Cargo runs confirm them.
 - Next: fresh validation is still required. The last measured full suite remains 477 passed / 153 failed before these corrections; `cargo fmt --check` was last recorded failing and `cargo build` last recorded passing.
+
+## 2026-12-24 continuation — align task-gate busy-target regression with #GP precedence
+
+- Rechecked `task_gate_validation_reports_idt_and_target_tss_faults` against the earlier task-switch audit. Its present+busy TSS target case still expected `InvalidTss(0x18)`, contradicting the Intel 80386 Table 7-1 / §9.8.13 rule already applied in the implementation and covered by `idt_task_gate_to_busy_tss_raises_general_protection`: switching to an already-busy TSS target raises #GP(selector).
+- Corrected only that assertion to `GeneralProtection(0x18)`. The not-present TSS case remains #NP(0x18), preserving the present-before-BUSY precedence check.
+- Test-only expectation correction; no task-switch production code changed. Uncompiled/unexecuted; do not claim the test passes without validation.
