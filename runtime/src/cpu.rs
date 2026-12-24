@@ -13018,10 +13018,11 @@ mod tests {
             &[0xd7, 0x08]
         );
 
-        cpu.state.eflags = 0x5a5a_0000;
+        // Keep VM=0: POPF at CPL0 must not accidentally enter VM86 mode.
+        cpu.state.eflags = 0x5a58_0000;
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.esp, original_esp);
-        assert_eq!(cpu.state.eflags, 0x5a5a_08d7);
+        assert_eq!(cpu.state.eflags, 0x5a58_08d7);
     }
 
     #[test]
@@ -13115,7 +13116,7 @@ mod tests {
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.eax, 0x1234_0010);
-        assert_eq!(cpu.state.eip, 0x0040_1004);
+        assert_eq!(cpu.state.eip, 0x0000_1004);
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.eax, 0x1234_0008);
@@ -14423,9 +14424,11 @@ mod tests {
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.cs_base = 0x0040_0000;
+        cpu.cs.descriptor.base = 0x0040_0000;
+        cpu.state.eip = 0x0000_1000;
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
-        assert_eq!(cpu.state.eip, 0x0040_1005);
+        assert_eq!(cpu.state.eip, 0x0000_1005);
         assert_eq!(cpu.state.esp, 0x7fff_effe);
         assert_eq!(cpu.memory.read_slice(cpu.state.esp, 2).unwrap(), &[0x04, 0x10]);
 
@@ -14443,10 +14446,12 @@ mod tests {
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.cs_base = 0x0040_0000;
+        cpu.cs.descriptor.base = 0x0040_0000;
+        cpu.state.eip = 0x0000_1000;
         cpu.state.eflags |= FLAG_ZF;
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
-        assert_eq!(cpu.state.eip, 0x0040_1006);
+        assert_eq!(cpu.state.eip, 0x0000_1006);
     }
 
     #[test]
