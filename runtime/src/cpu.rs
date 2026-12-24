@@ -18335,7 +18335,7 @@ mod tests {
 
         cpu.state.eax = (-10i32) as u32;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eip, 6);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 6);
 
         cpu.state.eax = 11;
         assert!(cpu.step(&mut mapped).is_err());
@@ -18343,11 +18343,11 @@ mod tests {
         assert_eq!(cpu.state.eip, 6);
 
         cpu.pending_guest_fault = None;
-        cpu.state.eip = 6;
+        cpu.state.eip = mapped.entrypoint_va + 6;
         cpu.write_reg16(1, 6);
         assert!(cpu.step(&mut mapped).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::BoundRange));
-        assert_eq!(cpu.state.eip, 4);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 6);
     }
 
     #[test]
@@ -19010,7 +19010,7 @@ mod tests {
         cpu.state.ecx = u32::MAX;
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.read_mem(&mut mapped, 0x7000, 4).unwrap(), 1 << 31);
-        assert_eq!(cpu.state.eip, 21);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 21);
     }
 
     #[test]
@@ -19028,7 +19028,7 @@ mod tests {
         assert_eq!(cpu.state.eflags & FLAG_CF, FLAG_CF);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.read_mem(&mut mapped, 0x7000, 2).unwrap(), 0x8000);
-        assert_eq!(cpu.state.eip, 27);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 27);
     }
 
     #[test]
@@ -19061,7 +19061,7 @@ mod tests {
         assert_eq!(cpu.read_mem(&mut mapped, 0x7000, 2).unwrap(), 0);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.read_mem(&mut mapped, 0x7000, 2).unwrap(), 0xffff);
-        assert_eq!(cpu.state.eip, 30);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 30);
     }
 
     #[test]

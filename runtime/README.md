@@ -1247,3 +1247,18 @@ The user ran the identical `cargo test --manifest-path /tmp/recoil-baseline-24b2
 ## Exact CPU-test failure-set comparison — 2026-12-24
 
 Compared the complete failure-name lists from the user-provided current-branch run at `6e00b0f` (`Pasted text(20261224-144735).txt`) and detached parent run at `24b2dfa` (`Pasted text(20261224-145913).txt`). Both lists contain exactly 98 failing test names. Set comparison: 0 failures unique to current; 0 failures unique to parent. Therefore the exact failing test set is identical, not merely the aggregate count. Both runs also report 386 passed / 98 failed / 153 filtered; warning count is 23 current versus 24 parent. The warning reduction is consistent with the unused-variable cleanup. No CPU test regression was introduced by the changes between `24b2dfa` and `6e00b0f` according to this matched test run. The 98 failures are baseline failures already present at `24b2dfa`; retain the detailed logs as evidence and resume triage by root-cause cluster rather than treating them as a regression.
+
+
+## CPU EIP assertion cluster — 2026-12-24
+
+Root cause isolated: five CPU regression tests compared protected-mode `Cpu.state.eip` against small image-relative offsets even though `Cpu::new` initializes EIP to the mapped entrypoint virtual address and protected-mode EIP remains in that address domain. Actual values in the failure logs were exactly `mapped.entrypoint_va + expected_offset` (for example `0x0040101b` versus `27`). Corrected the BOUND, BTS/BT, and FE/FF INC/DEC test assertions to use `mapped.entrypoint_va + offset`. The BOUND test now also positions its second instruction using `mapped.entrypoint_va + 6`, and expects #BR to preserve that instruction-start EIP. No CPU execution implementation was changed.
+
+Validation is pending. After pulling, run the five targeted tests:
+
+- `cpu::tests::bound_checks_signed_16_and_32_bit_ranges_and_raises_br`
+- `cpu::tests::bit_test_memory_register_index_adjusts_word_address`
+- `cpu::tests::bit_test_immediate_group_supports_16_bit_operands`
+- `cpu::tests::enter_leave_support_16_and_32_bit_frames_and_nesting`
+- `cpu::tests::fe_ff_inc_dec_preserve_carry_for_register_and_memory_operands`
+
+The last two are included as neighboring members of the same stale-offset assertion cluster. Do not proceed to another failure cluster until this batch is validated.
