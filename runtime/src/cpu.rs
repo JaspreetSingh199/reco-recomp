@@ -7685,7 +7685,7 @@ impl Cpu {
                         return self.raise_guest_fault(GuestFault::SegmentNotPresent(u32::from(selector & 0xfffc)), "16-bit IRET target code segment not present (#NP)");
                     }
                     let conforming = code_descriptor.access & 0x04 != 0;
-                    if (conforming && (new_cpl != old_cpl || code_descriptor.dpl() > old_cpl))
+                    if (conforming && code_descriptor.dpl() > new_cpl)
                         || (!conforming && code_descriptor.dpl() != new_cpl)
                     {
                         return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), "16-bit IRET target code privilege check failed (#GP)");
@@ -7847,7 +7847,7 @@ impl Cpu {
                         return self.raise_guest_fault(GuestFault::SegmentNotPresent(u32::from(selector & 0xfffc)), "IRET target code segment not present (#NP)");
                     }
                     let conforming = code_descriptor.access & 0x04 != 0;
-                    if (conforming && (new_cpl != old_cpl || code_descriptor.dpl() > old_cpl))
+                    if (conforming && code_descriptor.dpl() > new_cpl)
                         || (!conforming && code_descriptor.dpl() != new_cpl)
                     {
                         return self.raise_guest_fault(GuestFault::GeneralProtection(u32::from(selector & 0xfffc)), "IRET target code privilege check failed (#GP)");
@@ -15278,6 +15278,39 @@ mod tests {
             assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0x20)));
             assert_eq!(cpu.state.esp, old_esp);
             assert_eq!(cpu.state.eip, mapped.entrypoint_va);
+        }
+    }
+
+    #[test]
+    fn iret_to_outer_conforming_code_uses_return_selector_rpl_as_cpl() {
+        for (instruction, width) in [(&[0x66, 0xcf][..], 2usize), (&[0xcf][..], 4usize)] {
+            let mut mapped = image(instruction);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let gdt = 0x7fff_e000;
+            cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x27 };
+            cpu.memory.write_slice(gdt + 0x18, &[0xff, 0xff, 0, 0, 0, 0xde, 0xcf, 0]).unwrap();
+            cpu.memory.write_slice(gdt + 0x20, &[0xff, 0xff, 0, 0, 0, 0xf2, 0xcf, 0]).unwrap();
+            let old_esp = cpu.state.esp;
+            let new_esp = 0x7fff_ef00u32;
+            if width == 2 {
+                cpu.memory.write_u16(old_esp, 0).unwrap();
+                cpu.memory.write_u16(old_esp + 2, 0x1b).unwrap();
+                cpu.memory.write_u16(old_esp + 4, 0x202).unwrap();
+                cpu.memory.write_u16(old_esp + 6, new_esp as u16).unwrap();
+                cpu.memory.write_u16(old_esp + 8, 0x23).unwrap();
+            } else {
+                cpu.memory.write_u32(old_esp, 0).unwrap();
+                cpu.memory.write_u32(old_esp + 4, 0x1b).unwrap();
+                cpu.memory.write_u32(old_esp + 8, 0x202).unwrap();
+                cpu.memory.write_u32(old_esp + 12, new_esp).unwrap();
+                cpu.memory.write_u32(old_esp + 16, 0x23).unwrap();
+            }
+            assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+            assert_eq!(cpu.current_cpl(), 3);
+            assert_eq!(cpu.cs.selector, 0x1b);
+            assert_eq!(cpu.ss.selector, 0x23);
+            assert_eq!(cpu.state.eip, 0);
+            assert_eq!(cpu.state.esp, new_esp);
         }
     }
 
