@@ -18338,16 +18338,29 @@ mod tests {
         assert_eq!(wrapped_cpu.memory.read_u32(wrapped_base + 0xfffc).unwrap(), 0xaaaa_0001);
         assert_eq!(wrapped_cpu.memory.read_u32(wrapped_base).unwrap(), 0xbbbb_0002);
 
+        // A second wrapped frame is also valid when every byte remains
+        // within the 16-bit SS limit; the frame write is split at SP wrap.
         wrapped_cpu.state.esp = 0x1234_0002;
-        let before_tail = wrapped_cpu.memory.read_slice(wrapped_base + 0xfff6, 10).unwrap().to_vec();
-        let before_head = wrapped_cpu.memory.read_slice(wrapped_base, 2).unwrap().to_vec();
+        let before_words = wrapped_cpu.stack_words.len();
+        wrapped_cpu.push_guest_call_frame(&mut mapped, &[0xaaaa_0001, 0xbbbb_0002]).unwrap();
+        assert_eq!(wrapped_cpu.state.esp, 0x1234_fff6);
+        assert_eq!(wrapped_cpu.stack_words.len(), before_words + 3);
+        assert_eq!(wrapped_cpu.memory.read_u32(wrapped_base + 0xfff6).unwrap(), GUEST_CALL_RETURN_SENTINEL);
+        assert_eq!(wrapped_cpu.memory.read_u32(wrapped_base + 0xfffa).unwrap(), 0xaaaa_0001);
+        assert_eq!(wrapped_cpu.memory.read_u16(wrapped_base + 0xfffe).unwrap(), 0x0002);
+        assert_eq!(wrapped_cpu.memory.read_u16(wrapped_base).unwrap(), 0xbbbb);
+
+        // A genuine SS-limit fault must leave both the frame bytes and ESP
+        // untouched, even though the attempted operation is a multiword frame.
+        wrapped_cpu.ss.descriptor.effective_limit = 0x0fff;
+        wrapped_cpu.state.esp = 0x1234_1002;
+        let before_tail = wrapped_cpu.memory.read_slice(wrapped_base + 0x0ff6, 10).unwrap().to_vec();
         let before_words = wrapped_cpu.stack_words.len();
         assert!(wrapped_cpu.push_guest_call_frame(&mut mapped, &[0xaaaa_0001, 0xbbbb_0002]).is_err());
         assert_eq!(wrapped_cpu.pending_guest_fault, Some(GuestFault::StackSegment(0)));
-        assert_eq!(wrapped_cpu.state.esp, 0x1234_0002);
+        assert_eq!(wrapped_cpu.state.esp, 0x1234_1002);
         assert_eq!(wrapped_cpu.stack_words.len(), before_words);
-        assert_eq!(wrapped_cpu.memory.read_slice(wrapped_base + 0xfff6, 10).unwrap(), before_tail.as_slice());
-        assert_eq!(wrapped_cpu.memory.read_slice(wrapped_base, 2).unwrap(), before_head.as_slice());
+        assert_eq!(wrapped_cpu.memory.read_slice(wrapped_base + 0x0ff6, 10).unwrap(), before_tail.as_slice());
 
         let mut failed_cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         let unmapped_top = 0x7100_4000;
