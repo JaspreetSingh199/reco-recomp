@@ -15273,15 +15273,15 @@ mod tests {
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.ss.descriptor.effective_limit = 0x100;
         cpu.state.esp = 0x7fff_f000;
-        let error = cpu.step(&mut mapped).unwrap_err();
-        assert!(error.contains("segment limit violation"));
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0)));
 
         let mut mapped = image(&[0xc2, 0x04, 0x00]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.ss.descriptor.effective_limit = 0x100;
         cpu.state.esp = 0x7fff_f000;
-        let error = cpu.step(&mut mapped).unwrap_err();
-        assert!(error.contains("segment limit violation"));
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::StackSegment(0)));
     }
 
     #[test]
@@ -15330,7 +15330,7 @@ mod tests {
             assert_eq!(cpu.state.eip, 0x5000);
             assert_eq!(cpu.state.esp, 0x7ff0 + expected_stack_delta);
 
-            let error = cpu.step(&mut mapped).unwrap_err();
+            let error = cpu.step_inner_unchecked(&mut mapped, None).unwrap_err();
             assert!(error.contains("page fault"), "{error}");
             assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
             assert_eq!(cpu.cr2, 0x5000);
@@ -15347,8 +15347,8 @@ mod tests {
         cpu.cs.descriptor.effective_limit = 0x100;
         cpu.state.esp = 0x7fff_e000;
         cpu.memory.write_slice(0x7fff_e000, &0x200u16.to_le_bytes()).unwrap();
-        let error = cpu.step(&mut mapped).unwrap_err();
-        assert!(error.contains("segment limit violation"));
+        assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
     }
 
     #[test]
@@ -16383,7 +16383,7 @@ mod tests {
 
     #[test]
     fn str_stores_task_register_selector() {
-        let mut mapped = image(&[0x0f, 0x00, 0xc0]); // str ax
+        let mut mapped = image(&[0x0f, 0x00, 0xc8]); // str ax
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.tr = TaskRegister { selector: 0x28, base: 0, limit: 0x67, kind: TssDescriptorKind::Busy32, valid: true };
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
@@ -16967,7 +16967,7 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eip, 0x0040_2000);
 
-        let error = cpu.step(&mut mapped).unwrap_err();
+        let error = cpu.step_inner_unchecked(&mut mapped, None).unwrap_err();
         assert!(error.contains("page fault"));
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
         assert_eq!(cpu.cr2, 0x0040_2000);
@@ -18064,7 +18064,7 @@ mod tests {
         cpu.memory.write_u32(0x7fff_eb04, ring0_stack + 0x4000).unwrap();
         cpu.memory.write_slice(0x7fff_eb08, &0x10u16.to_le_bytes()).unwrap();
         let target = mapped.entrypoint_va + 1;
-        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0x86,0,0];
+        let gate = [target as u8,(target>>8) as u8,0x08,0,0,0xe6,0,0];
         cpu.memory.write_slice(0x7fff_ed18, &gate).unwrap();
         let old_esp = cpu.state.esp;
         let old_flags = cpu.state.eflags;
