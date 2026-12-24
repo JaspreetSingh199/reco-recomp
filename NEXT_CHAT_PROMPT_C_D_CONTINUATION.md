@@ -422,3 +422,11 @@ No formatting, Cargo tests, build, CI, differential runner, or retail probe was 
 - Removed `incoming_eflags_is_read_before_eip_during_32_bit_task_load`: its attempted 36-byte mapping violates the guest-memory helper's 4 KiB alignment/size contract. More importantly, EFLAGS and LDTR fields are too close to isolate using that page-granular fixture in the way it was written; the test could not validly prove the intended ordering.
 - Kept the implementation's architectural EFLAGS-before-EIP read order and the separate LDTR-first page-fault regression. The removed test must not be counted as coverage.
 - No compilation or tests were run.
+
+
+## 2026-12-24 — Independent 80386 architectural review: incoming data-selector RPL
+
+- Found a protection-check omission in `validate_incoming_data_segment`: it compared data-segment DPL only against the incoming CPL and ignored the selector's RPL.
+- The 80386 data-segment privilege rule is DPL >= max(CPL, RPL), except conforming readable code uses its conforming-code rule. An incoming task with CPL 0, selector RPL 3, and DPL 0 was incorrectly accepted.
+- Updated the check to use `cpl.max(rpl)` for non-conforming data/readable-code selectors and added `incoming_task_data_segment_checks_selector_rpl_against_dpl`.
+- Source-only fix/regression. No Cargo fmt/test/build, runtime probe, differential verification or CI was run; uncompiled/unverified.

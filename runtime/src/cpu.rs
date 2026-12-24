@@ -1371,8 +1371,9 @@ impl Cpu {
                 "incoming data segment is not present (#NP)",
             );
         }
+        let rpl = (selector & 3) as u8;
         let conforming_code = descriptor.executable() && descriptor.access & 0x04 != 0;
-        if (!conforming_code && descriptor.dpl() < cpl)
+        if (!conforming_code && descriptor.dpl() < cpl.max(rpl))
             || (conforming_code && descriptor.dpl() > cpl)
         {
             return self.raise_guest_fault(
@@ -21762,6 +21763,24 @@ mod tests {
         // CS and SS were already validated and loaded before the DS fault.
         assert!(cpu.cs.valid);
         assert!(cpu.ss.valid);
+    }
+
+    #[test]
+    fn incoming_task_data_segment_checks_selector_rpl_against_dpl() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt_base = 0x7000_0000;
+        cpu.memory.map_stack_region(gdt_base, 0x1000).unwrap();
+        cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x1f };
+        let mut gdt = [0u8; 0x20];
+        gdt[0x18..0x20].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0xcf, 0]);
+        cpu.memory.write_slice(gdt_base, &gdt).unwrap();
+
+        // CPL 0, RPL 3, DPL 0: max(CPL,RPL) exceeds DPL and must #GP.
+        assert!(cpu.validate_incoming_data_segment(
+            &mut mapped, 0x1b, LocalDescriptorTableRegister::default(), 0,
+        ).is_err());
+        assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0x18)));
     }
 
     #[test]
