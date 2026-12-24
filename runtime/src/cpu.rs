@@ -3269,16 +3269,16 @@ impl Cpu {
                 return Err(error);
             }
         };
-        if !code_descriptor.is_code_or_data() || !code_descriptor.executable() {
-            return self.raise_guest_fault(
-                GuestFault::GeneralProtection(error_code),
-                "far return target is not an executable code segment (#GP)",
-            );
-        }
         if !code_descriptor.present() {
             return self.raise_guest_fault(
                 GuestFault::SegmentNotPresent(error_code),
                 "far return target code segment is not present (#NP)",
+            );
+        }
+        if !code_descriptor.is_code_or_data() || !code_descriptor.executable() {
+            return self.raise_guest_fault(
+                GuestFault::GeneralProtection(error_code),
+                "far return target is not an executable code segment (#GP)",
             );
         }
         let rpl = (selector & 3) as u8;
@@ -3305,7 +3305,7 @@ impl Cpu {
             descriptor: code_descriptor,
             valid: true,
         };
-        self.check_segment_access(target_cs, return_offset, 1, false, true, false)?;
+        self.validate_code_offset(mapped, target_cs, return_offset)?;
 
         let outer_stack = if new_cpl > old_cpl {
             let total_len = width * 2 + 4;
@@ -15258,6 +15258,36 @@ mod tests {
         assert_eq!(cpu.ss.selector, 0x23);
         assert_eq!(cpu.state.eip, mapped.entrypoint_va);
         assert_eq!(cpu.state.esp, new_esp + 4);
+    }
+
+    #[test]
+    fn far_return_16_bit_operand_restores_outer_stack_pointer() {
+        let mut mapped = image(&[0x66, 0xcb]); // 16-bit operand-size RETF
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let gdt = 0x7fff_e000;
+        cpu.gdtr = DescriptorTableRegister { base: gdt, limit: 0x27 };
+        // Ring-3 16-bit code at 00400000 and ring-3 16-bit stack at 7fff0000.
+        cpu.memory.write_slice(
+            gdt + 0x18,
+            &[0xff, 0xff, 0, 0, 0x40, 0xfa, 0x00, 0],
+        ).unwrap();
+        cpu.memory.write_slice(
+            gdt + 0x20,
+            &[0xff, 0xff, 0, 0, 0x7f, 0xf2, 0x00, 0],
+        ).unwrap();
+
+        let old_esp = cpu.state.esp;
+        cpu.memory.write_u16(old_esp, 0x1000).unwrap();
+        cpu.memory.write_u16(old_esp + 2, 0x1b).unwrap();
+        cpu.memory.write_u16(old_esp + 4, 0xef00).unwrap();
+        cpu.memory.write_u16(old_esp + 6, 0x23).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.current_cpl(), 3);
+        assert_eq!(cpu.cs.selector, 0x1b);
+        assert_eq!(cpu.ss.selector, 0x23);
+        assert_eq!(cpu.state.eip, 0x1000);
+        assert_eq!(cpu.state.esp, 0x7fff_ef00);
     }
 
     #[test]
