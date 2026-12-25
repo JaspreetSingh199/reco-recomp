@@ -1267,3 +1267,11 @@ Result: **FAIL (0 passed, 1 failed, 637 filtered out)**. The test ended in a tri
 This is currently an exception-observation/fixture problem: the undersized IDT hides the first fault that caused task-gate entry to fail. It does not yet tell us whether the original fault is in the task-switch path, descriptor setup, TSS data, or stack/error-code push.
 
 Next: inspect the full fixture around `runtime/src/cpu.rs:21269`; make the test IDT large enough and provide valid #GP/#DF gates so the first underlying exception can be observed. Preserve the production fault path and do not change the test's expected architectural behavior until the original fault is known. Rerun this exact test before any full-suite conclusions. No fresh full-suite, fmt, release-build, or retail-boot result exists.
+
+## 16-bit IDT task-gate nested IRET — fixture diagnosis and correction — 2026-12-25
+
+After the user reported the task-gate test triple fault, source inspection identified the likely original #GP: `Cpu::new` initializes FS=0x30 and GS=0x38, but the test GDT assigns selector 0x30 to the incoming TSS descriptor and ends at selector 0x37. The outgoing 32-bit task's saved FS/GS are therefore invalid when NT IRET later tries to restore that task. The IDT limit of 31 then prevents #GP and #DF delivery, producing the observed triple-fault message.
+
+This matches the existing nested-task IRET fixture, which explicitly seeds FS/GS to valid data selector 0x10. Commit `f7eccd03d214d30f017a0054bb1d858c09eb38d4` now adds the same two assignments to `idt_task_gate_enters_16_bit_tss_and_pushes_error_code` before the outgoing task is saved. Test-fixture correction only; production code is unchanged.
+
+Validation is pending. Pull and rerun the exact focused task-gate test before treating this diagnosis as confirmed.
