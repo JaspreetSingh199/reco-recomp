@@ -354,3 +354,27 @@ Validation has not yet been run after this source change. Run formatting,
 the focused regression test, full runtime tests, and a release build with
 `--features discovery-dispatch`. Then rerun the retail experiment and inspect
 `DISCOVERY_FATAL_CONTROL_FLOW` before deciding on the underlying fix.
+
+
+## Architectural fault and exception-delivery provenance — 2026-12-25
+
+The next diagnostic gap is now covered in the CPU on this branch.
+
+Commit `a61b9f86b7225023a57c7f2ca3937f0761e1abb7` extends discovery diagnostics across both `step_inner()` failure paths:
+
+- Ordinary fatal interpreter/fetch errors retain `DISCOVERY_FATAL_CONTROL_FLOW` and now include a bounded stack snapshot.
+- Architectural faults emit `DISCOVERY_GUEST_FAULT` before delivery, recording the original fault class/vector/error code, faulting EIP, previous completed instruction EIP and bytes, key registers, and stack words.
+- Each failed delivery attempt emits a separate `DISCOVERY_EXCEPTION_DELIVERY_FAILURE`, retaining the original fault and EIP while identifying the attempted vector, any second fault, and delivery error.
+- Stack capture is read-only and best-effort. It samples four dwords below ESP and four from ESP onward through checked `GuestMemory::read_u32`; unmapped words and address overflow are recorded rather than mapped or faulted in.
+
+Regression coverage was added in commits:
+- `470a0ee9883a1c9d5091a59abb4876906ea8a13a` — bounded stack snapshot and failed exception-delivery path.
+- `78d029d965edbf5d12464c3e7ff0d25d4d48cac5` — correct the stack-overflow fixture.
+
+The failed-delivery test uses UD2 with the default empty IDT and expects the existing #UD → delivery #GP → #DF → triple-fault failure sequence. It does not relax exception delivery or fabricate a target. The stack snapshot test checks a known stack word and overflow handling.
+
+**Validation is pending.** These commits were authored through the GitHub repository interface; no local Cargo output is available here. Do not claim formatting, focused tests, full tests, release build, or retail probe passed until fresh local logs are supplied.
+
+### Required next evidence
+
+The archive `20261225-180233` is still required to correlate the new records with the actual retail failure. Preserve the complete `04-level1-probe.log`, `recoil-frame.ppm`, and all companion trace files. The address `0x000d90de` remains unexplained; do not map it, skip it, or synthesize a return target. First determine whether the new trace shows a RET, indirect transfer, exception delivery failure, or a corrupted stack value.
