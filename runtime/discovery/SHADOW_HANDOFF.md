@@ -244,3 +244,40 @@ the call ABI is established from import metadata, exports, disassembly, or
 observed stack behaviour.
 
 Latest instrumentation commit: `7698fe577363af9814d952c5eb18d91fc7e9800b`.
+
+
+## Continue-until-fatal discovery mode — 2026-12-25
+
+The CPU now supports an additional opt-in diagnostic policy:
+`RECOIL_DISCOVERY_CONTINUE_ON_PROVIDER_ERROR=1`. It is effective only alongside
+`RECOIL_DISCOVERY_MODE=1`.
+
+Behavior:
+- Unresolved imports still use the existing synthetic zero-argument cdecl trap
+  and return zero. The bypass log now also records up to eight readable raw
+  stack dwords at the argument base. This is observational only; it does not
+  claim those words are correctly decoded arguments.
+- If a *registered provider* returns a `DispatchError`, discovery mode logs a
+  `DISCOVERY_PROVIDER_ERROR_BYPASS` record and synthesizes EAX=0, then continues
+  using the provider's already-declared calling convention and cleanup count.
+- With the continuation variable absent, provider errors remain fatal as before.
+- CPU instruction faults, invalid memory accesses outside a provider, invalid
+  control flow, and other emulator fatal errors are not swallowed. The probe
+  still has the configured instruction and wall-clock safety limits.
+
+This is intentionally a permissive experiment, not a correctness claim. A
+neutral zero can be semantically wrong and may lead to later guest corruption;
+the trace preserves the original error so we can identify the first divergence.
+It is safer than fabricating a calling convention or stack cleanup for an
+unknown import.
+
+The retail experiment script now enables this policy, prints it in preflight,
+and includes both unresolved-import bypasses and provider-error bypasses in the
+analysis inventory.
+
+Commits:
+- `cab145be1dd94c4fe67bf44111a8c0a07b084574` — provider-error continuation.
+- `57fbb6754b674cf5b125ee8d59c86470f12725c1` — experiment script enables it.
+
+Validation has not yet been run after these changes. Run the script's full
+validation/build/probe sequence before interpreting any retail trace.
