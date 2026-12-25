@@ -1517,3 +1517,67 @@ The previous 2M probe showed owner `0x004F3CA8` with `+0xC8=-1), `+0xD0=1), and 
 5. Keep all runtime semantics unchanged until the retail lifecycle and expected startup producer are proven.
 
 No runtime source change, build, test, or new probe was performed in this audit. This finding corrects the previous “event type 2 origin unresolved” status. All existing branch rules remain in force: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force push; no CI before 2027-01-01; every commit message ends `[skip ci]`.
+
+## Verified type-2 event producer and corrected caller inventory — 2026-12-25
+
+Source: uploaded `/mnt/data/Recoil.exe`; SHA-256 verified as `22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0`. Fresh GNU objdump disassembly with Intel syntax.
+
+### Confirmed producer: `0x00443310`
+
+Disassembly of `0x00443310` confirms it is a distinct event-record enqueue routine whose event type is hard-coded to **2**:
+
+- Saves incoming ECX as the owner/manager pointer in ESI.
+- Calls `0x00443140` to retrieve the currently selected slot.
+- Allocates a 16-byte event record.
+- Writes record `+0x00 = 0`, `+0x04 = 2`, `+0x08 = first stack argument`, and `+0x0C = second stack argument`.
+- Appends the record to the same queue structure rooted at owner `+0x118), updates queue cursor/storage state, and increments pending count at owner `+0x144`.
+- Invokes a virtual method at `[selected_slot_vtable + 0x08]` after the queue insertion path.
+- Returns with `ret 8`.
+
+This is the missing type-2 producer corresponding to the consumer's registration branch at `0x00442E3A`. The function body and event-type field are directly confirmed. The consumer still needs to be traced with actual type-2 records to establish the full registration lifecycle.
+
+### All 11 direct callers and their visible arguments
+
+A full disassembly scan found exactly these direct relative-CALL sites to `0x00443310`:
+
+| Call site | Owner setup | First argument | Second argument |
+|---|---|---|---|
+| `0x0040711C` | ECX = `0x004F3CA8` | `0x004E5CE8` | 0 |
+| `0x00408FFC` | ECX = `0x004F3CA8` | `0x004E5DD0` | 0 |
+| `0x00409B0C` | ECX = `0x004F3CA8` | `0x004E5DE0` | 0 |
+| `0x0040BDAC` | ECX = `0x004F3CA8` | `0x004E5DF0` | 0 |
+| `0x0040D1CC` | ECX = `0x004F3CA8` | `0x004E5E08` | 0 |
+| `0x00415662` | ECX = `0x004F3CA8` | `0x004EDC58` | 0 |
+| `0x004159BC` | ECX = `0x004F3CA8` | `0x004EDC48` | 0 |
+| `0x0041AD92` | ECX = `0x004F3CA8` | `0x004F32A0` | 0 |
+| `0x0041C6CC` | ECX = `0x004F3CA8` | `0x004F32C8` | 0 |
+| `0x00435F78` | ECX = `0x004F3CA8` | `0x004F3FB0` | 0 |
+| `0x00435FBE` | ECX = `0x004F3CA8` | `0x004F3FB0` | 0 |
+
+All 11 sites explicitly load ECX with the same owner global `0x004F3CA8` before calling the producer. Thus, unlike the earlier type-1/type-3 producer discussion, the type-2 call-site receiver identity is directly established for every direct caller found by the scan. Each caller passes zero as the second argument.
+
+### Initial caller interpretation (limited to visible code)
+
+- `0x00407110` is a short wrapper that queues payload `0x004E5CE8`, then returns 1.
+- `0x00408FF0`, `0x00409B00`, `0x0040BDA0`, and `0x0040D1C0` are similarly small wrappers for payloads `0x004E5DD0`, `0x004E5DE0`, `0x004E5DF0`, and `0x004E5E08`.
+- `0x00415650) stores incoming ECX at global `0x004EDC64`, then queues `0x004EDC58`.
+- `0x004159B0) queues `0x004EDC48`.
+- `0x0041AD80) stores incoming ECX at global `0x004F32A8), then queues `0x004F32A0`.
+- `0x0041C6C0) queues `0x004F32C8`.
+- `0x00435F50) and `0x00435F80) queue `0x004F3FB0) after different predicates involving helpers `0x00414B90) and `0x00414B60). The former stores the incoming object at `0x004F3FC0) and sets `0x004F3FB8=1); the latter updates `0x004F3FC4) and may set `0x004F3FC0=1), then sets `0x004F3FB8=0).
+
+These are call-site observations only. Payload class identities, constructors, vtables, and the semantic reason each producer is invoked remain to be established. Do not label any of these payloads as a specific screen or mission object based only on address.
+
+### Updated interpretation
+
+The previous uncertainty about whether retail code has a type-2 enqueue producer is resolved: it does. The remaining question is reachability and lifecycle. The latest recorded 2M probe did not hit the type-2 consumer branch, but that probe's trace predates any targeted tracing of these 11 producer call sites. It therefore does not prove these producers are absent in all startup states or that the runtime loses their events.
+
+### Next work
+
+1. Resolve constructors/vtables and initialization paths for payload globals `0x004E5CE8`, `0x004E5DD0`, `0x004E5DE0`, `0x004E5DF0`, `0x004E5E08`, `0x004EDC58`, `0x004EDC48`, `0x004F32A0`, `0x004F32C8`, and `0x004F3FB0`.
+2. Trace the call chains leading to each of the 11 producer call sites; distinguish startup callbacks from later interaction/mission lifecycle callbacks.
+3. Add bounded, opt-in traces at the 11 producer sites, `0x00443310), and consumer `0x00442E3A). Record caller EIP, owner, payload, queue count before/after, and whether the consumer accepts the payload.
+4. Compare the trace with the same controlled retail inputs and instruction budget before increasing the budget.
+5. Do not synthesize type-2 records or modify runtime queue semantics until producer reachability and payload validation are understood.
+
+No runtime source, build, test, or new probe was changed or executed during this audit. The existing probe evidence remains the 2M-instruction budget-limited splash/menu run, not gameplay. Repository rules remain unchanged: only `runtime/v0-bootstrap`; never touch `main`; preserve local changes; no reset/rebase/force push; no CI before 2027-01-01; all commit messages end `[skip ci]`.
