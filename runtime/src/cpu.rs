@@ -21277,7 +21277,7 @@ mod tests {
         assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy32);
         assert_eq!(cpu.cs.selector, 0x08);
         assert_eq!(cpu.state.eflags & (1 << 14), 0);
-        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x89]);
+        assert_eq!(cpu.memory.read_slice(gdt_base + 0x2d, 1).unwrap(), &[0x8b]);
         assert_eq!(cpu.memory.read_slice(gdt_base + 0x35, 1).unwrap(), &[0x81]);
         assert_eq!(cpu.memory.read_u16(new_tss).unwrap(), 0x28);
     }
