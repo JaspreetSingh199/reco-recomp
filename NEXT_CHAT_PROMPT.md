@@ -1230,3 +1230,25 @@ Once identified, the probe command will be:
 `fish ./recoil-boot-probe.fish /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe <matching-MFC42-DLL-path> --max-steps 2000000`
 
 No source changes, test results, or CI actions are associated with this input-discovery step.
+
+
+## Retail MFC42 candidate hashes verified — 2026-12-25
+
+The user supplied SHA-256 output for all five candidate DLL paths. **All five match** the expected retail hash:
+`f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1`
+
+Therefore any of the five paths is byte-identical to the DLL used by the previous controlled probes. Recommended convenient path for the next run:
+`/home/jaspreets/Development/recoil-recomp/game/mfc42.dll`
+
+Confirmed executable:
+`/home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe`
+
+Exact next command from repository root (Fish):
+`fish ./recoil-boot-probe.fish /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe /home/jaspreets/Development/recoil-recomp/game/mfc42.dll --max-steps 2000000`
+
+Before running the probe, pull branch `runtime/v0-bootstrap` and validate the new instrumentation:
+`git pull --ff-only origin runtime/v0-bootstrap`
+`cargo fmt --manifest-path runtime/Cargo.toml -- --check`
+`cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime`
+
+The probe script enables `RECOIL_EIP_TRACE` itself. It will build the release runtime unless `--no-build` is supplied. If validation passes, run the probe normally (without `--no-build`) and upload the resulting timestamped log directory as an archive. No need to copy DLLs; all five candidates are verified byte-identical. No CI.
