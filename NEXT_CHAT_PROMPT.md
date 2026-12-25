@@ -2188,3 +2188,20 @@ No source behaviour changed in this audit. Capture-order fix
 `55703e1` still needs local tests/build/probe validation. Branch remains
 `work/discovery-shadow`; never touch `main`; no reset/rebase/force push;
 preserve evidence; no CI before 2027-01-01; every commit ends `[skip ci]`.
+
+
+## New diagnostic instrumentation (2026-12-25)
+
+Commit `091193211026338699aac5b286d7091bead25f07` adds observational-only
+retail lifecycle trace records in `runtime/src/cpu.rs`: manager call/arguments
+at `0x42e4d0`, common-manager return, vtable slot `+0xac` around
+`0x442c10`, video init around `0x4a75f0`, and teardown around
+`0x4a7740`. Full record descriptions and interpretation are in
+`runtime/discovery/SHADOW_HANDOFF.md`.
+
+No guest state or dispatch behaviour was changed. **Validation has not been
+run.** First inspect current branch/worktree and preserve user evidence, then
+run the focused and full runtime tests plus the release build. Only after
+those pass, rerun the controlled retail experiment and inspect the new
+`RETAIL_SCREEN_MANAGER_*` and `RETAIL_VIDEO_*` records. Do not call this a
+lifecycle fix until the trace proves the correct retail teardown/transition.
