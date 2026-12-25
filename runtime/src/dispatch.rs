@@ -4011,7 +4011,7 @@ fn gdi_draw_text(
 
     for (line_index, line) in lines.iter().enumerate() {
         let line_width = line_widths[line_index];
-        let mut x = if flags & DT_CENTER != 0 {
+        let line_x = if flags & DT_CENTER != 0 {
             bounds
                 .0
                 .saturating_add((bounds.2.saturating_sub(bounds.0) - line_width).max(0) / 2)
@@ -4030,6 +4030,7 @@ fn gdi_draw_text(
             continue;
         }
         for pixel_y in y0..y1 {
+            let mut x = line_x;
             let glyph_y = pixel_y - y;
             let row_start = (pixel_y as usize)
                 .checked_mul(target_width)
@@ -17879,6 +17880,8 @@ mod injected_command_tests {
         // The top row of the A has lit center columns; COLORREF red is BGRA [0,0,255,255].
         assert_eq!(io.read_bytes(0x1000 + 1 * 4, 4).unwrap(), [0, 0, 255, 255]);
         assert_eq!(io.read_bytes(0x1000, 4).unwrap(), [0, 0, 0, 0]);
+        // The next scanline starts at the same x and draws the left stroke.
+        assert_eq!(io.read_bytes(0x1000 + 16 * 4, 4).unwrap(), [0, 0, 255, 255]);
     }
 
     #[test]

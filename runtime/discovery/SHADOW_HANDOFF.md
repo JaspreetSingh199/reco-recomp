@@ -868,3 +868,86 @@ env RECOIL_REPLAY_KEYS='0x13@0x004f32c8;0x12@0x004f32c8;0x2e@0x004f32c8;0x39@0x0
 The optional keyboard return address holds the Space press for the actual
 camera poll. Its release remains eligible on the next keyboard poll. Both
 targeted keyboard replay tests and the release build passed.
+
+## Graphics and HUD replay at 9681c44
+
+The strict Mission 1 launcher and documented DirectInput replay completed
+with exit 0 at the sixth visit to `0x0042f82e` after 754,795,470 guest
+instructions. The camera pointer cleared at `0x0042f2a9`. Evidence and the
+640×480 frame are in `/tmp/recoil-hud-VdNtwV/evidence/`. The release build
+passed. The frame repeats the blank HUD text areas and pale band across
+the playfield seen in the earlier capture.
+
+The original Wine reference was blocked by the CD prompt. Use the runtime
+captures for comparison. The retail executable contains a bitmap-font
+diagnostic and a `zimg_fonts.cpp` reference. The replay also reports failed
+loose HUD-directory lookups, while opening packaged assets. Neither
+observation establishes the cause. Next, trace font initialization and
+the HUD draw callsites separately from the playfield band. The existing
+`RECOIL_API_TRACE` can distinguish guest GDI calls from the retail bitmap
+path. No runtime source changes were made in this batch.
+
+## Rendering investigation after 9681c44
+
+This compatibility runtime requires a legitimately acquired, user-installed
+copy of Recoil. Keep retail executables and assets out of distribution,
+respect upstream licences, and preserve the game's media and ownership checks.
+The optional Wine reference remains blocked by its CD prompt.
+
+Retail startup calls `0x0046eb20` with ECX zero from `0x00442b43`. It clears
+the bitmap-font table at `0x0056179c` and skips the optional bitmap loader at
+`0x0046efe0`. The write watch and API trace are in
+`/tmp/recoil-font-vmCSMd/evidence/03-probe.log`. Retail uses DirectDraw GetDC,
+DrawTextA at returns `0x004baf12` and `0x004baf7a`, then ReleaseDC for its
+text surfaces. The runtime advanced the glyph cursor across scanlines, so
+later rows shifted out of bounds. Both dispatch implementations now reset X
+to the aligned line origin for each row. The second-row pixel assertion
+covers the defect. The `draw_text_a` filter passed six tests in each of the
+default and discovery configurations.
+
+Use the strict replay in the Mission 1 gameplay section of SHADOW_HANDOFF.
+The fix replay is in `/tmp/recoil-hud-fixed-rWXN6N/evidence/`. To reproduce the
+font investigation from 9681c44, add `RECOIL_API_TRACE=1` and substitute
+`RECOIL_WATCH_WRITE=0x0056179c`. Use a fresh evidence directory.
+The pale playfield and minimap regions share RGB (173, 195, 165) in the
+baseline. The writer and root cause remain unknown. Trace where that
+colour enters the guest backbuffer before changing projection, clipping,
+depth or pitch. HUD rasterizer implementation and focused verification are
+complete. The patched strict replay passed at the sixth visit to
+`0x0042f82e` after 754,942,418 instructions, with the player camera active
+and exit 0. Compare `/tmp/recoil-hud-fixed-rWXN6N/evidence/recoil-frame.png`
+with `/tmp/recoil-hud-VdNtwV/evidence/recoil-frame.png`. Both still show the
+blank HUD fields and pale band. There is no verified visual fix for either.
+The font trace separately finished at the same boundary and confirms GDI
+text calls during gameplay. The source batch changes only the scanline
+cursor and its regression assertions in both dispatch implementations.
+
+### Resume with Sol Low
+
+The additional user-reported rendering defect is missing crate faces
+revealing items that should be occluded. Treat this as an independent
+diagnostic lead. The cause and exact view have not been verified here.
+
+1. For HUD text, trace one live text surface from DrawTextA through ReleaseDC
+   and the source-key blit. The API trace shows guest returns `0x004baf7a`,
+   `0x004a86ff` and `0x004a6b0d` in that sequence. Inspect the input text,
+   rectangles, packed glyph pixels, key, and final destination before
+   changing font loading or compositing.
+2. For the pale band, use the existing strict replay with
+   `RECOIL_WATCH_WRITE=0x60b9ab36` in place of the camera-pointer watch.
+   This is pixel (319,175) of the first 640×480 backbuffer at
+   `0x60b63db8`, pitch 1280, in the reproduced allocation layout.
+   The watch run in `/tmp/recoil-band-PmCjuO/evidence/03-probe.log` recorded
+   early clears, blits and a write at `0x0048f712`. The existing watch
+   caps at 16 writes, so early writes cannot identify the gameplay writer.
+   Check the saved log and gate a future watch to the player camera or
+   first gameplay frame before revisiting projection, clipping or depth.
+3. Capture the crate defect through the same runtime once a reproducible
+   view is available. Track the front face and the exposed item through
+   clipping, culling, depth, drawing order and transparency. Keep these
+   as separate hypotheses until the trace identifies where the face drops.
+
+The baseline commit is `9681c44` on `work/discovery-shadow`. This successor
+checkpoint validates the rasterizer correction and preserves gameplay.
+Overall rendering remains incomplete. Keep the existing logs and avoid
+repeating the baseline or optional Wine reference attempt.
