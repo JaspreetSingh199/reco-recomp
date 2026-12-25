@@ -321,3 +321,36 @@ requirements, and the repeat-until-fatal-changes workflow.
 
 This handoff append itself does not claim any source repair or post-change
 validation. No new CPU source change has yet been committed for this crash.
+
+
+## Fatal guest-fetch provenance instrumentation — 2026-12-25
+
+Implemented on `work/discovery-shadow` in commit
+`83bfa8f82f2789847f2062df0d20af18a83ffd32`.
+
+The CPU now remembers the start EIP of the most recently completed guest
+instruction. If an instruction step fails without a pending architectural guest
+fault and `RECOIL_DISCOVERY_MODE` is enabled, it emits a bounded
+`DISCOVERY_FATAL_CONTROL_FLOW` diagnostic containing:
+- rejected/current EIP;
+- previous completed instruction EIP;
+- up to 15 bytes from the previous executable instruction location (or
+  `unavailable` if the range cannot be read);
+- EAX, ECX, EDX, EBP and ESP;
+- the original fatal error.
+
+A regression test executes a relative JMP to an address below the image base,
+checks that the branch commits, then checks that the next fetch fails closed
+while preserving the predecessor EIP. No low memory is mapped and no invalid
+target is skipped.
+
+This is a first diagnostic slice, not a root-cause repair yet. It identifies
+the immediately preceding instruction but does not yet classify RET versus
+indirect CALL/JMP, capture stack words, or establish whether a prior synthetic
+provider return caused the corruption. Those are follow-up enhancements if the
+new retail trace needs them.
+
+Validation has not yet been run after this source change. Run formatting,
+the focused regression test, full runtime tests, and a release build with
+`--features discovery-dispatch`. Then rerun the retail experiment and inspect
+`DISCOVERY_FATAL_CONTROL_FLOW` before deciding on the underlying fix.
