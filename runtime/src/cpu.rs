@@ -12162,6 +12162,88 @@ impl Cpu {
                         rd!(0x0053_8574)
                     );
                 }
+                // Retail screen-manager/video lifecycle probe. These records
+                // are observational only: no guest state is modified.
+                if eip == 0x0042_e4d0 {
+                    let esp = state.esp;
+                    eprintln!(
+                        "RETAIL_SCREEN_MANAGER_CALL caller={:#010x} manager={:#010x} args=[{:#010x},{:#010x},{:#010x},{:#010x}] screen_index={:#010x} pending={:#010x} video_active={:#010x}",
+                        rd!(esp.wrapping_add(4)),
+                        state.ecx,
+                        rd!(esp.wrapping_add(8)),
+                        rd!(esp.wrapping_add(12)),
+                        rd!(esp.wrapping_add(16)),
+                        rd!(esp.wrapping_add(20)),
+                        rd!(0x004f_3d70),
+                        rd!(0x004f_3dec),
+                        rd!(0x0063_2154)
+                    );
+                }
+                if eip == 0x0042_e4d8 {
+                    eprintln!(
+                        "RETAIL_SCREEN_MANAGER_AFTER_COMMON manager={:#010x} eax={:#010x} screen_index={:#010x} pending={:#010x} video_active={:#010x}",
+                        state.esi,
+                        state.eax,
+                        rd!(0x004f_3d70),
+                        rd!(0x004f_3dec),
+                        rd!(0x0063_2154)
+                    );
+                }
+                if eip == 0x0044_2c20 {
+                    eprintln!(
+                        "RETAIL_SCREEN_MANAGER_VCALL manager={:#010x} vtable={:#010x} target_slot_ac={:#010x} arg={:#010x} video_active={:#010x}",
+                        state.esi,
+                        state.edi,
+                        rd!(state.edi.wrapping_add(0xac)),
+                        rd!(state.esp.wrapping_add(4)),
+                        rd!(0x0063_2154)
+                    );
+                }
+                if eip == 0x0044_2c27 {
+                    eprintln!(
+                        "RETAIL_SCREEN_MANAGER_VCALL_RETURN manager={:#010x} eax={:#010x} screen_index={:#010x} pending={:#010x} video_active={:#010x}",
+                        state.esi,
+                        state.eax,
+                        rd!(0x004f_3d70),
+                        rd!(0x004f_3dec),
+                        rd!(0x0063_2154)
+                    );
+                }
+                if eip == 0x004a_75f0 {
+                    eprintln!(
+                        "RETAIL_VIDEO_INIT_ENTER ecx={:#010x} edx={:#010x} args=[{:#010x},{:#010x}] video_active={:#010x} video_owner={:#010x}",
+                        state.ecx,
+                        state.edx,
+                        rd!(state.esp.wrapping_add(4)),
+                        rd!(state.esp.wrapping_add(8)),
+                        rd!(0x0063_2154),
+                        rd!(0x0063_21c8)
+                    );
+                }
+                if eip == 0x004a_765f || eip == 0x004a_7690 {
+                    eprintln!(
+                        "RETAIL_VIDEO_INIT_STATE eip={eip:#010x} eax={:#010x} video_active={:#010x} video_owner={:#010x}",
+                        state.eax,
+                        rd!(0x0063_2154),
+                        rd!(0x0063_21c8)
+                    );
+                }
+                if eip == 0x004a_7740 {
+                    eprintln!(
+                        "RETAIL_VIDEO_TEARDOWN_ENTER caller={:#010x} video_active={:#010x} video_owner={:#010x}",
+                        rd!(state.esp.wrapping_add(4)),
+                        rd!(0x0063_2154),
+                        rd!(0x0063_21c8)
+                    );
+                }
+                if eip == 0x004a_7759 {
+                    eprintln!(
+                        "RETAIL_VIDEO_TEARDOWN_STATE eax={:#010x} video_active={:#010x} video_owner={:#010x}",
+                        state.eax,
+                        rd!(0x0063_2154),
+                        rd!(0x0063_21c8)
+                    );
+                }
                 if eip == 0x0042_e520 {
                     let manager = state.ecx;
                     eprintln!(
