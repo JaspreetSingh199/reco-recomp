@@ -2452,3 +2452,28 @@ Next local validation on the user's branch:
 5. Report the ESI owner pointer, index, selected slot, `+0xD0`, `+0x144`, and selected method target at the relevant loop EIPs. Do not infer the branch outcome from final EAX alone.
 
 No CI should be triggered. Continue to preserve branch `runtime/v0-bootstrap`, avoid `main`, and keep `[skip ci]` on commits.
+
+
+## User-local retail input discovery — 2026-12-25
+
+The user located the retail executable and several candidate MFC42 DLLs on their CachyOS machine.
+
+Confirmed Recoil executable path:
+`/home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe`
+
+Candidate MFC42 DLL paths found with a filesystem search:
+- `/home/jaspreets/.local/share/wineprefixes/recoil/drive_c/windows/syswow64/mfc42.dll`
+- `/home/jaspreets/.wine98/drive_c/windows/syswow64/mfc42.dll`
+- `/home/jaspreets/Development/recoil-recomp/game/mfc42.dll`
+- `/home/jaspreets/Recoil_Extract/msvc_dlls/mfc42.dll`
+- `/mnt/9752ba4d-71c6-4c79-9f4f-15507e9fe930/Desktop/RE Recoil/RE cab/Msvc_DLLs/mfc42.dll`
+
+The matching DLL must be selected by SHA-256, not filename or location. Expected retail DLL hash from previous controlled probes:
+`f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1`
+
+At handoff time, candidate hashes have **not yet been supplied or compared**, so the correct DLL path is not established. Next action: user runs `sha256sum` on all five candidates and shares output. Use only the candidate matching the expected hash for the controlled boot probe. Do not silently substitute a Wine-prefix copy or another build.
+
+Once identified, the probe command will be:
+`fish ./recoil-boot-probe.fish /home/jaspreets/Desktop/HW/Recoil_Game/Recoil.exe <matching-MFC42-DLL-path> --max-steps 2000000`
+
+No source changes, test results, or CI actions are associated with this input-discovery step.
