@@ -2234,3 +2234,18 @@ Next diagnostic:
 4. Keep the 16-bit task-gate case open until the first fault is identified and the intended error-code push is observed.
 
 The focused build still reports the previously seen warning classes (unreachable patterns, unnecessary `mut`, and dead code); the supplied output does not establish a new warning count beyond the build's 23-warning summary. No full-suite, format-check, release-build, CI, or retail-boot result is established by this run. Continue only on `runtime/v0-bootstrap`; preserve user files and logs; every commit message must end in `[skip ci]`.
+
+## 16-bit IDT task-gate nested-IRET fixture correction — 2026-12-25
+
+The user-provided focused run after commit `53faa4a` failed with a triple fault. Source inspection of `idt_task_gate_enters_16_bit_tss_and_pushes_error_code` showed that the first exception was likely raised during the final NT IRET, not during task-gate entry: `Cpu::new` defaults FS=0x30 and GS=0x38, while this test's GDT uses selector 0x30 for the incoming TSS and has limit 0x37. The outgoing 32-bit task context therefore saved invalid FS/GS selectors; restoring that context on NT IRET raises #GP. The IDT only covers vectors 0–3, so #GP/#DF delivery then hides the original failure.
+
+This diagnosis is supported by the neighboring `nested_task_iret_restores_backlink_task_and_clears_abandoned_busy_nt` test, which already seeds FS and GS to valid selector 0x10 before the outgoing task is saved.
+
+Commit `f7eccd03d214d30f017a0054bb1d858c09eb38d4` applies the same fixture correction to the 16-bit task-gate test:
+```rust
+cpu.fs = SegmentCache::flat_data(0x10);
+cpu.gs = SegmentCache::flat_data(0x10);
+```
+These assignments occur before TR setup and task-gate entry. No production implementation or IDT behavior changed.
+
+**Next:** pull and rerun the exact focused test. This remains a source-based diagnosis until locally validated. No full-suite, rustfmt, release-build, or retail-boot result is established.
