@@ -72,7 +72,14 @@ end > "$OUT/01-preflight.log" 2>&1
 
 begin
     cd "$RUNTIME"
-    cargo test
+    cargo fmt --check
+    set -l fmt_result $status
+    echo "CARGO_FMT_EXIT_STATUS=$fmt_result"
+    echo $fmt_result > "$OUT/02-fmt-exit-status.txt"
+    if test $fmt_result -ne 0
+        exit $fmt_result
+    end
+    cargo test --all-targets
     set -l result $status
     echo "CARGO_TEST_EXIT_STATUS=$result"
     echo $result > "$OUT/02-test-exit-status.txt"
@@ -81,7 +88,7 @@ begin
     end
 end > "$OUT/02-cargo-test.log" 2>&1
 or begin
-    echo "Tests failed; refusing to launch the retail probe. See $OUT/02-cargo-test.log"
+    echo "Formatting/tests failed; refusing to launch the retail probe. See $OUT/02-cargo-test.log"
     exit 4
 end
 
