@@ -7244,6 +7244,26 @@ impl Cpu {
         self.step_inner(mapped, None)
     }
 
+    /// Best-effort, read-only snapshot of four dwords below ESP and four
+    /// dwords beginning at ESP. Each word is independently bounds-checked by
+    /// GuestMemory; an unmapped word is recorded, never mapped or faulted in.
+    fn discovery_stack_snapshot(&self) -> String {
+        (-4i64..4)
+            .map(|word_offset| {
+                let address = i64::from(self.state.esp) + word_offset * 4;
+                if !(0..=i64::from(u32::MAX - 3)).contains(&address) {
+                    return format!("{word_offset:+}:<address-overflow>");
+                }
+                let address = address as u32;
+                match self.memory.read_u32(address) {
+                    Ok(value) => format!("{word_offset:+}@{address:#010x}={value:#010x}"),
+                    Err(_) => format!("{word_offset:+}@{address:#010x}=<unmapped>"),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
     fn step_inner(
         &mut self,
         mapped: &mut MappedImage,
@@ -7276,10 +7296,11 @@ impl Cpu {
                             })
                             .unwrap_or_else(|| "<unavailable>".into());
                         eprintln!(
-                            "DISCOVERY_FATAL_CONTROL_FLOW eip={:#010x} previous_instruction_eip={} previous_instruction_bytes=[{}] eax={:#010x} ecx={:#010x} edx={:#010x} ebp={:#010x} esp={:#010x} error={}",
+                            "DISCOVERY_FATAL_CONTROL_FLOW eip={:#010x} previous_instruction_eip={} previous_instruction_bytes=[{}] stack_words=[{}] eax={:#010x} ecx={:#010x} edx={:#010x} ebp={:#010x} esp={:#010x} error={}",
                             self.state.eip,
                             previous.map_or_else(|| "none".into(), |value| format!("{value:#010x}")),
                             bytes,
+                            self.discovery_stack_snapshot(),
                             self.state.eax,
                             self.state.ecx,
                             self.state.edx,
@@ -7292,6 +7313,30 @@ impl Cpu {
                 };
                 self.interrupt_shadow = 0;
                 let fault_eip = self.state.eip;
+                let original_fault = fault;
+                if std::env::var_os("RECOIL_DISCOVERY_MODE").is_some() {
+                    let previous = self.last_completed_instruction_eip;
+                    let bytes = previous
+                        .and_then(|address| mapped.read_executable_va(address, 15).ok())
+                        .map(|bytes| bytes.iter().take(15).map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join(" "))
+                        .unwrap_or_else(|| "<unavailable>".into());
+                    eprintln!(
+                        "DISCOVERY_GUEST_FAULT original_fault={:?} vector={:#04x} error_code={:?} faulting_eip={:#010x} previous_instruction_eip={} previous_instruction_bytes=[{}] stack_words=[{}] eax={:#010x} ecx={:#010x} edx={:#010x} ebp={:#010x} esp={:#010x} initial_error={}",
+                        original_fault,
+                        original_fault.vector(),
+                        original_fault.error_code(),
+                        fault_eip,
+                        previous.map_or_else(|| "none".into(), |value| format!("{value:#010x}")),
+                        bytes,
+                        self.discovery_stack_snapshot(),
+                        self.state.eax,
+                        self.state.ecx,
+                        self.state.edx,
+                        self.state.ebp,
+                        self.state.esp,
+                        error
+                    );
+                }
                 let mut previous_delivery_error = error;
                 loop {
                     match self.deliver_software_interrupt(
@@ -7304,6 +7349,18 @@ impl Cpu {
                         Ok(()) => return Ok(None),
                         Err(delivery) => {
                             let second_fault = self.pending_guest_fault.take();
+                            if std::env::var_os("RECOIL_DISCOVERY_MODE").is_some() {
+                                eprintln!(
+                                    "DISCOVERY_EXCEPTION_DELIVERY_FAILURE original_fault={:?} original_vector={:#04x} faulting_eip={:#010x} attempted_vector={:#04x} delivery_fault={:?} delivery_error={} prior_delivery_error={}",
+                                    original_fault,
+                                    original_fault.vector(),
+                                    fault_eip,
+                                    fault.vector(),
+                                    second_fault,
+                                    delivery,
+                                    previous_delivery_error
+                                );
+                            }
                             if fault == GuestFault::DoubleFault {
                                 self.pending_guest_fault = None;
                                 return Err(format!(
