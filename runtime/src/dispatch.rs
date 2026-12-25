@@ -197,6 +197,7 @@ pub enum InternalProvider {
     KernelSleep,
     KernelIsBadPtr,
     KernelDisableThreadLibraryCalls,
+    KernelGetTickCount,
     CrtFreopen,
     CrtFopen,
     CrtFclose,
@@ -320,6 +321,7 @@ pub enum InternalProvider {
     UserUpdateWindow,
     UserMessageBeep,
     UserMessageBoxA,
+    UserMessageBoxExA,
     UserSetWindowsHookExA,
     UserUnhookWindowsHookEx,
     UserFindWindowA,
@@ -9623,7 +9625,7 @@ impl GuestCallRegistry {
                 Ok(ProviderReturn::U32(kind))
             }
             InternalProvider::UserMessageBeep => Ok(ProviderReturn::U32(1)),
-            InternalProvider::UserMessageBoxA => {
+            InternalProvider::UserMessageBoxA | InternalProvider::UserMessageBoxExA => {
                 let text_pointer = frame.arguments[1];
                 let caption_pointer = frame.arguments[2];
                 let text = if text_pointer == 0 {
@@ -9636,7 +9638,7 @@ impl GuestCallRegistry {
                 } else {
                     read_guest_string_raw(io, caption_pointer)?
                 };
-                eprintln!("MessageBoxA [{caption}]: {text}");
+                eprintln!("MessageBox [{caption}]: {text}");
                 Ok(ProviderReturn::U32(1))
             }
             InternalProvider::CrtStat => {
@@ -10533,9 +10535,9 @@ impl GuestCallRegistry {
                 Ok(ProviderReturn::Void)
             }
             InternalProvider::DsoundCreate => Ok(ProviderReturn::U32(0x8000_4005)),
-            InternalProvider::WinmmTimeGetTime => Ok(ProviderReturn::U32(
-                crt.time_origin.elapsed().as_millis() as u32,
-            )),
+            InternalProvider::WinmmTimeGetTime | InternalProvider::KernelGetTickCount => Ok(
+                ProviderReturn::U32(crt.time_origin.elapsed().as_millis() as u32),
+            ),
             InternalProvider::WinmmAuxGetDevCapsA
             | InternalProvider::WinmmAuxGetVolume
             | InternalProvider::WinmmAuxSetVolume => Ok(ProviderReturn::U32(MMSYSERR_BADDEVICEID)),
@@ -11834,6 +11836,12 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
             0x7ffe_0374u32,
             4usize,
             InternalProvider::UserMessageBoxA,
+        ),
+        (
+            "MessageBoxExA",
+            0x7ffe_0430u32,
+            5usize,
+            InternalProvider::UserMessageBoxExA,
         ),
         (
             "LoadBitmapA",
@@ -13403,6 +13411,12 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
             1usize,
             InternalProvider::KernelDisableThreadLibraryCalls,
         ),
+        (
+            "GetTickCount",
+            0x7ffe_0f38u32,
+            0usize,
+            InternalProvider::KernelGetTickCount,
+        ),
     ];
     for (name, address, arguments, implementation) in providers {
         registry.register_internal(
@@ -13448,6 +13462,58 @@ mod tests {
         register_bootstrap_dsound(&mut registry).unwrap();
         register_bootstrap_mfc42(&mut registry).unwrap();
         assert!(!registry.targets.is_empty());
+    }
+
+    #[test]
+    fn get_tick_count_uses_monotonic_runtime_clock_and_zero_arg_stdcall() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity =
+            ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name("GetTickCount".into()));
+        let registration = registry.resolve_iat_target(&identity, 0x7ffe_0f38).unwrap();
+        assert_eq!(
+            registration.convention,
+            CallingConvention::Stdcall { argument_count: 0 }
+        );
+        assert_eq!(
+            registration.implementation,
+            InternalProvider::KernelGetTickCount
+        );
+        let mut crt = CrtState::default();
+        let frame = GuestCallFrame {
+            return_address: 0x0040_0000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![],
+        };
+        let first = registry
+            .invoke(&identity, 0x7ffe_0f38, &frame, &mut crt)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let second = registry
+            .invoke(&identity, 0x7ffe_0f38, &frame, &mut crt)
+            .unwrap();
+        let (ProviderReturn::U32(a), ProviderReturn::U32(b)) = (first, second) else {
+            panic!("unexpected return type")
+        };
+        assert!(b >= a);
+    }
+
+    #[test]
+    fn message_box_ex_a_has_five_argument_stdcall_registration() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let identity =
+            ImportIdentity::new("USER32.dll", ImportSymbol::Name("MessageBoxExA".into()));
+        let registration = registry.resolve_iat_target(&identity, 0x7ffe_0430).unwrap();
+        assert_eq!(
+            registration.convention,
+            CallingConvention::Stdcall { argument_count: 5 }
+        );
+        assert_eq!(
+            registration.implementation,
+            InternalProvider::UserMessageBoxExA
+        );
     }
 
     #[test]
