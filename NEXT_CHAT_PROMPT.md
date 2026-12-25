@@ -4,7 +4,7 @@ Date: 2026-12-25
 Repository: `JaspreetSingh199/reco-recomp`
 Branch: `work/discovery-shadow` (isolated discovery branch; based on `runtime/v0-bootstrap`)
 
-**Current continuation:** The strict Game → Start route passed Mission 1 player creation and progressed to the DirectDraw page-lock boundary. Read the final section and the shadow handoff for the latest evidence and replay.
+**Current continuation:** Retail Mission 1 gameplay is verified with the player camera and HUD. Read the final section and the shadow handoff for the evidence and replay.
 
 ## LATEST RETAIL BOOT-PROBE CHECKPOINT — 2026-12-25 12:25 IST
 
@@ -2323,3 +2323,22 @@ correction removed the logged `asin` errors. The boot path now uses the
 executable's 1 MiB stack reserve and supports CRT heap reallocation. The next
 retail boundary was DirectDraw PageLock at 602,685,066 instructions, with the
 surface interface intact. See the shadow handoff for prior trace provenance.
+
+## Mission 1 runs its regular game update
+
+The root cause of the frozen intro countdown was `FILD m64int` decoding the
+host tick count as double bits. After correction, the countdown reached zero
+and the strict probe completed three regular Mission 1 frame updates, stopping
+at `0x0042f82e` after 727,019,552 instructions. The capture still uses the
+scripted camera. Local captures and logs are preserved in
+`recoil-boot-logs/mission1-20261225`. See the final shadow handoff for details.
+
+## Genuine Mission 1 gameplay verified
+
+Retail accepted the Space press through its camera input handler, cleared its
+scripted camera and presented the player tank with the gameplay HUD. The
+strict probe completed six regular updates and returned at `0x0042f82e`
+after 754,414,813 guest instructions with exit status 0. The capture and log
+are in `recoil-boot-logs/mission1-20261225`. The final shadow handoff contains
+the reproducible launch command. Verification used headless DirectInput replay.
+Live host input and audio remain unverified.

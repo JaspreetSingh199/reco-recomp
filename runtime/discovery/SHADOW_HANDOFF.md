@@ -821,3 +821,50 @@ lock counts, independent of ordinary pixel locks.
 [Microsoft DirectDraw PageLock documentation](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-pagelock)
 
 Release build, 36 x87 tests, 61 stack tests and 4 heap tests passed.
+
+## Mission 1 game loop verified
+
+After PageLock and PageUnlock, the 900M-instruction run captured the retail 3D
+dock and terrain at 640×480. The intro countdown then stayed at exactly 1.0
+across frames. The writer at `0x0042f6e1` subtracts a delta computed from
+`GetTickCount`. The emulator decoded `FILD m64int` as raw double bits, rounding
+the timer value to zero when retail stored it as a float. The corrected
+instruction converts a signed 64-bit integer to the x87 numeric value.
+
+The strict run in `/tmp/recoil-m1-fild-1` recorded the countdown from 1.0 to
+0.0 in 0.125-second steps. It then reached the third return from the normal
+Mission 1 frame update at `0x0042f82e`, after 727,019,552 instructions. The
+frame shows the dock from the scripted camera. The guest log contains its
+startup header and no math errors. Local evidence is preserved in
+`recoil-boot-logs/mission1-20261225`.
+
+The opt-in `RECOIL_PROBE_STOP_AFTER=0x0042f82e,3` observes the configured guest
+instruction boundary and captures the framebuffer at the third visit.
+Validation passed for the release build, 37 x87 tests and the probe boundary
+test. The two PageLock tests also passed.
+
+## Mission 1 gameplay verified with the player camera and HUD
+
+The final strict probe delivered Space through the keyboard read in retail's
+camera handler. Retail cleared its own scripted camera pointer at
+`0x0042f2a9`, then completed six regular Mission 1 frame updates. The probe
+stopped at `0x0042f82e` after 754,414,813 instructions, with exit status 0.
+The 640×480 capture shows the player tank, targeting reticle, minimap and HUD.
+The archive reads identify Mission 1, including `maps\m1.zmap`. Validation used
+headless DirectInput replay. Live host controls and audio remain unverified.
+
+See `recoil-boot-logs/mission1-20261225/gameplay-frame.png` and
+`recoil-boot-logs/mission1-20261225/player-camera-probe.log`. For reproduction
+from the repository root, use the default retail installation and run:
+
+```fish
+env RECOIL_REPLAY_KEYS='0x13@0x004f32c8;0x12@0x004f32c8;0x2e@0x004f32c8;0x39@0x004f3eb0/0x0046fa4b' \
+    RECOIL_REPLAY_MOUSE='27,-124,0@0x004edc58;0,0,1@0x004edc58;0,0,0@0x004edc58;75,248,0@0x004f32c8;0,0,0@0x004f32c8;0,0,1@0x004f32c8;0,0,0@0x004f32c8' \
+    RECOIL_FILE_TRACE=1 RECOIL_WATCH_WRITE=0x004f3a90 RECOIL_LAUNCH_TRACE=0 \
+    RECOIL_PROBE_STOP_AFTER=0x0042f82e,6 RECOIL_LAUNCH_STEPS=1200000000 \
+    fish runtime/tools/recoil_launch.fish
+```
+
+The optional keyboard return address holds the Space press for the actual
+camera poll. Its release remains eligible on the next keyboard poll. Both
+targeted keyboard replay tests and the release build passed.

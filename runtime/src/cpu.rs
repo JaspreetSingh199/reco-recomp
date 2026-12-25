@@ -82,6 +82,7 @@ pub enum StopReason {
     WaitMessageIdle,
     UnsupportedOpcode { address: u32, opcode: u8 },
     GuestCallReturned,
+    ProbeTargetReached { address: u32 },
     Halted,
 }
 
@@ -1453,6 +1454,7 @@ struct Cpu {
     pub instructions_executed: usize,
     write_watch: Option<u32>,
     write_watch_count: u8,
+    probe_stop: Option<(u32, usize)>,
     #[cfg(feature = "discovery-dispatch")]
     threads: guest_threads::ThreadScheduler,
 }
@@ -1542,6 +1544,7 @@ impl Cpu {
                 .ok()
                 .and_then(|value| u32::from_str_radix(value.trim_start_matches("0x"), 16).ok()),
             write_watch_count: 0,
+            probe_stop: None,
             #[cfg(feature = "discovery-dispatch")]
             threads: guest_threads::ThreadScheduler::default(),
         })
@@ -6823,7 +6826,7 @@ impl Cpu {
                         5 if opcode == 0xdf => {
                             let lo = self.read_mem(mapped, ea, 4)? as u64;
                             let hi = self.read_mem(mapped, ea.wrapping_add(4), 4)? as u64;
-                            self.fpu.push(f64::from_bits(lo | (hi << 32)))?;
+                            self.fpu.push((lo | (hi << 32)) as i64 as f64)?;
                         }
                         7 if opcode == 0xdf => {
                             let value = self.fpu.round_for_store(self.fpu.get(0)?);
@@ -11547,6 +11550,18 @@ impl Cpu {
             if self.schedule_threads(crt)? {
                 return Ok(StopReason::Halted);
             }
+            if stop_at_eip.is_none() {
+                if let Some((address, hits)) = &mut self.probe_stop {
+                    if self.state.eip == *address {
+                        *hits -= 1;
+                        if *hits == 0 {
+                            let address = *address;
+                            self.probe_stop = None;
+                            return Ok(StopReason::ProbeTargetReached { address });
+                        }
+                    }
+                }
+            }
             if stop_at_eip == Some(self.state.eip) {
                 return Ok(StopReason::GuestCallReturned);
             }
@@ -13967,6 +13982,18 @@ pub fn probe_file(
         }
     }
     let mut cpu = Cpu::new_for_pe(&mapped, &pe, &guest_module_path)?;
+    if let Ok(setting) = std::env::var("RECOIL_PROBE_STOP_AFTER") {
+        let invalid = || "RECOIL_PROBE_STOP_AFTER requires a hex address and positive hit count";
+        let (address, hits) = setting.split_once(',').ok_or_else(invalid)?;
+        let address =
+            u32::from_str_radix(address.trim_start_matches("0x"), 16).map_err(|_| invalid())?;
+        let hits = hits
+            .parse::<usize>()
+            .ok()
+            .filter(|&hits| hits > 0)
+            .ok_or_else(invalid)?;
+        cpu.probe_stop = Some((address, hits));
+    }
     // Native PE32 modules receive DLL_PROCESS_ATTACH before the primary
     // executable entrypoint, in the same order they were loaded. Explicit
     // dependencies receive a non-null process-startup reserved marker; the
@@ -14184,6 +14211,9 @@ pub fn probe_file(
         ),
         Ok(StopReason::GuestCallReturned) => {
             println!("Stop: unexpected guest-call return boundary in main execution.");
+        }
+        Ok(StopReason::ProbeTargetReached { address }) => {
+            println!("Stop: reached configured probe boundary at {address:#010x}.");
         }
         Ok(StopReason::Halted) => {
             println!("Stop: guest executed HLT; execution is halted until an external interrupt.");
@@ -14966,6 +14996,29 @@ mod tests {
         assert_eq!(cpu.state.fs_base, TEB_BASE);
         assert_eq!(cpu.state.eax, 1);
         assert_eq!(crt.thread_id, 1);
+    }
+
+    #[test]
+    fn boot_probe_target_counts_visits_without_executing_the_final_hit() {
+        let mut mapped = image(&[0x40, 0xeb, 0xfd]); // inc eax; jmp back
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let address = mapped.entrypoint_va;
+        cpu.probe_stop = Some((address, 3));
+
+        assert_eq!(
+            cpu.run_with_dispatch(
+                &mut mapped,
+                20,
+                &GuestCallRegistry::new(),
+                &BTreeMap::new(),
+                &mut CrtState::default(),
+            )
+            .unwrap(),
+            StopReason::ProbeTargetReached { address }
+        );
+        assert_eq!(cpu.state.eip, address);
+        assert_eq!(cpu.state.eax, 2);
+        assert_eq!(cpu.instructions_executed, 4);
     }
 
     #[test]
@@ -22178,6 +22231,19 @@ mod tests {
             assert_eq!(cpu.fpu.depth, 2);
             assert!((cpu.fpu.get(0).unwrap() - expected).abs() < 1e-14);
             assert_eq!(cpu.fpu.get(1).unwrap(), 19.0);
+        }
+    }
+
+    #[test]
+    fn x87_fild_qword_loads_signed_integer_instead_of_float_bits() {
+        for value in [0x1_0000_0001i64, -0x1_0000_0001] {
+            let mut mapped = image(&[0xdf, 0x2d, 0x00, 0x10, 0, 0]); // fild qword [0x1000]
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            cpu.memory
+                .write_slice(0x1000, &value.to_le_bytes())
+                .unwrap();
+            cpu.step(&mut mapped).unwrap();
+            assert_eq!(cpu.fpu.get(0).unwrap(), value as f64);
         }
     }
 

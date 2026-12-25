@@ -3823,16 +3823,31 @@ fn replay_keyboard(
     requested: u32,
     stride: usize,
     time: u32,
+    return_address: u32,
     io: &dyn GuestIo,
 ) -> Result<Vec<u8>, DispatchError> {
     let mut bytes = Vec::new();
     for (index, key) in replay.split(';').enumerate().skip(step / 2) {
-        let invalid = || DispatchError::GuestIo("expected keyboard replay scancode@screen".into());
-        let (code, screen) = key.split_once('@').ok_or_else(invalid)?;
+        let invalid = || {
+            DispatchError::GuestIo(
+                "expected keyboard replay scancode@screen with optional /return-address".into(),
+            )
+        };
+        let (code, target) = key.split_once('@').ok_or_else(invalid)?;
+        let (screen, caller) = target
+            .split_once('/')
+            .map_or((target, None), |(screen, caller)| (screen, Some(caller)));
         let screen =
             parse_injected_u32(screen, "keyboard replay screen").map_err(DispatchError::GuestIo)?;
         if active_screen_object(io)? != Some(screen) {
             break;
+        }
+        if let Some(caller) = caller.filter(|_| step <= index * 2) {
+            let expected = parse_injected_u32(caller, "keyboard replay return address")
+                .map_err(DispatchError::GuestIo)?;
+            if return_address != expected {
+                break;
+            }
         }
         let code =
             parse_injected_u32(code, "keyboard scan code").map_err(DispatchError::GuestIo)?;
@@ -4009,6 +4024,7 @@ fn dinput_device_method(
                             requested.min(device.buffer_size),
                             object_size as usize,
                             crt.message_time,
+                            frame.return_address,
                             io,
                         )?;
                         count = bytes.len() as u32 / object_size;
@@ -17677,9 +17693,12 @@ mod tests {
             bytes: vec![0u8; 0x004f_3df0],
         };
         io.bytes[0x004f_3d80..0x004f_3d84].copy_from_slice(&0x004f_32c8u32.to_le_bytes());
-        let replay = "0x13@0x004f32c8";
-        let press = replay_keyboard(replay, 0, 1, 16, 42, &io).unwrap();
-        let release = replay_keyboard(replay, 1, 1, 20, 43, &io).unwrap();
+        let replay = "0x13@0x004f32c8/0x46fa4b";
+        assert!(replay_keyboard(replay, 0, 1, 16, 41, 0x46f6c3, &io)
+            .unwrap()
+            .is_empty());
+        let press = replay_keyboard(replay, 0, 1, 16, 42, 0x46fa4b, &io).unwrap();
+        let release = replay_keyboard(replay, 1, 1, 20, 43, 0x46f6c3, &io).unwrap();
         assert_eq!(
             press,
             [0x13, 0, 0, 0, 0x80, 0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0]
@@ -17688,7 +17707,7 @@ mod tests {
             release,
             [0x13, 0, 0, 0, 0, 0, 0, 0, 43, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]
         );
-        assert!(replay_keyboard(replay, 2, 1, 16, 43, &io)
+        assert!(replay_keyboard(replay, 2, 1, 16, 43, 0x46f6c3, &io)
             .unwrap()
             .is_empty());
     }
