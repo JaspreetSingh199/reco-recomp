@@ -6049,7 +6049,27 @@ impl Cpu {
             argument_base,
             arguments,
         };
-        let result = {
+        let discovery_mode = std::env::var_os("RECOIL_DISCOVERY_MODE").is_some();
+        let result = if registration.implementation == InternalProvider::UnimplementedTrap
+            && discovery_mode
+        {
+            // Unresolved imports are registered with an explicitly synthetic
+            // zero-argument cdecl trap. Only that known frame can be bypassed:
+            // never guess stack cleanup for an unknown ABI.
+            if argument_count != 0 || callee_pops_arguments {
+                return Err(format!(
+                    "discovery cannot safely bypass {identity_owned:?} at {start:#010x}: unsupported trap ABI {registration:?}"
+                ));
+            }
+            eprintln!(
+                "DISCOVERY_BYPASS module={} symbol={:?} eip={:#010x} args={:?} convention=cdecl argc=0 synthetic_return=0",
+                identity_owned.module,
+                identity_owned.symbol,
+                start,
+                frame.arguments
+            );
+            ProviderReturn::U32(0)
+        } else {
             let mut io = CpuGuestIo {
                 cpu: RefCell::new(self),
                 mapped: RefCell::new(mapped),
