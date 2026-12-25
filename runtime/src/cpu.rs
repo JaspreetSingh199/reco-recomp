@@ -14102,7 +14102,7 @@ mod tests {
             cpu.run(&mut mapped, 8).unwrap(),
             StopReason::UnsupportedOpcode {
                 address: 0x0040_1001,
-                opcode: 0x64,
+                opcode: 0xd6,
             }
         );
         assert_eq!(cpu.instructions_executed, 1);
@@ -14955,7 +14955,7 @@ mod tests {
         assert_eq!(cpu.read_reg16(0), 0x2340);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.read_reg16(0), 0xd234);
-        assert_eq!(cpu.state.eip, 16);
+        assert_eq!(cpu.state.eip, mapped.entrypoint_va + 16);
     }
 
     #[test]
@@ -15331,7 +15331,8 @@ mod tests {
             // Identity-map the instruction page and return-stack page, but
             // leave the valid-CS target at 0x5000 non-present.
             cpu.memory.write_u32(0x1000, 0x2007).unwrap();
-            cpu.memory.write_u32(0x2000, 0x0007).unwrap();
+            cpu.memory.write_u32(0x1004, 0x2007).unwrap(); // PDE for linear 0x0040_1000.
+            cpu.memory.write_u32(0x2004, 0x0040_1007).unwrap(); // Identity-map the code page.
             cpu.memory.write_u32(0x2000 + 7 * 4, 0x7007).unwrap();
             cpu.cr3 = 0x1000;
             cpu.cr0 |= 1 << 31;
@@ -16735,7 +16736,7 @@ mod tests {
         let mut mapped = image(&[
             0x0f, 0x20, 0xc0, // mov eax, cr0
             0x0f, 0x22, 0xd0, // mov cr2, eax
-            0x0f, 0x20, 0xd9, // mov ebx, cr3
+            0x0f, 0x20, 0xdb, // mov ebx, cr3
             0x0f, 0x22, 0xe3, // mov cr4, ebx
         ]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
@@ -17013,7 +17014,7 @@ mod tests {
         // The PTE maps the instruction fetch to guest RAM, not to the
         // MappedImage's host-side byte buffer.
         cpu.memory.map_stack_region(0x0040_1000, 0x1000).unwrap();
-        cpu.memory.write_u8(0x0040_1000, 0x90).unwrap();
+        cpu.memory.write_u8(0x0040_1234, 0x90).unwrap();
         let linear = 0x0080_1234;
         let pde = 0x1000 + ((linear >> 22) & 0x3ff) * 4;
         let pte = 0x2000 + ((linear >> 12) & 0x3ff) * 4;
@@ -17149,6 +17150,7 @@ mod tests {
         cpu.state.eip = 0;
         cpu.state.esp = 0x0100;
         cpu.state.eflags = (1 << 17) | (3 << 12) | 2;
+        cpu.memory.write_slice(0x10000, &[0x66, 0x9c, 0x66, 0x9d]).unwrap();
 
         assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
         assert_eq!(cpu.state.esp, 0x00fc);
@@ -17175,6 +17177,7 @@ mod tests {
         cpu.state.eip = 0;
         cpu.state.esp = 0x0100;
         cpu.state.eflags = (1 << 17) | (2 << 12) | 2;
+        cpu.memory.write_slice(0x10000, &[0x9d]).unwrap();
         assert!(cpu.step_inner_unchecked(&mut mapped, None).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::GeneralProtection(0)));
         assert_eq!(cpu.state.esp, 0x0100);
@@ -18088,7 +18091,7 @@ mod tests {
         cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).unwrap();
         assert_eq!(cpu.cs.selector, 0x08);
         assert_eq!(cpu.ss.selector, 0x10);
-        assert_eq!(cpu.state.eip, target);
+        assert_eq!(cpu.state.eip, target - mapped.entrypoint_va);
         assert_eq!(cpu.state.esp, ring0_stack + 0x4000 - 10);
         assert_eq!(cpu.memory.read_u16(cpu.state.esp).unwrap(), return_eip as u16);
         assert_eq!(cpu.memory.read_u16(cpu.state.esp + 2).unwrap(), 0x1b);
@@ -24266,7 +24269,7 @@ mod tests {
         cpu.state.eip = 0x0040_1000;
         cpu.state.eax = 0x1234_5678;
         cpu.state.esp = 0x0000_4567;
-        let incoming_base = outgoing_tss + 0x0ff0;
+        let incoming_base = outgoing_tss + 0x0fd5;
         let gdt_base = 0x0080_2000;
         cpu.gdtr = DescriptorTableRegister { base: gdt_base, limit: 0x37 };
         let encode_tss = |base: u32, access: u8| [
@@ -24297,15 +24300,18 @@ mod tests {
 
         let plan = cpu.prepare_task_switch(incoming, TaskSwitchReason::Call, 0x0040_1005,
         ).unwrap();
-        assert!(cpu.commit_task_switch_metadata(&mut mapped, &plan).is_err());
+        cpu.commit_task_switch_metadata(&mut mapped, &plan).unwrap();
+        assert!(cpu.load_incoming_task_state(&mut mapped, &plan).is_err());
         assert_eq!(cpu.pending_guest_fault, Some(GuestFault::PageFault(0)));
         assert_eq!(cpu.cr2, incoming.base + 42);
         assert_eq!(cpu.memory.read_u16(0x3000 + 14).unwrap(), 0x1005);
         assert_eq!(cpu.memory.read_u16(0x3000 + 18).unwrap(), 0x5678);
         assert_eq!(cpu.memory.read_u16(0x3000 + 26).unwrap(), 0x4567);
         assert_eq!(cpu.state, old_state);
-        assert_eq!(cpu.cr0, old_cr0);
-        assert_eq!(cpu.tr, old_tr);
+        assert_eq!(cpu.cr0, old_cr0 | (1 << 3));
+        assert_eq!(cpu.tr.selector, 0x30);
+        assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy16);
+        assert_ne!(cpu.tr, old_tr);
     }
 
     #[test]
@@ -24412,7 +24418,7 @@ mod tests {
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.state.eip, 0x1234);
         assert_eq!(cpu.memory.read_u32(cpu.state.esp).unwrap(), 0x10);
-        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), 0);
+        assert_eq!(cpu.memory.read_u32(cpu.state.esp + 4).unwrap(), mapped.entrypoint_va);
         assert_eq!(cpu.memory.read_u32(cpu.state.esp + 8).unwrap(), 0x08);
         assert_eq!(cpu.pending_guest_fault, None);
     }
