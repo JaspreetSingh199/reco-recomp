@@ -1458,3 +1458,62 @@ No direct relative-CALL sites to `0x00443650` or `0x00419800` were found; both a
 5. Do not patch runtime event semantics, inject messages, or synthesize registration events until the retail producer and lifecycle are proven.
 
 No runtime source change, probe, build, or test was performed in this follow-up. Existing latest controlled probe remains the 2M-instruction run documented above; it stopped at the instruction budget and proves splash/menu rendering, not gameplay. Preserve all branch constraints: only `runtime/v0-bootstrap`; no `main`; no reset/rebase/force push; no CI before 2027-01-01; every commit message ends `[skip ci]`.
+
+## Critical correction: retail event-type-2 producer found — 2026-12-25
+
+Source: uploaded retail `Recoil.exe`; SHA-256 verified as `22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0`. Fresh PE32 disassembly and a direct relative-CALL scan of the `.text` section.
+
+### The missing producer is `0x00443310`
+
+The prior handoff left event type 2's origin unresolved and suggested it might be created by an independent record allocator. That was incomplete: the executable contains a sibling queue-enqueue routine at `0x00443310` that explicitly constructs a type-2 record.
+
+Its entry and record initialization are unambiguous:
+
+- Saves ECX as owner/manager in ESI.
+- Calls `0x00443140` to retrieve the currently selected slot.
+- Allocates a 16-byte record.
+- Writes record `+0x00 = 0`, `+0x04 = 2`, `+0x08 = first stack argument`, `+0x0C = second stack argument`.
+- Appends the record to the same owner queue state rooted at owner `+0x118), increments owner `+0x144), and invokes the selected object's vtable `+0x14` callback when present.
+- Returns the selected object pointer and uses `ret 8`.
+
+This is structurally parallel to `0x00443160` (type 3) and `0x004434B0` (type 1). The type-2 producer is not a theoretical alternative path; it is a dedicated retail routine.
+
+### Direct callers and payloads
+
+A direct relative-CALL scan found 11 call sites to `0x00443310`. Every inspected call site explicitly loads ECX with owner global `0x004F3CA8`, pushes a zero second argument, and pushes the following payload pointer:
+
+| Call site | Payload | Additional observed setup |
+|---|---|---|
+| `0x0040711C` | `0x004E5CE8` | Direct enqueue |
+| `0x00408FFC` | `0x004E5DD0` | Direct enqueue |
+| `0x00409B0C` | `0x004E5DE0` | Direct enqueue |
+| `0x0040BDAC` | `0x004E5DF0` | Direct enqueue |
+| `0x0040D1CC` | `0x004E5E08` | Direct enqueue |
+| `0x00415662` | `0x004EDC58` | Stores incoming ECX at `0x004EDC64` first |
+| `0x004159BC` | `0x004EDC48` | Direct enqueue |
+| `0x0041AD92` | `0x004F32A0` | Stores incoming ECX at `0x004F32A8` first |
+| `0x0041C6CC` | `0x004F32C8` | Direct enqueue |
+| `0x00435F78` | `0x004F3FB0` | Stores incoming ESI at `0x004F3FC0`; sets `0x004F3FB8=1` |
+| `0x00435FBE` | `0x004F3FB0` | Stores incoming ESI at `0x004F3FC4`; conditionally sets `0x004F3FC0=1`; sets `0x004F3FB8=0` |
+
+This establishes the owner identity for these 11 direct call sites: ECX is explicitly set to `0x004F3CA8` at each call. It also proves that the retail binary has multiple type-2 producer paths, including several stateful global payload objects.
+
+### Implication for the boot-probe state
+
+The previous 2M probe showed owner `0x004F3CA8` with `+0xC8=-1), `+0xD0=1), and `+0x144=0). The type-2 consumer branch at `0x00442E3A` was not reached in that probe. We can now state more precisely:
+
+- The retail executable has an explicit type-2 queue producer (`0x00443310`).
+- Its known direct callers enqueue type-2 records into the exact owner observed by the probe.
+- Those producer call sites were not shown as executed by the existing bounded probe trace.
+- Therefore the unresolved question is now producer reachability/lifecycle during the observed startup phase, not whether a type-2 producer exists.
+- Do not synthesize one or change queue behavior. Determine which payload producer should execute in the boot path and whether the relevant callback/object initialization has happened.
+
+### Revised next audit
+
+1. Identify the constructors/vtables and field initialization for payload objects at `0x004E5CE8`, `0x004E5DD0`, `0x004E5DE0`, `0x004E5DF0`, `0x004E5E08`, `0x004EDC58`, `0x004EDC48`, `0x004F32A0`, `0x004F32C8), and `0x004F3FB0`.
+2. Trace each caller's containing function and lifecycle trigger; distinguish startup registration from later UI/input/state transitions.
+3. Trace the type-2 consumer's virtual calls at `0x00442E3A)–`0x00442E95` and match their expected payload vtable methods against those objects.
+4. Add a bounded probe trace at `0x00443310` and the 11 call sites only if a fresh controlled probe is needed; log owner, payload, second argument, return address, pending count before/after, and consumer dispatch.
+5. Keep all runtime semantics unchanged until the retail lifecycle and expected startup producer are proven.
+
+No runtime source change, build, test, or new probe was performed in this audit. This finding corrects the previous “event type 2 origin unresolved” status. All existing branch rules remain in force: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force push; no CI before 2027-01-01; every commit message ends `[skip ci]`.
