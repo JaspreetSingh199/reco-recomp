@@ -11053,9 +11053,38 @@ impl GuestCallRegistry {
                 guest_message_pointer_write(io, message_pointer, &message)?;
                 crt.last_message_pos = (message.pt_x, message.pt_y);
                 crt.last_message_time = message.time;
-                Ok(ProviderReturn::U32(1))
+                // Win32 GetMessage returns zero for WM_QUIT, nonzero for all
+                // ordinary messages. The quit record is still removed and
+                // copied to the caller's MSG structure.
+                Ok(ProviderReturn::U32(u32::from(
+                    is_peek || message.message != 0x0012,
+                )))
             }
-            InternalProvider::UserTranslateMessage => Ok(ProviderReturn::U32(0)),
+            InternalProvider::UserTranslateMessage => {
+                let message_pointer = frame.arguments[0];
+                if message_pointer == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let (hwnd, message, wparam, lparam) =
+                    guest_message_read(io, message_pointer)?;
+                // This headless profile has no keyboard-layout/IME service.
+                // Translate the ASCII-compatible virtual-key subset only;
+                // non-printable keys and non-keydown messages are left alone.
+                if !matches!(message, 0x0100 | 0x0104) {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let character = match wparam {
+                    0x30..=0x39 | 0x41..=0x5a | 0x61..=0x7a => wparam,
+                    0x20 => 0x20,
+                    0x08 => 0x08,
+                    0x09 => 0x09,
+                    0x0d => 0x0d,
+                    0x1b => 0x1b,
+                    _ => return Ok(ProviderReturn::U32(0)),
+                };
+                push_guest_message(crt, hwnd, 0x0102, character, lparam);
+                Ok(ProviderReturn::U32(1))
+            },
             InternalProvider::UserDispatchMessageA => {
                 let message_pointer = frame.arguments[0];
                 if message_pointer == 0 {
