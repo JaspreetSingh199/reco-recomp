@@ -1713,3 +1713,22 @@ These commands have not been run by the assistant. If compilation fails, fix onl
 the shadow module/test wiring on this branch. Do not port the experimental code
 to `runtime/v0-bootstrap` until all checks pass and the user approves.
 See `runtime/discovery/SHADOW_HANDOFF.md`.
+
+
+### Validation repair update — 2026-12-25
+
+User's first shadow validation found formatting diffs and one focused test failure:
+`get_tick_count_uses_monotonic_runtime_clock_and_zero_arg_stdcall` passed a
+zero return address, which correctly triggers `InvalidReturnAddress`. The test
+now uses a non-zero synthetic return address and the reported formatting regions
+were corrected.
+
+Repair commits:
+- `60eb5b3592c83876c743efe7847b42bb49f0b4a0` — fix test frame and format tests.
+- `7b7525d342cc1363db2b5296cefa312801de0ee6` — format clock provider.
+- `b7930dee6c075be3b2f4e21dd895e604d19dd54e` — record evidence and boundary.
+
+Important: latest retail probe stopped at `USER32!MessageBoxExA` with
+`ProviderNotRegistered`. The shadow dispatch module is compiled only under
+`#[cfg(test)]`; it cannot fix the production probe. Keep production branch
+untouched until shadow tests pass and the provider behavior/ABI is reviewed.
