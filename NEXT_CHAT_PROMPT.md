@@ -1965,3 +1965,41 @@ They can synthesize zero return values and may drive semantically invalid guest
 paths. Record every bypass and correlate it with control-flow provenance. A
 later crash after a synthetic return is not automatically a CPU emulator bug;
 trace causality before changing the interpreter.
+
+
+### Fatal guest-fetch provenance instrumentation — 2026-12-25
+
+Latest source change on `work/discovery-shadow`:
+- Commit `83bfa8f82f2789847f2062df0d20af18a83ffd32` adds
+  `Cpu.last_completed_instruction_eip`.
+- On an unhandled instruction-step error, when
+  `RECOIL_DISCOVERY_MODE` is set, CPU logs
+  `DISCOVERY_FATAL_CONTROL_FLOW` with current EIP, previous completed
+  instruction EIP, up to 15 bytes from that instruction, EAX/ECX/EDX/EBP/ESP,
+  and original error.
+- Regression test
+  `records_last_completed_instruction_before_invalid_guest_fetch` executes a
+  relative JMP to 0x1000, verifies the previous instruction EIP is retained,
+  and verifies the following fetch still fails closed below the image base.
+- No low memory mapping, instruction skipping, or EIP repair was added.
+
+Handoff commit: `5a6db552c273ac032393e87a8bc10c8d4d4bea92`.
+
+This is diagnostic provenance, not the underlying crash repair. It does not
+yet identify RET versus indirect CALL/JMP or capture stack words/provider
+synthetic-return causality. Validation is pending; no test/build success should
+be claimed until the user runs it.
+
+Next commands (Fish, from repository root):
+```fish
+git switch work/discovery-shadow
+git pull --ff-only origin work/discovery-shadow
+cargo fmt --manifest-path runtime/Cargo.toml -- --check
+cargo test --manifest-path runtime/Cargo.toml records_last_completed_instruction_before_invalid_guest_fetch
+cargo test --manifest-path runtime/Cargo.toml
+cargo build --manifest-path runtime/Cargo.toml --release --features discovery-dispatch
+```
+If all pass, run `fish runtime/tools/recoil_level1_experiment.fish` and inspect
+the `DISCOVERY_FATAL_CONTROL_FLOW` line in the new evidence. Use that to
+identify the real invalid-target source before changing interpreter semantics.
+Keep the production branch isolated; no main, no CI, no destructive cleanup.
