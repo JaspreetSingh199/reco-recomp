@@ -35,6 +35,8 @@ or exit 1
 echo "RECOIL LEVEL 1 EXPERIMENT"
 echo "Dispatcher: dispatch_discovery.rs (Cargo feature: discovery-dispatch)"
 echo "CPU discovery bypass: RECOIL_DISCOVERY_MODE=1"
+echo "Provider-error continuation: RECOIL_DISCOVERY_CONTINUE_ON_PROVIDER_ERROR=1"
+echo "Continuation policy: synthesize zero only after provider errors; stop on CPU/guest fatal faults or probe safety limits."
 echo "Output: $OUT"
 echo "Started: "(date --iso-8601=seconds)
 echo "Sequence: Game -> Start (0x0068), then C1: Island Storm (0x9c55)"
@@ -113,6 +115,7 @@ begin
     cd "$RUNTIME"
     env \
         RECOIL_DISCOVERY_MODE=1 \
+        RECOIL_DISCOVERY_CONTINUE_ON_PROVIDER_ERROR=1 \
         RECOIL_API_TRACE=1 \
         RECOIL_EIP_TRACE=1 \
         RECOIL_MFC_TRACE=1 \
@@ -147,7 +150,7 @@ begin
     rg '^API ' "$OUT/04-level1-probe.log" | sed -E 's/ ret=.*//' | sort | uniq -c
     echo
     echo "Unimplemented import discovery (raw events):"
-    rg -n '^DISCOVERY_BYPASS ' "$OUT/04-level1-probe.log"
+    rg -n '^DISCOVERY_BYPASS |^DISCOVERY_PROVIDER_ERROR_BYPASS ' "$OUT/04-level1-probe.log"
     echo
     echo "Unimplemented import discovery (unique counts):"
     rg '^DISCOVERY_BYPASS ' "$OUT/04-level1-probe.log" | sed -E 's/ eip=.*//' | sort | uniq -c
