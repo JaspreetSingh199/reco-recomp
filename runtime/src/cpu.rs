@@ -30748,6 +30748,30 @@ mod tests {
     }
 
     #[test]
+    fn discovery_stack_snapshot_is_bounded_and_marks_unmapped_words() {
+        let mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.memory.write_u32(0x7fff_efec, 0x1234_5678).unwrap();
+        let snapshot = cpu.discovery_stack_snapshot();
+        assert!(snapshot.contains("-1@0x7fffefec=0x12345678"));
+        assert!(snapshot.contains("-4@0x7fffefe0=<unmapped>"));
+        assert!(snapshot.contains("+3@0x7fffeffc=<unmapped>"));
+    }
+
+    #[test]
+    fn failed_guest_exception_delivery_preserves_original_fault_and_fails_closed() {
+        // UD2 raises #UD. The default empty IDT cannot deliver it, so delivery
+        // raises #GP, escalates to #DF, and ultimately reports a triple fault.
+        let code = [0x0f, 0x0b];
+        let mut mapped = image(&code);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let error = cpu.step(&mut mapped).unwrap_err();
+        assert!(error.contains("triple fault while delivering #DF"));
+        assert!(error.contains("prior fault"));
+        assert!(cpu.pending_guest_fault.is_none());
+    }
+
+    #[test]
     fn decoder_enforces_fifteen_byte_limit_through_displacement_and_immediate() {
         // Ten prefixes + opcode + ModR/M + disp32 = 16 bytes. The
         // displacement fetch itself must raise #UD rather than overrun.
