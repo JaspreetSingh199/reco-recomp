@@ -1397,6 +1397,8 @@ struct Cpu {
     last_completed_instruction_eip: Option<u32>,
     tsc: u64,
     pub instructions_executed: usize,
+    write_watch: Option<u32>,
+    write_watch_count: u8,
     #[cfg(feature = "discovery-dispatch")]
     threads: guest_threads::ThreadScheduler,
 }
@@ -1452,6 +1454,10 @@ impl Cpu {
             last_completed_instruction_eip: None,
             tsc: 0,
             instructions_executed: 0,
+            write_watch: std::env::var("RECOIL_WATCH_WRITE")
+                .ok()
+                .and_then(|value| u32::from_str_radix(value.trim_start_matches("0x"), 16).ok()),
+            write_watch_count: 0,
             #[cfg(feature = "discovery-dispatch")]
             threads: guest_threads::ThreadScheduler::default(),
         })
@@ -4972,6 +4978,25 @@ impl Cpu {
         }
         // All page translations and backing ranges across every region have
         // succeeded. Only now commit the first byte.
+        if let Some(watch) = self.write_watch.filter(|_| self.write_watch_count < 16) {
+            for &(address, data) in regions {
+                if address <= watch.saturating_add(3)
+                    && u64::from(address) + data.len() as u64 > u64::from(watch)
+                {
+                    let offset = watch.saturating_sub(address) as usize;
+                    let bytes = &data[offset..data.len().min(offset + 8)];
+                    eprintln!(
+                        "GUEST_WRITE_WATCH target={watch:#010x} eip={:#010x} address={address:#010x} length={} bytes={bytes:02x?} eax={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} esp={:#010x}",
+                        self.state.eip, data.len(), self.state.eax, self.state.ecx,
+                        self.state.edx, self.state.esi, self.state.edi, self.state.esp
+                    );
+                    self.write_watch_count += 1;
+                    if self.write_watch_count == 16 {
+                        break;
+                    }
+                }
+            }
+        }
         for (physical, region_index, offset, length, guest_memory) in chunks {
             let data = regions[region_index].1;
             if guest_memory {
@@ -6428,21 +6453,22 @@ impl Cpu {
                             let x = self.fpu.get(0)?;
                             self.fpu.set(0, (2.0_f64).powf(x) - 1.0)?;
                         }
-                        0xf1 => {
-                            let y = self.fpu.get(0)?;
-                            let x = self.fpu.get(1)?;
-                            self.fpu.set(1, y * x.log2())?;
+                        0xf1 | 0xf9 => {
+                            let x = self.fpu.get(0)?;
+                            let y = self.fpu.get(1)?;
+                            let logarithm = if modrm_byte == 0xf1 {
+                                x.log2()
+                            } else {
+                                x.ln_1p() * std::f64::consts::LOG2_E
+                            };
+                            self.fpu.set(1, y * logarithm)?;
                             self.fpu.pop()?;
                         }
-                        0xf2 | 0xf3 => {
+                        0xf3 => {
                             let x = self.fpu.get(0)?;
-                            let (sin, cos) = x.sin_cos();
-                            if modrm_byte == 0xf2 {
-                                self.fpu.set(0, sin / cos)?;
-                                self.fpu.push(1.0)?;
-                            } else {
-                                self.fpu.set(0, sin.atan2(cos))?;
-                            }
+                            let y = self.fpu.get(1)?;
+                            self.fpu.set(1, y.atan2(x))?;
+                            self.fpu.pop()?;
                         }
                         0xf4 => {
                             let x = self.fpu.get(0)?;
@@ -6473,16 +6499,31 @@ impl Cpu {
                             self.fpu.top = (self.fpu.top + 1) & 7;
                             self.fpu.update_top();
                         }
-                        0xf9 => {
-                            let x = self.fpu.get(0)?;
-                            let y = self.fpu.get(1)?;
-                            self.fpu.set(1, y * (1.0 + x).ln())?;
-                            self.fpu.pop()?;
-                        }
                         0xfa => self.fpu.set(0, self.fpu.get(0)?.sqrt())?,
                         0xfc => self.fpu.set(0, self.fpu.get(0)?.round_ties_even())?,
-                        0xfe => self.fpu.set(0, self.fpu.get(0)?.sin())?,
-                        0xff => self.fpu.set(0, self.fpu.get(0)?.cos())?,
+                        0xf2 | 0xfb | 0xfe | 0xff => {
+                            const C2: u16 = 1 << 10;
+                            const TRIG_LIMIT: f64 = 9_223_372_036_854_775_808.0; // 2^63
+                            let angle = self.fpu.get(0)?;
+                            if angle.is_finite() && angle.abs() >= TRIG_LIMIT {
+                                self.fpu.status_word |= C2;
+                            } else {
+                                match modrm_byte {
+                                    0xf2 => {
+                                        self.fpu.push(1.0)?;
+                                        self.fpu.set(1, angle.tan())?;
+                                    }
+                                    0xfb => {
+                                        let (sin, cos) = angle.sin_cos();
+                                        self.fpu.push(cos)?;
+                                        self.fpu.set(1, sin)?;
+                                    }
+                                    0xfe => self.fpu.set(0, angle.sin())?,
+                                    _ => self.fpu.set(0, angle.cos())?,
+                                }
+                                self.fpu.status_word &= !C2;
+                            }
+                        }
                         _ => {
                             return Err(format!(
                                 "unsupported x87 D9 modrm {modrm_byte:#04x} at {start:#010x}"
@@ -7297,7 +7338,9 @@ impl Cpu {
             }
             Err(error) => {
                 let Some(mut fault) = self.pending_guest_fault.take() else {
-                    if std::env::var_os("RECOIL_DISCOVERY_MODE").is_some() {
+                    if std::env::var_os("RECOIL_FAULT_TRACE").is_some()
+                        || std::env::var_os("RECOIL_DISCOVERY_MODE").is_some()
+                    {
                         let previous = self.last_completed_instruction_eip;
                         let bytes = previous
                             .and_then(|address| mapped.read_executable_va(address, 15).ok())
@@ -7329,7 +7372,9 @@ impl Cpu {
                 self.interrupt_shadow = 0;
                 let fault_eip = self.state.eip;
                 let original_fault = fault;
-                if std::env::var_os("RECOIL_DISCOVERY_MODE").is_some() {
+                if std::env::var_os("RECOIL_FAULT_TRACE").is_some()
+                    || std::env::var_os("RECOIL_DISCOVERY_MODE").is_some()
+                {
                     let previous = self.last_completed_instruction_eip;
                     let bytes = previous
                         .and_then(|address| mapped.read_executable_va(address, 15).ok())
@@ -7371,7 +7416,9 @@ impl Cpu {
                         Ok(()) => return Ok(None),
                         Err(delivery) => {
                             let second_fault = self.pending_guest_fault.take();
-                            if std::env::var_os("RECOIL_DISCOVERY_MODE").is_some() {
+                            if std::env::var_os("RECOIL_FAULT_TRACE").is_some()
+                                || std::env::var_os("RECOIL_DISCOVERY_MODE").is_some()
+                            {
                                 eprintln!(
                                     "DISCOVERY_EXCEPTION_DELIVERY_FAILURE original_fault={:?} original_vector={:#04x} faulting_eip={:#010x} attempted_vector={:#04x} delivery_fault={:?} delivery_error={} prior_delivery_error={}",
                                     original_fault,
@@ -22014,6 +22061,46 @@ mod tests {
             cpu.fpu.status_word & ((1 << 8) | (1 << 10) | (1 << 14)),
             1 << 8
         );
+    }
+
+    #[test]
+    fn x87_two_operand_transcendentals_replace_st1_and_pop_st0() {
+        for (opcode, y, x, expected) in [
+            (0xf3, 1.0, -1.0, 3.0 * std::f64::consts::FRAC_PI_4),
+            (0xf1, 3.0, 4.0, 6.0),
+            (0xf9, 3.0, 0.5, 3.0 * 1.5f64.log2()),
+        ] {
+            let mut mapped = image(&[0xd9, opcode]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            cpu.fpu.push(19.0).unwrap();
+            cpu.fpu.push(y).unwrap();
+            cpu.fpu.push(x).unwrap();
+            cpu.run(&mut mapped, 1).unwrap();
+            assert_eq!(cpu.fpu.depth, 2);
+            assert!((cpu.fpu.get(0).unwrap() - expected).abs() < 1e-14);
+            assert_eq!(cpu.fpu.get(1).unwrap(), 19.0);
+        }
+    }
+
+    #[test]
+    fn x87_fsincos_pushes_cosine_above_sine_and_respects_range() {
+        let mut mapped = image(&[0xd9, 0xfb, 0xd9, 0xfb]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let angle = 0.75f64;
+        cpu.fpu.push(angle).unwrap();
+        cpu.fpu.status_word |= 1 << 10;
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.fpu.depth, 2);
+        assert!((cpu.fpu.get(0).unwrap() - angle.cos()).abs() < 1e-15);
+        assert!((cpu.fpu.get(1).unwrap() - angle.sin()).abs() < 1e-15);
+        assert_eq!(cpu.fpu.status_word & (1 << 10), 0);
+
+        let outside = 2.0f64.powi(63);
+        cpu.fpu.set(0, outside).unwrap();
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.fpu.depth, 2);
+        assert_eq!(cpu.fpu.get(0).unwrap(), outside);
+        assert_ne!(cpu.fpu.status_word & (1 << 10), 0);
     }
 
     #[test]

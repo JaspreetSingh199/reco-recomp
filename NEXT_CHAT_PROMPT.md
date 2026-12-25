@@ -4,7 +4,7 @@ Date: 2026-12-25
 Repository: `JaspreetSingh199/reco-recomp`
 Branch: `work/discovery-shadow` (isolated discovery branch; based on `runtime/v0-bootstrap`)
 
-**Current continuation:** The strict Game → Start route reached Mission 1 loading and enemy creation. Read the final section for the replay and latest verified boundary.
+**Current continuation:** The strict Game → Start route reached Mission 1 player creation. Read the final section for the current DirectDraw failure and the shadow handoff for the replay.
 
 ## LATEST RETAIL BOOT-PROBE CHECKPOINT — 2026-12-25 12:25 IST
 
@@ -2307,3 +2307,11 @@ mission's map, textures and animation archives, and reached enemy creation by
 the 280M instruction limit. The primary still showed the loading screen. Use
 the documented replay with a larger budget to verify the loading callback
 returns and the first mission frame renders.
+
+## Mission 1 reached player creation
+
+The corrected x87 stack behavior let the retail loader create the player and
+find mission objectives. The loader worker exited normally. The next failure
+was a corrupted DirectDraw interface during a blit, before a playfield was
+captured. Evidence is in `/tmp/recoil-m1-x87-stack-1`. See the final shadow
+handoff section for the failure address, optional write watch and validation.

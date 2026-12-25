@@ -773,3 +773,26 @@ The retail log reached enemy creation before the 280M budget expired. The
 captured primary still shows the campaign loading screen. For longer reruns
 of the same route, set `RECOIL_LAUNCH_TRACE=0` to omit instruction and manager
 traces while retaining file and input diagnostics.
+
+## x87 fixes carry Mission 1 past player creation
+
+A 900M probe first stopped at 315,688,944 instructions on retail `FSINCOS`
+(`0x0047405d`). After implementing its two-result stack behavior, the next
+probe reached HUD and player creation and found an x87 stack overflow at
+`0x00474892`. Retail disassembly shows pairs of operands around `FPATAN` at
+`0x00474d3b` and `0x00474d5a`. The old handler neither read the second
+operand nor popped the stack. The x87 batch corrects that behavior and the
+related two-operand logarithm instructions. All 36 focused x87 tests passed.
+
+`/tmp/recoil-m1-x87-stack-1` reached objective lookup and the loading worker
+exited normally. At 649,637,813 instructions a surface `Blt` vtable read at
+`0x004a6b0a` used `0x08c408c4` from the destination interface
+`0x60bf9ec0`. The value resembles pixels and the interface is adjacent to
+a surface allocation. The primary still showed the Campaign 1 loading art.
+The guest also logged several `asin` domain errors. Their cause and relation
+to the invalid interface are unverified.
+
+The strict launcher enables fault provenance independently of discovery
+bypasses. To trace the interface's writer, use the same replay with
+`RECOIL_WATCH_WRITE=0x60bf9ec0`. This caps the trace at 16 overlapping writes
+to the watched word and records the executing instruction and value.
