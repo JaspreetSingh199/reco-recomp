@@ -1732,3 +1732,40 @@ Important: latest retail probe stopped at `USER32!MessageBoxExA` with
 `ProviderNotRegistered`. The shadow dispatch module is compiled only under
 `#[cfg(test)]`; it cannot fix the production probe. Keep production branch
 untouched until shadow tests pass and the provider behavior/ABI is reviewed.
+
+
+### Additional known startup-loop gaps implemented on shadow — 2026-12-25
+
+Following the user's request to implement the remaining concrete gaps already
+identified in the earlier message-loop audit, `work/discovery-shadow` now has:
+- `GetMessageA` returns zero when it removes `WM_QUIT`, while still writing the
+  MSG structure. Ordinary messages and `PeekMessageA` retain nonzero success.
+- `TranslateMessage` translates a conservative ASCII-compatible subset of
+  `WM_KEYDOWN`/`WM_SYSKEYDOWN` to queued `WM_CHAR` messages instead of always
+  returning zero. Unsupported keys and messages remain untranslated.
+- New tests cover WM_QUIT return/removal and WM_CHAR queueing.
+- Corrected the rustfmt layout for the GetTickCount/timeGetTime shared clock arm.
+
+Commits:
+- `5bd5334ed3edca82980c1a60d28730e00c5903af`
+- `6aed6c389becc3ada60b6ab6ef08bed699d3a47b`
+- `12ba540d6b2dc6a1d6f6a628e3da8d029a370ef3`
+- `f898b36b0fb62203202be962d0d84e57736b0503` — handoff update.
+
+Important remaining architectural/evidence boundaries:
+- Blocking GetMessage/WaitMessage requires a persistent runtime session plus a
+  host event source/wakeup contract; do not fake messages or busy-loop.
+- Real DirectInput state requires a host input backend/lifecycle bridge.
+- Direct3D/D3D6/GPU backend is absent, but the retail trace has not yet proven
+  that this game path calls Direct3D. Trace actual graphics calls before designing
+  an API surface.
+- DirectDraw colour-key/ROP/flag gaps remain evidence-driven tasks; do not accept
+  unknown flags blindly.
+- Production MessageBoxExA integration remains separate; shadow module is test-only.
+
+Validation status: prior user output showed 90 shadow tests and 729 full tests
+passing, but rustfmt failed. The new changes above have not yet been locally
+validated. Run rustfmt check, focused `dispatch_discovery::tests::get_message_returns_zero_for_wm_quit_and_removes_the_record`,
+focused `dispatch_discovery::tests::translate_message_posts_ascii_wm_char_for_keydown`,
+the discovery test group, then the full runtime suite. Review any failure before
+the next retail probe. Keep production `runtime/v0-bootstrap` unchanged.
