@@ -19542,7 +19542,7 @@ mod tests {
     }
 
     #[test]
-    fn absent_data_and_stack_segments_raise_distinct_typed_faults {
+    fn absent_data_and_stack_segments_raise_distinct_typed_faults() {
         let mut data_image = image(&[0x8e, 0xd8]); // mov ds, ax
         let mut data_cpu = Cpu::new(&data_image, 0x7fff_f000).unwrap();
         data_cpu.gdtr = DescriptorTableRegister { base: 0x7fff_ec00, limit: 0x1f };
@@ -19635,7 +19635,7 @@ mod tests {
     }
 
     #[test]
-    fn exception_gate_entry_pushes_error_code_after_return_frame {
+    fn exception_gate_entry_pushes_error_code_after_return_frame() {
         let mut mapped = image(&[0x90, 0x90, 0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
         cpu.idtr = DescriptorTableRegister { base: 0x7fff_ed00, limit: 13 * 8 + 7 };
