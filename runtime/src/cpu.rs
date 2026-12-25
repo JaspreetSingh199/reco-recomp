@@ -13818,36 +13818,6 @@ pub fn probe_file(
             Err(error) => println!("Retail data [{address:#010x}] unavailable: {error}"),
         }
     }
-    match stop_result {
-        Ok(StopReason::StepLimit) => {
-            println!("Stop: instruction budget exhausted ({max_steps}).")
-        }
-        Ok(StopReason::MessageQueueEmpty) => {
-            println!("Stop: guest message queue empty; returned at an idle message-pump boundary.")
-        }
-        Ok(StopReason::WaitMessageIdle) => {
-            println!(
-                "Stop: WaitMessage reached; headless runtime has no asynchronous event source."
-            )
-        }
-        Ok(StopReason::UnsupportedOpcode { address, opcode }) => println!(
-            "Stop: unsupported opcode {opcode:#04x} at {address:#010x} ({}); guest state preserved.",
-            describe_instruction(&mapped, address)
-        ),
-        Ok(StopReason::GuestCallReturned) => {
-            println!("Stop: unexpected guest-call return boundary in main execution.");
-        }
-        Ok(StopReason::Halted) => {
-            println!("Stop: guest executed HLT; execution is halted until an external interrupt.");
-        }
-        Err(error) => {
-            println!("Stop: error: {error}");
-            println!(
-                "Boundary: state captured at failure before mutation of the failing instruction."
-            );
-            return Err(error);
-        }
-    }
     println!(
         "DirectDraw state: mode {}x{}x{} surfaces={} primary={:#x} palettes={}",
         crt.ddraw.display_width,
@@ -13962,6 +13932,36 @@ pub fn probe_file(
         }
     } else {
         println!("Framebuffer: no primary surface");
+    }
+    match stop_result {
+        Ok(StopReason::StepLimit) => {
+            println!("Stop: instruction budget exhausted ({max_steps}).")
+        }
+        Ok(StopReason::MessageQueueEmpty) => {
+            println!("Stop: guest message queue empty; returned at an idle message-pump boundary.")
+        }
+        Ok(StopReason::WaitMessageIdle) => {
+            println!(
+                "Stop: WaitMessage reached; headless runtime has no asynchronous event source."
+            )
+        }
+        Ok(StopReason::UnsupportedOpcode { address, opcode }) => println!(
+            "Stop: unsupported opcode {opcode:#04x} at {address:#010x} ({}); guest state preserved.",
+            describe_instruction(&mapped, address)
+        ),
+        Ok(StopReason::GuestCallReturned) => {
+            println!("Stop: unexpected guest-call return boundary in main execution.");
+        }
+        Ok(StopReason::Halted) => {
+            println!("Stop: guest executed HLT; execution is halted until an external interrupt.");
+        }
+        Err(error) => {
+            println!("Stop: error: {error}");
+            println!(
+                "Boundary: state captured at failure before mutation of the failing instruction."
+            );
+            return Err(error);
+        }
     }
     println!("Boundary: executable-section fetch, guest stack RAM, initial TEB/FS:[0], exact IAT identity, registered CRT call/data providers, generic 32-bit ModRM addressing, _initterm callbacks, FF 15 CALL and FF 25 thunk-JMP dispatch; remaining imports and full SEH/API coverage are not implemented.");
     Ok(())
