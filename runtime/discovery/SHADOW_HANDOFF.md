@@ -456,3 +456,64 @@ The runner reports `AVI_STREAM_OPEN_UNAVAILABLE` for `zipperlogo.avi` and `intro
 6. Inspect framebuffer and prove actual Level 1 rendering/interaction before claiming boot success.
 
 Use `NEXT_CHAT_PROMPT.md` as the concise continuation entry point. Keep all work on `work/discovery-shadow`; never touch `main`, no reset/rebase/force push, no CI before 2027-01-01, and every commit message must end `[skip ci]`.
+
+
+## DirectDraw framebuffer capture on fatal probe exit — 2026-12-25
+
+### Finding
+
+The 2026-12-25 19:00 experiment did create and operate DirectDraw surfaces before failing. The supplied trace includes:
+
+- \`SetDisplayMode(640, 480, 16)\`.
+- Several \`CreateSurface\` calls and surface Lock/Unlock calls.
+- Multiple \`IDirectDrawSurface::Blt\` calls (provider method index 5).
+- \`MENU_LOAD\`, \`MENU_SET\`, and \`MENU_DRAW\` records for the Recoil window/menu.
+- The primary-surface identity and pixel buffer are held in \`crt.ddraw\`.
+
+The missing \`recoil-frame.ppm\` was caused by a probe control-flow bug, not evidence that no surface existed: the boot-probe function matched \`stop_result\` and returned immediately on \`Err(error)\` before reaching its existing DirectDraw state/framebuffer dump. The experiment correctly set \`RECOIL_FRAMEBUFFER_OUT\`, but the fatal \`0x000d90de\` exit bypassed the writer.
+
+The log therefore supports actual guest graphics-surface operations and menu construction/drawing. It does **not** yet prove that the primary surface contains a complete visible menu, that pixels were presented to a host window, or that Level 1 rendered.
+
+### Capture fix
+
+Commit \`55703e19fc25875155e8fd37931e21d9b42c8d4d\` moves stop-result reporting/early error return until after the existing DirectDraw surface diagnostics and primary-surface PPM dump. The guest execution path, DirectDraw implementation, memory permissions, and error result are unchanged. On a fatal guest stop, the probe should now still:
+- report DirectDraw mode/surface/primary metadata;
+- attempt a checked read of the primary pixel buffer;
+- convert the supported surface format to P6 PPM;
+- write to \`RECOIL_FRAMEBUFFER_OUT\` (or the existing default path);
+- then report and return the original probe error.
+
+This is a capture-order correction, not a rendering fix and not a Level 1 boot milestone. It has **not yet been compiled or run locally**.
+
+### Next validation
+
+From the repository root, use Fish:
+
+\`\`\`fish
+git switch work/discovery-shadow
+git pull --ff-only origin work/discovery-shadow
+git status --short --branch
+cargo test --manifest-path runtime/Cargo.toml --all-targets
+cargo build --manifest-path runtime/Cargo.toml --release --features discovery-dispatch
+fish runtime/tools/recoil_level1_experiment.fish
+\`\`\`
+
+The experiment runner already exports \`RECOIL_FRAMEBUFFER_OUT="$OUT/recoil-frame.ppm"\`. After the run, inspect the exact new evidence directory printed by the script:
+
+\`\`\`fish
+set evidence ~/recoil-level1-experiment-<new-timestamp>
+ls -lh $evidence/recoil-frame.ppm
+file $evidence/recoil-frame.ppm
+xdg-open $evidence/recoil-frame.ppm
+grep -nE 'DirectDraw state:|DirectDraw surface|Framebuffer:|Stop:' $evidence/04-level1-probe.log
+\`\`\`
+
+Replace the timestamp placeholder with the actual directory name. Preserve the full evidence directory. If the capture reports no primary surface or a read failure, inspect the surface state and guest-memory address; do not fabricate pixels. If the PPM is written, inspect it before claiming a visible menu. The known duplicate-video-initialisation failure and secondary unbound registry IAT call remain unresolved.
+
+### Current status / guardrails
+
+- Current branch: \`work/discovery-shadow\`.
+- Source capture-order fix: \`55703e19fc25875155e8fd37931e21d9b42c8d4d\`.
+- Validation of that commit: pending; do not claim tests/build/probe passed.
+- No source changes to DirectDraw semantics or production \`dispatch.rs\` were made in this capture fix.
+- Never touch \`main\`; preserve all untracked evidence; no reset/rebase/force push; no CI before 2027-01-01; every commit message ends \`[skip ci]\`.
