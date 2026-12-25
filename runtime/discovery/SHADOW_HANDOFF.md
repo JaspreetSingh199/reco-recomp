@@ -281,3 +281,43 @@ Commits:
 
 Validation has not yet been run after these changes. Run the script's full
 validation/build/probe sequence before interpreting any retail trace.
+
+
+## Latest crash and next repair loop — 2026-12-25
+
+User's latest retail experiment evidence directory:
+`/home/jaspreets/recoil-level1-experiment-20261225-180233`.
+
+The probe advanced beyond the earlier `GetTickCount` stop and reached 674,575
+instructions, then exited with status 1:
+`guest address 0x000d90de is below image base`.
+Final registers in the supplied output: EIP `0x000d90de`, EAX
+`0x7fffeca8`, ESP `0x7fffec54`, EBP `0x7fffecb4`.
+
+The last API activity included `UnregisterClassA`, `InterlockedDecrement`,
+critical-section and TLS operations. This suggests a possible cleanup path but
+does not prove normal MFC teardown. The run does not prove gameplay or a
+rendered Level 1 scene.
+
+### Required next repair
+
+The supplied log does not identify the control-transfer instruction that
+generated `0x000d90de`. Add bounded control-transfer provenance to the CPU
+interpreter before changing guest mappings or synthesizing a target:
+previous EIP, instruction bytes, transfer kind, target, pre/post ESP, bounded
+stack snapshot and key registers. Capture only on rejected/out-of-range control
+flow. If available, correlate with the most recent synthetic provider return.
+
+Then repair the actual source of the invalid target and add a regression test.
+Do not map low addresses executable or blindly skip the fault. Keep unresolved
+import ABI/stack cleanup fail-closed.
+
+### Handoff
+
+The canonical next-chat instructions were updated in commit
+`086e33887461dd6a3104873c7bc6f0ed3f6860fa`. That update records the observed
+failure, what remains unknown, the diagnostic implementation task, validation
+requirements, and the repeat-until-fatal-changes workflow.
+
+This handoff append itself does not claim any source repair or post-change
+validation. No new CPU source change has yet been committed for this crash.
