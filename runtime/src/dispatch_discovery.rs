@@ -11063,8 +11063,7 @@ impl GuestCallRegistry {
                 if message_pointer == 0 {
                     return Ok(ProviderReturn::U32(0));
                 }
-                let (hwnd, message, wparam, lparam) =
-                    guest_message_read(io, message_pointer)?;
+                let (hwnd, message, wparam, lparam) = guest_message_read(io, message_pointer)?;
                 // This headless profile has no keyboard-layout/IME service.
                 // Translate the ASCII-compatible virtual-key subset only;
                 // non-printable keys and non-keydown messages are left alone.
@@ -11082,7 +11081,7 @@ impl GuestCallRegistry {
                 };
                 push_guest_message(crt, hwnd, 0x0102, character, lparam);
                 Ok(ProviderReturn::U32(1))
-            },
+            }
             InternalProvider::UserDispatchMessageA => {
                 let message_pointer = frame.arguments[0];
                 if message_pointer == 0 {
@@ -13549,8 +13548,7 @@ mod tests {
     fn get_message_returns_zero_for_wm_quit_and_removes_the_record() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_user32(&mut registry).unwrap();
-        let identity =
-            ImportIdentity::new("USER32.dll", ImportSymbol::Name("GetMessageA".into()));
+        let identity = ImportIdentity::new("USER32.dll", ImportSymbol::Name("GetMessageA".into()));
         let target = registry.target_address(&identity).unwrap();
         let mut crt = CrtState::default();
         crt.message_queue.push_back(GuestMessage {
@@ -13609,8 +13607,15 @@ mod tests {
             .unwrap();
         assert_eq!(result, ProviderReturn::U32(1));
         let message = crt.message_queue.front().unwrap();
-        assert_eq!((message.hwnd, message.message, message.wparam, message.lparam),
-            (0x7000, 0x0102, 0x0041, 0x001e_0001));
+        assert_eq!(
+            (
+                message.hwnd,
+                message.message,
+                message.wparam,
+                message.lparam
+            ),
+            (0x7000, 0x0102, 0x0041, 0x001e_0001)
+        );
     }
 
     #[test]
