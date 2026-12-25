@@ -81,3 +81,25 @@ and must not be treated as a successful API implementation.
 - Preserve user changes; no reset, rebase, or force push.
 - No CI before 2027-01-01.
 - Commit messages end with `[skip ci]`.
+
+
+## User validation result and repair — 2026-12-25
+
+The first local validation attempt reported:
+- `cargo fmt --check` failed on three formatting regions in the shadow file.
+- The shadow-focused tests compiled; 89 passed and the GetTickCount invocation test
+  failed with `InvalidReturnAddress` because its synthetic call frame used a zero
+  return address. Production dispatch correctly rejects that invalid frame.
+- The subsequent full-suite output was not a clean pass and must not be described
+  as one.
+
+Repairs committed:
+- `60eb5b3592c83876c743efe7847b42bb49f0b4a0` gives the test a non-zero synthetic
+  return address and formats the affected assertions/frame.
+- `7b7525d342cc1363db2b5296cefa312801de0ee6` formats the elapsed-clock return arm.
+
+Re-run formatting, focused tests, then full tests. The retail probe's
+`MessageBoxExA` failure is separate: the latest probe used the production runtime
+and reports `ProviderNotRegistered`. The shadow provider file is test-only and
+does not affect the release probe. Do not claim the probe is fixed by these
+shadow test repairs; production integration remains a separate reviewed step.
