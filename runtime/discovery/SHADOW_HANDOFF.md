@@ -743,3 +743,33 @@ Start click and a successful open of retail `zbd\m1\zrdr.zbd`. This 48M
 instruction run ended at `0x0048e4ea` with a black primary framebuffer.
 The release build and six focused test instances passed. Mission rendering
 and gameplay still need verification.
+
+## Campaign 1 map and mission initialization
+
+`/tmp/recoil-m1-load-1` reached the Campaign 1 map and accepted game screen
+`0x004f3eb0`. Its capture shows the retail map and start marker. At
+124,529,363 instructions, native MSVCRT stopped at `CreateThread`
+(`0x78017767`). Retail calls `_beginthread` at `0x00404214` for its
+`0x00404280` worker. The worker signals readiness and renders while the
+main thread loads mission content.
+
+The discovery runtime now schedules the real CRT thread entry on its own guest
+stack and TEB. It retains per-thread register, x87, TLS and callback state,
+honors suspended creation and resumption, and coordinates sleep and critical
+sections. The focused test exercises a suspended worker, lock contention,
+the guest callback and return to the creator.
+
+`/tmp/recoil-m1-thread-1` passed thread creation, opened `zbd\interp.zbd`,
+and stopped in CRT path conversion. `GetFullPathNameA` now resolves guest
+DOS paths and supplies the required length and file-part pointer. The follow-up
+`/tmp/recoil-m1-fullpath-1` advanced to mission script processing and stopped
+at the CRT's `CreateDirectoryA` call at instruction 126,371,048. The two path
+test instances, thread test, and default runtime `cargo check` passed.
+
+`/tmp/recoil-m1-directory-1` passed directory handling. The existing retail
+`zbd` and `zbd\m1` directories correctly returned `ERROR_ALREADY_EXISTS`.
+Retail opened `gamez.zbd`, `texture6.zbd`, `maps\m1.zmap` and `anim.zbd`.
+The retail log reached enemy creation before the 280M budget expired. The
+captured primary still shows the campaign loading screen. For longer reruns
+of the same route, set `RECOIL_LAUNCH_TRACE=0` to omit instruction and manager
+traces while retaining file and input diagnostics.

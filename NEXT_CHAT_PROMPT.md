@@ -4,7 +4,7 @@ Date: 2026-12-25
 Repository: `JaspreetSingh199/reco-recomp`
 Branch: `work/discovery-shadow` (isolated discovery branch; based on `runtime/v0-bootstrap`)
 
-**Current continuation:** The strict Game → Start route reached New Game and opened the first Mission 1 archive. Read the final section for the replay and the latest verified boundary.
+**Current continuation:** The strict Game → Start route reached Mission 1 loading and enemy creation. Read the final section for the replay and latest verified boundary.
 
 ## LATEST RETAIL BOOT-PROBE CHECKPOINT — 2026-12-25 12:25 IST
 
@@ -2292,3 +2292,18 @@ isolates guest writes in each launch evidence directory by default. The
 `zbd\m1\zrdr.zbd` before the budget expired. Its framebuffer was black.
 See the final section of `runtime/discovery/SHADOW_HANDOFF.md` for the exact
 replay and evidence. Release build and six focused test instances passed.
+
+## Campaign 1 map and mission initialization verified
+
+The replay renders the Campaign 1 map and enters its game screen initializer.
+The discovery runtime now executes the CRT's worker on a separate guest stack
+and TEB and provides full-path resolution. The traces in
+`/tmp/recoil-m1-thread-1` and `/tmp/recoil-m1-fullpath-1` show the mission loading
+its interpreter archive and resolving mission scripts. See the final section
+of `runtime/discovery/SHADOW_HANDOFF.md` for the exact boundaries and replay.
+
+`/tmp/recoil-m1-directory-1` passed directory handling, opened the retail
+mission's map, textures and animation archives, and reached enemy creation by
+the 280M instruction limit. The primary still showed the loading screen. Use
+the documented replay with a larger budget to verify the loading callback
+returns and the first mission frame renders.

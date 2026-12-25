@@ -22,6 +22,10 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::{fs, path::Path};
 
+#[cfg(feature = "discovery-dispatch")]
+#[path = "guest_threads.rs"]
+mod guest_threads;
+
 const STACK_SIZE: usize = 0x1_0000;
 const STACK_TOP_SLACK: usize = 0x1000;
 const LOW_MEMORY_BASE: u32 = 0;
@@ -1393,6 +1397,8 @@ struct Cpu {
     last_completed_instruction_eip: Option<u32>,
     tsc: u64,
     pub instructions_executed: usize,
+    #[cfg(feature = "discovery-dispatch")]
+    threads: guest_threads::ThreadScheduler,
 }
 
 impl Cpu {
@@ -1446,6 +1452,8 @@ impl Cpu {
             last_completed_instruction_eip: None,
             tsc: 0,
             instructions_executed: 0,
+            #[cfg(feature = "discovery-dispatch")]
+            threads: guest_threads::ThreadScheduler::default(),
         })
     }
 
@@ -6183,6 +6191,8 @@ impl Cpu {
             ProviderReturn::U32(value) => self.state.eax = value,
             ProviderReturn::GuestCallSequence { .. } => unreachable!(),
             ProviderReturn::WindowCreation(_) => unreachable!(),
+            #[cfg(feature = "discovery-dispatch")]
+            ProviderReturn::Thread(action) => self.execute_thread_api(mapped, crt, action)?,
         }
         if cleanup_bytes != 0 {
             let cleanup =
@@ -11396,6 +11406,10 @@ impl Cpu {
         let mut initial_animation_controller_before = 0u32;
         let mut last_com_create_hresult = 0u32;
         for _ in 0..max_steps {
+            #[cfg(feature = "discovery-dispatch")]
+            if self.schedule_threads(crt)? {
+                return Ok(StopReason::Halted);
+            }
             if stop_at_eip == Some(self.state.eip) {
                 return Ok(StopReason::GuestCallReturned);
             }
@@ -14725,6 +14739,96 @@ mod tests {
         let signed_error = cpu.step_inner_unchecked(&mut mapped, None).unwrap_err();
         assert!(signed_error.contains("signed divide overflow"));
         assert_eq!(cpu.state.eip, 0x0040_1003);
+    }
+
+    #[cfg(feature = "discovery-dispatch")]
+    #[test]
+    fn guest_thread_runs_callback_with_its_own_teb_and_resumes_creator() {
+        use crate::dispatch::ThreadAction;
+
+        let mut mapped = image(&[
+            0xeb, 0xfe, // main thread: jmp $
+            0x8b, 0x44, 0x24, 0x04, // mov eax, [esp+4]
+            0xa3, 0x00, 0x10, 0, 0, // mov [0x1000], eax
+            0x64, 0xa1, 0, 0, 0, 0, // mov eax, fs:[0]
+            0xa3, 0x04, 0x10, 0, 0, // mov [0x1004], eax
+            0xc2, 0x04, 0, // ret 4
+        ]);
+        let entry = mapped.entrypoint_va;
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let mut crt = CrtState::default();
+        let lock = 0x1010;
+        cpu.execute_thread_api(
+            &mut mapped,
+            &mut crt,
+            ThreadAction::EnterCriticalSection(lock),
+        )
+        .unwrap();
+        cpu.execute_thread_api(
+            &mut mapped,
+            &mut crt,
+            ThreadAction::Create {
+                stack_size: 0,
+                entry: entry + 2,
+                parameter: 0x1234,
+                suspended: true,
+                id_out: 0x1008,
+            },
+        )
+        .unwrap();
+        let handle = cpu.state.eax;
+        assert_eq!(cpu.read_guest_u32(0x1008).unwrap(), 2);
+        assert!(!cpu.schedule_threads(&mut crt).unwrap());
+        assert_eq!(crt.thread_id, 1);
+        cpu.execute_thread_api(&mut mapped, &mut crt, ThreadAction::Resume(handle))
+            .unwrap();
+        assert_eq!(cpu.state.eax, 1);
+        assert!(!cpu.schedule_threads(&mut crt).unwrap());
+        assert_eq!(crt.thread_id, 2);
+        assert_ne!(cpu.state.fs_base, TEB_BASE);
+
+        cpu.execute_thread_api(
+            &mut mapped,
+            &mut crt,
+            ThreadAction::EnterCriticalSection(lock),
+        )
+        .unwrap();
+        assert!(!cpu.schedule_threads(&mut crt).unwrap());
+        assert_eq!(crt.thread_id, 1);
+        cpu.execute_thread_api(
+            &mut mapped,
+            &mut crt,
+            ThreadAction::LeaveCriticalSection(lock),
+        )
+        .unwrap();
+        cpu.execute_thread_api(&mut mapped, &mut crt, ThreadAction::Sleep(0))
+            .unwrap();
+        assert!(!cpu.schedule_threads(&mut crt).unwrap());
+        assert_eq!(crt.thread_id, 2);
+        cpu.execute_thread_api(
+            &mut mapped,
+            &mut crt,
+            ThreadAction::LeaveCriticalSection(lock),
+        )
+        .unwrap();
+
+        assert_eq!(
+            cpu.run_with_dispatch_until(
+                &mut mapped,
+                100,
+                &GuestCallRegistry::new(),
+                &BTreeMap::new(),
+                &mut crt,
+                Some(entry),
+            )
+            .unwrap(),
+            StopReason::GuestCallReturned
+        );
+        assert_eq!(cpu.read_guest_u32(0x1000).unwrap(), 0x1234);
+        assert_eq!(cpu.read_guest_u32(0x1004).unwrap(), u32::MAX);
+        assert_eq!(cpu.state.fs_base, TEB_BASE);
+        assert_eq!(cpu.state.eax, 1);
+        assert_eq!(crt.thread_id, 1);
     }
 
     #[test]

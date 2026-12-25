@@ -137,6 +137,9 @@ pub enum InternalProvider {
     KernelGetProcessVersion,
     KernelGetCurrentProcessId,
     KernelGetCurrentThreadId,
+    KernelCreateThread,
+    KernelResumeThread,
+    KernelExitThread,
     KernelGetCurrentProcess,
     KernelGetCurrentThread,
     KernelLstrlenA,
@@ -147,6 +150,7 @@ pub enum InternalProvider {
     KernelGetModuleFileNameA,
     KernelGetSystemDirectoryA,
     KernelGetCurrentDirectoryA,
+    KernelGetFullPathNameA,
     KernelGetCommandLineA,
     KernelGetCommandLineW,
     KernelGetTimeZoneInformation,
@@ -181,6 +185,7 @@ pub enum InternalProvider {
     KernelSetThreadPriority,
     KernelGlobalMemoryStatus,
     KernelCreateFileA,
+    KernelCreateDirectoryA,
     KernelReadFile,
     KernelWriteFile,
     KernelCloseHandle,
@@ -629,6 +634,9 @@ pub struct CrtState {
     pub fp_control_word: u32,
     /// Main-thread dynamic TLS slots. None means the index is free.
     pub tls_slots: Vec<Option<u32>>,
+    pub thread_id: u32,
+    pub thread_handles: BTreeMap<u32, u32>,
+    pub thread_tls: BTreeMap<(u32, usize), u32>,
     /// Synthetic KERNEL32 heap handles and the guest pointers allocated from each heap.
     pub heaps: BTreeMap<u32, GuestHeap>,
     pub next_heap_handle: u32,
@@ -778,6 +786,9 @@ impl Default for CrtState {
             user_math_error_handler: None,
             fp_control_word: 0x0009_001f,
             tls_slots: Vec::new(),
+            thread_id: 1,
+            thread_handles: BTreeMap::new(),
+            thread_tls: BTreeMap::new(),
             heaps: BTreeMap::new(),
             next_heap_handle: 0x7400_0000,
             virtual_allocations: BTreeMap::new(),
@@ -888,6 +899,24 @@ pub enum ProviderReturn {
         final_eax: Option<u32>,
     },
     WindowCreation(WindowCreation),
+    Thread(ThreadAction),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThreadAction {
+    Create {
+        stack_size: u32,
+        entry: u32,
+        parameter: u32,
+        suspended: bool,
+        id_out: u32,
+    },
+    Resume(u32),
+    Exit(u32),
+    Sleep(u32),
+    EnterCriticalSection(u32),
+    LeaveCriticalSection(u32),
+    DeleteCriticalSection(u32),
 }
 
 fn standard_handle_index(identifier: u32) -> Option<usize> {
@@ -1318,6 +1347,10 @@ fn parse_menu_level(
 }
 
 fn read_guest_string_raw(io: &dyn GuestIo, address: u32) -> Result<String, DispatchError> {
+    Ok(String::from_utf8_lossy(&read_guest_c_string_bytes(io, address)?).into_owned())
+}
+
+fn read_guest_c_string_bytes(io: &dyn GuestIo, address: u32) -> Result<Vec<u8>, DispatchError> {
     let mut bytes = Vec::new();
     let mut cursor = address;
     loop {
@@ -1333,7 +1366,7 @@ fn read_guest_string_raw(io: &dyn GuestIo, address: u32) -> Result<String, Dispa
             return Err(DispatchError::GuestIo("guest string too long".into()));
         }
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(bytes)
 }
 
 fn utf16_units_to_scalars(units: &[u16]) -> Vec<Option<u32>> {
@@ -1518,6 +1551,87 @@ fn encode_scalar_to_ansi(scalar: u32, code_page: u32) -> Option<Vec<u8>> {
     }
 }
 
+fn full_guest_path(path: &[u8], directory: &[u8]) -> Option<Vec<u8>> {
+    let mut path = path.to_vec();
+    for byte in &mut path {
+        if *byte == b'/' {
+            *byte = b'\\';
+        }
+    }
+    if path.is_empty() {
+        return None;
+    }
+    let drive = |bytes: &[u8]| {
+        (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+            .then(|| bytes[0].to_ascii_uppercase())
+    };
+    let current_drive = drive(directory)?;
+    let mut full;
+    let mut tail = path.as_slice();
+    if let Some(unc) = tail.strip_prefix(b"\\\\") {
+        let mut components = unc.splitn(3, |&byte| byte == b'\\');
+        let server = components.next()?;
+        let share = components.next()?;
+        if server.is_empty() || share.is_empty() || matches!(server, b"?" | b".") {
+            return None;
+        }
+        full = b"\\\\".to_vec();
+        full.extend_from_slice(server);
+        full.push(b'\\');
+        full.extend_from_slice(share);
+        full.push(b'\\');
+        tail = components.next().unwrap_or_default();
+    } else {
+        let explicit_drive = drive(tail);
+        let selected_drive = explicit_drive.unwrap_or(current_drive);
+        if explicit_drive.is_some() {
+            tail = &tail[2..];
+        }
+        full = vec![selected_drive, b':', b'\\'];
+        if !tail.starts_with(b"\\") && selected_drive == current_drive {
+            full.extend(directory.get(3..).unwrap_or_default().iter().map(|&byte| {
+                if byte == b'/' {
+                    b'\\'
+                } else {
+                    byte
+                }
+            }));
+            if !full.ends_with(b"\\") {
+                full.push(b'\\');
+            }
+        }
+    }
+    let root_end = if full.starts_with(b"\\\\") {
+        full.len()
+    } else {
+        3
+    };
+    for component in tail.split(|&byte| byte == b'\\') {
+        match component {
+            b"" | b"." => {}
+            b".." => {
+                if full.len() > root_end {
+                    full.truncate(full.len() - usize::from(full.ends_with(b"\\")));
+                    let separator = full.iter().rposition(|&byte| byte == b'\\')?;
+                    full.truncate((separator + 1).max(root_end));
+                }
+            }
+            name => {
+                if !full.ends_with(b"\\") {
+                    full.push(b'\\');
+                }
+                full.extend_from_slice(name);
+            }
+        }
+    }
+    if path.ends_with(b"\\") && !full.ends_with(b"\\") {
+        full.push(b'\\');
+    } else if !path.ends_with(b"\\") && full.len() > root_end && full.ends_with(b"\\") {
+        full.pop();
+    }
+    Some(full)
+}
+
 fn guest_relative_path(path: &str) -> Option<PathBuf> {
     let normalized = path.replace('\\', "/");
     let stripped = if let Some(index) = normalized.find(':') {
@@ -1602,6 +1716,18 @@ fn map_guest_path(path: &str) -> Option<PathBuf> {
         &root,
         &guest_relative_path(path)?,
     ))
+}
+
+fn create_guest_directory(path: &Path) -> Result<(), u32> {
+    use std::io::ErrorKind;
+    std::fs::create_dir(path).map_err(|error| match error.kind() {
+        ErrorKind::AlreadyExists => 183,
+        ErrorKind::NotFound | ErrorKind::NotADirectory => 3,
+        ErrorKind::PermissionDenied => 5,
+        ErrorKind::InvalidInput => 123,
+        ErrorKind::StorageFull => 112,
+        _ => 31,
+    })
 }
 
 fn open_guest_path(
@@ -5684,15 +5810,23 @@ impl GuestCallRegistry {
             }
             InternalProvider::KernelTlsGetValue => {
                 let index = frame.arguments[0] as usize;
-                let value = crt.tls_slots.get(index).and_then(|slot| *slot).unwrap_or(0);
-                Ok(ProviderReturn::U32(value))
+                let value = if crt.thread_id == 1 {
+                    crt.tls_slots.get(index).and_then(|slot| *slot)
+                } else {
+                    crt.thread_tls.get(&(crt.thread_id, index)).copied()
+                };
+                Ok(ProviderReturn::U32(value.unwrap_or(0)))
             }
             InternalProvider::KernelTlsSetValue => {
                 let index = frame.arguments[0] as usize;
                 let value = frame.arguments[1];
                 match crt.tls_slots.get_mut(index) {
                     Some(slot @ Some(_)) => {
-                        *slot = Some(value);
+                        if crt.thread_id == 1 {
+                            *slot = Some(value);
+                        } else {
+                            crt.thread_tls.insert((crt.thread_id, index), value);
+                        }
                         Ok(ProviderReturn::U32(1))
                     }
                     _ => Ok(ProviderReturn::U32(0)),
@@ -5703,6 +5837,7 @@ impl GuestCallRegistry {
                 match crt.tls_slots.get_mut(index) {
                     Some(slot) if slot.is_some() => {
                         *slot = None;
+                        crt.thread_tls.retain(|&(_, slot), _| slot != index);
                         Ok(ProviderReturn::U32(1))
                     }
                     _ => Ok(ProviderReturn::U32(0)),
@@ -5740,7 +5875,16 @@ impl GuestCallRegistry {
                     });
                 }
                 io.read_u32(pointer).map_err(DispatchError::GuestIo)?;
-                Ok(ProviderReturn::Void)
+                let action = match registration.implementation {
+                    InternalProvider::KernelEnterCriticalSection => {
+                        ThreadAction::EnterCriticalSection(pointer)
+                    }
+                    InternalProvider::KernelLeaveCriticalSection => {
+                        ThreadAction::LeaveCriticalSection(pointer)
+                    }
+                    _ => ThreadAction::DeleteCriticalSection(pointer),
+                };
+                Ok(ProviderReturn::Thread(action))
             }
             InternalProvider::KernelHeapCreate => {
                 let handle = crt.next_heap_handle;
@@ -6716,8 +6860,33 @@ impl GuestCallRegistry {
                     0
                 }))
             }
-            InternalProvider::KernelGetCurrentProcessId
-            | InternalProvider::KernelGetCurrentThreadId => Ok(ProviderReturn::U32(1)),
+            InternalProvider::KernelGetCurrentProcessId => Ok(ProviderReturn::U32(1)),
+            InternalProvider::KernelGetCurrentThreadId => Ok(ProviderReturn::U32(crt.thread_id)),
+            InternalProvider::KernelCreateThread => {
+                let [security, stack_size, entry, parameter, flags, id_out] = frame
+                    .arguments
+                    .as_slice()
+                    .try_into()
+                    .expect("CreateThread ABI");
+                if security != 0 || flags & !4 != 0 {
+                    return Err(DispatchError::GuestIo(format!(
+                        "unsupported CreateThread security={security:#x} flags={flags:#x}"
+                    )));
+                }
+                Ok(ProviderReturn::Thread(ThreadAction::Create {
+                    stack_size,
+                    entry,
+                    parameter,
+                    suspended: flags & 4 != 0,
+                    id_out,
+                }))
+            }
+            InternalProvider::KernelResumeThread => Ok(ProviderReturn::Thread(
+                ThreadAction::Resume(frame.arguments[0]),
+            )),
+            InternalProvider::KernelExitThread => Ok(ProviderReturn::Thread(ThreadAction::Exit(
+                frame.arguments[0],
+            ))),
             InternalProvider::KernelGetCurrentProcess => Ok(ProviderReturn::U32(u32::MAX)),
             InternalProvider::KernelGetCurrentThread => Ok(ProviderReturn::U32(u32::MAX - 1)),
             InternalProvider::GdiGetStockObject => {
@@ -7067,6 +7236,54 @@ impl GuestCallRegistry {
                 )
                 .map_err(DispatchError::GuestIo)?;
                 Ok(ProviderReturn::U32(directory.len() as u32))
+            }
+            InternalProvider::KernelGetFullPathNameA => {
+                let [input, capacity, output, file_part] = frame
+                    .arguments
+                    .as_slice()
+                    .try_into()
+                    .expect("GetFullPathNameA ABI");
+                if input == 0 {
+                    crt.last_error = 87;
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let path = read_guest_c_string_bytes(io, input)?;
+                let directory = current_guest_directory(crt);
+                let Some(mut full) = full_guest_path(&path, directory.as_bytes()) else {
+                    crt.last_error = 123;
+                    return Ok(ProviderReturn::U32(0));
+                };
+                let len = full.len() as u32;
+                if capacity <= len {
+                    return Ok(ProviderReturn::U32(len + 1));
+                }
+                if output == 0 {
+                    crt.last_error = 87;
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let part = if full.ends_with(b"\\") {
+                    0
+                } else {
+                    let offset = full.iter().rposition(|&byte| byte == b'\\').unwrap() + 1;
+                    output.checked_add(offset as u32).ok_or_else(|| {
+                        DispatchError::GuestIo("full path file-part pointer overflow".into())
+                    })?
+                };
+                if std::env::var_os("RECOIL_FILE_TRACE").is_some() {
+                    eprintln!(
+                        "KERNEL_FULL_PATH input={:?} full={:?}",
+                        String::from_utf8_lossy(&path),
+                        String::from_utf8_lossy(&full)
+                    );
+                }
+                full.push(0);
+                io.write_bytes(output, &full)
+                    .map_err(DispatchError::GuestIo)?;
+                if file_part != 0 {
+                    io.write_u32(file_part, part)
+                        .map_err(DispatchError::GuestIo)?;
+                }
+                Ok(ProviderReturn::U32(len))
             }
             InternalProvider::KernelGetCommandLineA => {
                 Ok(ProviderReturn::U32(CRT_CMDLINE_GUEST_ADDRESS))
@@ -9151,7 +9368,9 @@ impl GuestCallRegistry {
                     .map_err(DispatchError::GuestIo)?;
                 Ok(ProviderReturn::U32(old))
             }
-            InternalProvider::KernelSleep => Ok(ProviderReturn::Void),
+            InternalProvider::KernelSleep => Ok(ProviderReturn::Thread(ThreadAction::Sleep(
+                frame.arguments[0],
+            ))),
             InternalProvider::KernelIsBadPtr => Ok(ProviderReturn::U32(0)),
             InternalProvider::KernelDisableThreadLibraryCalls => Ok(ProviderReturn::U32(1)),
             InternalProvider::CrtStrtok => {
@@ -11343,6 +11562,38 @@ impl GuestCallRegistry {
                 }
                 Ok(ProviderReturn::Void)
             }
+            InternalProvider::KernelCreateDirectoryA => {
+                let path_pointer = frame.arguments[0];
+                if path_pointer == 0 {
+                    crt.last_error = 123;
+                    return Ok(ProviderReturn::U32(0));
+                }
+                if frame.arguments[1] != 0 {
+                    return Err(DispatchError::GuestIo(
+                        "CreateDirectoryA security attributes are unsupported".into(),
+                    ));
+                }
+                let path = read_guest_string_raw(io, path_pointer)?;
+                let Some(host_path) = (!path.is_empty()).then(|| map_guest_path(&path)).flatten()
+                else {
+                    crt.last_error = 123;
+                    return Ok(ProviderReturn::U32(0));
+                };
+                let result = if guest_file_attributes(&path, crt.asset_root.as_deref()) != u32::MAX
+                {
+                    Err(183)
+                } else {
+                    create_guest_directory(&host_path)
+                };
+                if std::env::var_os("RECOIL_FILE_TRACE").is_some() {
+                    eprintln!("KERNEL_CREATE_DIRECTORY path={path:?} result={result:?}");
+                }
+                if let Err(code) = result {
+                    crt.last_error = code;
+                    return Ok(ProviderReturn::U32(0));
+                }
+                Ok(ProviderReturn::U32(1))
+            }
             InternalProvider::KernelCreateFileA => {
                 let path_pointer = frame.arguments[0];
                 let desired = frame.arguments[1];
@@ -11452,6 +11703,9 @@ impl GuestCallRegistry {
             }
             InternalProvider::KernelCloseHandle => {
                 let handle = frame.arguments[0];
+                if crt.thread_handles.remove(&handle).is_some() {
+                    return Ok(ProviderReturn::U32(1));
+                }
                 if let Some(mut file) = crt.file_handles.remove(&handle) {
                     let _ = file.file.flush();
                     Ok(ProviderReturn::U32(1))
@@ -13457,6 +13711,24 @@ fn system_time_fields_to_unix(fields: &[u16; 8]) -> i64 {
 pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(), String> {
     let providers = [
         (
+            "CreateThread",
+            0x7ffe_09b4,
+            6,
+            InternalProvider::KernelCreateThread,
+        ),
+        (
+            "ResumeThread",
+            0x7ffe_09b8,
+            1,
+            InternalProvider::KernelResumeThread,
+        ),
+        (
+            "ExitThread",
+            0x7ffe_09bc,
+            1,
+            InternalProvider::KernelExitThread,
+        ),
+        (
             "TlsAlloc",
             0x7ffe_0020u32,
             0usize,
@@ -13811,6 +14083,12 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
             InternalProvider::KernelGetCurrentDirectoryA,
         ),
         (
+            "GetFullPathNameA",
+            0x7ffe_09c0u32,
+            4usize,
+            InternalProvider::KernelGetFullPathNameA,
+        ),
+        (
             "GetCommandLineA",
             0x7ffe_0158u32,
             0usize,
@@ -14001,6 +14279,12 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
             0x7ffe_039cu32,
             1usize,
             InternalProvider::KernelGlobalMemoryStatus,
+        ),
+        (
+            "CreateDirectoryA",
+            0x7ffe_09c4u32,
+            2usize,
+            InternalProvider::KernelCreateDirectoryA,
         ),
         (
             "CreateFileA",
@@ -15585,6 +15869,56 @@ mod tests {
             )
             .unwrap();
         assert_eq!(result, ProviderReturn::U32(20));
+    }
+
+    #[test]
+    fn get_full_path_name_a_reports_capacity_and_returns_file_part() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_kernel32(&mut registry).unwrap();
+        let identity = ImportIdentity::new(
+            "KERNEL32.dll",
+            ImportSymbol::Name("GetFullPathNameA".into()),
+        );
+        let target = registry.target_address(&identity).unwrap();
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x200],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        io.write_bytes(0x20, b"zbd/m1/../interp.zbd\0").unwrap();
+        let mut crt = CrtState::default();
+        let mut frame = GuestCallFrame {
+            return_address: 0x7801_db18,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![0x20, 0, 0x100, 0x40],
+        };
+        let expected = b"C:\\Recoil\\zbd\\interp.zbd\0";
+        assert_eq!(
+            registry
+                .invoke_with_io(&identity, target, &frame, &mut crt, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(expected.len() as u32)
+        );
+        assert_eq!(io.read_u32(0x100).unwrap(), 0);
+
+        frame.arguments[1] = expected.len() as u32;
+        assert_eq!(
+            registry
+                .invoke_with_io(&identity, target, &frame, &mut crt, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(expected.len() as u32 - 1)
+        );
+        assert_eq!(io.read_bytes(0x100, expected.len()).unwrap(), expected);
+        assert_eq!(io.read_u32(0x40).unwrap(), 0x100 + 14);
+        assert_eq!(
+            full_guest_path(b"D:foo", b"C:\\Recoil"),
+            Some(b"D:\\foo".to_vec())
+        );
+        assert_eq!(
+            full_guest_path(b"\\..\\zbd", b"C:\\Recoil"),
+            Some(b"C:\\zbd".to_vec())
+        );
     }
 
     #[test]

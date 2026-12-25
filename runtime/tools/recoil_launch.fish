@@ -15,6 +15,11 @@ set -q RECOIL_LAUNCH_OUT; and set OUT "$RECOIL_LAUNCH_OUT"
 set -q RECOIL_LAUNCH_STEPS; and set STEPS "$RECOIL_LAUNCH_STEPS"
 set -q RECOIL_LAUNCH_TIMEOUT; and set WALL "$RECOIL_LAUNCH_TIMEOUT"
 
+set -l trace_env RECOIL_EIP_TRACE=1 RECOIL_MFC_TRACE=1 RECOIL_MANAGER_TRACE=1
+if set -q RECOIL_LAUNCH_TRACE; and test "$RECOIL_LAUNCH_TRACE" = 0
+    set trace_env
+end
+
 # Start through the retail Game menu unless a command experiment was supplied.
 set -l command_env
 if not set -q RECOIL_INJECT_COMMAND_SEQUENCE; and not set -q RECOIL_INJECT_COMMAND
@@ -72,10 +77,9 @@ echo "Evidence: $OUT"
 begin
     cd "$RUNTIME"
     env -u RECOIL_DISCOVERY_MODE -u RECOIL_DISCOVERY_CONTINUE_ON_PROVIDER_ERROR \
+        -u RECOIL_EIP_TRACE -u RECOIL_MFC_TRACE -u RECOIL_MANAGER_TRACE \
         RECOIL_RUNTIME_FS="$guest_fs" \
-        RECOIL_EIP_TRACE=1 \
-        RECOIL_MFC_TRACE=1 \
-        RECOIL_MANAGER_TRACE=1 \
+        $trace_env \
         RECOIL_AVI_TRACE=1 \
         RECOIL_DINPUT_TRACE=1 \
         RECOIL_MENU_TRACE=1 \
