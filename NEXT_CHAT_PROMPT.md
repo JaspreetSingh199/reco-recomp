@@ -1806,3 +1806,44 @@ Only after those pass should the user run `fish runtime/tools/recoil_level1_expe
 to verify the retail process advances beyond the earlier MessageBoxExA provider
 failure. The probe's discovery bypass inventory remains diagnostic; do not
 confuse bypassed imports with implemented providers.
+
+
+### First opt-in retail trial wiring — 2026-12-25
+
+The discovery dispatcher is now selectable in a normal release build on
+`work/discovery-shadow`:
+
+```fish
+cargo build --manifest-path runtime/Cargo.toml --release --features discovery-dispatch
+```
+
+Mechanism:
+- Added Cargo feature `discovery-dispatch`, disabled by default.
+- In `main.rs`, default builds bind `dispatch` to `dispatch.rs`; feature
+  builds bind `dispatch` to `dispatch_discovery.rs`.
+- This compile-time module alias preserves the existing CPU's `super::dispatch`
+  integration surface.
+- The retail experiment script now requires branch `work/discovery-shadow` and
+  builds/runs with `--features discovery-dispatch`.
+- `RECOIL_DISCOVERY_MODE=1` remains the separate CPU unresolved-import bypass;
+  it does not select the dispatcher.
+
+Commits:
+- `c4df4c6d` feature declaration.
+- `4a67d6db` feature-selected dispatch module.
+- `83bd430e` retail experiment script.
+- `3e41ea8f` shadow handoff.
+
+Run the experiment script from the shadow branch:
+```fish
+git switch work/discovery-shadow
+git pull --ff-only origin work/discovery-shadow
+fish runtime/tools/recoil_level1_experiment.fish
+```
+
+The script now does fmt, tests, release build with the discovery feature, then
+runs the retail probe with that same feature plus the CPU discovery bypass.
+Validation of this new wiring is pending. Preserve existing evidence directories.
+No main branch, no force push, no CI. Do not claim the retail executable used
+the shadow dispatcher until the probe log's preflight/build metadata and
+execution evidence confirm it.
