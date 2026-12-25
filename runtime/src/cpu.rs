@@ -7292,7 +7292,12 @@ impl Cpu {
                         let bytes = previous
                             .and_then(|address| mapped.read_executable_va(address, 15).ok())
                             .map(|bytes| {
-                                bytes.iter().take(15).map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join(" ")
+                                bytes
+                                    .iter()
+                                    .take(15)
+                                    .map(|byte| format!("{byte:02x}"))
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
                             })
                             .unwrap_or_else(|| "<unavailable>".into());
                         eprintln!(
@@ -7318,7 +7323,14 @@ impl Cpu {
                     let previous = self.last_completed_instruction_eip;
                     let bytes = previous
                         .and_then(|address| mapped.read_executable_va(address, 15).ok())
-                        .map(|bytes| bytes.iter().take(15).map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join(" "))
+                        .map(|bytes| {
+                            bytes
+                                .iter()
+                                .take(15)
+                                .map(|byte| format!("{byte:02x}"))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
                         .unwrap_or_else(|| "<unavailable>".into());
                     eprintln!(
                         "DISCOVERY_GUEST_FAULT original_fault={:?} vector={:#04x} error_code={:?} faulting_eip={:#010x} previous_instruction_eip={} previous_instruction_bytes=[{}] stack_words=[{}] eax={:#010x} ecx={:#010x} edx={:#010x} ebp={:#010x} esp={:#010x} initial_error={}",
@@ -30732,14 +30744,15 @@ mod tests {
 
     #[test]
     fn records_last_completed_instruction_before_invalid_guest_fetch() {
-        // JMP rel32 from 0x00401000 to 0x00001000. The branch itself is
-        // valid to decode; the following fetch must fail closed.
-        let code = [0xe9, 0xfb, 0xff, 0xbf, 0xff];
+        // JMP rel32 from 0x00401000 to 0x000d90de (outside both low RAM and
+        // the image mapping). The branch itself is valid to decode; the
+        // following fetch must fail closed.
+        let code = [0xe9, 0xd9, 0x80, 0xcd, 0xff];
         let mut mapped = image(&code);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
 
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-        assert_eq!(cpu.state.eip, 0x0000_1000);
+        assert_eq!(cpu.state.eip, 0x000d_90de);
         assert_eq!(cpu.last_completed_instruction_eip, Some(0x0040_1000));
 
         let error = cpu.step(&mut mapped).unwrap_err();
@@ -30751,9 +30764,9 @@ mod tests {
     fn discovery_stack_snapshot_is_bounded_and_marks_unmapped_words() {
         let mapped = image(&[0x90]);
         let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-        cpu.memory.write_u32(0x7fff_efec, 0x1234_5678).unwrap();
+        cpu.memory.write_u32(0x7fff_effc, 0x1234_5678).unwrap();
         let snapshot = cpu.discovery_stack_snapshot();
-        assert!(snapshot.contains("-1@0x7fffefec=0x12345678"));
+        assert!(snapshot.contains("-1@0x7fffeffc=0x12345678"));
         cpu.state.esp = u32::MAX - 7;
         let overflow_snapshot = cpu.discovery_stack_snapshot();
         assert!(overflow_snapshot.contains("+2:<address-overflow>"));
