@@ -6050,19 +6050,27 @@ impl Cpu {
             arguments,
         };
         let discovery_mode = std::env::var_os("RECOIL_DISCOVERY_MODE").is_some();
+        let continue_on_provider_error =
+            std::env::var_os("RECOIL_DISCOVERY_CONTINUE_ON_PROVIDER_ERROR").is_some();
         let result = if registration.implementation == InternalProvider::UnimplementedTrap
             && discovery_mode
         {
-            // Unresolved imports are registered with an explicitly synthetic
-            // zero-argument cdecl trap. Only that known frame can be bypassed:
-            // never guess stack cleanup for an unknown ABI.
+            // The import registry currently gives unresolved imports a
+            // synthetic zero-argument cdecl trap. Keep that ABI explicit:
+            // do not invent stdcall cleanup for an unknown function.
             if argument_count != 0 || callee_pops_arguments {
                 return Err(format!(
                     "discovery cannot safely bypass {identity_owned:?} at {start:#010x}: unsupported trap ABI {registration:?}"
                 ));
             }
+            let raw_stack_words: Vec<u32> = (0..8)
+                .filter_map(|index| {
+                    let address = argument_base.checked_add(index * 4)?;
+                    self.read_mem(mapped, address, 4).ok()
+                })
+                .collect();
             eprintln!(
-                "DISCOVERY_BYPASS module={} symbol={:?} eip={:#010x} args={:?} convention=cdecl argc=0 synthetic_return=0",
+                "DISCOVERY_BYPASS module={} symbol={:?} eip={:#010x} args={:?} raw_stack_words={raw_stack_words:?} convention=cdecl argc=0 synthetic_return=0",
                 identity_owned.module,
                 identity_owned.symbol,
                 start,
@@ -6074,13 +6082,24 @@ impl Cpu {
                 cpu: RefCell::new(self),
                 mapped: RefCell::new(mapped),
             };
-            registry
-                .invoke_with_io(&identity_owned, target, &frame, crt, &mut io)
-                .map_err(|e: DispatchError| {
-                    format!(
-                        "provider invocation at {start:#010x} failed for {identity_owned:?}: {e:?}"
-                    )
-                })?
+            match registry.invoke_with_io(&identity_owned, target, &frame, crt, &mut io) {
+                Ok(value) => value,
+                Err(error) if discovery_mode && continue_on_provider_error => {
+                    eprintln!(
+                        "DISCOVERY_PROVIDER_ERROR_BYPASS module={} symbol={:?} eip={:#010x} args={:?} convention={registration:?} error={error:?} synthetic_return=0",
+                        identity_owned.module,
+                        identity_owned.symbol,
+                        start,
+                        frame.arguments
+                    );
+                    ProviderReturn::U32(0)
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "provider invocation at {start:#010x} failed for {identity_owned:?}: {error:?}"
+                    ));
+                }
+            }
         };
         // For a tail-jump thunk the return address was already popped above.
         // Do not pop it a second time: cdecl leaves arguments for the caller,
