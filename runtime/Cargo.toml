@@ -5,5 +5,9 @@ edition = "2021"
 description = "From-scratch Rust bootstrap and PE32 inspector for Recoil"
 license = "MIT"
 
+[features]
+default = []
+discovery-dispatch = []
+
 [dependencies]
 iced-x86 = "1.17.0"
