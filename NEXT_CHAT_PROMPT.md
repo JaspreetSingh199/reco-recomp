@@ -1606,3 +1606,30 @@ The previously flagged `task_state_write_preflights_all_pages_before_mutating_fi
 Fresh user-supplied validation log `Pasted text(20261225-072909).txt` records both `task_state_write_preflights_all_pages_before_mutating_first_page` and `task_state16_write_preflights_all_pages_before_mutating_first_page` as passing. The same full runtime suite reports **638 passed, 0 failed**. The task-switch-focused run reports **19 passed, 0 failed**; the release build completed successfully (32 compiler warnings). These are user-run results from the supplied logs, not commands run by this assistant. No test expectation was weakened.
 
 No production source change was needed in this pass: the preflight implementation and both regressions are already present and green at the current branch. Keep the older failure note as historical context, but do not list it as an outstanding defect. Do not infer that all task switching is fully validated beyond the covered suite.
+
+
+## Experimental Level 1 route added — 2026-12-25
+
+The branch now contains a dedicated local experiment script:
+`runtime/tools/recoil_level1_experiment.fish`.
+
+It uses the existing opt-in guest WM_COMMAND queue harness to drive:
+1. Game → Start: command `0x0068`, retail handler `0x00430740`.
+2. C1: Island Storm: command `0x9c55`, retail handler `0x00431270`, gated until screen object `0x004f3e70` is the active top screen and the manager event queue has drained.
+
+The second command is not sent early. Both commands travel through the guest message queue and registered WndProc; no handler is called directly and no screen-manager globals are forced. The probe uses guest path `C:\\Recoil\\Recoil.exe`, enables EIP/MFC/manager/AVI traces, saves a framebuffer, and is bounded to 100M instructions / 45 minutes. The script runs cargo test and release build first and stops if either fails.
+
+Commits:
+- `2fb5599a4030e25a704e40143c3c82937ac3827c` — add gated retail Level 1 experiment script.
+- `19970e8a5335cace8cc478177f5186dc24ae4a16` — document route, evidence requirements and limits.
+
+**Not yet executed locally.** This is a test harness/route experiment, not a completed interactive menu or proof of gameplay. The target path is retail Single Player → C1: Island Storm → campaign/game screen → Level 1. Validate actual transitions and framebuffer from the uploaded run before claiming mission boot. If the game-screen callback is reached but the scene does not render, use the trace to identify the next missing API/resource; do not fake AVI success or force manager state.
+
+Run:
+```fish
+cd ~/Desktop/HW/reco-recomp
+git pull --ff-only origin runtime/v0-bootstrap
+fish runtime/tools/recoil_level1_experiment.fish
+```
+
+Upload the full `~/recoil-level1-experiment-<timestamp>/` directory. Continue only on `runtime/v0-bootstrap`; never touch `main`; preserve local changes; no reset/rebase/force push; no CI before 2027-01-01; every commit message must end `[skip ci]`.
