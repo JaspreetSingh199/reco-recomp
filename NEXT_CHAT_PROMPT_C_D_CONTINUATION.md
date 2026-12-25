@@ -2864,3 +2864,36 @@ Do not conflate these gaps with the type-2 retail registration queue previously 
 4. Only implement behavior demonstrated to be needed by retail call sites; do not synthesize messages as a substitute for real queue semantics.
 
 No runtime source changes or validation results are claimed. Preserve all branch constraints: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force push; no CI before 2027-01-01; all commit messages end in `[skip ci]`.
+
+## Message-pump test-coverage and contract audit — 2026-12-25 (follow-up)
+
+Follow-up read-only pass against branch HEAD `627465e99bb4b0dbdcd6589aaf2dcba14b5852cc`, current `runtime/src/dispatch.rs`.
+
+### Existing coverage found
+
+There are already tests around adjacent UI setup and synthetic-message policy:
+- `initial_synthetic_messages_target_visible_top_level_menu_window`
+- `startup_message_target_waits_for_top_level_instead_of_child_only`
+- `startup_messages_are_not_consumed_before_any_window_exists`
+- `startup_messages_include_process_and_nonclient_activation_before_focus`
+- `recoil_run_message_loop_imports_have_explicit_providers`
+
+These validate startup message seeding and provider registration, but they do not directly exercise the `UserPeekMessageA`, `UserGetMessageA`, `UserTranslateMessage`, or `UserDispatchMessageA` provider branches. The scheduled-command tests also inspect the queue helper directly rather than the Win32 provider contract.
+
+### Concrete contract defects / questions to isolate
+
+1. **WM_QUIT return:** the shared Peek/Get provider currently returns `U32(1)` for every dequeued message, including WM_QUIT (message `0x0012`). Win32 GetMessage must return zero for WM_QUIT. This is a concrete implementation mismatch, although the captured splash probe has not shown that WM_QUIT is posted or consumed.
+2. **GetMessage empty queue:** it returns a `GuestIo` error when no matching message is queued. A faithful implementation needs a wait/event model or an explicitly documented headless limitation; simply returning zero would falsely signal WM_QUIT. Do not silently change this until the runtime's scheduling/blocking model is understood.
+3. **Filter semantics:** the current shared selection predicate applies the HWND filter and message range uniformly. Add tests for thread messages (HWND zero), HWND filters, and message-range filtering, including the WM_QUIT special case, before changing it.
+4. **TranslateMessage:** still returns zero without producing WM_CHAR/WM_SYSCHAR. Test only the supported keydown cases and modifier/scan-code behaviour before implementing.
+5. **DispatchMessage:** it resolves a registered HWND procedure and forwards the four MSG fields in a guest call sequence. Add a direct test proving argument order, invalid HWND behaviour, and no accidental host/synthetic procedure invocation.
+
+### Recommended implementation order
+
+- First, add provider-level tests using the existing `GuestCallRegistry`, `GuestCallFrame`, `CrtState`, and `DdrawTestIo` test infrastructure. Test PeekMessage PM_NOREMOVE/PM_REMOVE, filters, and queue preservation.
+- Add WM_QUIT tests separately for PeekMessage and GetMessage; encode the documented return values without conflating them with empty-queue blocking.
+- Add dispatch argument forwarding tests.
+- Keep TranslateMessage as an explicit known gap until a minimal, correct keyboard translation model is specified.
+- Do not implement blocking GetMessage by spinning or by inventing events. First inspect the CPU/runtime yield or wait boundary and decide how guest waits should be represented.
+
+No implementation changes, builds, tests, or probes were made in this audit. This is a source/test-coverage review only; no claim is made that the observed retail polling is caused by these gaps. Preserve branch and CI constraints.
