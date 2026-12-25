@@ -34,10 +34,11 @@ retail executable yet.
 
 ## Important limitations / validation status
 
-- The shadow file has not been added to the runtime module graph. It is a source
-  workspace copy, not an executable change.
-- The copied file has not been run through rustfmt, compiled, or tested. The
-  tests are authored but not validated.
+- The shadow file is included from `runtime/src/main.rs` behind `#[cfg(test)]`
+  and an explicit `#[path]` attribute. This makes it compile as an isolated test
+  module while keeping it out of normal/release executable builds.
+- The copied file has not been run through rustfmt, compiled, or tested in this
+  environment. The tests are authored but not validated.
 - The zero-argument GetTickCount test checks monotonicity, not deterministic
   fixed values. The clock naturally advances with elapsed runtime time.
 - MessageBoxExA currently uses the same noninteractive diagnostic behaviour as
@@ -51,11 +52,20 @@ retail executable yet.
 From the shadow branch, after reviewing the file:
 
 1. Run `cargo fmt --manifest-path runtime/Cargo.toml -- --check`.
-2. Compile the shadow module in an isolated test target or temporary harness.
-   Do not add it to the production runtime module graph just to validate it.
-3. Run the two focused provider tests and the provider-address disjointness test.
-4. Review the diff against production `dispatch.rs`.
-5. Only then decide whether to port the changes into production dispatch.
+2. Run `cargo test --manifest-path runtime/Cargo.toml dispatch_discovery::tests::get_tick_count_uses_monotonic_runtime_clock_and_zero_arg_stdcall`.
+3. Run `cargo test --manifest-path runtime/Cargo.toml dispatch_discovery::tests::message_box_ex_a_has_five_argument_stdcall_registration`.
+4. Run `cargo test --manifest-path runtime/Cargo.toml dispatch_discovery::tests::bootstrap_provider_registries_have_disjoint_addresses`.
+5. Run the full `cargo test --manifest-path runtime/Cargo.toml` suite.
+6. Review the diff against production `dispatch.rs`.
+7. Only then decide whether to port the changes into production dispatch.
+
+## Latest isolation improvement
+
+Commit `52650f6919fa14c2ef323d90c454d4ce39d865e3` adds the shadow file to the
+`main.rs` module tree only under `#[cfg(test)]`. This allows Cargo's test build to
+type-check and run its tests without adding the shadow provider implementation to
+the release/retail executable. The test build is still unverified until the user
+runs the commands above.
 
 ## Retail discovery follow-up
 
