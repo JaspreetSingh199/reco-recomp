@@ -2280,3 +2280,23 @@ These assignments occur before TR setup and task-gate entry. No production imple
 - Remaining failures: none in the full runtime test suite. Remaining compiler warnings: **23** (7 unreachable pattern, 5 unnecessary `mut`, plus dead-code/unused-item warnings; cargo's test build summary reports 23 warnings). No warning cleanup was part of the formatting commit.
 - No CI was triggered; every commit ends with `[skip ci]`. No release build or retail boot probe was run in this pass.
 - Next concrete runtime milestone: run `cargo build --manifest-path runtime/Cargo.toml --release`, then rerun the controlled `recoil-boot-probe.fish` with the same Recoil.exe and MFC42.DLL inputs, preserve logs and compare input hashes, and audit the first failing provider boundary from source + trace. Do not claim MFC42 attach, `InitApplication`, `AfxWinMain`, Recoil `InitInstance`, main-menu rendering, or gameplay until fresh trace evidence proves them.
+
+
+## Retail boot-probe checkpoint — 2026-12-25 12:25 IST
+
+Evidence archive: `20261225-122507.tar.gz`. This is the first post-tail-JMP-fix controlled retail probe to produce a framebuffer.
+
+- Branch/HEAD: `runtime/v0-bootstrap` / `af9020dacfd8c2ab154313d64aa5bc83869035ca`.
+- Input hashes matched the established retail inputs: Recoil.exe `22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0`; MFC42.DLL `f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1`.
+- Probe command used the already-built release runtime with `--no-build`; probe exit code 0, but stop reason was instruction budget exhausted at 2,000,000 instructions. Do not interpret exit 0 as application completion.
+- MFC42 mapped at `0x5f400000`, entrypoint `0x5f406c92`; its initialization code executed, including CRT `__dllonexit` activity.
+- Retail window class `recoilclass` and title `recoil` were created; ShowWindow/UpdateWindow executed.
+- DirectDraw setup created a 1024x768 16-bpp primary surface.
+- Framebuffer output 1024x768, 325,216 non-black pixels; it contains the retail Recoil/Zipper Interactive/EA splash artwork.
+- The previous indirect-IAT tail-JMP `memset` argument-shift failure did not recur.
+- The remaining hot path is repeated `user32!PeekMessageA` polling. Trace records 36,033 calls; final guest EIP `0x0048ae78`, stop at budget exhaustion.
+
+This is a confirmed retail UI/splash-rendering milestone. It is not proof of exact `AfxWinMain` / `InitApplication` / `InitInstance` completion, main-menu readiness, or gameplay.
+
+Next: inspect message queue semantics and implementations for PeekMessageA/GetMessageA/TranslateMessage/DispatchMessageA/PostMessageA and the window procedure. Establish whether messages are queued, consumed, or incorrectly synthesized/returned. Add focused tests for queue-empty, queued-message, filter/range, remove-vs-peek, and dispatch behavior before modifying the retail startup path. Preserve the trace archive and do not increase the instruction budget until the repeated polling behavior is understood.
+
