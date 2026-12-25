@@ -30754,8 +30754,10 @@ mod tests {
         cpu.memory.write_u32(0x7fff_efec, 0x1234_5678).unwrap();
         let snapshot = cpu.discovery_stack_snapshot();
         assert!(snapshot.contains("-1@0x7fffefec=0x12345678"));
-        assert!(snapshot.contains("-4@0x7fffefe0=<unmapped>"));
-        assert!(snapshot.contains("+3@0x7fffeffc=<unmapped>"));
+        cpu.state.esp = u32::MAX - 7;
+        let overflow_snapshot = cpu.discovery_stack_snapshot();
+        assert!(overflow_snapshot.contains("+2:<address-overflow>"));
+        assert!(overflow_snapshot.contains("+3:<address-overflow>"));
     }
 
     #[test]
