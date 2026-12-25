@@ -184,3 +184,41 @@ the production address-disjointness test, the full runtime suite, and release
 build before running the retail experiment. Do not claim the retail blocker is
 cleared until the probe demonstrates it advances past the prior
 `MessageBoxExA` call.
+
+
+## Opt-in release dispatcher wiring — 2026-12-25
+
+The discovery dispatcher can now be selected by a dedicated Cargo feature on
+`work/discovery-shadow`. This is the first actual retail-executable trial path;
+previously the module was only included by `#[cfg(test)]`.
+
+Implementation:
+- `runtime/Cargo.toml`: added opt-in feature `discovery-dispatch` (not default).
+- `runtime/src/main.rs`: normal builds use `mod dispatch`; builds with
+  `--features discovery-dispatch` bind the module name `dispatch` to
+  `dispatch_discovery.rs`. CPU/runtime code continues using the same
+  `super::dispatch` API surface, so this swaps the implementation at compile
+  time without duplicating CPU dispatch logic.
+- `runtime/tools/recoil_level1_experiment.fish`: now refuses to run unless the
+  checked-out branch is `work/discovery-shadow`; builds and runs with
+  `--features discovery-dispatch`. It still sets `RECOIL_DISCOVERY_MODE=1`
+  for the CPU's separate unresolved-import bypass. These are two distinct
+  mechanisms: Cargo feature selects the provider implementation; environment
+  variable enables the diagnostic bypass for imports that remain unresolved.
+
+The production `dispatch.rs` already contains the individually ported
+`GetTickCount` and `MessageBoxExA` providers. The feature-selected shadow
+dispatcher contains the broader experimental provider set, including the
+message-loop improvements.
+
+Commits:
+- `c4df4c6da098599a356b722ae469313b2fb7c782` — add feature.
+- `4a67d6dbe0abfc74bd3d09548581a9bb1d5f00cf` — select dispatcher module.
+- `83bd430eeb949d0b746a9bf971e1ce3a58fbb48a` — experiment script uses shadow feature.
+
+Validation has not yet been run after these wiring changes. The script performs
+format check, test suite, release build with the feature, and retail probe.
+Do not claim the shadow release build or retail execution succeeded until the
+user supplies the resulting logs. The experiment script is now explicitly
+branch-gated to `work/discovery-shadow`; it no longer insists on
+`runtime/v0-bootstrap`.
