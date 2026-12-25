@@ -620,3 +620,24 @@ then preserve the full output and framebuffer. Inspect the new trace records
 to identify whether the first screen route reaches a legitimate teardown or
 whether the second command is dispatched while the first screen still owns
 the video device. Do not treat the added logs as evidence of a lifecycle fix.
+
+## Fast experimental launch script — 2026-12-25
+
+Added `runtime/tools/recoil_launch.fish` for the user's requested
+"build and launch, don't run tests first" workflow. It refuses to run outside
+`work/discovery-shadow`, checks the retail executable and MFC/CRT DLL paths,
+builds the isolated `discovery-dispatch` release target, then runs the existing
+retail command-sequence probe with the lifecycle traces and framebuffer output
+enabled. It writes preflight, build, probe, and framebuffer evidence under
+`~/recoil-launch-<timestamp>/`.
+
+This script deliberately skips `cargo test` and formatting checks, as requested.
+It does **not** skip compilation. It does not modify the retail executable,
+does not launch via Wine, and does not claim playable gameplay. Use:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+fish runtime/tools/recoil_launch.fish
+```
+
+Commit: `2abef5b4acdccc3d6770a959ce2e368cd22ce5d6`.
