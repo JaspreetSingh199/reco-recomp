@@ -10535,11 +10535,9 @@ impl GuestCallRegistry {
                 Ok(ProviderReturn::Void)
             }
             InternalProvider::DsoundCreate => Ok(ProviderReturn::U32(0x8000_4005)),
-            InternalProvider::WinmmTimeGetTime | InternalProvider::KernelGetTickCount => {
-                Ok(ProviderReturn::U32(
-                    crt.time_origin.elapsed().as_millis() as u32,
-                ))
-            }
+            InternalProvider::WinmmTimeGetTime | InternalProvider::KernelGetTickCount => Ok(
+                ProviderReturn::U32(crt.time_origin.elapsed().as_millis() as u32),
+            ),
             InternalProvider::WinmmAuxGetDevCapsA
             | InternalProvider::WinmmAuxGetVolume
             | InternalProvider::WinmmAuxSetVolume => Ok(ProviderReturn::U32(MMSYSERR_BADDEVICEID)),
