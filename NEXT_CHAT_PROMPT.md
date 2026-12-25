@@ -1650,3 +1650,6 @@ New commits:
 - `6b976bc03297d664563de5d2ef0cec38852d88cf` — document diagnostic scope and input limitation.
 
 No local build/test/retail probe was run by the assistant. Run the experiment on the user's CachyOS machine and use the evidence to choose the next implementation. Do not invent a host input API or alter DirectInput semantics before the trace proves the guest's call pattern.
+
+
+The Level 1 experiment preflight was tightened once more: it now runs `cargo fmt --check`, `cargo test --all-targets`, then `cargo build --release`, aborting the retail run on any validation failure. The detailed retail-startup document records this gate.
