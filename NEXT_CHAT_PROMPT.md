@@ -1847,3 +1847,39 @@ Validation of this new wiring is pending. Preserve existing evidence directories
 No main branch, no force push, no CI. Do not claim the retail executable used
 the shadow dispatcher until the probe log's preflight/build metadata and
 execution evidence confirm it.
+
+
+### Permissive provider-error continuation — 2026-12-25
+
+The discovery CPU now has an opt-in "keep going" mode, enabled by the
+experiment script:
+
+- `RECOIL_DISCOVERY_MODE=1` — bypass imports registered as the synthetic
+  zero-argument cdecl `UnimplementedTrap`, returning EAX=0 and logging identity,
+  EIP, and up to eight raw stack dwords for later ABI investigation.
+- `RECOIL_DISCOVERY_CONTINUE_ON_PROVIDER_ERROR=1` — when a registered provider
+  returns `DispatchError`, log `DISCOVERY_PROVIDER_ERROR_BYPASS`, synthesize
+  EAX=0, and continue using that provider's declared stack-cleanup convention.
+- With continuation disabled, provider errors remain fatal as before.
+- CPU instruction faults, invalid guest memory/control flow and other fatal
+  emulator errors remain fatal. The script still has 100M instruction and 45m
+  wall-time caps to prevent an infinite guest loop.
+
+This is deliberately permissive and speculative. It can return semantically
+wrong values and corrupt guest state later; logs preserve each original provider
+error. It does not invent argument counts or calling conventions for unresolved
+imports.
+
+Commits:
+- `cab145be` — CPU provider-error continuation and unresolved stack snapshot.
+- `57fbb675` — experiment enables continuation and reports both bypass types.
+- `7186cc24` — handoff update.
+
+Next: pull `work/discovery-shadow` and run
+`fish runtime/tools/recoil_level1_experiment.fish`. The script performs fmt,
+tests, release build with `discovery-dispatch`, then retail probe with both
+discovery variables and API tracing. Check final `PROBE_EXIT_STATUS`, first
+fatal `Stop:` reason, and all `DISCOVERY_PROVIDER_ERROR_BYPASS` /
+`DISCOVERY_BYPASS` records. No validation after these commits has yet been
+performed. Preserve existing evidence directories. No merge to
+`runtime/v0-bootstrap`, no main, no CI.
