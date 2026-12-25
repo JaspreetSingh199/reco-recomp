@@ -2193,3 +2193,8 @@ cargo test --manifest-path runtime/Cargo.toml
 ```
 
 Do not start CI. Inspect the new exact output, then continue fixing the remaining failures by distinguishing implementation defects from invalid fixtures. The old 45-failure list is no longer authoritative after these edits. Keep any unresolved task-switch semantic question open unless the fresh evidence settles it. No release build, retail boot, or gameplay milestone is claimed.
+
+
+## Parser correction after first post-audit pull — 2026-12-25
+
+The user's first local fmt/test attempt exposed two malformed test function declarations in runtime/src/cpu.rs (missing trailing empty parameter lists), at the lines named in the compiler output. Because parsing failed, cargo fmt could not complete and cargo test did not execute. Both declarations were repaired in commit e2c6bf85abf7db21ae246d4f1d24b4e1f4298c30. A full-file declaration scan found no other function declarations with an opening body brace but no parameter list. No local compile/test validation has yet been received for this repair. Pull the new commit and rerun cargo fmt --manifest-path runtime/Cargo.toml -- --check and cargo test --manifest-path runtime/Cargo.toml.
