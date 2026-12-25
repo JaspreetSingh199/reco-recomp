@@ -973,7 +973,7 @@ This posts two real guest `WM_COMMAND` messages through the registered top-level
 
 The command IDs and handlers are sourced from the decoded retail `MYMENU` resource and MFC message map above. The second command is explicitly gated on the single-player screen candidate, preventing it from being delivered before that retail transition has completed.
 
-The campaign does not call the handlers directly, write manager globals, fake AVI success, or synthesize a game-screen object. It uses the existing guest message queue and WndProc dispatch path. It also passes the guest executable path as `C:\\Recoil\\Recoil.exe`, so resource-relative file lookups have a consistent guest identity.
+The campaign does not call the handlers directly, write manager globals, fake AVI success, or synthesize a game-screen object. It uses the existing guest message queue and WndProc dispatch path. It also passes the guest executable path as `C:\Recoil\Recoil.exe`, so resource-relative file lookups have a consistent guest identity.
 
 ### What it is intended to exercise
 
