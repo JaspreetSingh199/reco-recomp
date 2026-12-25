@@ -11566,7 +11566,7 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
     registry.register_internal(
         ImportIdentity::new("USER32.dll", ImportSymbol::Name("SetCursorPos".into())),
         ProviderRegistration {
-            address: GuestFunctionAddress(0x7ffe_0704),
+            address: GuestFunctionAddress(0x7ffe_08fc),
             convention: CallingConvention::Stdcall { argument_count: 2 },
             implementation: InternalProvider::UserSetCursorPos,
         },
