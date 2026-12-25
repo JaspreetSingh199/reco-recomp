@@ -21226,7 +21226,7 @@ mod tests {
         let mut gdt = [0u8; 0x38];
         gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]); // Outgoing 32-bit code.
         gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0x8f, 0]);
-        gdt[0x18..0x20].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0x8f, 0]); // Incoming 16-bit code.
+        gdt[0x18..0x20].copy_from_slice(&[0xff, 0xff, 0, 0, 0x40, 0x9a, 0x8f, 0]); // Incoming 16-bit code at image base.
         gdt[0x28..0x30].copy_from_slice(&encode_tss(old_tss, 0x67, 0x8b));
         gdt[0x30..0x38].copy_from_slice(&encode_tss(new_tss, 0x2c, 0x81));
         cpu.memory.write_slice(gdt_base, &gdt).unwrap();
@@ -21264,7 +21264,7 @@ mod tests {
         // Execute NT IRET from the newly entered 16-bit task. The task gate
         // must have created a backlink to the original 32-bit task, and IRET
         // must unwind that nested task relationship.
-        cpu.state.eip = mapped.entrypoint_va;
+        cpu.state.eip = u32::from(mapped.entrypoint_va as u16);
         assert_eq!(cpu.step(&mut mapped).unwrap(), None);
         assert_eq!(cpu.tr.selector, 0x28);
         assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy32);
