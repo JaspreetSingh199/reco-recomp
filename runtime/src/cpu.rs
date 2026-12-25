@@ -12453,6 +12453,21 @@ impl Cpu {
                         | 0x442d9b
                         | 0x442da6
                         | 0x442dc9
+                        | 0x442c70
+                        | 0x442c81
+                        | 0x442cc8
+                        | 0x442d00
+                        | 0x442d72
+                        | 0x442d75
+                        | 0x442d7a
+                        | 0x442d7c
+                        | 0x442d81
+                        | 0x442d83
+                        | 0x442d89
+                        | 0x442d91
+                        | 0x442d9b
+                        | 0x442d9e
+                        | 0x442da0
                         | 0x442ddd
                         | 0x442de8
                         | 0x442df0
@@ -12535,6 +12550,13 @@ impl Cpu {
                         let c4 = rd!(ecx.wrapping_add(0xc4));
                         let si_vt = rd!(esi);
                         let c8 = rd!(esi.wrapping_add(0xc8));
+                        let selected_slot = if c8 < 16 {
+                            rd!(esi.wrapping_add(0xd8).wrapping_add(c8.wrapping_mul(4)))
+                        } else {
+                            0
+                        };
+                        let selected_slot_vtable = rd!(selected_slot);
+                        let selected_slot_method10 = rd!(selected_slot_vtable.wrapping_add(0x10));
                         let d0 = rd!(esi.wrapping_add(0xd0));
                         let d4 = rd!(esi.wrapping_add(0xd4));
                         let d8 = rd!(esi.wrapping_add(0xd8));
@@ -12572,7 +12594,7 @@ impl Cpu {
                         let a2_vtable = rd!(a2);
                         let a2_callback = rd!(a2_vtable.wrapping_add(8));
                         eprintln!(
-                            "TRACE {eip:#010x} #{count} ecx={ecx:#010x} eax={eax:#010x} edx={edx:#010x} esi={esi:#010x} edi={edi:#010x} ebp={ebp:#010x} esp={esp:#010x} a1={a1:#010x} a2={a2:#010x} a3={a3:#010x} vt_esi={si_vt:#010x} [ecx+c4]={c4:#010x} c8={c8:#010x} d0={d0:#010x} d4={d4:#010x} d8_0={d8:#010x} e118={e118:#010x} e120={e120:#010x} e124={e124:#010x} e128={e128:#010x} e12c={e12c:#010x} e140={e140:#010x} e144={e144:#010x} e14c={e14c:#010x} manager_c4={manager_c4:#010x} manager_c8={manager_c8:#010x} manager_d0={manager_d0:#010x} manager_d4={manager_d4:#010x} manager_e144={manager_e144:#010x} c4_vtable={c4_vtable:#010x} c4_callback={c4_callback:#010x} eventc8={event_obj_c8:#010x} c8_vtable={c8_vtable:#010x} c8_callback={c8_callback:#010x} edx_vtable={edx_vtable:#010x} edx_callback={edx_callback:#010x} a1_vtable={a1_vtable:#010x} a1_callback={a1_callback:#010x} a2_vtable={a2_vtable:#010x} a2_callback={a2_callback:#010x} dplay_flag={dplay_flag:#010x} dplay_object={dplay_object:#010x} screen_event_gate={screen_event_gate:#010x} screen_event_object={screen_event_object:#010x} event48={event_obj_48:#010x} event70={event_obj_70:#010x} event78={event_obj_78:#010x} event80={event_obj_80:#010x} eventb0={event_obj_b0:#010x} eventc8={event_obj_c8:#010x}"
+                            "TRACE {eip:#010x} #{count} ecx={ecx:#010x} eax={eax:#010x} edx={edx:#010x} esi={esi:#010x} edi={edi:#010x} ebp={ebp:#010x} esp={esp:#010x} a1={a1:#010x} a2={a2:#010x} a3={a3:#010x} vt_esi={si_vt:#010x} [ecx+c4]={c4:#010x} c8={c8:#010x} selected_slot={selected_slot:#010x} selected_slot_vtable={selected_slot_vtable:#010x} selected_slot_method10={selected_slot_method10:#010x} d0={d0:#010x} d4={d4:#010x} d8_0={d8:#010x} e118={e118:#010x} e120={e120:#010x} e124={e124:#010x} e128={e128:#010x} e12c={e12c:#010x} e140={e140:#010x} e144={e144:#010x} e14c={e14c:#010x} manager_c4={manager_c4:#010x} manager_c8={manager_c8:#010x} manager_d0={manager_d0:#010x} manager_d4={manager_d4:#010x} manager_e144={manager_e144:#010x} c4_vtable={c4_vtable:#010x} c4_callback={c4_callback:#010x} eventc8={event_obj_c8:#010x} c8_vtable={c8_vtable:#010x} c8_callback={c8_callback:#010x} edx_vtable={edx_vtable:#010x} edx_callback={edx_callback:#010x} a1_vtable={a1_vtable:#010x} a1_callback={a1_callback:#010x} a2_vtable={a2_vtable:#010x} a2_callback={a2_callback:#010x} dplay_flag={dplay_flag:#010x} dplay_object={dplay_object:#010x} screen_event_gate={screen_event_gate:#010x} screen_event_object={screen_event_object:#010x} event48={event_obj_48:#010x} event70={event_obj_70:#010x} event78={event_obj_78:#010x} event80={event_obj_80:#010x} eventb0={event_obj_b0:#010x} eventc8={event_obj_c8:#010x}"
                         );
                     }
                 }
