@@ -2,7 +2,9 @@
 
 Date: 2026-12-25
 Repository: `JaspreetSingh199/reco-recomp`
-Branch: `runtime/v0-bootstrap`
+Branch: `work/discovery-shadow` (isolated discovery branch; based on `runtime/v0-bootstrap`)
+
+**Current continuation:** Read the final section, “Latest DeepSeek retail Level 1 investigation — 2026-12-25”, before acting. It supersedes older boot-probe status in this file. The current blocker is duplicate video initialisation; the `0x000d90de` failure is an unresolved registry IAT call during cleanup.
 
 ## LATEST RETAIL BOOT-PROBE CHECKPOINT — 2026-12-25 12:25 IST
 
