@@ -107,6 +107,9 @@ begin
         RECOIL_MFC_TRACE=1 \
         RECOIL_MANAGER_TRACE=1 \
         RECOIL_AVI_TRACE=1 \
+        RECOIL_DINPUT_TRACE=1 \
+        RECOIL_MENU_TRACE=1 \
+        RECOIL_WINDOW_TRACE=1 \
         RECOIL_INJECT_COMMAND_SEQUENCE="0x68,0x9c55@0x004f3e70" \
         RECOIL_FRAMEBUFFER_OUT="$OUT/recoil-frame.ppm" \
         timeout "$WALL_LIMIT" cargo run --release -- boot-probe "$GAME" \
