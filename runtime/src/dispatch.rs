@@ -14561,6 +14561,59 @@ mod tests {
     }
 
     #[test]
+    fn set_cursor_pos_updates_position_returned_by_get_cursor_pos() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let set_identity = ImportIdentity::new(
+            "USER32.dll",
+            ImportSymbol::Name("SetCursorPos".into()),
+        );
+        let get_identity = ImportIdentity::new(
+            "USER32.dll",
+            ImportSymbol::Name("GetCursorPos".into()),
+        );
+        let set_target = registry.target_address(&set_identity).unwrap();
+        let get_target = registry.target_address(&get_identity).unwrap();
+        let mut crt = CrtState::default();
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x200],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        let set_frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![640, 360],
+        };
+
+        assert_eq!(
+            registry
+                .invoke_with_io(&set_identity, set_target, &set_frame, &mut crt, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(1)
+        );
+        assert_eq!(crt.cursor_position, (640, 360));
+
+        let get_frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![0x100],
+        };
+        assert_eq!(
+            registry
+                .invoke_with_io(&get_identity, get_target, &get_frame, &mut crt, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(1)
+        );
+        assert_eq!(
+            io.read_bytes(0x100, 8).unwrap(),
+            [640i32.to_le_bytes(), 360i32.to_le_bytes()].concat()
+        );
+    }
+
+    #[test]
     fn mfc42_get_module_state_returns_stable_initialized_guest_storage() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_mfc42(&mut registry).unwrap();
