@@ -2956,3 +2956,8 @@ Before implementation, inspect all callers of `run_with_dispatch_until`, the own
 - The retail splash probe has not established that any of these gaps causes the observed polling/idle state.
 
 No source changes, builds, tests, probes, or CI runs were performed. This section supersedes any wording in earlier handoff notes that characterizes the GetMessage empty-queue path as an unhandled runtime error. Keep all branch/CI constraints unchanged.
+
+
+## TSS write-atomicity closure — 2026-12-25
+
+The earlier failure note for `task_state_write_preflights_all_pages_before_mutating_first_page` is historical, not current status. At branch HEAD `5ec6736cc552395ea5eee7f514b3b76832413fcb`, source inspection confirms both 16-bit and 32-bit outgoing TSS saves use a preflight/commit path: every dynamic field region is translated and its backing range validated before any bytes are written. The current test log `Pasted text(20261225-072909).txt` explicitly reports both `task_state16_write_preflights_all_pages_before_mutating_first_page` and `task_state_write_preflights_all_pages_before_mutating_first_page` as passing. Full suite: 638/638; focused task-switch tests: 19/19. Release build completed successfully with 32 warnings. Results are taken from user-supplied local logs; no local execution is claimed here. No production source change was necessary for this closure.
