@@ -21242,6 +21242,12 @@ mod tests {
         cpu.memory.write_slice(new_tss, &incoming).unwrap();
         let task_gate = [0, 0, 0x30, 0, 0, 0x85, 0, 0];
         cpu.memory.write_slice(idt_base + 3 * 8, &task_gate).unwrap();
+        // Cpu::new defaults FS/GS to 0x30/0x38, but this fixture's
+        // GDT uses 0x30 for the incoming TSS and ends at 0x37. Seed valid
+        // data selectors before saving the outgoing task so NT IRET can
+        // restore a valid outgoing segment state.
+        cpu.fs = SegmentCache::flat_data(0x10);
+        cpu.gs = SegmentCache::flat_data(0x10);
         cpu.tr = TaskRegister {
             selector: 0x28, base: old_tss, limit: 0x67,
             kind: TssDescriptorKind::Busy32, valid: true,
