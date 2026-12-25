@@ -2205,3 +2205,20 @@ run the focused and full runtime tests plus the release build. Only after
 those pass, rerun the controlled retail experiment and inspect the new
 `RETAIL_SCREEN_MANAGER_*` and `RETAIL_VIDEO_*` records. Do not call this a
 lifecycle fix until the trace proves the correct retail teardown/transition.
+
+## Fast launch option (2026-12-25)
+
+The user requested a direct launch path that skips test gates. Added
+`runtime/tools/recoil_launch.fish`. Run from CachyOS/Fish:
+
+```fish
+cd ~/Desktop/HW/reco-recomp
+fish runtime/tools/recoil_launch.fish
+```
+
+It enforces `work/discovery-shadow`, checks required local retail/MFC/CRT
+files, builds the release runtime with `discovery-dispatch` (tests are
+intentionally skipped), and launches the existing retail command-sequence
+probe with lifecycle traces and PPM framebuffer capture. Evidence is saved
+under `~/recoil-launch-<timestamp>/`. This is a diagnostic boot-probe, not
+a native desktop game launcher or proof of playable gameplay.
