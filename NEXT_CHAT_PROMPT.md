@@ -1597,3 +1597,12 @@ Read-only audit at prior HEAD `02f760c` confirms GetMessage and WaitMessage both
 ## Correction: GetMessage/WaitMessage idle is a typed run-loop stop — 2026-12-25
 
 Read-only inspection of `Cpu::run_with_dispatch_until` shows that the provider's empty-queue GetMessage and unavailable WaitMessage errors are caught by the outer CPU loop and converted into `StopReason::MessageQueueEmpty` and `StopReason::WaitMessageIdle`. The runner returns at this deliberate headless pause boundary; it does not busy-spin or crash. No automatic resume exists because no host event source/wakeup is wired in. Future work should inspect runner callers and object lifetimes to determine whether a persistent runtime session can resume after real host events. This corrects earlier handoff wording that implied an uncaught runtime error. WM_QUIT return mismatch and TranslateMessage stub remain. No source/build/test/probe changes; details in C/D and D continuation docs.
+
+
+## TSS write-atomicity gate — verified at current branch HEAD 5ec6736 — 2026-12-25
+
+The previously flagged `task_state_write_preflights_all_pages_before_mutating_first_page` failure is no longer open at the current branch checkpoint. Source inspection confirms `write_task_state32` and `write_task_state16` build the complete set of architecturally dynamic TSS write regions and pass them to `write_linear_regions_for_access`. That helper translates every page and validates every backing range before committing any chunk. Static TSS fields remain excluded from the outgoing save.
+
+Fresh user-supplied validation log `Pasted text(20261225-072909).txt` records both `task_state_write_preflights_all_pages_before_mutating_first_page` and `task_state16_write_preflights_all_pages_before_mutating_first_page` as passing. The same full runtime suite reports **638 passed, 0 failed**. The task-switch-focused run reports **19 passed, 0 failed**; the release build completed successfully (32 compiler warnings). These are user-run results from the supplied logs, not commands run by this assistant. No test expectation was weakened.
+
+No production source change was needed in this pass: the preflight implementation and both regressions are already present and green at the current branch. Keep the older failure note as historical context, but do not list it as an outstanding defect. Do not infer that all task switching is fully validated beyond the covered suite.
