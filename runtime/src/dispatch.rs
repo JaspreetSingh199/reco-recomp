@@ -343,6 +343,7 @@ pub enum InternalProvider {
     GdiDeleteDC,
     GdiGetObjectA,
     UserGetCursorPos,
+    UserSetCursorPos,
     CppLockitCtor,
     CppLockitDtor,
     CrtMemset,
@@ -677,6 +678,8 @@ pub struct CrtState {
     pub ddraw: DdrawState,
     pub dinput: DinputState,
     pub current_cursor: u32,
+    /// Synthetic desktop cursor position in screen coordinates.
+    pub cursor_position: (i32, i32),
     pub window_visible: BTreeMap<u32, bool>,
     pub asset_root: Option<PathBuf>,
     pub strtok_cursor: u32,
@@ -813,6 +816,7 @@ impl Default for CrtState {
             ddraw: DdrawState::default(),
             dinput: DinputState::default(),
             current_cursor: 0,
+            cursor_position: (0, 0),
             window_visible: BTreeMap::new(),
             asset_root: None,
             strtok_cursor: 0,
@@ -6307,8 +6311,17 @@ impl GuestCallRegistry {
                 if pointer == 0 {
                     return Ok(ProviderReturn::U32(0));
                 }
-                io.write_bytes(pointer, &[0u8; 8])
-                    .map_err(DispatchError::GuestIo)?;
+                let mut bytes = Vec::with_capacity(8);
+                bytes.extend_from_slice(&crt.cursor_position.0.to_le_bytes());
+                bytes.extend_from_slice(&crt.cursor_position.1.to_le_bytes());
+                io.write_bytes(pointer, &bytes).map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::UserSetCursorPos => {
+                crt.cursor_position = (
+                    frame.arguments[0] as i32,
+                    frame.arguments[1] as i32,
+                );
                 Ok(ProviderReturn::U32(1))
             }
             InternalProvider::KernelLocalReAlloc | InternalProvider::KernelGlobalReAlloc => {
@@ -11550,6 +11563,14 @@ pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(),
             address: GuestFunctionAddress(0x7ffe_0134),
             convention: CallingConvention::Stdcall { argument_count: 1 },
             implementation: InternalProvider::UserGetCursorPos,
+        },
+    )?;
+    registry.register_internal(
+        ImportIdentity::new("USER32.dll", ImportSymbol::Name("SetCursorPos".into())),
+        ProviderRegistration {
+            address: GuestFunctionAddress(0x7ffe_0138),
+            convention: CallingConvention::Stdcall { argument_count: 2 },
+            implementation: InternalProvider::UserSetCursorPos,
         },
     )?;
     registry.register_internal(
