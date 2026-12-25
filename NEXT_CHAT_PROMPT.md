@@ -4,7 +4,7 @@ Date: 2026-12-25
 Repository: `JaspreetSingh199/reco-recomp`
 Branch: `work/discovery-shadow` (isolated discovery branch; based on `runtime/v0-bootstrap`)
 
-**Current continuation:** The strict Game → Start probe reached the retail main menu. Read the final section for the verified route and the next input boundary.
+**Current continuation:** The strict Game → Start route reached New Game and opened the first Mission 1 archive. Read the final section for the replay and the latest verified boundary.
 
 ## LATEST RETAIL BOOT-PROBE CHECKPOINT — 2026-12-25 12:25 IST
 
@@ -2282,3 +2282,13 @@ log. The launch accepted 36M instructions and captured a 640×480 image with
 95,946 non-black pixels. Validation passed for formatting, the release build
 and both instances of the focused `wsprintfA` test. Mission 1 remains pending.
 See `runtime/discovery/SHADOW_HANDOFF.md` for the callsites and diagnostics.
+
+## New Game advances into Mission 1 asset loading
+
+DirectInput mouse replay selects New Game and keyboard replay supplies its name
+input. Source color-key blits now render the New Game screen. The launcher
+isolates guest writes in each launch evidence directory by default. The
+48M-instruction run in `/tmp/recoil-new-game-start-1` opened
+`zbd\m1\zrdr.zbd` before the budget expired. Its framebuffer was black.
+See the final section of `runtime/discovery/SHADOW_HANDOFF.md` for the exact
+replay and evidence. Release build and six focused test instances passed.

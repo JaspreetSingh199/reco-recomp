@@ -38,6 +38,8 @@ end
 
 mkdir "$OUT"
 or exit 5
+set -l guest_fs "$OUT/guest-fs"
+set -q RECOIL_RUNTIME_FS; and set guest_fs "$RECOIL_RUNTIME_FS"
 
 begin
     cd "$REPO"
@@ -70,6 +72,7 @@ echo "Evidence: $OUT"
 begin
     cd "$RUNTIME"
     env -u RECOIL_DISCOVERY_MODE -u RECOIL_DISCOVERY_CONTINUE_ON_PROVIDER_ERROR \
+        RECOIL_RUNTIME_FS="$guest_fs" \
         RECOIL_EIP_TRACE=1 \
         RECOIL_MFC_TRACE=1 \
         RECOIL_MANAGER_TRACE=1 \

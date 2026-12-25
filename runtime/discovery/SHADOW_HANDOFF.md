@@ -713,3 +713,33 @@ and up messages to the retail window after the main menu became active. All
 three reached its MFC WndProc. The 45M run retained the same menu and pixel
 count. Evidence is in `/tmp/recoil-start-click-1`. Check the retail menu's
 DirectInput polling and coordinate handling before implementing input replay.
+
+## New Game and first Mission 1 asset open
+
+The retail mouse poll at `0x00470419` requests the 16-byte DirectInput mouse
+state. Relative movement and left-button transitions through that provider
+select New Game on screen `0x004edc58`. The next screen is `0x004f32c8`.
+Its initial render hit `DDBLT_KEYSRC` at `0x004a6b0a`. The software blit now
+preserves destination pixels when the source pixel matches its configured
+color key. The follow-up capture shows the New Game name and difficulty
+controls in `/tmp/recoil-di-keyblt-1/recoil-frame.ppm`.
+
+Reproduce the Start selection with the local retail installation.
+
+```fish
+env RECOIL_REPLAY_KEYS='0x13@0x004f32c8;0x12@0x004f32c8;0x2e@0x004f32c8' \
+    RECOIL_REPLAY_MOUSE='27,-124,0@0x004edc58;0,0,1@0x004edc58;0,0,0@0x004edc58;75,248,0@0x004f32c8;0,0,0@0x004f32c8;0,0,1@0x004f32c8;0,0,0@0x004f32c8' \
+    RECOIL_FILE_TRACE=1 RECOIL_LAUNCH_STEPS=240000000 \
+    fish runtime/tools/recoil_launch.fish
+```
+
+Keyboard replay feeds bounded key transitions through the acquired keyboard's
+buffered reads. Mouse replay feeds input through its acquired device state.
+Both use the current screen and drained queue as readiness checks. Launches
+separate writable guest files into each evidence directory by default.
+
+`/tmp/recoil-new-game-start-1` records six keyboard transitions followed by the
+Start click and a successful open of retail `zbd\m1\zrdr.zbd`. This 48M
+instruction run ended at `0x0048e4ea` with a black primary framebuffer.
+The release build and six focused test instances passed. Mission rendering
+and gameplay still need verification.

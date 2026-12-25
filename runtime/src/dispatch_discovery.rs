@@ -555,6 +555,9 @@ pub struct DinputDevice {
     pub acquired: bool,
     pub cooperative_window: u32,
     pub cooperative_flags: u32,
+    mouse_replay_step: usize,
+    key_replay_step: usize,
+    traced_poll: bool,
 }
 
 #[derive(Debug, Default)]
@@ -2437,6 +2440,8 @@ const DDCKEY_SRCOVERLAY: u32 = 0x0000_0010;
 
 const DDBLT_ASYNC: u32 = 0x0000_0200;
 const DDBLT_COLORFILL: u32 = 0x0000_0400;
+const DDBLT_KEYSRC: u32 = 0x0000_8000;
+const DDERR_NOCOLORKEY: u32 = 0x8876_00d7;
 const DDBLT_WAIT: u32 = 0x0100_0000;
 const DDBLT_DONOTWAIT: u32 = 0x0800_0000;
 
@@ -3269,6 +3274,7 @@ fn ddraw_copy_rect(
     dest_rect: (i32, i32, i32, i32),
     src: &DdrawSurface,
     src_rect: (i32, i32, i32, i32),
+    source_key: Option<u32>,
 ) -> Result<(), DispatchError> {
     if dest.bpp != src.bpp {
         return Err(DispatchError::GuestIo(format!(
@@ -3313,9 +3319,24 @@ fn ddraw_copy_rect(
             .pixels
             .checked_add(dst_offset)
             .ok_or_else(|| DispatchError::GuestIo("blit destination address overflow".into()))?;
-        let row_data = io
+        let mut row_data = io
             .read_bytes(src_address, row_bytes)
             .map_err(DispatchError::GuestIo)?;
+        if let Some(key) = source_key {
+            let key = key.to_le_bytes();
+            let pixel_size = bytes_per_pixel as usize;
+            let previous = io
+                .read_bytes(dst_address, row_bytes)
+                .map_err(DispatchError::GuestIo)?;
+            for (pixel, old) in row_data
+                .chunks_exact_mut(pixel_size)
+                .zip(previous.chunks_exact(pixel_size))
+            {
+                if pixel == &key[..pixel_size] {
+                    pixel.copy_from_slice(old);
+                }
+            }
+        }
         io.write_bytes(dst_address, &row_data)
             .map_err(DispatchError::GuestIo)?;
     }
@@ -3618,6 +3639,88 @@ fn dinput_interface_method(
     Ok(ProviderReturn::U32(result))
 }
 
+// Replay relative mouse motion and button transitions through DIMOUSESTATE.
+fn replay_mouse(
+    replay: &str,
+    device: &mut DinputDevice,
+    io: &dyn GuestIo,
+    bytes: &mut [u8],
+) -> Result<(), DispatchError> {
+    let Some(event) = replay.split(';').nth(device.mouse_replay_step) else {
+        return Ok(());
+    };
+    let invalid = || DispatchError::GuestIo("expected mouse replay dx,dy,button@screen".into());
+    let (fields, screen) = event.split_once('@').ok_or_else(invalid)?;
+    let screen =
+        parse_injected_u32(screen, "mouse replay screen").map_err(DispatchError::GuestIo)?;
+    if active_screen_object(io)? != Some(screen) {
+        return Ok(());
+    }
+    let mut fields = fields.split(',');
+    let dx: i32 = fields
+        .next()
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(invalid)?;
+    let dy: i32 = fields
+        .next()
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(invalid)?;
+    let button = match (fields.next(), fields.next()) {
+        (Some("0"), None) => 0,
+        (Some("1"), None) => 0x80,
+        _ => return Err(invalid()),
+    };
+    bytes[..4].copy_from_slice(&dx.to_le_bytes());
+    bytes[4..8].copy_from_slice(&dy.to_le_bytes());
+    bytes[12] = button;
+    device.mouse_replay_step += 1;
+    eprintln!(
+        "DINPUT_MOUSE_REPLAY screen={screen:#010x} dx={dx} dy={dy} left={}",
+        button != 0
+    );
+    Ok(())
+}
+
+fn replay_keyboard(
+    replay: &str,
+    step: usize,
+    requested: u32,
+    stride: usize,
+    time: u32,
+    io: &dyn GuestIo,
+) -> Result<Vec<u8>, DispatchError> {
+    let mut bytes = Vec::new();
+    for (index, key) in replay.split(';').enumerate().skip(step / 2) {
+        let invalid = || DispatchError::GuestIo("expected keyboard replay scancode@screen".into());
+        let (code, screen) = key.split_once('@').ok_or_else(invalid)?;
+        let screen =
+            parse_injected_u32(screen, "keyboard replay screen").map_err(DispatchError::GuestIo)?;
+        if active_screen_object(io)? != Some(screen) {
+            break;
+        }
+        let code =
+            parse_injected_u32(code, "keyboard scan code").map_err(DispatchError::GuestIo)?;
+        if code > u8::MAX.into() {
+            return Err(invalid());
+        }
+        for (event, value) in [0x80u32, 0].into_iter().enumerate() {
+            let sequence = index * 2 + event;
+            if sequence < step || bytes.len() / stride == requested as usize {
+                continue;
+            }
+            bytes.extend_from_slice(&code.to_le_bytes());
+            bytes.extend_from_slice(&value.to_le_bytes());
+            bytes.extend_from_slice(&time.to_le_bytes());
+            bytes.extend_from_slice(&(sequence as u32).to_le_bytes());
+            bytes.resize(bytes.len() + stride - 16, 0);
+        }
+        if bytes.len() / stride == requested as usize {
+            break;
+        }
+    }
+    Ok(bytes)
+}
+
 fn dinput_device_method(
     index: usize,
     frame: &GuestCallFrame,
@@ -3724,7 +3827,21 @@ fn dinput_device_method(
             {
                 DIERR_NOTACQUIRED
             } else if size != 0 {
-                io.write_bytes(output, &vec![0; size as usize])
+                let device = crt.dinput.devices.get_mut(&this).unwrap();
+                let mut bytes = vec![0; size as usize];
+                if !device.traced_poll && std::env::var_os("RECOIL_DINPUT_TRACE").is_some() {
+                    device.traced_poll = true;
+                    eprintln!(
+                        "DINPUT_FIRST_STATE guid={:02x?} bytes={size} return={:#010x}",
+                        device.guid, frame.return_address
+                    );
+                }
+                if device.guid == GUID_SYS_MOUSE_BYTES && size == 16 {
+                    if let Ok(replay) = std::env::var("RECOIL_REPLAY_MOUSE") {
+                        replay_mouse(&replay, device, io, &mut bytes)?;
+                    }
+                }
+                io.write_bytes(output, &bytes)
                     .map_err(DispatchError::GuestIo)?;
                 DI_OK
             } else {
@@ -3744,7 +3861,35 @@ fn dinput_device_method(
             {
                 DIERR_NOTACQUIRED
             } else {
-                io.write_u32(count_pointer, 0)
+                let device = crt.dinput.devices.get_mut(&this).unwrap();
+                let mut count = 0;
+                if device.guid == GUID_SYS_KEYBOARD_BYTES && matches!(object_size, 16 | 20) {
+                    if let Ok(replay) = std::env::var("RECOIL_REPLAY_KEYS") {
+                        let requested =
+                            io.read_u32(count_pointer).map_err(DispatchError::GuestIo)?;
+                        let bytes = replay_keyboard(
+                            &replay,
+                            device.key_replay_step,
+                            requested.min(device.buffer_size),
+                            object_size as usize,
+                            crt.message_time,
+                            io,
+                        )?;
+                        count = bytes.len() as u32 / object_size;
+                        let output = frame.arguments[2];
+                        if output != 0 && count > 0 {
+                            io.write_bytes(output, &bytes)
+                                .map_err(DispatchError::GuestIo)?;
+                        }
+                        if frame.arguments[4] & 1 == 0 {
+                            device.key_replay_step += count as usize;
+                            if count > 0 {
+                                eprintln!("DINPUT_KEYS_REPLAY events={count}");
+                            }
+                        }
+                    }
+                }
+                io.write_u32(count_pointer, count)
                     .map_err(DispatchError::GuestIo)?;
                 DI_OK
             }
@@ -10325,8 +10470,11 @@ impl GuestCallRegistry {
                         let Some(dest) = crt.ddraw.surfaces.get(&base).cloned() else {
                             return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
                         };
-                        let allowed_flags =
-                            DDBLT_WAIT | DDBLT_DONOTWAIT | DDBLT_ASYNC | DDBLT_COLORFILL;
+                        let allowed_flags = DDBLT_WAIT
+                            | DDBLT_DONOTWAIT
+                            | DDBLT_ASYNC
+                            | DDBLT_COLORFILL
+                            | DDBLT_KEYSRC;
                         if flags & !allowed_flags != 0 {
                             return Err(DispatchError::GuestIo(format!(
                                 "unimplemented DDBLT flags {flags:#010x}"
@@ -10341,7 +10489,7 @@ impl GuestCallRegistry {
                             return Ok(ProviderReturn::U32(DD_OK));
                         }
                         if flags & DDBLT_COLORFILL != 0 {
-                            if fx_pointer == 0 {
+                            if fx_pointer == 0 || flags & DDBLT_KEYSRC != 0 {
                                 return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
                             }
                             let fx_size =
@@ -10369,7 +10517,15 @@ impl GuestCallRegistry {
                         if src_rect.2 <= src_rect.0 || src_rect.3 <= src_rect.1 {
                             return Ok(ProviderReturn::U32(DD_OK));
                         }
-                        ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect)?;
+                        let source_key = if flags & DDBLT_KEYSRC != 0 {
+                            let Some(key) = src.src_color_key else {
+                                return Ok(ProviderReturn::U32(DDERR_NOCOLORKEY));
+                            };
+                            Some(key)
+                        } else {
+                            None
+                        };
+                        ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect, source_key)?;
                         Ok(ProviderReturn::U32(DD_OK))
                     }
                     7 => {
@@ -10418,7 +10574,7 @@ impl GuestCallRegistry {
                         if dest_rect.1 > y {
                             src_rect.1 += dest_rect.1 - y;
                         }
-                        ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect)?;
+                        ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect, None)?;
                         Ok(ProviderReturn::U32(DD_OK))
                     }
                     11 => {
@@ -10445,7 +10601,7 @@ impl GuestCallRegistry {
                         };
                         let dest_rect = (0, 0, dest.width as i32, dest.height as i32);
                         let src_rect = (0, 0, source.width as i32, source.height as i32);
-                        ddraw_copy_rect(io, &dest, dest_rect, &source, src_rect)?;
+                        ddraw_copy_rect(io, &dest, dest_rect, &source, src_rect, None)?;
                         Ok(ProviderReturn::U32(DD_OK))
                     }
                     12 => {
@@ -17037,6 +17193,54 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_replay_serializes_partial_buffer_reads() {
+        let mut io = MenuTestIo {
+            bytes: vec![0u8; 0x004f_3df0],
+        };
+        io.bytes[0x004f_3d80..0x004f_3d84].copy_from_slice(&0x004f_32c8u32.to_le_bytes());
+        let replay = "0x13@0x004f32c8";
+        let press = replay_keyboard(replay, 0, 1, 16, 42, &io).unwrap();
+        let release = replay_keyboard(replay, 1, 1, 20, 43, &io).unwrap();
+        assert_eq!(
+            press,
+            [0x13, 0, 0, 0, 0x80, 0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            release,
+            [0x13, 0, 0, 0, 0, 0, 0, 0, 43, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert!(replay_keyboard(replay, 2, 1, 16, 43, &io)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn mouse_replay_waits_for_screen_and_preserves_button_transitions() {
+        let mut io = MenuTestIo {
+            bytes: vec![0u8; 0x004f_3df0],
+        };
+        io.bytes[0x004f_3d80..0x004f_3d84].copy_from_slice(&0x004e_dc58u32.to_le_bytes());
+        io.bytes[0x004f_3dec] = 1;
+        let mut device = DinputDevice::default();
+        let mut state = [0; 16];
+        let replay = "27,-124,0@0x004edc58;0,0,1@0x004edc58;0,0,0@0x004edc58";
+
+        replay_mouse(replay, &mut device, &io, &mut state).unwrap();
+        assert_eq!(device.mouse_replay_step, 0);
+        assert_eq!(state, [0; 16]);
+
+        io.bytes[0x004f_3dec] = 0;
+        replay_mouse(replay, &mut device, &io, &mut state).unwrap();
+        assert_eq!(&state[..4], &27i32.to_le_bytes());
+        assert_eq!(&state[4..8], &(-124i32).to_le_bytes());
+        assert_eq!(state[12], 0);
+        replay_mouse(replay, &mut device, &io, &mut state).unwrap();
+        assert_eq!(state[12], 0x80);
+        replay_mouse(replay, &mut device, &io, &mut state).unwrap();
+        assert_eq!(state, [0; 16]);
+    }
+
+    #[test]
     fn scheduled_command_waits_for_target_screen_and_pending_events() {
         let mut bytes = vec![0u8; 0x004f_3df0];
         bytes[0x004f_3d70..0x004f_3d74].copy_from_slice(&1u32.to_le_bytes());
@@ -18860,6 +19064,61 @@ mod injected_command_tests {
             let expected = (pixel_format.alpha_mask | pixel_format.blue_mask) as u16;
             assert_eq!(io.read_bytes(pixels, 2).unwrap(), expected.to_le_bytes());
         }
+    }
+
+    #[test]
+    fn directdraw_blt_source_key_preserves_matching_destination_pixels() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_ddraw(&mut registry).unwrap();
+        let mut io = DdrawTestIo::new(0x1000);
+        let mut crt = CrtState::default();
+        let format = ddraw_default_pixel_format(16);
+        let (source, mut src) =
+            ddraw_create_surface_object(&mut io, 2, 1, format, 0, 0, false).unwrap();
+        let (destination, dst) =
+            ddraw_create_surface_object(&mut io, 2, 1, format, 0, 0, false).unwrap();
+        io.write_bytes(src.pixels, &[0x1f, 0, 0xe0, 7]).unwrap();
+        io.write_bytes(dst.pixels, &[0, 0xf8, 0, 0xf8]).unwrap();
+        let destination_pixels = dst.pixels;
+        crt.ddraw.surfaces.insert(destination, dst);
+        crt.ddraw.surfaces.insert(source, src.clone());
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            ImportSymbol::Name("__com_IDirectDrawSurface_5".into()),
+        );
+        let target = registry.target_address(&identity).unwrap();
+        let frame = GuestCallFrame {
+            return_address: 0x004a_6b0d,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![
+                destination,
+                0,
+                source,
+                0,
+                DDBLT_WAIT | DDBLT_ASYNC | DDBLT_KEYSRC,
+                0,
+            ],
+        };
+
+        assert_eq!(
+            registry
+                .invoke_with_io(&identity, target, &frame, &mut crt, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(DDERR_NOCOLORKEY)
+        );
+        src.src_color_key = Some(0x001f);
+        crt.ddraw.surfaces.insert(source, src);
+        assert_eq!(
+            registry
+                .invoke_with_io(&identity, target, &frame, &mut crt, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(DD_OK)
+        );
+        assert_eq!(
+            io.read_bytes(destination_pixels, 4).unwrap(),
+            [0, 0xf8, 0xe0, 7]
+        );
     }
 
     #[test]
