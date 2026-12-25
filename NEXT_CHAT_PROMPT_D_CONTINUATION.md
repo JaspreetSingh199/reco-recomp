@@ -1306,3 +1306,22 @@ Validation is pending. Pull and rerun the exact focused task-gate test before tr
 - Remaining failures: none in the full runtime test suite. Remaining compiler warnings: **23** (7 unreachable pattern, 5 unnecessary `mut`, plus dead-code/unused-item warnings; cargo's test build summary reports 23 warnings). No warning cleanup was part of the formatting commit.
 - No CI was triggered; every commit ends with `[skip ci]`. No release build or retail boot probe was run in this pass.
 - Next concrete runtime milestone: run `cargo build --manifest-path runtime/Cargo.toml --release`, then rerun the controlled `recoil-boot-probe.fish` with the same Recoil.exe and MFC42.DLL inputs, preserve logs and compare input hashes, and audit the first failing provider boundary from source + trace. Do not claim MFC42 attach, `InitApplication`, `AfxWinMain`, Recoil `InitInstance`, main-menu rendering, or gameplay until fresh trace evidence proves them.
+
+
+## Retail boot-probe checkpoint — 2026-12-25 12:25 IST
+
+The controlled retail probe archive `20261225-122507.tar.gz` was inspected. At branch `runtime/v0-bootstrap`, HEAD `af9020dacfd8c2ab154313d64aa5bc83869035ca`, the probe used exact expected retail Recoil.exe and MFC42.DLL hashes and the existing release runtime.
+
+Observed:
+- MFC42 mapped at `0x5f400000`, entrypoint `0x5f406c92`; initialization code and CRT `__dllonexit` calls executed.
+- `messages.dll` loaded at `0x10000000`.
+- Window class `recoilclass`, title `recoil`; ShowWindow and UpdateWindow called.
+- DirectDraw initialized a 1024x768x16 primary surface.
+- Framebuffer produced retail splash artwork (1024x768; 325,216 non-black pixels).
+- Previous `MSVCRT.dll!memset` provider argument issue did not recur.
+- Probe exhausted the 2,000,000-instruction budget in the repeated `PeekMessageA` polling path (36,033 recorded calls; final EIP `0x0048ae78`). Exit code 0 is not proof of normal application completion.
+
+The next Phase D/runtime integration focus is user32 message-pump correctness: inspect PeekMessageA/GetMessageA/TranslateMessage/DispatchMessageA/PostMessageA, MSG layout and queue lifecycle, window-procedure routing, and whether startup-generated messages are enqueued and drained. Do not inject arbitrary messages to force progress. First add narrow behavioral tests for queue empty/nonempty, filters, PM_NOREMOVE/PM_REMOVE, and dispatch. Then make the minimal implementation correction and repeat the same controlled probe with unchanged input hashes.
+
+Do not claim AfxWinMain, InitApplication, InitInstance, main menu, or gameplay until proven by trace/source evidence. Preserve all probe logs and follow repository safety/CI rules.
+
