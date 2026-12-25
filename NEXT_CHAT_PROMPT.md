@@ -986,3 +986,11 @@ This matches the already-fixed `nested_task_iret_restores_backlink_task_and_clea
 Commit `f7eccd03d214d30f017a0054bb1d858c09eb38d4` applies the same fixture correction to the 16-bit IDT task-gate test: set `cpu.fs` and `cpu.gs` to `SegmentCache::flat_data(0x10)` before assigning TR and entering the task gate. This is a test-fixture-only change; production code and IDT exception delivery are unchanged.
 
 **Validation pending:** pull and rerun the exact `idt_task_gate_enters_16_bit_tss_and_pushes_error_code` test. Do not claim the fix until fresh local output passes. If it still fails, use the newly exposed first fault as the next diagnostic. No full-suite, fmt, release-build, or retail-boot result is established.
+
+
+## 2026-12-25 follow-up: 16-bit task-gate test assertion correction
+
+- Local focused test after commit `f7eccd0` no longer triple-faults. It reaches the post-NT-IRET descriptor-state assertions, then fails because the old/backlink 32-bit TSS descriptor at GDT offset `0x28` is observed as `0x8B` (busy) while the test incorrectly expected `0x89` (available).
+- Cross-check: `nested_task_iret_restores_backlink_task_and_clears_abandoned_busy_nt` expects the backlink/original task descriptor to remain busy (`0x8B`) after NT IRET, while the abandoned/current nested task descriptor becomes available. The current test's old TSS is at `0x28`; its incoming 16-bit TSS is at `0x30`. Therefore the old descriptor expectation at `gdt_base + 0x2d` must be `0x8B`, not `0x89`. This is a test expectation correction, not a production runtime change.
+- Pushed correction: `3c4796ba4632a3e0fdc6164748e4ff5e41155b7f` — `test: expect backlink TSS to remain busy after NT IRET [skip ci]`.
+- Validation status: correction is pushed but **not yet locally validated**. Next run the exact focused test, then proceed to broader validation only if it passes. Do not infer full-suite status from this focused test.
