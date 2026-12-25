@@ -37,6 +37,7 @@ echo "Output: $OUT"
 echo "Started: "(date --iso-8601=seconds)
 echo "Sequence: Game -> Start (0x0068), then C1: Island Storm (0x9c55)"
 echo "Campaign command is gated until active screen object 0x004f3e70."
+echo "Optional RECOIL_INJECT_COMMAND_HWND is inherited when exported."
 echo "Instruction cap: $PROBE_LIMIT; wall cap: $WALL_LIMIT"
 
 if not test -d "$REPO/.git"
@@ -58,6 +59,15 @@ begin
     git status --short --branch
     git log -5 --oneline
     sha256sum "$GAME" "$MFC" "$CRT"
+    echo
+    echo "LEVEL 1 ASSET PREFLIGHT (informational; no files are modified)"
+    for relative in "fmv.zrd" "Video/zipperlogo.avi" "Video/intro_01.avi" "zbd/image.zbd" "zbd/m1/gamez.zbd" "zbd/m1/zrdr.zbd"
+        if test -f "$HOME/Desktop/HW/Recoil_Game/$relative"
+            echo "FOUND $relative"
+        else
+            echo "MISSING $relative"
+        end
+    end
 end > "$OUT/01-preflight.log" 2>&1
 
 begin
@@ -117,7 +127,7 @@ begin
     rg -n 'SCREEN_MANAGER_STATE|SCREEN_DISPATCH_EVENT|SCREEN_SELECTION_ACCEPTED|SCREEN_EVENT_CONSUMED|INITIAL_SCREEN_ANIMATION_GATE|CAMPAIGN_SCREEN_ACCEPT_ENTER|CAMPAIGN_SCREEN_TRANSITION_CHECK|GAME_SCREEN_EVENT_ENQUEUE|GAME_SCREEN_ACCEPT_CALLBACK_ENTER|CAMPAIGN_RESOURCE_INIT' "$OUT/04-level1-probe.log"
     echo
     echo "Asset/video and stop evidence:"
-    rg -n 'AVI_STREAM_OPEN_UNAVAILABLE|Instructions executed:|Stop:|Framebuffer:' "$OUT/04-level1-probe.log"
+    rg -n 'AVI_STREAM_OPEN_UNAVAILABLE|DINPUT_|CREATEWINDOW|MENU_|Instructions executed:|Stop:|Framebuffer:' "$OUT/04-level1-probe.log"
 end > "$OUT/05-level1-analysis.txt" 2>&1
 
 echo
