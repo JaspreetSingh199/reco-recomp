@@ -1020,3 +1020,20 @@ These diagnostics do not make DirectInput interactive: the current provider stil
 
 
 The experiment's preflight gate now runs `cargo fmt --check` and `cargo test --all-targets` before the release build. A formatting or test failure aborts the retail probe, keeping the evidence bundle tied to a validated source tree.
+
+
+## USER32 SetCursorPos provider — 2026-12-25
+
+The retail boot probe stopped at guest EIP `0x00470051` on the unresolved import
+`USER32.dll!SetCursorPos`. The runtime now registers this import as a two-argument
+stdcall provider. It stores the requested screen-coordinate pair in synthetic
+runtime cursor state and returns Win32 TRUE. `GetCursorPos` reads the same state,
+so the two APIs are internally consistent; the initial headless cursor position
+is (0, 0). This is a deterministic headless cursor model, not host-pointer
+integration or physical mouse input.
+
+A regression test covers provider registration, the TRUE return, and round-trip
+coordinates through `GetCursorPos`. Source changes are committed on
+`runtime/v0-bootstrap`; local formatting, tests, release build, and retail probe
+still need to be run by the developer. The next probe should confirm that the
+guest passes the former `SetCursorPos` boundary and record the next actual stop.
