@@ -2897,3 +2897,32 @@ These validate startup message seeding and provider registration, but they do no
 - Do not implement blocking GetMessage by spinning or by inventing events. First inspect the CPU/runtime yield or wait boundary and decide how guest waits should be represented.
 
 No implementation changes, builds, tests, or probes were made in this audit. This is a source/test-coverage review only; no claim is made that the observed retail polling is caused by these gaps. Preserve branch and CI constraints.
+
+## Message-pump blocking boundary audit — 2026-12-25 (follow-up)
+
+Read-only source audit at branch HEAD `02f760c71996524bbc0ecab18df43c67cecda711`. Files inspected: `runtime/src/dispatch.rs`, `runtime/src/main.rs`, and `runtime/src/task.rs`.
+
+### Confirmed implementation details
+
+- `UserPeekMessageA` and `UserGetMessageA` share one provider branch. Both read the guest MSG pointer, HWND filter, message-range bounds, and (for Peek) PM_REMOVE. Peek removes only when bit 0 is set; Get always removes.
+- Empty/no-match Peek returns zero, as expected for a non-blocking poll.
+- Empty/no-match Get returns a `DispatchError::GuestIo` with a distinct diagnostic for empty queue versus filter mismatch.
+- `UserWaitMessage` independently returns a `GuestIo` error: “WaitMessage cannot block: no asynchronous event source in the headless runtime”.
+- `UserTranslateMessage` remains an unconditional zero return.
+- `UserDispatchMessageA` reads the guest MSG, rejects null/zero HWND or unregistered HWND with zero, resolves the registered guest WndProc, rejects synthetic procedure addresses, and emits a guest call with arguments `[hwnd, message, wparam, lparam]`.
+- `UserPostQuitMessage` sets `quit_posted` and enqueues a normal queue record with HWND 0, message `0x0012`, wParam=exit code, lParam=0.
+- The current Peek/Get provider returns 1 for every selected record, including a WM_QUIT record. This is a concrete GetMessage contract mismatch: GetMessage returns zero when it retrieves WM_QUIT. Do not generalize the same return requirement to PeekMessage without checking the exact Win32 contract and expected retail use.
+
+### Blocking-model conclusion
+
+The GetMessage and WaitMessage failures are consistent with an explicit headless-runtime limitation, not necessarily two independent bugs. A correct fix needs a defined wait/event integration point. The inspected `task.rs` is currently focused on 16/32-bit task-state and switch-effect structures; it does not expose an obvious USER32 message-wait queue or wakeup contract. The small `main.rs` entrypoint inspected here likewise does not establish an asynchronous host event source. This is not proof that no suitable integration point exists elsewhere in the runtime, so inspect the CPU execution loop, task scheduler and host event plumbing before designing one.
+
+### Safe next sequence
+
+1. Add isolated provider tests for Peek remove/no-remove, HWND/range filters, queue order, and MSG field writes.
+2. Add a specific GetMessage + WM_QUIT regression test asserting return zero and correct MSG contents. Keep empty-queue GetMessage as an explicit expected error until blocking is designed.
+3. Add DispatchMessage tests for exact guest-call argument order and invalid/unregistered HWND behaviour.
+4. Audit CPU stepping/task scheduling and any host event ingress before changing GetMessage/WaitMessage. A guest wait should suspend/yield and be woken by an actual event source; never busy-spin, fabricate WM_QUIT, or synthesize user input as a compatibility shortcut.
+5. Keep TranslateMessage separate: specify required WM_KEYDOWN/WM_SYSKEYDOWN → WM_CHAR/WM_SYSCHAR behaviour and test scan-code/repeat/modifier semantics before implementation.
+
+No source changes, builds, tests, probes, or CI runs were performed. This follow-up only narrows the implementation contract and identifies the missing scheduler/event design dependency. Existing boot evidence remains the budget-limited splash/menu framebuffer, not interactive gameplay. Preserve all existing branch rules.
