@@ -103,3 +103,50 @@ Re-run formatting, focused tests, then full tests. The retail probe's
 and reports `ProviderNotRegistered`. The shadow provider file is test-only and
 does not affect the release probe. Do not claim the probe is fixed by these
 shadow test repairs; production integration remains a separate reviewed step.
+
+
+## Additional known message-loop gaps implemented in shadow — 2026-12-25
+
+The user asked to implement the remaining concrete gaps already identified in
+the earlier startup-loop audit. The following changes are now in the shadow
+dispatcher:
+
+1. `GetMessageA` now returns zero when it removes a `WM_QUIT` record, while
+   still copying the MSG fields to guest memory. Ordinary dequeued messages and
+   `PeekMessageA` retain nonzero success semantics.
+2. `TranslateMessage` is no longer an unconditional zero-return stub. It
+   translates a conservative ASCII-compatible subset of `WM_KEYDOWN` and
+   `WM_SYSKEYDOWN` virtual keys into queued `WM_CHAR` messages, preserving
+   the original lParam. Unsupported keys/messages return zero without queuing.
+3. Added tests for WM_QUIT return/removal and ASCII WM_CHAR generation.
+4. Corrected the exact rustfmt layout previously reported for the shared
+   `timeGetTime/GetTickCount` provider expression.
+
+Commits:
+- `5bd5334ed3edca82980c1a60d28730e00c5903af` — implement GetMessage/TranslateMessage semantics.
+- `6aed6c389becc3ada60b6ab6ef08bed699d3a47b` — add message-loop regression tests.
+- `12ba540d6b2dc6a1d6f6a628e3da8d029a370ef3` — correct rustfmt clock layout.
+
+Known boundaries that are not honestly implementable as isolated provider
+stubs without changing runtime architecture or obtaining new retail evidence:
+- Empty-queue blocking GetMessage / WaitMessage needs a persistent guest session,
+  a host event source, and a wake/resume contract. Returning a fabricated message
+  or spinning would be incorrect.
+- Real DirectInput keyboard/mouse state needs a host input backend and lifecycle
+  bridge. The existing headless provider intentionally returns neutral state.
+- Direct3D/D3D6/GPU rendering is not present in this dispatcher. Earlier audit
+  found no Direct3D provider boundary and no evidence yet that the retail path
+  reached a Direct3D call. First trace actual DirectDraw/D3D calls after the
+  message-loop and startup path advances; do not invent a D3D API surface.
+- DirectDraw unsupported flags/ROP variants must be implemented only against
+  observed call flags and the retail pixel semantics. Existing known partial
+  cases include Blt/BltFast colour-key/ROP support; broad acceptance of unknown
+  flags would conceal real incompatibilities.
+- The latest retail probe's `MessageBoxExA` failure still needs production
+  integration. The shadow implementation is not linked into release builds.
+
+Validation: user-provided output from the prior checkpoint reports 90/90
+shadow tests and 729/729 full runtime tests passing, but rustfmt failed on the
+clock expression. The three commits above were made after that output and have
+not yet been run through rustfmt or tests. Do not claim these new tests pass
+until the user reruns validation.
