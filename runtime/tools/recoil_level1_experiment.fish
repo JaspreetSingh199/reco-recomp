@@ -110,6 +110,7 @@ end
 begin
     cd "$RUNTIME"
     env \
+        RECOIL_DISCOVERY_MODE=1 \
         RECOIL_EIP_TRACE=1 \
         RECOIL_MFC_TRACE=1 \
         RECOIL_MANAGER_TRACE=1 \
@@ -135,6 +136,12 @@ begin
     echo
     echo "Retail screen transitions:"
     rg -n 'SCREEN_MANAGER_STATE|SCREEN_DISPATCH_EVENT|SCREEN_SELECTION_ACCEPTED|SCREEN_EVENT_CONSUMED|INITIAL_SCREEN_ANIMATION_GATE|CAMPAIGN_SCREEN_ACCEPT_ENTER|CAMPAIGN_SCREEN_TRANSITION_CHECK|GAME_SCREEN_EVENT_ENQUEUE|GAME_SCREEN_ACCEPT_CALLBACK_ENTER|CAMPAIGN_RESOURCE_INIT' "$OUT/04-level1-probe.log"
+    echo
+    echo "Unimplemented import discovery (raw events):"
+    rg -n '^DISCOVERY_BYPASS ' "$OUT/04-level1-probe.log"
+    echo
+    echo "Unimplemented import discovery (unique counts):"
+    rg '^DISCOVERY_BYPASS ' "$OUT/04-level1-probe.log" | sed -E 's/ eip=.*//' | sort | uniq -c
     echo
     echo "Asset/video and stop evidence:"
     rg -n 'AVI_STREAM_OPEN_UNAVAILABLE|DINPUT_|CREATEWINDOW|MENU_|Instructions executed:|Stop:|Framebuffer:' "$OUT/04-level1-probe.log"
