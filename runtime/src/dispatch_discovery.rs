@@ -323,6 +323,7 @@ pub enum InternalProvider {
     UserUpdateWindow,
     UserMessageBeep,
     UserMessageBoxA,
+    UserWsprintfA,
     UserMessageBoxExA,
     UserSetWindowsHookExA,
     UserUnhookWindowsHookEx,
@@ -8796,11 +8797,18 @@ impl GuestCallRegistry {
                     }
                 }
             }
-            InternalProvider::CrtSprintf => {
+            InternalProvider::CrtSprintf | InternalProvider::UserWsprintfA => {
                 let buffer = frame.arguments[0];
                 let format_pointer = frame.arguments[1];
                 let format = read_guest_string_raw(io, format_pointer)?;
                 let formatted = format_guest_string(io, frame.argument_base, 2, &format)?;
+                if registration.implementation == InternalProvider::UserWsprintfA
+                    && (!formatted.is_ascii() || formatted.len() >= 1024)
+                {
+                    return Err(DispatchError::GuestIo(
+                        "wsprintfA output exceeds supported ASCII buffer".into(),
+                    ));
+                }
                 if buffer != 0 {
                     io.write_bytes(buffer, formatted.as_bytes())
                         .map_err(DispatchError::GuestIo)?;
@@ -12082,6 +12090,14 @@ pub fn register_bootstrap_crt(registry: &mut GuestCallRegistry) -> Result<(), St
 
 pub fn register_bootstrap_user32(registry: &mut GuestCallRegistry) -> Result<(), String> {
     registry.register_internal(
+        ImportIdentity::new("USER32.dll", ImportSymbol::Name("wsprintfA".into())),
+        ProviderRegistration {
+            address: GuestFunctionAddress(0x7ffe_0438),
+            convention: CallingConvention::Cdecl { argument_count: 2 },
+            implementation: InternalProvider::UserWsprintfA,
+        },
+    )?;
+    registry.register_internal(
         ImportIdentity::new("USER32.dll", ImportSymbol::Name("GetCursorPos".into())),
         ProviderRegistration {
             address: GuestFunctionAddress(0x7ffe_0134),
@@ -15241,6 +15257,43 @@ mod tests {
                 .copied()
                 .ok_or_else(|| "unknown test allocation".into())
         }
+    }
+
+    #[test]
+    fn wsprintf_a_formats_mfc_window_class_with_cdecl_varargs() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let identity = ImportIdentity::new("USER32.dll", ImportSymbol::Name("wsprintfA".into()));
+        let target = registry.target_address(&identity).unwrap();
+        assert_eq!(
+            registry
+                .resolve_iat_target(&identity, target)
+                .unwrap()
+                .convention,
+            CallingConvention::Cdecl { argument_count: 2 }
+        );
+        let mut io = WritableTestIo {
+            bytes: vec![0; 0x100],
+            allocations: BTreeMap::new(),
+            next_allocation: 0x1000,
+        };
+        io.write_bytes(0x40, b"Afx:%x:%x\0").unwrap();
+        io.write_u32(0x28, 0x0040_0000).unwrap();
+        io.write_u32(0x2c, 0x83).unwrap();
+        let frame = GuestCallFrame {
+            return_address: 0x5f40_9d18,
+            ecx: 0,
+            argument_base: 0x20,
+            arguments: vec![0x60, 0x40],
+        };
+
+        assert_eq!(
+            registry
+                .invoke_with_io(&identity, target, &frame, &mut CrtState::default(), &mut io)
+                .unwrap(),
+            ProviderReturn::U32(13)
+        );
+        assert_eq!(io.read_bytes(0x60, 14).unwrap(), b"Afx:400000:83\0");
     }
 
     #[test]

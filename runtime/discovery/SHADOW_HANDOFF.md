@@ -641,3 +641,29 @@ fish runtime/tools/recoil_launch.fish
 ```
 
 Commit: `2abef5b4acdccc3d6770a959ce2e368cd22ce5d6`.
+
+## Strict Game → Start reaches the retail main menu
+
+The previous two-command probe delivered `0x9c55` after retail had removed the
+Campaigns menu and initialized video through Game → Start. The ensuing video
+failure triggered normal teardown before the unbound `RegCreateKeyExA` call.
+The launcher now sends only `0x68` by default and disables discovery bypasses.
+
+MFC calls `USER32!wsprintfA` at `0x5f409d12` with `Afx:%x:%x`.
+The discovery provider uses two fixed cdecl arguments and reads the remaining
+arguments from the guest stack. Retail registered `afx:400000:83` after this
+change. The lifecycle traces now read arguments from the correct stack offsets
+at entry and before the relevant call instructions.
+
+Strict evidence is in `/tmp/recoil-start-strict-3` and
+`/tmp/recoil-start-render-1`. The 36M and 100M runs both captured the
+640×480 retail main menu with 95,946 non-black pixels. Retail pushed screen
+`0x004edc58`, its callback `0x00415220` returned 1, and the captured menu
+offers New Game. Both runs stopped at their instruction budgets. The AVI
+stream provider still reports unavailable and the retail intro advances.
+
+An experimental client click at (355, 105) sent ordinary mouse move, down,
+and up messages to the retail window after the main menu became active. All
+three reached its MFC WndProc. The 45M run retained the same menu and pixel
+count. Evidence is in `/tmp/recoil-start-click-1`. Check the retail menu's
+DirectInput polling and coordinate handling before implementing input replay.

@@ -11680,13 +11680,13 @@ impl Cpu {
                         | 0x0043_1322
                 ) {
                     let esp = state.esp;
-                    let object = rd!(esp.wrapping_add(16));
+                    let object = rd!(esp.wrapping_add(12));
                     eprintln!(
                         "CAMPAIGN_MENU_COMMAND_DISPATCH callsite={eip:#010x} manager={:#010x} arg1={:#010x} arg2={:#010x} arg3={:#010x} event_object={object:#010x} event_vtable={:#010x}",
                         state.ecx,
+                        rd!(esp),
                         rd!(esp.wrapping_add(4)),
                         rd!(esp.wrapping_add(8)),
-                        rd!(esp.wrapping_add(12)),
                         rd!(object)
                     );
                 }
@@ -12168,12 +12168,12 @@ impl Cpu {
                     let esp = state.esp;
                     eprintln!(
                         "RETAIL_SCREEN_MANAGER_CALL caller={:#010x} manager={:#010x} args=[{:#010x},{:#010x},{:#010x},{:#010x}] screen_index={:#010x} pending={:#010x} video_active={:#010x}",
-                        rd!(esp.wrapping_add(4)),
+                        rd!(esp),
                         state.ecx,
+                        rd!(esp.wrapping_add(4)),
                         rd!(esp.wrapping_add(8)),
                         rd!(esp.wrapping_add(12)),
                         rd!(esp.wrapping_add(16)),
-                        rd!(esp.wrapping_add(20)),
                         rd!(0x004f_3d70),
                         rd!(0x004f_3dec),
                         rd!(0x0063_2154)
@@ -12195,7 +12195,7 @@ impl Cpu {
                         state.esi,
                         state.edi,
                         rd!(state.edi.wrapping_add(0xac)),
-                        rd!(state.esp.wrapping_add(4)),
+                        rd!(state.esp),
                         rd!(0x0063_2154)
                     );
                 }
@@ -12231,7 +12231,7 @@ impl Cpu {
                 if eip == 0x004a_7740 {
                     eprintln!(
                         "RETAIL_VIDEO_TEARDOWN_ENTER caller={:#010x} video_active={:#010x} video_owner={:#010x}",
-                        rd!(state.esp.wrapping_add(4)),
+                        rd!(state.esp),
                         rd!(0x0063_2154),
                         rd!(0x0063_21c8)
                     );

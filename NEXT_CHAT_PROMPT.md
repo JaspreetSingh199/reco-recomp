@@ -4,7 +4,7 @@ Date: 2026-12-25
 Repository: `JaspreetSingh199/reco-recomp`
 Branch: `work/discovery-shadow` (isolated discovery branch; based on `runtime/v0-bootstrap`)
 
-**Current continuation:** Read the final section, “DirectDraw framebuffer capture on fatal probe exit — 2026-12-25”, first, then the preceding DeepSeek retail investigation. The missing PPM was caused by an early return before the existing framebuffer writer; commit `55703e1` fixes capture ordering. Validation and a fresh screenshot are still pending. The duplicate video initialisation remains the primary boot blocker; `0x000d90de` is a secondary unresolved registry IAT call during cleanup.
+**Current continuation:** The strict Game → Start probe reached the retail main menu. Read the final section for the verified route and the next input boundary.
 
 ## LATEST RETAIL BOOT-PROBE CHECKPOINT — 2026-12-25 12:25 IST
 
@@ -2222,3 +2222,17 @@ intentionally skipped), and launches the existing retail command-sequence
 probe with lifecycle traces and PPM framebuffer capture. Evidence is saved
 under `~/recoil-launch-<timestamp>/`. This is a diagnostic boot-probe, not
 a native desktop game launcher or proof of playable gameplay.
+
+## Verified retail main menu on work/discovery-shadow
+
+Use `fish runtime/tools/recoil_launch.fish`. Its default command is Game →
+Start (`0x68`), and unsupported API calls fail closed. The opt-in campaign
+command from the earlier probe re-entered video startup after retail removed
+the Campaigns menu. Avoid that sequence for the normal single-player route.
+
+The latest strict runs reached retail screen `0x004edc58` and rendered its
+main menu. Inspect `/tmp/recoil-start-render-1/recoil-frame.ppm` and the paired
+log. The launch accepted 36M instructions and captured a 640×480 image with
+95,946 non-black pixels. Validation passed for formatting, the release build
+and both instances of the focused `wsprintfA` test. Mission 1 remains pending.
+See `runtime/discovery/SHADOW_HANDOFF.md` for the callsites and diagnostics.
