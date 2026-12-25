@@ -4,6 +4,41 @@ Date: 2026-12-25
 Repository: `JaspreetSingh199/reco-recomp`
 Branch: `runtime/v0-bootstrap`
 
+## LATEST RETAIL BOOT-PROBE CHECKPOINT — 2026-12-25 12:25 IST
+
+This section supersedes the earlier “Validation status” and “Immediate next actions” above. Preserve the older entries as chronological history; do not treat their pending probe status as current.
+
+Evidence archive: `20261225-122507.tar.gz` (user supplied; extracted and inspected). Probe ran on:
+- Branch: `runtime/v0-bootstrap`
+- HEAD: `af9020dacfd8c2ab154313d64aa5bc83869035ca`
+- Tracked worktree clean and synced with `origin/runtime/v0-bootstrap`; only generated `recoil-boot-logs/20261225-122507/` was untracked.
+- Recoil.exe SHA-256: `22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0` (expected match).
+- MFC42.DLL SHA-256: `f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1` (expected match).
+- Probe used the existing release runtime with `--no-build`; summary records build status 0 and probe exit status 0.
+- Guest instruction budget: 2,000,000; stop reason: budget exhausted, not normal application exit.
+- Final guest EIP: `0x0048ae78`; ESP: `0x7fffefec`.
+
+Confirmed from trace:
+- MFC42.DLL was mapped at `0x5f400000`, entrypoint `0x5f406c92`; the MFC module executed initialization code including CRT `__dllonexit` calls.
+- `messages.dll` was also loaded at `0x10000000`.
+- Retail app created window class `recoilclass` and title `recoil`; `ShowWindow` and `UpdateWindow` were called.
+- DirectDraw initialization reached `DirectDrawEnumerateA`, `DirectDrawCreate`, `SetCooperativeLevel`, `CreateSurface`, and surface method calls. Runtime reported one 1024x768 16-bpp primary surface.
+- Framebuffer was written at 1024x768 with 325,216 non-black pixels. The supplied PPM shows retail Recoil/Zipper Interactive/EA splash artwork.
+- After startup, trace shows repeated `user32!PeekMessageA` calls (36,033 recorded) at return EIP `0x00442d4b`; the probe exhausted its instruction budget while in this polling path.
+- The prior `MSVCRT.dll!memset` argument-shift blocker did not recur in this run.
+
+Do NOT overstate:
+- The successful process exit code only means the probe command completed its configured run; it stopped because the guest instruction budget was exhausted.
+- This evidence establishes retail window creation and splash framebuffer output, not interactive gameplay.
+- Do not claim exact MFC `InitApplication`, `AfxWinMain`, or Recoil `InitInstance` boundaries unless separately identified by source/trace evidence. Do not claim main-menu or mission entry.
+
+Next engineering task:
+1. Audit the runtime's `PeekMessageA`, `GetMessageA`, `TranslateMessage`, `DispatchMessageA`, `PostMessageA`, and window-procedure/message-queue implementation against the captured trace.
+2. Determine why the retail loop is repeatedly polling and whether the guest queue contains pending messages or the API stubs return the wrong status/MSG contents.
+3. Add narrowly scoped message-queue tests first; preserve existing behavior and avoid arbitrary synthetic messages as a “fix”.
+4. Implement only the smallest correct message-pump behavior, rerun focused tests, then rerun the controlled probe with identical retail input hashes and preserved logs.
+5. Keep all repository/CI constraints: only `runtime/v0-bootstrap`, no main, no reset/rebase/force push, no CI before 2027-01-01, every commit ends `[skip ci]`.
+
 ## Read first
 
 1. [Canonical Phase C/D audit and continuation](NEXT_CHAT_PROMPT_C_D_CONTINUATION.md)
