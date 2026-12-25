@@ -1769,3 +1769,40 @@ validated. Run rustfmt check, focused `dispatch_discovery::tests::get_message_re
 focused `dispatch_discovery::tests::translate_message_posts_ascii_wm_char_for_keydown`,
 the discovery test group, then the full runtime suite. Review any failure before
 the next retail probe. Keep production `runtime/v0-bootstrap` unchanged.
+
+
+### Production provider port on shadow branch — 2026-12-25
+
+The previous release-path audit found that `dispatch_discovery.rs` was test-only
+and that the retail executable still used `dispatch.rs`. The first two proven
+provider gaps have now been ported into production `runtime/src/dispatch.rs`
+on `work/discovery-shadow` (not into `runtime/v0-bootstrap`):
+
+- `KERNEL32!GetTickCount`: zero-argument stdcall at `0x7ffe_0f38`, uses the
+  existing monotonic `CrtState.time_origin`.
+- `USER32!MessageBoxExA`: five-argument stdcall at `0x7ffe_0430`, reads
+  guest caption/text and returns IDOK like the existing diagnostic MessageBoxA.
+  No host dialog is displayed.
+- Added production-dispatch tests for GetTickCount monotonicity/ABI and
+  MessageBoxExA five-argument stdcall registration.
+- Both provider addresses are included in the existing production registry
+  disjoint-address test.
+
+Commit: `29a2f334a78dce1f8c64f101b00624925a690db7`.
+Handoff update: `3e5300f365c9edc7c400d26cf0dd8f2888c81e07`.
+
+This is now a real release-path provider change when building
+`work/discovery-shadow`. It is not merged into `runtime/v0-bootstrap`.
+Validation has not yet been run after the port. Run:
+```fish
+cargo fmt --manifest-path runtime/Cargo.toml -- --check
+cargo test --manifest-path runtime/Cargo.toml get_tick_count_uses_monotonic_runtime_clock_and_zero_arg_stdcall
+cargo test --manifest-path runtime/Cargo.toml message_box_ex_a_has_five_argument_stdcall_registration
+cargo test --manifest-path runtime/Cargo.toml bootstrap_provider_registries_have_disjoint_addresses
+cargo test --manifest-path runtime/Cargo.toml
+cargo build --manifest-path runtime/Cargo.toml --release
+```
+Only after those pass should the user run `fish runtime/tools/recoil_level1_experiment.fish`
+to verify the retail process advances beyond the earlier MessageBoxExA provider
+failure. The probe's discovery bypass inventory remains diagnostic; do not
+confuse bypassed imports with implemented providers.
