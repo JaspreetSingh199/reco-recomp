@@ -1007,3 +1007,13 @@ fish runtime/tools/recoil_level1_experiment.fish
 ```
 
 Upload the entire `~/recoil-level1-experiment-<timestamp>/` directory, including `04-level1-probe.log`, `05-level1-analysis.txt`, and `recoil-frame.ppm`. No CI is invoked. Keep all work on `runtime/v0-bootstrap`; every commit message ends in `[skip ci]`.
+
+
+### Experiment diagnostics expanded
+
+The Level 1 script now also enables:
+- `RECOIL_DINPUT_TRACE=1` to record DirectInput creation and device acquisition paths.
+- `RECOIL_MENU_TRACE=1` and `RECOIL_WINDOW_TRACE=1` to capture the real guest menu/window setup and help diagnose WM_COMMAND target selection.
+- Informational preflight checks for `fmv.zrd`, the two known intro AVI files, `zbd/image.zbd`, and Mission 1's `gamez.zbd` / `zrdr.zbd`. Missing files are reported but do not abort the run, because install layouts and optional video content can vary.
+
+These diagnostics do not make DirectInput interactive: the current provider still returns neutral/empty device state and does not yet forward physical host input. The purpose of this run is to determine whether the guest reaches device creation/acquisition and whether input is actually required before the game-screen/mission transition. Do not mistake successful DirectInput object creation for working controls.
