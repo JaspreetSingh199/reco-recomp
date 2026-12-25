@@ -1,5 +1,9 @@
 mod compat;
 mod cpu;
+#[cfg(not(feature = "discovery-dispatch"))]
+mod dispatch;
+#[cfg(feature = "discovery-dispatch")]
+#[path = "dispatch_discovery.rs"]
 mod dispatch;
 mod iat;
 mod image;
