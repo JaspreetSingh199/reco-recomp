@@ -34,6 +34,8 @@ pub(crate) struct Pe<'a> {
     pub(crate) entry_rva: u32,
     pub(crate) size_image: u32,
     pub(crate) size_headers: u32,
+    pub(crate) stack_reserve: u32,
+    pub(crate) stack_commit: u32,
     pub(crate) sections: Vec<Section>,
     pub(crate) directories: Vec<(u32, u32)>,
 }
@@ -127,6 +129,8 @@ impl<'a> Pe<'a> {
         let entry_rva = u32le(opt, 16)?;
         let size_image = u32le(opt, 56)?;
         let size_headers = u32le(opt, 60)?;
+        let stack_reserve = u32le(opt, 72)?;
+        let stack_commit = u32le(opt, 76)?;
         let directory_count =
             usize::try_from(u32le(opt, 92)?).map_err(|_| "directory count does not fit host")?;
         let available_directories = (optional_size - 96) / 8;
@@ -297,6 +301,8 @@ impl<'a> Pe<'a> {
             entry_rva,
             size_image,
             size_headers,
+            stack_reserve,
+            stack_commit,
             sections,
             directories,
         };

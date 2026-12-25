@@ -140,11 +140,15 @@ struct GuestMemory {
 
 impl GuestMemory {
     fn new(stack_top: u32, command_line: &str) -> Result<Self, String> {
-        let stack_size = u32::try_from(STACK_SIZE).map_err(|_| "stack size overflow")?;
+        Self::with_stack_size(stack_top, STACK_SIZE, command_line)
+    }
+
+    fn with_stack_size(stack_top: u32, bytes: usize, command_line: &str) -> Result<Self, String> {
+        let stack_size = u32::try_from(bytes).map_err(|_| "stack size overflow")?;
         let stack_base = stack_top
             .checked_sub(stack_size)
             .ok_or("guest stack base underflow")?;
-        let stack_capacity = STACK_SIZE
+        let stack_capacity = bytes
             .checked_add(STACK_TOP_SLACK)
             .ok_or("guest stack capacity overflow")?;
         let stack_end = u64::from(stack_base)
@@ -155,8 +159,17 @@ impl GuestMemory {
         if stack_end > u64::from(u32::MAX) + 1 {
             return Err("guest stack region exceeds the 32-bit address space".into());
         }
+        for (base, size) in [(CRT_DATA_BASE, CRT_DATA_SIZE), (TEB_BASE, TEB_SIZE)] {
+            if u64::from(stack_base) < u64::from(base) + size as u64 && stack_end > u64::from(base)
+            {
+                return Err("guest stack overlaps the TEB or CRT data".into());
+            }
+        }
         let mut teb = vec![0; TEB_SIZE];
         teb[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        teb[4..8].copy_from_slice(&stack_top.to_le_bytes());
+        teb[8..12].copy_from_slice(&stack_base.to_le_bytes());
+        teb[0x18..0x1c].copy_from_slice(&TEB_BASE.to_le_bytes());
         let mut crt = vec![0; CRT_DATA_SIZE];
         let command_line_bytes = command_line.as_bytes();
         if command_line_bytes.contains(&0) {
@@ -393,6 +406,34 @@ impl GuestMemory {
             .ok_or_else(|| format!("unknown guest heap allocation at {address:#010x}"))
     }
 
+    #[cfg(feature = "discovery-dispatch")]
+    fn resize_allocation_in_place(&mut self, address: u32, size: u32) -> Result<bool, String> {
+        let old_size = self.allocation_size(address)?;
+        let size = size.max(1);
+        let offset = address - self.heap_base;
+        let at_end = offset + old_size == self.heap_cursor;
+        if size > old_size && !at_end {
+            return Ok(false);
+        }
+        let Some(end) = offset
+            .checked_add(size)
+            .filter(|end| *end as usize <= HEAP_MAX_CAPACITY)
+        else {
+            return Ok(false);
+        };
+        if end as usize > self.heap.len() {
+            let capacity = (self.heap.len() * 2)
+                .max(end as usize)
+                .min(HEAP_MAX_CAPACITY);
+            self.heap.resize(capacity, 0);
+        }
+        if at_end {
+            self.heap_cursor = end;
+        }
+        self.allocations.insert(address, size);
+        Ok(true)
+    }
+
     fn allocation_size(&self, address: u32) -> Result<u32, String> {
         self.allocations
             .get(&address)
@@ -459,6 +500,19 @@ mod guest_memory_region_tests {
     fn stack_mapping_does_not_extend_below_original_guard() {
         let mut memory = GuestMemory::new(0x7fff_f000, "Recoil.exe").unwrap();
         assert!(memory.write_u32(0x7ffe_effc, 0x1234_5678).is_err());
+    }
+
+    #[test]
+    fn retail_sized_stack_keeps_a_separate_teb_and_a_bounded_reserve() {
+        let top = CRT_DATA_BASE.min(TEB_BASE) - STACK_TOP_SLACK as u32;
+        let mut memory = GuestMemory::with_stack_size(top, 0x10_0000, "Recoil.exe").unwrap();
+        let limit = top - 0x10_0000;
+        memory.write_u32(top - 0x12_000, 0x1234_5678).unwrap();
+        assert_eq!(memory.read_u32(top - 0x12_000).unwrap(), 0x1234_5678);
+        assert_eq!(memory.read_u32(TEB_BASE + 4).unwrap(), top);
+        assert_eq!(memory.read_u32(TEB_BASE + 8).unwrap(), limit);
+        assert!(memory.read_u32(limit - 4).is_err());
+        assert!(GuestMemory::with_stack_size(0x7fff_f000, 0x10_0000, "Recoil.exe").is_err());
     }
 
     #[test]
@@ -1413,6 +1467,36 @@ impl Cpu {
         stack_top: u32,
         command_line: &str,
     ) -> Result<Self, String> {
+        let memory = GuestMemory::new(stack_top, command_line)?;
+        Self::with_memory(mapped, stack_top, memory)
+    }
+
+    fn new_for_pe(mapped: &MappedImage, pe: &Pe<'_>, command_line: &str) -> Result<Self, String> {
+        let top = CRT_DATA_BASE.min(TEB_BASE) - STACK_TOP_SLACK as u32;
+        let requested = pe.stack_reserve.max(pe.stack_commit);
+        let size = if requested == 0 {
+            STACK_SIZE
+        } else {
+            (requested as usize)
+                .checked_add(0xfff)
+                .ok_or("PE stack size overflow")?
+                & !0xfff
+        };
+        // Keep the reserved process stack separate from the bootstrap heap.
+        if size > (top - (HEAP_BASE + HEAP_MAX_CAPACITY as u32)) as usize {
+            return Err(format!(
+                "PE stack reserve {size:#x} overlaps the bootstrap heap"
+            ));
+        }
+        let memory = GuestMemory::with_stack_size(top, size, command_line)?;
+        Self::with_memory(mapped, top, memory)
+    }
+
+    fn with_memory(
+        mapped: &MappedImage,
+        stack_top: u32,
+        memory: GuestMemory,
+    ) -> Result<Self, String> {
         mapped.read_executable_va(mapped.entrypoint_va, 1)?;
         Ok(Self {
             state: CpuState::at_entrypoint(mapped, stack_top),
@@ -1425,7 +1509,7 @@ impl Cpu {
             debug_access_active: false,
             pending_data_debug_hits: 0,
             io_ports: vec![0; 0x1_0000],
-            memory: GuestMemory::new(stack_top, command_line)?,
+            memory,
             stack_words: Vec::new(),
             pending_callbacks: Vec::new(),
             fpu: FpuState::default(),
@@ -5530,6 +5614,13 @@ impl GuestIo for CpuGuestIo<'_> {
     fn free(&mut self, address: u32) -> Result<(), String> {
         self.cpu.borrow_mut().memory.free(address)
     }
+    #[cfg(feature = "discovery-dispatch")]
+    fn resize_allocation_in_place(&mut self, address: u32, size: u32) -> Result<bool, String> {
+        self.cpu
+            .borrow_mut()
+            .memory
+            .resize_allocation_in_place(address, size)
+    }
     fn allocation_size(&self, address: u32) -> Result<u32, String> {
         self.cpu.borrow().memory.allocation_size(address)
     }
@@ -6311,10 +6402,10 @@ impl Cpu {
                                 self.fpu.pop()?;
                             }
                         }
-                        4 => self.fpu.set(rm.rm_reg, operand - st0)?,
-                        5 => self.fpu.set(rm.rm_reg, st0 - operand)?,
-                        6 => self.fpu.set(rm.rm_reg, operand / st0)?,
-                        7 => self.fpu.set(rm.rm_reg, st0 / operand)?,
+                        4 => self.fpu.set(rm.rm_reg, st0 - operand)?,
+                        5 => self.fpu.set(rm.rm_reg, operand - st0)?,
+                        6 => self.fpu.set(rm.rm_reg, st0 / operand)?,
+                        7 => self.fpu.set(rm.rm_reg, operand / st0)?,
                         _ => unreachable!(),
                     }
                 } else {
@@ -6593,18 +6684,17 @@ impl Cpu {
                     match rm.reg_field {
                         0 | 1 | 4 | 5 | 6 | 7 => {
                             let source = self.fpu.get(0)?;
-                            let target_physical = self.fpu.st_index(rm.rm_reg)?;
-                            let target = self.fpu.regs[target_physical];
+                            let target = self.fpu.get(rm.rm_reg)?;
                             let result = match rm.reg_field {
                                 0 => target + source,
                                 1 => target * source,
-                                4 => target - source,
-                                5 => source - target,
-                                6 => target / source,
-                                7 => source / target,
+                                4 => source - target,
+                                5 => target - source,
+                                6 => source / target,
+                                7 => target / source,
                                 _ => unreachable!(),
                             };
-                            self.fpu.regs[target_physical] = result;
+                            self.fpu.set(rm.rm_reg, result)?;
                             self.fpu.pop()?;
                         }
                         2 => {
@@ -13876,7 +13966,7 @@ pub fn probe_file(
             crt.modules.insert(format!("{name}.dll"), *base);
         }
     }
-    let mut cpu = Cpu::new_with_command_line(&mapped, 0x7fff_f000, &guest_module_path)?;
+    let mut cpu = Cpu::new_for_pe(&mapped, &pe, &guest_module_path)?;
     // Native PE32 modules receive DLL_PROCESS_ATTACH before the primary
     // executable entrypoint, in the same order they were loaded. Explicit
     // dependencies receive a non-null process-startup reserved marker; the
@@ -22031,20 +22121,29 @@ mod tests {
     }
 
     #[test]
-    fn x87_dc_register_arithmetic_writes_sti_with_correct_operand_order() {
-        for (opcode, expected) in [
-            (0xc1u8, 5.0), // FADD ST(1), ST(0)
-            (0xe9u8, 1.0), // FSUBR ST(1), ST(0)
-            (0xf9u8, 1.5), // FDIVR ST(1), ST(0)
-        ] {
-            let mut mapped = image(&[0xdc, opcode]);
-            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
-            cpu.fpu.push(2.0).unwrap();
-            cpu.fpu.push(3.0).unwrap();
-            assert_eq!(cpu.step(&mut mapped).unwrap(), None);
-            assert_eq!(cpu.fpu.get(0).unwrap(), 3.0);
-            assert_eq!(cpu.fpu.get(1).unwrap(), expected);
-            assert_eq!(cpu.fpu.depth, 2);
+    fn x87_sti_arithmetic_matches_native_operand_order_with_and_without_pop() {
+        for opcode in [0xdcu8, 0xde] {
+            for (modrm, expected) in [
+                (0xc1, 5.0),
+                (0xe1, 1.0),
+                (0xe9, -1.0),
+                (0xf1, 1.5),
+                (0xf9, 2.0 / 3.0),
+            ] {
+                let mut mapped = image(&[opcode, modrm]);
+                let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+                cpu.fpu.push(2.0).unwrap();
+                cpu.fpu.push(3.0).unwrap();
+                assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+                if opcode == 0xdc {
+                    assert_eq!(cpu.fpu.get(0).unwrap(), 3.0);
+                    assert_eq!(cpu.fpu.get(1).unwrap(), expected);
+                    assert_eq!(cpu.fpu.depth, 2);
+                } else {
+                    assert_eq!(cpu.fpu.get(0).unwrap(), expected);
+                    assert_eq!(cpu.fpu.depth, 1);
+                }
+            }
         }
     }
 
@@ -26286,6 +26385,21 @@ mod tests {
         assert_eq!(cpu.state.ebp, old_ebp);
         assert_eq!(cpu.state.esp, entry_esp + 4);
         assert_eq!(cpu.read_guest_u32(TEB_BASE).unwrap(), old_fs0);
+    }
+
+    #[cfg(feature = "discovery-dispatch")]
+    #[test]
+    fn guest_heap_resizes_only_the_tail_in_place_when_growing() {
+        let mut memory = GuestMemory::new(0x7fff_f000, "Recoil.exe").unwrap();
+        let head = memory.allocate(4).unwrap();
+        let tail = memory.allocate(4).unwrap();
+        memory.write_u32(tail, 0x1234_5678).unwrap();
+
+        assert!(!memory.resize_allocation_in_place(head, 16).unwrap());
+        assert!(memory.resize_allocation_in_place(tail, 16).unwrap());
+        assert_eq!(memory.allocation_size(tail).unwrap(), 16);
+        assert_eq!(memory.read_u32(tail).unwrap(), 0x1234_5678);
+        assert_eq!(memory.allocate(4).unwrap(), tail + 16);
     }
 
     #[test]

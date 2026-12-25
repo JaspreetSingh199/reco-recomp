@@ -456,6 +456,8 @@ mod guest_memory_tests {
             entry_rva: 0x1000,
             size_image: 0x3000,
             size_headers: 0x200,
+            stack_reserve: 0,
+            stack_commit: 0,
             sections: vec![Section {
                 name: ".data".into(),
                 virtual_size,

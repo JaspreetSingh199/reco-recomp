@@ -796,3 +796,28 @@ The strict launcher enables fault provenance independently of discovery
 bypasses. To trace the interface's writer, use the same replay with
 `RECOIL_WATCH_WRITE=0x60bf9ec0`. This caps the trace at 16 overlapping writes
 to the watched word and records the executing instruction and value.
+
+## Corrected rasterizer arithmetic and process allocation paths
+
+The write watch in `/tmp/recoil-m1-raster-1` confirmed the retail renderer's
+`PUSH WORD` at `0x0049effb` crossed the 640×480 back buffer's bottom edge
+while drawing spans from `0x00497916`. Native x87 opcode checks showed that
+the emulator reversed both subtract and divide operands in the `DC` and `DE`
+register-destination forms. Correcting those forms eliminated the logged
+`asin` errors and moved execution into the retail stack-probe routine before
+the invalid surface call.
+
+The executable declares a 1 MiB PE stack reserve. The boot path now backs
+that bounded reserve below fixed CRT and TEB storage while preserving the
+small-stack CPU test fixtures. `/tmp/recoil-m1-pe-stack-1` passed the stack
+probe and reached native CRT `HeapReAlloc` at 517,307,270 instructions.
+
+`HeapReAlloc` preserves the allocation contents, supports in-place growth
+where available, and zeroes only the requested new bytes. The follow-up in
+`/tmp/recoil-m1-heap-realloc-1` reached surface `PageLock` at 602,685,066
+instructions with the interface intact. The primary still showed loading art.
+The PageLock and PageUnlock providers now maintain per-surface system-memory
+lock counts, independent of ordinary pixel locks.
+[Microsoft DirectDraw PageLock documentation](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-pagelock)
+
+Release build, 36 x87 tests, 61 stack tests and 4 heap tests passed.

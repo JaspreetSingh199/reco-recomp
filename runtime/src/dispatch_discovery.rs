@@ -106,6 +106,7 @@ pub enum InternalProvider {
     KernelHeapCreate,
     KernelHeapDestroy,
     KernelHeapAlloc,
+    KernelHeapReAlloc,
     KernelHeapFree,
     KernelVirtualAlloc,
     KernelVirtualFree,
@@ -528,6 +529,7 @@ pub struct DdrawState {
     surface_clippers: BTreeMap<u32, u32>,
     overlay_positions: BTreeMap<u32, (i32, i32)>,
     surface_dcs: BTreeMap<u32, DdrawSurfaceDc>,
+    surface_page_locks: BTreeMap<u32, u32>,
 }
 
 impl Default for DdrawState {
@@ -548,6 +550,7 @@ impl Default for DdrawState {
             surface_clippers: BTreeMap::new(),
             overlay_positions: BTreeMap::new(),
             surface_dcs: BTreeMap::new(),
+            surface_page_locks: BTreeMap::new(),
         }
     }
 }
@@ -1248,6 +1251,9 @@ pub trait GuestIo {
     fn allocate(&mut self, size: u32) -> Result<u32, String>;
     fn allocate_aligned(&mut self, size: u32, alignment: u32) -> Result<u32, String>;
     fn free(&mut self, address: u32) -> Result<(), String>;
+    fn resize_allocation_in_place(&mut self, _address: u32, _size: u32) -> Result<bool, String> {
+        Ok(false)
+    }
     fn allocation_size(&self, address: u32) -> Result<u32, String>;
 }
 
@@ -2538,6 +2544,8 @@ const DDERR_PRIMARYSURFACEALREADYEXISTS: u32 = 0x8876_0234;
 const DDERR_SURFACEBUSY: u32 = 0x8876_01ae;
 const DDERR_NOPALETTEATTACHED: u32 = 0x8876_023c;
 const DDERR_SURFACELOST: u32 = 0x8876_01c2;
+const DDERR_CANTPAGELOCK: u32 = 0x8876_0280;
+const DDERR_NOTPAGELOCKED: u32 = 0x8876_02a8;
 const DDERR_UNSUPPORTED: u32 = 0x8000_4001;
 const DDERR_ALREADYINITIALIZED: u32 = 0x8876_0005;
 const DDERR_NOCLIPPERATTACHED: u32 = 0x8876_0238;
@@ -2558,6 +2566,7 @@ const DDSCAPS_COMPLEX: u32 = 0x0000_0008;
 const DDSCAPS_FLIP: u32 = 0x0000_0010;
 const DDSCAPS_FRONTBUFFER: u32 = 0x0000_0020;
 const DDSCAPS_PRIMARYSURFACE: u32 = 0x0000_0200;
+const DDSCAPS_SYSTEMMEMORY: u32 = 0x0000_0800;
 
 const DDCKEY_DESTBLT: u32 = 0x0000_0002;
 const DDCKEY_DESTOVERLAY: u32 = 0x0000_0004;
@@ -3003,6 +3012,7 @@ fn ddraw_destroy_surface_object(
     }
     crt.ddraw.overlay_positions.remove(&base);
     crt.ddraw.surface_dcs.remove(&base);
+    crt.ddraw.surface_page_locks.remove(&base);
     if crt.ddraw.primary == base {
         crt.ddraw.primary = 0;
     }
@@ -5934,6 +5944,76 @@ impl GuestCallRegistry {
                     .allocations
                     .insert(pointer, size);
                 Ok(ProviderReturn::U32(pointer))
+            }
+            InternalProvider::KernelHeapReAlloc => {
+                const ZERO_MEMORY: u32 = 0x8;
+                const IN_PLACE_ONLY: u32 = 0x10;
+                let [heap, flags, pointer, size] = frame
+                    .arguments
+                    .as_slice()
+                    .try_into()
+                    .expect("HeapReAlloc ABI");
+                let Some(old_size) = crt
+                    .heaps
+                    .get(&heap)
+                    .and_then(|heap| heap.allocations.get(&pointer))
+                    .copied()
+                else {
+                    return Ok(ProviderReturn::U32(0));
+                };
+                let in_place = io
+                    .resize_allocation_in_place(pointer, size)
+                    .map_err(DispatchError::GuestIo)?;
+                let replacement = if in_place {
+                    pointer
+                } else if flags & IN_PLACE_ONLY != 0 {
+                    return Ok(ProviderReturn::U32(0));
+                } else {
+                    let Ok(replacement) = io.allocate(size) else {
+                        return Ok(ProviderReturn::U32(0));
+                    };
+                    replacement
+                };
+                let retain = old_size.min(size);
+                let transfer = (|| -> Result<(), String> {
+                    const CHUNK: u32 = 0x10000;
+                    if !in_place {
+                        for offset in (0..retain).step_by(CHUNK as usize) {
+                            let data = io.read_bytes(
+                                pointer + offset,
+                                (retain - offset).min(CHUNK) as usize,
+                            )?;
+                            io.write_bytes(replacement + offset, &data)?;
+                        }
+                    }
+                    if flags & ZERO_MEMORY != 0 && size > retain {
+                        let zeros = vec![0; (size - retain).min(CHUNK) as usize];
+                        for offset in (retain..size).step_by(CHUNK as usize) {
+                            io.write_bytes(
+                                replacement + offset,
+                                &zeros[..(size - offset).min(CHUNK) as usize],
+                            )?;
+                        }
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = transfer {
+                    if !in_place {
+                        let _ = io.free(replacement);
+                    }
+                    return Err(DispatchError::GuestIo(error));
+                }
+                if !in_place {
+                    io.free(pointer).map_err(DispatchError::GuestIo)?;
+                }
+                let allocations = &mut crt
+                    .heaps
+                    .get_mut(&heap)
+                    .expect("validated heap")
+                    .allocations;
+                allocations.remove(&pointer);
+                allocations.insert(replacement, size);
+                Ok(ProviderReturn::U32(replacement))
             }
             InternalProvider::KernelHeapFree => {
                 let handle = frame.arguments[0];
@@ -11219,6 +11299,39 @@ impl GuestCallRegistry {
                         // path. Preserve a successful no-op for these legacy calls.
                         Ok(ProviderReturn::U32(DD_OK))
                     }
+                    37 | 38 => {
+                        if frame.arguments[1] != 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let Some(surface) = crt.ddraw.surfaces.get(&base) else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        };
+                        if surface.lost {
+                            return Ok(ProviderReturn::U32(DDERR_SURFACELOST));
+                        }
+                        if surface.caps & DDSCAPS_SYSTEMMEMORY == 0 || surface.is_primary {
+                            return Ok(ProviderReturn::U32(DD_OK));
+                        }
+                        // The software backing remains resident in guest RAM.
+                        // Track nested locks which affect PageUnlock results.
+                        let locks = &mut crt.ddraw.surface_page_locks;
+                        if index == 37 {
+                            let count = locks.entry(base).or_default();
+                            let Some(next) = count.checked_add(1) else {
+                                return Ok(ProviderReturn::U32(DDERR_CANTPAGELOCK));
+                            };
+                            *count = next;
+                        } else {
+                            let Some(count) = locks.get_mut(&base) else {
+                                return Ok(ProviderReturn::U32(DDERR_NOTPAGELOCKED));
+                            };
+                            *count -= 1;
+                            if *count == 0 {
+                                locks.remove(&base);
+                            }
+                        }
+                        Ok(ProviderReturn::U32(DD_OK))
+                    }
                     _ => Err(DispatchError::GuestIo(format!(
                         "unimplemented IDirectDrawSurface method #{index}"
                     ))),
@@ -13825,6 +13938,12 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
             InternalProvider::KernelHeapAlloc,
         ),
         (
+            "HeapReAlloc",
+            0x7ffe_09c8u32,
+            4usize,
+            InternalProvider::KernelHeapReAlloc,
+        ),
+        (
             "HeapFree",
             0x7ffe_0694u32,
             3usize,
@@ -16233,6 +16352,7 @@ mod tests {
             |name: &str| ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name(name.into()));
         let heap_create = identity("HeapCreate");
         let heap_alloc = identity("HeapAlloc");
+        let heap_realloc = identity("HeapReAlloc");
         let heap_free = identity("HeapFree");
         let heap_destroy = identity("HeapDestroy");
         let target = |identity: &ImportIdentity| registry.target_address(identity).unwrap();
@@ -16275,6 +16395,31 @@ mod tests {
             other => panic!("unexpected HeapAlloc result: {other:?}"),
         };
         assert_eq!(io.allocation_size(pointer).unwrap(), 0x20);
+        io.write_bytes(pointer, &[0xa5; 0x20]).unwrap();
+        let realloc = |flags, input, size, crt: &mut CrtState, io: &mut WritableTestIo| {
+            registry
+                .invoke_with_io(
+                    &heap_realloc,
+                    target(&heap_realloc),
+                    &frame(vec![heap, flags, input, size]),
+                    crt,
+                    io,
+                )
+                .unwrap()
+        };
+        assert_eq!(
+            realloc(0x10, pointer, 0x40, &mut crt, &mut io),
+            ProviderReturn::U32(0)
+        );
+        assert_eq!(io.allocation_size(pointer).unwrap(), 0x20);
+        let replacement = match realloc(0x8, pointer, 0x40, &mut crt, &mut io) {
+            ProviderReturn::U32(new) if new != 0 && new != pointer => new,
+            other => panic!("unexpected HeapReAlloc result: {other:?}"),
+        };
+        assert!(io.allocation_size(pointer).is_err());
+        assert_eq!(io.read_bytes(replacement, 0x20).unwrap(), [0xa5; 0x20]);
+        assert_eq!(io.read_bytes(replacement + 0x20, 0x20).unwrap(), [0; 0x20]);
+        let pointer = replacement;
         assert_eq!(
             registry
                 .invoke_with_io(
@@ -19398,6 +19543,49 @@ mod injected_command_tests {
             let expected = (pixel_format.alpha_mask | pixel_format.blue_mask) as u16;
             assert_eq!(io.read_bytes(pixels, 2).unwrap(), expected.to_le_bytes());
         }
+    }
+
+    #[test]
+    fn directdraw_page_lock_nests_and_requires_a_matching_unlock() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_ddraw(&mut registry).unwrap();
+        let mut io = DdrawTestIo::new(0x1000);
+        let mut crt = CrtState::default();
+        let (handle, surface) = ddraw_create_surface_object(
+            &mut io,
+            2,
+            2,
+            ddraw_default_pixel_format(16),
+            DDSCAPS_SYSTEMMEMORY,
+            0,
+            false,
+        )
+        .unwrap();
+        crt.ddraw.surfaces.insert(handle, surface);
+        let mut invoke = |method, flags| {
+            let identity = ImportIdentity::new(
+                "DDRAW.dll",
+                ImportSymbol::Name(format!("__com_IDirectDrawSurface_{method}")),
+            );
+            let target = registry.target_address(&identity).unwrap();
+            let frame = GuestCallFrame {
+                return_address: 0x004a_7be2,
+                ecx: 0,
+                argument_base: 0,
+                arguments: vec![handle, flags],
+            };
+            registry
+                .invoke_with_io(&identity, target, &frame, &mut crt, &mut io)
+                .unwrap()
+        };
+
+        assert_eq!(invoke(37, 1), ProviderReturn::U32(DDERR_INVALIDPARAMS));
+        assert_eq!(invoke(38, 0), ProviderReturn::U32(DDERR_NOTPAGELOCKED));
+        assert_eq!(invoke(37, 0), ProviderReturn::U32(DD_OK));
+        assert_eq!(invoke(37, 0), ProviderReturn::U32(DD_OK));
+        assert_eq!(invoke(38, 0), ProviderReturn::U32(DD_OK));
+        assert_eq!(invoke(38, 0), ProviderReturn::U32(DD_OK));
+        assert_eq!(invoke(38, 0), ProviderReturn::U32(DDERR_NOTPAGELOCKED));
     }
 
     #[test]

@@ -4,7 +4,7 @@ Date: 2026-12-25
 Repository: `JaspreetSingh199/reco-recomp`
 Branch: `work/discovery-shadow` (isolated discovery branch; based on `runtime/v0-bootstrap`)
 
-**Current continuation:** The strict Game → Start route reached Mission 1 player creation. Read the final section for the current DirectDraw failure and the shadow handoff for the replay.
+**Current continuation:** The strict Game → Start route passed Mission 1 player creation and progressed to the DirectDraw page-lock boundary. Read the final section and the shadow handoff for the latest evidence and replay.
 
 ## LATEST RETAIL BOOT-PROBE CHECKPOINT — 2026-12-25 12:25 IST
 
@@ -2315,3 +2315,11 @@ find mission objectives. The loader worker exited normally. The next failure
 was a corrupted DirectDraw interface during a blit, before a playfield was
 captured. Evidence is in `/tmp/recoil-m1-x87-stack-1`. See the final shadow
 handoff section for the failure address, optional write watch and validation.
+
+## Mission 1 advanced past the rasterizer corruption and stack probe
+
+Native x87 checks confirmed reversed register subtract/divide operands. The
+correction removed the logged `asin` errors. The boot path now uses the
+executable's 1 MiB stack reserve and supports CRT heap reallocation. The next
+retail boundary was DirectDraw PageLock at 602,685,066 instructions, with the
+surface interface intact. See the shadow handoff for prior trace provenance.
