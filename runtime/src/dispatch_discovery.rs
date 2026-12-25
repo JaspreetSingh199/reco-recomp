@@ -13468,16 +13468,34 @@ mod tests {
     fn get_tick_count_uses_monotonic_runtime_clock_and_zero_arg_stdcall() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_kernel32(&mut registry).unwrap();
-        let identity = ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name("GetTickCount".into()));
+        let identity =
+            ImportIdentity::new("KERNEL32.dll", ImportSymbol::Name("GetTickCount".into()));
         let registration = registry.resolve_iat_target(&identity, 0x7ffe_0f38).unwrap();
-        assert_eq!(registration.convention, CallingConvention::Stdcall { argument_count: 0 });
-        assert_eq!(registration.implementation, InternalProvider::KernelGetTickCount);
+        assert_eq!(
+            registration.convention,
+            CallingConvention::Stdcall { argument_count: 0 }
+        );
+        assert_eq!(
+            registration.implementation,
+            InternalProvider::KernelGetTickCount
+        );
         let mut crt = CrtState::default();
-        let frame = GuestCallFrame { return_address: 0, ecx: 0, argument_base: 0, arguments: vec![] };
-        let first = registry.invoke(&identity, 0x7ffe_0f38, &frame, &mut crt).unwrap();
+        let frame = GuestCallFrame {
+            return_address: 0x0040_0000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![],
+        };
+        let first = registry
+            .invoke(&identity, 0x7ffe_0f38, &frame, &mut crt)
+            .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(2));
-        let second = registry.invoke(&identity, 0x7ffe_0f38, &frame, &mut crt).unwrap();
-        let (ProviderReturn::U32(a), ProviderReturn::U32(b)) = (first, second) else { panic!("unexpected return type") };
+        let second = registry
+            .invoke(&identity, 0x7ffe_0f38, &frame, &mut crt)
+            .unwrap();
+        let (ProviderReturn::U32(a), ProviderReturn::U32(b)) = (first, second) else {
+            panic!("unexpected return type")
+        };
         assert!(b >= a);
     }
 
@@ -13485,10 +13503,17 @@ mod tests {
     fn message_box_ex_a_has_five_argument_stdcall_registration() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_user32(&mut registry).unwrap();
-        let identity = ImportIdentity::new("USER32.dll", ImportSymbol::Name("MessageBoxExA".into()));
+        let identity =
+            ImportIdentity::new("USER32.dll", ImportSymbol::Name("MessageBoxExA".into()));
         let registration = registry.resolve_iat_target(&identity, 0x7ffe_0430).unwrap();
-        assert_eq!(registration.convention, CallingConvention::Stdcall { argument_count: 5 });
-        assert_eq!(registration.implementation, InternalProvider::UserMessageBoxExA);
+        assert_eq!(
+            registration.convention,
+            CallingConvention::Stdcall { argument_count: 5 }
+        );
+        assert_eq!(
+            registration.implementation,
+            InternalProvider::UserMessageBoxExA
+        );
     }
 
     #[test]
