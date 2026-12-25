@@ -150,3 +150,37 @@ shadow tests and 729/729 full runtime tests passing, but rustfmt failed on the
 clock expression. The three commits above were made after that output and have
 not yet been run through rustfmt or tests. Do not claim these new tests pass
 until the user reruns validation.
+
+
+## Production-path provider port — 2026-12-25
+
+The two providers that were validated in the shadow copy have now also been
+ported into the production dispatcher **on this isolated branch**
+(`runtime/src/dispatch.rs`). This is not a merge into `runtime/v0-bootstrap`.
+
+Changes in production dispatch:
+- Added `InternalProvider::KernelGetTickCount`, registered as KERNEL32
+  zero-argument stdcall at `0x7ffe_0f38`, returning elapsed monotonic milliseconds
+  from the existing `CrtState.time_origin`.
+- Added `InternalProvider::UserMessageBoxExA`, registered as USER32 five-argument
+  stdcall at `0x7ffe_0430`. It shares the existing diagnostic MessageBox
+  behaviour: read guest text/caption, log them, return IDOK (1). It is not a
+  host-visible dialog.
+- Added production-dispatch regression tests for GetTickCount ABI/monotonicity
+  and MessageBoxExA's exact five-argument stdcall registration.
+- The existing production provider-address disjointness test includes both
+  registration functions and will detect collisions.
+
+Commit: `29a2f334a78dce1f8c64f101b00624925a690db7`.
+
+This changes the release dispatcher on `work/discovery-shadow`; unlike the
+test-only shadow copy, these two registrations are now in the normal runtime
+path when this branch is built. The CPU's `RECOIL_DISCOVERY_MODE` bypass remains
+a separate diagnostic mechanism and must not be confused with dispatcher
+selection.
+
+Validation is pending. Run formatting, the two new focused production tests,
+the production address-disjointness test, the full runtime suite, and release
+build before running the retail experiment. Do not claim the retail blocker is
+cleared until the probe demonstrates it advances past the prior
+`MessageBoxExA` call.
