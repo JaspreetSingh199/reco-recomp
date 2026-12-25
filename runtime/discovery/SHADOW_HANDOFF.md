@@ -588,3 +588,35 @@ alone does not prove all screen initialization callbacks have completed.
 No source behaviour was changed in this audit. The previous framebuffer
 capture-order fix remains unvalidated locally. Preserve all probe evidence and
 the existing branch/CI guardrails.
+
+
+## Bounded lifecycle instrumentation added — 2026-12-25
+
+Added observational-only trace records in `runtime/src/cpu.rs` at the retail
+manager/video lifecycle boundaries identified by the binary audit:
+
+- `RETAIL_SCREEN_MANAGER_CALL`: caller return EIP, manager pointer, all four
+  stack arguments, active screen index, pending-event state, and video-active
+  flag at `0x42e4d0`.
+- `RETAIL_SCREEN_MANAGER_AFTER_COMMON`: state after the common
+  `0x42e490` call.
+- `RETAIL_SCREEN_MANAGER_VCALL` / `_RETURN`: manager vtable, target at
+  slot `+0xac`, argument, and return value around `0x442c10`.
+- `RETAIL_VIDEO_INIT_ENTER` / `_STATE`: arguments, owner, and lifecycle
+  flag around `0x4a75f0`.
+- `RETAIL_VIDEO_TEARDOWN_ENTER` / `_STATE`: caller, owner, and lifecycle
+  flag around `0x4a7740`.
+
+The records use checked guest reads through the existing diagnostic read
+helper. They do not write guest state, alter dispatch, skip calls, or change
+video lifecycle behaviour.
+
+Commit: `091193211026338699aac5b286d7091bead25f07`
+(`debug: trace retail screen and video lifecycle [skip ci]`).
+
+**Validation is pending.** Run formatting policy check, focused tests, the
+full test suite and release build before another retail probe. The probe should
+then preserve the full output and framebuffer. Inspect the new trace records
+to identify whether the first screen route reaches a legitimate teardown or
+whether the second command is dispatched while the first screen still owns
+the video device. Do not treat the added logs as evidence of a lifecycle fix.
