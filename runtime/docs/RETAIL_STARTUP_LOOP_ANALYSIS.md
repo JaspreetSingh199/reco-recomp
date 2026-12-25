@@ -1017,3 +1017,6 @@ The Level 1 script now also enables:
 - Informational preflight checks for `fmv.zrd`, the two known intro AVI files, `zbd/image.zbd`, and Mission 1's `gamez.zbd` / `zrdr.zbd`. Missing files are reported but do not abort the run, because install layouts and optional video content can vary.
 
 These diagnostics do not make DirectInput interactive: the current provider still returns neutral/empty device state and does not yet forward physical host input. The purpose of this run is to determine whether the guest reaches device creation/acquisition and whether input is actually required before the game-screen/mission transition. Do not mistake successful DirectInput object creation for working controls.
+
+
+The experiment's preflight gate now runs `cargo fmt --check` and `cargo test --all-targets` before the release build. A formatting or test failure aborts the retail probe, keeping the evidence bundle tied to a validated source tree.
