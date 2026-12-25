@@ -1853,3 +1853,39 @@ The previous uncertainty about whether retail code has a type-2 enqueue producer
 5. Do not synthesize type-2 records or modify runtime queue semantics until producer reachability and payload validation are understood.
 
 No runtime source, build, test, or new probe was changed or executed during this audit. The existing probe evidence remains the 2M-instruction budget-limited splash/menu run, not gameplay. Repository rules remain unchanged: only `runtime/v0-bootstrap`; never touch `main`; preserve local changes; no reset/rebase/force push; no CI before 2027-01-01; all commit messages end `[skip ci]`.
+
+## Message-pump source audit — 2026-12-25 14:31 IST
+
+Audit target: current branch `runtime/v0-bootstrap`, HEAD `cbf3b82225a8ab615232d93be17dc67096bd0d48`. Read-only inspection of `runtime/src/dispatch.rs`; no source edits, builds, tests, or runtime probes were performed in this audit.
+
+### Confirmed implementation
+
+- `CrtState` owns a FIFO `VecDeque<GuestMessage>`, per-message time/position fields, window-procedure registrations, timer state, and flags controlling synthetic startup/input messages.
+- `UserPeekMessageA` and `UserGetMessageA` share one provider implementation. It reads the five Win32 arguments, applies HWND and message-range filtering, and removes the selected record only when PM_REMOVE is requested (or for GetMessage).
+- A null MSG pointer returns zero.
+- On an empty queue, the implementation can enqueue configured synthetic input/command messages and a timer message. These are runtime opt-in/test paths, not evidence of retail input.
+- If no matching record exists, PeekMessage returns zero. This is the expected non-blocking empty-queue result and is consistent with a retail loop polling repeatedly while idle.
+- If no matching record exists, GetMessage currently returns a `GuestIo` error rather than blocking until a message arrives or shutdown is requested.
+- `DispatchMessageA` reads the guest MSG, resolves the HWND's registered procedure, and issues a guest call sequence. It rejects synthetic procedure addresses.
+- `PostQuitMessage` enqueues a WM_QUIT record with HWND zero and marks `quit_posted`.
+- `TranslateMessage` currently returns zero unconditionally; it does not implement keyboard-to-character translation.
+
+### Interpretation and limits
+
+The 2M probe recorded repeated PeekMessageA calls at return EIP `0x00442d4b`. The current implementation's empty-queue PeekMessage result is zero, which is normal Win32 polling behavior. Therefore, repeated polling alone is not evidence of a broken message queue and does not justify injecting input or changing PeekMessage semantics.
+
+There are real compatibility gaps worth tracking, but the available probe evidence does not show that they are on the observed startup path:
+1. GetMessage's empty-queue error is not Win32 blocking/quit behavior.
+2. WM_QUIT needs its special return contract (GetMessage returns zero; PeekMessage reports the quit record) and should be tested independently.
+3. TranslateMessage is a stub, so character messages derived from keyboard input are not generated.
+
+Do not conflate these gaps with the type-2 retail registration queue previously audited at owner `0x004F3CA8`; they are separate mechanisms. No evidence in this source-only pass establishes that any of these three gaps caused the splash-state polling or prevented gameplay.
+
+### Next narrow steps
+
+1. Add focused unit tests for PeekMessage filtering/removal, GetMessage/WM_QUIT behavior, and TranslateMessage keyboard cases before changing implementation.
+2. Inspect the retail call-site around return EIP `0x00442d4b` and capture the exact MSG pointer, HWND filter, min/max range, flags, EAX return value, and queue length at each bounded sample.
+3. In a controlled probe, trace PostMessageA/SendMessageA/InvalidateRect/PeekMessageA/DispatchMessageA and window-procedure entry/return with a strict event cap. Keep the existing 2M instruction budget and identical executable/DLL hashes for the first comparison.
+4. Only implement behavior demonstrated to be needed by retail call sites; do not synthesize messages as a substitute for real queue semantics.
+
+No runtime source changes or validation results are claimed. Preserve all branch constraints: only `runtime/v0-bootstrap`; never touch `main`; no reset/rebase/force push; no CI before 2027-01-01; all commit messages end in `[skip ci]`.
