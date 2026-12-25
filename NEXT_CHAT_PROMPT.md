@@ -1668,3 +1668,22 @@ Important limitations:
 - No GetTickCount-specific implementation was added.
 - These commits have not yet been compiled, formatted, tested, or run against the retail executable. Do not claim the discovery run works until the user pulls and runs validation.
 - After pull, run the focused/full runtime tests and the experiment script. Inspect `05-level1-analysis.txt` and the raw `DISCOVERY_BYPASS` events. If the process stops on a non-trap provider error, preserve that as a separate blocker rather than classifying it as an unresolved import.
+
+
+## Isolated discovery shadow implementation — 2026-12-25
+
+A separate working branch `work/discovery-shadow` was created from `runtime/v0-bootstrap` so provider experiments do not touch the active runtime branch.
+
+The production `runtime/src/dispatch.rs` is unchanged. A complete source copy lives at `runtime/src/dispatch_discovery.rs` and is not declared in the production module graph.
+
+Shadow-only additions:
+- `KERNEL32!GetTickCount`: zero-argument stdcall at `0x7ffe_0f38`, using the existing `CrtState.time_origin` monotonic clock, matching `timeGetTime`.
+- `USER32!MessageBoxExA`: five-argument stdcall at `0x7ffe_0430`, sharing the existing diagnostic MessageBoxA behaviour (log caption/text, return IDOK=1; no host dialog).
+- Regression tests for GetTickCount registration/ABI/monotonicity and MessageBoxExA five-argument stdcall registration.
+- Existing provider disjoint-address test remains present in the shadow copy and will cover the new registration addresses.
+
+Commits on `work/discovery-shadow`:
+- `20a3c8b6294d846516bec79c59a0c99c68d87804` — shadow provider source copy and implementations.
+- `5622cc892da7b4c7e64b4ee5e1a456b137a65fc6` — dedicated shadow handoff.
+
+Validation status: source-only and **not yet rustfmt-checked, compiled, or tested**. The shadow copy is not wired into the production runtime, so the retail executable is unaffected. See `runtime/discovery/SHADOW_HANDOFF.md` for limitations and the isolated validation plan. Do not claim these providers are validated until tests are actually run. Keep production `runtime/v0-bootstrap` untouched until explicit review and integration.
