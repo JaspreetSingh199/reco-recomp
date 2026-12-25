@@ -2206,3 +2206,31 @@ The user supplied a fresh local run after the parser correction: crate compiled;
 Mixed-width TSS test now checks the incoming-state-load phase after metadata commit, uses base+0xfd5 so the final LDTR word crosses the absent page, and expects CR2=base+43 (the second byte). IDT task-gate test now uses separate selectors 0x08 (32-bit outgoing code) and 0x18 (16-bit incoming code), so NT IRET can restore the outgoing EIP. Follow-up commits: f39ffe3, 497d19b, 9a7540a, 8dbb3e6, ee1c49e, 5a41563. Paging/task rustfmt diffs were addressed. No local test run has been received after these edits. Pull and rerun rustfmt check plus full suite before claiming success.
 
 Additional fixture refinement after triage: the IDT task-gate test's incoming 16-bit code descriptor now has base 0x00400000, and the test sets IP=0x1000 (not linear EIP=0x00401000) before executing IRET. This keeps the incoming task's 16-bit CS-relative IP valid while fetching the IRET instruction at the mapped image VA. The ring-3 16-bit interrupt-gate expectation is also explicitly the low 16-bit gate offset (target as u16), not target minus image base. Mixed-width TSS fault test now checks the already-loaded incoming 16-bit EIP/EFLAGS/GPR values after the final LDTR read faults, consistent with the current ordered incoming-state load path; it does not assert that the old CPU register snapshot survives the post-commit fault.
+
+## IDT task-gate 16-bit TSS regression — 2026-12-25
+
+User pulled commit `53faa4a` and reran the exact focused test:
+
+```fish
+cargo test --manifest-path runtime/Cargo.toml --bin recoil-runtime "cpu::tests::idt_task_gate_enters_16_bit_tss_and_pushes_error_code" -- --exact
+```
+
+Result: **FAIL (0 passed, 1 failed, 637 filtered out)**. The fixture-only change that separated the outgoing 32-bit data/stack descriptor from the incoming 16-bit data/stack descriptor did not resolve the failure.
+
+The observed error is:
+
+```text
+triple fault while delivering #DF at 0x00401000:
+IDT vector 0x08 exceeds IDTR limit (#GP);
+prior fault: IDT vector 0x0d exceeds IDTR limit (#GP)
+```
+
+This shows exception delivery itself is currently blocked by the test fixture's IDTR limit: the original #GP cannot be delivered because vector 0x0d is outside the configured IDT, then #DF delivery also fails because vector 0x08 is outside the IDT. It does **not** yet identify the original fault that occurred during task-gate entry, nor prove whether the task-switch implementation or another fixture field is wrong.
+
+Next diagnostic:
+1. Inspect the complete test setup around `cpu.rs:21269`, especially IDTR base/limit, GDT descriptors, both TSS images, selectors, and mapped TSS/stack memory.
+2. Configure a sufficiently large, valid IDT in the fixture and install handlers/gates that allow the first exception to be observed. Do not simply suppress faults or change production exception delivery.
+3. Rerun the exact test and capture the first underlying fault before interpreting the task-switch behavior.
+4. Keep the 16-bit task-gate case open until the first fault is identified and the intended error-code push is observed.
+
+The focused build still reports the previously seen warning classes (unreachable patterns, unnecessary `mut`, and dead code); the supplied output does not establish a new warning count beyond the build's 23-warning summary. No full-suite, format-check, release-build, CI, or retail-boot result is established by this run. Continue only on `runtime/v0-bootstrap`; preserve user files and logs; every commit message must end in `[skip ci]`.
