@@ -1883,3 +1883,85 @@ fatal `Stop:` reason, and all `DISCOVERY_PROVIDER_ERROR_BYPASS` /
 `DISCOVERY_BYPASS` records. No validation after these commits has yet been
 performed. Preserve existing evidence directories. No merge to
 `runtime/v0-bootstrap`, no main, no CI.
+
+
+## DISCOVERY-SHADOW REPAIR LOOP — 2026-12-25 (latest user run)
+
+Working branch: `work/discovery-shadow`  
+Production branch remains isolated: `runtime/v0-bootstrap`  
+Do not touch `main`, do not merge the shadow branch yet, do not force-push, and
+keep `[skip ci]` at the end of every commit message.
+
+### Latest experiment evidence
+
+User supplied the run output from:
+`/home/jaspreets/recoil-level1-experiment-20261225-180233`
+
+- The previous `GetTickCount` stop no longer occurs.
+- Guest instruction count reached 674,575.
+- The run stopped with exit status 1:
+  `guest address 0x000d90de is below image base`.
+- Final register snapshot reported EIP `0x000d90de`, EAX `0x7fffeca8`,
+  ESP `0x7fffec54`, EBP `0x7fffecb4`.
+- Last observed API activity included `UnregisterClassA`,
+  `InterlockedDecrement`, critical-section operations and TLS access.
+- This may be a teardown path, but that is not established. Do not state that
+  MFC teardown is confirmed.
+- The probe has not established gameplay or a rendered Level 1 scene.
+
+### Current diagnosis status
+
+The error text establishes that execution attempted to use a guest address below
+the mapped image base. The supplied output does **not** identify the instruction
+that generated the target. It is not yet known whether the cause is a bad RET,
+indirect CALL/JMP, corrupted function pointer, synthetic provider return, or
+another control-flow defect.
+
+Do not fix this by mapping low memory as executable, skipping the instruction,
+or blindly changing EIP. That would conceal corruption and make later evidence
+unreliable.
+
+### Next implementation task: control-transfer provenance
+
+On `work/discovery-shadow`, inspect the exact image-base validation path and
+the CPU's near/far RET, indirect CALL and indirect JMP execution paths. Add
+bounded diagnostic state that captures:
+- previous instruction start EIP;
+- decoded instruction bytes (bounded to x86's 15-byte maximum);
+- control-transfer kind (RET/CALL/JMP/far transfer/other);
+- target EIP and pre/post ESP;
+- stack words around ESP (bounded, best-effort reads);
+- relevant register values (EAX, ECX, EDX, EBP, ESP);
+- if available, the most recent provider call identity and whether its return
+  was synthetic.
+
+Emit this provenance only when the next EIP is rejected as below-image or
+otherwise outside the executable guest ranges. Keep normal execution overhead
+small and logs bounded. Add focused regression tests for the diagnostic
+capture and ensure normal invalid-target behaviour remains fail-closed.
+
+Then use the captured evidence to repair the actual source of the invalid
+target. Add a regression test for that underlying defect. Do not invent a
+calling convention or stack cleanup for unresolved imports.
+
+### Validation and handoff requirements
+
+- Run `cargo fmt --manifest-path runtime/Cargo.toml -- --check`.
+- Run `cargo test --manifest-path runtime/Cargo.toml`.
+- Build the release runtime with `--features discovery-dispatch`.
+- Do not claim tests/build passed unless the actual output is available.
+- After the repair, update this file and
+  `runtime/discovery/SHADOW_HANDOFF.md` with exact commit IDs, test counts,
+  build status, probe evidence and remaining uncertainty.
+- Ask the user to run
+  `fish runtime/tools/recoil_level1_experiment.fish` and provide the new log.
+- Repeat the repair loop until the first fatal failure changes. Preserve all
+  existing evidence directories.
+
+### Important distinction
+
+The feature-selected dispatcher and permissive discovery policy are experimental.
+They can synthesize zero return values and may drive semantically invalid guest
+paths. Record every bypass and correlate it with control-flow provenance. A
+later crash after a synthetic return is not automatically a CPU emulator bug;
+trace causality before changing the interpreter.
