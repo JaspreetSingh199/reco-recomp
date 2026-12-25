@@ -2019,3 +2019,80 @@ The stack snapshot is read-only and uses checked GuestMemory reads. No guest map
 **Not validated in this environment:** run formatting, both focused tests, the full runtime suite, and a release build with `--features discovery-dispatch` before another retail probe. Then rerun the same retail inputs and inspect the new diagnostic markers.
 
 The `20261225-180233` evidence archive has not been attached in this chat. Obtain the complete archive, especially `04-level1-probe.log` and `recoil-frame.ppm`, before drawing conclusions about the origin of `0x000d90de`. Keep all work on `work/discovery-shadow`; never touch `main`, do not trigger CI before 2027-01-01, and retain `[skip ci]` on every commit.
+
+
+## Latest DeepSeek retail Level 1 investigation — 2026-12-25
+
+**Working branch:** `work/discovery-shadow`. This entry supersedes the earlier pending-`20261225-180233` investigation below. Preserve the older entries as history.
+
+### Result
+
+The DeepSeek session ran `fish runtime/tools/recoil_level1_experiment.fish` and produced evidence at:
+
+`/home/jaspreets/recoil-level1-experiment-20261225-190011`
+
+The probe executed **25,915,349 guest instructions**, then exited 1 at EIP `0x000d90de` with `guest address 0x000d90de is below image base`. This is not a Level 1 boot and is not proof of gameplay or a rendered mission. The framebuffer path exists in the evidence directory but was not inspected/confirmed in the supplied terminal session.
+
+### Root-cause distinction
+
+The trace/disassembly shows that `0x000d90de` is a secondary unresolved-import failure during cleanup, not the original video failure and not evidence that a valid guest return address should be fabricated:
+
+- Previous instruction: `0x004b2d58: ff d6` (`call esi`).
+- ESI was loaded from primary-executable IAT slot `0x004cc008`, confirmed as `ADVAPI32.dll!RegCreateKeyExA`.
+- The import remained unbound, so the IAT value was the raw hint/name RVA `0x000d90de`; the indirect call therefore failed below the image base.
+- The caller is registry-save routine `0x004b2bf0), reached via `0x00407e00` from cleanup `0x0042e930`. It runs after the engine's video-init failure. Do not treat the registry call as the primary cause or map `0x000d90de` executable.
+
+Exact primary-executable ADVAPI32 IAT slots:
+- `0x4cc000`: GetUserNameA
+- `0x4cc004`: RegCloseKey
+- `0x4cc008`: RegCreateKeyExA
+- `0x4cc00c`: RegOpenKeyExA
+- `0x4cc010`: RegQueryValueExA
+- `0x4cc014`: RegSetValueExA
+
+The registry routine opens HKCU/HKLM keys with RegOpenKeyExA; on missing keys it calls 9-argument stdcall RegCreateKeyExA; it then walks the registry-value list at `0x56bcd0`, calls RegQueryValueExA and RegSetValueExA (six-argument stdcall), and closes keys. Existing RegOpenKeyExA currently reports key-not-found, so the create path is expected. If these APIs remain on the successful retail path after correcting video startup, implement real registry state/semantics and output parameters with ABI tests; do not add guessed zero-return bypasses.
+
+### Actual blocker: duplicate video initialization
+
+The injected sequence `0x68,0x9c55@0x004f3e70` enters video startup twice:
+
+1. Command `0x68` maps to handler `0x00430740`, which clears manager flags and tail-jumps to `0x0042e490`.
+2. `0x42e490` calls `0x442c10`, then manager vtable +0xac -> `0x42e220`, which reaches `0x42e330` and `0x4a75f0`.
+3. Campaign command `0x9c55` maps to `0x00431270`; it calls `0x42e4d0`, which calls `0x42e490` again.
+4. The second `0x4a75f0` sees `ds:0x632154 == 1` and returns `0x5a560001`; retail then displays `Failed to initalize video device.`
+
+The normal teardown path `0x42e430` includes `0x4a7740`, which resets `ds:0x632154`. Do not manually clear this state or call teardown synthetically. Determine the real retail route and lifecycle from callsites and screen/event traces.
+
+Relevant additional `0x42e4d0` callsites: `0x43087c`, `0x430ee3`, `0x431a6c`, and the six campaign handlers `0x431270..0x431310`. Explicit `0x4a7740` callsites include `0x419a3d`, `0x42e478` (inside teardown), `0x430d14`, `0x431f38`, `0x443ab8`, and `0x4a7690` (video-init error path).
+
+### Source and validation state
+
+- DeepSeek's source work includes DirectDraw surface-interface ownership/version handling, an IDirectDrawClipper provider, and KERNEL32 GetCurrentDirectoryA. The uploaded session snapshot showed these as changes in `runtime/src/dispatch_discovery.rs`; the user subsequently reports pushing DeepSeek's changes. Confirm current branch HEAD, clean/dirty status and exact commit hashes locally before further edits.
+- The session recorded `cargo fmt --check` and `cargo test --all-targets` with **740 passed, 0 failed** as its latest test baseline. No validation was rerun after the later disassembly/route investigation. Revalidate the current pushed tree before another probe.
+- Session snapshot showed untracked `recoil-boot-logs/20261225-130112.zip` and `recoil-boot-logs/20261225-130112/`; preserve these and all other generated evidence.
+- Latest probe analysis reports AVI stream open unavailable for `zipperlogo.avi` and `intro_01.avi`, despite retail files existing. Keep this as a separate media-provider limitation; it is not the current video-init failure.
+
+### Next actions — in order
+
+1. Confirm `work/discovery-shadow` HEAD, upstream sync, tracked/untracked state, and the pushed DeepSeek commit(s). Preserve all evidence and source changes.
+2. Inspect the initial screen/event state before the first injected command. Trace the retail command-table routing and `0x430770` setup; inspect `0x430d14`, `0x430ee3`, `0x431f38`, and `0x431a6c` to establish the legitimate transition and teardown order.
+3. Run controlled route experiments only after understanding their prerequisites. Compare the existing two-command sequence against a single campaign route on a fresh process if the screen state makes that valid. Never force `ds:0x632154`, synthesize a teardown, or write screen-manager state.
+4. Fix the actual video lifecycle/route divergence with regression coverage. Re-run the probe and verify it passes the second video-init boundary.
+5. If registry APIs are still reached on the corrected path, implement RegCreateKeyExA (9-arg stdcall), RegQueryValueExA and RegSetValueExA (6-arg stdcall), plus correct RegOpenKeyExA semantics as needed. Test stack cleanup, handles, output pointers, query sizing, values/types and Win32 errors. Bind primary-executable imports explicitly; do not let unresolved IAT RVAs become executable targets.
+6. Inspect `recoil-frame.ppm`, screen/resource progression and all API bypasses. A screen callback alone is not a rendered/playable Level 1.
+7. Run Fish validation commands from repo root:
+   ```fish
+   git switch work/discovery-shadow
+   git pull --ff-only origin work/discovery-shadow
+   git status --short
+   git log --oneline -8
+   cargo fmt --manifest-path runtime/Cargo.toml -- --check
+   cargo test --manifest-path runtime/Cargo.toml --all-targets
+   cargo build --manifest-path runtime/Cargo.toml --release --features discovery-dispatch
+   fish runtime/tools/recoil_level1_experiment.fish
+   ```
+   Record exact outputs, evidence directory, hashes, test count and first remaining blocker. Do not claim validation passed without fresh output.
+
+### Guardrails
+
+Never touch `main`; preserve user changes and all evidence; no reset, rebase, force push or destructive cleanup; no CI before 2027-01-01; every commit message ends `[skip ci]`. Keep Fish syntax in user-facing commands. Do not map the unresolved import RVA, fabricate return targets, skip guest control flow, or weaken memory protections.
