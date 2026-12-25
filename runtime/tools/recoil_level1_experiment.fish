@@ -33,6 +33,8 @@ mkdir -p "$OUT"
 or exit 1
 
 echo "RECOIL LEVEL 1 EXPERIMENT"
+echo "Dispatcher: dispatch_discovery.rs (Cargo feature: discovery-dispatch)"
+echo "CPU discovery bypass: RECOIL_DISCOVERY_MODE=1"
 echo "Output: $OUT"
 echo "Started: "(date --iso-8601=seconds)
 echo "Sequence: Game -> Start (0x0068), then C1: Island Storm (0x9c55)"
@@ -44,8 +46,8 @@ if not test -d "$REPO/.git"
     echo "Repository not found: $REPO"
     exit 2
 end
-if test (git -C "$REPO" branch --show-current) != "runtime/v0-bootstrap"
-    echo "Refusing to run outside runtime/v0-bootstrap."
+if test (git -C "$REPO" branch --show-current) != "work/discovery-shadow"
+    echo "Refusing to run outside work/discovery-shadow."
     exit 3
 end
 for f in "$GAME" "$MFC" "$CRT"
@@ -94,7 +96,7 @@ end
 
 begin
     cd "$RUNTIME"
-    cargo build --release
+    cargo build --release --features discovery-dispatch
     set -l result $status
     echo "CARGO_BUILD_EXIT_STATUS=$result"
     echo $result > "$OUT/03-build-exit-status.txt"
@@ -120,7 +122,7 @@ begin
         RECOIL_WINDOW_TRACE=1 \
         RECOIL_INJECT_COMMAND_SEQUENCE="0x68,0x9c55@0x004f3e70" \
         RECOIL_FRAMEBUFFER_OUT="$OUT/recoil-frame.ppm" \
-        timeout "$WALL_LIMIT" cargo run --release -- boot-probe "$GAME" \
+        timeout "$WALL_LIMIT" cargo run --release --features discovery-dispatch -- boot-probe "$GAME" \
             --max-steps "$PROBE_LIMIT" \
             --guest-path 'C:\Recoil\Recoil.exe' \
             --module "mfc42.dll=$MFC" \
