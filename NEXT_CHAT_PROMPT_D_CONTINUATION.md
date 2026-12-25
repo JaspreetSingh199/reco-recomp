@@ -1951,3 +1951,33 @@ The GetMessage and WaitMessage failures are consistent with an explicit headless
 5. Keep TranslateMessage separate: specify required WM_KEYDOWN/WM_SYSKEYDOWN → WM_CHAR/WM_SYSCHAR behaviour and test scan-code/repeat/modifier semantics before implementation.
 
 No source changes, builds, tests, probes, or CI runs were performed. This follow-up only narrows the implementation contract and identifies the missing scheduler/event design dependency. Existing boot evidence remains the budget-limited splash/menu framebuffer, not interactive gameplay. Preserve all existing branch rules.
+
+## Correction: guest message wait is a deliberate run-loop stop boundary — 2026-12-25
+
+Read-only audit at branch HEAD `7be8f5235ec0813dbb550d36c285d11b7d57639d`. Inspected the CPU's `run_with_dispatch_until` loop in `runtime/src/cpu.rs` (around line 11235 onward), plus the provider implementation in `runtime/src/dispatch.rs`.
+
+### Important correction to the previous interpretation
+
+The USER32 providers do return `DispatchError::GuestIo` when GetMessage/WaitMessage would block, but the CPU's dispatch run loop explicitly recognizes those exact diagnostic strings and converts them into distinct, normal stop reasons:
+
+- Empty GetMessage queue → `StopReason::MessageQueueEmpty`.
+- WaitMessage with no asynchronous event source → `StopReason::WaitMessageIdle`.
+
+The loop returns immediately at that boundary; it does not spin or repeatedly execute the guest while the queue remains empty. For WaitMessage, the optional trace reports pending USER32 messages, timers, windows/menu windows, and selected retail screen-manager state. This is a deliberate headless execution boundary, not an uncaught guest crash.
+
+Consequently, do not describe the current empty-queue behaviour simply as “GetMessage crashes/errors the runtime”. More accurate: the provider signals a non-runnable wait condition through a dispatch error, and the CPU's outer runner translates it into a typed stop reason. The guest is not resumed automatically because there is no host event source/wakeup mechanism connected to this runner.
+
+### Architectural implication
+
+The runtime already has a useful pause boundary. A future interactive host can preserve guest CPU state and resume execution after it queues a real message or signals a real event. The missing work is not to invent a new wait loop; it is to define the host-facing resume/event contract and ensure that the runner can continue from the preserved CPU + mapped guest + CRT state without reinitializing them.
+
+Before implementation, inspect all callers of `run_with_dispatch_until`, the ownership/lifetime of `Cpu`, `MappedImage`, `GuestCallRegistry`, and `CrtState`, and the boot-probe orchestration. Determine whether the current public runner already retains those objects across calls or whether a session wrapper is needed. Do not add a background thread, busy-spin, or synthetic input as a substitute.
+
+### Still-valid provider gaps
+
+- GetMessage's WM_QUIT return remains a concrete mismatch: the shared provider returns 1 for every selected message, including WM_QUIT, instead of returning 0 for WM_QUIT.
+- TranslateMessage remains a stub.
+- Provider-level tests for Peek remove/no-remove, filtering, WM_QUIT, and DispatchMessage argument order are still missing from the inspected test section.
+- The retail splash probe has not established that any of these gaps causes the observed polling/idle state.
+
+No source changes, builds, tests, probes, or CI runs were performed. This section supersedes any wording in earlier handoff notes that characterizes the GetMessage empty-queue path as an unhandled runtime error. Keep all branch/CI constraints unchanged.
