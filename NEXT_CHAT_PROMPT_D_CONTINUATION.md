@@ -1254,3 +1254,16 @@ The remaining task-state write atomicity failure remains a separate production-p
 Follow-up inspection of `read_incoming_task_state16` and `IncomingTaskState16::decode` confirms that the active stack pointer is read from TSS offset 26. Offset 2 is the CPL0 privilege-stack pointer and is not used as the current task's ESP during this task-gate entry. The 386 model deliberately loads upper GPR halves as ones, so the test's current ESP is `0xffff6000`; the attempted word push faults at `0xffff5ffe`. The fixture now expects CR2 `0xffff5ffe` and verifies ESP remains `0xffff6000` after the failed write.
 
 The earlier local log recorded CR2 as decimal 4294926334 (`0xffff5ffe`). A previous handoff note contained a different decimal/hex observation; the current correction is based on the actual supplied run and source-level TSS offsets. Re-run the 16-bit task-gate test to validate. No production implementation changed.
+
+## 16-bit IDT task-gate follow-up — 2026-12-25
+
+The user reran `cpu::tests::idt_task_gate_enters_16_bit_tss_and_pushes_error_code` after commit `53faa4a`, which separated the outgoing 32-bit and incoming 16-bit data/stack descriptors.
+
+Result: **FAIL (0 passed, 1 failed, 637 filtered out)**. The test ended in a triple fault while attempting to deliver #DF at EIP `0x00401000`:
+
+- The prior #GP could not be delivered because IDT vector `0x0d` exceeds the configured IDTR limit.
+- The subsequent #DF could not be delivered because IDT vector `0x08` also exceeds the configured IDTR limit.
+
+This is currently an exception-observation/fixture problem: the undersized IDT hides the first fault that caused task-gate entry to fail. It does not yet tell us whether the original fault is in the task-switch path, descriptor setup, TSS data, or stack/error-code push.
+
+Next: inspect the full fixture around `runtime/src/cpu.rs:21269`; make the test IDT large enough and provide valid #GP/#DF gates so the first underlying exception can be observed. Preserve the production fault path and do not change the test's expected architectural behavior until the original fault is known. Rerun this exact test before any full-suite conclusions. No fresh full-suite, fmt, release-build, or retail-boot result exists.
