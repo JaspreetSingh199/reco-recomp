@@ -2159,3 +2159,32 @@ Replace the timestamp placeholder with the actual directory name. Preserve the f
 - Validation of that commit: pending; do not claim tests/build/probe passed.
 - No source changes to DirectDraw semantics or production \`dispatch.rs\` were made in this capture fix.
 - Never touch \`main\`; preserve all untracked evidence; no reset/rebase/force push; no CI before 2027-01-01; every commit message ends \`[skip ci]\`.
+
+
+## Latest continuation — retail screen/video lifecycle disassembly audit (2026-12-25)
+
+Read `runtime/discovery/SHADOW_HANDOFF.md`, section
+“Retail command/video lifecycle disassembly audit — 2026-12-25”.
+
+I inspected the uploaded retail `Recoil.exe` (SHA-256
+`22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0`)
+without modifying it. The first observed screen-manager route reaches
+`0x42e4d0` from `0x430ee3`; the injected campaign command `0x9c55`
+reaches the same manager from handler `0x431270`. Both routes pass through
+`0x42e490 -> 0x442c10`. The video guard at `0x4a75f0` returns
+`0x5a560001` when global `0x632154` is already set; the legitimate
+teardown at `0x4a7740` clears it and shuts the device down.
+
+This confirms the two retail callsites, but does not prove that the second
+injection is simply early or that teardown should be forced between them.
+Next add/inspect bounded trace records for caller EIP + four arguments at
+`0x42e4d0`, manager/screen state around `0x42e490/0x442c10`, the vtable
+target at `+0xac`, teardown entry/exit, and `0x632154` around
+`0x4a75f0`. Use the trace to establish the correct retail lifecycle before
+changing code. Do not clear the flag, synthesize teardown, or suppress the
+second video call.
+
+No source behaviour changed in this audit. Capture-order fix
+`55703e1` still needs local tests/build/probe validation. Branch remains
+`work/discovery-shadow`; never touch `main`; no reset/rebase/force push;
+preserve evidence; no CI before 2027-01-01; every commit ends `[skip ci]`.
