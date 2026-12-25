@@ -517,3 +517,74 @@ Replace the timestamp placeholder with the actual directory name. Preserve the f
 - Validation of that commit: pending; do not claim tests/build/probe passed.
 - No source changes to DirectDraw semantics or production \`dispatch.rs\` were made in this capture fix.
 - Never touch \`main\`; preserve all untracked evidence; no reset/rebase/force push; no CI before 2027-01-01; every commit message ends \`[skip ci]\`.
+
+
+## Retail command/video lifecycle disassembly audit — 2026-12-25
+
+### Source inspected
+
+Inspected the uploaded retail executable directly (SHA-256
+`22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0`)
+with PE32/i386 disassembly. No executable bytes were modified.
+
+The common screen-manager route is confirmed:
+
+- `0x42e4d0` calls `0x42e490` unconditionally before dispatching through
+  `0x4177d0` (when arg2 is nonzero) or `0x417770` (when arg2 is zero).
+- `0x42e490` calls `0x442c10`, then `0x417640`.
+- `0x442c10` invokes a virtual method at vtable offset `+0xac`. On success
+  it marks manager fields at `+0xd0/+0xd4` and calls `0x443160`; on failure
+  it takes the alternate virtual-method path. This is a real manager lifecycle
+  transition, not a direct call to the video API by the command wrapper.
+- `0x4a75f0` checks global `0x632154`. If already nonzero it returns
+  `0x5a560001`. Otherwise it performs the video-device setup and sets
+  `0x632154=1`. `0x4a7740` is the corresponding teardown: if the flag is
+  set, it clears it and calls the video shutdown import.
+
+### The two observed retail entry routes
+
+- The first observed route reaches `0x42e4d0` from `0x430ee3`. The caller
+  at `0x430d80` has already performed substantial screen/menu setup and
+  passes four stack arguments to the common manager function.
+- The second route is the campaign command handler at `0x431270`, reached
+  from command `0x9c55`. It loads the campaign object's field at `+0x1d8`,
+  sets `ECX=0x004f3ca8`, pushes `1,0,1,field` (right-to-left ABI order),
+  and calls `0x42e4d0`. The adjacent handlers `0x431290..0x431310`
+  dispatch campaign choices 2 through 6 through the same common function.
+- The campaign handler's call is therefore not a random duplicate API call:
+  it is a second legitimate retail screen-manager route. The unresolved
+  question is why the manager's video ownership/lifecycle is still active when
+  this second route reaches `0x4a75f0`.
+
+### Important correction / do not overfit
+
+The disassembly confirms the two callsites and the one-bit video lifecycle
+guard, but it does **not** establish that the injection timing alone is wrong,
+nor that `0x42e430` should be called between these screens. The teardown
+routine is only valid when the owning screen/manager is actually leaving the
+video-backed lifecycle. Do not insert a synthetic teardown, clear
+`0x632154`, or suppress the second `0x4a75f0` call.
+
+### Next implementation-grade evidence
+
+Add narrowly scoped trace points (or extract existing trace records) for both
+calls to `0x42e4d0` and their nested manager transitions, recording:
+
+- caller return EIP and all four stack arguments at `0x42e4d0`;
+- manager object and the active/pending screen state before and after
+  `0x42e490` / `0x442c10`;
+- the virtual method target at vtable offset `+0xac` and its return value;
+- entry/exit of the real teardown route `0x42e430` and whether it is reached
+  between the two command routes;
+- `0x632154` immediately before and after each `0x4a75f0` call.
+
+Use this to determine whether the first manager transition should complete
+through a retail teardown, whether the injected second command is being sent
+before a required callback, or whether the guest's manager/vtable state is
+wrong. Keep the message-queue audit separate: the current probe's command
+gating checks active screen object and an empty pending-event queue, but that
+alone does not prove all screen initialization callbacks have completed.
+
+No source behaviour was changed in this audit. The previous framebuffer
+capture-order fix remains unvalidated locally. Preserve all probe evidence and
+the existing branch/CI guardrails.
