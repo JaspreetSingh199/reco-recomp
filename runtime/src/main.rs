@@ -7,6 +7,12 @@ mod paging;
 mod pe;
 mod task;
 
+// Compile the isolated provider experiment only in test builds. The retail
+// executable never links or executes this shadow module.
+#[cfg(test)]
+#[path = "dispatch_discovery.rs"]
+mod dispatch_discovery;
+
 use compat::{ExportBinding, ImportRegistry, ImportSymbol, ProviderKind, ResolveError};
 use image::MappedImage;
 use pe::{ExportResolution, Pe, Symbol};
