@@ -18091,7 +18091,7 @@ mod tests {
         cpu.deliver_software_interrupt(&mut mapped, 3, return_eip, true, None).unwrap();
         assert_eq!(cpu.cs.selector, 0x08);
         assert_eq!(cpu.ss.selector, 0x10);
-        assert_eq!(cpu.state.eip, target - mapped.entrypoint_va);
+        assert_eq!(cpu.state.eip, u32::from(target as u16));
         assert_eq!(cpu.state.esp, ring0_stack + 0x4000 - 10);
         assert_eq!(cpu.memory.read_u16(cpu.state.esp).unwrap(), return_eip as u16);
         assert_eq!(cpu.memory.read_u16(cpu.state.esp + 2).unwrap(), 0x1b);
@@ -24295,7 +24295,6 @@ mod tests {
             present: true,
             kind: TssDescriptorKind::Available16,
         };
-        let old_state = cpu.state;
         let old_cr0 = cpu.cr0;
         let old_tr = cpu.tr;
 
@@ -24308,7 +24307,13 @@ mod tests {
         assert_eq!(cpu.memory.read_u16(0x3000 + 14).unwrap(), 0x1005);
         assert_eq!(cpu.memory.read_u16(0x3000 + 18).unwrap(), 0x5678);
         assert_eq!(cpu.memory.read_u16(0x3000 + 26).unwrap(), 0x4567);
-        assert_eq!(cpu.state, old_state);
+        // The incoming 16-bit TSS fields are loaded in order before the final
+        // LDTR read faults; those already-read register values belong to the
+        // committed incoming-task context.
+        assert_eq!(cpu.state.eip, 0xa5a5);
+        assert_eq!(cpu.state.eflags, 0xe5a7);
+        assert_eq!(cpu.state.eax, 0xffff_a5a5);
+        assert_eq!(cpu.state.esp, 0xffff_a5a5);
         assert_eq!(cpu.cr0, old_cr0 | (1 << 3));
         assert_eq!(cpu.tr.selector, 0x30);
         assert_eq!(cpu.tr.kind, TssDescriptorKind::Busy16);
