@@ -1633,3 +1633,20 @@ fish runtime/tools/recoil_level1_experiment.fish
 ```
 
 Upload the full `~/recoil-level1-experiment-<timestamp>/` directory. Continue only on `runtime/v0-bootstrap`; never touch `main`; preserve local changes; no reset/rebase/force push; no CI before 2027-01-01; every commit message must end `[skip ci]`.
+
+
+### Level 1 experiment diagnostics follow-up — 2026-12-25
+
+The Level 1 experiment script was expanded after reviewing current DirectInput and resource handling:
+- enables `RECOIL_DINPUT_TRACE`, `RECOIL_MENU_TRACE`, and `RECOIL_WINDOW_TRACE` in addition to EIP/MFC/manager/AVI tracing;
+- logs presence/absence of `fmv.zrd`, `Video/zipperlogo.avi`, `Video/intro_01.avi`, `zbd/image.zbd`, `zbd/m1/gamez.zbd`, and `zbd/m1/zrdr.zbd` (informational only; no hard abort);
+- expands the final grep summary to include DirectInput, window creation and menu events.
+
+Important: DirectInput currently has a minimal guest provider. It can create interfaces/devices and tracks acquire/unacquire, but `GetDeviceState` returns zero-filled state and `GetDeviceData` reports zero events. No physical host input bridge exists yet. Do not call the experiment playable based on device creation. First inspect the trace to determine whether Level 1 transition/rendering is blocked before input, then implement a narrowly scoped host-input bridge only if the guest actually reaches and needs it.
+
+New commits:
+- `6f41692bccf68088aad4a46cb7fef3b1af8af115` — add Level 1 asset preflight and wider trace summary.
+- `63badc50eae84824476e239685620f1975932719` — enable DirectInput/menu/window traces.
+- `6b976bc03297d664563de5d2ef0cec38852d88cf` — document diagnostic scope and input limitation.
+
+No local build/test/retail probe was run by the assistant. Run the experiment on the user's CachyOS machine and use the evidence to choose the next implementation. Do not invent a host input API or alter DirectInput semantics before the trace proves the guest's call pattern.
