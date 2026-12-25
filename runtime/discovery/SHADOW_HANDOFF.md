@@ -641,3 +641,49 @@ fish runtime/tools/recoil_launch.fish
 ```
 
 Commit: `2abef5b4acdccc3d6770a959ce2e368cd22ce5d6`.
+
+
+## Fast launch evidence review — 2026-12-25 19:42 IST
+
+Evidence archive supplied by the user: `recoil-launch-20261225-194240.tar.gz`.
+
+### Run identity and command status
+
+- Branch: `work/discovery-shadow`.
+- HEAD at run: `b3fb5452c088a65b6c271984cbec6bec8bfcb65d`; preflight says the branch was synced with `origin/work/discovery-shadow`.
+- Tracked worktree was clean. Existing untracked `recoil-boot-logs/` archives/directories were present and preserved.
+- Retail executable SHA-256: `22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0`.
+- MFC42.DLL SHA-256: `f50b12f32d3ba0b34cc07d5cd89ba78e58d3a4ff2781eca646da171951910fd1`.
+- MSVCRT.DLL SHA-256: `e390b0529fb9ee1214bb68302a4658b578134d92ab76bc5eb48f3badd843d210`.
+- Release build exit status: **0**.
+- Probe exit status: **1**.
+- Guest instructions executed: **25,915,354**.
+- Final fatal EIP: `0x000d90de`; previous instruction: `0x004b2d58: ff d6` (`call esi`).
+- Final DirectDraw report: mode 640x480x16, `surfaces=0`, `primary=0x0`; no primary framebuffer was captured.
+
+### New lifecycle observations
+
+The trace contains two `RETAIL_VIDEO_INIT_ENTER` records and two manager virtual-call return records. The first video-init path reaches DirectDraw setup calls, including `SetCooperativeLevel`, `SetDisplayMode(640,480,16)`, multiple `CreateSurface` calls, surface methods, and clipper operations. The first manager virtual-call return reports `eax=1`, `screen_index=0xffffffff`, `pending=0`, `video_active=1`.
+
+A later manager transition attempts video initialisation again while `video_active=1`. Retail displays `Failed to initalize video device.`; the manager virtual-call return then reports `eax=0`. The trace subsequently reaches the real teardown routine from caller `0x004f3ca8`, which clears `video_active` from 1 to 0. DirectDraw release/cleanup follows.
+
+The later manager-call diagnostic reports `caller=0x00000001`, which is not a credible return address. Treat this field as an instrumentation/stack-observation limitation; do not infer the true caller from it. Also, `RETAIL_VIDEO_INIT_STATE` is sampled at an early point inside the retail routine (after `ShowCursor` and before later DirectDraw setup calls), not at the complete function return.
+
+### Interpretation
+
+This confirms that the duplicate video-init guard is still reached and the second initialisation attempt fails. It also proves the first attempt proceeded into DirectDraw setup and that retail later performed its own teardown. It does **not** establish that a usable primary surface survived the first attempt, that the screen-manager route was correct, or that a menu/mission was rendered. No Level 1 boot or gameplay milestone is established.
+
+The terminal `0x000d90de` failure remains the unresolved `ADVAPI32.dll!RegCreateKeyExA` IAT path previously identified at slot `0x004cc008`. The final `call esi` is still rejected correctly; do not map the hint/name RVA, synthesize a return target, or add a zero-return bypass.
+
+### Next work order
+
+1. Audit the first DirectDraw initialisation at `0x004a75f0` from its actual call/return path. Determine why the retail manager later retries while the lifecycle flag remains active and why final DirectDraw state has no surfaces.
+2. Inspect the full DirectDraw provider trace around each `CreateSurface`, surface interface acquisition/release, and cleanup. Correlate HRESULTs/output pointers and ownership; do not assume provider calls succeeded merely because they were logged.
+3. Fix the misleading manager caller capture if the trace point is reading the wrong stack location; keep tracing observational and add a focused diagnostic regression if practical.
+4. Reconstruct the legitimate screen transition/teardown order from retail callsites and live trace. Do not force teardown or clear `0x632154`.
+5. Only after the video path is understood, implement the correctly typed registry APIs if still reached. Preserve Win32 ABI, output-pointer, handle, and state semantics.
+6. Add focused regression tests, update this handoff, then validate the release build and repeat the exact probe. Inspect any PPM before claiming visible output.
+
+### Validation and guardrails
+
+The archive proves the release build passed and the probe ran; it does not provide post-run Cargo tests or formatting results. No new source fix is validated by this archive. Preserve the user's existing untracked evidence. Continue only on `work/discovery-shadow`; never touch `main`; no reset/rebase/force push; no CI before 2027-01-01; all commit messages end in `[skip ci]`.
