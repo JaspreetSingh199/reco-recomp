@@ -6314,14 +6314,12 @@ impl GuestCallRegistry {
                 let mut bytes = Vec::with_capacity(8);
                 bytes.extend_from_slice(&crt.cursor_position.0.to_le_bytes());
                 bytes.extend_from_slice(&crt.cursor_position.1.to_le_bytes());
-                io.write_bytes(pointer, &bytes).map_err(DispatchError::GuestIo)?;
+                io.write_bytes(pointer, &bytes)
+                    .map_err(DispatchError::GuestIo)?;
                 Ok(ProviderReturn::U32(1))
             }
             InternalProvider::UserSetCursorPos => {
-                crt.cursor_position = (
-                    frame.arguments[0] as i32,
-                    frame.arguments[1] as i32,
-                );
+                crt.cursor_position = (frame.arguments[0] as i32, frame.arguments[1] as i32);
                 Ok(ProviderReturn::U32(1))
             }
             InternalProvider::KernelLocalReAlloc | InternalProvider::KernelGlobalReAlloc => {
@@ -14564,14 +14562,10 @@ mod tests {
     fn set_cursor_pos_updates_position_returned_by_get_cursor_pos() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_user32(&mut registry).unwrap();
-        let set_identity = ImportIdentity::new(
-            "USER32.dll",
-            ImportSymbol::Name("SetCursorPos".into()),
-        );
-        let get_identity = ImportIdentity::new(
-            "USER32.dll",
-            ImportSymbol::Name("GetCursorPos".into()),
-        );
+        let set_identity =
+            ImportIdentity::new("USER32.dll", ImportSymbol::Name("SetCursorPos".into()));
+        let get_identity =
+            ImportIdentity::new("USER32.dll", ImportSymbol::Name("GetCursorPos".into()));
         let set_target = registry.target_address(&set_identity).unwrap();
         let get_target = registry.target_address(&get_identity).unwrap();
         let mut crt = CrtState::default();
