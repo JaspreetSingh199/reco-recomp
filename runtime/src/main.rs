@@ -3,8 +3,8 @@ mod cpu;
 mod dispatch;
 mod iat;
 mod image;
-mod pe;
 mod paging;
+mod pe;
 mod task;
 
 use compat::{ExportBinding, ImportRegistry, ImportSymbol, ProviderKind, ResolveError};
@@ -131,9 +131,9 @@ fn audited_symbol_json(
 
 fn main() -> Result<(), String> {
     let mut a = env::args().skip(1);
-    let first = a
-        .next()
-        .ok_or("usage: recoil-runtime <analyze|map-pe|plan-iat|bind-iat|boot-probe|diff-run> <exe>")?;
+    let first = a.next().ok_or(
+        "usage: recoil-runtime <analyze|map-pe|plan-iat|bind-iat|boot-probe|diff-run> <exe>",
+    )?;
     let path = if first == "boot-probe" {
         let pe_path = a.next().ok_or(
             "usage: recoil-runtime boot-probe <exe> [--max-steps N] [--guest-path WINDOWS_PATH]",
@@ -180,7 +180,9 @@ fn main() -> Result<(), String> {
         )?;
         return Ok(());
     } else if first == "diff-run" {
-        let vector_path = a.next().ok_or("usage: recoil-runtime diff-run <reference-vectors.tsv>")?;
+        let vector_path = a
+            .next()
+            .ok_or("usage: recoil-runtime diff-run <reference-vectors.tsv>")?;
         if a.next().is_some() {
             return Err("usage: recoil-runtime diff-run <reference-vectors.tsv>".into());
         }
