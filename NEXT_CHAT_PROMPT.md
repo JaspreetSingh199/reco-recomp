@@ -943,3 +943,8 @@ Source and test work subsequently committed on this branch (all commits end in [
 Latest source-code checkpoint before the handoff documentation updates: 64c9ead4da440528da1967578f64189779f027d2. The branch also contains the subsequent handoff-documentation commits.
 
 **Validation status:** none of the commits after the user's 593/45 run has been locally tested. Do not claim the suite is green or the fixes are validated. User must pull and run cargo fmt --manifest-path runtime/Cargo.toml -- --check and cargo test --manifest-path runtime/Cargo.toml. Continue from the new failure output. The two TSS partial-save failures have been resolved at the test-contract level, but require the fresh local suite to confirm. No release build, CI, or retail boot has been performed.
+
+
+## Immediate follow-up — parser correction — 2026-12-25
+
+The user's first pull/build attempt after the overnight batch found two test function declarations missing their empty parameter lists in runtime/src/cpu.rs at the reported lines 19545 and 19638. This prevented both rustfmt and cargo test from parsing the crate; no test execution occurred. Fixed both declarations in commit e2c6bf85abf7db21ae246d4f1d24b4e1f4298c30. A source scan found no other bare function declarations missing parameter lists. This is a syntax-only correction, not a validation result. Next: user pulls and reruns fmt check and the full test suite.
