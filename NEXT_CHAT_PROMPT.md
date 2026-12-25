@@ -976,3 +976,13 @@ After pulling `53faa4a`, the user reran the focused test `cpu::tests::idt_task_g
 The recent fixture change separating the outgoing 32-bit and incoming 16-bit data/stack descriptors is therefore **not a confirmed fix**. The undersized IDT currently masks the first fault during task-gate entry. Next inspect the full test fixture around `runtime/src/cpu.rs:21269`, provide a valid IDT with #GP and #DF gates, and rerun to expose the first underlying fault. Do not infer that task-switch production code is defective or correct until that first fault is visible.
 
 No fresh full-suite, rustfmt, release-build, or retail-boot result is established by this focused run. Keep branch `runtime/v0-bootstrap`; never touch `main`; preserve local changes and user logs; do not trigger CI before 2027-01-01; retain `[skip ci]` on every commit.
+
+## 16-bit task-gate IRET fixture diagnosis — 2026-12-25
+
+The latest focused failure was traced to the outgoing task's default FS/GS selectors, not the IDT limit itself. `Cpu::new` initializes FS=0x30 and GS=0x38. In `idt_task_gate_enters_16_bit_tss_and_pushes_error_code`, selector 0x30 is the incoming TSS descriptor and the GDT limit is 0x37, so the outgoing task context saved by the task-gate switch contains invalid FS/GS selectors. The later NT IRET attempts to restore that outgoing context and raises #GP; the undersized IDT then masks it and escalates to a triple fault.
+
+This matches the already-fixed `nested_task_iret_restores_backlink_task_and_clears_abandoned_busy_nt` fixture, which explicitly seeds FS/GS to valid selector 0x10 before saving the outgoing task.
+
+Commit `f7eccd03d214d30f017a0054bb1d858c09eb38d4` applies the same fixture correction to the 16-bit IDT task-gate test: set `cpu.fs` and `cpu.gs` to `SegmentCache::flat_data(0x10)` before assigning TR and entering the task gate. This is a test-fixture-only change; production code and IDT exception delivery are unchanged.
+
+**Validation pending:** pull and rerun the exact `idt_task_gate_enters_16_bit_tss_and_pushes_error_code` test. Do not claim the fix until fresh local output passes. If it still fails, use the newly exposed first fault as the next diagnostic. No full-suite, fmt, release-build, or retail-boot result is established.
