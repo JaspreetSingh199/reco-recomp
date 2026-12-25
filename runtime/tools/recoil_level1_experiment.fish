@@ -113,6 +113,7 @@ begin
     cd "$RUNTIME"
     env \
         RECOIL_DISCOVERY_MODE=1 \
+        RECOIL_API_TRACE=1 \
         RECOIL_EIP_TRACE=1 \
         RECOIL_MFC_TRACE=1 \
         RECOIL_MANAGER_TRACE=1 \
@@ -138,6 +139,12 @@ begin
     echo
     echo "Retail screen transitions:"
     rg -n 'SCREEN_MANAGER_STATE|SCREEN_DISPATCH_EVENT|SCREEN_SELECTION_ACCEPTED|SCREEN_EVENT_CONSUMED|INITIAL_SCREEN_ANIMATION_GATE|CAMPAIGN_SCREEN_ACCEPT_ENTER|CAMPAIGN_SCREEN_TRANSITION_CHECK|GAME_SCREEN_EVENT_ENQUEUE|GAME_SCREEN_ACCEPT_CALLBACK_ENTER|CAMPAIGN_RESOURCE_INIT' "$OUT/04-level1-probe.log"
+    echo
+    echo "All invoked API calls (raw events):"
+    rg -n '^API ' "$OUT/04-level1-probe.log"
+    echo
+    echo "All invoked API calls (unique identities):"
+    rg '^API ' "$OUT/04-level1-probe.log" | sed -E 's/ ret=.*//' | sort | uniq -c
     echo
     echo "Unimplemented import discovery (raw events):"
     rg -n '^DISCOVERY_BYPASS ' "$OUT/04-level1-probe.log"
