@@ -85,7 +85,6 @@ impl TssDescriptor {
     }
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TaskSwitchReason {
     Jump,
@@ -185,14 +184,18 @@ impl TaskState16 {
 
     pub(crate) fn u16_at(&self, offset: usize) -> Result<u16, &'static str> {
         let end = offset.checked_add(2).ok_or("TSS offset overflow")?;
-        let bytes = self.bytes.get(offset..end)
+        let bytes = self
+            .bytes
+            .get(offset..end)
             .ok_or("16-bit TSS field is out of range")?;
         Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
     }
 
     pub(crate) fn set_u16(&mut self, offset: usize, value: u16) -> Result<(), &'static str> {
         let end = offset.checked_add(2).ok_or("TSS offset overflow")?;
-        let bytes = self.bytes.get_mut(offset..end)
+        let bytes = self
+            .bytes
+            .get_mut(offset..end)
             .ok_or("16-bit TSS field is out of range")?;
         bytes.copy_from_slice(&value.to_le_bytes());
         Ok(())
@@ -290,27 +293,37 @@ impl TaskState32 {
     }
 
     pub(crate) fn u16_at(&self, offset: usize) -> Result<u16, &'static str> {
-        let bytes = self.bytes.get(offset..offset.checked_add(2).ok_or("TSS offset overflow")?)
+        let bytes = self
+            .bytes
+            .get(offset..offset.checked_add(2).ok_or("TSS offset overflow")?)
             .ok_or("TSS 16-bit field is out of range")?;
         Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
     }
 
     pub(crate) fn u32_at(&self, offset: usize) -> Result<u32, &'static str> {
-        let bytes = self.bytes.get(offset..offset.checked_add(4).ok_or("TSS offset overflow")?)
+        let bytes = self
+            .bytes
+            .get(offset..offset.checked_add(4).ok_or("TSS offset overflow")?)
             .ok_or("TSS 32-bit field is out of range")?;
         Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
     pub(crate) fn set_u16(&mut self, offset: usize, value: u16) -> Result<(), &'static str> {
         let end = offset.checked_add(2).ok_or("TSS offset overflow")?;
-        let bytes = self.bytes.get_mut(offset..end).ok_or("TSS 16-bit field is out of range")?;
+        let bytes = self
+            .bytes
+            .get_mut(offset..end)
+            .ok_or("TSS 16-bit field is out of range")?;
         bytes.copy_from_slice(&value.to_le_bytes());
         Ok(())
     }
 
     pub(crate) fn set_u32(&mut self, offset: usize, value: u32) -> Result<(), &'static str> {
         let end = offset.checked_add(4).ok_or("TSS offset overflow")?;
-        let bytes = self.bytes.get_mut(offset..end).ok_or("TSS 32-bit field is out of range")?;
+        let bytes = self
+            .bytes
+            .get_mut(offset..end)
+            .ok_or("TSS 32-bit field is out of range")?;
         bytes.copy_from_slice(&value.to_le_bytes());
         Ok(())
     }
@@ -337,7 +350,6 @@ impl TaskState32 {
         self.set_u16(esp_offset + 4, ss)
     }
 }
-
 
 /// Decoded architectural state carried by an incoming 32-bit TSS.
 ///
@@ -411,7 +423,6 @@ impl IncomingTaskState32 {
             .map(Some)
             .map_err(|_| "incoming 32-bit TSS CR3 has reserved low bits set")
     }
-
 }
 
 #[cfg(test)]
