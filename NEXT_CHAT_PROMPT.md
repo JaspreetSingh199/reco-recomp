@@ -2003,3 +2003,19 @@ If all pass, run `fish runtime/tools/recoil_level1_experiment.fish` and inspect
 the `DISCOVERY_FATAL_CONTROL_FLOW` line in the new evidence. Use that to
 identify the real invalid-target source before changing interpreter semantics.
 Keep the production branch isolated; no main, no CI, no destructive cleanup.
+
+
+## Latest discovery-shadow diagnostic batch — 2026-12-25
+
+Working branch: `work/discovery-shadow`. The latest branch HEAD includes bounded provenance for both ordinary fatal interpreter errors and architectural guest faults.
+
+- `a61b9f86b7225023a57c7f2ca3937f0761e1abb7`: ordinary fatal-control-flow diagnostics now include bounded stack words; architectural faults emit `DISCOVERY_GUEST_FAULT`; failed exception-delivery attempts emit `DISCOVERY_EXCEPTION_DELIVERY_FAILURE` with original-fault context.
+- `470a0ee9883a1c9d5091a59abb4876906ea8a13a`: tests for bounded stack snapshots and failed guest exception delivery.
+- `78d029d965edbf5d12464c3e7ff0d25d4d48cac5`: corrected the stack-overflow test fixture.
+- `runtime/discovery/SHADOW_HANDOFF.md` contains the full implementation notes.
+
+The stack snapshot is read-only and uses checked GuestMemory reads. No guest mapping, control-flow bypass, fabricated return address, or exception-policy relaxation was introduced.
+
+**Not validated in this environment:** run formatting, both focused tests, the full runtime suite, and a release build with `--features discovery-dispatch` before another retail probe. Then rerun the same retail inputs and inspect the new diagnostic markers.
+
+The `20261225-180233` evidence archive has not been attached in this chat. Obtain the complete archive, especially `04-level1-probe.log` and `recoil-frame.ppm`, before drawing conclusions about the origin of `0x000d90de`. Keep all work on `work/discovery-shadow`; never touch `main`, do not trigger CI before 2027-01-01, and retain `[skip ci]` on every commit.
