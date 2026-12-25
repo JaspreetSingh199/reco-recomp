@@ -1687,3 +1687,29 @@ Commits on `work/discovery-shadow`:
 - `5622cc892da7b4c7e64b4ee5e1a456b137a65fc6` — dedicated shadow handoff.
 
 Validation status: source-only and **not yet rustfmt-checked, compiled, or tested**. The shadow copy is not wired into the production runtime, so the retail executable is unaffected. See `runtime/discovery/SHADOW_HANDOFF.md` for limitations and the isolated validation plan. Do not claim these providers are validated until tests are actually run. Keep production `runtime/v0-bootstrap` untouched until explicit review and integration.
+
+
+### Shadow validation wiring update — 2026-12-25
+
+The isolated `dispatch_discovery.rs` is now included in `runtime/src/main.rs` under
+`#[cfg(test)]` with an explicit path. This means Cargo test builds compile the
+shadow module and can run its tests, while normal/release builds do not include it.
+No production dispatch routing has changed.
+
+New commits:
+- `52650f6919fa14c2ef323d90c454d4ce39d865e3` — test-only module wiring.
+- `505b8427b25e16c124c20a62d6e944e4064682c7` — validation handoff update.
+
+Run on `work/discovery-shadow`:
+```fish
+cargo fmt --manifest-path runtime/Cargo.toml -- --check
+cargo test --manifest-path runtime/Cargo.toml dispatch_discovery::tests::get_tick_count_uses_monotonic_runtime_clock_and_zero_arg_stdcall
+cargo test --manifest-path runtime/Cargo.toml dispatch_discovery::tests::message_box_ex_a_has_five_argument_stdcall_registration
+cargo test --manifest-path runtime/Cargo.toml dispatch_discovery::tests::bootstrap_provider_registries_have_disjoint_addresses
+cargo test --manifest-path runtime/Cargo.toml
+```
+
+These commands have not been run by the assistant. If compilation fails, fix only
+the shadow module/test wiring on this branch. Do not port the experimental code
+to `runtime/v0-bootstrap` until all checks pass and the user approves.
+See `runtime/discovery/SHADOW_HANDOFF.md`.
