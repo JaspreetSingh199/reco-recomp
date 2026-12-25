@@ -1653,3 +1653,18 @@ No local build/test/retail probe was run by the assistant. Run the experiment on
 
 
 The Level 1 experiment preflight was tightened once more: it now runs `cargo fmt --check`, `cargo test --all-targets`, then `cargo build --release`, aborting the retail run on any validation failure. The detailed retail-startup document records this gate.
+
+
+## Unimplemented-import discovery mode — 2026-12-25
+
+Two commits add an opt-in discovery bypass to the retail experiment:
+
+- `44a0ac37bf011fec1f7aeda1d7d3ecf261b7a6dd`: CPU provider boundary recognizes `RECOIL_DISCOVERY_MODE=1`. It bypasses only `InternalProvider::UnimplementedTrap` registrations whose current declared ABI is zero-argument cdecl, returns a clearly synthetic EAX value of zero, and emits one `DISCOVERY_BYPASS` event per invocation with module, symbol, guest EIP and arguments. Normal mode remains fail-closed. Unknown/unsupported trap ABI still stops.
+- `c501666cca85a9ce700fdc55ade4b5c23c60c2df`: retail experiment exports discovery mode and adds raw event plus unique-count summaries to `05-level1-analysis.txt`.
+
+Important limitations:
+- This is a diagnostic bypass, not an implementation of the missing API. A zero return may change guest control flow; inventory entries must be reviewed before implementing providers.
+- The current unresolved-trap registry declares zero-argument cdecl for every unresolved import. Therefore this bypass is intentionally limited to that declaration, but the declaration itself is not proof of the real API ABI. Treat each result as provisional until its real ABI is established from import metadata/call sites.
+- No GetTickCount-specific implementation was added.
+- These commits have not yet been compiled, formatted, tested, or run against the retail executable. Do not claim the discovery run works until the user pulls and runs validation.
+- After pull, run the focused/full runtime tests and the experiment script. Inspect `05-level1-analysis.txt` and the raw `DISCOVERY_BYPASS` events. If the process stops on a non-trap provider error, preserve that as a separate blocker rather than classifying it as an unresolved import.
