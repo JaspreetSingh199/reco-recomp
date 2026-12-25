@@ -1389,6 +1389,8 @@ struct Cpu {
     /// helpers use this to enforce the architectural 15-byte instruction cap
     /// across prefixes, opcode, ModR/M, SIB, displacement and immediates.
     instruction_start: Option<u32>,
+    /// Start EIP of the most recently completed guest instruction.
+    last_completed_instruction_eip: Option<u32>,
     tsc: u64,
     pub instructions_executed: usize,
 }
@@ -1441,6 +1443,7 @@ impl Cpu {
             gs: SegmentCache::flat_data(0x38),
             active_segment_override: None,
             instruction_start: None,
+            last_completed_instruction_eip: None,
             tsc: 0,
             instructions_executed: 0,
         })
@@ -7251,15 +7254,40 @@ impl Cpu {
         )>,
     ) -> Result<Option<StopReason>, String> {
         let instructions_before = self.instructions_executed;
+        let instruction_eip = self.state.eip;
         match self.step_inner_unchecked(mapped, dispatch) {
             Ok(result) => {
-                if self.instructions_executed != instructions_before && self.interrupt_shadow != 0 {
-                    self.interrupt_shadow -= 1;
+                if self.instructions_executed != instructions_before {
+                    self.last_completed_instruction_eip = Some(instruction_eip);
+                    if self.interrupt_shadow != 0 {
+                        self.interrupt_shadow -= 1;
+                    }
                 }
                 Ok(result)
             }
             Err(error) => {
                 let Some(mut fault) = self.pending_guest_fault.take() else {
+                    if std::env::var_os("RECOIL_DISCOVERY_MODE").is_some() {
+                        let previous = self.last_completed_instruction_eip;
+                        let bytes = previous
+                            .and_then(|address| mapped.read_executable_va(address, 15).ok())
+                            .map(|bytes| {
+                                bytes.iter().take(15).map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join(" ")
+                            })
+                            .unwrap_or_else(|| "<unavailable>".into());
+                        eprintln!(
+                            "DISCOVERY_FATAL_CONTROL_FLOW eip={:#010x} previous_instruction_eip={} previous_instruction_bytes=[{}] eax={:#010x} ecx={:#010x} edx={:#010x} ebp={:#010x} esp={:#010x} error={}",
+                            self.state.eip,
+                            previous.map_or_else(|| "none".into(), |value| format!("{value:#010x}")),
+                            bytes,
+                            self.state.eax,
+                            self.state.ecx,
+                            self.state.edx,
+                            self.state.ebp,
+                            self.state.esp,
+                            error
+                        );
+                    }
                     return Err(error);
                 };
                 self.interrupt_shadow = 0;
@@ -30643,6 +30671,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn records_last_completed_instruction_before_invalid_guest_fetch() {
+        // JMP rel32 from 0x00401000 to 0x00001000. The branch itself is
+        // valid to decode; the following fetch must fail closed.
+        let code = [0xe9, 0xfb, 0xff, 0xbf, 0xff];
+        let mut mapped = image(&code);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+
+        assert_eq!(cpu.step(&mut mapped).unwrap(), None);
+        assert_eq!(cpu.state.eip, 0x0000_1000);
+        assert_eq!(cpu.last_completed_instruction_eip, Some(0x0040_1000));
+
+        let error = cpu.step(&mut mapped).unwrap_err();
+        assert!(error.contains("below image base"));
+        assert_eq!(cpu.last_completed_instruction_eip, Some(0x0040_1000));
     }
 
     #[test]
