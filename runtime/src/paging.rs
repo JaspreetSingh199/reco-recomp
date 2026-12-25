@@ -389,11 +389,20 @@ mod tests {
         // A present but reserved PTE is also rejected after the PDE access.
         ram.0.insert(pte_address, 0x9087);
         assert_eq!(
-            translate(&mut ram, context, linear, PageAccess { write: true, user: false }),
+            translate(
+                &mut ram,
+                context,
+                linear,
+                PageAccess { write: true, user: false }
+            ),
             Err(PageFault { linear, error_code: 0b1011 })
         );
         assert_ne!(ram.0[&pde_address] & (1 << 5), 0);
-        assert_eq!(ram.0[&pte_address] & (1 << 5), 0, "reserved PTE is not marked accessed");
+        assert_eq!(
+            ram.0[&pte_address] & (1 << 5),
+            0,
+            "reserved PTE is not marked accessed"
+        );
     }
 
     #[test]
