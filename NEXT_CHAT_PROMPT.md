@@ -948,3 +948,21 @@ Latest source-code checkpoint before the handoff documentation updates: 64c9ead4
 ## Immediate follow-up — parser correction — 2026-12-25
 
 The user's first pull/build attempt after the overnight batch found two test function declarations missing their empty parameter lists in runtime/src/cpu.rs at the reported lines 19545 and 19638. This prevented both rustfmt and cargo test from parsing the crate; no test execution occurred. Fixed both declarations in commit e2c6bf85abf7db21ae246d4f1d24b4e1f4298c30. A source scan found no other bare function declarations missing parameter lists. This is a syntax-only correction, not a validation result. Next: user pulls and reruns fmt check and the full test suite.
+
+## Full-suite checkpoint and follow-up repairs — 2026-12-25
+
+User pulled commit 8698bc2 and ran rustfmt check plus full unit suite. The missing-parameter-list parser errors were gone and the crate compiled. Full suite result: 627 passed, 11 failed, 638 total. rustfmt check still reported formatting-only diffs in runtime/src/paging.rs and runtime/src/task.rs. No production build or retail boot was attempted.
+
+The 11 failures were triaged:
+- Benign exception frame expected EIP zero instead of mapped entrypoint.
+- CR3 read ModRM encoded ECX while asserting EBX.
+- SHLD/SHRD final EIP expected offset instead of mapped entrypoint+16.
+- Unsupported SALC opcode expected 0x64 instead of actual 0xd6.
+- Ring-3 16-bit gate expected linear EIP instead of CS-relative IP.
+- Paging non-identity fetch wrote the byte at page base rather than requested in-page offset.
+- Near-RET test mapped the wrong PDE/PTE and omitted the image code page.
+- VM86 fixtures mapped guest RAM but did not copy instruction bytes into it.
+- Mixed-width TSS test expected a fault during metadata commit, although incoming TSS reads happen after TR/BUSY/TS commit. Its incoming TSS is now placed so only the final LDTR word crosses into the absent page; CR2 should identify the second byte at base+43.
+- IDT task-gate test reused a 16-bit code descriptor for both incoming 16-bit and outgoing 32-bit tasks. It now uses separate 32-bit selector 0x08 and 16-bit selector 0x18.
+
+Follow-up commits: f39ffe3 (fixture repairs), 497d19b (exact cross-page TSS fault byte), 9a7540a (separate task code descriptors), 8dbb3e6/ee1c49e/5a41563 (rustfmt layout repairs). These changes have NOT yet been validated locally. The last confirmed full-suite result remains 627/638 before these repairs. Next step: pull current branch and rerun rustfmt check and full suite. Do not assume green without output.
