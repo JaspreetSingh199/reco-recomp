@@ -21224,8 +21224,9 @@ mod tests {
             (base >> 16) as u8, access, 0, (base >> 24) as u8,
         ];
         let mut gdt = [0u8; 0x38];
-        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0x8f, 0]);
+        gdt[8..16].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0xcf, 0]); // Outgoing 32-bit code.
         gdt[16..24].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x92, 0x8f, 0]);
+        gdt[0x18..0x20].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0x9a, 0x8f, 0]); // Incoming 16-bit code.
         gdt[0x28..0x30].copy_from_slice(&encode_tss(old_tss, 0x67, 0x8b));
         gdt[0x30..0x38].copy_from_slice(&encode_tss(new_tss, 0x2c, 0x81));
         cpu.memory.write_slice(gdt_base, &gdt).unwrap();
@@ -21233,7 +21234,7 @@ mod tests {
         let mut incoming = [0u8; TaskState16::BYTE_LEN];
         for (offset, value) in [
             (14, 0x2345u16), (16, 0x0202), (18, 0x1111), (26, 0x6000),
-            (34, 0x10), (36, 0x08), (38, 0x10), (40, 0x10), (42, 0),
+            (34, 0x10), (36, 0x18), (38, 0x10), (40, 0x10), (42, 0),
         ] {
             incoming[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
         }
