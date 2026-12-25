@@ -378,3 +378,81 @@ The failed-delivery test uses UD2 with the default empty IDT and expects the exi
 ### Required next evidence
 
 The archive `20261225-180233` is still required to correlate the new records with the actual retail failure. Preserve the complete `04-level1-probe.log`, `recoil-frame.ppm`, and all companion trace files. The address `0x000d90de` remains unexplained; do not map it, skip it, or synthesize a return target. First determine whether the new trace shows a RET, indirect transfer, exception delivery failure, or a corrupted stack value.
+
+
+## DeepSeek retail Level 1 investigation — 2026-12-25
+
+### Evidence and result
+
+DeepSeek ran `runtime/tools/recoil_level1_experiment.fish`; evidence directory:
+`/home/jaspreets/recoil-level1-experiment-20261225-190011`.
+
+The probe reached 25,915,349 guest instructions and stopped with exit status 1:
+`EIP=0x000d90de`, `ESP=0x7fffec38`, `EBP=0x7fffec98`,
+`guest address 0x000d90de is below image base`.
+
+This is not a Level 1 boot. The framebuffer was not inspected in the supplied session, so no rendered scene is claimed.
+
+### Invalid EIP is an unresolved IAT import during cleanup
+
+The final transfer is `0x004b2d58: ff d6` (`call esi`). ESI is loaded from IAT slot `0x004cc008`, confirmed by parsing the primary executable's IAT as `ADVAPI32.dll!RegCreateKeyExA`. Because that import is not bound, the slot contains raw hint/name RVA `0x000d90de`. The CPU correctly rejects the below-image-base target. Do not map this RVA or synthesize a return.
+
+The call is in `0x004b2bf0`, a registry save routine reached through `0x00407e00` from cleanup `0x0042e930`. The cleanup path follows the video-init error; the registry failure is secondary.
+
+Exact IAT:
+- `0x4cc000` GetUserNameA
+- `0x4cc004` RegCloseKey
+- `0x4cc008` RegCreateKeyExA
+- `0x4cc00c` RegOpenKeyExA
+- `0x4cc010` RegQueryValueExA
+- `0x4cc014` RegSetValueExA
+
+Registry routine ABI observed from disassembly:
+- RegOpenKeyExA: opens HKCU/HKLM with access mask `0x20019`.
+- RegCreateKeyExA: nine arguments, stdcall; called with desired access `0x20006`, output handle pointer and disposition pointer.
+- RegQueryValueExA: six arguments, stdcall; called twice per value (size/data pattern).
+- RegSetValueExA: six arguments, stdcall.
+- RegCloseKey closes both keys.
+- Registry linked-list head at `0x56bcd0`; node fields observed at offsets 0, +8, +0xc, +0x10, +0x14, +0x18.
+
+Existing RegOpenKeyExA reports key-not-found, which drives the create path. Implement real, internally consistent guest registry semantics and output pointers only if these calls remain on the corrected successful path. Do not hide the error with a generic discovery bypass.
+
+### Primary boot blocker: two video initialisations
+
+The runner currently injects `0x68,0x9c55@0x004f3e70`. The trace shows two calls into video initialization:
+
+- `0x68 -> 0x430740 -> 0x42e490 -> 0x442c10 -> 0x42e220 -> 0x42e330 -> 0x4a75f0`.
+- `0x9c55 -> 0x431270 -> 0x42e4d0 -> 0x42e490 -> 0x442c10 -> 0x42e220 -> 0x42e330 -> 0x4a75f0`.
+
+The first call sets `ds:0x632154=1`. The second `0x4a75f0` returns `0x5a560001` because that state is already set; retail then displays `Failed to initalize video device.`
+
+The legitimate teardown routine `0x42e430` includes `0x4a7740`, which resets `ds:0x632154`. Do not write that state or call teardown artificially. Establish whether the injected sequence is wrong or whether a legitimate teardown should occur between these screen transitions.
+
+Other callsites to inspect:
+- `0x42e4d0`: `0x43087c`, `0x430ee3`, `0x431a6c`, and six campaign handlers `0x431270..0x431310`.
+- `0x4a7740`: `0x419a3d`, `0x42e478` (teardown), `0x430d14`, `0x431f38`, `0x443ab8`, `0x4a7690` (error path).
+
+`0x42e4d0` calls `0x42e490), stores arg3 at manager+0x14c, then dispatches `0x4177d0(arg2)` when arg2 != 0, otherwise `0x417770(0x4f0cc0,arg1,arg4)`. Command table at `0x4d0c10` maps `0x68 -> 0x430740`, `0x9c55 -> 0x431270`; other campaign handlers pass arg1 values 1..6.
+
+### DeepSeek source work and validation
+
+The uploaded session snapshot shows work in `runtime/src/dispatch_discovery.rs`:
+- DirectDraw surface interface ownership/version tracking.
+- IDirectDrawClipper provider, including vtable/refcount and surface SetClipper/GetClipper behavior.
+- KERNEL32 GetCurrentDirectoryA provider, resolving the prior current-directory loop.
+- The session snapshot showed the file modified with approximately 1,152 additions and 108 deletions; the user reports these changes have since been pushed. Confirm exact commit(s) and clean/dirty state on the branch before changing anything further.
+
+The session reports `cargo fmt --check` and `cargo test --all-targets` at 740 passed / 0 failed as the latest baseline. No tests/build were rerun after the subsequent disassembly/route analysis. Revalidate current HEAD before another retail probe.
+
+The runner reports `AVI_STREAM_OPEN_UNAVAILABLE` for `zipperlogo.avi` and `intro_01.avi`; keep this separate from the double-video-init issue. The session also lists untracked `recoil-boot-logs/20261225-130112.zip` and `recoil-boot-logs/20261225-130112/`; preserve these.
+
+### Immediate work order
+
+1. Verify pushed branch HEAD, upstream, worktree, commits and preserved evidence.
+2. Reconstruct initial screen/event state and legitimate command flow. Inspect `0x430770`, `0x430d14`, `0x430ee3`, `0x431f38`, `0x431a6c`; compare call/teardown ordering.
+3. Validate a route that invokes video initialization once. Do not reset zVideo state manually, force screen state, or synthesize guest transitions.
+4. Add regression tests for the route/lifecycle fix and rerun the exact probe.
+5. Implement registry APIs with correct ABI/state only if still reached after the video route is fixed.
+6. Inspect framebuffer and prove actual Level 1 rendering/interaction before claiming boot success.
+
+Use `NEXT_CHAT_PROMPT.md` as the concise continuation entry point. Keep all work on `work/discovery-shadow`; never touch `main`, no reset/rebase/force push, no CI before 2027-01-01, and every commit message must end `[skip ci]`.
