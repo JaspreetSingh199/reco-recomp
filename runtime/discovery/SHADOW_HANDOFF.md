@@ -222,3 +222,25 @@ Do not claim the shadow release build or retail execution succeeded until the
 user supplies the resulting logs. The experiment script is now explicitly
 branch-gated to `work/discovery-shadow`; it no longer insists on
 `runtime/v0-bootstrap`.
+
+
+## Positive-vibes discovery instrumentation — 2026-12-25
+
+The experiment script now also enables `RECOIL_API_TRACE=1` and writes two
+additional sections to `05-level1-analysis.txt`:
+- every invoked API call with return address and argument values;
+- unique API identities with invocation counts.
+
+This is intentionally broader than the unresolved-import bypass inventory.
+It lets us distinguish APIs actually reached from imports merely present in
+the PE tables, and gives evidence for ABI/return-value decisions.
+
+We are not adding guessed providers with guessed argument counts or calling
+conventions. The current bypass only accepts the explicitly registered
+zero-argument cdecl trap. Relaxing that guard without reliable ABI evidence can
+corrupt ESP and make later traces meaningless. Unknown imports will be recorded;
+then we can add provisional providers in isolated, clearly marked batches when
+the call ABI is established from import metadata, exports, disassembly, or
+observed stack behaviour.
+
+Latest instrumentation commit: `7698fe577363af9814d952c5eb18d91fc7e9800b`.
