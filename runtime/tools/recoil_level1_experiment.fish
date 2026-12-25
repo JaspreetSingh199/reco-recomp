@@ -101,7 +101,7 @@ begin
         RECOIL_FRAMEBUFFER_OUT="$OUT/recoil-frame.ppm" \
         timeout "$WALL_LIMIT" cargo run --release -- boot-probe "$GAME" \
             --max-steps "$PROBE_LIMIT" \
-            --guest-path 'C:\\Recoil\\Recoil.exe' \
+            --guest-path 'C:\Recoil\Recoil.exe' \
             --module "mfc42.dll=$MFC" \
             --module "msvcrt.dll=$CRT"
     set -l result $status
