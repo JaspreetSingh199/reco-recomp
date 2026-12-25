@@ -200,13 +200,17 @@ mod tests {
         let (mut ram, context, linear) = mapped_ram(0x6, 0x6);
         let pde_address = context.cr3 + ((linear >> 22) & 0x3ff) * 4;
         ram.0.insert(pde_address, 0x2000);
-        assert_eq!(translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
-            Err(PageFault { linear, error_code: 0 }));
+        assert_eq!(
+            translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
+            Err(PageFault { linear, error_code: 0 })
+        );
         ram.0.insert(pde_address, 0x2007);
         let pte_address = 0x2000 + ((linear >> 12) & 0x3ff) * 4;
         ram.0.insert(pte_address, 0x9006);
-        assert_eq!(translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
-            Err(PageFault { linear, error_code: 0 }));
+        assert_eq!(
+            translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
+            Err(PageFault { linear, error_code: 0 })
+        );
     }
 
     #[test]
@@ -233,8 +237,10 @@ mod tests {
         assert_eq!(translate(&mut ram, context, linear, PageAccess { write: true, user: false }), Ok(0x9234));
         let pde_address = context.cr3 + ((linear >> 22) & 0x3ff) * 4;
         ram.0.insert(pde_address, 0x2087);
-        assert_eq!(translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
-            Err(PageFault { linear, error_code: 0b1001 }));
+        assert_eq!(
+            translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
+            Err(PageFault { linear, error_code: 0b1001 })
+        );
     }
 
     #[test]
@@ -394,7 +400,9 @@ mod tests {
     fn pae_mode_is_rejected_as_reserved_page_fault() {
         let (mut ram, mut context, linear) = mapped_ram(0x6, 0x6);
         context.cr4 = 1 << 5;
-        assert_eq!(translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
-            Err(PageFault { linear, error_code: 0b1001 }));
+        assert_eq!(
+            translate(&mut ram, context, linear, PageAccess { write: false, user: false }),
+            Err(PageFault { linear, error_code: 0b1001 })
+        );
     }
 }
