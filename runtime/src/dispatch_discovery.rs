@@ -13548,6 +13548,74 @@ mod tests {
     }
 
     #[test]
+    fn get_message_returns_zero_for_wm_quit_and_removes_the_record() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let identity =
+            ImportIdentity::new("USER32.dll", ImportSymbol::Name("GetMessageA".into()));
+        let target = registry.target_address(&identity).unwrap();
+        let mut crt = CrtState::default();
+        crt.message_queue.push_back(GuestMessage {
+            hwnd: 0,
+            message: 0x0012,
+            wparam: 7,
+            lparam: 0,
+            time: 1,
+            pt_x: 0,
+            pt_y: 0,
+        });
+        let mut io = DdrawTestIo::new(0x400);
+        let frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![0x100, 0, 0, 0],
+        };
+        let result = registry
+            .invoke_with_io(&identity, target, &frame, &mut crt, &mut io)
+            .unwrap();
+        assert_eq!(result, ProviderReturn::U32(0));
+        assert!(crt.message_queue.is_empty());
+        assert_eq!(io.read_u32(0x104).unwrap(), 0x0012);
+        assert_eq!(io.read_u32(0x108).unwrap(), 7);
+    }
+
+    #[test]
+    fn translate_message_posts_ascii_wm_char_for_keydown() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let identity =
+            ImportIdentity::new("USER32.dll", ImportSymbol::Name("TranslateMessage".into()));
+        let target = registry.target_address(&identity).unwrap();
+        let mut crt = CrtState::default();
+        let mut io = DdrawTestIo::new(0x400);
+        for (offset, value) in [
+            (0x100, 0x7000),
+            (0x104, 0x0100),
+            (0x108, 0x0041),
+            (0x10c, 0x001e_0001),
+            (0x110, 0),
+            (0x114, 0),
+            (0x118, 0),
+        ] {
+            io.write_u32(offset, value).unwrap();
+        }
+        let frame = GuestCallFrame {
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+            arguments: vec![0x100],
+        };
+        let result = registry
+            .invoke_with_io(&identity, target, &frame, &mut crt, &mut io)
+            .unwrap();
+        assert_eq!(result, ProviderReturn::U32(1));
+        let message = crt.message_queue.front().unwrap();
+        assert_eq!((message.hwnd, message.message, message.wparam, message.lparam),
+            (0x7000, 0x0102, 0x0041, 0x001e_0001));
+    }
+
+    #[test]
     fn native_guest_export_aliases_share_an_address_but_keep_iat_identity() {
         let mut registry = GuestCallRegistry::new();
         let first = ImportIdentity::new("MFC42.dll", ImportSymbol::Name("AfxFirst".into()));
