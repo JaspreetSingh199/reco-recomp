@@ -1140,3 +1140,42 @@ is now immediately ahead. This verifies forward movement visually.
 No numerical vehicle position was captured. The new frame and filtered
 log are in `recoil-boot-logs/mission1-compositor-20261226/` alongside the
 firing evidence. No input compatibility code changed.
+
+### Pale band and background hypothesis after 40d6994
+
+The saved write watch distinguishes the DirectDraw colour fill at
+`0x004a8258` (RGB565 `0x3eb0` at the watched location) from the visible
+band. The band word `0xae14` is written at `0x00499800` by the retail
+opaque span routine. Its caller at `0x00492789` passes a span length and
+destination into `0x004997d0`. That final writer stores packed colour and
+performs no per-pixel depth comparison or depth write. This observation
+applies to the final span writer. Earlier span preparation at
+`0x00492754` calls a guest-selected span-preparation routine through
+`0x006320a4`. The saved trace does not resolve its live target or establish
+that it selected the wrong spans.
+
+The quad trace ties matching colour to a node submitted through the
+ordinary scene callback at `0x0044b5e3`. The projection path includes
+conditional clipping calls at `0x0047792e` and `0x004779b3`, with early
+rejection branches. The trace did not capture the watched quad's clip
+flags or the accepted span list. The local Mission 1 archive contains
+`horizon` and `ocean.zrd` names, but neither is mapped to node
+`0x6183ca60`. A horizon or water mesh remains plausible. The evidence
+rules out the observed DirectDraw clear as the source of this colour
+and does not establish a skybox or ordering fault.
+
+The retained frames show the same colour in the main view and the
+Target Window. Its main-view bounds move from rows 156–225 at the HUD
+checkpoint to 162–231 after steering and 151–232 after forward movement
+(counting only exact RGB matches in the playfield crop). These are scene
+responses rather than evidence of a fixed screen-space strip. A common
+visibility or ordering defect could affect both the band and crate
+faces, but no traced crate primitive connects them.
+
+Keep the current renderer. The next focused probe should identify the
+scene node's model and, for one watched span, log the selected span-preparation
+routine, clip flags and overlapping submissions. Compare against the
+same retail view before changing ordering. For crates, capture a specific
+face and follow it from submission through visibility. No replay or
+runtime change was needed for this audit. The gameplay and HUD evidence
+from the preceding checkpoint still applies.

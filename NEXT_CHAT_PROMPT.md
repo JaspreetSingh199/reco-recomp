@@ -2502,3 +2502,15 @@ toward the striped barrier. Forward movement and firing are visually
 verified through headless DirectInput replay. No input code was changed.
 The new forward frame and existing firing evidence are preserved locally
 under `recoil-boot-logs/mission1-compositor-20261226/`.
+
+## Pale-band background audit after 40d6994
+
+The visible `0xae14` comes from a retail scene quad's opaque span writer.
+The observed DirectDraw clear wrote `0x3eb0` at that location. The final
+span writes colour only, and the earlier guest span-preparation routine's live
+target and accepted spans remain unverified. Existing frames show the
+band moving with the view. The exact scene model is still unidentified.
+Horizon and ocean assets exist locally, but there is no node-to-asset
+mapping yet. No evidence connects missing crate faces to this span.
+See the final section of SHADOW_HANDOFF before adding another trace.
+No runtime changes or new replays were made.
