@@ -1299,3 +1299,29 @@ temporary instrumentation patch are in
 `recoil-boot-logs/mission1-compositor-20261226/`. The experimental probe
 was removed from the runtime after collecting evidence.
 All 37 targeted x87 tests passed after removing the probe.
+
+### Ocean plane and Target Window check after 0911659
+
+The local retail manual identifies the lower-left panel as the Target
+Window, a close-up of the scene around the targeting reticle. It is
+not an independently shaded radar. The saved ocean-material capture
+has the exact same RGB (173,195,165) at main-view (319,175) and
+Target Window (58,401). This is consistent with both views seeing the
+same horizon material. It supplies no independent texture-binding lead.
+
+The 13 distinct `g15` projected vertices already recorded in
+`ocean-material-projection.log` fit a plane in screen x, y and reciprocal
+depth. At x=319 the fit is `y = 204.037509 + 3569.29324 * reciprocal_depth`,
+with maximum absolute residual below 0.00001 pixels on the samples.
+Reaching row 175 would require reciprocal depth about -0.00813537,
+behind the camera for this projection. The sampled plane cannot
+cover that pixel with vertices in front of the camera, even if
+it is extended. Those faces enter with material 208, and the traced
+accepted face reaches textured submission at `0x004777b7`. A texture
+change cannot move the projected water plane into the missing region.
+
+The evidence does not distinguish a wrong camera pose from missing
+geometry on another plane. A matched retail camera/scene reference
+or an expected nearer primitive with a demonstrably wrong transform
+is still required to support a fix. Store the numeric result locally
+as `ocean-plane-fit.log`. No new replay or runtime change was needed.

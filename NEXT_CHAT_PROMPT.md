@@ -2558,3 +2558,14 @@ transformed-face comparison to establish whether the water projects
 too low or whether another expected face is absent. No renderer
 behaviour changed. See the final handoff section for the local traces,
 archive inspection and experimental probe.
+
+## Ocean plane and Target Window after 0911659
+
+The lower-left panel zooms the scene around the reticle. It repeats the
+same horizon colour and provides no independent radar or texture clue.
+At x=319 the existing projected `g15` ocean points fit a vanishing row of
+204.04. Positive reciprocal depth places the sampled plane below that
+row, so it cannot reach the watched row 175 in the traced camera pose.
+Texture binding cannot explain that coverage gap. Establish a matched
+retail camera pose or the expected nearer primitive before applying a
+fix. No new replay or renderer change was made.
