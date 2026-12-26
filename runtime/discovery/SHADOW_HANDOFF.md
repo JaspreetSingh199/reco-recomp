@@ -1325,3 +1325,35 @@ geometry on another plane. A matched retail camera/scene reference
 or an expected nearer primitive with a demonstrably wrong transform
 is still required to support a fix. Store the numeric result locally
 as `ocean-plane-fit.log`. No new replay or runtime change was needed.
+
+### Camera projection and pre-span audit after d653b2f
+
+The retail camera transition at `0x0042f28d–0x0042f2ba` polls the
+guest keyboard handler, clears its own scripted-camera pointer after
+the accepted input, calls `0x0045d6b0` and then invokes the normal
+camera update at `0x00471de0`. Existing replay evidence establishes
+that the transition runs. It does not establish that the subsequent
+pose agrees with a matched retail capture.
+
+The ocean face path calls the camera-space clipper at `0x004776cf`
+when the near/far clip bits are present, then the projector at
+`0x00474b20`. The clipper uses FCOMPS, FNSTSW AX and the x87 C0
+bit to compare vertices with the clip planes. The runtime's finite
+FCOMPS comparison sets C0 for less-than and pops once, as required.
+The projector uses reciprocal Z, viewport scales and offsets, and
+a binary32 reciprocal-depth store that its Y calculation reloads.
+The runtime implements those D8/D9/DD instruction forms, including
+the non-pop depth store. A temporary execution test ran the retail
+projection loop with relocated constants and two synthetic vertices.
+It produced the expected screen coordinates and reciprocal depths
+for both vertices and left the x87 stack empty. One focused test
+passed. The temporary fixture containing retail instruction bytes
+was removed from the workspace code.
+
+These checks identify no correction for the band. They do not
+validate arbitrary clip intersections, x87 precision edge cases,
+which primitives should be submitted, or the camera input matrix.
+The relevant remaining evidence is either a matched retail view and
+camera transform, or a named nearer face known to cover the gap
+whose input and rejection can be traced. No replay was run because
+there was no behaviour change to validate.

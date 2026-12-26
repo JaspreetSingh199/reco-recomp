@@ -2569,3 +2569,13 @@ row, so it cannot reach the watched row 175 in the traced camera pose.
 Texture binding cannot explain that coverage gap. Establish a matched
 retail camera pose or the expected nearer primitive before applying a
 fix. No new replay or renderer change was made.
+
+## Camera projection and pre-span audit after d653b2f
+
+The retail projection loop passed a focused runtime execution check
+with synthetic vertices, including the binary32 reciprocal-depth
+store and Y reload. Static review found the expected x87 compare/pop
+semantics for the near/far clip branch. No compatibility discrepancy
+was identified in those paths. The blocker remains the retail camera
+pose or a specific nearer primitive that should cover the gap. Both
+hypotheses remain open. No runtime change or gameplay replay was made.
