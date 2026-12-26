@@ -951,3 +951,86 @@ The baseline commit is `9681c44` on `work/discovery-shadow`. This successor
 checkpoint validates the rasterizer correction and preserves gameplay.
 Overall rendering remains incomplete. Keep the existing logs and avoid
 repeating the baseline or optional Wine reference attempt.
+
+## Mission 1 compositor investigation after 2e8bc3b
+
+The first gated probe in `/tmp/recoil-graphics-trace` reached the sixth
+gameplay update at `0x0042f82e` after 754,418,385 instructions with exit 0.
+Its framebuffer is byte-identical to the saved player-camera baseline.
+The HUD fields and pale band are still visible as defects.
+
+`RECOIL_HUD_TRACE=1` correlates DrawTextA, GetDC and ReleaseDC with surface
+handles, rectangles, pitch, masks, staged colour counts and packed output.
+For example, surface `0x61bd0a58` is 169×17 RGB565 with a 340-byte pitch.
+ReleaseDC recorded 866 foreground pixels, 471 shadow pixels and 1536 black
+pixels. Its first packed pixel was `0xfb8c`. The measurement calls use a
+valid compatible DC and DT_CALCRECT. The actual draw calls use the surface DC
+and its selected bitmap. Invalid handles previously returned a positive
+height even in DT_CALCRECT. Both dispatchers now return zero and leave the
+rectangle intact. Eight DrawTextA-filtered tests passed in each build
+configuration. The live trace did not show invalid handles.
+
+The byte watch now arms on `RECOIL_WATCH_WRITE_AFTER_EIP`. The original
+16-record cap remains. The first gameplay records at `0x60b9ab36` include
+guest writes from `0x0048d4f4`, a DirectDraw colour fill from the call at
+`0x004a8258`, and the retail textured-span PUSH WORD at `0x0049ef8d`.
+Those samples did not capture the displayed `0xae14` pixel. Reuse the
+strict replay above with `RECOIL_HUD_TRACE=1`,
+`RECOIL_WATCH_WRITE=0x60b9ab36`, `RECOIL_WATCH_WRITE_AFTER_EIP=0x0042f2a9`
+and optionally `RECOIL_WATCH_WRITE_WORD=0xae14` to count only writes of the
+exact pale RGB565 word. The probe reports the final bytes at the same surface
+offset across matching DirectDraw buffers.
+
+The word-filtered probe in `/tmp/recoil-graphics-band-word` captured the band
+writer. Retail `0x00499800` wrote `0xae14ae14` via PUSH EAX when the rasterizer
+uses ESP as the span pointer. Disassembly identifies the flat-colour span
+routine at `0x004997d0`, installed through `0x006320b0`, with call sites at
+`0x00492789` and `0x00493dbe`. The exact pale word was present at the same
+offset in both backbuffers and the primary at the gameplay stop. This run
+reached the sixth update at `0x0042f82e` after 754,787,998 instructions with
+exit 0. Establish which caller and material or polygon selected the flat
+span before changing the renderer.
+
+The wider DirectDraw trace in `/tmp/recoil-graphics-composite` completed
+gameplay but recorded no qualifying successful HUD Blt. That trace ran
+after empty-rectangle and missing-key checks, so absence of a record cannot
+exclude a Blt request. Retail `0x0048f500` can route a sprite to either the
+DirectDraw wrapper at `0x004a69e0` or the software callback initialized to
+`0x0048f560`. Trace the request before early returns and correlate its
+source surface with ReleaseDC. Keep crate culling and draw order open
+until a reproducible view identifies the missing primitive.
+
+### HUD source colour key root cause
+
+The complete pre-fix trace is in `/tmp/recoil-graphics-routes`. Retail calls
+the keyed Blt through `0x004a6b0d` with valid rectangles and flags
+`0x01008200`, but the source had no registered key. Retail's CreateSurface
+call at `0x004a845f` uses a zero-initialized 108-byte descriptor with
+`dwFlags=0x00010007`. That includes `DDSD_CKSRCBLT` and gives
+`ddckCKSrcBlt={0,0}`. The dispatchers previously ignored that field, causing
+the discovery blitter to return `DDERR_NOCOLORKEY`.
+
+Both dispatchers now retain the descriptor key, including an explicit zero.
+The legacy dispatcher also implements the same packed-pixel source-key
+copy used by the discovery dispatcher. The regression exercises the
+missing-key error and verifies that a surface created with a zero key
+preserves the destination under matching pixels while copying glyph pixels.
+The targeted filter passed in both feature configurations. The release
+replay in `/tmp/recoil-graphics-keyfix` traced successful copies for Mission 1
+text, including the 41×13 surface at destination (550,5).
+
+The gated band trace identified the immediate flat-span caller
+`0x00492789` through return address `0x0049278f`. The flat-polygon routine at
+`0x00492000` is called at `0x00499b00` and `0x0049a818`. The follow-up
+`/tmp/recoil-graphics-flatcaller` records its caller frame on the exact-word
+watch. For audio, the current DirectSoundCreate provider returns E_FAIL.
+The headless launcher exercises replay input and PPM output. Live host input
+and audio remain unverified.
+
+Visual verification passed for the HUD. The frame at
+`/tmp/recoil-graphics-keyfix/recoil-frame.png` displays the timer, counters
+and incoming-transmission prompt. Compared with the baseline, 1,443 pixels
+changed in HUD rows, including 351 at the top. The run reached the sixth
+Mission 1 update at `0x0042f82e` after 753,907,726 instructions with exit 0.
+The pale band remains. The broader DirectDraw filter passed 16 discovery
+tests and 14 default tests.

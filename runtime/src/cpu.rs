@@ -1454,6 +1454,8 @@ struct Cpu {
     pub instructions_executed: usize,
     write_watch: Option<u32>,
     write_watch_count: u8,
+    write_watch_arm_eip: Option<u32>,
+    write_watch_word: Option<[u8; 2]>,
     probe_stop: Option<(u32, usize)>,
     #[cfg(feature = "discovery-dispatch")]
     threads: guest_threads::ThreadScheduler,
@@ -1544,6 +1546,8 @@ impl Cpu {
                 .ok()
                 .and_then(|value| u32::from_str_radix(value.trim_start_matches("0x"), 16).ok()),
             write_watch_count: 0,
+            write_watch_arm_eip: None,
+            write_watch_word: None,
             probe_stop: None,
             #[cfg(feature = "discovery-dispatch")]
             threads: guest_threads::ThreadScheduler::default(),
@@ -5065,15 +5069,33 @@ impl Cpu {
         }
         // All page translations and backing ranges across every region have
         // succeeded. Only now commit the first byte.
-        if let Some(watch) = self.write_watch.filter(|_| self.write_watch_count < 16) {
+        if let Some(watch) = self
+            .write_watch
+            .filter(|_| self.write_watch_count < 16 && self.write_watch_arm_eip.is_none())
+        {
             for &(address, data) in regions {
                 if address <= watch.saturating_add(3)
                     && u64::from(address) + data.len() as u64 > u64::from(watch)
                 {
                     let offset = watch.saturating_sub(address) as usize;
+                    if let Some(word) = self.write_watch_word {
+                        if address > watch || data.get(offset..offset + 2) != Some(&word) {
+                            continue;
+                        }
+                    }
                     let bytes = &data[offset..data.len().min(offset + 8)];
+                    let stack_word = |address| {
+                        self.memory
+                            .read_slice(address, 4)
+                            .ok()
+                            .and_then(|bytes| bytes.try_into().ok())
+                            .map(u32::from_le_bytes)
+                    };
+                    let frame_return = stack_word(self.state.ebp.wrapping_add(4));
+                    let parent_return = stack_word(self.state.ebp)
+                        .and_then(|parent| stack_word(parent.wrapping_add(4)));
                     eprintln!(
-                        "GUEST_WRITE_WATCH target={watch:#010x} eip={:#010x} address={address:#010x} length={} bytes={bytes:02x?} eax={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} esp={:#010x}",
+                        "GUEST_WRITE_WATCH target={watch:#010x} eip={:#010x} address={address:#010x} length={} bytes={bytes:02x?} eax={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} esp={:#010x} frame_return={frame_return:x?} parent_return={parent_return:x?}",
                         self.state.eip, data.len(), self.state.eax, self.state.ecx,
                         self.state.edx, self.state.esi, self.state.edi, self.state.esp
                     );
@@ -11528,6 +11550,7 @@ impl Cpu {
         stop_at_eip: Option<u32>,
     ) -> Result<StopReason, String> {
         let trace = std::env::var_os("RECOIL_EIP_TRACE").is_some();
+        let hud_trace = std::env::var_os("RECOIL_HUD_TRACE").is_some();
         // Retail MFC42 AfxWinMain calls CWinApp::InitApplication (+0x8c),
         // InitInstance (+0x58), then Run (+0x5c). Resolve each target from the
         // live application's vtable and trace its actual entry/return.
@@ -11550,6 +11573,10 @@ impl Cpu {
             if self.schedule_threads(crt)? {
                 return Ok(StopReason::Halted);
             }
+            if self.write_watch_arm_eip == Some(self.state.eip) {
+                self.write_watch_arm_eip = None;
+                eprintln!("GUEST_WRITE_WATCH_ARMED eip={:#010x}", self.state.eip);
+            }
             if stop_at_eip.is_none() {
                 if let Some((address, hits)) = &mut self.probe_stop {
                     if self.state.eip == *address {
@@ -11566,6 +11593,28 @@ impl Cpu {
                 return Ok(StopReason::GuestCallReturned);
             }
             let before_eip = self.state.eip;
+            if hud_trace && matches!(before_eip, 0x0048_f53d | 0x0048_f51a) {
+                let sprite = self.state.esi;
+                let width = self
+                    .read_mem(mapped, sprite.wrapping_add(4), 2)
+                    .unwrap_or(0);
+                let height = self
+                    .read_mem(mapped, sprite.wrapping_add(6), 2)
+                    .unwrap_or(0);
+                if (1..=256).contains(&width) && (1..=64).contains(&height) {
+                    let stack = self.state.esp;
+                    let mut read = |address| self.read_mem(mapped, address, 4).ok();
+                    let surface = read(sprite.wrapping_add(0x30));
+                    let pixels = read(sprite.wrapping_add(0x10));
+                    let caller = read(stack.wrapping_add(8));
+                    let y = read(stack.wrapping_add(12)).map(|value| value as i32);
+                    eprintln!(
+                        "HUD_SPRITE eip={before_eip:#010x} caller={caller:x?} sprite={sprite:#x} surface={surface:x?} pixels={pixels:x?} size={width}x{height} x={} y={y:?}",
+                        self.state.edi as i32,
+                    );
+                }
+            }
+
             if mfc_trace {
                 if matches!(before_eip, 0x0044_29dc | 0x0044_2a2c) {
                     let object = self.state.ecx;
@@ -13982,6 +14031,19 @@ pub fn probe_file(
         }
     }
     let mut cpu = Cpu::new_for_pe(&mapped, &pe, &guest_module_path)?;
+    if let Ok(address) = std::env::var("RECOIL_WATCH_WRITE_AFTER_EIP") {
+        cpu.write_watch_arm_eip = Some(
+            u32::from_str_radix(address.trim_start_matches("0x"), 16)
+                .map_err(|_| "RECOIL_WATCH_WRITE_AFTER_EIP requires a hexadecimal address")?,
+        );
+    }
+    if let Ok(word) = std::env::var("RECOIL_WATCH_WRITE_WORD") {
+        cpu.write_watch_word = Some(
+            u16::from_str_radix(word.trim_start_matches("0x"), 16)
+                .map_err(|_| "RECOIL_WATCH_WRITE_WORD requires a hexadecimal 16-bit value")?
+                .to_le_bytes(),
+        );
+    }
     if let Ok(setting) = std::env::var("RECOIL_PROBE_STOP_AFTER") {
         let invalid = || "RECOIL_PROBE_STOP_AFTER requires a hex address and positive hit count";
         let (address, hits) = setting.split_once(',').ok_or_else(invalid)?;
@@ -14099,6 +14161,24 @@ pub fn probe_file(
             surface.attached,
             surface.locked
         );
+    }
+    if let Some(watched) = cpu.write_watch {
+        if let Some((source, offset)) = crt.ddraw.surfaces.values().find_map(|surface| {
+            let offset = watched.checked_sub(surface.pixels)?;
+            let length = surface.pitch.checked_mul(surface.height)?;
+            (offset.checked_add(2)? <= length).then_some((surface, offset))
+        }) {
+            for (handle, surface) in &crt.ddraw.surfaces {
+                if (surface.width, surface.height, surface.pitch, surface.bpp)
+                    == (source.width, source.height, source.pitch, source.bpp)
+                {
+                    let address = surface.pixels + offset;
+                    if let Ok(pixel) = cpu.memory.read_slice(address, 2) {
+                        println!("GUEST_WRITE_WATCH_FINAL surface={handle:#010x} address={address:#010x} bytes={pixel:02x?}");
+                    }
+                }
+            }
+        }
     }
     if let Some(primary) = crt.ddraw.surfaces.get(&crt.ddraw.primary) {
         let raw = cpu

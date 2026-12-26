@@ -2560,6 +2560,7 @@ const DDSD_PITCH: u32 = 0x0000_0008;
 const DDSD_BACKBUFFERCOUNT: u32 = 0x0000_0020;
 const DDSD_LPSURFACE: u32 = 0x0000_0800;
 const DDSD_PIXELFORMAT: u32 = 0x0000_1000;
+const DDSD_CKSRCBLT: u32 = 0x0001_0000;
 
 const DDSCAPS_BACKBUFFER: u32 = 0x0000_0004;
 const DDSCAPS_COMPLEX: u32 = 0x0000_0008;
@@ -3272,6 +3273,9 @@ fn ddraw_surface_get_dc(
             bk_mode: 2,
         }),
     );
+    if std::env::var_os("RECOIL_HUD_TRACE").is_some() {
+        eprintln!("HUD_GETDC surface={surface_handle:#x} hdc={hdc:#x} pixels={:#x} size={}x{} pitch={} format={:?}", surface.pixels, surface.width, surface.height, surface.pitch, surface.pixel_format);
+    }
     crt.ddraw.surface_dcs.insert(
         surface_handle,
         DdrawSurfaceDc {
@@ -3323,6 +3327,18 @@ fn ddraw_surface_release_dc(
             .map_err(DispatchError::GuestIo)?;
         let palette = crt.ddraw.palettes.get(&surface.palette).cloned();
         ddraw_bgra_to_surface(io, &surface, &bgra, palette.as_ref())?;
+        if std::env::var_os("RECOIL_HUD_TRACE").is_some() {
+            let mut colors = BTreeMap::new();
+            for pixel in bgra.chunks_exact(4) {
+                *colors
+                    .entry([pixel[0], pixel[1], pixel[2]])
+                    .or_insert(0usize) += 1;
+            }
+            let mut colors = colors.into_iter().collect::<Vec<_>>();
+            colors.sort_unstable_by_key(|&(_, count)| std::cmp::Reverse(count));
+            let packed = io.read_u32(surface.pixels).ok();
+            eprintln!("HUD_RELEASEDC surface={surface_handle:#x} hdc={hdc:#x} dominant_bgr={:?} first_packed={packed:x?}", &colors[..colors.len().min(4)]);
+        }
         crt.gdi_objects.remove(&dc.hdc);
         crt.gdi_objects.remove(&dc.bitmap);
         crt.ddraw.surface_dcs.remove(&surface_handle);
@@ -4145,6 +4161,17 @@ fn ddraw_default_pixel_format(bit_count: u32) -> DdrawPixelFormat {
     }
 }
 
+fn ddraw_read_single_color_key(io: &dyn GuestIo, pointer: u32) -> Result<u32, DispatchError> {
+    let low = io.read_u32(pointer).map_err(DispatchError::GuestIo)?;
+    let high = io.read_u32(pointer + 4).map_err(DispatchError::GuestIo)?;
+    if low != high {
+        return Err(DispatchError::GuestIo(format!(
+            "DirectDraw color-key ranges are not supported (low={low:#x}, high={high:#x})"
+        )));
+    }
+    Ok(low)
+}
+
 fn ddraw_surface_descriptor(
     io: &dyn GuestIo,
     pointer: u32,
@@ -4621,6 +4648,9 @@ fn gdi_draw_text(
     const DT_NOCLIP: u32 = 0x0000_0100;
     const DT_CALCRECT: u32 = 0x0000_0400;
 
+    let Some(GdiObject::Dc(dc)) = crt.gdi_objects.get(&hdc) else {
+        return Ok(0);
+    };
     let (font_height, nominal_width) = gdi_font_metrics(crt, hdc);
     let line_height = font_height.saturating_add(2).max(1);
     let single_line = flags & DT_SINGLELINE != 0;
@@ -4670,11 +4700,6 @@ fn gdi_draw_text(
         }
         return Ok(total_height as u32);
     }
-
-    let Some(GdiObject::Dc(dc)) = crt.gdi_objects.get(&hdc) else {
-        return Ok(total_height as u32);
-    };
-    let dc = dc.clone();
 
     // Memory DCs draw into their selected 32-bit bitmap. Window DCs use the
     // guest's primary DirectDraw surface as their backing store, converted to
@@ -8258,6 +8283,10 @@ impl GuestCallRegistry {
                 let bounds = ddraw_rect_bounds(io, rect_pointer)?.ok_or_else(|| {
                     DispatchError::GuestIo("DrawTextA received a null RECT".into())
                 })?;
+                if std::env::var_os("RECOIL_HUD_TRACE").is_some() {
+                    let dc = crt.gdi_objects.get(&hdc);
+                    eprintln!("HUD_DRAWTEXT return={:#x} hdc={hdc:#x} bytes={} flags={flags:#x} bounds={bounds:?} dc={dc:?}", frame.return_address, raw.len());
+                }
                 let height = gdi_draw_text(io, crt, hdc, &raw, bounds, rect_pointer, flags)?;
                 Ok(ProviderReturn::U32(height))
             }
@@ -9061,6 +9090,14 @@ impl GuestCallRegistry {
                             .get(&frame.arguments[0])
                             .copied()
                             .unwrap_or(frame.arguments[0]);
+                        let flags = io
+                            .read_u32(description + 4)
+                            .map_err(DispatchError::GuestIo)?;
+                        let source_key = if flags & DDSD_CKSRCBLT != 0 {
+                            Some(ddraw_read_single_color_key(io, description + 64)?)
+                        } else {
+                            None
+                        };
                         let is_primary = caps & DDSCAPS_PRIMARYSURFACE != 0;
                         if is_primary && crt.ddraw.primary != 0 {
                             return Ok(ProviderReturn::U32(DDERR_PRIMARYSURFACEALREADYEXISTS));
@@ -9078,6 +9115,7 @@ impl GuestCallRegistry {
                             caps2,
                             is_primary,
                         )?;
+                        surface.src_color_key = source_key;
                         if is_primary && back_buffer_count > 0 {
                             let back_caps = DDSCAPS_BACKBUFFER | DDSCAPS_FLIP | DDSCAPS_COMPLEX;
                             for _ in 0..back_buffer_count {
@@ -10783,6 +10821,19 @@ impl GuestCallRegistry {
                         let src_rect_pointer = frame.arguments[3];
                         let flags = frame.arguments[4];
                         let fx_pointer = frame.arguments[5];
+                        if frame.return_address == 0x004a_6b0d
+                            && std::env::var_os("RECOIL_HUD_TRACE").is_some()
+                        {
+                            let src_rect = ddraw_rect_bounds(io, src_rect_pointer);
+                            let dest_rect = ddraw_rect_bounds(io, dest_rect_pointer);
+                            let key = crt
+                                .ddraw
+                                .surfaces
+                                .get(&src_handle)
+                                .and_then(|src| src.src_color_key);
+                            eprintln!("HUD_BLT_REQUEST src={src_handle:#x} dest={base:#x} flags={flags:#x} configured_key={key:x?} src_rect={src_rect:?} dest_rect={dest_rect:?}");
+                        }
+
                         let Some(dest) = crt.ddraw.surfaces.get(&base).cloned() else {
                             return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
                         };
@@ -10841,6 +10892,11 @@ impl GuestCallRegistry {
                         } else {
                             None
                         };
+                        if std::env::var_os("RECOIL_HUD_TRACE").is_some()
+                            && (src.width <= 256 && src.height <= 64 || source_key.is_some())
+                        {
+                            eprintln!("HUD_BLT return={:#x} src={src_handle:#x} src_pixels={:#x} src_pitch={} dest={base:#x} dest_pixels={:#x} dest_pitch={} flags={flags:#x} key={source_key:x?} src_rect={src_rect:?} dest_rect={dest_rect:?}", frame.return_address, src.pixels, src.pitch, dest.pixels, dest.pitch);
+                        }
                         ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect, source_key)?;
                         Ok(ProviderReturn::U32(DD_OK))
                     }
@@ -11248,15 +11304,7 @@ impl GuestCallRegistry {
                         if key_pointer == 0 {
                             return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
                         }
-                        let low = io.read_u32(key_pointer).map_err(DispatchError::GuestIo)?;
-                        let high = io
-                            .read_u32(key_pointer + 4)
-                            .map_err(DispatchError::GuestIo)?;
-                        if low != high {
-                            return Err(DispatchError::GuestIo(format!(
-                                "SetColorKey color ranges are not supported (low={low:#x}, high={high:#x})"
-                            )));
-                        }
+                        let low = ddraw_read_single_color_key(io, key_pointer)?;
                         let key_flags =
                             DDCKEY_SRCBLT | DDCKEY_SRCOVERLAY | DDCKEY_DESTBLT | DDCKEY_DESTOVERLAY;
                         if flags & key_flags == 0 {
@@ -19615,7 +19663,7 @@ mod injected_command_tests {
         let mut io = DdrawTestIo::new(0x1000);
         let mut crt = CrtState::default();
         let format = ddraw_default_pixel_format(16);
-        let (source, mut src) =
+        let (source, src) =
             ddraw_create_surface_object(&mut io, 2, 1, format, 0, 0, false).unwrap();
         let (destination, dst) =
             ddraw_create_surface_object(&mut io, 2, 1, format, 0, 0, false).unwrap();
@@ -19623,7 +19671,7 @@ mod injected_command_tests {
         io.write_bytes(dst.pixels, &[0, 0xf8, 0, 0xf8]).unwrap();
         let destination_pixels = dst.pixels;
         crt.ddraw.surfaces.insert(destination, dst);
-        crt.ddraw.surfaces.insert(source, src.clone());
+        crt.ddraw.surfaces.insert(source, src);
         let identity = ImportIdentity::new(
             "DDRAW.dll",
             ImportSymbol::Name("__com_IDirectDrawSurface_5".into()),
@@ -19649,8 +19697,41 @@ mod injected_command_tests {
                 .unwrap(),
             ProviderReturn::U32(DDERR_NOCOLORKEY)
         );
-        src.src_color_key = Some(0x001f);
-        crt.ddraw.surfaces.insert(source, src);
+        let desc = 0x100;
+        io.write_u32(desc, 108).unwrap();
+        io.write_u32(
+            desc + 4,
+            DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_CKSRCBLT,
+        )
+        .unwrap();
+        io.write_u32(desc + 8, 1).unwrap();
+        io.write_u32(desc + 12, 2).unwrap();
+        io.write_u32(desc + 104, DDSCAPS_SYSTEMMEMORY).unwrap();
+        let create = ImportIdentity::new(
+            "DDRAW.dll",
+            ImportSymbol::Name("__com_IDirectDraw_CreateSurface".into()),
+        );
+        let result = registry
+            .invoke_with_io(
+                &create,
+                registry.target_address(&create).unwrap(),
+                &GuestCallFrame {
+                    return_address: 0x004a_8462,
+                    ecx: 0,
+                    argument_base: 0,
+                    arguments: vec![0, desc, 0x200, 0],
+                },
+                &mut crt,
+                &mut io,
+            )
+            .unwrap();
+        assert_eq!(result, ProviderReturn::U32(DD_OK));
+        let keyed_source = io.read_u32(0x200).unwrap();
+        let keyed = &crt.ddraw.surfaces[&keyed_source];
+        assert_eq!(keyed.src_color_key, Some(0));
+        io.write_bytes(keyed.pixels, &[0, 0, 0xe0, 7]).unwrap();
+        let mut frame = frame;
+        frame.arguments[2] = keyed_source;
         assert_eq!(
             registry
                 .invoke_with_io(&identity, target, &frame, &mut crt, &mut io)
@@ -20028,6 +20109,22 @@ mod injected_command_tests {
             .any(|pixel| { u16::from_le_bytes([pixel[0], pixel[1]]) != 0 }));
         assert!(crt.gdi_objects.is_empty());
         assert_eq!(io.allocations.len(), 0);
+    }
+
+    #[test]
+    fn draw_text_a_rejects_invalid_dc_without_changing_bounds() {
+        let crt = CrtState::default();
+        let mut io = DdrawTestIo::new(0x2000);
+        let rect = 0x100;
+        let original = [0xa5; 16];
+        io.write_bytes(rect, &original).unwrap();
+        for flags in [0, 0x400] {
+            assert_eq!(
+                gdi_draw_text(&mut io, &crt, 0, b"Test", (0, 0, 20, 20), rect, flags).unwrap(),
+                0
+            );
+            assert_eq!(io.read_bytes(rect, 16).unwrap(), original);
+        }
     }
 
     #[test]

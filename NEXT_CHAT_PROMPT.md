@@ -2425,3 +2425,37 @@ The baseline commit is `9681c44` on `work/discovery-shadow`. This successor
 checkpoint validates the rasterizer correction and preserves gameplay.
 Overall rendering remains incomplete. Keep the existing logs and avoid
 repeating the baseline or optional Wine reference attempt.
+
+## Mission 1 compositor follow-up after 2e8bc3b
+
+The strict camera replay reached `0x0042f82e` on the sixth update after
+754,418,385 instructions with exit 0. The saved PPM in
+`/tmp/recoil-graphics-trace` is byte-identical to the player-camera baseline.
+HUD GetDC, DrawTextA and ReleaseDC produce nonzero packed RGB565 glyph pixels
+with the expected pitch. Both dispatchers now reject an invalid DrawTextA DC
+with zero and preserve the rectangle. Eight DrawTextA-filtered tests passed
+in each configuration. No visual improvement is verified.
+
+Start with the new compositor section in `runtime/discovery/SHADOW_HANDOFF.md`.
+Use its gameplay-gated watch and optional RGB565 word filter to trace the
+pale band. The HUD compositor, crate geometry and live controls/audio remain
+under investigation.
+
+The filtered band watch captured retail `0x00499800` writing the exact
+`0xae14` colour via the flat-span rasterizer. Both backbuffers and the
+presented primary contained it at the stop. Trace the caller and submitted
+polygon before changing clipping, depth or pitch.
+
+The missing HUD blit key came from the ignored `DDSD_CKSRCBLT` descriptor
+field. Retail supplies an explicit zero key, so the old provider returned
+`DDERR_NOCOLORKEY` even with valid rectangles and populated glyph surfaces.
+Both dispatchers now preserve the descriptor key and support keyed Blt.
+The regression passed in both feature configurations. The release probe
+confirmed successful keyed copies of gameplay text.
+
+The post-fix Mission 1 frame visibly restores the timer, counters and
+transmission prompt. It reached the sixth gameplay update with exit 0
+after 753,907,726 instructions. All 1,443 differing pixels are in HUD rows.
+The pale band remains. The DirectDraw filter passed 16 discovery tests and
+14 default tests. Continue with flat-polygon submission and a reproducible
+crate view. The headless launcher does not have live input or audio output.
