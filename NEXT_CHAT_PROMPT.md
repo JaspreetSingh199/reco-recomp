@@ -2542,3 +2542,19 @@ The release replay reached update six with exit 0 and visible HUD text.
 The band is still present. All 37 targeted x87 tests passed. The
 opt-in span trace and frame are recorded in the final handoff section
 and local compositor evidence directory. No rendering fix was applied.
+
+## Dock and ocean diagnosis after 06f2919
+
+The local archive maps the pale horizon to authored flat material 216
+and maps the ocean surface to material 208 and texture `ocean1`.
+Retail storyboard stills show a dark surface extending from the dock
+toward the cliffs, but the reference camera and renderer are unmatched.
+
+The replay traced ocean tiles `g327`, `g328` and `g15`. A `g15` face
+covering x=319 passed clipping after projecting to rows 223–241, already
+below the watched row 175. The captured gameplay frame still has
+RGB (173,195,165) at (319,175). The next step is a matched camera and
+transformed-face comparison to establish whether the water projects
+too low or whether another expected face is absent. No renderer
+behaviour changed. See the final handoff section for the local traces,
+archive inspection and experimental probe.

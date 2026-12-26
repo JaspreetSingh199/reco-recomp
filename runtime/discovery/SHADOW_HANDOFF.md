@@ -1246,3 +1246,56 @@ band, with RGB (173, 195, 165) at (319,175), and the current frame retains
 visible HUD text. All 37 targeted x87 tests passed. The trace and frame
 are preserved in the local `recoil-boot-logs/mission1-compositor-20261226/`
 directory. The checkpoint changes diagnostics only.
+
+### Dock and ocean investigation after 06f2919
+
+The [Mission 1 retail recording](https://www.youtube.com/watch?v=yhmHghOD6xQ)
+has still storyboard tiles around 2:40–3:40 showing a dark surface that
+extends between the starting platform and the cliffs. This narrows the
+suspect geometry to the dock and water, although the exact camera pose
+and renderer are unknown. Only public storyboard stills were retrieved.
+
+The locally installed Mission 1 archive confirms that ocean geometry is
+authored. The material loader at `0x004808c0` reads 44-byte records,
+and the model loader at `0x00481fa0` reads 88-byte model descriptors.
+Following their payload sizes landed exactly at the node-section offset
+`0x001b3d54`. Model 468 belongs to `horizon`. Its material 216 has
+authored RGB (169,193,163) and alpha 255. Retail quantizes that to the
+observed RGB565 `0xae14`. The same model also uses the `m1sky1` texture
+through material 212. Material 208 uses the `ocean1` texture and belongs
+to named water meshes and many terrain tiles, including `g326`, `g327`
+and `g328`. The ocean texture name is not a scene-node name.
+
+A replay tracing the scene tree and span entry observed `g113`, `g899`,
+`g944`, `dockside` and `docksnd` entering the span preparation routine
+with coverage of (319,175) earlier in the camera transition. Later in
+the same replay the final horizon submissions were the only logged
+candidates at that point. This connects the change to scene coverage
+before the horizon write. It does not identify a rejected ocean face.
+The run exited 0 at regular update six after 753,952,704 instructions.
+
+The material-specific replay confirmed that `g327`, `g328` and `g15`
+actually enter the renderer with material 208. The guest material base
+was `0x61b0c3d8` and slot 208 was `0x61b0e798`. In the sampled dock
+view, a `g15` face covering x=319 projected to rows about 223–241 and
+passed viewport clipping. Several other sampled ocean faces were
+offscreen and rejected. The accepted face's projected bounds already
+exclude scanline 175 before viewport clipping. This is a concrete
+upstream lead and does not establish that the projection is wrong.
+The trace is capped and does not account for every ocean face.
+
+The probe reached Mission 1 update six after 754,967,776 instructions
+with exit 0. Compared with the previous horizon frame, pixel (319,175)
+remains RGB (173,195,165). There is no verified visual correction. The
+next discriminating evidence is the camera pose and transformed
+vertices for a specific ocean face that should cover the gap in a
+matched retail software view. The public storyboard lacks the exact
+pose and numerical reference, and local native playback remains
+blocked by the original media check. Until there is evidence that a
+particular projection or rejection diverges, leave rendering intact.
+
+The filtered traces, local archive-inspection script, frame and
+temporary instrumentation patch are in
+`recoil-boot-logs/mission1-compositor-20261226/`. The experimental probe
+was removed from the runtime after collecting evidence.
+All 37 targeted x87 tests passed after removing the probe.
