@@ -1179,3 +1179,37 @@ same retail view before changing ordering. For crates, capture a specific
 face and follow it from submission through visibility. No replay or
 runtime change was needed for this audit. The gameplay and HUD evidence
 from the preceding checkpoint still applies.
+
+### Horizon identity confirmed after 57104c5
+
+Retail initializes its named `horizon` pointer at `0x004f36c0` from the
+scene name lookup at `0x0041ffd1`. The lookup at `0x00452770` compares
+the inline node name, then visits children. The exact-word replay ties
+the `0xae14` quads to that same node, `0x6183ca60`, named `horizon`.
+In this run its model was `0x61b4c018` and its material was
+`0x61b0e8f8`. The material is flat, alpha 255 at scale 1.0 and layer
+zero. The clip flags were `0x1f`, and the selected span preparation
+callback was `0x00490ae0`. Those addresses are one run's guest addresses.
+
+The game updates the horizon transform separately using `0x0044e300`
+before gameplay drawing. The matched quad still enters the ordinary
+scene draw callback. Its span preparation compares overlapping spans,
+including interpolated float values via `0x004907c0`, before the final
+colour-only writer. That supports investigating visibility at span
+list construction, rather than adding a depth buffer to the writer.
+The clip flags establish eligibility for the clipping branches, but
+do not show a wrong clipping result. No base-environment span was
+identified as incorrectly displaced, and no crate face was traced.
+
+The next targeted check is an overlapping terrain and horizon span in
+the same view. Record both inputs and the span comparison result, then
+compare with a matched retail capture. A specific missing crate face
+still needs a reproducible view. No renderer behaviour changed.
+
+To reproduce, use the strict gameplay launcher above with
+`RECOIL_WATCH_WRITE=0x60b9ab36`,
+`RECOIL_WATCH_WRITE_WORD=0xae14` and
+`RECOIL_WATCH_WRITE_AFTER_EIP=0x0042f2a9`. The release build and replay
+exited 0 at update six after 755,391,077 instructions. HUD text and the
+band remain visible. The new trace and frame are preserved locally in
+`recoil-boot-logs/mission1-compositor-20261226/`.

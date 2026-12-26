@@ -2514,3 +2514,17 @@ Horizon and ocean assets exist locally, but there is no node-to-asset
 mapping yet. No evidence connects missing crate faces to this span.
 See the final section of SHADOW_HANDOFF before adding another trace.
 No runtime changes or new replays were made.
+
+## Horizon identity after 57104c5
+
+The exact-word probe identifies the band quad as the retail `horizon`
+scene node. Its address matches the global populated by the game's named
+lookup. The material is opaque and flat. Clip flags were `0x1f`, and the
+observed span callback was `0x00490ae0`. The callback compares overlapping
+spans before the colour-only write. No incorrect comparison, draw order,
+fog or crate interaction was established. The final horizon section of
+SHADOW_HANDOFF records the model, material and call sites.
+
+The release replay reached update six with exit 0 and visible HUD text.
+The band persists. The local compositor evidence directory contains the
+new horizon trace and frame.

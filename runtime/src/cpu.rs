@@ -11626,7 +11626,22 @@ impl Cpu {
                             } else {
                                 None
                             };
-                            eprintln!("RETAIL_FLAT_POLYGON caller={caller:x?} submitter={submitter:x?} node={node:x?} color={word:#06x} material_flags={material_flags:x?} alpha={alpha:?} original_alpha={original_alpha:?} alpha_scale={alpha_scale:?} vertices={vertices:?} layer={layer:x?}");
+                            // The scene name lookup at 0x00452770 compares the
+                            // string inline at the start of the node.
+                            let node_name = node.and_then(|address| {
+                                let bytes =
+                                    self.read_linear_bytes(mapped, address, 32, false).ok()?;
+                                let end = bytes.iter().position(|&byte| byte == 0)?;
+                                std::str::from_utf8(&bytes[..end]).ok().map(str::to_owned)
+                            });
+                            let model = node.and_then(|address| {
+                                self.read_mem(mapped, address.wrapping_add(0x3c), 4).ok()
+                            });
+                            let horizon = self.read_mem(mapped, 0x004f_36c0, 4).ok();
+                            let clip_flags =
+                                self.read_mem(mapped, frame.wrapping_sub(0x44), 1).ok();
+                            let span_callback = self.read_mem(mapped, 0x0063_20a4, 4).ok();
+                            eprintln!("RETAIL_FLAT_POLYGON caller={caller:x?} submitter={submitter:x?} node={node:x?} node_name={node_name:?} model={model:x?} horizon={horizon:x?} material={material:x?} clip_flags={clip_flags:x?} span_callback={span_callback:x?} color={word:#06x} material_flags={material_flags:x?} alpha={alpha:?} original_alpha={original_alpha:?} alpha_scale={alpha_scale:?} vertices={vertices:?} layer={layer:x?}");
                             flat_trace_remaining -= 1;
                         }
                     }
