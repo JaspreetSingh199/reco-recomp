@@ -11551,6 +11551,7 @@ impl Cpu {
     ) -> Result<StopReason, String> {
         let trace = std::env::var_os("RECOIL_EIP_TRACE").is_some();
         let hud_trace = std::env::var_os("RECOIL_HUD_TRACE").is_some();
+        let mut flat_trace_remaining = 16;
         // Retail MFC42 AfxWinMain calls CWinApp::InitApplication (+0x8c),
         // InitInstance (+0x58), then Run (+0x5c). Resolve each target from the
         // live application's vtable and trace its actual entry/return.
@@ -11593,6 +11594,44 @@ impl Cpu {
                 return Ok(StopReason::GuestCallReturned);
             }
             let before_eip = self.state.eip;
+            // The retail flat-poly submitter takes a packed color and an opacity.
+            if before_eip == 0x0049_9a20
+                && self.write_watch_arm_eip.is_none()
+                && flat_trace_remaining > 0
+            {
+                if let Some(word) = self.write_watch_word.map(u16::from_le_bytes) {
+                    let stack = self.state.esp;
+                    let frame = self.state.ebp;
+                    let color = self.read_mem(mapped, stack.wrapping_add(4), 2).ok();
+                    if color == Some(u32::from(word)) {
+                        let caller = self.read_mem(mapped, stack, 4).ok();
+                        let alpha = self.read_mem(mapped, stack.wrapping_add(8), 4).ok();
+                        let vertices = self.read_mem(mapped, stack.wrapping_add(12), 4).ok();
+                        let layer = self.read_mem(mapped, stack.wrapping_add(16), 4).ok();
+                        if matches!(caller, Some(0x0047_7a1f | 0x0047_7b0a)) {
+                            let material = self.read_mem(mapped, frame.wrapping_sub(0x2c), 4).ok();
+                            let original_alpha =
+                                material.and_then(|address| self.read_mem(mapped, address, 1).ok());
+                            let material_flags = material.and_then(|address| {
+                                self.read_mem(mapped, address.wrapping_add(1), 1).ok()
+                            });
+                            let alpha_scale = self
+                                .read_mem(mapped, 0x0057_d964, 4)
+                                .ok()
+                                .map(f32::from_bits);
+                            let submitter = self.read_mem(mapped, frame.wrapping_add(4), 4).ok();
+                            let node = if submitter == Some(0x0044_b5e9) {
+                                // The object renderer saves the node in ESI at EBP-0xb8.
+                                self.read_mem(mapped, frame.wrapping_sub(0xb8), 4).ok()
+                            } else {
+                                None
+                            };
+                            eprintln!("RETAIL_FLAT_POLYGON caller={caller:x?} submitter={submitter:x?} node={node:x?} color={word:#06x} material_flags={material_flags:x?} alpha={alpha:?} original_alpha={original_alpha:?} alpha_scale={alpha_scale:?} vertices={vertices:?} layer={layer:x?}");
+                            flat_trace_remaining -= 1;
+                        }
+                    }
+                }
+            }
             if hud_trace && matches!(before_eip, 0x0048_f53d | 0x0048_f51a) {
                 let sprite = self.state.esi;
                 let width = self

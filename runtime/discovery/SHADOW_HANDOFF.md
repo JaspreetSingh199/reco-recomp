@@ -1034,3 +1034,88 @@ changed in HUD rows, including 351 at the top. The run reached the sixth
 Mission 1 update at `0x0042f82e` after 753,907,726 instructions with exit 0.
 The pale band remains. The broader DirectDraw filter passed 16 discovery
 tests and 14 default tests.
+
+The gameplay word watch recovered the complete span path through return
+addresses `0x0049278f` and `0x00499b05`. At `0x00499af2` the guest chooses
+the opaque path when the submitted alpha is at least 255. That establishes
+the selected path, not why the upstream producer submitted that opacity.
+There are two callers at `0x00477a1a` and `0x00477b05`. Both scale a byte
+from a submission record using the float at `0x0057d964`. With the existing
+word watch enabled, the new `RETAIL_FLAT_POLYGON` record reports the original
+byte, scale, submitted alpha and caller for the watched colour after arming.
+
+To get a second camera view for geometry investigation, append
+`;+0xc8@0x004f3eb0/0x0046f6c3;+0xcb@0x004f3eb0/0x0046f6c3` to the strict
+keyboard replay. These are the retail manual's Up and
+Left controls. The replay parser now accepts separate `+` press and `-`
+release tokens as well as the existing tap syntax. Stop at
+`RECOIL_PROBE_STOP_AFTER=0x0042f82e,24` to allow the held input to take effect.
+The scripted camera poll returns at `0x0046fa4b`. Retail
+`0x00471e2a` calls the other keyboard path, which returns at `0x0046f6c3`.
+The keyboard replay filter passed four tests. This is a headless input
+probe, with no claim of live control or firing.
+
+The material replay reached the gameplay boundary with exit 0 after
+754,309,971 instructions. The matching four-vertex polygons entered through
+the object draw callback at `0x0044b5e3`, with source opacity 255, scale 1.0,
+submitted opacity 255 and layer 0. The opaque path is consistent with the
+input. Follow the object, its material record and projected quad through
+submission and ordering. No change to opacity or geometry is justified by
+this trace alone. Filtered trace records are preserved under
+`recoil-boot-logs/mission1-compositor-20261226/`.
+
+The initial extended replay used the camera poll for the movement inputs.
+Its log contains only the usual menu and camera transitions, so its later
+frame is useful as a neutral baseline but does not verify piloting. It
+reached 24 updates after 902,183,708 instructions. The corrected replay
+uses the regular gameplay poll and writes to `/tmp/recoil-graphics-piloting`.
+
+The original local manual (`docs/index.html`, Game Screen and HUD) identifies
+the lower-left panel as the Target Window. It renders a close-up around the
+reticle. The repeated band there is consistent with the same scene draw.
+The corrected held-input replay delivered three additional events at the
+regular gameplay poll, including the pending Space release and both arrow
+presses. Compare its frame against the neutral 24-update probe before
+claiming vehicle motion. The targeted x87 filter passed 37 tests.
+
+The corrected Up+Left replay reached the 16th regular update at
+`0x0042f82e` after 781,052,243 instructions with exit 0. The capture at
+`/tmp/recoil-graphics-piloting/recoil-frame.png` shows the BFT turned against
+the striped barrier. The neutral 24-update capture retains the rear view.
+This verifies a steering response through DirectInput replay. The pale
+band persists from the new heading. A separate Up-only run targets a
+forward view for the crate investigation.
+
+### Checkpoint validation and next work
+
+The node probe reached the sixth gameplay update after 754,647,723
+instructions with exit 0. Captured flat submissions correlated to scene node
+`0x6183ca60` in that run with material flags zero. The checked-in probe
+reports the node and material metadata. The temporary vertex-array dump
+was removed because its fourth sample was outside the three-point basis.
+The release build and focused tests cover the resulting checkpoint.
+
+The mouse replay at `/tmp/recoil-graphics-fire` reached the 16th update after
+838,484,788 instructions with exit 0. The frame shows the shifted reticle
+and cyan firing effects at the BFT's guns. This verifies a gameplay mouse
+and firing response through replay. Live host input and audio remain open.
+Before and after screenshots and filtered traces are preserved locally in
+`recoil-boot-logs/mission1-compositor-20261226/`.
+
+1. Match node `0x6183ca60` to its scene model and compare its projected
+   polygon and draw order with a matched retail view. The band writer and
+   opaque material are established. Its visual root cause remains open.
+2. Capture a specific crate and viewing angle. Trace its face submission,
+   clipping, winding, culling and occlusion before changing depth or
+   transparency.
+3. Verify live controls and audio after rendering is stable. The current
+   proof covers headless steering and firing.
+
+The validated HUD fix is `ec72289` on `work/discovery-shadow`. Retail
+media stays local and must be supplied by the user. Keep the existing
+unrelated worktree changes and evidence.
+
+The Up-only probe in `/tmp/recoil-graphics-forward` received its held-key
+event, then exited with status 143 before the 40-update capture. No crate
+view was validated. The final discovery release build completed
+successfully.

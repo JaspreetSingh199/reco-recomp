@@ -2459,3 +2459,32 @@ after 753,907,726 instructions. All 1,443 differing pixels are in HUD rows.
 The pale band remains. The DirectDraw filter passed 16 discovery tests and
 14 default tests. Continue with flat-polygon submission and a reproducible
 crate view. The headless launcher does not have live input or audio output.
+
+The band span returned through `0x0049278f` and `0x00499b05`. That selects
+retail's opaque polygon path for submitted alpha ≥255. The follow-up logs
+the material byte and opacity scale for that colour. A separate replay with
+held Up and Left inputs is exploring a second Mission 1 camera view.
+
+The pale band's quad submissions start with material opacity 255 and scale
+1.0. They reach the opaque path with 255 and layer 0. No opacity-conversion
+defect was observed. The matching records come through the object renderer
+at `0x0044b5e3`. Prioritize identifying that object and its projected quad,
+then use the corrected gameplay input replay for the crate view.
+
+Held Up+Left reached the 16th Mission 1 update and visibly turned the BFT
+relative to the neutral replay. The pale band remains at the new heading.
+The lower-left panel is the Target Window, a zoomed scene view around the
+reticle according to the local retail manual.
+
+## Resume from the rendering checkpoint
+
+The HUD fix is `ec72289` on `work/discovery-shadow`. The successor
+checkpoint adds opt-in material tracing and held-key replay, and records
+verified headless steering and firing. The latter reached the 16th Mission 1
+update after 838,484,788 instructions with exit 0. The node probe reached
+the sixth update with exit 0. The relevant tests passed four keyboard
+replay, 16 discovery DirectDraw, 14 default DirectDraw and 37 x87 cases.
+See the final section of `runtime/discovery/SHADOW_HANDOFF.md`. Start with
+the band node and a reproducible crate view. Live host input and audio
+remain unverified. Use the local retail installation and preserve all
+existing workspace changes and evidence.

@@ -3843,13 +3843,27 @@ fn replay_keyboard(
     io: &dyn GuestIo,
 ) -> Result<Vec<u8>, DispatchError> {
     let mut bytes = Vec::new();
-    for (index, key) in replay.split(';').enumerate().skip(step / 2) {
+    let mut sequence = 0;
+    for key in replay.split(';') {
         let invalid = || {
             DispatchError::GuestIo(
-                "expected keyboard replay scancode@screen with optional /return-address".into(),
+                "expected keyboard replay [+|-]scancode@screen with optional /return-address"
+                    .into(),
             )
         };
         let (code, target) = key.split_once('@').ok_or_else(invalid)?;
+        let (code, transitions): (&str, &[u32]) = if let Some(code) = code.strip_prefix('+') {
+            (code, &[0x80])
+        } else if let Some(code) = code.strip_prefix('-') {
+            (code, &[0])
+        } else {
+            (code, &[0x80, 0])
+        };
+        let entry_start = sequence;
+        sequence += transitions.len();
+        if sequence <= step {
+            continue;
+        }
         let (screen, caller) = target
             .split_once('/')
             .map_or((target, None), |(screen, caller)| (screen, Some(caller)));
@@ -3858,7 +3872,7 @@ fn replay_keyboard(
         if active_screen_object(io)? != Some(screen) {
             break;
         }
-        if let Some(caller) = caller.filter(|_| step <= index * 2) {
+        if let Some(caller) = caller.filter(|_| step <= entry_start) {
             let expected = parse_injected_u32(caller, "keyboard replay return address")
                 .map_err(DispatchError::GuestIo)?;
             if return_address != expected {
@@ -3870,8 +3884,8 @@ fn replay_keyboard(
         if code > u8::MAX.into() {
             return Err(invalid());
         }
-        for (event, value) in [0x80u32, 0].into_iter().enumerate() {
-            let sequence = index * 2 + event;
+        for (event, value) in transitions.iter().enumerate() {
+            let sequence = entry_start + event;
             if sequence < step || bytes.len() / stride == requested as usize {
                 continue;
             }
@@ -17759,6 +17773,21 @@ mod tests {
         assert!(replay_keyboard(replay, 2, 1, 16, 43, 0x46f6c3, &io)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn keyboard_replay_keeps_explicit_press_and_release_separate() {
+        let mut io = MenuTestIo {
+            bytes: vec![0u8; 0x004f_3df0],
+        };
+        io.bytes[0x004f_3d80..0x004f_3d84].copy_from_slice(&0x004f_32c8u32.to_le_bytes());
+        let replay = "+0xc8@0x004f32c8/0x46fa4b;-0xc8@0x004f32c8/0x46f6c3";
+        let press = replay_keyboard(replay, 0, 8, 16, 42, 0x46fa4b, &io).unwrap();
+        assert_eq!(press.len(), 16);
+        assert_eq!([press[0], press[4], press[12]], [0xc8, 0x80, 0]);
+        let release = replay_keyboard(replay, 1, 8, 16, 43, 0x46f6c3, &io).unwrap();
+        assert_eq!(release.len(), 16);
+        assert_eq!([release[0], release[4], release[12]], [0xc8, 0, 1]);
     }
 
     #[test]
