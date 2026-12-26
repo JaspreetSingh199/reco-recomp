@@ -2528,3 +2528,17 @@ SHADOW_HANDOFF records the model, material and call sites.
 The release replay reached update six with exit 0 and visible HUD text.
 The band persists. The local compositor evidence directory contains the
 new horizon trace and frame.
+
+## Horizon span coverage after c25581f
+
+At the watched pixel (319,175), the horizon loses to nearer resident
+spans wherever the test captured overlap. For x=173–469, residents
+starting at x=354 left only x=173–353 to emit. The watched pixel lies
+inside that gap, and the pale word was written afterwards. No visibility
+defect was confirmed. The blocker is a matched retail view or evidence
+that a required nearer primitive was dropped before span insertion.
+
+The release replay reached update six with exit 0 and visible HUD text.
+The band is still present. All 37 targeted x87 tests passed. The
+opt-in span trace and frame are recorded in the final handoff section
+and local compositor evidence directory. No rendering fix was applied.

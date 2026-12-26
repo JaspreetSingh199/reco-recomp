@@ -1213,3 +1213,36 @@ To reproduce, use the strict gameplay launcher above with
 exited 0 at update six after 755,391,077 instructions. HUD text and the
 band remain visible. The new trace and frame are preserved locally in
 `recoil-boot-logs/mission1-compositor-20261226/`.
+
+### Horizon span visibility after c25581f
+
+Use the same strict word-watch replay with `RECOIL_HORIZON_SPAN_TRACE=1`.
+The optional trace samples opaque flat submissions covering x=319 on
+scanline 175 after the camera gate. It records the candidate's bounds,
+resident spans, decision and emitted span ranges, capped at 24 records.
+
+Three candidates emitted no spans where nearer residents covered their
+ranges. For one candidate at x=173–469, the resident spans at x=354–463
+and x=464–562 had depth values near 0.009646, versus roughly 0.000405 for
+the horizon. Both comparisons returned zero. The callback emitted only
+x=173–353, which includes the watched pixel and excludes those residents.
+The next sampled invocation emitted x=178–474 without an overlap
+comparison. The exact write watch logged the subsequent `0xae14` stores.
+This demonstrates that the horizon fills available coverage at the
+sampled pixel even though it loses tested overlaps. It does not
+demonstrate background geometry overwriting nearer submitted geometry.
+
+No renderer fix is justified by this result. The specific blocker is
+identifying what nearer geometry, if any, should cover this pixel in a
+matched retail software-rendered view, or showing that a named primitive
+is rejected before span insertion. The previous Wine reference stopped
+at the original media check. Do not retry without authorized media or
+change ordering, clipping, fog or the authored horizon material based on
+the colour alone.
+
+The release replay exited 0 at the sixth Mission 1 update after
+755,347,676 instructions. The baseline and current frame both show the
+band, with RGB (173, 195, 165) at (319,175), and the current frame retains
+visible HUD text. All 37 targeted x87 tests passed. The trace and frame
+are preserved in the local `recoil-boot-logs/mission1-compositor-20261226/`
+directory. The checkpoint changes diagnostics only.

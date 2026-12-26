@@ -11551,6 +11551,9 @@ impl Cpu {
     ) -> Result<StopReason, String> {
         let trace = std::env::var_os("RECOIL_EIP_TRACE").is_some();
         let hud_trace = std::env::var_os("RECOIL_HUD_TRACE").is_some();
+        let horizon_span_trace = std::env::var_os("RECOIL_HORIZON_SPAN_TRACE").is_some();
+        let mut trace_horizon_span = false;
+        let mut span_trace_remaining = 24;
         let mut flat_trace_remaining = 16;
         // Retail MFC42 AfxWinMain calls CWinApp::InitApplication (+0x8c),
         // InitInstance (+0x58), then Run (+0x5c). Resolve each target from the
@@ -11594,6 +11597,74 @@ impl Cpu {
                 return Ok(StopReason::GuestCallReturned);
             }
             let before_eip = self.state.eip;
+            // Sample the span that covers the same pixel as the band write watch.
+            if horizon_span_trace && self.write_watch_arm_eip.is_none() && span_trace_remaining > 0
+            {
+                let frame = self.state.ebp;
+                match before_eip {
+                    0x0049_2754 if self.state.edx == 175 => {
+                        let color = self.read_mem(mapped, frame.wrapping_add(12), 2).ok();
+                        let incoming = self.state.eax;
+                        let spans = self.read_mem(mapped, 0x0057_dae4, 4).ok();
+                        let (left, right) = (
+                            self.read_mem(mapped, incoming.wrapping_add(4), 4).ok(),
+                            self.read_mem(mapped, incoming.wrapping_add(8), 4).ok(),
+                        );
+                        trace_horizon_span = color == Some(0xae14)
+                            && left.is_some_and(|x| (x as i32) <= 319)
+                            && right.is_some_and(|x| (x as i32) >= 319);
+                        if trace_horizon_span {
+                            let head = spans.and_then(|table| {
+                                self.read_mem(mapped, table.wrapping_add(175 * 4), 4).ok()
+                            });
+                            eprintln!("HORIZON_SPAN_IN incoming={incoming:#x} x={left:?}..={right:?} row_head={head:x?}");
+                            span_trace_remaining -= 1;
+                        }
+                    }
+                    0x0049_0bfb if trace_horizon_span => {
+                        let (incoming, resident) = (self.state.esi, self.state.edi);
+                        let mut span = |address: u32| {
+                            let mut words = (1..=5).map(|index| {
+                                self.read_mem(mapped, address.wrapping_add(index * 4), 4)
+                                    .ok()
+                            });
+                            (
+                                words.next().flatten(),
+                                words.next().flatten(),
+                                words.next().flatten().map(f32::from_bits),
+                                words.next().flatten().map(f32::from_bits),
+                                words.next().flatten().map(f32::from_bits),
+                            )
+                        };
+                        let incoming = span(incoming);
+                        let resident = span(resident);
+                        eprintln!("HORIZON_SPAN_COMPARE incoming={incoming:?} resident={resident:?} decision={}", self.state.eax);
+                        span_trace_remaining -= 1;
+                    }
+                    0x0049_275a if trace_horizon_span => {
+                        trace_horizon_span = false;
+                        let count = self.read_mem(mapped, frame.wrapping_sub(0x30), 4).ok();
+                        let output: Vec<_> = (0..count.unwrap_or(0).min(8))
+                            .filter_map(|index| {
+                                let span = self
+                                    .read_mem(
+                                        mapped,
+                                        frame.wrapping_sub(0xd48).wrapping_add(index * 4),
+                                        4,
+                                    )
+                                    .ok()?;
+                                Some((
+                                    self.read_mem(mapped, span.wrapping_add(4), 4).ok()?,
+                                    self.read_mem(mapped, span.wrapping_add(8), 4).ok()?,
+                                ))
+                            })
+                            .collect();
+                        eprintln!("HORIZON_SPAN_OUT count={count:?} x={output:?}");
+                        span_trace_remaining -= 1;
+                    }
+                    _ => {}
+                }
+            }
             // The retail flat-poly submitter takes a packed color and an opacity.
             if before_eip == 0x0049_9a20
                 && self.write_watch_arm_eip.is_none()
