@@ -1119,3 +1119,24 @@ The Up-only probe in `/tmp/recoil-graphics-forward` received its held-key
 event, then exited with status 143 before the 40-update capture. No crate
 view was validated. The final discovery release build completed
 successfully.
+
+### Focused DirectInput verification after 39ed21e
+
+The saved firing probe supplied a relative mouse movement of (8, -3)
+and 23 held-left samples on the gameplay screen. It stopped at the
+16th regular update with exit 0. The saved frame shows the shifted
+reticle and cyan effects at the gun barrels. The input records and
+frame together verify a response to aim and fire through DirectInput
+replay. The earlier Up-only probe ended before frame capture, so its
+keyboard event was evidence of delivery only.
+
+The short Up-only replay appended `;+0xc8@0x004f3eb0/0x0046f6c3`
+to the strict keyboard sequence and used
+`RECOIL_PROBE_STOP_AFTER=0x0042f82e,12`. It exited 0 at the 12th update
+after 801,170,416 instructions. Compared with the stationary gameplay
+captures, the BFT keeps its heading and advances toward the striped
+barrier. The vehicle appears smaller in the chase view, and the barrier
+is now immediately ahead. This verifies forward movement visually.
+No numerical vehicle position was captured. The new frame and filtered
+log are in `recoil-boot-logs/mission1-compositor-20261226/` alongside the
+firing evidence. No input compatibility code changed.

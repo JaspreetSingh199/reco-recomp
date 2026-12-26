@@ -2488,3 +2488,17 @@ See the final section of `runtime/discovery/SHADOW_HANDOFF.md`. Start with
 the band node and a reproducible crate view. Live host input and audio
 remain unverified. Use the local retail installation and preserve all
 existing workspace changes and evidence.
+
+## Focused DirectInput verification after 39ed21e
+
+The existing firing replay confirms a shifted reticle and visible firing
+effects in Mission 1. The earlier Up-only probe delivered the held key
+but ended before capture. See the final DirectInput section of the
+handoff for the short forward check and its evidence.
+
+The short Up-only replay reached regular update 12 with exit 0 after
+801,170,416 instructions. Its frame shows the BFT advancing straight
+toward the striped barrier. Forward movement and firing are visually
+verified through headless DirectInput replay. No input code was changed.
+The new forward frame and existing firing evidence are preserved locally
+under `recoil-boot-logs/mission1-compositor-20261226/`.
