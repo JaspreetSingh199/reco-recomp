@@ -321,11 +321,12 @@ pub(crate) struct NativeDispatch {
     pub(crate) memory:live::LiveMemory,
     bindings: BTreeMap<u32,crate::dispatch::ImportIdentity>,
     active_teb:Option<u32>,
+    critical_sections:BTreeMap<u32,u32>,
 }
 #[cfg(all(target_os="linux",target_arch="x86"))]
 impl NativeDispatch {
     pub(crate) fn new(registry:crate::dispatch::GuestCallRegistry)->Self{
-        Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None}
+        Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None,critical_sections:BTreeMap::new()}
     }
     pub(crate) fn bind(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32)->Result<Vec<u8>,String>{
         if id==0 || self.bindings.contains_key(&id){return Err("duplicate or zero native binding".into());}
@@ -338,8 +339,13 @@ impl NativeDispatch {
         self.bindings.insert(id,identity);
         Ok(code)
     }
+    pub(crate) fn register_image(&mut self,name:&str,path:&str,base:u32,main:bool){
+        self.crt.modules.insert(name.to_ascii_lowercase(),base);
+        self.crt.module_file_names.insert(base,path.to_owned());
+        if main{self.crt.main_module_base=base;}
+    }
     pub(crate) fn approved(&self,identity:&crate::dispatch::ImportIdentity)->bool{
-        self.registry.registration(identity).is_some_and(|r|matches!(r.implementation,crate::dispatch::InternalProvider::KernelInterlockedIncrement | crate::dispatch::InternalProvider::KernelInterlockedDecrement | crate::dispatch::InternalProvider::KernelInterlockedExchange | crate::dispatch::InternalProvider::KernelInterlockedCompareExchange | crate::dispatch::InternalProvider::KernelInterlockedExchangeAdd | crate::dispatch::InternalProvider::KernelGetCurrentProcessId | crate::dispatch::InternalProvider::KernelGetCurrentThreadId | crate::dispatch::InternalProvider::KernelGetCurrentProcess | crate::dispatch::InternalProvider::KernelGetCurrentThread | crate::dispatch::InternalProvider::KernelGetLastError | crate::dispatch::InternalProvider::KernelSetLastError | crate::dispatch::InternalProvider::KernelHeapCreate | crate::dispatch::InternalProvider::KernelHeapDestroy | crate::dispatch::InternalProvider::KernelHeapAlloc | crate::dispatch::InternalProvider::KernelHeapReAlloc | crate::dispatch::InternalProvider::KernelHeapFree | crate::dispatch::InternalProvider::KernelGetVersion | crate::dispatch::InternalProvider::KernelGetOEMCP))
+        self.registry.registration(identity).is_some_and(|r|matches!(r.implementation,crate::dispatch::InternalProvider::KernelInterlockedIncrement | crate::dispatch::InternalProvider::KernelInterlockedDecrement | crate::dispatch::InternalProvider::KernelInterlockedExchange | crate::dispatch::InternalProvider::KernelInterlockedCompareExchange | crate::dispatch::InternalProvider::KernelInterlockedExchangeAdd | crate::dispatch::InternalProvider::KernelGetCurrentProcessId | crate::dispatch::InternalProvider::KernelGetCurrentThreadId | crate::dispatch::InternalProvider::KernelGetCurrentProcess | crate::dispatch::InternalProvider::KernelGetCurrentThread | crate::dispatch::InternalProvider::KernelGetLastError | crate::dispatch::InternalProvider::KernelSetLastError | crate::dispatch::InternalProvider::KernelHeapCreate | crate::dispatch::InternalProvider::KernelHeapDestroy | crate::dispatch::InternalProvider::KernelHeapAlloc | crate::dispatch::InternalProvider::KernelHeapReAlloc | crate::dispatch::InternalProvider::KernelHeapFree | crate::dispatch::InternalProvider::KernelGetVersion | crate::dispatch::InternalProvider::KernelGetOEMCP | crate::dispatch::InternalProvider::KernelGetACP | crate::dispatch::InternalProvider::KernelGetCPInfo | crate::dispatch::InternalProvider::KernelGetProcessVersion | crate::dispatch::InternalProvider::KernelGetTickCount | crate::dispatch::InternalProvider::KernelGetStartupInfoA | crate::dispatch::InternalProvider::KernelGetVersionExA | crate::dispatch::InternalProvider::KernelMultiByteToWideChar | crate::dispatch::InternalProvider::KernelWideCharToMultiByte | crate::dispatch::InternalProvider::KernelGetTimeZoneInformation | crate::dispatch::InternalProvider::KernelGetLocalTime | crate::dispatch::InternalProvider::KernelGetSystemTime | crate::dispatch::InternalProvider::KernelInitializeCriticalSection | crate::dispatch::InternalProvider::KernelEnterCriticalSection | crate::dispatch::InternalProvider::KernelLeaveCriticalSection | crate::dispatch::InternalProvider::KernelDeleteCriticalSection | crate::dispatch::InternalProvider::KernelTlsAlloc | crate::dispatch::InternalProvider::KernelTlsFree | crate::dispatch::InternalProvider::KernelTlsGetValue | crate::dispatch::InternalProvider::KernelTlsSetValue | crate::dispatch::InternalProvider::KernelDisableThreadLibraryCalls | crate::dispatch::InternalProvider::KernelGetModuleFileNameA))
     }
     pub(crate) fn install(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32,slot:u32)->Result<u32,String>{
         let code=self.bind(id,identity,dispatcher)?;
@@ -364,13 +370,56 @@ impl NativeDispatch {
         if let Some(teb)=self.active_teb{
             self.crt.last_error=self.memory.read_u32(teb+0x34)?;
         }
+        // Mirror the 64 inline Win32 TLS slots before and after each call.
+        if let Some(teb)=self.active_teb{
+            for (i,slot) in self.crt.tls_slots.iter_mut().take(64).enumerate(){
+                if slot.is_some(){*slot=Some(self.memory.read_u32(teb+0xe10+i as u32*4)?);}
+            }
+        }
+        if r.implementation==crate::dispatch::InternalProvider::KernelTlsAlloc && self.crt.tls_slots.iter().take(64).all(Option::is_some) && self.crt.tls_slots.len()>=64{
+            return Ok(u32::MAX);
+        }
         let outcome=self.registry.invoke_with_io(identity,target,&frame,&mut self.crt,&mut self.memory);
         if let Some(teb)=self.active_teb{
             self.memory.write_u32(teb+0x34,self.crt.last_error)?;
+            for i in 0..64{self.memory.write_u32(teb+0xe10+i as u32*4,self.crt.tls_slots.get(i).copied().flatten().unwrap_or(0))?;}
         }
         match outcome{
             Ok(ProviderReturn::U32(v)|ProviderReturn::GuestPointer(v))=>Ok(v),
-            Ok(ProviderReturn::Void)=>Ok(0),
+            Ok(ProviderReturn::Void)=>{
+                if r.implementation==crate::dispatch::InternalProvider::KernelInitializeCriticalSection{
+                    self.critical_sections.insert(frame.arguments[0],0);
+                }
+                Ok(0)
+            },
+            Ok(ProviderReturn::Thread(action))=>{
+                use crate::dispatch::ThreadAction;
+                match action{
+                    ThreadAction::EnterCriticalSection(p)=>{
+                        let depth=self.critical_sections.get_mut(&p).ok_or("uninitialized critical section")?;
+                        let next=depth.checked_add(1).ok_or("critical section overflow")?;
+                        self.memory.write_u32(p+4,next-1)?;
+                        self.memory.write_u32(p+8,next)?;
+                        self.memory.write_u32(p+12,1)?;
+                        *depth=next;
+                    }
+                    ThreadAction::LeaveCriticalSection(p)=>{
+                        let depth=self.critical_sections.get_mut(&p).ok_or("uninitialized critical section")?;
+                        let next=depth.checked_sub(1).ok_or("unowned critical section")?;
+                        self.memory.write_u32(p+4,next.wrapping_sub(1))?;
+                        self.memory.write_u32(p+8,next)?;
+                        self.memory.write_u32(p+12,if next==0{0}else{1})?;
+                        *depth=next;
+                    }
+                    ThreadAction::DeleteCriticalSection(p)=>{
+                        if self.critical_sections.get(&p)!=Some(&0){return Err("invalid critical section deletion".into());}
+                        self.memory.write_bytes(p,&[0;24])?;
+                        self.critical_sections.remove(&p);
+                    }
+                    _=>return Err("native thread action unsupported".into()),
+                }
+                Ok(0)
+            },
             Ok(_)=>Err("native callback or thread action unsupported".into()),
             Err(e)=>Err(format!("native provider error: {e:?}")),
         }
@@ -825,4 +874,50 @@ fn native_memory_heap_provider_batch(){
     assert_eq!(call(&mut d,frame,5,&[heap]),1);
     assert_eq!(call(&mut d,frame,6,&[]),0x08930005);
     assert_eq!(call(&mut d,frame,7,&[]),437);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_startup_batch(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let stack=d.memory.allocate(65536).unwrap();
+    let teb=teb::Teb::new(&mut d.memory,stack,65536).unwrap();
+    d.active_teb=Some(teb.base);
+    let frame=d.memory.allocate(32).unwrap();
+    let cs=d.memory.allocate(24).unwrap();
+    d.memory.write_u32(frame,1).unwrap();
+    for (i,name) in ["TlsAlloc","TlsSetValue","TlsGetValue","TlsFree","InitializeCriticalSection","EnterCriticalSection","LeaveCriticalSection","DeleteCriticalSection","GetACP","GetStartupInfoA","GetModuleFileNameA"].into_iter().enumerate(){
+        d.bind(i as u32+1,ImportIdentity::new("kernel32.dll",ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    fn call(d:&mut NativeDispatch,f:u32,id:u32,args:&[u32])->u32{
+        for (i,&v) in args.iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
+        d.invoke(id,f,0).unwrap()
+    }
+    let index=call(&mut d,frame,1,&[]);
+    assert!(index<64);
+    assert_eq!(call(&mut d,frame,2,&[index,42]),1);
+    assert_eq!(d.memory.read_u32(teb.base+0xe10+index*4).unwrap(),42);
+    d.memory.write_u32(teb.base+0xe10+index*4,43).unwrap();
+    assert_eq!(call(&mut d,frame,3,&[index]),43);
+    assert_eq!(call(&mut d,frame,4,&[index]),1);
+    assert_eq!(d.memory.read_u32(teb.base+0xe10+index*4).unwrap(),0);
+    call(&mut d,frame,5,&[cs]);
+    call(&mut d,frame,6,&[cs]);call(&mut d,frame,6,&[cs]);
+    assert_eq!(d.memory.read_u32(cs+8).unwrap(),2);
+    call(&mut d,frame,7,&[cs]);call(&mut d,frame,7,&[cs]);
+    assert_eq!(d.memory.read_u32(cs+4).unwrap(),u32::MAX);
+    call(&mut d,frame,8,&[cs]);
+    assert_eq!(call(&mut d,frame,9,&[]),1252);
+    let buf=d.memory.allocate(128).unwrap();
+    call(&mut d,frame,10,&[buf]);
+    assert_eq!(d.memory.read_u32(buf).unwrap(),68);
+    d.register_image("recoil.exe","Recoil.exe",0x400000,true);
+    assert_eq!(call(&mut d,frame,11,&[0,buf,128]),10);
+    assert_eq!(d.memory.read_bytes(buf,11).unwrap(),b"Recoil.exe\0");
+    d.active_teb=None;
+    drop(teb);
 }
