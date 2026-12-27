@@ -2756,3 +2756,14 @@ A single-byte executable-section fast path improved the same 12-frame
 Mission 1 benchmark from 0.751 to 0.881 FPS (1,332 to 1,136 ms per
 frame). It reads live backing bytes and checks current section permissions.
 The 30 FPS target remains unmet. See the final shadow handoff for limits.
+
+## Hardware renderer feasibility after 435acf2
+
+The current interpreter intentionally falls back to software because it
+provides no Direct3D2 device. Existing research identifies DirectDraw2,
+Direct3D2, Direct3DDevice2, texture handles and 2D/3D composition as the
+relevant seam. D7VK cannot be dropped directly into this Linux Rust process.
+The shortest proof is a separate authorized 32-bit Windows/Wine harness
+using pinned D7VK, followed by an explicit guest-to-host graphics bridge.
+The final shadow handoff records requirements and unresolved format/state
+coverage. No hardware support has been implemented or advertised.

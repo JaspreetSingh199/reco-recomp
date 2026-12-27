@@ -1829,3 +1829,52 @@ All 189 targeted CPU, paging, x87, DirectDraw and input tests passed.
 The replay reached the gameplay frame boundary. It did not separately
 instrument collision contacts, so the collision fix is not reverified by
 this measurement. Raw local evidence is in `/tmp/recoil-perf/next.log`.
+
+## Hardware renderer feasibility after 435acf2
+
+Retail software mode installs `0x00476cf0`; nonzero hardware mode installs
+`0x00477b30`. The selector falls back when HWAPI or the enumerated driver
+count is zero. The present provider returns E_NOINTERFACE for Direct3D2.
+Retail queries that interface at `0x004a962d`, invokes its device enumeration
+at `0x004a9664` and creates a device via vtable +0x20 at `0x004a9da1`.
+Before that it creates a 16-bit DirectDraw surface at `0x004a9ccb` and
+queries its interface at `0x004a9cfe`. Correct GUIDs, callback signatures,
+capabilities, lifetime and driver choice must be verified in a hardware trace.
+
+Earlier pcrecomp research at Git commits `0b6ecad` and `5388578` identifies
+DirectDraw2 surfaces, Lock/Unlock, Blt/BltFast, GetDC, palettes, Flip and
+backbuffer access, Direct3D2/Direct3DDevice2, texture GetHandle/Load, and
+DrawPrimitive/DrawIndexedPrimitive. Its adapter accepts pretransformed
+XYZRHW vertices, colors and up to two UV sets/stages, translates table fog,
+and composes RGB565 2D overlays with 3D. These are adapter capabilities,
+not a complete observed retail call list. Exact retail texture pixel formats,
+vertex types, render states, texture stage usage and depth behavior remain
+unverified. The software trace opens `texture6.zbd`; retail hardware mode
+selects `rtextureN.zbd` according to available memory and fallback rules.
+
+The 12-frame software benchmark averaged 10.87 million guest instructions
+per frame at 0.881 FPS. Existing host PC samples identify interpreter
+execution and executable fetch as major costs, plus framebuffer conversion.
+They do not distinguish guest rasterization from guest simulation. The
+fraction attributable to software rendering cannot be reliably estimated
+from those host samples alone. A bounded guest EIP histogram over the same
+frames would quantify this before a backend investment.
+
+Pinned D7VK research at `907b318` found an IDirectDraw2-to-IDirect3D2
+frontend backed by its bundled modified DXVK D3D9/Vulkan implementation.
+It proxies DirectDraw to Wine or native Windows, rejects paletted textures
+in the inspected D3D5 texture binding path, and requires checking stage and
+GDI interaction. The checked-in Rust runtime runs guest x86 instructions
+and HLE COM methods; a Windows x86 `ddraw.dll` cannot directly invoke its
+native Linux GPU without a compatible host/process bridge. A prebuilt local
+D7VK DLL is evidence only and is not a usable integration by itself.
+
+The shortest viable validation is a separate 32-bit Windows/Wine harness
+using the pinned D7VK and legitimately supplied game files. Capture retail
+hardware enumeration, COM calls, vertex layouts, pixel formats, render
+states, depth and overlay pixels. Then implement the smallest explicit
+DirectDraw2/Direct3D2 guest-to-host bridge backed by a compatible translator,
+including synchronized 2D surfaces and presentation. Keep capability
+reporting gated until enumeration, texture upload, scene, HUD and fallback
+fixtures pass. Verify the selected source versions and their license terms
+before reuse or distribution. No backend or capability changes were made.
