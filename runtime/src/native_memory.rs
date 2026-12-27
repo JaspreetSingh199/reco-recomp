@@ -694,7 +694,8 @@ impl NativeDispatch {
             let p=frame.arguments[0];
             let size=frame.arguments[1].max(1);
             let flags=frame.arguments[2];
-            if flags & !0x40 != 0 {
+            // LMEM_MOVEABLE permits relocation of an existing fixed block.
+            if flags & !0x42 != 0 {
                 self.crt.last_error=87;
                 Ok(ProviderReturn::U32(0))
             }else if let Ok(old)=self.memory.allocation_size(p){
@@ -944,7 +945,11 @@ mod bridge {
             active.set(p);
             result
         }));
-        match result {Ok(Ok(v))=>v,_=>std::process::abort()}
+        match result {
+            Ok(Ok(v))=>v,
+            Ok(Err(e))=>{eprintln!("NATIVE_BRIDGE_ERROR id={id} frame={frame:08x} ecx={ecx:08x} error={e}");std::process::abort()},
+            Err(_)=>{eprintln!("NATIVE_BRIDGE_PANIC id={id} frame={frame:08x} ecx={ecx:08x}");std::process::abort()},
+        }
     }
     pub(crate) fn address()->u32{callback as *const () as u32}
     pub(crate) unsafe fn run_with_teb(d:&mut NativeDispatch,entry:u32,stack_top:u32,teb:&super::teb::Teb)->Result<u32,String>{
@@ -1479,9 +1484,9 @@ fn native_memory_local_fixed_batch(){
     assert_eq!(d.crt.last_error,158);
     assert_eq!(call(&mut d,f,5,&[p]),16);
     d.memory.write_u32(p,42).unwrap();
-    assert_eq!(call(&mut d,f,6,&[p,32,2]),0);
+    assert_eq!(call(&mut d,f,6,&[p,32,0x80]),0);
     assert_eq!(d.memory.read_u32(p).unwrap(),42);
-    let q=call(&mut d,f,6,&[p,32,0x40]);
+    let q=call(&mut d,f,6,&[p,32,0x42]);
     assert_ne!(q,0);
     assert_eq!(d.memory.read_u32(q).unwrap(),42);
     assert_eq!(d.memory.read_bytes(q+16,16).unwrap(),vec![0;16]);
@@ -1491,6 +1496,15 @@ fn native_memory_local_fixed_batch(){
     assert!(d.memory.read_u32(q).is_err());
     assert_eq!(call(&mut d,f,2,&[0]),0);
     assert_eq!(call(&mut d,f,5,&[q]),0);
+    // MFC slot table: fixed eight-byte allocation, then relocation permitted.
+    let p=call(&mut d,f,1,&[0,8]);
+    assert_ne!(p,0);
+    d.memory.write_u32(p,0x12345678).unwrap();
+    let q=call(&mut d,f,6,&[p,64,2]);
+    assert_ne!(q,0);
+    assert_eq!(d.memory.read_u32(q).unwrap(),0x12345678);
+    assert_eq!(call(&mut d,f,5,&[q]),64);
+    assert_eq!(call(&mut d,f,2,&[q]),0);
 }
 
 #[cfg(all(test,target_os="linux",target_arch="x86"))]
