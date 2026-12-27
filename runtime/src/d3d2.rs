@@ -1007,6 +1007,43 @@ pub fn surface_rgba_texture(
     Ok((width, height, pixels))
 }
 
+/// Top-down destination rectangle. Readback remains bottom-up RGBA.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct TransferRect {
+    pub x:u32, pub y:u32, pub width:u32, pub height:u32,
+}
+impl TransferRect {
+    pub fn validate(self,width:u32,height:u32) -> Result<(),String> {
+        if self.width == 0 || self.height == 0 ||
+            self.x.checked_add(self.width).map_or(true,|n| n>width) ||
+            self.y.checked_add(self.height).map_or(true,|n| n>height) {
+            return Err("invalid transfer rectangle".into());
+        }
+        Ok(())
+    }
+}
+/// Merge a region of a full-size readback into pitched RGB565 storage.
+/// Pixels outside the rectangle and all row padding remain untouched.
+/// This is not coverage masking: black pixels inside the region are copied.
+pub fn merge_rgb565_region(output:&mut [u8],pitch:usize,width:u32,height:u32,rgba:&[u8],rect:TransferRect) -> Result<(),String> {
+    rect.validate(width,height)?;
+    if width>4096 || height>4096 { return Err("transfer dimensions exceed limit".into()); }
+    let row = width as usize*2;
+    let span = pitch.checked_mul(height as usize-1).and_then(|n| n.checked_add(row)).ok_or("transfer overflow")?;
+    if pitch<row || output.len()<span || rgba.len()!=width as usize*height as usize*4 {
+        return Err("invalid transfer storage".into());
+    }
+    for y in rect.y as usize..(rect.y+rect.height) as usize {
+        for x in rect.x as usize..(rect.x+rect.width) as usize {
+            let i = ((height as usize-1-y)*width as usize+x)*4;
+            let value = (u16::from(rgba[i]>>3)<<11)|(u16::from(rgba[i+1]>>2)<<5)|u16::from(rgba[i+2]>>3);
+            let dst = y*pitch+x*2;
+            output[dst..dst+2].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    Ok(())
+}
+
 /// Copy a bottom-up RGBA GPU readback into a registered top-down RGB565
 /// surface. This is an explicit full-target transfer, not implicit COM sync.
 /// Preserve row padding and reject unsupported formats or active CPU access.
@@ -1049,17 +1086,7 @@ pub fn write_rgb565_readback(
     // Read the entire destination before mutation; preserve inter-row padding.
     // The GuestIo implementation remains responsible for write permissions.
     let mut output = io.read_bytes(surface.pixels, span)?;
-    for y in 0..height as usize {
-        let src = (height as usize - 1 - y) * width as usize * 4;
-        for x in 0..width as usize {
-            let i = src + x * 4;
-            let value = (u16::from(rgba[i] >> 3) << 11)
-                | (u16::from(rgba[i + 1] >> 2) << 5)
-                | u16::from(rgba[i + 2] >> 3);
-            let dst = y * pitch + x * 2;
-            output[dst..dst + 2].copy_from_slice(&value.to_le_bytes());
-        }
-    }
+    merge_rgb565_region(&mut output,pitch,width,height,rgba,TransferRect { x:0,y:0,width,height })?;
     io.write_bytes(surface.pixels, &output)
 }
 
@@ -1107,6 +1134,21 @@ mod tests {
         fn allocation_size(&self, _: u32) -> Result<u32, String> {
             Err("unused".into())
         }
+    }
+
+    #[test]
+    fn region_transfer_preserves_surrounding_pixels_and_padding() {
+        let mut output = [0xaa;16];
+        let rgba = [255,0,0,255,0,255,0,255,0,0,255,255,255,255,255,255];
+        let rect = TransferRect { x:1,y:0,width:1,height:1 };
+        merge_rgb565_region(&mut output,8,2,2,&rgba,rect).unwrap();
+        assert_eq!(&output[..4],&[0xaa,0xaa,0xff,0xff]);
+        assert!(output[4..].iter().all(|&b| b==0xaa));
+        let before = output;
+        assert!(merge_rgb565_region(&mut output,8,2,2,&rgba,TransferRect { x:u32::MAX,..rect }).is_err());
+        assert_eq!(output,before);
+        assert!(merge_rgb565_region(&mut output,8,2,2,&rgba[..15],rect).is_err());
+        assert_eq!(output,before);
     }
 
     #[test]
