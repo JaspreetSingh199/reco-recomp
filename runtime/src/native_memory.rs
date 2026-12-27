@@ -332,6 +332,15 @@ impl NativeDispatch {
         self.bindings.insert(id,identity);
         Ok(code)
     }
+    pub(crate) fn install(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32,slot:u32)->Result<u32,String>{
+        let code=self.bind(id,identity,dispatcher)?;
+        let result=self.memory.map_thunks(&code).and_then(|address|{
+            self.memory.patch_iat(slot,address)?;
+            Ok(address)
+        });
+        if result.is_err(){self.bindings.remove(&id);}
+        result
+    }
     pub(crate) fn invoke(&mut self,id:u32,stack:u32,ecx:u32)->Result<u32,String>{
         use crate::dispatch::{GuestCallFrame,ProviderReturn};
         let identity=self.bindings.get(&id).ok_or("unknown native binding")?;
@@ -467,4 +476,29 @@ fn native_memory_iat_thunk_execution(){
     m.patch_iat(base+4096,thunk).unwrap();
     let call:extern "C" fn()->u32=unsafe{std::mem::transmute(base)};
     for _ in 0..100{assert_eq!(call(),42);}
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_install_provider(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let identity=ImportIdentity::new("kernel32.dll",ImportSymbol::Name("InterlockedIncrement".into()));
+    let base=0x00700000;
+    d.memory.map_image(base,&vec![0;4096],&[1]).unwrap();
+    assert!(d.install(1,identity.clone(),1,base+1).is_err());
+    let thunk=d.install(1,identity.clone(),1,base).unwrap();
+    assert_eq!(d.memory.read_u32(base).unwrap(),thunk);
+    assert_eq!(d.memory.read_bytes(thunk,3).unwrap(),vec![0x55,0x89,0xe5]);
+    assert!(d.install(1,identity,1,base+4).is_err());
+    assert_eq!(d.memory.read_u32(base+4).unwrap(),0);
+    let a=d.memory.allocate(4).unwrap();
+    let frame=d.memory.allocate(8).unwrap();
+    d.memory.write_u32(a,41).unwrap();
+    d.memory.write_u32(frame,1).unwrap();
+    d.memory.write_u32(frame+4,a).unwrap();
+    assert_eq!(d.invoke(1,frame,0).unwrap(),42);
 }
