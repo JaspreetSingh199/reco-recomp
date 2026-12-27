@@ -684,6 +684,18 @@ impl Cache {
         let Some(hint) = cpu.executable_page else {
             return 0;
         };
+        // A rejected hot candidate remains rejected until its code changes.
+        // This is a fallback-only shortcut: it never authorizes execution,
+        // and therefore does not replace the live eligibility checks below.
+        let index = ((address ^ (address >> 12)) as usize) & (SLOTS - 1);
+        let rejected = &self.slots[index];
+        if rejected.key == address
+            && rejected.visits == HOT
+            && rejected.compiled.is_none()
+            && rejected.stamp.is_some_and(|stamp| mapped.code_stamp_current(stamp))
+        {
+            return 0;
+        }
         let bytes_left = (4096 - (address & 4095) as usize).min(MAX_BYTES);
         let Some(bytes) = mapped.tracked_page_bytes(hint, address, bytes_left) else {
             return 0;
@@ -702,7 +714,7 @@ impl Cache {
         let Some(stamp) = cpu.code_stamp(mapped, address) else {
             return 0;
         };
-        let slot = &mut self.slots[((address ^ (address >> 12)) as usize) & (SLOTS - 1)];
+        let slot = &mut self.slots[index];
         if slot.key != address || slot.stamp != Some(stamp) {
             *slot = Slot {
                 key: address,
@@ -1061,6 +1073,29 @@ fn native_cache_tracks_guest_writes_and_scheduler_budget() {
     assert_eq!(cache.step(&mut cpu, &mut mapped, 3), 0);
     interpret(&mut cpu, &mut mapped, 1);
     assert_eq!(cpu.state.eax, 7);
+}
+
+#[test]
+fn native_cache_rejected_candidate_retries_after_code_write() {
+    // A register MOV followed by NOP is too short for native compilation.
+    let mut mapped = image(&[0xb8, 1, 0, 0, 0, 0x90, 0x90, 0x90]);
+    mapped.sections[0].writable = true;
+    let start = mapped.entrypoint_va;
+    let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+    let mut cache = Cache::new(true);
+    cache.activate();
+    for _ in 0..HOT + 1 {
+        assert_eq!(cache.step(&mut cpu, &mut mapped, 2), 0);
+    }
+    assert_eq!(cpu.state.eip, start);
+    // Replace the first NOP with INC EBX, making a two-operation block.
+    mapped.write_va(start + 5, &[0x43]).unwrap();
+    for _ in 1..HOT {
+        assert_eq!(cache.step(&mut cpu, &mut mapped, 2), 0);
+    }
+    assert_eq!(cache.step(&mut cpu, &mut mapped, 2), 2);
+    assert_eq!(cpu.state.eax, 1);
+    assert_eq!(cpu.state.eip, start + 6);
 }
 
 #[test]
