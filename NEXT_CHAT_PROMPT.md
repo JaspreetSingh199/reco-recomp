@@ -3183,3 +3183,8 @@ User verified RECOIL_NATIVE_MAP_OK on Linux i386 synthetic mapping. New native-i
 ## Native thread ABI checkpoint
 
 User confirmed RECOIL_NATIVE_IMAGE_OK base=00400000 entry=004c6140 pages=969. Added runtime/native32/teb_probe.c synthetic Linux i386 set_thread_area FS descriptor, TEB self pointer and SEH sentinel reads, stdcall stack cleanup check. No retail calls. Build gcc -m32 -fPIE -pie -O0 -Wall -Wextra runtime/native32/teb_probe.c -o /tmp/recoil-teb-probe; run. Local validation pending. Next actual import inventory and ABI binding, full TEB/PEB and exception handling. Preserve existing renderer/interpreter; legitimate user-supplied game only, no retail redistribution, upstream licensing. Main untouched, skip CI.
+
+
+## Native IAT checkpoint
+
+User confirmed TEB/ABI probe passes. c81e09b adds actual retail import slot inventory to native-inspect using existing Pe::imports, checked IAT extents/alignment and VA arithmetic. f48deee adds synthetic native IAT function pointer binding and read-only protection probe. Local validation pending; actual retail IAT remains unbound. Next resolve import inventory against existing provider registry and native DLL exports; implement native ABI adapters without duplicating existing graphics. Standalone goal, Wine reference only. Legitimate user-supplied game, no retail files bundled, upstream licensing. Main untouched, skip CI.
