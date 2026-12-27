@@ -9005,7 +9005,8 @@ impl GuestCallRegistry {
             InternalProvider::D3d2Method => {
                 let mut adapter = crt.d3d2.take().ok_or_else(|| DispatchError::GuestIo("D3D2 adapter not initialized".into()))?;
                 let decoded = adapter.decode_provider(iat_value);
-                if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                let verbose = std::env::var_os("RECOIL_DDRAW_TRACE").is_some();
+                if verbose {
                     eprintln!("D3D2_ENTER address={iat_value:#010x} method={decoded:?} args={:?}", frame.arguments);
                 }
                 let enumeration = match decoded {
@@ -9041,7 +9042,7 @@ impl GuestCallRegistry {
                     return Ok(ProviderReturn::GuestCallSequence { calls: vec![GuestCall { target: callback, arguments }], final_eax: Some(0) });
                 }
                 let result = adapter.invoke_live(io, crt, iat_value, &frame.arguments);
-                if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                if verbose || result.is_err() {
                     eprintln!("D3D2_RESULT method={decoded:?} result={result:?}");
                 }
                 crt.d3d2 = Some(adapter);
