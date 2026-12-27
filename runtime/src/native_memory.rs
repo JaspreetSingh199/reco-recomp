@@ -334,11 +334,12 @@ pub(crate) struct NativeDispatch {
     active_teb:Option<u32>,
     critical_sections:BTreeMap<u32,u32>,
     command_lines:[u32;2],
+    global_blocks:BTreeMap<u32,(u32,u32,u32,bool)>,
 }
 #[cfg(all(target_os="linux",target_arch="x86"))]
 impl NativeDispatch {
     pub(crate) fn new(registry:crate::dispatch::GuestCallRegistry)->Self{
-        Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None,critical_sections:BTreeMap::new(),command_lines:[0;2]}
+        Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None,critical_sections:BTreeMap::new(),command_lines:[0;2],global_blocks:BTreeMap::new()}
     }
     pub(crate) fn bind(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32)->Result<Vec<u8>,String>{
         if id==0 || self.bindings.contains_key(&id){return Err("duplicate or zero native binding".into());}
@@ -468,6 +469,12 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelLocalUnlock
             | crate::dispatch::InternalProvider::KernelLocalSize
             | crate::dispatch::InternalProvider::KernelLocalReAlloc
+            | crate::dispatch::InternalProvider::KernelGlobalAlloc
+            | crate::dispatch::InternalProvider::KernelGlobalFree
+            | crate::dispatch::InternalProvider::KernelGlobalLock
+            | crate::dispatch::InternalProvider::KernelGlobalUnlock
+            | crate::dispatch::InternalProvider::KernelGlobalSize
+            | crate::dispatch::InternalProvider::KernelGlobalReAlloc
         ))
     }
     pub(crate) fn install(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32,slot:u32)->Result<u32,String>{
@@ -536,6 +543,56 @@ impl NativeDispatch {
             if result==0{self.crt.last_error=127;}
             println!("NATIVE_GET_PROC module={module:08x} name={key:?} result={result:08x}");
             Ok(ProviderReturn::U32(result))
+        }else if matches!(r.implementation,crate::dispatch::InternalProvider::KernelGlobalAlloc | crate::dispatch::InternalProvider::KernelGlobalFree | crate::dispatch::InternalProvider::KernelGlobalLock | crate::dispatch::InternalProvider::KernelGlobalUnlock | crate::dispatch::InternalProvider::KernelGlobalSize | crate::dispatch::InternalProvider::KernelGlobalReAlloc){
+            use crate::dispatch::InternalProvider::*;
+            let op=r.implementation.clone();
+            let h=frame.arguments[0];
+            let value=if op==KernelGlobalAlloc{
+                let flags=h;
+                let size=frame.arguments[1];
+                if flags & !0x42 != 0 {self.crt.last_error=87;0}
+                else if let Ok(p)=self.memory.allocate(size.max(1)){
+                    let movable=flags&2!=0;
+                    let handle=if movable{self.memory.allocate(4).unwrap_or(0)}else{p};
+                    if handle==0{self.memory.free(p)?;self.crt.last_error=8;0}
+                    else{self.global_blocks.insert(handle,(p,size,0,movable));handle}
+                }else{self.crt.last_error=8;0}
+            }else if h==0 && op==KernelGlobalFree{0}
+            else if let Some(&(p,size,locks,movable))=self.global_blocks.get(&h){
+                match op{
+                    KernelGlobalFree=>{
+                        self.memory.free(p)?;
+                        if movable{self.memory.free(h)?;}
+                        self.global_blocks.remove(&h);0
+                    }
+                    KernelGlobalLock=>{
+                        if movable{self.global_blocks.get_mut(&h).unwrap().2=locks.saturating_add(1).min(255);}
+                        p
+                    }
+                    KernelGlobalUnlock=>{
+                        if !movable || locks==0{self.crt.last_error=158;0}
+                        else{self.global_blocks.get_mut(&h).unwrap().2=locks-1;self.crt.last_error=0;u32::from(locks>1)}
+                    }
+                    KernelGlobalSize=>size,
+                    KernelGlobalReAlloc=>{
+                        let n=frame.arguments[1];
+                        let flags=frame.arguments[2];
+                        if flags & !0x42 != 0 || n==0 {self.crt.last_error=87;0}
+                        else if n==size{h}
+                        else if locks!=0 || (!movable && flags&2==0){self.crt.last_error=8;0}
+                        else if let Ok(q)=self.memory.allocate(n){
+                            let bytes=self.memory.read_bytes(p,size.min(n) as usize)?;
+                            self.memory.write_bytes(q,&bytes)?;
+                            self.memory.free(p)?;
+                            self.global_blocks.remove(&h);
+                            let new_handle=if movable{h}else{q};
+                            self.global_blocks.insert(new_handle,(q,n,0,movable));new_handle
+                        }else{self.crt.last_error=8;0}
+                    }
+                    _=>unreachable!()
+                }
+            }else{self.crt.last_error=6;if op==KernelGlobalFree{h}else{0}};
+            Ok(ProviderReturn::U32(value))
         }else if r.implementation==crate::dispatch::InternalProvider::KernelLocalAlloc {
             // Fixed local allocations only; movable handles need a separate handle table.
             let flags=frame.arguments[0];
@@ -1345,4 +1402,44 @@ fn native_memory_local_fixed_batch(){
     assert!(d.memory.read_u32(q).is_err());
     assert_eq!(call(&mut d,f,2,&[0]),0);
     assert_eq!(call(&mut d,f,5,&[q]),0);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_global_batch(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let f=d.memory.allocate(16).unwrap();
+    d.memory.write_u32(f,1).unwrap();
+    for (i,name) in ["GlobalAlloc","GlobalFree","GlobalLock","GlobalUnlock","GlobalSize","GlobalReAlloc"].into_iter().enumerate(){
+        d.bind(i as u32+1,ImportIdentity::new("kernel32.dll",ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    fn call(d:&mut NativeDispatch,f:u32,id:u32,args:&[u32])->u32{
+        for (i,&v) in args.iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
+        d.invoke(id,f,0).unwrap()
+    }
+    let h=call(&mut d,f,1,&[0x42,16]);
+    assert_ne!(h,0);
+    let p=call(&mut d,f,3,&[h]);
+    assert_ne!(p,h);
+    assert_eq!(d.memory.read_bytes(p,16).unwrap(),vec![0;16]);
+    d.memory.write_u32(p,42).unwrap();
+    assert_eq!(call(&mut d,f,3,&[h]),p);
+    assert_eq!(call(&mut d,f,4,&[h]),1);
+    assert_eq!(call(&mut d,f,6,&[h,32,0x42]),0);
+    assert_eq!(call(&mut d,f,4,&[h]),0);
+    assert_eq!(call(&mut d,f,6,&[h,32,0x42]),h);
+    let q=call(&mut d,f,3,&[h]);
+    assert_eq!(d.memory.read_u32(q).unwrap(),42);
+    assert_eq!(call(&mut d,f,5,&[h]),32);
+    assert_eq!(call(&mut d,f,4,&[h]),0);
+    assert_eq!(call(&mut d,f,2,&[h]),0);
+    assert_eq!(call(&mut d,f,3,&[h]),0);
+    let fixed=call(&mut d,f,1,&[0x40,8]);
+    assert_ne!(fixed,0);
+    assert_eq!(call(&mut d,f,3,&[fixed]),fixed);
+    assert_eq!(call(&mut d,f,2,&[fixed]),0);
 }
