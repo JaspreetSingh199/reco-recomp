@@ -349,6 +349,7 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
             }
         }
     }
+    d.register_provider_modules()?;
     let (mut direct,mut provider,mut pending)=(0u32,0u32,0u32);
     let mut seen=std::collections::BTreeSet::new();
     let mut missing_modules=std::collections::BTreeMap::<String,u32>::new();
