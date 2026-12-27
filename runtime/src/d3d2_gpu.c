@@ -19,7 +19,7 @@ static GLuint shader(GLenum type, const char *source) {
     return result;
 }
 
-struct gpu_state { int depth, depth_write, depth_func, blend, src_blend, dst_blend, min_filter, mag_filter, cull; int alpha_test, alpha_func, alpha_ref, fog; uint32_t fog_color; int address_u, address_v, color_key, texture_blend; };
+struct gpu_state { int depth, depth_write, depth_func, blend, src_blend, dst_blend, min_filter, mag_filter, cull; int alpha_test, alpha_func, alpha_ref, fog; uint32_t fog_color; int address_u, address_v, color_key, texture_blend, dither; };
 struct gpu_draw { const struct gpu_vertex *vertices; size_t count; const uint16_t *indices; size_t index_count; int topology; const uint8_t *texture; int tex_width, tex_height; struct gpu_state state; };
 
 /* A single owner per thread/display is required by this prototype. */
@@ -119,6 +119,7 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     const uint16_t *indices = draws[i].indices;
     int topology = draws[i].topology;
     const struct gpu_state *s = &draws[i].state;
+    if (s->dither) glEnable(GL_DITHER); else glDisable(GL_DITHER);
     if (s->depth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
     glDepthMask(s->depth_write ? GL_TRUE : GL_FALSE);
     glDepthFunc((GLenum)s->depth_func);
