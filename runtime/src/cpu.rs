@@ -15015,6 +15015,8 @@ pub fn probe_file(
         crt.live = Some(crate::live::Input::default());
         crt.time_origin = std::time::Instant::now();
         eprintln!("Interactive Recoil window opened");
+        let trace_present = std::env::var_os("RECOIL_PRESENT_TRACE").is_some();
+        let mut last_present_trace = std::time::Instant::now();
         loop {
             if !window.pump(&mut crt)? {
                 eprintln!("Recoil window closed");
@@ -15032,6 +15034,15 @@ pub fn probe_file(
                         ).map_err(|error| format!("Could not read the guest framebuffer: {error:?}"))?;
                         Ok::<_, String>((surface.width, surface.height, pixels))
                     }).transpose()?;
+                if trace_present && last_present_trace.elapsed() >= std::time::Duration::from_secs(1) {
+                    last_present_trace = std::time::Instant::now();
+                    if let Some((width, height, pixels)) = &frame {
+                        let hash = pixels.iter().fold(2166136261u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(16777619));
+                        eprintln!("WINDOW_FRAME primary={:#010x} size={width}x{height} hash={hash:08x}", crt.ddraw.primary);
+                    } else {
+                        eprintln!("WINDOW_FRAME primary={:#010x} unavailable", crt.ddraw.primary);
+                    }
+                }
                 window.present(&crt, frame)?;
             }
             let stop = cpu.run_with_dispatch(&mut mapped, 32768, &providers, &slot_map, &mut crt);
