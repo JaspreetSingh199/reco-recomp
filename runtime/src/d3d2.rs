@@ -773,6 +773,7 @@ impl GuestAdapter {
             }
             self.invoke(io,crt,address,args)
         })();
+        self.prune(io);
         let sync=self.reconcile_surface_pins(crt,io);
         match (result,sync) {
             (Ok(value),Ok(()))=>Ok(value),
@@ -791,6 +792,8 @@ impl GuestAdapter {
     }
 
     pub fn root_view(&mut self,io:&mut dyn GuestIo,owner:u32,output:u32)->Result<u32,String> {
+        if output==0 { return Ok(0x80004003); }
+        self.prune(io);
         if let Some(&id)=self.roots.get(&owner) { return self.output_existing(io,id,output); }
         io.write_u32(output,0)?;
         let id=self.registry.create_root()?;
@@ -799,6 +802,8 @@ impl GuestAdapter {
         Ok(result)
     }
     pub fn texture_view(&mut self,io:&mut dyn GuestIo,crt:&mut CrtState,surface:u32,output:u32)->Result<u32,String> {
+        if output==0 { return Ok(0x80004003); }
+        self.prune(io);
         if let Some(&id)=self.texture_views.get(&surface) { return self.output_existing(io,id,output); }
         io.write_u32(output,0)?;
         let id=self.registry.create_texture(crt,surface)?;
@@ -941,8 +946,13 @@ impl GuestAdapter {
                 if args[2] == 0 { return Ok(0x80004003); }
                 io.write_u32(args[2],0)?;
                 let device = self.resolve(args[1],ObjectKind::Device)?;
+                let surface=self.registry.texture_surface(id)?;
+                let existing=self.registry.device_mut(device)?.textures.values().any(|&s|s==surface);
                 let handle = self.registry.texture_handle(crt,id,device)?;
-                io.write_u32(args[2],handle)?;
+                if let Err(e)=io.write_u32(args[2],handle) {
+                    if !existing { self.registry.device_mut(device)?.release_texture(handle)?; }
+                    return Err(e);
+                }
                 Ok(0)
             }
             6 | 7 | 13 if kind == ObjectKind::Device => {
