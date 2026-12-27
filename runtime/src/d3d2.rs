@@ -37,6 +37,162 @@ pub struct TriangleDraw {
     pub indices: Option<Vec<u16>>,
 }
 
+// Host-side state only; guest D3D numeric values must be translated.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderState {
+    depth: i32,
+    depth_write: i32,
+    depth_func: i32,
+    blend: i32,
+    src_blend: i32,
+    dst_blend: i32,
+    min_filter: i32,
+    mag_filter: i32,
+    cull: i32,
+}
+impl RenderState {
+    fn opaque(depth: bool) -> Self {
+        Self { depth: i32::from(depth), depth_write: 1, depth_func: 0x0201,
+            blend: 0, src_blend: 1, dst_blend: 0, min_filter: 0x2600, mag_filter: 0x2600, cull: 0 }
+    }
+    fn alpha(depth: bool) -> Self {
+        Self { blend: 1, src_blend: 0x0302, dst_blend: 0x0303, ..Self::opaque(depth) }
+    }
+}
+
+const MAX_SCENE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_SCENE_DRAWS: usize = 4096;
+
+fn bool_state(value: u32) -> Result<i32, String> {
+    match value { 0 => Ok(0), 1 => Ok(1), _ => Err("unsupported boolean state".into()) }
+}
+fn blend_factor(value: u32) -> Result<i32, String> {
+    match value {
+        1 => Ok(0), 2 => Ok(1), 3 => Ok(0x0300), 4 => Ok(0x0301),
+        5 => Ok(0x0302), 6 => Ok(0x0303), 7 => Ok(0x0304),
+        8 => Ok(0x0305), 9 => Ok(0x0306), 10 => Ok(0x0307),
+        _ => Err("unsupported blend factor".into()),
+    }
+}
+fn filter_mode(value: u32) -> Result<i32, String> {
+    match value { 1 => Ok(0x2600), 2 => Ok(0x2601), _ => Err("unsupported texture filter".into()) }
+}
+
+#[derive(Debug)]
+pub struct OwnedTexture {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+#[derive(Debug)]
+pub struct SceneDraw {
+    draw: TriangleDraw,
+    state: RenderState,
+    texture: Option<OwnedTexture>,
+}
+#[derive(Debug)]
+pub struct DevicePrototype {
+    state: RenderState,
+    bound_texture: u32,
+    textures: std::collections::BTreeMap<u32, u32>,
+    next_handle: u32,
+    scene: Option<Vec<SceneDraw>>,
+    scene_bytes: usize,
+}
+impl Default for DevicePrototype {
+    fn default() -> Self {
+        Self { state: RenderState::opaque(false), bound_texture: 0,
+            textures: Default::default(), next_handle: 1, scene: None, scene_bytes: 0 }
+    }
+}
+impl DevicePrototype {
+    /// Legacy D3DRENDERSTATETYPE subset. Defaults are prototype choices.
+    /// Unknown values leave all state unchanged.
+    pub fn set_render_state(&mut self, kind: u32, value: u32) -> Result<(), String> {
+        let mut next = self.state;
+        match kind {
+            1 => {
+                if value != 0 && !self.textures.contains_key(&value) {
+                    return Err("unknown texture handle".into());
+                }
+                self.bound_texture = value;
+            }
+            7 => next.depth = bool_state(value)?,
+            14 => next.depth_write = bool_state(value)?,
+            17 => next.mag_filter = filter_mode(value)?,
+            18 => next.min_filter = filter_mode(value)?,
+            19 => {
+                if value == 11 { return Err("unsupported source blend saturation".into()); }
+                next.src_blend = blend_factor(value)?;
+            }
+            20 => next.dst_blend = blend_factor(value)?,
+            // D3D screen-space Y increases downwards; the shader flips Y.
+            22 => next.cull = match value { 1 => 0, 2 => 0x0404, 3 => 0x0405, _ => return Err("unsupported cull mode".into()) },
+            23 => next.depth_func = match value { 1..=8 => 0x0200 + value as i32 - 1, _ => return Err("unsupported depth comparison".into()) },
+            27 => next.blend = bool_state(value)?,
+            _ => return Err(format!("unsupported D3D render state {kind}")),
+        }
+        self.state = next;
+        Ok(())
+    }
+    pub fn register_texture(&mut self, crt: &CrtState, surface: u32) -> Result<u32, String> {
+        if !crt.ddraw.surfaces.contains_key(&surface) { return Err("unknown texture surface".into()); }
+        if let Some((&handle, _)) = self.textures.iter().find(|(_, s)| **s == surface) { return Ok(handle); }
+        if self.textures.len() >= 4096 { return Err("texture handle limit".into()); }
+        let handle = self.next_handle;
+        self.next_handle = handle.checked_add(1).ok_or("texture handle exhaustion")?;
+        self.textures.insert(handle, surface);
+        Ok(handle)
+    }
+    pub fn release_texture(&mut self, handle: u32) -> Result<(), String> {
+        self.textures.remove(&handle).ok_or("unknown texture handle")?;
+        if self.bound_texture == handle { self.bound_texture = 0; }
+        Ok(())
+    }
+    pub fn begin_scene(&mut self) -> Result<(), String> {
+        if self.scene.is_some() { return Err("scene already active".into()); }
+        self.scene = Some(Vec::new());
+        self.scene_bytes = 0;
+        Ok(())
+    }
+    pub fn submit(&mut self, io: &dyn GuestIo, crt: &CrtState, draw: TriangleDraw) -> Result<(), String> {
+        let scene = self.scene.as_mut().ok_or("no active scene")?;
+        if scene.len() >= MAX_SCENE_DRAWS { return Err("scene draw limit".into()); }
+        let count = draw.indices.as_ref().map_or(draw.vertices.len(), Vec::len);
+        if draw.vertices.len() > MAX_VERTICES as usize || count > MAX_VERTICES as usize
+            || match draw.topology { TriangleTopology::List => count < 3 || count % 3 != 0, _ => count < 3 }
+            || draw.indices.as_ref().is_some_and(|v| v.iter().any(|&i| usize::from(i) >= draw.vertices.len()))
+            || draw.vertices.iter().any(|v| !v.rhw.is_finite() || v.rhw <= 0.0 || !v.rhw.recip().is_finite()
+                || v.position.iter().chain(v.uv.iter()).any(|x| !x.is_finite()))
+        { return Err("invalid scene geometry".into()); }
+        let mut bytes = draw.vertices.len() * TL_VERTEX_SIZE + draw.indices.as_ref().map_or(0, |v| v.len()*2);
+        let texture = if self.bound_texture == 0 { None } else {
+            let surface = *self.textures.get(&self.bound_texture).ok_or("unknown bound texture")?;
+            let desc = crt.ddraw.surfaces.get(&surface).ok_or("released texture surface")?;
+            let size = u64::from(desc.width) * u64::from(desc.height);
+            if size > (MAX_SCENE_BYTES/4) as u64 { return Err("texture exceeds scene budget".into()); }
+            bytes += size as usize * 4;
+            if bytes > MAX_SCENE_BYTES - self.scene_bytes { return Err("scene byte limit".into()); }
+            let (width,height,rgba) = surface_rgba_texture(io,crt,surface)?;
+            Some(OwnedTexture { width,height,rgba })
+        };
+        if bytes > MAX_SCENE_BYTES - self.scene_bytes { return Err("scene byte limit".into()); }
+        scene.push(SceneDraw { draw, state: self.state, texture });
+        self.scene_bytes += bytes;
+        Ok(())
+    }
+    pub fn end_scene(&mut self) -> Result<Vec<SceneDraw>, String> {
+        let scene = self.scene.take().ok_or("no active scene")?;
+        self.scene_bytes = 0;
+        Ok(scene)
+    }
+    pub fn abort_scene(&mut self) {
+        self.scene = None;
+        self.scene_bytes = 0;
+    }
+}
+
 fn read_guest(
     io: &dyn GuestIo,
     address: u32,
@@ -266,6 +422,40 @@ mod tests {
     }
 
     #[test]
+    fn device_state_and_scene_lifecycle() {
+        let mut device = DevicePrototype::default();
+        let io = Memory::default();
+        let crt = CrtState::default();
+        assert!(device.end_scene().is_err());
+        assert!(device.set_render_state(1, 999).is_err());
+        device.set_render_state(7,1).unwrap();
+        device.set_render_state(23,4).unwrap();
+        device.set_render_state(17,2).unwrap();
+        let state = device.state;
+        assert!(device.set_render_state(23,9).is_err());
+        assert_eq!(device.state,state);
+        device.begin_scene().unwrap();
+        assert!(device.begin_scene().is_err());
+        let triangle = || TriangleDraw { topology: TriangleTopology::List,
+            vertices: [(0.0,0.0),(1.0,0.0),(0.0,1.0)].into_iter().map(|(x,y)| TlVertex {
+                position: [x,y,0.5], rhw: 1.0, diffuse: 0xffffffff, specular: 0, uv: [0.0,0.0]
+            }).collect(), indices: None };
+        device.submit(&io,&crt,triangle()).unwrap();
+        device.set_render_state(14,0).unwrap();
+        device.submit(&io,&crt,triangle()).unwrap();
+        let scene = device.end_scene().unwrap();
+        assert_eq!(scene[0].state.depth_write,1);
+        assert_eq!(scene[1].state.depth_write,0);
+        assert_eq!(scene[0].state.depth_func,0x0203);
+        assert_eq!(scene[0].state.mag_filter,0x2601);
+        assert_eq!(scene[0].state.min_filter,0x2600);
+        assert!(device.submit(&io,&crt,triangle()).is_err());
+        device.begin_scene().unwrap();
+        device.abort_scene();
+        assert!(device.end_scene().is_err());
+    }
+
+    #[test]
     fn synthetic_triangle_marshalling_checks_abi_and_indices() {
         let mut io = Memory(RefCell::new(vec![0; 256]));
         for (i, (x, y, color)) in [
@@ -400,7 +590,7 @@ mod tests {
 
 #[cfg(feature = "d3d2-gpu-test")]
 mod gpu_test {
-    use super::{TriangleDraw, TriangleTopology};
+    use super::{RenderState, SceneDraw, TriangleDraw, TriangleTopology};
     use std::ffi::{c_char, CStr};
 
     #[repr(C)]
@@ -413,28 +603,6 @@ mod gpu_test {
         uv: [f32; 2],
     }
 
-    // Host-side state only; guest D3D numeric values must be translated.
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct RenderState {
-        depth: i32,
-        depth_write: i32,
-        depth_func: i32,
-        blend: i32,
-        src_blend: i32,
-        dst_blend: i32,
-        filter: i32,
-        cull: i32,
-    }
-    impl RenderState {
-        fn opaque(depth: bool) -> Self {
-            Self { depth: i32::from(depth), depth_write: 1, depth_func: 0x0201,
-                blend: 0, src_blend: 1, dst_blend: 0, filter: 0x2600, cull: 0 }
-        }
-        fn alpha(depth: bool) -> Self {
-            Self { blend: 1, src_blend: 0x0302, dst_blend: 0x0303, ..Self::opaque(depth) }
-        }
-    }
     #[repr(C)]
     struct Draw {
         vertices: *const Vertex,
@@ -580,6 +748,14 @@ mod gpu_test {
         Ok((pixels, message))
     }
 
+    fn render_queued(target: &mut Target, scene: &[SceneDraw]) -> Result<(Vec<u8>, String), String> {
+        let textures: Vec<_> = scene.iter().map(|s| s.texture.as_ref().map(|t| Texture {
+            width: t.width, height: t.height, rgba: &t.rgba
+        })).collect();
+        let draws: Vec<_> = scene.iter().zip(textures.iter()).map(|(s,t)| (&s.draw,t.as_ref(),s.state)).collect();
+        render_states(target,&draws)
+    }
+
     // Explicit synchronous prototype transfer. No guest COM hooks yet.
     pub(super) fn render_surface(
         io: &mut dyn super::GuestIo,
@@ -662,6 +838,23 @@ mod gpu_test {
         assert_eq!(&pixels[(32*64+32)*4..(32*64+32)*4+4], &[0,255,0,255]);
         let (pixels, _) = render(&mut target, &[&triangle], false).unwrap();
         assert_eq!(&pixels[(32*64+32)*4..(32*64+32)*4+4], &[255,255,255,255]);
+    }
+
+    #[test]
+    fn queued_guest_state_reaches_gpu() {
+        use super::{DevicePrototype, SceneDraw, TlVertex};
+        let mut device = DevicePrototype::default();
+        device.set_render_state(7,1).unwrap();
+        device.set_render_state(23,4).unwrap();
+        let triangle = |z,diffuse| TriangleDraw { topology: TriangleTopology::List,
+            vertices: [(8.0,8.0),(56.0,8.0),(32.0,56.0)].into_iter().map(|(x,y)| TlVertex {
+                position: [x,y,z], rhw: 1.0, diffuse, specular: 0, uv: [0.0,0.0]
+            }).collect(), indices: None };
+        let scene = vec![SceneDraw { draw: triangle(0.2,0xffff0000), state: device.state, texture: None },
+            SceneDraw { draw: triangle(0.8,0xff0000ff), state: device.state, texture: None }];
+        let mut target = Target::new(64,64).unwrap();
+        let (pixels,_) = render_queued(&mut target,&scene).unwrap();
+        assert_eq!(&pixels[(32*64+32)*4..(32*64+32)*4+4], &[255,0,0,255]);
     }
 
     #[test]

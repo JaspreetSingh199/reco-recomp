@@ -19,7 +19,7 @@ static GLuint shader(GLenum type, const char *source) {
     return result;
 }
 
-struct gpu_state { int depth, depth_write, depth_func, blend, src_blend, dst_blend, filter, cull; };
+struct gpu_state { int depth, depth_write, depth_func, blend, src_blend, dst_blend, min_filter, mag_filter, cull; };
 struct gpu_draw { const struct gpu_vertex *vertices; size_t count; const uint16_t *indices; size_t index_count; int topology; const uint8_t *texture; int tex_width, tex_height; struct gpu_state state; };
 
 /* A single owner per thread/display is required by this prototype. */
@@ -121,8 +121,8 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     if (draws[i].texture) {
         glActiveTexture(GL_TEXTURE0);
         glGenTextures(1,&texture); glBindTexture(GL_TEXTURE_2D,texture);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,s->filter);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,s->filter);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,s->min_filter);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,s->mag_filter);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,draws[i].tex_width,draws[i].tex_height,0,GL_RGBA,GL_UNSIGNED_BYTE,draws[i].texture);
