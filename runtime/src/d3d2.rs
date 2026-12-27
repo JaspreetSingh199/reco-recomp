@@ -593,6 +593,92 @@ impl GuestAdapter {
     }
 }
 
+/// D3DVIEWPORT2 wire representation (44 bytes, little endian).
+/// Kept independent of viewport object identity and backend state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewportParameters {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub clip: [f32;4],
+    pub min_z: f32,
+    pub max_z: f32,
+}
+impl ViewportParameters {
+    pub fn decode(bytes: &[u8]) -> Result<Self,String> {
+        if bytes.len() != 44 { return Err("invalid viewport record length".into()); }
+        let word = |i: usize| u32::from_le_bytes(bytes[i*4..i*4+4].try_into().unwrap());
+        if word(0) != 44 { return Err("invalid viewport structure size".into()); }
+        let result = Self { x: word(1), y: word(2), width: word(3), height: word(4),
+            clip: [5,6,7,8].map(|i| f32::from_bits(word(i))),
+            min_z: f32::from_bits(word(9)), max_z: f32::from_bits(word(10)) };
+        result.validate()?;
+        Ok(result)
+    }
+    pub fn validate(&self) -> Result<(),String> {
+        if self.width == 0 || self.height == 0 ||
+            self.x.checked_add(self.width).is_none() || self.y.checked_add(self.height).is_none() ||
+            self.clip.iter().any(|v| !v.is_finite()) ||
+            self.clip[2] <= 0.0 || self.clip[3] <= 0.0 ||
+            !self.min_z.is_finite() || !self.max_z.is_finite() ||
+            self.min_z < 0.0 || self.max_z > 1.0 || self.min_z > self.max_z {
+            return Err("invalid viewport parameters".into());
+        }
+        Ok(())
+    }
+    pub fn validate_target(&self,width:u32,height:u32) -> Result<(),String> {
+        self.validate()?;
+        if self.x+self.width > width || self.y+self.height > height {
+            return Err("viewport outside render target".into());
+        }
+        Ok(())
+    }
+    pub fn encode(&self) -> Result<[u8;44],String> {
+        self.validate()?;
+        let words = [44,self.x,self.y,self.width,self.height,self.clip[0].to_bits(),
+            self.clip[1].to_bits(),self.clip[2].to_bits(),self.clip[3].to_bits(),
+            self.min_z.to_bits(),self.max_z.to_bits()];
+        let mut bytes = [0;44];
+        for (dst,word) in bytes.chunks_exact_mut(4).zip(words) { dst.copy_from_slice(&word.to_le_bytes()); }
+        Ok(bytes)
+    }
+    pub fn read(io:&dyn GuestIo,address:u32) -> Result<Self,String> {
+        Self::decode(&read_guest(io,address,1,44)?)
+    }
+}
+
+/// Decode pitched RGB565 or ARGB1555 texture storage. Color keys compare
+/// original packed words, before channel expansion. No guest memory mutation.
+pub fn decode_packed_texture(
+    source:&[u8], width:u32,height:u32,pitch:u32,argb1555:bool,
+    color_key:Option<(u16,u16)>,
+) -> Result<Vec<u8>,String> {
+    if width == 0 || height == 0 || width > 4096 || height > 4096 || pitch < width*2 {
+        return Err("invalid packed texture dimensions".into());
+    }
+    if color_key.is_some_and(|(low,high)| low > high) { return Err("invalid color key range".into()); }
+    let span = u64::from(height-1)*u64::from(pitch)+u64::from(width)*2;
+    if span > source.len() as u64 { return Err("short packed texture storage".into()); }
+    let mut rgba = Vec::with_capacity(width as usize*height as usize*4);
+    let expand5 = |v:u16| ((v<<3)|(v>>2)) as u8;
+    let expand6 = |v:u16| ((v<<2)|(v>>4)) as u8;
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let i = y*pitch as usize+x*2;
+            let p = u16::from_le_bytes([source[i],source[i+1]]);
+            let (r,g,b,mut a) = if argb1555 {
+                (expand5((p>>10)&31),expand5((p>>5)&31),expand5(p&31),if p&0x8000 != 0 {255} else {0})
+            } else {
+                (expand5((p>>11)&31),expand6((p>>5)&63),expand5(p&31),255)
+            };
+            if color_key.is_some_and(|(low,high)| p>=low && p<=high) { a=0; }
+            rgba.extend_from_slice(&[r,g,b,a]);
+        }
+    }
+    Ok(rgba)
+}
+
 fn read_guest(
     io: &dyn GuestIo,
     address: u32,
@@ -819,6 +905,27 @@ mod tests {
         fn allocation_size(&self, _: u32) -> Result<u32, String> {
             Err("unused".into())
         }
+    }
+
+    #[test]
+    fn viewport_wire_roundtrip_and_bounds() {
+        let v = ViewportParameters { x:8,y:4,width:640,height:480,clip:[-1.0,1.0,2.0,2.0],min_z:0.0,max_z:1.0 };
+        assert_eq!(ViewportParameters::decode(&v.encode().unwrap()).unwrap(),v);
+        assert!(v.validate_target(648,484).is_ok());
+        assert!(v.validate_target(640,480).is_err());
+        assert!(ViewportParameters { min_z:f32::NAN,..v }.encode().is_err());
+        assert!(ViewportParameters { x:u32::MAX,..v }.encode().is_err());
+    }
+
+    #[test]
+    fn packed_texture_pitch_alpha_and_key() {
+        let bytes = [0,0xf8,0xe0,7,0xaa,0xaa,0x1f,0,0xff,0xff];
+        assert_eq!(decode_packed_texture(&bytes,2,2,6,false,Some((0x07e0,0x07e0))).unwrap(),
+            vec![255,0,0,255,0,255,0,0,0,0,255,255,255,255,255,255]);
+        assert_eq!(decode_packed_texture(&[0,0x7c,0,0xfc],2,1,4,true,None).unwrap(),
+            vec![255,0,0,0,255,0,0,255]);
+        assert!(decode_packed_texture(&bytes[..9],2,2,6,false,None).is_err());
+        assert!(decode_packed_texture(&bytes,2,2,6,false,Some((2,1))).is_err());
     }
 
     #[test]
