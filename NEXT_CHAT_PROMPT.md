@@ -3218,3 +3218,6 @@ Staging native_memory regression passed (1/1). Added Linux i686 LiveMemory Guest
 
 
 User verified both native_memory tests on i686 Linux. Added real registry InterlockedIncrement provider integration regression against LiveMemory, pending validation; synthetic frame, not trampoline integration or concurrent atomicity proof. Future x86-64 host/worker separation and eventual recompilation are architectural goals only, not current scope. Keep reusable components pointer-width independent where practical. Preserve launcher and renderer/interpreter. Legitimate user-supplied game only, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
+
+
+Verified 3/3 i686 native_memory tests including existing InterlockedIncrement provider. Added test-only generated stdcall thunk -> Rust extern C dispatcher -> existing registry -> live heap, 100 calls. Trusted synthetic frame only, no production binding, PE/stack/TEB integration or callback/thread support. Local validation pending. Preserve launcher, renderer, interpreter fallback; x64 future only. Game preservation, legitimate user-supplied installed game, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
