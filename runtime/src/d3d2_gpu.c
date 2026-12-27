@@ -97,7 +97,7 @@ done:
 }
 int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, size_t draw_count,
                             int clip_x, int clip_y, int clip_width, int clip_height,
-                            uint32_t clear_color, uint8_t *rgba, char *error, size_t error_size) {
+                            uint32_t clear_color, float clear_depth, uint8_t *rgba, char *error, size_t error_size) {
     if (!eglMakeCurrent(t->display,t->surface,t->surface,t->context)) {
         snprintf(error,error_size,"EGL make current failed (%#x)",eglGetError()); return 0;
     }
@@ -110,9 +110,10 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     glUseProgram(program); glUniform2f(glGetUniformLocation(program,"size"),(float)width,(float)height);
     glViewport(0,0,width,height); glDepthMask(GL_TRUE); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
     glDisable(GL_SCISSOR_TEST);
-    glClearColor(((clear_color>>16)&255)/255.0f,((clear_color>>8)&255)/255.0f,(clear_color&255)/255.0f,((clear_color>>24)&255)/255.0f); glClearDepthf(1.0f); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glClearColor(((clear_color>>16)&255)/255.0f,((clear_color>>8)&255)/255.0f,(clear_color&255)/255.0f,((clear_color>>24)&255)/255.0f); glClearDepthf(clear_depth); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glEnable(GL_SCISSOR_TEST);
     glScissor(clip_x,height-clip_y-clip_height,clip_width,clip_height);
+    const char *diagnostic = getenv("RECOIL_D3D2_DIAGNOSTIC");
     for (size_t i = 0; i < draw_count; ++i) {
     const struct gpu_vertex *vertices = draws[i].vertices;
     size_t count = draws[i].count, index_count = draws[i].index_count;
@@ -155,6 +156,17 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,s->address_v);
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,draws[i].tex_width,draws[i].tex_height,0,GL_RGBA,GL_UNSIGNED_BYTE,draws[i].texture);
         glUniform1i(glGetUniformLocation(program,"tex"),0);
+    }
+    /* Explicit diagnostic only: isolate fragment rejection without changing defaults. */
+    if (diagnostic && (!strcmp(diagnostic,"depth") || !strcmp(diagnostic,"all"))) glDisable(GL_DEPTH_TEST);
+    if (diagnostic && (!strcmp(diagnostic,"cull") || !strcmp(diagnostic,"all"))) glDisable(GL_CULL_FACE);
+    if (diagnostic && (!strcmp(diagnostic,"all"))) {
+        glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND);
+        glUniform1i(glGetUniformLocation(program,"alpha_test"),0);
+        glUniform1i(glGetUniformLocation(program,"color_key"),0);
+        glUniform1i(glGetUniformLocation(program,"fog"),0);
+        glUniform1i(glGetUniformLocation(program,"textured"),0);
+        glDisableVertexAttribArray(1); glVertexAttrib4f(1,1,0,1,1);
     }
     if (indices) glDrawElements((GLenum)topology,(GLsizei)index_count,GL_UNSIGNED_SHORT,indices);
     else glDrawArrays((GLenum)topology,0,(GLsizei)count);
