@@ -111,7 +111,13 @@ for name in (set --names --export | string match 'RECOIL_*')
 end
 set -l renderer_env
 if test -n "$hardware"
-    set renderer_env RECOIL_D3D2=1 RECOIL_DDRAW_TRACE=1
+    set renderer_env RECOIL_D3D2=1 RECOIL_PRESENT_TRACE=1
+end
+if set -q RECOIL_DDRAW_TRACE
+    set -a renderer_env RECOIL_DDRAW_TRACE=1
+end
+if set -q RECOIL_DDRAW_METHOD_TRACE
+    set -a renderer_env RECOIL_DDRAW_METHOD_TRACE=1
 end
 env $clean_env $renderer_env RECOIL_RUNTIME_FS="$state/guest-fs" RUST_BACKTRACE=1 "$binary" play "$files[1]" $fullscreen \
     --module "mfc42.dll=$files[2]" --module "msvcrt.dll=$files[3]" >>"$logfile" 2>&1
