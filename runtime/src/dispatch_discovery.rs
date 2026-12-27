@@ -530,6 +530,8 @@ pub struct DdrawState {
     overlay_positions: BTreeMap<u32, (i32, i32)>,
     surface_dcs: BTreeMap<u32, DdrawSurfaceDc>,
     surface_page_locks: BTreeMap<u32, u32>,
+    d3d_surface_pins: BTreeSet<u32>,
+    deferred_surface_destruction: BTreeSet<u32>,
 }
 
 impl Default for DdrawState {
@@ -551,6 +553,8 @@ impl Default for DdrawState {
             overlay_positions: BTreeMap::new(),
             surface_dcs: BTreeMap::new(),
             surface_page_locks: BTreeMap::new(),
+            d3d_surface_pins: BTreeSet::new(),
+            deferred_surface_destruction: BTreeSet::new(),
         }
     }
 }
@@ -3001,11 +3005,51 @@ fn ddraw_surface_release_interface(
     Ok(next)
 }
 
+/// Internal lifetime pin, deliberately separate from guest COM counts.
+#[cfg(feature = "d3d2-prototype")]
+pub(crate) fn ddraw_pin_d3d_surface(crt:&mut CrtState,handle:u32)->Result<u32,DispatchError> {
+    let base=ddraw_surface_base(crt,handle)
+        .ok_or_else(||DispatchError::GuestIo("unknown D3D backing surface".into()))?;
+    if !crt.ddraw.d3d_surface_pins.insert(base) {
+        return Err(DispatchError::GuestIo("duplicate D3D surface pin".into()));
+    }
+    Ok(base)
+}
+
+#[cfg(feature = "d3d2-prototype")]
+pub(crate) fn ddraw_unpin_d3d_surface(crt:&mut CrtState,io:&mut dyn GuestIo,base:u32)->Result<(),DispatchError> {
+    if !crt.ddraw.d3d_surface_pins.remove(&base) {
+        return Err(DispatchError::GuestIo("unknown D3D surface pin".into()));
+    }
+    if crt.ddraw.deferred_surface_destruction.contains(&base) {
+        // Owner destruction follows existing semantics; a final interface
+        // release may instead have been followed by a new AddRef.
+        let owner_alive=crt.ddraw.surface_owners.contains_key(&base);
+        let mut active=false;
+        if owner_alive {
+            for (&handle,info) in &crt.ddraw.surface_interfaces {
+                if info.base==base && io.read_u32(handle+4).map_err(DispatchError::GuestIo)?!=0 {
+                    active=true;
+                    break;
+                }
+            }
+        }
+        if !active { ddraw_destroy_surface_object(crt,io,base)?; }
+        else { crt.ddraw.deferred_surface_destruction.remove(&base); }
+    }
+    Ok(())
+}
+
 fn ddraw_destroy_surface_object(
     crt: &mut CrtState,
     io: &mut dyn GuestIo,
     base: u32,
 ) -> Result<(), DispatchError> {
+    if crt.ddraw.d3d_surface_pins.contains(&base) {
+        crt.ddraw.deferred_surface_destruction.insert(base);
+        return Ok(());
+    }
+    crt.ddraw.deferred_surface_destruction.remove(&base);
     let handles: Vec<u32> = crt
         .ddraw
         .surface_interfaces
@@ -3614,6 +3658,9 @@ fn ddraw_release_owned_surfaces(
     for surface in surfaces {
         if crt.ddraw.surfaces.contains_key(&surface) {
             ddraw_destroy_surface_object(crt, io, surface)?;
+            if crt.ddraw.d3d_surface_pins.contains(&surface) {
+                crt.ddraw.surface_owners.remove(&surface);
+            }
         }
     }
     Ok(())

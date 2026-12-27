@@ -2930,3 +2930,8 @@ Inspected Wine d3dcaps.h and ddraw.h for D3DDEVICEDESC field order, nested sizes
 ## Surface pin reconciliation foundation after 25b7b20
 
 Added registry required_surfaces snapshot covering device targets, registered texture handles and texture objects, deduplicated by backing surface. Added detached SurfacePins reconciliation plan with explicit acquisition/release acknowledgment and duplicate/unknown pin rejection. Fixture checks shared dependency lifetime and pending operations. This is not actual DirectDraw retention: live dispatch must canonicalize surface identities, acquire before publication/destruction, handle failures and release through existing ownership logic. No CPU routing or hardware enumeration enabled. Small Codex compile/test/repair batches remain agreed; no retail assets added, preserve legitimate installed media and licensing.
+
+
+## DirectDraw destruction guard after e72c7c7
+
+Added internal canonical surface pins and deferred destruction to discovery DirectDraw state. Existing destruction entry point defers pinned surfaces; owner teardown removes owner association for deferred surfaces. Feature-gated pin/unpin helpers preserve guest interface reference counts, and unpin checks for revived interface references when owner remains. This is live dispatch infrastructure only: adapter reconciliation not yet wired, no pins acquired by retail. Error rollback on unpin read failure and ownerless surface edge cases need targeted tests/review. No compile/test performed. User wants collaborative testing; validate small batches before activation. No retail assets or CI.
