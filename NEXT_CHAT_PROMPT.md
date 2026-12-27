@@ -3239,3 +3239,6 @@ User verified native-map of all three actual images (00400000,5f400000,78000000)
 
 
 Verified 8/8 i686 native_memory tests. Added owned RX thunk arena (RW staging, RX seal, INT3 padding) and synthetic mapped x86 code calling a patched IAT slot into generated stdcall thunk and host dispatcher 100 times. Pending local validation. Synthetic dispatcher only; next connect checked generic provider context and actual PE import metadata, stack and TEB. No retail execution. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
+
+
+Verified 9/9 i686 native_memory tests. Added NativeDispatch::install connecting approved registry identity, emitted thunk, RX arena and protected IAT patch, rolling back binding ID on error (failed arena retained until context drop). Regression checks install, duplicate rejection and checked invocation separately; dummy dispatcher address is never executed. Real callback, stack/TEB and retail metadata integration pending. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game only, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
