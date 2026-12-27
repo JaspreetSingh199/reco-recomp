@@ -1473,6 +1473,8 @@ struct Cpu {
     native_blocks: Option<Box<native_block::Cache>>,
     #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
     executable_page: Option<crate::image::CodeStamp>,
+    #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+    operand_cache: Option<Box<[Option<CachedOperand>; 1024]>>,
     pub state: CpuState,
     pending_guest_fault: Option<GuestFault>,
     pending_task_debug_trap: bool,
@@ -1584,6 +1586,8 @@ impl Cpu {
             native_blocks: None,
             #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
             executable_page: None,
+            #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+            operand_cache: None,
             pending_callbacks: Vec::new(),
             fpu: FpuState::default(),
             cs_base: 0,
@@ -5566,6 +5570,44 @@ impl Cpu {
         start: u32,
         address_override: bool,
     ) -> Result<DecodedRm, String> {
+        #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+        if !address_override
+            && self.cr0 & (1 << 31) == 0
+            && self.state.eflags & (1 << 17) == 0
+            && self.cs.valid
+            && self.cs.descriptor.present()
+            && self.cs.descriptor.executable()
+            && self.cs.descriptor.default_32_bit()
+            && self.cs.descriptor.base == 0
+            && self.memory.stack_regions.is_empty()
+        {
+            if let Some(stamp) = self.executable_page {
+                let index = ((start ^ (start >> 12)) as usize) & 1023;
+                let cached = self.operand_cache.as_ref().and_then(|cache| cache[index]);
+                if let Some(entry) = cached {
+                    if entry.start == start
+                        && entry.stamp == stamp
+                        && mapped.code_stamp_current(stamp)
+                        && start.checked_add(entry.consumed - 1).is_some_and(|last| {
+                            last <= self.cs.descriptor.effective_limit
+                        })
+                        && self.instruction_start.is_none_or(|ip| {
+                            start.wrapping_sub(ip) <= 15 - entry.consumed
+                        })
+                    {
+                        let rm = entry.modrm & 7;
+                        return Ok(DecodedRm {
+                            reg_field: (entry.modrm >> 3) & 7,
+                            is_reg: false,
+                            rm_reg: rm,
+                            offset: self.read_reg32(rm).wrapping_add(entry.displacement),
+                            consumed: entry.consumed,
+                            default_ss: rm == 5,
+                        });
+                    }
+                }
+            }
+        }
         let mut cursor = start;
         let modrm = self.fetch_u8(mapped, cursor)?;
         cursor = self.advance_code_offset(cursor, 1)?;
@@ -5702,6 +5744,31 @@ impl Cpu {
                 _ => unreachable!(),
             }
         }
+        #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+        if !address_override && matches!(mode, 1 | 2) && rm != 4
+            && self.cr0 & (1 << 31) == 0
+            && self.state.eflags & (1 << 17) == 0
+            && self.cs.valid && self.cs.descriptor.present()
+            && self.cs.descriptor.executable()
+            && self.cs.descriptor.default_32_bit() && self.cs.descriptor.base == 0
+            && self.memory.stack_regions.is_empty()
+        {
+            if let Some(stamp) = self.executable_page {
+                let consumed = cursor.wrapping_sub(start);
+                if mapped.stamped_code(stamp, start, consumed as usize).is_some() {
+                    let index = ((start ^ (start >> 12)) as usize) & 1023;
+                    let entry = CachedOperand {
+                        start,
+                        stamp,
+                        modrm,
+                        displacement: offset.wrapping_sub(self.read_reg32(rm)),
+                        consumed,
+                    };
+                    self.operand_cache.get_or_insert_with(|| Box::new([None; 1024]))[index] =
+                        Some(entry);
+                }
+            }
+        }
         Ok(DecodedRm {
             reg_field,
             is_reg: false,
@@ -5810,6 +5877,16 @@ impl Cpu {
             self.write_mem(mapped, ea, 1, u32::from(value))
         }
     }
+}
+
+#[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+#[derive(Clone, Copy)]
+struct CachedOperand {
+    start: u32,
+    stamp: crate::image::CodeStamp,
+    modrm: u8,
+    displacement: u32,
+    consumed: u32,
 }
 
 struct DecodedRm {
