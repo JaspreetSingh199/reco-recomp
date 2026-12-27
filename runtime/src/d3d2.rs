@@ -569,6 +569,8 @@ pub struct GuestAdapter {
     pointers: std::collections::BTreeMap<u32,u32>,
     reverse: std::collections::BTreeMap<u32,u32>,
     bases: [u32;4],
+    allocations: std::collections::BTreeMap<u32,(u32,u32)>,
+    retirement_failures: u64,
 }
 impl ObjectKind {
     fn ordinal(self) -> usize {
@@ -590,7 +592,7 @@ impl GuestAdapter {
                 }
             }
         }
-        Ok(Self { registry: Default::default(), pointers: Default::default(), reverse: Default::default(), bases })
+        Ok(Self { registry: Default::default(), pointers: Default::default(), reverse: Default::default(), bases, allocations: Default::default(), retirement_failures:0 })
     }
     pub fn decode_provider(&self, address: u32) -> Option<(ObjectKind,usize,u32)> {
         for kind in [ObjectKind::Direct3D,ObjectKind::Device,ObjectKind::Texture,ObjectKind::Viewport] {
@@ -605,7 +607,7 @@ impl GuestAdapter {
     }
     /// Publish one stable guest pointer for an existing logical object.
     /// Failed publication attempts release newly allocated blocks where safe.
-    /// Successful publication still needs runtime lifetime integration.
+    /// Successful publication records owned object and vtable allocations.
     pub fn publish(&mut self, io: &mut dyn GuestIo, id: u32) -> Result<u32,String> {
         let kind = self.registry.kind(id)?;
         if let Some(&ptr) = self.reverse.get(&id) { return Ok(ptr); }
@@ -630,6 +632,7 @@ impl GuestAdapter {
         }
         self.pointers.insert(ptr,id);
         self.reverse.insert(id,ptr);
+        self.allocations.insert(id,(ptr,vtable));
         Ok(ptr)
     }
     pub fn resolve(&self, ptr: u32, kind: ObjectKind) -> Result<u32,String> {
@@ -637,15 +640,30 @@ impl GuestAdapter {
         self.registry.require_kind(id,kind)?;
         Ok(id)
     }
-    fn prune(&mut self) {
+    /// Remove stale identities before releasing guest storage. A failed
+    /// allocator free is counted, not retried against potentially reused memory.
+    pub fn prune(&mut self,io:&mut dyn GuestIo) {
         self.pointers.retain(|_,id| self.registry.objects.contains_key(id));
         self.reverse.retain(|id,_| self.registry.objects.contains_key(id));
+        let dead:Vec<u32> = self.allocations.keys().copied()
+            .filter(|id| !self.registry.objects.contains_key(id)).collect();
+        for id in dead {
+            if let Some((ptr,vtable))=self.allocations.remove(&id) {
+                for address in [ptr,vtable] {
+                    if io.free(address).is_err() {
+                        self.retirement_failures=self.retirement_failures.saturating_add(1);
+                    }
+                }
+            }
+        }
     }
+    pub fn retirement_failures(&self)->u64 { self.retirement_failures }
+    pub fn published_objects(&self)->usize { self.allocations.len() }
     fn output_new(&mut self, io: &mut dyn GuestIo, id: u32, output: u32) -> Result<u32,String> {
         let result = self.publish(io,id).and_then(|ptr| io.write_u32(output,ptr));
         if let Err(e) = result {
             self.registry.release(id)?;
-            self.prune();
+            self.prune(io);
             return Err(e);
         }
         Ok(0)
@@ -676,7 +694,7 @@ impl GuestAdapter {
                 Ok(0)
             }
             1 => self.registry.add_ref(id),
-            2 => { let refs = self.registry.release(id)?; self.prune(); Ok(refs) }
+            2 => { let refs = self.registry.release(id)?; self.prune(io); Ok(refs) }
             16 if kind == ObjectKind::Viewport => {
                 if args[1] == 0 { return Ok(0x80004003); }
                 if io.read_u32(args[1])? != 44 { return Ok(0x80070057); }
@@ -719,7 +737,7 @@ impl GuestAdapter {
                     7 => self.registry.detach_viewport(id,viewport)?,
                     _ => self.registry.set_current_viewport(id,viewport)?,
                 }
-                self.prune();
+                self.prune(io);
                 Ok(0)
             }
             8 if kind == ObjectKind::Device => {
@@ -1276,6 +1294,30 @@ mod tests {
         fn allocation_size(&self, _: u32) -> Result<u32, String> {
             Err("unused".into())
         }
+    }
+
+    #[test]
+    fn retirement_removes_cascaded_identities_even_if_free_fails() {
+        let mut adapter=GuestAdapter::new([0x1000,0x2000,0x3000,0x4000]).unwrap();
+        let root=adapter.registry.create_root().unwrap();
+        let viewport=adapter.registry.create_viewport(root).unwrap();
+        for (id,ptr,table) in [(root,16,32),(viewport,64,80)] {
+            adapter.pointers.insert(ptr,id);
+            adapter.reverse.insert(id,ptr);
+            adapter.allocations.insert(id,(ptr,table));
+        }
+        let mut io=Memory::default();
+        adapter.registry.release(root).unwrap();
+        adapter.prune(&mut io);
+        assert_eq!(adapter.published_objects(),2);
+        adapter.registry.release(viewport).unwrap();
+        adapter.prune(&mut io);
+        assert_eq!(adapter.published_objects(),0);
+        assert_eq!(adapter.retirement_failures(),4);
+        assert!(adapter.resolve(16,ObjectKind::Direct3D).is_err());
+        assert!(adapter.resolve(64,ObjectKind::Viewport).is_err());
+        adapter.prune(&mut io);
+        assert_eq!(adapter.retirement_failures(),4);
     }
 
     #[test]
