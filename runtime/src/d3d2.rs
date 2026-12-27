@@ -25,6 +25,9 @@ pub struct TlVertex {
 
 #[derive(Debug, PartialEq)]
 pub enum TriangleTopology {
+    Points,
+    Lines,
+    LineStrip,
     List,
     Strip,
     Fan,
@@ -141,7 +144,7 @@ impl SubmissionStats {
         for item in scene {
             let draw=&item.draw;
             let n=draw.indices.as_ref().map_or(draw.vertices.len(),Vec::len) as u64;
-            let triangles=match draw.topology { TriangleTopology::List=>n/3,_=>n.saturating_sub(2) };
+            let triangles=match draw.topology { TriangleTopology::List=>n/3,TriangleTopology::Points|TriangleTopology::Lines|TriangleTopology::LineStrip=>0,_=>n.saturating_sub(2) };
             self.draws=self.draws.saturating_add(1);
             self.vertices=self.vertices.saturating_add(draw.vertices.len() as u64);
             self.triangles=self.triangles.saturating_add(triangles);
@@ -247,7 +250,7 @@ impl DevicePrototype {
         if scene.len() >= MAX_SCENE_DRAWS { return Err("scene draw limit".into()); }
         let count = draw.indices.as_ref().map_or(draw.vertices.len(), Vec::len);
         if draw.vertices.len() > MAX_VERTICES as usize || count > MAX_VERTICES as usize
-            || match draw.topology { TriangleTopology::List => count < 3 || count % 3 != 0, _ => count < 3 }
+            || match draw.topology { TriangleTopology::Points=>count==0, TriangleTopology::Lines=>count<2 || count%2!=0, TriangleTopology::LineStrip=>count<2, TriangleTopology::List => count < 3 || count % 3 != 0, _ => count < 3 }
             || draw.indices.as_ref().is_some_and(|v| v.iter().any(|&i| usize::from(i) >= draw.vertices.len()))
             || draw.vertices.iter().any(|v| !v.rhw.is_finite() || v.rhw <= 0.0 || !v.rhw.recip().is_finite()
                 || v.position.iter().chain(v.uv.iter()).any(|x| !x.is_finite()))
@@ -1374,6 +1377,9 @@ pub fn read_triangle_draw(
         return Err(format!("unsupported Direct3D2 vertex type {vertex_type}"));
     }
     let topology = match primitive {
+        1 => TriangleTopology::Points,
+        2 => TriangleTopology::Lines,
+        3 => TriangleTopology::LineStrip,
         D3DPT_TRIANGLELIST => TriangleTopology::List,
         D3DPT_TRIANGLESTRIP => TriangleTopology::Strip,
         D3DPT_TRIANGLEFAN => TriangleTopology::Fan,
@@ -2201,6 +2207,9 @@ mod gpu_test {
             .as_ref()
             .map_or((std::ptr::null(), 0), |v| (v.as_ptr(), v.len()));
         let topology = match draw.topology {
+            TriangleTopology::Points => 0,
+            TriangleTopology::Lines => 1,
+            TriangleTopology::LineStrip => 3,
             TriangleTopology::List => 4,
             TriangleTopology::Strip => 5,
             TriangleTopology::Fan => 6,
@@ -2452,6 +2461,17 @@ fn retail_background_abi_and_disabled_specular() {
 }
 
 fn flat_shaded(draw: TriangleDraw) -> Result<TriangleDraw,String> {
+    if matches!(draw.topology,TriangleTopology::Points) {return Ok(draw);}
+    if matches!(draw.topology,TriangleTopology::Lines|TriangleTopology::LineStrip) {
+        let count=draw.indices.as_ref().map_or(draw.vertices.len(),Vec::len);
+        let strip=matches!(draw.topology,TriangleTopology::LineStrip);
+        let segments=if strip {count.saturating_sub(1)} else {count/2};
+        if segments*2>MAX_VERTICES as usize {return Err("flat line vertex limit".into());}
+        let vertex=|i:usize| &draw.vertices[draw.indices.as_ref().map_or(i,|v|usize::from(v[i]))];
+        let mut vertices=Vec::with_capacity(segments*2);
+        for i in 0..segments {let j=if strip {i} else {i*2}; let a=vertex(j);let b=vertex(j+1);for v in [a,b] {vertices.push(TlVertex {position:v.position,rhw:v.rhw,diffuse:a.diffuse,specular:v.specular,uv:v.uv});}}
+        return Ok(TriangleDraw {topology:TriangleTopology::Lines,vertices,indices:None});
+    }
     let count=draw.indices.as_ref().map_or(draw.vertices.len(),Vec::len);
     let triangles=match draw.topology { TriangleTopology::List=>count/3,_=>count.saturating_sub(2) };
     if triangles*3>MAX_VERTICES as usize { return Err("flat shaded draw exceeds vertex limit".into()); }
@@ -2463,6 +2483,7 @@ fn flat_shaded(draw: TriangleDraw) -> Result<TriangleDraw,String> {
             TriangleTopology::Strip if i%2==1=>[i+1,i,i+2],
             TriangleTopology::Strip=>[i,i+1,i+2],
             TriangleTopology::Fan=>[0,i+1,i+2],
+            _=>unreachable!(),
         };
         let first=vertex(match draw.topology { TriangleTopology::Strip=>i,_=>ids[0] });
         for j in ids {
@@ -2518,4 +2539,10 @@ fn neutral_legacy_states_and_dither_roundtrip() {
         assert!(d.set_render_state(k,v^1).is_err());
     }
     d.set_render_state(26,1).unwrap(); assert_eq!(d.get_render_state(26).unwrap(),1);
+}
+
+#[test]
+fn flat_points_preserve_single_vertex() {
+    let draw=TriangleDraw {topology:TriangleTopology::Points,vertices:vec![TlVertex {position:[1.,2.,0.5],rhw:1.,diffuse:0xff123456,specular:0,uv:[0.,0.]}],indices:None};
+    let out=flat_shaded(draw).unwrap();assert_eq!(out.vertices.len(),1);assert_eq!(out.vertices[0].diffuse,0xff123456);
 }
