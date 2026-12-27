@@ -80,9 +80,17 @@ mod tests {
     pub(crate) struct LiveMemory {
         regions:BTreeMap<u32,(usize,u32)>,
         images:BTreeMap<u32,(usize,Vec<u8>)>,
+        provider_pointers:BTreeMap<u32,u32>,
     }
     impl LiveMemory {
         // Resize a live allocation without changing its address, within reserved pages.
+        pub(crate) fn register_provider_pointer(&mut self, provider:u32, address:u32)->Result<(),String>{
+            if !self.is_executable(address) || self.provider_pointers.contains_key(&provider){
+                return Err("invalid or duplicate native provider pointer".into());
+            }
+            self.provider_pointers.insert(provider,address);
+            Ok(())
+        }
         pub(crate) fn is_executable(&self, address: u32) -> bool {
             self.images.range(..=address).next_back().is_some_and(|(&base,(len,pages))|{
                 let offset=(address-base) as usize;
@@ -189,6 +197,10 @@ mod tests {
             Ok(u32::from_le_bytes(self.read_bytes(a,4)?.try_into().unwrap()))
         }
         fn write_u32(&mut self,a:u32,v:u32)->Result<(),String>{self.write_bytes(a,&v.to_le_bytes())}
+        fn write_provider_pointer(&mut self,a:u32,provider:u32)->Result<(),String>{
+            let target=self.provider_pointers.get(&provider).copied().ok_or("native COM provider thunk missing")?;
+            self.write_u32(a,target)
+        }
         fn read_bytes(&self,a:u32,n:usize)->Result<Vec<u8>,String>{
             self.check(a,n,false)?;
             let mut out=vec![0;n];
@@ -586,7 +598,49 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::UserSetFocus
             | crate::dispatch::InternalProvider::UserSetForegroundWindow
             | crate::dispatch::InternalProvider::UserCallNextHookEx
+            | crate::dispatch::InternalProvider::DdrawCreate
+            | crate::dispatch::InternalProvider::DdrawEnumerateA
+            | crate::dispatch::InternalProvider::DdrawMethod(_)
+            | crate::dispatch::InternalProvider::DdrawSurfaceMethod(_)
+            | crate::dispatch::InternalProvider::DdrawPaletteMethod(_)
+            | crate::dispatch::InternalProvider::DdrawClipperMethod(_)
+            | crate::dispatch::InternalProvider::DinputCreateA
+            | crate::dispatch::InternalProvider::DinputInterfaceMethod(_)
+            | crate::dispatch::InternalProvider::DinputDeviceMethod(_)
         ))
+    }
+    // Publish one RX arena for COM methods. IDs are separate from IAT bindings;
+    // registry identities remain synthetic only inside the Rust dispatcher.
+    pub(crate) fn prepare_com_thunks(&mut self)->Result<(),String>{
+        use crate::dispatch::*;
+        let families:[(usize,fn(usize)->u32);7]=[
+            (DDRAW_METHOD_COUNT,ddraw_method_provider_address),
+            (DDRAW_METHOD_COUNT,ddraw2_method_provider_address),
+            (DDRAW_SURFACE_METHOD_COUNT,ddraw_surface_method_provider_address),
+            (DDRAW_PALETTE_METHOD_COUNT,ddraw_palette_method_provider_address),
+            (DDRAW_CLIPPER_METHOD_COUNT,ddraw_clipper_method_provider_address),
+            (DINPUT_INTERFACE_METHOD_COUNT,dinput_interface_method_provider_address),
+            (DINPUT_DEVICE_METHOD_COUNT,dinput_device_method_provider_address),
+        ];
+        let mut code=Vec::new();
+        let mut offsets=Vec::new();
+        for (count,address) in families{
+            for index in 0..count{
+                let provider=address(index);
+                let (_,identity)=self.registry.resolve_by_target(GuestFunctionAddress(provider))
+                    .map_err(|e|format!("COM provider lookup: {e:?}"))?;
+                let id=0x8000_0000u32+offsets.len() as u32;
+                let thunk=self.bind(id,identity,bridge_address())?;
+                while code.len()%16!=0{code.push(0xcc);}
+                offsets.push((provider,code.len() as u32));
+                code.extend_from_slice(&thunk);
+            }
+        }
+        let base=self.memory.map_thunks(&code)?;
+        for (provider,offset) in offsets{
+            self.memory.register_provider_pointer(provider,base.checked_add(offset).ok_or("COM thunk address overflow")?)?;
+        }
+        Ok(())
     }
     pub(crate) fn install(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32,slot:u32)->Result<u32,String>{
         let code=self.bind(id,identity,dispatcher)?;
@@ -675,6 +729,15 @@ impl NativeDispatch {
         }
         // Bootstrap only: existing virtual-region bookkeeping uses RW backing.
         // Reject unsupported page protections rather than pretending to enforce them.
+        // D3D2 prototype has its own vtable publication scheme, not yet translated.
+        // Do not expose a synthetic D3D2 object from a native DirectDraw query.
+        #[cfg(feature="d3d2-prototype")]
+        if matches!(r.implementation,crate::dispatch::InternalProvider::DdrawMethod(0))
+            && frame.arguments[1]!=0 && frame.arguments[2]!=0
+            && self.memory.read_bytes(frame.arguments[1],16)?.as_slice()==crate::d3d2::IID_D3D2.as_slice(){
+            self.memory.write_u32(frame.arguments[2],0)?;
+            return Ok(NativeBoundaryResult::Value(0x80004002));
+        }
         let outcome=if r.implementation==crate::dispatch::InternalProvider::KernelRaiseException {
             let record=self.exception_record(frame.arguments[0],frame.arguments[1],frame.return_address,frame.arguments[2],frame.arguments[3])?;
             eprintln!("NATIVE_EXCEPTION record={:08x?} esp={:08x} ecx={:08x}",record,stack,ecx);
@@ -939,7 +1002,7 @@ impl NativeDispatch {
                 Ok(NativeBoundaryResult::Value(0))
             },
             Ok(ProviderReturn::GuestCallSequence{calls,final_eax}) if matches!(r.implementation,
-                crate::dispatch::InternalProvider::UserSendMessageA | crate::dispatch::InternalProvider::UserDispatchMessageA
+                crate::dispatch::InternalProvider::UserSendMessageA | crate::dispatch::InternalProvider::UserDispatchMessageA | crate::dispatch::InternalProvider::DdrawEnumerateA
             )=>Ok(NativeBoundaryResult::Calls(calls,final_eax)),
             Ok(ProviderReturn::WindowCreation(window))=>Ok(NativeBoundaryResult::Window(window)),
             Ok(_)=>Err("native callback or thread action unsupported".into()),
@@ -2116,4 +2179,65 @@ fn native_memory_message_queue_without_synthetic_input(){
     assert_eq!(d.memory.read_u32(msg+4).unwrap(),0x12);
     assert_eq!(d.memory.read_u32(msg+8).unwrap(),7);
     assert!(d.crt.message_queue.is_empty());
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_com_vtables_are_executable_and_dispatch(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_ddraw(&mut registry).unwrap();
+    register_bootstrap_user32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    d.prepare_com_thunks().unwrap();
+    d.bind(1,ImportIdentity::new("ddraw.dll",ImportSymbol::Name("DirectDrawCreate".into())),bridge_address()).unwrap();
+    d.bind(2,ImportIdentity::new("dinput.dll",ImportSymbol::Name("DirectInputCreateA".into())),bridge_address()).unwrap();
+    let out=d.memory.allocate(4).unwrap();
+    let f=d.memory.allocate(32).unwrap();
+    let stack=d.memory.allocate(1024*1024).unwrap()+1024*1024;
+    d.memory.write_u32(f,1).unwrap();
+    fn call(d:&mut NativeDispatch,f:u32,id:u32,args:&[u32])->u32{
+        for (i,&v) in args.iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
+        d.invoke(id,f,0).unwrap()
+    }
+    fn method(d:&mut NativeDispatch,stack:u32,object:u32,index:u32,args:&[u32])->u32{
+        let table=d.memory.read_u32(object).unwrap();
+        let target=d.memory.read_u32(table+4*index).unwrap();
+        assert!(d.memory.is_executable(target));
+        let mut code=Vec::new();
+        for arg in args.iter().rev().copied().chain(std::iter::once(object)){
+            code.push(0x68);
+            code.extend_from_slice(&arg.to_le_bytes());
+        }
+        code.push(0xb8);
+        code.extend_from_slice(&target.to_le_bytes());
+        code.extend_from_slice(&[0xff,0xd0,0xc3]);
+        let wrapper=d.memory.map_thunks(&code).unwrap();
+        unsafe{bridge::run(d,wrapper,stack)}.unwrap()
+    }
+    assert_eq!(call(&mut d,f,1,&[0,out,0]),0);
+    let draw=d.memory.read_u32(out).unwrap();
+    let table=d.memory.read_u32(draw).unwrap();
+    for i in 0..DDRAW_METHOD_COUNT{
+        let target=d.memory.read_u32(table+i as u32*4).unwrap();
+        assert_ne!(target,ddraw_method_provider_address(i));
+        assert!(d.memory.is_executable(target));
+    }
+    assert_eq!(method(&mut d,stack,draw,1,&[]),2);
+    let iid=d.memory.allocate(16).unwrap();
+    d.memory.write_bytes(iid,&[0xe0,0xf3,0xa6,0xb3,0x43,0x2b,0xcf,0x11,0xa2,0xde,0,0xaa,0,0xb9,0x33,0x56]).unwrap();
+    assert_eq!(method(&mut d,stack,draw,0,&[iid,out]),0);
+    let draw2=d.memory.read_u32(out).unwrap();
+    assert_ne!(draw2,draw);
+    assert_eq!(method(&mut d,stack,draw2,2,&[]),0);
+    assert_eq!(method(&mut d,stack,draw,2,&[]),1);
+    assert_eq!(method(&mut d,stack,draw,2,&[]),0);
+    assert!(d.memory.read_u32(draw).is_err());
+    assert_eq!(call(&mut d,f,2,&[0,0x500,out,0]),0);
+    let input=d.memory.read_u32(out).unwrap();
+    assert_eq!(method(&mut d,stack,input,1,&[]),2);
+    assert_eq!(method(&mut d,stack,input,2,&[]),1);
+    assert_eq!(method(&mut d,stack,input,2,&[]),0);
+    assert!(d.memory.read_u32(input).is_err());
 }
