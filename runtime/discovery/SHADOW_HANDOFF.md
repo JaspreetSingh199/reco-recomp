@@ -2465,3 +2465,8 @@ User reported final paging batch 11/11 passed after 0841c59; earlier filters inf
 ## Bounded native block chaining
 
 Commits b955658, 495e89d, 83597b2 implement bounded chaining of up to 15 additional already-compiled register blocks after normal entry, within existing scheduler budget. Stops at mission update marker, cache miss, stale generation or eligibility failure; no new compilation or memory translation on chained edges. Added loop budget/code-write regression. Local compile/test and scheduler audit pending; no performance gain claimed. Prior chat reported fetch-only 3.783 updates/s and native 2.812, not independently rechecked here. Next validate chaining, then native memory/x87 coverage. Preserve interpreter and renderer, legitimate user-supplied installation, upstream licensing, no retail assets. Main untouched, [skip ci].
+
+
+## Guarded heap MOV tier
+
+1c68f00 and e678d6e add cached unprefixed 32-bit MOV load/store with live base/index/scale/displacement, DS/SS checks and heap-only backing; other regions fall back. Chained register blocks reacquire live CPU code stamp. This is predecoded Rust execution, not emitted native memory machine code. Differential SIB load/store and unbacked fallback test added. Prior chaining tests user reported 7 passed, 1 ignored. New tier compile/test and benchmark pending; single-instruction entries may cost more than interpreter, do not claim speedup. Next audit heap backing precedence and alignment semantics, then batch memory operations and x87. Preservation only, user-supplied legitimate installation, no retail binaries/assets, respect licensing. Main untouched, skip CI.
