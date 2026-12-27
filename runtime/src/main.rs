@@ -7,6 +7,8 @@ mod dispatch;
 mod dispatch;
 mod iat;
 mod image;
+#[cfg(feature = "interactive")]
+mod live;
 mod paging;
 mod pe;
 mod task;
@@ -142,18 +144,24 @@ fn audited_symbol_json(
 fn main() -> Result<(), String> {
     let mut a = env::args().skip(1);
     let first = a.next().ok_or(
-        "usage: recoil-runtime <analyze|map-pe|plan-iat|bind-iat|boot-probe|diff-run> <exe>",
+        "usage: recoil-runtime <analyze|map-pe|plan-iat|bind-iat|boot-probe|play|diff-run> <exe>",
     )?;
-    let path = if first == "boot-probe" {
+    let path = if matches!(first.as_str(), "boot-probe" | "play") {
+        let play = first == "play";
+        if play && !cfg!(feature = "interactive") {
+            return Err("play requires the runtime interactive feature".into());
+        }
         let pe_path = a.next().ok_or(
             "usage: recoil-runtime boot-probe <exe> [--max-steps N] [--guest-path WINDOWS_PATH]",
         )?;
-        let mut max_steps = 64usize;
+        let mut max_steps = if play { usize::MAX } else { 64 };
+        let mut fullscreen = false;
         let mut guest_module_path: Option<String> = None;
         let mut native_modules = Vec::new();
         while let Some(arg) = a.next() {
             match arg.as_str() {
-                "--max-steps" => {
+                "--fullscreen" if play => fullscreen = true,
+                "--max-steps" if !play => {
                     max_steps = a
                         .next()
                         .ok_or("--max-steps requires a number")?
@@ -187,6 +195,7 @@ fn main() -> Result<(), String> {
             max_steps,
             &native_modules,
             guest_module_path.as_deref(),
+            play.then_some(fullscreen),
         )?;
         return Ok(());
     } else if first == "diff-run" {

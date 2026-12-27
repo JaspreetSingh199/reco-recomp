@@ -1749,3 +1749,24 @@ The local frame and comparison are `ground-postfix-frame.png` and
 `recoil-boot-logs/mission1-compositor-20261227/`. Raw replay evidence
 is under `/tmp/recoil-ground-postfix/replay`. The temporary trace
 was removed. Validation made no runtime changes.
+
+## Interactive launcher after 44bf146
+
+`runtime/tools/play_recoil.fish` saves local installation paths,
+checks source and build input timestamps, and builds the optional
+interactive feature as needed. It starts the existing guest loader
+with a persistent writable guest directory and per-run logs.
+SDL2 presents the primary DirectDraw surface. Host input drives
+DirectInput, and the desktop menu uses guest menu resources and
+normal WM_COMMAND delivery on clicks. The live path supplies
+monotonic performance counters and elapsed-time Win32 timers.
+The headless entry point and replay environment remain available.
+
+On the local desktop the launcher opened a real window and displayed
+Mission 1 with roadway in the former band region. The process had
+no command injection or replay variables. Desktop close exited 0.
+The exact one-command launch also opened a window using the saved
+default configuration and reused the build. The first screenshot
+is local at `recoil-boot-logs/mission1-compositor-20261227/interactive-launch-frame.png`.
+The interactive input, DirectDraw and replay filter passed 23 tests.
+Full manual controls and timing parity remain for player testing.

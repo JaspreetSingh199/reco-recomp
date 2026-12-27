@@ -716,6 +716,10 @@ pub struct CrtState {
     pub timer_message_count: u32,
     pub ddraw: DdrawState,
     pub dinput: DinputState,
+    #[cfg(feature = "interactive")]
+    pub live: Option<crate::live::Input>,
+    #[cfg(feature = "interactive")]
+    pub live_exit_code: Option<u32>,
     pub current_cursor: u32,
     /// Synthetic desktop cursor position in screen coordinates.
     pub cursor_position: (i32, i32),
@@ -857,6 +861,10 @@ impl Default for CrtState {
             timer_message_count: 0,
             ddraw: DdrawState::default(),
             dinput: DinputState::default(),
+            #[cfg(feature = "interactive")]
+            live: None,
+            #[cfg(feature = "interactive")]
+            live_exit_code: None,
             current_cursor: 0,
             cursor_position: (0, 0),
             window_visible: BTreeMap::new(),
@@ -2715,7 +2723,7 @@ fn ddraw_pack_channel(value: u8, mask: u32) -> u32 {
     ((component as u32) << shift) & mask
 }
 
-fn ddraw_surface_to_bgra(
+pub(crate) fn ddraw_surface_to_bgra(
     io: &dyn GuestIo,
     surface: &DdrawSurface,
     palette: Option<&DdrawPalette>,
@@ -4016,6 +4024,17 @@ fn dinput_device_method(
                         device.guid, frame.return_address
                     );
                 }
+                #[cfg(feature = "interactive")]
+                if let Some(live) = crt.live.as_mut() {
+                    if device.guid == GUID_SYS_MOUSE_BYTES && matches!(size, 16 | 20) {
+                        live.mouse_state(&mut bytes[..16]);
+                    } else if device.guid == GUID_SYS_KEYBOARD_BYTES && size == 256 {
+                        bytes.copy_from_slice(&live.keys);
+                    }
+                    io.write_bytes(output, &bytes)
+                        .map_err(DispatchError::GuestIo)?;
+                    return Ok(ProviderReturn::U32(DI_OK));
+                }
                 if device.guid == GUID_SYS_MOUSE_BYTES && size == 16 {
                     if let Ok(replay) = std::env::var("RECOIL_REPLAY_MOUSE") {
                         replay_mouse(&replay, device, io, &mut bytes)?;
@@ -4043,6 +4062,27 @@ fn dinput_device_method(
             } else {
                 let device = crt.dinput.devices.get_mut(&this).unwrap();
                 let mut count = 0;
+                #[cfg(feature = "interactive")]
+                if let Some(live) = crt.live.as_mut() {
+                    if device.guid == GUID_SYS_KEYBOARD_BYTES && matches!(object_size, 16 | 20) {
+                        let requested =
+                            io.read_u32(count_pointer).map_err(DispatchError::GuestIo)?;
+                        let bytes = live.keyboard_data(
+                            object_size as usize,
+                            requested.min(device.buffer_size) as usize,
+                            frame.arguments[4] & 1 != 0,
+                        );
+                        count = bytes.len() as u32 / object_size;
+                        let output = frame.arguments[2];
+                        if output != 0 && count != 0 {
+                            io.write_bytes(output, &bytes)
+                                .map_err(DispatchError::GuestIo)?;
+                        }
+                    }
+                    io.write_u32(count_pointer, count)
+                        .map_err(DispatchError::GuestIo)?;
+                    return Ok(ProviderReturn::U32(DI_OK));
+                }
                 if device.guid == GUID_SYS_KEYBOARD_BYTES && matches!(object_size, 16 | 20) {
                     if let Ok(replay) = std::env::var("RECOIL_REPLAY_KEYS") {
                         let requested =
@@ -4295,7 +4335,13 @@ fn ddraw_surface_descriptor(
     Ok((width, height, pixel_format, caps, caps2, back_buffer_count))
 }
 
-fn push_guest_message(crt: &mut CrtState, hwnd: u32, message: u32, wparam: u32, lparam: u32) {
+pub(crate) fn push_guest_message(
+    crt: &mut CrtState,
+    hwnd: u32,
+    message: u32,
+    wparam: u32,
+    lparam: u32,
+) {
     crt.message_time = crt.message_time.wrapping_add(1);
     let time = crt.message_time;
     let (pt_x, pt_y) = crt.last_message_pos;
@@ -4399,7 +4445,7 @@ fn gdi_text_metrics(crt: &CrtState, hdc: u32) -> Option<[u8; 56]> {
     Some(raw)
 }
 
-fn gdi_glyph_rows(byte: u8) -> [u8; 7] {
+pub(crate) fn gdi_glyph_rows(byte: u8) -> [u8; 7] {
     let character = (byte as char).to_ascii_uppercase();
     match character {
         'A' => [
@@ -5260,6 +5306,12 @@ fn enqueue_injected_command(
     Ok(hwnd)
 }
 
+#[cfg(feature = "interactive")]
+pub(crate) fn live_window(crt: &CrtState) -> u32 {
+    root_window(crt, crt.focused_window)
+        .or_else(|| initial_message_window(crt))
+        .unwrap_or(0)
+}
 fn initial_message_window(crt: &CrtState) -> Option<u32> {
     let mut top_level = crt
         .window_proc
@@ -11573,6 +11625,16 @@ impl GuestCallRegistry {
                 if output == 0 {
                     return Ok(ProviderReturn::U32(0));
                 }
+                #[cfg(feature = "interactive")]
+                if crt.live.is_some()
+                    && registration.implementation
+                        == InternalProvider::KernelQueryPerformanceCounter
+                {
+                    let ticks = (crt.time_origin.elapsed().as_nanos() / 100) as u64;
+                    io.write_bytes(output, &ticks.to_le_bytes())
+                        .map_err(DispatchError::GuestIo)?;
+                    return Ok(ProviderReturn::U32(1));
+                }
                 let value = if registration.implementation
                     == InternalProvider::KernelQueryPerformanceFrequency
                 {
@@ -12135,7 +12197,11 @@ impl GuestCallRegistry {
                 if crt.message_queue.is_empty() && crt.synthetic_messages_sent {
                     enqueue_next_injected_command(crt, io)?;
                 }
-                if crt.message_queue.is_empty() && !crt.timers.is_empty() {
+                #[cfg(feature = "interactive")]
+                let use_headless_timers = crt.live.is_none();
+                #[cfg(not(feature = "interactive"))]
+                let use_headless_timers = true;
+                if use_headless_timers && crt.message_queue.is_empty() && !crt.timers.is_empty() {
                     let id = *crt.timers.keys().next().unwrap();
                     let hwnd = crt.window_proc.keys().next().copied().unwrap_or(0);
                     crt.timer_message_count = crt.timer_message_count.wrapping_add(1);
@@ -12148,6 +12214,12 @@ impl GuestCallRegistry {
                 });
                 let Some(index) = index else {
                     if !is_peek {
+                        #[cfg(feature = "interactive")]
+                        if crt.live.is_some() {
+                            return Err(DispatchError::GuestIo(
+                                "GetMessageA blocked on an empty message queue".into(),
+                            ));
+                        }
                         let reason = if crt.message_queue.is_empty() {
                             "GetMessageA blocked on an empty message queue"
                         } else {
@@ -12256,10 +12328,15 @@ impl GuestCallRegistry {
                 push_guest_message(crt, 0, 0x0012, code, 0);
                 Ok(ProviderReturn::Void)
             }
-            InternalProvider::UserWaitMessage => Err(DispatchError::GuestIo(
-                "WaitMessage cannot block: no asynchronous event source in the headless runtime"
-                    .into(),
-            )),
+            InternalProvider::UserWaitMessage => {
+                #[cfg(feature = "interactive")]
+                if crt.live.is_some() && !crt.message_queue.is_empty() {
+                    return Ok(ProviderReturn::U32(1));
+                }
+                Err(DispatchError::GuestIo(
+                    "WaitMessage cannot block: no asynchronous event source in the headless runtime".into(),
+                ))
+            }
             InternalProvider::UserGetMessagePos => {
                 let x = (crt.last_message_pos.0 as u32) & 0xffff;
                 let y = (crt.last_message_pos.1 as u32) & 0xffff;
@@ -12300,11 +12377,25 @@ impl GuestCallRegistry {
                 } else {
                     id
                 };
+                #[cfg(feature = "interactive")]
+                if let Some(live) = crt.live.as_mut() {
+                    let interval = std::time::Duration::from_millis(u64::from(elapse.max(10)));
+                    live.timers.insert(
+                        (frame.arguments[0], id),
+                        (std::time::Instant::now() + interval, interval),
+                    );
+                }
                 crt.timers.insert(id, elapse);
                 Ok(ProviderReturn::U32(id))
             }
             InternalProvider::UserKillTimer => {
                 let id = frame.arguments[1];
+                #[cfg(feature = "interactive")]
+                if let Some(live) = crt.live.as_mut() {
+                    return Ok(ProviderReturn::U32(u32::from(
+                        live.timers.remove(&(frame.arguments[0], id)).is_some(),
+                    )));
+                }
                 Ok(ProviderReturn::U32(u32::from(
                     crt.timers.remove(&id).is_some(),
                 )))

@@ -6330,6 +6330,11 @@ impl Cpu {
                     );
                     ProviderReturn::U32(0)
                 }
+                #[cfg(feature = "interactive")]
+                Err(super::dispatch::DispatchError::GuestProcessExit { exit_code }) if crt.live.is_some() => {
+                    crt.live_exit_code = Some(exit_code);
+                    return Err(format!("Guest process exited with code {exit_code}"));
+                }
                 Err(error) => {
                     return Err(format!(
                         "provider invocation at {start:#010x} failed for {identity_owned:?}: {error:?}"
@@ -14787,7 +14792,10 @@ pub fn probe_file(
     max_steps: usize,
     native_modules: &[(String, String)],
     guest_module_path: Option<&str>,
+    interactive: Option<bool>,
 ) -> Result<(), String> {
+    #[cfg(not(feature = "interactive"))]
+    debug_assert!(interactive.is_none());
     let bytes = fs::read(path).map_err(|error| format!("cannot read {path}: {error}"))?;
     let pe = Pe::parse(&bytes)?;
     let mut mapped = MappedImage::from_pe(&pe)?;
@@ -14954,6 +14962,45 @@ pub fn probe_file(
             return Err(format!(
                 "native DLL {name} rejected DLL_PROCESS_ATTACH at {entrypoint:#010x}"
             ));
+        }
+    }
+    #[cfg(feature = "interactive")]
+    if let Some(fullscreen) = interactive {
+        let mut window = crate::live::Window::open(fullscreen)?;
+        crt.live = Some(crate::live::Input::default());
+        crt.time_origin = std::time::Instant::now();
+        eprintln!("Interactive Recoil window opened");
+        loop {
+            if !window.pump(&mut crt)? {
+                eprintln!("Recoil window closed");
+                return Ok(());
+            }
+            if window.frame_due() {
+                let frame = crt.ddraw.surfaces.get(&crt.ddraw.primary).filter(|surface| !surface.lost && !surface.locked)
+                    .map(|surface| {
+                        let io = CpuGuestIo {
+                            cpu: RefCell::new(&mut cpu),
+                            mapped: RefCell::new(&mut mapped),
+                        };
+                        let pixels = super::dispatch::ddraw_surface_to_bgra(
+                            &io, surface, crt.ddraw.palettes.get(&surface.palette),
+                        ).map_err(|error| format!("Could not read the guest framebuffer: {error:?}"))?;
+                        Ok::<_, String>((surface.width, surface.height, pixels))
+                    }).transpose()?;
+                window.present(&crt, frame)?;
+            }
+            let stop = cpu.run_with_dispatch(&mut mapped, 32768, &providers, &slot_map, &mut crt);
+            if let Some(code) = crt.live_exit_code {
+                return if code == 0 { Ok(()) } else { Err(format!("Recoil exited with code {code}")) };
+            }
+            match stop {
+                Ok(StopReason::StepLimit) => {}
+                Ok(StopReason::MessageQueueEmpty | StopReason::WaitMessageIdle) => {
+                    std::thread::sleep(std::time::Duration::from_millis(8));
+                }
+                Ok(other) => return Err(format!("Guest stopped at {:#010x}: {other:?}", cpu.state.eip)),
+                Err(error) => return Err(format!("Guest failed at {:#010x}: {error}", cpu.state.eip)),
+            }
         }
     }
     let remaining_steps = remaining_guest_steps(max_steps, cpu.instructions_executed)?;

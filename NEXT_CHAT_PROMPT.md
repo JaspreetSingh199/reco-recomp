@@ -2729,3 +2729,13 @@ contact slots rose from 0/105 to 105/105. Tank and chase camera Y
 stabilized near 3.210 and 7.835. The saved frame shows the roadway
 and terrain where the pale band had been. No runtime changes were
 made during validation.
+
+## Interactive launcher
+
+Run `fish runtime/tools/play_recoil.fish` after one-time `--setup`
+with the retail installation and local 32-bit MFC/CRT DLLs. See the
+README for paths, display modes and logs. The launcher uses SDL2 for
+presentation and live input over the existing software renderer.
+Interactive startup, a Mission 1 frame with the corrected horizon,
+and clean desktop-window close were observed. The direct launch
+also worked with saved settings and no environment overrides.

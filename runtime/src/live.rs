@@ -1,0 +1,559 @@
+use crate::dispatch::{self, CrtState, MenuItem};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    ffi::{c_char, c_int, c_void, CStr},
+    time::{Duration, Instant},
+};
+
+extern "C" {
+    fn recoil_window_open(fullscreen: c_int) -> c_int;
+    fn recoil_window_close();
+    fn recoil_window_present(pixels: *const c_void, width: c_int, height: c_int) -> c_int;
+    fn recoil_window_error() -> *const c_char;
+    fn recoil_window_capture(capture: c_int);
+    fn recoil_window_fullscreen() -> c_int;
+    fn recoil_window_poll(event: *mut c_int) -> c_int;
+}
+
+fn window_error(action: &str) -> String {
+    // SDL owns the NUL-terminated error string until the next SDL call.
+    let error = unsafe { CStr::from_ptr(recoil_window_error()) }.to_string_lossy();
+    format!("{action}: {error}")
+}
+
+#[derive(Debug)]
+pub struct Input {
+    pub keys: [u8; 256],
+    key_events: VecDeque<(u8, u8, u32, u32)>,
+    sequence: u32,
+    motion: [i32; 3],
+    buttons: u8,
+    button_events: VecDeque<u8>,
+    pub timers: BTreeMap<(u32, u32), (Instant, Duration)>,
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Self {
+            keys: [0; 256],
+            key_events: VecDeque::new(),
+            sequence: 0,
+            motion: [0; 3],
+            buttons: 0,
+            button_events: VecDeque::new(),
+            timers: BTreeMap::new(),
+        }
+    }
+}
+
+impl Input {
+    fn key(&mut self, code: u8, down: bool, time: u32) {
+        let value = if down { 0x80 } else { 0 };
+        if self.keys[usize::from(code)] == value {
+            return;
+        }
+        self.keys[usize::from(code)] = value;
+        self.sequence = self.sequence.wrapping_add(1);
+        if self.key_events.len() == 256 {
+            self.key_events.pop_front();
+        }
+        self.key_events
+            .push_back((code, value, time, self.sequence));
+    }
+
+    pub fn keyboard_data(&mut self, size: usize, count: usize, peek: bool) -> Vec<u8> {
+        let count = count.min(self.key_events.len());
+        let mut bytes = Vec::with_capacity(count * size);
+        for &(code, value, time, sequence) in self.key_events.iter().take(count) {
+            for field in [u32::from(code), u32::from(value), time, sequence] {
+                bytes.extend_from_slice(&field.to_le_bytes());
+            }
+            if size == 20 {
+                bytes.extend_from_slice(&0u32.to_le_bytes());
+            }
+        }
+        if !peek {
+            self.key_events.drain(..count);
+        }
+        bytes
+    }
+
+    fn button(&mut self, index: u8, down: bool) {
+        let bit = 1 << index;
+        self.buttons = (self.buttons & !bit) | if down { bit } else { 0 };
+        if self.button_events.len() == 32 {
+            self.button_events.pop_front();
+        }
+        self.button_events.push_back(self.buttons);
+    }
+
+    pub fn mouse_state(&mut self, output: &mut [u8]) {
+        for (bytes, value) in output[..12].chunks_exact_mut(4).zip(self.motion) {
+            bytes.copy_from_slice(&value.to_le_bytes());
+        }
+        self.motion = [0; 3];
+        let buttons = self.button_events.pop_front().unwrap_or(self.buttons);
+        for (index, value) in output[12..].iter_mut().enumerate() {
+            *value = if buttons & (1 << index) != 0 { 0x80 } else { 0 };
+        }
+    }
+
+    fn release(&mut self, time: u32) {
+        for code in 0..=255 {
+            self.key(code, false, time);
+        }
+        self.motion = [0; 3];
+        self.buttons = 0;
+        self.button_events.clear();
+    }
+}
+
+// SDL USB scancodes to DirectInput's PC set-1 offsets and Win32 virtual keys.
+fn key_codes(scan: i32) -> Option<(u8, u32)> {
+    const LETTERS: [u8; 26] = [
+        0x1e, 0x30, 0x2e, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31, 0x18,
+        0x19, 0x10, 0x13, 0x1f, 0x14, 0x16, 0x2f, 0x11, 0x2d, 0x15, 0x2c,
+    ];
+    Some(match scan {
+        4..=29 => (
+            LETTERS[(scan - 4) as usize],
+            b'A' as u32 + (scan - 4) as u32,
+        ),
+        30..=39 => ((scan - 28) as u8, b'0' as u32 + ((scan - 29) % 10) as u32),
+        40 => (0x1c, 0x0d),
+        41 => (1, 0x1b),
+        42 => (0x0e, 8),
+        43 => (0x0f, 9),
+        44 => (0x39, 0x20),
+        45 => (0x0c, 0xbd),
+        46 => (0x0d, 0xbb),
+        47 => (0x1a, 0xdb),
+        48 => (0x1b, 0xdd),
+        49 => (0x2b, 0xdc),
+        51 => (0x27, 0xba),
+        52 => (0x28, 0xde),
+        53 => (0x29, 0xc0),
+        54 => (0x33, 0xbc),
+        55 => (0x34, 0xbe),
+        56 => (0x35, 0xbf),
+        57 => (0x3a, 0x14),
+        58..=67 => ((scan + 1) as u8, 0x70 + (scan - 58) as u32),
+        68 => (0x57, 0x7a),
+        69 => (0x58, 0x7b),
+        73 => (0xd2, 0x2d),
+        74 => (0xc7, 0x24),
+        75 => (0xc9, 0x21),
+        76 => (0xd3, 0x2e),
+        77 => (0xcf, 0x23),
+        78 => (0xd1, 0x22),
+        79 => (0xcd, 0x27),
+        80 => (0xcb, 0x25),
+        81 => (0xd0, 0x28),
+        82 => (0xc8, 0x26),
+        83 => (0x45, 0x90),
+        84 => (0xb5, 0x6f),
+        85 => (0x37, 0x6a),
+        86 => (0x4a, 0x6d),
+        87 => (0x4e, 0x6b),
+        88 => (0x9c, 0x0d),
+        89..=98 => (
+            [0x4f, 0x50, 0x51, 0x4b, 0x4c, 0x4d, 0x47, 0x48, 0x49, 0x52][(scan - 89) as usize],
+            0x60 + ((scan - 88) % 10) as u32,
+        ),
+        99 => (0x53, 0x6e),
+        224 => (0x1d, 0x11),
+        225 => (0x2a, 0x10),
+        226 => (0x38, 0x12),
+        228 => (0x9d, 0x11),
+        229 => (0x36, 0x10),
+        230 => (0xb8, 0x12),
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Rect {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+impl Rect {
+    fn contains(self, x: i32, y: i32) -> bool {
+        (self.x..self.x + self.w).contains(&x) && (self.y..self.y + self.h).contains(&y)
+    }
+}
+
+struct MenuRow<'a> {
+    item: &'a MenuItem,
+    rect: Rect,
+    top: bool,
+}
+
+fn menu_rows<'a>(crt: &'a CrtState, menu: u32, opened: &[u32], width: i32) -> Vec<MenuRow<'a>> {
+    let mut output = Vec::new();
+    let mut origin = (8, 0);
+    for (depth, handle) in std::iter::once(menu)
+        .chain(opened.iter().copied())
+        .enumerate()
+    {
+        let Some(items) = crt.menus.get(&handle).map(|menu| &menu.items) else {
+            break;
+        };
+        let top = depth == 0;
+        let popup_width = items
+            .iter()
+            .map(|item| text_width(item) + 28)
+            .max()
+            .unwrap_or(0)
+            .max(100);
+        if !top {
+            origin.0 = origin.0.min((width - popup_width).max(0));
+        }
+        let mut row_origin = origin;
+        let mut next = None;
+        for item in items {
+            let rect = Rect {
+                x: row_origin.0,
+                y: row_origin.1,
+                w: if top {
+                    text_width(item) + 20
+                } else {
+                    popup_width
+                },
+                h: if top {
+                    24
+                } else if item.flags & 0x800 != 0 {
+                    8
+                } else {
+                    20
+                },
+            };
+            if opened
+                .get(depth)
+                .is_some_and(|selected| item.submenu == Some(*selected))
+            {
+                next = Some(if top {
+                    (rect.x, rect.y + rect.h)
+                } else {
+                    (rect.x + rect.w, rect.y)
+                });
+            }
+            output.push(MenuRow { item, rect, top });
+            if top {
+                row_origin.0 += rect.w;
+            } else {
+                row_origin.1 += rect.h;
+            }
+        }
+        let Some(next) = next else { break };
+        origin = next;
+    }
+    output
+}
+
+fn text_width(item: &MenuItem) -> i32 {
+    item.text.bytes().filter(|&byte| byte != b'&').count() as i32 * 8
+}
+
+pub struct Window {
+    next_frame: Instant,
+    focused: bool,
+    captured: bool,
+    grabbed: bool,
+    opened: Vec<u32>,
+    menu: u32,
+    pointer: (i32, i32),
+    width: u32,
+    height: u32,
+}
+
+impl Window {
+    pub fn open(fullscreen: bool) -> Result<Self, String> {
+        if unsafe { recoil_window_open(fullscreen.into()) } < 0 {
+            let error = window_error("Could not open Recoil's SDL2 window");
+            unsafe { recoil_window_close() };
+            return Err(error);
+        }
+        Ok(Self {
+            next_frame: Instant::now(),
+            focused: true,
+            captured: false,
+            grabbed: false,
+            opened: vec![],
+            menu: 0,
+            pointer: (0, 0),
+            width: 640,
+            height: 480,
+        })
+    }
+
+    fn capture(&mut self, enabled: bool) {
+        if self.captured != enabled {
+            unsafe { recoil_window_capture(enabled.into()) };
+            self.captured = enabled;
+        }
+    }
+
+    pub fn pump(&mut self, crt: &mut CrtState) -> Result<bool, String> {
+        if crt.message_queue.is_empty() {
+            let now = Instant::now();
+            let live = crt.live.as_mut().unwrap();
+            if let Some((&(hwnd, id), (due, interval))) =
+                live.timers.iter_mut().find(|(_, (due, _))| *due <= now)
+            {
+                *due = now + *interval;
+                crt.timer_message_count = crt.timer_message_count.wrapping_add(1);
+                dispatch::push_guest_message(crt, hwnd, 0x0113, id, 0);
+            }
+        }
+        let hwnd = dispatch::live_window(crt);
+        let menu = crt.window_menu.get(&hwnd).copied().unwrap_or(0);
+        if menu != self.menu {
+            self.menu = menu;
+            self.opened.clear();
+            crt.live
+                .as_mut()
+                .unwrap()
+                .release(crt.time_origin.elapsed().as_millis() as u32);
+            self.grabbed = false;
+            if menu == 0 && crt.ddraw.primary != 0 {
+                self.grabbed = true;
+            }
+        }
+        self.capture(self.focused && self.grabbed && menu == 0);
+        let mut event = [0; 5];
+        loop {
+            let kind = unsafe { recoil_window_poll(event.as_mut_ptr()) };
+            let time = crt.time_origin.elapsed().as_millis() as u32;
+            match kind {
+                0 => return Ok(true),
+                1 => return Ok(false),
+                2 => {
+                    self.focused = false;
+                    self.capture(false);
+                    self.grabbed = false;
+                    self.opened.clear();
+                    crt.live.as_mut().unwrap().release(time);
+                }
+                3 => self.focused = true,
+                4 if self.focused => {
+                    let [scan, down, repeat, modifiers, _] = event;
+                    if scan == 68 || scan == 40 && modifiers & 0x0300 != 0 {
+                        if down != 0 && repeat == 0 && unsafe { recoil_window_fullscreen() } < 0 {
+                            eprintln!("{}", window_error("Could not toggle fullscreen"));
+                        }
+                    } else if let Some((code, vk)) = key_codes(scan) {
+                        let input = crt.live.as_mut().unwrap();
+                        input.key(code, down != 0, time);
+                        if hwnd != 0 && menu != 0 {
+                            let extended = (u32::from(code & 0x80 != 0)) << 24;
+                            let released = if down == 0 { 0xc000_0000 } else { 0 };
+                            dispatch::push_guest_message(
+                                crt,
+                                hwnd,
+                                if down != 0 { 0x0100 } else { 0x0101 },
+                                vk,
+                                1 | (u32::from(code & 0x7f) << 16) | extended | released,
+                            );
+                            if scan == 41 && down != 0 {
+                                self.opened.clear();
+                            }
+                        }
+                    }
+                }
+                5 if self.focused => {
+                    self.pointer = (event[0], event[1]);
+                    if menu == 0 && self.grabbed {
+                        for (value, delta) in crt
+                            .live
+                            .as_mut()
+                            .unwrap()
+                            .motion
+                            .iter_mut()
+                            .zip([event[2], event[3]])
+                        {
+                            *value = value.saturating_add(delta);
+                        }
+                    } else {
+                        crt.cursor_position = self.pointer;
+                    }
+                }
+                6 if self.focused => {
+                    let [x, y, button, down, _] = event;
+                    self.pointer = (x, y);
+                    if menu != 0 {
+                        if button == 1 && down != 0 {
+                            self.menu_click(crt, hwnd, x, y);
+                        }
+                    } else if crt.ddraw.primary != 0 {
+                        if !self.grabbed && down != 0 {
+                            self.grabbed = true;
+                            self.capture(true);
+                        } else if self.grabbed {
+                            if let Some(index) = [1, 3, 2, 4].iter().position(|&id| id == button) {
+                                crt.live.as_mut().unwrap().button(index as u8, down != 0);
+                            }
+                        }
+                    }
+                }
+                7 if self.captured => {
+                    let wheel = &mut crt.live.as_mut().unwrap().motion[2];
+                    *wheel = wheel.saturating_add(event[0]);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn menu_click(&mut self, crt: &mut CrtState, hwnd: u32, x: i32, y: i32) {
+        let rows = menu_rows(crt, self.menu, &self.opened, self.width as i32);
+        let Some(row) = rows.iter().rev().find(|row| row.rect.contains(x, y)) else {
+            self.opened.clear();
+            return;
+        };
+        if row.item.flags & 0x803 != 0 {
+            return;
+        }
+        if let Some(submenu) = row.item.submenu {
+            if row.top {
+                self.opened.clear();
+            }
+            if let Some(index) = self.opened.iter().position(|&item| item == submenu) {
+                self.opened.truncate(index + 1);
+            } else {
+                self.opened.push(submenu);
+            }
+        } else {
+            let id = row.item.id;
+            self.opened.clear();
+            dispatch::push_guest_message(crt, hwnd, 0x0111, id, 0);
+        }
+    }
+
+    pub fn frame_due(&mut self) -> bool {
+        let now = Instant::now();
+        if now < self.next_frame {
+            return false;
+        }
+        self.next_frame = now + Duration::from_millis(16);
+        true
+    }
+
+    pub fn present(
+        &mut self,
+        crt: &CrtState,
+        frame: Option<(u32, u32, Vec<u8>)>,
+    ) -> Result<(), String> {
+        let (width, height, mut pixels) =
+            frame.unwrap_or_else(|| (640, 480, vec![0; 640 * 480 * 4]));
+        self.width = width;
+        self.height = height;
+        if self.menu != 0 {
+            let mut fill = |rect: Rect, shade: u8| {
+                for y in rect.y.max(0)..(rect.y + rect.h).min(height as i32) {
+                    for x in rect.x.max(0)..(rect.x + rect.w).min(width as i32) {
+                        let at = (y as usize * width as usize + x as usize) * 4;
+                        pixels[at..at + 4].copy_from_slice(&[shade, shade, shade, 255]);
+                    }
+                }
+            };
+            fill(
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: width as i32,
+                    h: 24,
+                },
+                212,
+            );
+            for row in menu_rows(crt, self.menu, &self.opened, width as i32) {
+                let disabled = row.item.flags & 3 != 0;
+                let shade = if !disabled && row.rect.contains(self.pointer.0, self.pointer.1) {
+                    245
+                } else {
+                    212
+                };
+                fill(row.rect, shade);
+                if row.item.flags & 0x800 != 0 {
+                    fill(
+                        Rect {
+                            x: row.rect.x + 4,
+                            y: row.rect.y + 3,
+                            w: row.rect.w - 8,
+                            h: 1,
+                        },
+                        120,
+                    );
+                    continue;
+                }
+                let text = row.item.text.bytes().filter(|&byte| byte != b'&');
+                for (index, byte) in text.enumerate() {
+                    for (y, bits) in dispatch::gdi_glyph_rows(byte).into_iter().enumerate() {
+                        for x in 0..5 {
+                            if bits & (1 << (4 - x)) != 0 {
+                                fill(
+                                    Rect {
+                                        x: row.rect.x + 8 + index as i32 * 8 + x,
+                                        y: row.rect.y + 5 + y as i32,
+                                        w: 1,
+                                        h: 1,
+                                    },
+                                    if disabled { 120 } else { 0 },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if unsafe {
+            recoil_window_present(
+                pixels.as_ptr().cast(),
+                self.width as i32,
+                self.height as i32,
+            )
+        } < 0
+        {
+            return Err(window_error("Could not present Recoil's framebuffer"));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        unsafe { recoil_window_close() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_input_buffers_keys_and_preserves_fast_mouse_clicks() {
+        let mut input = Input::default();
+        let (up, vk) = key_codes(82).unwrap();
+        assert_eq!((up, vk), (0xc8, 0x26));
+        input.key(up, true, 10);
+        input.key(up, true, 11);
+        input.key(up, false, 12);
+        let press = input.keyboard_data(16, 1, true);
+        assert_eq!(press, input.keyboard_data(16, 1, false));
+        assert_eq!(&press[..8], &[0xc8, 0, 0, 0, 0x80, 0, 0, 0]);
+        let release = input.keyboard_data(20, 8, false);
+        assert_eq!(release.len(), 20);
+        assert_eq!(&release[..8], &[0xc8, 0, 0, 0, 0, 0, 0, 0]);
+        input.motion = [-3, 5, 120];
+        input.button(0, true);
+        input.button(0, false);
+        let mut state = [0; 16];
+        input.mouse_state(&mut state);
+        assert_eq!(&state[..4], &(-3i32).to_le_bytes());
+        assert_eq!(state[12], 0x80);
+        input.mouse_state(&mut state);
+        assert_eq!(state, [0; 16]);
+    }
+}
