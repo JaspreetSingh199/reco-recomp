@@ -3113,3 +3113,8 @@ Commit `962eb994253bed6028a377fea6cf968d96842508` skips repeated native candidat
 ## Native candidate classification reuse
 
 User local validation of 962eb99: six native tests passed, zero failed, one timing benchmark intentionally ignored. Commit 8ed9678 reuses positive candidate classification on unchanged code generations and limits cold opcode classification to two bytes. Live CPU stamp acquisition and translation eligibility remain unchanged; full bytes are still required for compilation. Existing code-write and scheduler differential tests cover the changed path. New patch not compiled or benchmarked here; compare with fetch-only 3.127 updates/s before claiming improvement. Checked memory/x87 decode reuse remains pending. Preserve legitimate user-supplied installation, upstream licensing and software mode; no retail assets or ownership bypass. Never touch main; [skip ci].
+
+
+## Simple ModR/M decode fast path
+
+Commit 0841c59 adds a bounded fast path for flat unpaged 32-bit register and base-only ModR/M forms. Retains checked byte fetch and cursor advance; excludes SIB, displacement, address override and wrapping cases. Effective addresses use live registers and existing downstream segment/memory checks. This is a decode shortcut, not a persistent decoded cache or native x87 implementation. Validate alongside 8ed9678 using native_block, modrm, decoder_, x87_ and paging tests before measuring performance. No compilation or speedup claimed yet. Preserve software mode, legitimate user-supplied game and upstream licensing; never touch main; [skip ci].
