@@ -1268,6 +1268,12 @@ fn find_pe_resource(
 pub trait GuestIo {
     fn read_u32(&self, address: u32) -> Result<u32, String>;
     fn write_u32(&mut self, address: u32, value: u32) -> Result<(), String>;
+    /// Publish an interpreter provider identity as a callable guest pointer.
+    /// The interpreter uses synthetic addresses unchanged; native adapters
+    /// must translate them to executable ABI thunks before publication.
+    fn write_provider_pointer(&mut self, address: u32, provider: u32) -> Result<(), String> {
+        self.write_u32(address, provider)
+    }
     fn write_bytes(&mut self, address: u32, bytes: &[u8]) -> Result<(), String>;
     fn read_bytes(&self, address: u32, length: usize) -> Result<Vec<u8>, String>;
     fn allocate(&mut self, size: u32) -> Result<u32, String>;
@@ -3650,7 +3656,7 @@ fn ddraw_create_surface_object(
         let entry = vtable
             .checked_add(index as u32 * 4)
             .ok_or_else(|| DispatchError::GuestIo("surface vtable overflow".into()))?;
-        io.write_u32(entry, ddraw_surface_method_provider_address(index))
+        io.write_provider_pointer(entry, ddraw_surface_method_provider_address(index))
             .map_err(DispatchError::GuestIo)?;
     }
     let object = io.allocate(8).map_err(DispatchError::GuestIo)?;
@@ -3709,7 +3715,7 @@ fn ensure_dinput_vtables(crt: &mut CrtState, io: &mut dyn GuestIo) -> Result<(),
             .allocate((DINPUT_INTERFACE_METHOD_COUNT * 4) as u32)
             .map_err(DispatchError::GuestIo)?;
         for index in 0..DINPUT_INTERFACE_METHOD_COUNT {
-            io.write_u32(
+            io.write_provider_pointer(
                 vtable
                     .checked_add(index as u32 * 4)
                     .ok_or_else(|| DispatchError::GuestIo("DirectInput vtable overflow".into()))?,
@@ -3724,7 +3730,7 @@ fn ensure_dinput_vtables(crt: &mut CrtState, io: &mut dyn GuestIo) -> Result<(),
             .allocate((DINPUT_DEVICE_METHOD_COUNT * 4) as u32)
             .map_err(DispatchError::GuestIo)?;
         for index in 0..DINPUT_DEVICE_METHOD_COUNT {
-            io.write_u32(
+            io.write_provider_pointer(
                 vtable.checked_add(index as u32 * 4).ok_or_else(|| {
                     DispatchError::GuestIo("DirectInput device vtable overflow".into())
                 })?,
@@ -4255,7 +4261,7 @@ fn ddraw_create_vtable(io: &mut dyn GuestIo, entries: &[u32]) -> Result<u32, Dis
         .allocate((entries.len() * 4) as u32)
         .map_err(DispatchError::GuestIo)?;
     for (index, address) in entries.iter().enumerate() {
-        io.write_u32(vtable + index as u32 * 4, *address)
+        io.write_provider_pointer(vtable + index as u32 * 4, *address)
             .map_err(DispatchError::GuestIo)?;
     }
     Ok(vtable)
@@ -8989,7 +8995,7 @@ impl GuestCallRegistry {
                     let entry = vtable
                         .checked_add(index as u32 * 4)
                         .ok_or_else(|| DispatchError::GuestIo("vtable overflow".into()))?;
-                    io.write_u32(entry, ddraw_method_provider_address(index))
+                    io.write_provider_pointer(entry, ddraw_method_provider_address(index))
                         .map_err(DispatchError::GuestIo)?;
                 }
                 let object = io.allocate(8).map_err(DispatchError::GuestIo)?;
