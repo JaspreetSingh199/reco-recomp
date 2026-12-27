@@ -553,8 +553,6 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::UserSetCursor
             | crate::dispatch::InternalProvider::UserShowCursor
             | crate::dispatch::InternalProvider::UserGetClientRect
-            | crate::dispatch::InternalProvider::UserGetMessagePos
-            | crate::dispatch::InternalProvider::UserGetMessageTime
             | crate::dispatch::InternalProvider::OleCoInitialize
             | crate::dispatch::InternalProvider::OleCoUninitialize
             | crate::dispatch::InternalProvider::OleCoCreateInstanceUnregistered
@@ -580,6 +578,14 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::UserDestroyWindow
             | crate::dispatch::InternalProvider::UserPostMessageA
             | crate::dispatch::InternalProvider::UserPostQuitMessage
+            | crate::dispatch::InternalProvider::UserPeekMessageA
+            | crate::dispatch::InternalProvider::UserGetMessageA
+            | crate::dispatch::InternalProvider::UserTranslateMessage
+            | crate::dispatch::InternalProvider::UserGetMessagePos
+            | crate::dispatch::InternalProvider::UserGetMessageTime
+            | crate::dispatch::InternalProvider::UserSetFocus
+            | crate::dispatch::InternalProvider::UserSetForegroundWindow
+            | crate::dispatch::InternalProvider::UserCallNextHookEx
         ))
     }
     pub(crate) fn install(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32,slot:u32)->Result<u32,String>{
@@ -833,6 +839,36 @@ impl NativeDispatch {
                 self.command_lines[index]=p;
             }
             Ok(ProviderReturn::U32(self.command_lines[index]))
+        }else if matches!(r.implementation,crate::dispatch::InternalProvider::UserPeekMessageA | crate::dispatch::InternalProvider::UserGetMessageA){
+            // Unlike the interpreter probe, native execution must not seed
+            // synthetic startup/input events. Consume only explicitly posted messages.
+            let peek=r.implementation==crate::dispatch::InternalProvider::UserPeekMessageA;
+            let output=frame.arguments[0];
+            let hwnd=frame.arguments[1];
+            let minimum=frame.arguments[2];
+            let maximum=frame.arguments[3];
+            if output==0 || (hwnd!=0 && hwnd!=u32::MAX && !self.crt.window_proc.contains_key(&hwnd)){
+                self.crt.last_error=87;
+                Ok(ProviderReturn::U32(if peek{0}else{u32::MAX}))
+            }else{
+                let index=self.crt.message_queue.iter().position(|msg|{
+                    msg.message==0x12 ||
+                    ((hwnd==0 || msg.hwnd==hwnd || (hwnd==u32::MAX && msg.hwnd==0))
+                    && ((minimum==0 && maximum==0) || (minimum<=msg.message && msg.message<=maximum)))
+                });
+                if let Some(index)=index{
+                    let msg=self.crt.message_queue[index].clone();
+                    let raw:[u32;7]=[msg.hwnd,msg.message,msg.wparam,msg.lparam,msg.time,msg.pt_x as u32,msg.pt_y as u32];
+                    let bytes:Vec<u8>=raw.into_iter().flat_map(u32::to_le_bytes).collect();
+                    // Do not lose the record if the caller supplied an invalid buffer.
+                    self.memory.write_bytes(output,&bytes)?;
+                    if !peek || frame.arguments[4]&1!=0{self.crt.message_queue.remove(index);}
+                    self.crt.last_message_pos=(msg.pt_x,msg.pt_y);
+                    self.crt.last_message_time=msg.time;
+                    Ok(ProviderReturn::U32(u32::from(peek || msg.message!=0x12)))
+                }else if peek{Ok(ProviderReturn::U32(0))}
+                else{return Err("native GetMessageA would block: no asynchronous host event source".into());}
+            }
         }else if matches!(r.implementation,crate::dispatch::InternalProvider::KernelQueryPerformanceFrequency | crate::dispatch::InternalProvider::KernelQueryPerformanceCounter){
             let output=frame.arguments[0];
             if output==0{Ok(ProviderReturn::U32(0))}
@@ -1080,12 +1116,16 @@ mod bridge {
         Ok(result)
     }
     unsafe fn finish_window(p:*mut NativeDispatch,window:crate::dispatch::WindowCreation)->Result<u32,String>{
+        let mut accepted=true;
         if let Some(hook)=&window.hook_call{
-            let _=unsafe{call_guest(p,hook)}?;
+            accepted=unsafe{call_guest(p,hook)}?==0;
+            if let Some(&cbt)=hook.arguments.get(2){
+                unsafe{(&mut *p).memory.free(cbt)}?;
+            }
         }
         let hwnd=window.hwnd;
-        let mut accepted=true;
         for message in [0x81u32,1]{
+            if !accepted{break;}
             let target=unsafe{(&*p).crt.window_proc.get(&hwnd).copied().unwrap_or(0)};
             if target==0{accepted=false;break;}
             let call=crate::dispatch::GuestCall{target,arguments:vec![hwnd,message,0,window.create_struct]};
@@ -1110,6 +1150,8 @@ mod bridge {
             d.crt.window_enabled.remove(&hwnd);
             d.crt.window_minimized.remove(&hwnd);
             d.crt.window_visible.remove(&hwnd);
+            if d.crt.focused_window==hwnd{d.crt.focused_window=0;}
+            if d.crt.foreground_window==hwnd{d.crt.foreground_window=0;}
         }
         Ok(if accepted{hwnd}else{0})
     }
@@ -2036,4 +2078,42 @@ fn native_memory_window_creation_reenters_provider(){
     let hwnd=unsafe{bridge::run(&mut d,entry,stack+1024*1024)}.unwrap();
     assert_ne!(hwnd,0);
     assert_eq!(d.crt.window_proc.get(&hwnd),Some(&wndproc));
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_message_queue_without_synthetic_input(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_user32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    for (i,name) in ["PeekMessageA","GetMessageA","PostMessageA","TranslateMessage","PostQuitMessage"].into_iter().enumerate(){
+        d.bind(i as u32+1,ImportIdentity::new("user32.dll",ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    let hwnd=0x1234;
+    d.crt.window_proc.insert(hwnd,0x401000);
+    let f=d.memory.allocate(32).unwrap();
+    let msg=d.memory.allocate(28).unwrap();
+    d.memory.write_u32(f,1).unwrap();
+    fn call(d:&mut NativeDispatch,f:u32,id:u32,args:&[u32])->u32{
+        for (i,&v) in args.iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
+        d.invoke(id,f,0).unwrap()
+    }
+    assert_eq!(call(&mut d,f,1,&[msg,0,0,0,1]),0);
+    assert_eq!(call(&mut d,f,3,&[hwnd,0x100,0x41,1]),1);
+    assert_eq!(call(&mut d,f,1,&[msg,hwnd,0x101,0x102,0]),0);
+    assert_eq!(call(&mut d,f,1,&[msg,hwnd,0,0,0]),1);
+    assert_eq!(d.crt.message_queue.len(),1);
+    assert_eq!(call(&mut d,f,1,&[msg,hwnd,0,0,1]),1);
+    assert_eq!(d.memory.read_u32(msg+4).unwrap(),0x100);
+    assert_eq!(call(&mut d,f,4,&[msg]),1);
+    assert_eq!(call(&mut d,f,2,&[msg,0,0,0]),1);
+    assert_eq!(d.memory.read_u32(msg+4).unwrap(),0x102);
+    assert_eq!(d.memory.read_u32(msg+8).unwrap(),0x41);
+    assert_eq!(call(&mut d,f,5,&[7]),0);
+    assert_eq!(call(&mut d,f,2,&[msg,hwnd,0x100,0x101]),0);
+    assert_eq!(d.memory.read_u32(msg+4).unwrap(),0x12);
+    assert_eq!(d.memory.read_u32(msg+8).unwrap(),7);
+    assert!(d.crt.message_queue.is_empty());
 }
