@@ -323,6 +323,67 @@ impl ObjectRegistry {
     }
 }
 
+// ABI facts cross-checked against Wine include/d3d.h (2026-12-27).
+// https://github.com/wine-mirror/wine/blob/master/include/d3d.h
+// Counts include the implicit this pointer and use 32-bit stack slots.
+pub const IID_UNKNOWN: [u8;16] = [0,0,0,0,0,0,0,0,0xc0,0,0,0,0,0,0,0x46];
+pub const IID_D3D2: [u8;16] = [0xc1,0x1e,0xae,0x6a,0x2a,0x66,0xd0,0x11,0x88,0x9d,0,0xaa,0,0xbb,0xb7,0x6a];
+const fn related_iid(first: u8) -> [u8;16] {
+    [first,0x15,0x28,0x93,0xf8,0x8c,0xd0,0x11,0x89,0xab,0,0xa0,0xc9,0x05,0x41,0x29]
+}
+pub const IID_DEVICE2: [u8;16] = related_iid(1);
+pub const IID_TEXTURE2: [u8;16] = related_iid(2);
+pub const IID_VIEWPORT2: [u8;16] = related_iid(0);
+
+impl ObjectKind {
+    pub fn iid(self) -> [u8;16] {
+        match self { Self::Direct3D => IID_D3D2, Self::Device => IID_DEVICE2,
+            Self::Texture => IID_TEXTURE2, Self::Viewport => IID_VIEWPORT2 }
+    }
+    pub fn argument_counts(self) -> &'static [u8] {
+        match self {
+            Self::Direct3D => &[3,1,1,3,3,3,3,3,4],
+            Self::Device => &[3,1,1,3,3,2,2,2,4,3,1,1,2,2,2,3,2,4,6,2,2,2,3,3,3,3,3,3,3,6,8,2,2],
+            Self::Texture => &[3,1,1,3,3,2],
+            Self::Viewport => &[3,1,1,2,2,2,5,3,2,3,2,3,4,2,2,4,2,2],
+        }
+    }
+    pub fn stack_bytes(self, slot: usize) -> Option<u32> {
+        self.argument_counts().get(slot).map(|&n| u32::from(n)*4)
+    }
+}
+impl ObjectRegistry {
+    /// Logical same-interface QI. The guest adapter must still unify
+    /// IUnknown with the underlying DirectDraw identity where appropriate.
+    pub fn query_iid(&mut self, id: u32, iid: &[u8;16]) -> Result<u32,String> {
+        let kind = self.kind(id)?;
+        if *iid != kind.iid() && *iid != IID_UNKNOWN { return Err("unsupported D3D interface".into()); }
+        self.add_ref(id)?;
+        Ok(id)
+    }
+    /// Decode only methods whose effects can be represented without a guest
+    /// output pointer, callback, or backend flush. Never fake other success.
+    pub fn invoke_device_input(&mut self, io: &dyn GuestIo, crt: &CrtState, slot: usize, args: &[u32]) -> Result<(),String> {
+        if ObjectKind::Device.argument_counts().get(slot).copied().map(usize::from) != Some(args.len()) {
+            return Err("invalid D3D device argument count".into());
+        }
+        let device = self.device_mut(args[0])?;
+        match slot {
+            10 => device.begin_scene(),
+            23 => device.set_render_state(args[1],args[2]),
+            29 | 30 => {
+                let flags = args[args.len()-1];
+                // WAIT, DONOTCLIP, DONOTUPDATEEXTENTS, DONOTLIGHT only.
+                if flags & !0x1d != 0 { return Err("unsupported draw flags".into()); }
+                let indices = if slot == 30 { Some((args[5],args[6])) } else { None };
+                let draw = read_triangle_draw(io,args[1],args[2],args[3],args[4],indices)?;
+                device.submit(io,crt,draw)
+            }
+            _ => Err("D3D method requires unimplemented guest adapter".into()),
+        }
+    }
+}
+
 fn read_guest(
     io: &dyn GuestIo,
     address: u32,
@@ -549,6 +610,23 @@ mod tests {
         fn allocation_size(&self, _: u32) -> Result<u32, String> {
             Err("unused".into())
         }
+    }
+
+    #[test]
+    fn d3d2_abi_stack_sizes_and_iids() {
+        assert_eq!(ObjectKind::Direct3D.stack_bytes(8),Some(16));
+        assert_eq!(ObjectKind::Device.stack_bytes(23),Some(12));
+        assert_eq!(ObjectKind::Device.stack_bytes(29),Some(24));
+        assert_eq!(ObjectKind::Device.stack_bytes(30),Some(32));
+        assert_eq!(ObjectKind::Device.stack_bytes(33),None);
+        assert_eq!(ObjectKind::Texture.stack_bytes(5),Some(8));
+        assert_eq!(ObjectKind::Viewport.stack_bytes(17),Some(8));
+        let mut registry = ObjectRegistry::default();
+        let root = registry.create_root().unwrap();
+        assert!(registry.query_iid(root,&IID_DEVICE2).is_err());
+        assert_eq!(registry.query_iid(root,&IID_D3D2).unwrap(),root);
+        assert_eq!(registry.query_iid(root,&IID_UNKNOWN).unwrap(),root);
+        assert_eq!(registry.release(root).unwrap(),2);
     }
 
     #[test]
