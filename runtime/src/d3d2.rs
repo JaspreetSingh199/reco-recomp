@@ -1126,24 +1126,46 @@ pub fn decode_packed_texture(
 /// Copy a complete packed texture between equal-format surfaces.
 /// Stage all source rows before changing destination storage, including
 /// when the underlying allocations overlap. Preserve destination padding.
+// Contiguous, disjoint packed RGB channels, optionally with alpha.
+fn packed_masks_valid(m:[u32;4])->bool {
+    let mut used=0;
+    for (i,mask) in m.into_iter().enumerate() {
+        if mask==0 { if i<3 {return false;} continue; }
+        let shifted=mask>>mask.trailing_zeros();
+        if mask>0xffff || shifted & shifted.wrapping_add(1)!=0 || used&mask!=0 {return false;}
+        used|=mask;
+    }
+    true
+}
+fn unpack_rgb_word(word:u16,m:[u32;4])->[u8;4] {
+    m.map(|mask| if mask==0 {255} else {
+        let shift=mask.trailing_zeros(); let max=mask>>shift;
+        ((((u32::from(word)&mask)>>shift)*255+max/2)/max) as u8
+    })
+}
+fn pack_rgb_word(rgba:[u8;4],m:[u32;4])->u16 {
+    rgba.into_iter().zip(m).fold(0u32,|out,(c,mask)| {
+        if mask==0 {out} else {let shift=mask.trailing_zeros();out|(((u32::from(c)*(mask>>shift)+127)/255)<<shift)}
+    }) as u16
+}
 pub fn load_packed_surface(io:&mut dyn GuestIo,crt:&CrtState,source:u32,destination:u32) -> Result<(),String> {
     let src = crt.ddraw.surfaces.get(&source).ok_or("unknown source texture")?;
     let dst = crt.ddraw.surfaces.get(&destination).ok_or("unknown destination texture")?;
     let masks = |s:&DdrawSurface| {
         let f = &s.pixel_format;
-        (f.red_mask,f.green_mask,f.blue_mask,f.alpha_mask)
+        [f.red_mask,f.green_mask,f.blue_mask,f.alpha_mask]
     };
-    for s in [src,dst] {
+    for (role,s) in [("source",src),("destination",dst)] {
         if s.lost || s.locked || s.dc_count != 0 || s.bpp != 16 ||
             s.pixel_format.bit_count != 16 || s.pixel_format.flags & 0x40 == 0 ||
-            !matches!(masks(s),(0xf800,0x07e0,0x001f,0)|(0x7c00,0x03e0,0x001f,0x8000)) ||
+            !packed_masks_valid(masks(s)) ||
             s.width == 0 || s.height == 0 || s.width > 4096 || s.height > 4096 ||
             s.pitch < s.width*2 {
-            return Err("unsupported packed texture layout".into());
+            return Err(format!("unsupported packed texture layout {role}: {}x{} pitch={} bpp={} flags={:#x} masks={:x?} lost={} locked={} dc={}",s.width,s.height,s.pitch,s.bpp,s.pixel_format.flags,masks(s),s.lost,s.locked,s.dc_count));
         }
     }
-    if src.width != dst.width || src.height != dst.height || masks(src) != masks(dst) {
-        return Err("texture conversion or resizing not supported".into());
+    if src.width != dst.width || src.height != dst.height {
+        return Err(format!("texture resizing unsupported: {}x{} -> {}x{}",src.width,src.height,dst.width,dst.height));
     }
     let span = |s:&DdrawSurface| -> Result<usize,String> {
         let n = u64::from(s.height-1)*u64::from(s.pitch)+u64::from(s.width)*2;
@@ -1154,8 +1176,25 @@ pub fn load_packed_surface(io:&mut dyn GuestIo,crt:&CrtState,source:u32,destinat
     };
     let source_bytes = io.read_bytes(src.pixels,span(src)?)?;
     let mut output = io.read_bytes(dst.pixels,span(dst)?)?;
-    copy_packed_rows(&source_bytes,src.pitch as usize,&mut output,dst.pitch as usize,src.width as usize*2,src.height as usize)?;
+    if masks(src)==masks(dst) {
+        copy_packed_rows(&source_bytes,src.pitch as usize,&mut output,dst.pitch as usize,src.width as usize*2,src.height as usize)?;
+    } else {
+        for y in 0..src.height as usize { for x in 0..src.width as usize {
+            let a=y*src.pitch as usize+x*2; let b=y*dst.pitch as usize+x*2;
+            let word=u16::from_le_bytes(source_bytes[a..a+2].try_into().unwrap());
+            output[b..b+2].copy_from_slice(&pack_rgb_word(unpack_rgb_word(word,masks(src)),masks(dst)).to_le_bytes());
+        }}
+    }
     io.write_bytes(dst.pixels,&output)
+}
+#[test]
+fn packed_rgb_conversion_supports_4444_and_555() {
+    let m=[0x0f00,0x00f0,0x000f,0xf000];
+    assert!(packed_masks_valid(m));
+    assert_eq!(unpack_rgb_word(0x8f00,m),[255,0,0,136]);
+    assert_eq!(pack_rgb_word([255,0,0,136],m),0x8f00);
+    assert_eq!(unpack_rgb_word(0x7c00,[0x7c00,0x03e0,0x001f,0]),[255,0,0,255]);
+    assert!(!packed_masks_valid([0xf800,0x07e0,0x001f,0x8000]));
 }
 fn copy_packed_rows(source:&[u8],src_pitch:usize,destination:&mut [u8],dst_pitch:usize,row:usize,height:usize) -> Result<(),String> {
     if row == 0 || height == 0 || src_pitch < row || dst_pitch < row { return Err("invalid row layout".into()); }
@@ -1442,6 +1481,23 @@ fn surface_rgba_texture_with_key(io:&dyn GuestIo,crt:&CrtState,handle:u32,keyed:
             Some((value,value))
         } else { None };
         let pixels = decode_packed_texture(&raw,surface.width,surface.height,surface.pitch,masks.3 != 0,key)?;
+        return Ok((surface.width,surface.height,pixels));
+    }
+    let channels=[masks.0,masks.1,masks.2,masks.3];
+    if surface.bpp==16 && fmt.bit_count==16 && fmt.flags&0x40!=0 && packed_masks_valid(channels) {
+        if surface.lost || surface.locked || surface.pitch<surface.width*2 {return Err("packed texture unavailable".into());}
+        let span=u64::from(surface.height-1)*u64::from(surface.pitch)+u64::from(surface.width)*2;
+        if span>128*1024*1024 || surface.pixels==0 || u64::from(surface.pixels)+span>u64::from(u32::MAX)+1 {return Err("invalid packed texture range".into());}
+        let key=if keyed {if channels[3]!=0 {return Err("keyed alpha textures unsupported".into());} Some(surface.src_color_key.ok_or("missing source color key")?)} else {None};
+        let raw=io.read_bytes(surface.pixels,span as usize)?;
+        let mut pixels=Vec::with_capacity(surface.width as usize*surface.height as usize*4);
+        for y in 0..surface.height as usize {for x in 0..surface.width as usize {
+            let i=y*surface.pitch as usize+x*2;
+            let word=u16::from_le_bytes(raw[i..i+2].try_into().unwrap());
+            let mut rgba=unpack_rgb_word(word,channels);
+            if key==Some(u32::from(word)) {rgba[3]=0;}
+            pixels.extend_from_slice(&rgba);
+        }}
         return Ok((surface.width,surface.height,pixels));
     }
     if keyed { return Err("unsupported keyed texture format".into()); }
