@@ -103,3 +103,15 @@ generation checks and exact guest scheduler budgets against the current
 byte-by-byte guard. Progress to checked memory operands and direct
 branches with side exits, then replay Mission 1 differentially before
 considering broader x87 translation.
+
+## Interactive follow-up
+
+The Linux x86-64 experiment has since gained opt-in interactive entry
+with primary PE page generations. It includes integer blocks with
+conditional exits and a checked keyed-copy loop translation. The
+table above remains the original synthetic test-harness measurement.
+The follow-up measured 3.127 Mission 1 updates/s with page-cached
+fetch and 2.912 updates/s over 24 updates with the final native tier.
+The final tier covered 21.3% of retired instructions. See the
+[shadow handoff](../discovery/SHADOW_HANDOFF.md) for the A/B results,
+correctness guards and launch commands.

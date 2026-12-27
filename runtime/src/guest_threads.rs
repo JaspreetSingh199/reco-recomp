@@ -228,6 +228,11 @@ impl Cpu {
         Ok(())
     }
 
+    #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+    pub(super) fn native_scheduler_budget(&self, remaining: usize) -> usize {
+        remaining.min(self.threads.next_switch.saturating_sub(self.instructions_executed))
+    }
+
     pub(super) fn schedule_threads(&mut self, crt: &mut CrtState) -> Result<bool, String> {
         if self.state.eip == THREAD_RETURN {
             self.threads.exit = Some(self.state.eax);

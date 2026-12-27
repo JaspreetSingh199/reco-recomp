@@ -1,5 +1,6 @@
-//! Opt-in Linux x86-64 experiment. The game dispatch loop never calls this.
+//! Bounded Linux x86-64 integer tier with guarded interpreter exits.
 use super::{Cpu, ALU_FLAGS_MASK, FLAG_AF};
+use crate::image::CodeStamp;
 use crate::image::MappedImage;
 use iced_x86::{
     Code, Decoder, DecoderOptions, Encoder, Instruction, MemoryOperand, Mnemonic, OpKind, Register,
@@ -46,9 +47,13 @@ enum Operation {
     Or,
     Xor,
     Cmp,
+    Test,
+    Inc,
+    Dec,
 }
 
 impl Operation {
+    #[cfg(test)]
     fn alu(self) -> Option<u8> {
         match self {
             Self::Move => None,
@@ -58,6 +63,9 @@ impl Operation {
             Self::Sub => Some(5),
             Self::Xor => Some(6),
             Self::Cmp => Some(7),
+            Self::Test => Some(4),
+            Self::Inc => Some(0),
+            Self::Dec => Some(5),
         }
     }
 
@@ -70,6 +78,8 @@ impl Operation {
             Self::Or => (Code::Or_rm32_r32, Code::Or_rm32_imm32),
             Self::Xor => (Code::Xor_rm32_r32, Code::Xor_rm32_imm32),
             Self::Cmp => (Code::Cmp_rm32_r32, Code::Cmp_rm32_imm32),
+            Self::Test => (Code::Test_rm32_r32, Code::Test_rm32_imm32),
+            Self::Inc | Self::Dec => unreachable!("unary operation"),
         }
     }
 }
@@ -120,7 +130,9 @@ impl Block {
                     | 0x39
                     | 0x3b
                     | 0x3d
+                    | 0x40..=0x4f
                     | 0x81
+                    | 0x85
                     | 0x83
                     | 0x89
                     | 0x8b
@@ -137,17 +149,27 @@ impl Block {
                 Mnemonic::Or => Operation::Or,
                 Mnemonic::Xor => Operation::Xor,
                 Mnemonic::Cmp => Operation::Cmp,
+                Mnemonic::Test => Operation::Test,
+                Mnemonic::Inc => Operation::Inc,
+                Mnemonic::Dec => Operation::Dec,
                 _ => return Err("unsupported operation"),
             };
-            if decoded.op_count() != 2 || decoded.op0_kind() != OpKind::Register {
+            let unary = matches!(operation, Operation::Inc | Operation::Dec);
+            if decoded.op_count() != if unary { 1 } else { 2 }
+                || decoded.op0_kind() != OpKind::Register
+            {
                 return Err("unsupported destination operand");
             }
             let destination = register_index(decoded.op0_register())?;
-            let source = match decoded.op1_kind() {
-                OpKind::Register => Source::Register(register_index(decoded.op1_register())?),
-                OpKind::Immediate32 => Source::Immediate(decoded.immediate32()),
-                OpKind::Immediate8to32 => Source::Immediate(decoded.immediate8to32() as u32),
-                _ => return Err("unsupported source operand"),
+            let source = if unary {
+                Source::Immediate(1)
+            } else {
+                match decoded.op1_kind() {
+                    OpKind::Register => Source::Register(register_index(decoded.op1_register())?),
+                    OpKind::Immediate32 => Source::Immediate(decoded.immediate32()),
+                    OpKind::Immediate8to32 => Source::Immediate(decoded.immediate8to32() as u32),
+                    _ => return Err("unsupported source operand"),
+                }
             };
             instructions.push(Instruction32 {
                 operation,
@@ -162,6 +184,7 @@ impl Block {
         })
     }
 
+    #[cfg(test)]
     fn run_decoded(&self, frame: &mut Frame) {
         for instruction in &self.instructions {
             let lhs = frame.registers[instruction.destination];
@@ -171,12 +194,17 @@ impl Block {
             };
             let result = if let Some(op) = instruction.operation.alu() {
                 let (result, flags) = Cpu::compute_alu(op, lhs, rhs, 32, false);
-                frame.flags = (frame.flags & !u64::from(ALU_FLAGS_MASK)) | u64::from(flags);
+                let mask = if matches!(instruction.operation, Operation::Inc | Operation::Dec) {
+                    ALU_FLAGS_MASK & !super::FLAG_CF
+                } else {
+                    ALU_FLAGS_MASK
+                };
+                frame.flags = (frame.flags & !u64::from(mask)) | u64::from(flags & mask);
                 result
             } else {
                 rhs
             };
-            if !matches!(instruction.operation, Operation::Cmp) {
+            if !matches!(instruction.operation, Operation::Cmp | Operation::Test) {
                 frame.registers[instruction.destination] = result;
             }
         }
@@ -227,22 +255,41 @@ impl NativeBlock {
                 field(index),
             )?)?;
         }
+        let flags = MemoryOperand::with_base_displ(
+            Register::RDI,
+            std::mem::offset_of!(Frame, flags) as i64,
+        );
+        if block
+            .instructions
+            .iter()
+            .any(|i| matches!(i.operation, Operation::Inc | Operation::Dec))
+        {
+            emit(Instruction::with2(Code::Bt_rm64_imm8, flags, 0u32)?)?;
+        }
         let mut flags_mask = 0;
         for instruction in &block.instructions {
             let destination = HOST[instruction.destination];
-            let (register_code, immediate_code) = instruction.operation.codes();
-            let encoded = match instruction.source {
-                Source::Register(index) => {
-                    Instruction::with2(register_code, destination, HOST[index])?
+            let encoded = match instruction.operation {
+                Operation::Inc => Instruction::with1(Code::Inc_rm32, destination)?,
+                Operation::Dec => Instruction::with1(Code::Dec_rm32, destination)?,
+                operation => {
+                    let (register_code, immediate_code) = operation.codes();
+                    match instruction.source {
+                        Source::Register(index) => {
+                            Instruction::with2(register_code, destination, HOST[index])?
+                        }
+                        Source::Immediate(value) => {
+                            Instruction::with2(immediate_code, destination, value)?
+                        }
+                    }
                 }
-                Source::Immediate(value) => Instruction::with2(immediate_code, destination, value)?,
             };
             emit(encoded)?;
             match instruction.operation {
                 Operation::Move => {}
                 // AF is undefined on logical operations. The reference
                 // interpreter deterministically clears it.
-                Operation::And | Operation::Or | Operation::Xor => {
+                Operation::And | Operation::Or | Operation::Xor | Operation::Test => {
                     flags_mask = ALU_FLAGS_MASK & !FLAG_AF
                 }
                 _ => flags_mask = ALU_FLAGS_MASK,
@@ -250,10 +297,6 @@ impl NativeBlock {
         }
         if flags_mask != 0 {
             emit(Instruction::with(Code::Pushfq))?;
-            let flags = MemoryOperand::with_base_displ(
-                Register::RDI,
-                std::mem::offset_of!(Frame, flags) as i64,
-            );
             emit(Instruction::with1(Code::Pop_rm64, flags)?)?;
         }
         for (index, &register) in HOST.iter().enumerate() {
@@ -346,17 +389,370 @@ extern "C" {
     fn munmap(addr: *mut c_void, len: usize) -> i32;
 }
 
+// Cache is local to a single guest CPU. Entries specialize only in straight
+// line register operations and an optional final relative conditional jump.
+const SLOTS: usize = 4096;
+const HOT: u8 = 12;
+const MISSION_UPDATE: u32 = 0x0042_f82e;
+
+#[derive(Default)]
+struct Slot {
+    key: u32,
+    stamp: Option<CodeStamp>,
+    visits: u8,
+    compiled: Option<Translation>,
+}
+
+struct Compiled {
+    block: NativeBlock,
+    end: u32,
+    last: u32,
+    count: usize,
+    branch: Option<(u8, u32)>,
+}
+
+impl Compiled {
+    fn compile(bytes: &[u8], start: u32) -> Option<Self> {
+        let mut decoder = Decoder::with_ip(32, bytes, u64::from(start), DecoderOptions::NONE);
+        let mut operations = Vec::new();
+        let mut end = start;
+        let mut last = start;
+        let mut branch = None;
+        while decoder.can_decode() && operations.len() < MAX_INSTRUCTIONS {
+            let offset = decoder.position();
+            let instruction = decoder.decode();
+            let next = instruction.next_ip32();
+            if instruction.is_invalid()
+                || next <= end
+                || (end <= MISSION_UPDATE && next > MISSION_UPDATE)
+            {
+                break;
+            }
+            let raw = &bytes[offset..decoder.position()];
+            // Short Jcc or unprefixed near Jcc. Direct targets are checked
+            // against the live CS limit before any register is committed.
+            if !operations.is_empty()
+                && ((raw.len() == 2 && matches!(raw[0], 0x70..=0x7f))
+                    || (raw.len() == 6 && raw[0] == 0x0f && matches!(raw[1], 0x80..=0x8f)))
+            {
+                branch = Some((
+                    raw[usize::from(raw.len() == 6)] & 15,
+                    instruction.near_branch32(),
+                ));
+                last = end;
+                end = next;
+                break;
+            }
+            let Ok(mut decoded) = Block::decode(raw) else {
+                break;
+            };
+            operations.append(&mut decoded.instructions);
+            last = end;
+            end = next;
+        }
+        let count = operations.len() + usize::from(branch.is_some());
+        if count < 2 {
+            return None;
+        }
+        let block = NativeBlock::compile(&Block {
+            guest_bytes: Vec::new(),
+            instructions: operations,
+            last_offset: 0,
+        })
+        .ok()?;
+        Some(Self {
+            block,
+            end,
+            last,
+            count,
+            branch,
+        })
+    }
+
+    fn run(&self, cpu: &mut Cpu, budget: usize) -> usize {
+        if budget < self.count
+            || !eligible(cpu, self.end)
+            || self
+                .branch
+                .is_some_and(|(_, target)| target > cpu.cs.descriptor.effective_limit)
+        {
+            return 0;
+        }
+        let Some(executed) = cpu.instructions_executed.checked_add(self.count) else {
+            return 0;
+        };
+        let mut frame = Frame {
+            registers: std::array::from_fn(|index| cpu.read_reg32(index as u8)),
+            flags: u64::from(cpu.state.eflags),
+        };
+        self.block.run(&mut frame);
+        for (index, value) in frame.registers.into_iter().enumerate() {
+            cpu.write_reg32(index as u8, value);
+        }
+        cpu.state.eflags = frame.flags as u32;
+        cpu.state.eip = self
+            .branch
+            .filter(|&(condition, _)| cpu.condition(condition))
+            .map_or(self.end, |(_, target)| target);
+        cpu.instructions_executed = executed;
+        cpu.last_completed_instruction_eip = Some(self.last);
+        cpu.active_segment_override = None;
+        self.count
+    }
+}
+
+enum Translation {
+    Native(Compiled),
+    KeyedWords(KeyedWords),
+}
+
+fn memory_operand(instruction: &Instruction, base: Register, index: Register) -> bool {
+    instruction.memory_base() == base
+        && instruction.memory_index() == index
+        && instruction.memory_index_scale() == 1
+        && !instruction.has_segment_prefix()
+}
+
+// Translation of a counted RGB565 color-key loop. Match the operations and
+// relative control flow, independent of guest address and color key value.
+struct KeyedWords {
+    start: u32,
+    end: u32,
+    last: u32,
+    key_offset: u32,
+}
+
+impl KeyedWords {
+    fn recognize(bytes: &[u8], start: u32) -> Option<Self> {
+        let mut decoder = Decoder::with_ip(32, bytes, u64::from(start), DecoderOptions::NONE);
+        let [load, compare, skip, store, advance, dec, repeat] =
+            std::array::from_fn(|_| decoder.decode());
+        if load.code() != Code::Mov_r16_rm16 || load.op0_register() != Register::DX
+            || !memory_operand(&load, Register::ECX, Register::None)
+            || load.memory_displacement32() != 0
+            || compare.code() != Code::Cmp_r16_rm16 || compare.op0_register() != Register::DX
+            || !memory_operand(&compare, Register::EBP, Register::None)
+            || skip.code() != Code::Je_rel8_32 || skip.near_branch32() != advance.ip32()
+            || store.code() != Code::Mov_rm16_r16 || store.op1_register() != Register::DX
+            || !memory_operand(&store, Register::ECX, Register::ESI)
+            || store.memory_displacement32() != 0
+            || advance.code() != Code::Add_rm32_imm8 || advance.op0_register() != Register::ECX
+            || advance.immediate8to32() != 2
+            || dec.code() != Code::Dec_r32 || dec.op0_register() != Register::EDI
+            || repeat.code() != Code::Jne_rel8_32 || repeat.near_branch32() != start
+            // Require the ordinary encodings, without redundant prefixes.
+            || [load.len(), compare.len(), skip.len(), store.len(), advance.len(), dec.len(), repeat.len()]
+                != [3, 4, 2, 4, 3, 1, 2]
+        {
+            return None;
+        }
+        if start <= MISSION_UPDATE && repeat.next_ip32() > MISSION_UPDATE {
+            return None;
+        }
+        Some(Self {
+            start,
+            end: repeat.next_ip32(),
+            last: repeat.ip32(),
+            key_offset: compare.memory_displacement32(),
+        })
+    }
+
+    fn execute(&self, cpu: &mut Cpu, budget: usize) -> Option<usize> {
+        if !eligible(cpu, self.end) || cpu.write_watch.is_some() || cpu.cam_probe_state.is_some() {
+            return None;
+        }
+        // Max one store per iteration. Leave any residual budget to the
+        // interpreter so a slice never advances past a scheduler boundary.
+        let count = (cpu.state.edi as usize).min(budget / 7).min(4096);
+        if count == 0 {
+            return None;
+        }
+        cpu.instructions_executed.checked_add(count * 7)?;
+        let size = count * 2;
+        let source = cpu.state.ecx;
+        let destination = source.wrapping_add(cpu.state.esi);
+        let key_at = cpu.state.ebp.wrapping_add(self.key_offset);
+        let source_linear = cpu.ds.check_guest(source, size, false, false, false).ok()?;
+        let dest_linear = cpu
+            .ds
+            .check_guest(destination, size, true, false, false)
+            .ok()?;
+        let key_linear = cpu.ss.check_guest(key_at, 2, false, false, true).ok()?;
+        let memory = &mut cpu.memory;
+        // Use only directly backed heap spans. Prove the key cannot be
+        // changed by the store, then preserve forward read/write ordering
+        // even when source and destination overlap.
+        let base = memory.heap_base;
+        let src = super::GuestMemory::region_offset(source_linear, base, memory.heap.len(), size)?;
+        let dst = super::GuestMemory::region_offset(dest_linear, base, memory.heap.len(), size)?;
+        if u64::from(key_linear) < u64::from(dest_linear) + size as u64
+            && u64::from(key_linear) + 2 > u64::from(dest_linear)
+        {
+            return None;
+        }
+        let key: [u8; 2] = memory.backed_slice(key_linear, 2)?.try_into().ok()?;
+        let mut word = [0; 2];
+        let mut writes = 0;
+        for offset in (0..size).step_by(2) {
+            word.copy_from_slice(&memory.heap[src + offset..src + offset + 2]);
+            if word != key {
+                memory.heap[dst + offset..dst + offset + 2].copy_from_slice(&word);
+                writes += 1;
+            }
+        }
+        let last_source = source.wrapping_add(size as u32 - 2);
+        let (_, add_flags) = Cpu::compute_alu(0, last_source, 2, 32, false);
+        let before_dec = cpu.state.edi - count as u32 + 1;
+        let (left, dec_flags) = Cpu::compute_alu(5, before_dec, 1, 32, false);
+        cpu.apply_flags((dec_flags & !super::FLAG_CF) | (add_flags & super::FLAG_CF));
+        cpu.state.edx = (cpu.state.edx & !0xffff) | u32::from(u16::from_le_bytes(word));
+        cpu.state.ecx = source.wrapping_add(size as u32);
+        cpu.state.edi = left;
+        cpu.state.eip = if left == 0 { self.end } else { self.start };
+        cpu.last_completed_instruction_eip = Some(self.last);
+        cpu.active_segment_override = None;
+        let executed = count * 6 + writes;
+        cpu.instructions_executed += executed;
+        Some(executed)
+    }
+}
+
+fn eligible(cpu: &Cpu, end: u32) -> bool {
+    let code = cpu.cs.descriptor;
+    cpu.cs.valid
+        && code.present()
+        && code.executable()
+        && code.default_32_bit()
+        && code.base == 0
+        && end - 1 <= code.effective_limit
+        && cpu.state.eflags & ((1 << 8) | (1 << 16) | (1 << 17)) == 0
+        && cpu.debug_registers[7] & 0xff == 0
+        && !cpu.halted
+        && cpu.interrupt_shadow == 0
+        && cpu.pending_external_interrupt.is_none()
+        && !cpu.pending_task_debug_trap
+        && cpu.pending_guest_fault.is_none()
+        && cpu.instruction_start.is_none()
+        && cpu.pending_callbacks.is_empty()
+}
+
+pub(super) struct Cache {
+    active: bool,
+    compile: bool,
+    slots: Vec<Slot>,
+    last_fetch_page: Option<u32>,
+    pub(super) instructions: usize,
+    pub(super) entries: usize,
+    pub(super) keyed: usize,
+}
+
+impl Cache {
+    pub(super) fn new(compile: bool) -> Box<Self> {
+        Box::new(Self {
+            active: false,
+            compile,
+            slots: Vec::new(),
+            last_fetch_page: None,
+            instructions: 0,
+            entries: 0,
+            keyed: 0,
+        })
+    }
+
+    pub(super) fn activate(&mut self) {
+        if !self.active {
+            if self.compile {
+                self.slots.resize_with(SLOTS, Slot::default);
+            }
+            self.active = true;
+        }
+    }
+
+    pub(super) fn step(&mut self, cpu: &mut Cpu, mapped: &mut MappedImage, budget: usize) -> usize {
+        if !self.active || cpu.cr0 & (1 << 31) != 0 || budget == 0 {
+            return 0;
+        }
+        let address = cpu.state.eip;
+        let page = address & !4095;
+        if self.last_fetch_page != Some(page) {
+            self.last_fetch_page = Some(page);
+            cpu.executable_page = cpu.code_stamp(mapped, address);
+        }
+        if !self.compile || !cpu.memory.stack_regions.is_empty() {
+            return 0;
+        }
+        let Some(hint) = cpu.executable_page else {
+            return 0;
+        };
+        let bytes_left = (4096 - (address & 4095) as usize).min(MAX_BYTES);
+        let Some(bytes) = mapped.tracked_page_bytes(hint, address, bytes_left) else {
+            return 0;
+        };
+        let candidate = match bytes {
+            [0x66, 0x8b, ..] => true, // Possible keyed word loop.
+            [0x01 | 0x03 | 0x09 | 0x0b | 0x21 | 0x23 | 0x29 | 0x2b | 0x31 | 0x33 | 0x39 | 0x3b
+            | 0x81 | 0x83 | 0x85 | 0x89 | 0x8b | 0xc7, modrm, ..] => *modrm >= 0xc0,
+            [0x05 | 0x0d | 0x25 | 0x2d | 0x35 | 0x3d | 0x40..=0x4f | 0xb8..=0xbf, ..] => true,
+            _ => false,
+        };
+        if !candidate {
+            return 0;
+        }
+
+        let Some(stamp) = cpu.code_stamp(mapped, address) else {
+            return 0;
+        };
+        let slot = &mut self.slots[((address ^ (address >> 12)) as usize) & (SLOTS - 1)];
+        if slot.key != address || slot.stamp != Some(stamp) {
+            *slot = Slot {
+                key: address,
+                stamp: Some(stamp),
+                ..Slot::default()
+            };
+        }
+        if slot.visits < HOT {
+            slot.visits += 1;
+            if slot.visits == HOT {
+                slot.compiled = mapped
+                    .stamped_code(stamp, address, bytes_left)
+                    .and_then(|bytes| {
+                        KeyedWords::recognize(bytes, address)
+                            .map(Translation::KeyedWords)
+                            .or_else(|| Compiled::compile(bytes, address).map(Translation::Native))
+                    });
+            }
+        }
+        let advanced = match &slot.compiled {
+            Some(Translation::Native(block)) => block.run(cpu, budget),
+            Some(Translation::KeyedWords(block)) => {
+                let count = block.execute(cpu, budget).unwrap_or(0);
+                self.keyed += count;
+                count
+            }
+            None => 0,
+        };
+        if advanced != 0 {
+            self.instructions += advanced;
+            self.entries += 1;
+        }
+        advanced
+    }
+}
+
 #[derive(Clone, Copy)]
+#[cfg(test)]
 enum Backend {
     Decoded,
     Native,
 }
 
+#[cfg(test)]
 struct Experiment {
     block: Block,
     native: NativeBlock,
 }
 
+#[cfg(test)]
 impl Experiment {
     fn new(bytes: &[u8]) -> Result<Self, String> {
         let block = Block::decode(bytes)?;
@@ -433,20 +829,27 @@ impl Experiment {
     }
 }
 
+#[cfg(test)]
 use super::tests::image;
+
+#[cfg(test)]
 use std::hint::black_box;
+#[cfg(test)]
 use std::time::Instant;
 
 // Common operand forms: register shuffles, signed imm8s, accumulator
 // immediates, register ALU operations and carry/overflow-producing compares.
+#[cfg(test)]
 const MOVES: &[u8] = &[
     0x89, 0xc3, 0x89, 0xce, 0x89, 0xd7, 0x89, 0xeb, 0x89, 0xfc, 0x89, 0xf9, 0xb8, 9, 0, 0, 0, 0xbf,
     6, 0, 0, 0, 0x8b, 0xea, 0x89, 0xd8,
 ];
+#[cfg(test)]
 const INTEGER: &[u8] = &[
     0x03, 0xc3, 0x2b, 0xca, 0x31, 0xd6, 0x83, 0xeb, 0xff, 0x83, 0xc4, 4, 0x83, 0xe5, 0x0f, 0x0b,
     0xfe, 0x25, 0xff, 0xff, 0x00, 0x80, 0x05, 0x01, 0, 0, 0x80, 0x3b, 0xc1,
 ];
+#[cfg(test)]
 const FLAGS: &[&[u8]] = &[
     &[0x83, 0xc0, 1],
     &[0x83, 0xe8, 1],
@@ -456,6 +859,7 @@ const FLAGS: &[&[u8]] = &[
     &[0x83, 0xc8, 1],
 ];
 
+#[cfg(test)]
 fn seed(cpu: &mut Cpu, seed: u32) {
     let mut value = seed;
     for index in 0..8 {
@@ -466,6 +870,7 @@ fn seed(cpu: &mut Cpu, seed: u32) {
     cpu.state.eflags = 0x602 | (value & ALU_FLAGS_MASK);
 }
 
+#[cfg(test)]
 fn interpret(cpu: &mut Cpu, mapped: &mut MappedImage, count: usize) {
     for _ in 0..count {
         assert_eq!(cpu.step(mapped).unwrap(), None);
@@ -561,7 +966,9 @@ fn native_block_refuses_unsafe_operands_and_live_state() {
 
 // Memory access and conditional flow remain interpreter-owned. The
 // writable fixture is in the existing private guest stack mapping.
+#[cfg(test)]
 const CELL: u32 = 0x7fff_e000;
+#[cfg(test)]
 fn mixed() -> Vec<u8> {
     let mut bytes = vec![0xa1];
     bytes.extend(CELL.to_le_bytes()); // mov eax, [CELL]
@@ -609,6 +1016,103 @@ fn native_block_interpreter_memory_and_branch_boundary() {
     }
 }
 
+#[test]
+fn native_cache_tracks_guest_writes_and_scheduler_budget() {
+    let bytes = [0x83, 0xc0, 1, 0x43, 0x72, 0x02, 0x90, 0x90]; // ADD, INC, JB
+    let mut mapped = image(&bytes);
+    mapped.sections[0].writable = true;
+    let start = mapped.entrypoint_va;
+    let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+    let mut expected = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+    let mut cache = Cache::new(true);
+    cache.activate();
+
+    for (value, changed) in [(u32::MAX, false), (0, false), (u32::MAX, true)] {
+        if changed {
+            mapped.write_va(start + 2, &[0]).unwrap();
+        }
+        expected.state.eip = start;
+        expected.state.eax = value;
+        expected.state.ebx = 0x7fff_ffff;
+        interpret(&mut expected, &mut mapped, 3);
+
+        cpu.state.eip = start;
+        cpu.state.eax = value;
+        cpu.state.ebx = 0x7fff_ffff;
+        let before = cpu.state;
+        for _ in 0..HOT {
+            assert_eq!(cache.step(&mut cpu, &mut mapped, 2), 0);
+        }
+        assert_eq!(cpu.state, before);
+        assert_eq!(cache.step(&mut cpu, &mut mapped, 3), 3);
+        assert_eq!(cpu.state, expected.state);
+        assert_eq!(
+            cpu.last_completed_instruction_eip,
+            expected.last_completed_instruction_eip
+        );
+        assert_eq!(cpu.instructions_executed, expected.instructions_executed);
+    }
+    assert_eq!(cache.instructions, 9);
+
+    // Newly mapped guest RAM overrides the PE bytes at the same address.
+    cpu.memory.map_stack_region(start, 4096).unwrap();
+    cpu.memory.write_slice(start, &[0xb8, 7, 0, 0, 0]).unwrap();
+    cpu.state.eip = start;
+    assert_eq!(cache.step(&mut cpu, &mut mapped, 3), 0);
+    interpret(&mut cpu, &mut mapped, 1);
+    assert_eq!(cpu.state.eax, 7);
+}
+
+#[test]
+fn keyed_word_translation_matches_copy_overlap_and_partial_exits() {
+    // Synthetic framed loop with its key at [EBP-4].
+    let code = [
+        0x66, 0x8b, 0x11, 0x66, 0x3b, 0x55, 0xfc, 0x74, 0x04, 0x66, 0x89, 0x14, 0x31, 0x83, 0xc1,
+        2, 0x4f, 0x75, 0xed,
+    ];
+    let mut mapped = image(&code);
+    let start = mapped.entrypoint_va;
+    let block = KeyedWords::recognize(&code, start).unwrap();
+    let mut reference = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+    let mut native = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+    for delta in [1, 2, 48] {
+        for cpu in [&mut reference, &mut native] {
+            if cpu.memory.heap.is_empty() {
+                cpu.memory.allocate(128).unwrap();
+            }
+            let heap = cpu.memory.heap_base;
+            let data: Vec<_> = (0u8..64).map(|x| x % 7).collect();
+            cpu.memory.write_slice(heap, &data).unwrap();
+            cpu.memory.write_u16(0x7fff_e000, 0x0100).unwrap();
+            cpu.state.ebp = 0x7fff_e004;
+            cpu.state.ecx = heap;
+            cpu.state.esi = delta;
+            cpu.state.edi = 12;
+            cpu.state.edx = 0xbeef_0000;
+            cpu.state.eip = start;
+        }
+        let before = native.state;
+        assert!(block.execute(&mut native, 6).is_none());
+        assert_eq!(native.state, before);
+        for budget in [21, 500] {
+            let count = block.execute(&mut native, budget).unwrap();
+            interpret(&mut reference, &mut mapped, count);
+            assert_eq!(native.state, reference.state);
+            assert_eq!(native.memory.heap, reference.memory.heap);
+            assert_eq!(
+                native.instructions_executed,
+                reference.instructions_executed
+            );
+            assert_eq!(
+                native.last_completed_instruction_eip,
+                reference.last_completed_instruction_eip
+            );
+        }
+        assert_eq!(native.state.eip, start + code.len() as u32);
+    }
+}
+
+#[cfg(test)]
 fn median_ns(iterations: u32, mut run: impl FnMut()) -> f64 {
     for _ in 0..256 {
         run();
@@ -675,6 +1179,6 @@ fn native_block_benchmark() {
             black_box(Experiment::new(black_box(bytes)).unwrap());
         });
         println!("BLOCK_BENCH {name} guest_ops={} interpreter_ns={interpreter:.1} decoded_guarded_ns={decoded:.1} native_guarded_ns={native:.1} decoded_core_ns={decoded_core:.1} native_core_ns={native_core:.1} compile_and_drop_us={:.2}",
-            count + if memory { 3 } else { 0 }, compile / 1000.0);
+        count + if memory { 3 } else { 0 }, compile / 1000.0);
     }
 }

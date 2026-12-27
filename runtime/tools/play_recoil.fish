@@ -100,7 +100,7 @@ if not test -x "$binary"; or test -n "$outdated"
     echo 'Building the interactive runtime...'
     set -l features interactive
     if test -n "$hardware"
-        set features interactive,d3d2-gpu-test
+        set features interactive,d3d2-gpu-test,native-block-poc
     end
     cargo build --locked --manifest-path "$runtime/Cargo.toml" --release --features $features --target-dir "$target" >>"$logfile" 2>&1
     or fail "Build failed. Details: $logfile"
@@ -117,6 +117,15 @@ if test -n "$hardware"
     end
     if set -q RECOIL_HW_PROFILE
         set -a renderer_env RECOIL_HW_PROFILE=1
+    end
+    if set -q RECOIL_HW_FRAMES
+        set -a renderer_env RECOIL_HW_FRAMES=$RECOIL_HW_FRAMES
+    end
+    if set -q RECOIL_HW_MIX
+        set -a renderer_env RECOIL_HW_MIX=1
+    end
+    if set -q RECOIL_NATIVE_BLOCKS
+        set -a renderer_env RECOIL_NATIVE_BLOCKS=$RECOIL_NATIVE_BLOCKS
     end
 end
 if set -q RECOIL_DDRAW_TRACE

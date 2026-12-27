@@ -2372,3 +2372,66 @@ and write invalidation, preserve exact scheduler budgets and add
 memory/branch side exits with precise exceptions. Keep x87 and host
 API calls on the interpreter until their respective boundaries are
 differentially verified.
+
+## Interactive executable-page and native-tier checkpoint after f3664a7
+
+The same bounded X11 Mission 1 workload now counts completed guest
+updates at `0x0042f82e`. Earlier `HW_PROFILE` lines in this batch
+counted hardware scene flips and included some intro frames. Use
+`HW_UPDATES` for the gameplay comparison. The final build aligns the
+CPU/GPU phase window to gameplay updates and reports scene count
+separately.
+
+| Interactive build | Updates | FPS | p50 ms | p95 ms | p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Current interpreter baseline | 12 | 2.809 | 346.62 | 387.97 | 387.97 |
+| Page-cached fetch | 12 | 3.127 | 318.97 | 329.12 | 329.12 |
+| First guarded native tier | 12 | 2.694 | 360.37 | 417.30 | 417.30 |
+| Filtered entry and keyed copy | 12 | 3.039 | 327.88 | 342.99 | 342.99 |
+| Final tier with page-transition lookup | 24 | 2.912 | 335.37 | 405.01 | 409.61 |
+
+The baseline sample contained 1,685 guest EIPs. About 29.5% were x87,
+28.3% explicit-memory instructions and 12.5% control transfers. These
+are instruction samples. The hottest group was the counted RGB565
+keyed-copy loop at `0x0048f8f4`; another hot group was the stack probe at
+`0x004c610c`. The final tier retired 13,384,208 translated instructions
+out of 62,971,360, including 2,985,158 in the keyed-copy translation.
+The final phase sample measured 315.49 ms per update in guest and
+remaining provider work, 2.93 ms D3D2 submit, 2.08 ms upload, 0.43 ms
+host draw submission, 0.53 ms synchronous readback, 10.20 ms window
+conversion and 9.70 ms SDL presentation. Readback can include GPU
+completion time. Broad native entry still loses to the fastest observed
+fetch-only sample. The samples are short and the final one is longer;
+they establish an incremental gain and remaining cost, not 30 FPS.
+
+Primary PE backing bytes and section permissions are encapsulated in
+the production mapper. Successful guest and loader writes invalidate
+affected tracked pages, while live instruction fetch can read the
+current bytes without retaining decoded data. Relocation discards the
+tracking identity. Translation requires eligible flat unpaged code and
+falls back on guest RAM overlays, debug or interrupt conditions, short
+scheduler budgets and unsupported operations. The keyed loop checks
+segment and heap spans and preserves forward overlap ordering,
+integer flags and retired counts.
+
+Use the normal launcher, select and start Island Storm, then advance
+the intro camera. Local deterministic A/B scripts and raw logs are
+under `/tmp/recoil-hw-perf/`.
+
+```fish
+env SDL_VIDEODRIVER=x11 RECOIL_HW_PROFILE=1 RECOIL_HW_FRAMES=24 \
+    RECOIL_NATIVE_BLOCKS=fetch fish runtime/tools/play_recoil.fish --hardware
+```
+
+Use `RECOIL_NATIVE_BLOCKS=1` for translated execution, and optionally
+`RECOIL_HW_MIX=1` for sampled guest EIPs. The default remains the
+interpreter. Local X11 frames at
+`/tmp/recoil-hw-perf/tier-checkpoint.png` show live Up-key movement on
+the first tier and player views on the filtered and final tiers. Retail
+captures stay local.
+
+Targeted native differential, page-generation, instruction-fetch,
+decoder, paging, x87 and D3D2 tests passed. The software feature
+configuration compiled. Prioritize a narrower entry strategy and
+checked memory/x87 decode reuse based on actual instruction cost.
+Presentation and GPU submission remain secondary to guest execution.

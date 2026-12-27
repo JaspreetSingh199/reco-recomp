@@ -1469,6 +1469,10 @@ impl GuestFault {
 }
 
 struct Cpu {
+    #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+    native_blocks: Option<Box<native_block::Cache>>,
+    #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+    executable_page: Option<crate::image::CodeStamp>,
     pub state: CpuState,
     pending_guest_fault: Option<GuestFault>,
     pending_task_debug_trap: bool,
@@ -1576,6 +1580,10 @@ impl Cpu {
             io_ports: vec![0; 0x1_0000],
             memory,
             stack_words: Vec::new(),
+            #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+            native_blocks: None,
+            #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+            executable_page: None,
             pending_callbacks: Vec::new(),
             fpu: FpuState::default(),
             cs_base: 0,
@@ -4372,12 +4380,58 @@ impl Cpu {
         }
     }
 
+    #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+    fn primary_code_unshadowed(&self, page: u32) -> bool {
+        if !self.memory.stack_regions.is_empty() { return false; }
+        let start = u64::from(page);
+        let end = start + 4096;
+        let memory = &self.memory;
+        [
+            (memory.low_memory_base, memory.low_memory.len()),
+            (memory.stack_base, memory.stack.len()),
+            (memory.teb_base, memory.teb.len()),
+            (memory.crt_base, memory.crt.len()),
+            (memory.heap_base, HEAP_MAX_CAPACITY),
+        ].into_iter().all(|(base, length)| {
+            let base = u64::from(base);
+            base >= end || base + length as u64 <= start
+        })
+    }
+
+    #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+    fn code_stamp(&mut self, mapped: &mut MappedImage, address: u32) -> Option<crate::image::CodeStamp> {
+        let page = address & !4095;
+        if !self.memory.stack_regions.is_empty() { return None; }
+        if let Some(stamp) = self.executable_page {
+            if stamp.page == page && mapped.code_stamp_current(stamp) {
+                return Some(stamp);
+            }
+        }
+        if !self.primary_code_unshadowed(page) { return None; }
+        let stamp = mapped.track_code_page(address)?;
+        self.executable_page = Some(stamp);
+        Some(stamp)
+    }
+
     fn fetch_instruction_bytes<const N: usize>(
         &mut self,
         mapped: &mut MappedImage,
         address: u32,
     ) -> Result<[u8; N], String> {
         self.validate_instruction_fetch_length(address, N)?;
+        #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+        if let Some(stamp) = self.executable_page {
+            let code = self.cs.descriptor;
+            if self.cr0 & (1 << 31) == 0 && self.state.eflags & (1 << 17) == 0
+                && self.cs.valid && code.present() && code.executable() && code.base == 0
+                && address.checked_add(N as u32 - 1).is_some_and(|last| last <= code.effective_limit)
+                && self.memory.stack_regions.is_empty()
+            {
+                if let Some(bytes) = mapped.tracked_page_bytes(stamp, address, N) {
+                    return Ok(bytes.try_into().unwrap());
+                }
+            }
+        }
         let mut linear_addresses = [0; N];
         for (index, linear) in linear_addresses.iter_mut().enumerate() {
             let offset = self.advance_code_offset(address, index as u32)?;
@@ -4435,6 +4489,14 @@ impl Cpu {
         {
             // Flat, unpaged byte fetch. Backing and execute permissions are
             // still checked against live memory, including guest-written code.
+            #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+            if let Some(stamp) = self.executable_page {
+                if self.memory.stack_regions.is_empty() {
+                    if let Some(bytes) = mapped.tracked_page_bytes(stamp, address, 1) {
+                        return Ok(bytes[0]);
+                    }
+                }
+            }
             return self.read_backing(mapped, address, 1, true).map(|bytes| bytes[0]);
         }
         let [byte] = self.fetch_instruction_bytes(mapped, address)?;
@@ -11738,10 +11800,40 @@ impl Cpu {
         let mut initial_screen_object = 0u32;
         let mut initial_animation_controller_before = 0u32;
         let mut last_com_create_hresult = 0u32;
-        for _ in 0..max_steps {
+        #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+        let allow_native = self.native_blocks.is_some() && stop_at_eip.is_none()
+            && self.probe_stop.is_none() && self.write_watch_arm_eip.is_none()
+            && !trace && !hud_trace && !horizon_span_trace && !scene_trace
+            && !cam_probe && !mfc_trace && !manager_trace;
+        let mut remaining = max_steps;
+        while remaining != 0 {
+            remaining -= 1;
             #[cfg(feature = "discovery-dispatch")]
             if self.schedule_threads(crt)? {
                 return Ok(StopReason::Halted);
+            }
+            #[cfg(feature = "d3d2-gpu-test")]
+            if self.state.eip == 0x0042_f82e {
+                #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+                let (native, entries, keyed) = self.native_blocks.as_ref().map_or((0, 0, 0), |cache| (cache.instructions, cache.entries, cache.keyed));
+                #[cfg(not(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64")))]
+                let (native, entries, keyed) = (0, 0, 0);
+                crate::hw_profile::gameplay_update(self.instructions_executed, native, entries, keyed);
+            }
+            #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+            if allow_native {
+                let mut cache = self.native_blocks.take().unwrap();
+                if self.state.eip == 0x0042_f82e { cache.activate(); }
+                #[cfg(feature = "discovery-dispatch")]
+                let budget = self.native_scheduler_budget(remaining + 1);
+                #[cfg(not(feature = "discovery-dispatch"))]
+                let budget = remaining + 1;
+                let advanced = cache.step(self, mapped, budget);
+                self.native_blocks = Some(cache);
+                if advanced != 0 {
+                    remaining -= advanced - 1;
+                    continue;
+                }
             }
             if self.write_watch_arm_eip == Some(self.state.eip) {
                 self.write_watch_arm_eip = None;
@@ -14264,13 +14356,8 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
         let stack_top = 0x7fff_f000u32;
         let mut bytes = vec![0; 0x2000];
         bytes[entry_rva as usize..entry_rva as usize + code.len()].copy_from_slice(&code);
-        let mut mapped = MappedImage {
-            preferred_base: base,
-            entry_rva,
-            entrypoint_va: base + entry_rva,
-            headers_size: 0x400,
-            bytes,
-            sections: vec![MappedSection {
+        let mut mapped = MappedImage::from_raw(base, entry_rva, base + entry_rva, 0x400, bytes,
+            vec![MappedSection {
                 name: ".text".into(),
                 rva: entry_rva,
                 mapped_size: 0x1000,
@@ -14278,8 +14365,7 @@ fn run_differential_vectors_text(text: &str) -> Result<(usize, usize), String> {
                 writable: false,
                 executable: true,
             }],
-            modules: Vec::new(),
-        };
+        );
         let mut cpu = Cpu::new(&mapped, stack_top)?;
         let privilege_bits = u16::from(initial_cpl);
         cpu.cs.selector = (cpu.cs.selector & !3) | privilege_bits;
@@ -14666,15 +14752,15 @@ fn load_native_module(
         .ok_or("native module base allocation overflow")?;
     let overlaps = |base: u32, size: usize| {
         let end = u64::from(base) + size as u64;
-        let primary_end = u64::from(mapped.preferred_base) + mapped.bytes.len() as u64;
+        let primary_end = u64::from(mapped.preferred_base) + mapped.bytes().len() as u64;
         (u64::from(base) < primary_end && u64::from(mapped.preferred_base) < end)
             || mapped.modules.iter().any(|module| {
-                let module_end = u64::from(module.preferred_base) + module.bytes.len() as u64;
+                let module_end = u64::from(module.preferred_base) + module.bytes().len() as u64;
                 u64::from(base) < module_end && u64::from(module.preferred_base) < end
             })
     };
-    if overlaps(preferred, module_mapped.bytes.len()) {
-        while overlaps(candidate, module_mapped.bytes.len()) {
+    if overlaps(preferred, module_mapped.bytes().len()) {
+        while overlaps(candidate, module_mapped.bytes().len()) {
             candidate = candidate
                 .checked_add(0x0100_0000)
                 .ok_or("native module address space exhausted")?;
@@ -15029,6 +15115,10 @@ pub fn probe_file(
         let mut window = crate::live::Window::open(fullscreen)?;
         crt.live = Some(crate::live::Input::default());
         crt.time_origin = std::time::Instant::now();
+        #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+        if let Some(mode) = std::env::var_os("RECOIL_NATIVE_BLOCKS") {
+            cpu.native_blocks = Some(native_block::Cache::new(mode != "fetch"));
+        }
         eprintln!("Interactive Recoil window opened");
         let trace_present = std::env::var_os("RECOIL_PRESENT_TRACE").is_some();
         let mut last_present_trace = std::time::Instant::now();
@@ -15075,6 +15165,12 @@ pub fn probe_file(
             #[cfg(feature = "d3d2-gpu-test")]
             let guest_started = crate::hw_profile::start();
             let stop = cpu.run_with_dispatch(&mut mapped, 32768, &providers, &slot_map, &mut crt);
+            #[cfg(feature = "d3d2-gpu-test")]
+            if crate::hw_profile::sampling() {
+                let address = cpu.state.eip;
+                let bytes = (1..=15).rev().find_map(|len| mapped.read_executable_va(address, len).ok());
+                crate::hw_profile::sample(address, bytes);
+            }
             #[cfg(feature = "d3d2-gpu-test")]
             {
                 crate::hw_profile::end(crate::hw_profile::Phase::Guest, guest_started);
@@ -15323,7 +15419,7 @@ pub fn probe_file(
     Ok(())
 }
 
-#[cfg(all(test, feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
 #[path = "native_block.rs"]
 mod native_block;
 
@@ -15341,6 +15437,8 @@ mod tests {
             entrypoint_va: 0x0040_1000,
             headers_size: 0x400,
             modules: Vec::new(),
+            #[cfg(feature = "native-block-poc")]
+            code_pages: Default::default(),
             bytes,
             sections: vec![MappedSection {
                 name: ".text".into(),
@@ -16277,6 +16375,8 @@ mod tests {
             entrypoint_va: 0x0040_1000,
             headers_size: 0x400,
             modules: Vec::new(),
+            #[cfg(feature = "native-block-poc")]
+            code_pages: Default::default(),
             bytes,
             sections: vec![
                 MappedSection {
@@ -16748,6 +16848,8 @@ mod tests {
             entrypoint_va: 0x0040_1000,
             headers_size: 0x400,
             modules: Vec::new(),
+            #[cfg(feature = "native-block-poc")]
+            code_pages: Default::default(),
             bytes,
             sections: vec![
                 MappedSection {
@@ -16970,6 +17072,8 @@ mod tests {
             entrypoint_va: 0x0040_1000,
             headers_size: 0x400,
             modules: Vec::new(),
+            #[cfg(feature = "native-block-poc")]
+            code_pages: Default::default(),
             bytes,
             sections: vec![
                 MappedSection {

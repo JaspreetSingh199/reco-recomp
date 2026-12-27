@@ -290,13 +290,13 @@ fn main() -> Result<(), String> {
         println!("RECOIL PE32 IMAGE MAP");
         println!("Source: {}", Path::new(&pe_path).display());
         println!("Preferred base: {:#010x}", mapped.preferred_base);
-        println!("Mapped image size: {:#x} bytes", mapped.bytes.len());
+        println!("Mapped image size: {:#x} bytes", mapped.bytes().len());
         println!(
             "Entrypoint: RVA {:#010x} -> VA {:#010x}",
             mapped.entry_rva, mapped.entrypoint_va
         );
         println!("Sections:");
-        for section in &mapped.sections {
+        for section in mapped.sections() {
             println!(
                 "  {:8} RVA {:#010x} size {:#010x} R={} W={} X={}",
                 section.name,
@@ -308,7 +308,7 @@ fn main() -> Result<(), String> {
             );
         }
         if let Some(output) = dump_path {
-            fs::write(&output, &mapped.bytes)
+            fs::write(&output, mapped.bytes())
                 .map_err(|e| format!("cannot write mapped image {output}: {e}"))?;
             println!("Mapped image dump: {}", Path::new(&output).display());
         }

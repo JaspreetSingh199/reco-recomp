@@ -3082,3 +3082,24 @@ guarded time. The game continues to use its existing interpreter.
 See [execution backend decision and benchmarks](runtime/docs/EXECUTION_BACKEND_POC.md).
 Next sample the hardware Mission 1 instruction and exit mix, then test
 page generations and precise scheduler/fault exits before integration.
+
+## Mission 1 executable-page and native-tier checkpoint
+
+The opt-in Linux x86-64 tier now runs in genuine X11 Mission 1 gameplay.
+It uses primary PE executable-page generations, native integer blocks
+with direct conditional exits, and a checked counted keyed-copy
+translation. The interpreter handles other instructions and all
+unsupported CPU, memory and scheduling conditions.
+
+Completed Mission 1 updates measured 2.809 FPS with the interpreter,
+3.127 with page-cached fetch alone, 2.694 with the first native tier,
+and 3.039 with filtered entry and keyed copy. The final 24-update run
+measured 2.912 FPS (p50 335.37 ms, p95 405.01 ms, p99 409.61 ms).
+The final tier covered 21.3% of retired instructions. X11 captures
+showed gameplay and a live Up-key movement check passed on the first
+native tier. The 30 FPS target remains open.
+
+For the fastest observed mode, use `RECOIL_NATIVE_BLOCKS=fetch`.
+For the experimental translator use `RECOIL_NATIVE_BLOCKS=1`.
+The normal launcher uses the interpreter by default. See the shadow
+handoff for reproduction, tests and remaining bottlenecks.

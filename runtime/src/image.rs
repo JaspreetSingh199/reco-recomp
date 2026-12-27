@@ -26,14 +26,63 @@ pub struct MappedImage {
     pub entry_rva: u32,
     pub entrypoint_va: u32,
     pub headers_size: u32,
+    #[cfg(test)]
     pub bytes: Vec<u8>,
+    #[cfg(not(test))]
+    bytes: Vec<u8>,
+    #[cfg(test)]
     pub sections: Vec<MappedSection>,
+    #[cfg(not(test))]
+    sections: Vec<MappedSection>,
+    #[cfg(feature = "native-block-poc")]
+    pub(crate) code_pages: CodePages,
     /// Additional independently mapped PE images (for example native PE32
     /// provider modules) share the same guest address space.
     pub modules: Vec<MappedImage>,
 }
 
+#[cfg(feature = "native-block-poc")]
+#[derive(Debug, Default)]
+pub(crate) struct CodePages {
+    identity: u64,
+    generations: Vec<u64>,
+}
+
+#[cfg(feature = "native-block-poc")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CodeStamp {
+    owner: u64,
+    index: usize,
+    pub(crate) page: u32,
+    generation: u64,
+}
+
+#[cfg(feature = "native-block-poc")]
+impl CodePages {
+    fn written(&mut self, range: &std::ops::Range<usize>) {
+        if self.generations.is_empty() || range.is_empty() {
+            return;
+        }
+        for stamp in &mut self.generations[range.start / 4096..=(range.end - 1) / 4096] {
+            if *stamp != 0 {
+                *stamp = stamp.saturating_add(1);
+            }
+        }
+    }
+}
+
 impl MappedImage {
+    pub(crate) fn from_raw(
+        preferred_base: u32, entry_rva: u32, entrypoint_va: u32,
+        headers_size: u32, bytes: Vec<u8>, sections: Vec<MappedSection>,
+    ) -> Self {
+        Self { preferred_base, entry_rva, entrypoint_va, headers_size, bytes, sections,
+            modules: Vec::new(),
+            #[cfg(feature = "native-block-poc")]
+            code_pages: Default::default(),
+        }
+    }
+
     pub fn from_pe(pe: &Pe<'_>) -> Result<Self, String> {
         let image_size = usize::try_from(pe.size_image)
             .map_err(|_| "SizeOfImage does not fit host address space")?;
@@ -124,19 +173,89 @@ impl MappedImage {
             .checked_add(pe.entry_rva)
             .ok_or("entrypoint virtual address overflow")?;
 
-        Ok(Self {
-            preferred_base: pe.image_base,
-            entry_rva: pe.entry_rva,
-            entrypoint_va,
-            headers_size: pe.size_headers,
-            bytes,
-            sections,
-            modules: Vec::new(),
-        })
+        Ok(Self::from_raw(pe.image_base, pe.entry_rva, entrypoint_va, pe.size_headers, bytes, sections))
     }
 }
 
 impl MappedImage {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn sections(&self) -> &[MappedSection] {
+        &self.sections
+    }
+
+    #[cfg(feature = "native-block-poc")]
+    pub(crate) fn track_code_page(&mut self, address: u32) -> Option<CodeStamp> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+
+        // Only full primary-image pages in a single executable section.
+        // Overlapping sections have byte-dependent permission precedence.
+        if self.preferred_base & 4095 != 0 {
+            return None;
+        }
+        let offset = address.checked_sub(self.preferred_base)? as usize & !4095;
+        let end = offset + 4096;
+        if end > self.bytes.len() {
+            return None;
+        }
+        let mut overlaps = self.sections.iter().filter(|section| {
+            let start = section.rva as usize;
+            let end_section = start + section.mapped_size as usize;
+            start < end && end_section > offset
+        });
+        let section = overlaps.next()?;
+        if !section.executable || section.rva as usize > offset
+            || (section.rva as usize + section.mapped_size as usize) < end
+            || overlaps.next().is_some()
+        {
+            return None;
+        }
+        if self.code_pages.generations.is_empty() {
+            self.code_pages.identity = NEXT.fetch_add(1, Ordering::Relaxed);
+            self.code_pages.generations.resize(self.bytes.len().div_ceil(4096), 0);
+        }
+        let index = offset / 4096;
+        let generation = &mut self.code_pages.generations[index];
+        if *generation == 0 { *generation = 1; }
+        if *generation == u64::MAX { return None; }
+        Some(CodeStamp { owner: self.code_pages.identity, index, page: address & !4095, generation: *generation })
+    }
+
+    #[cfg(feature = "native-block-poc")]
+    #[inline]
+    fn code_page_current(&self, stamp: CodeStamp) -> bool {
+        self.code_pages.identity == stamp.owner
+            && stamp.page.checked_sub(self.preferred_base) == Some((stamp.index * 4096) as u32)
+    }
+
+    #[cfg(feature = "native-block-poc")]
+    #[inline]
+    pub(crate) fn code_stamp_current(&self, stamp: CodeStamp) -> bool {
+        self.code_page_current(stamp)
+            && self.code_pages.generations.get(stamp.index) == Some(&stamp.generation)
+    }
+
+    #[cfg(feature = "native-block-poc")]
+    pub(crate) fn stamped_code(&self, stamp: CodeStamp, address: u32, length: usize) -> Option<&[u8]> {
+        if !self.code_stamp_current(stamp) { return None; }
+        self.tracked_page_bytes(stamp, address, length)
+    }
+
+    // Instruction fetch reads the current backing bytes directly. A write
+    // stales decoded/native code, but it does not change the page's mapping.
+    #[cfg(feature = "native-block-poc")]
+    #[inline]
+    pub(crate) fn tracked_page_bytes(&self, stamp: CodeStamp, address: u32, length: usize) -> Option<&[u8]> {
+        let offset = address.wrapping_sub(stamp.page) as usize;
+        let end = offset.checked_add(length)?;
+        if end > 4096 || !self.code_page_current(stamp) { return None; }
+        let base = stamp.index * 4096;
+        self.bytes.get(base + offset..base + end)
+    }
+
     fn own_end(&self) -> u64 {
         u64::from(self.preferred_base) + self.bytes.len() as u64
     }
@@ -179,6 +298,8 @@ impl MappedImage {
         if end > self.bytes.len() {
             return Err("base relocation directory exceeds mapped image".into());
         }
+        #[cfg(feature = "native-block-poc")]
+        { self.code_pages = CodePages::default(); }
         let mut cursor = start;
         while cursor < end {
             if end - cursor < 8 {
@@ -390,6 +511,8 @@ impl MappedImage {
         }
         self.validate_loader_fixup_va(address, data.len())?;
         let range = self.checked_range(address, data.len())?;
+        #[cfg(feature = "native-block-poc")]
+        self.code_pages.written(&range);
         self.bytes[range].copy_from_slice(data);
         Ok(())
     }
@@ -402,6 +525,8 @@ impl MappedImage {
         }
         self.validate_write_va(address, data.len())?;
         let range = self.checked_range(address, data.len())?;
+        #[cfg(feature = "native-block-poc")]
+        self.code_pages.written(&range);
         self.bytes[range].copy_from_slice(data);
         Ok(())
     }
@@ -427,6 +552,29 @@ mod guest_memory_tests {
     use super::*;
     use crate::pe::Section;
 
+    #[cfg(feature = "native-block-poc")]
+    #[test]
+    fn code_page_stamps_track_cross_page_loader_writes() {
+        let mut map = MappedImage::from_raw(
+            0x400000, 0, 0x400000, 0, vec![0; 0x3000],
+            vec![MappedSection { name: ".text".into(), rva: 0, mapped_size: 0x3000,
+                readable: true, writable: false, executable: true }],
+        );
+        let a = map.track_code_page(0x400000).unwrap();
+        let b = map.track_code_page(0x401000).unwrap();
+        let c = map.track_code_page(0x402000).unwrap();
+        assert!(map.write_va(0x400fff, &[0x11, 0x22]).is_err());
+        assert!(map.code_stamp_current(a));
+        map.write_loader_fixup_va(0x400fff, &[0x11, 0x22]).unwrap();
+        assert!(!map.code_stamp_current(a));
+        assert!(!map.code_stamp_current(b));
+        assert!(map.code_stamp_current(c));
+        assert_eq!(map.tracked_page_bytes(a, 0x400fff, 1), Some(&[0x11][..]));
+        let new = map.track_code_page(0x400000).unwrap();
+        assert_eq!(map.stamped_code(new, 0x400fff, 1), Some(&[0x11][..]));
+        assert!(map.stamped_code(new, 0x400fff, 2).is_none());
+    }
+
     fn memory() -> MappedImage {
         MappedImage {
             preferred_base: 0x0040_0000,
@@ -434,6 +582,8 @@ mod guest_memory_tests {
             entrypoint_va: 0x0040_1000,
             headers_size: 0x400,
             modules: Vec::new(),
+            #[cfg(feature = "native-block-poc")]
+            code_pages: Default::default(),
             bytes: vec![0; 0x3000],
             sections: vec![
                 MappedSection {
@@ -530,6 +680,8 @@ mod guest_memory_tests {
             entrypoint_va: 0x5f40_1000,
             headers_size: 0x400,
             modules: Vec::new(),
+            #[cfg(feature = "native-block-poc")]
+            code_pages: Default::default(),
             bytes: module_bytes,
             sections: vec![MappedSection {
                 name: ".text".into(),
@@ -549,6 +701,8 @@ mod guest_memory_tests {
             entrypoint_va: 0x5f40_1000,
             headers_size: 0x400,
             modules: Vec::new(),
+            #[cfg(feature = "native-block-poc")]
+            code_pages: Default::default(),
             bytes: vec![0; 0x1000],
             sections: Vec::new(),
         };
