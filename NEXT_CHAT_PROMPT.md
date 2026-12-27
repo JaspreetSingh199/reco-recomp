@@ -3021,3 +3021,7 @@ User observed static window despite 1095 successful EndScene calls (~3.2 scenes/
 
 ### Black GPU output follow-up
 Retail GPU hash 30e41dc5 matches uniform opaque black 640x480; primary ac44f955 static while draw counts vary 426–463. af7183b4/be101790 import uniform attached 16-bit depth clear into GLES clear (fallback 1.0), log D3D2_RASTER clip, vertex bounds, depth clear, state tuples (depth, GL comparison, cull, alpha test, blend), colored pixel count. 910d4d63 passes explicit RECOIL_D3D2_DIAGNOSTIC=depth/cull/all through launcher; all disables fragment rejection and textures and forces magenta, diagnostic only. Normal run first; then depth/cull/all if black. No full depth synchronization or confirmed fix yet; compilation/tests pending. Preserve software and ownership constraints.
+
+
+### Hardware composition checkpoint
+Normal launch validates uniform depth clear 0 with GL_GEQUAL 518; GPU colored pixels ~307150 and both GPU and primary hashes change. User still sees Island Storm briefing; draw counts vary 199–627. Diagnostic all launch faulted before D3D2 at 0x004bfe63, do not infer raster failure. 8790b701 captures local GPU PPM every 60 scenes, cbf3609c traces primary Blt/BltFast/Flip source/rect/caller, 34664727 enables both via RECOIL_CAPTURE_DIR. Run normal hardware with capture dir outside repo, inspect latest GPU image and PRIMARY_COPY trace. No composition semantics changed; compilation pending. Do not commit retail-derived captures. Preserve software and ownership constraints.
