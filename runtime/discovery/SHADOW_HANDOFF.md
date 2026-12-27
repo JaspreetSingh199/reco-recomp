@@ -1523,3 +1523,32 @@ No discrepancy was found for the supplied matrix and empty span lists.
 The live input matrix, radius and resident-span state of a specific
 missing Mission 1 node remain unverified. No runtime change or gameplay
 replay was made.
+
+### Native projection rounding after e02d9c15
+
+The exact loop at `0x00474b20` divides by Z, stores reciprocal depth
+as binary32, and uses the register reciprocal for X and the reloaded
+binary32 reciprocal for Y. It then applies the viewport scales and
+offsets and stores X and Y as binary32. The native i386 differential
+ran nine vertices across near and distant depths, viewport boundaries,
+and fractional screen positions, under all 12 combinations of the
+three precision settings and four rounding modes.
+
+All round-to-nearest vertices matched before the fix. Directed modes
+showed differences, including reciprocal depth, because the runtime's
+x87 FST/FSTP binary32 path used an unconditional nearest host cast.
+The stores now round according to the guest control word while
+preserving the FST versus FSTP stack behavior. All 108 sampled depth
+stores now match native. Directed modes still have some coordinate
+differences from the existing arithmetic approximation, including
+rounding intermediate results in the binary64 backend. This change
+covers stores. It does not implement native extended arithmetic.
+The temporary retail fixture was removed. The local result summary
+is `recoil-boot-logs/mission1-compositor-20261227/projection-rounding-differential.log`.
+
+All 40 targeted x87 tests passed, including the binary32 store
+regression. The one release replay exited 0 at Mission 1 update six
+after 753,948,787 instructions. The inspected capture shows visible
+HUD text and the same pale band at the comparable camera position.
+The local frame is `projection-rounding-frame.png` in the compositor
+evidence directory above.

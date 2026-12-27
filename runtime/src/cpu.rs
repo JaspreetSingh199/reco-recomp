@@ -6417,10 +6417,20 @@ impl Cpu {
             let hi = cpu.read_mem(mapped, ea.wrapping_add(4), 4)? as u64;
             Ok(f64::from_bits(lo | (hi << 32)))
         };
-        let write_f32 =
-            |cpu: &mut Self, mapped: &mut MappedImage, value: f64| -> Result<(), String> {
-                cpu.write_mem(mapped, ea, 4, (value as f32).to_bits())
+        let write_f32 = |cpu: &mut Self,
+                         mapped: &mut MappedImage,
+                         value: f64|
+         -> Result<(), String> {
+            let nearest = value as f32;
+            let stored = match (cpu.fpu.control_word >> 10) & 3 {
+                1 if f64::from(nearest) > value => nearest.next_down(),
+                2 if f64::from(nearest) < value => nearest.next_up(),
+                3 if nearest.signum() > 0.0 && f64::from(nearest) > value => nearest.next_down(),
+                3 if nearest.signum() < 0.0 && f64::from(nearest) < value => nearest.next_up(),
+                _ => nearest,
             };
+            cpu.write_mem(mapped, ea, 4, stored.to_bits())
+        };
         let write_f64 =
             |cpu: &mut Self, mapped: &mut MappedImage, value: f64| -> Result<(), String> {
                 let bits = value.to_bits();
@@ -16319,6 +16329,31 @@ mod tests {
         assert_eq!(cpu.state.ecx, 0);
         assert_eq!(cpu.state.edi, address + 16);
         assert_eq!(cpu.state.eip, 0x0040_1002);
+    }
+
+    #[test]
+    fn x87_binary32_stores_obey_guest_rounding_direction() {
+        let mut mapped = image(&[0xd9, 0x10, 0xd9, 0x18]); // FST, FSTP [EAX]
+        let midpoint = 1.0 + 2.0f64.powi(-24);
+        for (mode, value, expected) in [
+            (0, midpoint, 1.0f32),
+            (1, -midpoint, -1.0f32.next_up()),
+            (2, midpoint, 1.0f32.next_up()),
+            (3, -midpoint, -1.0f32),
+            (3, f64::MAX, f32::MAX),
+            (2, 2.0f64.powi(-150), f32::from_bits(1)),
+        ] {
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            cpu.state.eax = 0x1100;
+            cpu.fpu.control_word = 0x037f | (mode << 10);
+            cpu.fpu.push(value).unwrap();
+            cpu.step(&mut mapped).unwrap();
+            assert_eq!(cpu.memory.read_u32(0x1100).unwrap(), expected.to_bits());
+            assert_eq!(cpu.fpu.get(0).unwrap(), value);
+            cpu.step(&mut mapped).unwrap();
+            assert_eq!(cpu.memory.read_u32(0x1100).unwrap(), expected.to_bits());
+            assert_eq!(cpu.fpu.depth, 0);
+        }
     }
 
     #[test]

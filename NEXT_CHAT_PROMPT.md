@@ -2641,3 +2641,15 @@ Transformed centres, projection, horizontal bounds, flags and
 acceptance matched for visible, partial, boundary and offscreen cases.
 No runtime change or replay was made. To relate this to Mission 1,
 identify a specific missing node and its live bounding inputs.
+
+## Native projection rounding after e02d9c15
+
+The retail projector matched native i386 under round-to-nearest.
+Directed modes exposed a confirmed mismatch in x87 binary32 stores.
+FST/FSTP now use guest rounding, and all 108 sampled reciprocal-depth
+stores match. Some X/Y differences remain under directed arithmetic.
+The final handoff section records the differential and replay.
+
+All 40 targeted x87 tests passed. The release replay reached gameplay
+update six with exit 0 and visible HUD text. The pale band remains
+visible in the saved frame.
