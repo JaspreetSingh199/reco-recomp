@@ -1461,3 +1461,39 @@ The local result summary is
 
 No emulation discrepancy was confirmed in these cases. No runtime
 change or gameplay replay was made.
+
+### Scene traversal and model submission after 0f958ac
+
+Saved Mission 1 traces already show `g327`, `g328` and `g15`
+reaching the ocean material path, and nearer nodes `g113`, `g899`,
+`g944`, `dockside` and `docksnd` reaching span preparation during the
+camera transition. These observations do not show that every expected
+node is submitted.
+
+Retail `0x0044b300` gates traversal on node flag `0x04` at offset
+`0x24`. The gate at `0x0044b56d` can call the bounding test at
+`0x00476700`. The bounding helper transforms the sphere centre
+when required and checks depth and projected coverage. A zero result
+at `0x0044b5a4` bypasses the model and child submissions.
+An accepted node gets flag `0x80000000`. A non-null model pointer
+at offset `0x3c` enables the callback at `0x0044b5e3`.
+The child loop uses signed count at `+0x5c` and an indexed array
+at `+0x60`. It advances across null and filtered children. Type-5
+children go through visibility selector `0x00476400` before
+recursion. Other child types use a separate dispatch.
+
+The focused native i386 differential matched eight cases covering the
+enabled bit, bounds gate acceptance/rejection/bypass, a missing model,
+a null child slot, a denied selector and a wildcard selector.
+The fixture supplied the bounding predicate result and recorded
+downstream callbacks. It verifies the selection, branches, indexed child
+loads and writes in the isolated portions, with no claim about the
+bounding calculation or recursive transforms. Return values and
+fixture memory changes matched. The temporary test passed and was
+removed. The local result summary is
+`recoil-boot-logs/mission1-compositor-20261227/scene-submission-differential.log`.
+
+No discrepancy was found in the tested path. The blocker is a
+specific nearer node that should enter submission in the affected
+frame, with a matched visibility/bounding input showing where it is
+discarded. No runtime change or gameplay replay was made.

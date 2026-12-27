@@ -2621,3 +2621,14 @@ edge-on and collinear faces, and a near-threshold thin face. Decisions,
 flags, and normal/dot results matched. No emulation correction was
 justified. No runtime change or gameplay replay was made. See the final
 handoff section for the tested addresses and local result summary.
+
+## Scene submission audit after 0f958ac
+
+The isolated retail node and child submission gates matched native
+i386 in eight cases. The test includes visibility flags, child
+counts in the loop, null entries, selectors and both bound-gate
+outcomes. The fixture supplied the bounding result and recorded the
+callbacks. It did not validate live bounding inputs. Existing
+Mission 1 traces prove that several nearby ocean and dock nodes enter
+the renderer. A specific missing node and its expected visibility
+remain unidentified. No runtime change or replay was made.
