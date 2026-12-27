@@ -2641,3 +2641,6 @@ Native x86: becd979 validated 26/26 native_memory tests and i686 build; MFC prog
 
 
 Native x86: 997d323 passed 27/27 native_memory tests and i686 build; MFC next traps at GlobalHandle IAT 5f4cf208, stack argument NULL. b61adb8 registers provider (interpreter fixed allocation fallback); bf1027e implements native reverse lookup of tracked global allocation base to handle, invalid/null returns zero and last error 6, extends global batch regression. Validate 27 tests and fresh MFC probe. MFC attach not complete. Preserve launcher, legitimate user-supplied files only, no redistribution, no main, [skip ci].
+
+
+Native x86: 002a4fe validated 27 tests and build, MFC throws noncontinuable MSVC exception e06d7363 via MSVCRT RaiseException IAT 78036118. 56af769 and 05ce6c3 implement diagnostic exception record, bounded SEH chain walk and fail-closed RaiseException binding; expect 28 native_memory tests. Probe now deliberately aborts after NATIVE_EXCEPTION/NATIVE_SEH_CHAIN diagnostics; not actual delivery. Full register context capture, handler invocation, RtlUnwind and nonlocal transfer remain outstanding. Inspect exception arguments and handler addresses before implementing; no assumption GlobalHandle caused throw. Preserve launcher, no main, [skip ci], legitimate user-supplied game files only, no redistribution.
