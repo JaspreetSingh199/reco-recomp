@@ -463,6 +463,11 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelGetProcAddress
             | crate::dispatch::InternalProvider::KernelFreeLibrary
             | crate::dispatch::InternalProvider::KernelSetErrorMode
+            | crate::dispatch::InternalProvider::UserRegisterWindowMessageA
+            | crate::dispatch::InternalProvider::UserRegisterClipboardFormatA
+            | crate::dispatch::InternalProvider::UserGetSystemMetrics
+            | crate::dispatch::InternalProvider::UserLoadCursorA
+            | crate::dispatch::InternalProvider::UserLoadIconA
             | crate::dispatch::InternalProvider::KernelLocalAlloc
             | crate::dispatch::InternalProvider::KernelLocalFree
             | crate::dispatch::InternalProvider::KernelLocalLock
@@ -1585,4 +1590,34 @@ fn native_memory_fs_chain_survives_dispatch(){
     let head=unsafe{bridge::run_with_teb(&mut d,base,stack+1024*1024,&teb)}.unwrap();
     assert!(head>=stack && head<stack+1024*1024);
     assert_eq!(d.memory.read_u32(teb.base).unwrap(),u32::MAX);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_user32_bootstrap(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_user32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let f=d.memory.allocate(16).unwrap();
+    let p=d.memory.allocate(32).unwrap();
+    d.memory.write_bytes(p,b"AfxWndProc\0").unwrap();
+    d.memory.write_u32(f,1).unwrap();
+    for (i,name) in ["RegisterWindowMessageA","RegisterClipboardFormatA","GetSystemMetrics","LoadCursorA","LoadIconA"].into_iter().enumerate(){
+        d.bind(i as u32+1,ImportIdentity::new("user32.dll",ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    d.memory.write_u32(f+4,p).unwrap();
+    let msg=d.invoke(1,f,0).unwrap();
+    assert!((0xc000..=0xffff).contains(&msg));
+    assert_eq!(d.invoke(1,f,0).unwrap(),msg);
+    let fmt=d.invoke(2,f,0).unwrap();
+    assert!((0xc000..=0xffff).contains(&fmt));
+    assert_eq!(d.invoke(2,f,0).unwrap(),fmt);
+    d.memory.write_u32(f+4,0).unwrap();
+    assert_eq!(d.invoke(1,f,0).unwrap(),0);
+    assert!(d.invoke(3,f,0).unwrap()>0);
+    d.memory.write_u32(f+8,32512).unwrap();
+    assert_ne!(d.invoke(4,f,0).unwrap(),0);
+    assert_ne!(d.invoke(5,f,0).unwrap(),0);
 }
