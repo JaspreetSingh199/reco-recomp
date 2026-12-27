@@ -2577,3 +2577,6 @@ Verified 9/9 i686 native_memory tests. Added NativeDispatch::install connecting 
 
 
 Verified 10/10 i686 native_memory tests. Added synchronous test bridge with managed native stack, thread-local active dispatcher, abort on invalid/reentrant callback, and actual mapped IAT call into checked InterlockedIncrement provider. Pending local validation; unsafe trusted synthetic entry only, no retail execution, stack guard pages, FS/TEB, callback reentry or threads yet. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
+
+
+Verified 11/11 i686 native_memory tests including managed stack and real checked IAT bridge. Added Linux i686 TEB descriptor using set_thread_area, NT_TIB self/exception/stack fields and FS read regression. Descriptor must be dropped before backing memory; FS restored before descriptor release. Pending local validation. Not yet integrated into bridge execution; PEB, SEH, TLS and full process environment pending. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game only, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
