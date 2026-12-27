@@ -58,11 +58,12 @@ pub struct RenderState {
     address_u: i32,
     address_v: i32,
     color_key: i32,
+    texture_blend: i32,
 }
 impl RenderState {
     fn opaque(depth: bool) -> Self {
         Self { depth: i32::from(depth), depth_write: 1, depth_func: 0x0201,
-            blend: 0, src_blend: 1, dst_blend: 0, min_filter: 0x2600, mag_filter: 0x2600, cull: 0, alpha_test: 0, alpha_func: 8, alpha_ref: 0, fog: 0, fog_color: 0, address_u: 0x812f, address_v: 0x812f, color_key: 0 }
+            blend: 0, src_blend: 1, dst_blend: 0, min_filter: 0x2600, mag_filter: 0x2600, cull: 0, alpha_test: 0, alpha_func: 8, alpha_ref: 0, fog: 0, fog_color: 0, address_u: 0x812f, address_v: 0x812f, color_key: 0, texture_blend: 2 }
     }
     fn alpha(depth: bool) -> Self {
         Self { blend: 1, src_blend: 0x0302, dst_blend: 0x0303, ..Self::opaque(depth) }
@@ -185,6 +186,7 @@ impl DevicePrototype {
             }
             20 => next.dst_blend = blend_factor(value)?,
             // D3D screen-space Y increases downwards; the shader flips Y.
+            21 => { if !matches!(value,1..=4|7|8) { return Err("unsupported texture blend".into()); } next.texture_blend=value as i32; }
             22 => next.cull = match value { 1 => 0, 2 => 0x0405, 3 => 0x0404, _ => return Err("unsupported cull mode".into()) },
             23 => next.depth_func = match value { 1..=8 => 0x0200 + value as i32 - 1, _ => return Err("unsupported depth comparison".into()) },
             27 => next.blend = bool_state(value)?,
@@ -203,7 +205,7 @@ impl DevicePrototype {
             1=>Ok(self.bound_texture),
             3 if s.address_u==s.address_v=>address(s.address_u),
             7=>Ok(s.depth as u32),9=>Ok(self.shade_mode),14=>Ok(s.depth_write as u32),15=>Ok(s.alpha_test as u32),
-            17=>filter(s.mag_filter),18=>filter(s.min_filter),19=>blend(s.src_blend),20=>blend(s.dst_blend),
+            17=>filter(s.mag_filter),18=>filter(s.min_filter),19=>blend(s.src_blend),20=>blend(s.dst_blend),21=>Ok(s.texture_blend as u32),
             22=>match s.cull { 0=>Ok(1),0x0405=>Ok(2),0x0404=>Ok(3),_=>Err("invalid internal cull".into()) },
             23=>Ok((s.depth_func-0x0200+1) as u32),24=>Ok(s.alpha_ref as u32),25=>Ok(s.alpha_func as u32),
             27=>Ok(s.blend as u32),28=>Ok(s.fog as u32),29=>Ok(0),34=>Ok(s.fog_color),35=>Ok(0),
@@ -2354,4 +2356,12 @@ fn flat_shade_preserves_geometry_and_uses_first_color() {
     let flat=flat_shaded(draw).unwrap();
     assert_eq!(flat.vertices.iter().map(|v|v.diffuse).collect::<Vec<_>>(),vec![0,0,0,1,1,1]);
     assert_eq!(flat.vertices.iter().map(|v|v.position[0] as u32).collect::<Vec<_>>(),vec![0,1,2,2,1,3]);
+}
+
+#[test]
+fn texture_blend_state_roundtrip() {
+    let mut d=DevicePrototype::default();
+    for mode in [1,2,3,4,7,8] { d.set_render_state(21,mode).unwrap(); assert_eq!(d.get_render_state(21).unwrap(),mode); }
+    assert!(d.set_render_state(21,5).is_err());
+    assert_eq!(d.get_render_state(21).unwrap(),8);
 }
