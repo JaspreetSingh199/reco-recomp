@@ -339,6 +339,12 @@ impl NativeDispatch {
         self.bindings.insert(id,identity);
         Ok(code)
     }
+    pub(crate) fn install_missing(&mut self,slot:u32)->Result<u32,String>{
+        // UD2 is deliberately non-returning; the fault EIP identifies the import.
+        let address=self.memory.map_thunks(&[0x0f,0x0b])?;
+        self.memory.patch_iat(slot,address)?;
+        Ok(address)
+    }
     pub(crate) fn prepare_process(&mut self,base:u32,path:&str)->Result<(),String>{
         let stack=self.memory.allocate(1024*1024)?;
         let teb=teb::Teb::new(&mut self.memory,stack,1024*1024)?;
@@ -949,4 +955,16 @@ fn native_memory_startup_batch(){
     assert_eq!(d.memory.read_bytes(buf,11).unwrap(),b"Recoil.exe\0");
     d.active_teb=None;
     drop(teb);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_missing_import_trap(){
+    let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+    let base=0x00b00000;
+    d.memory.map_image(base,&vec![0;4096],&[1]).unwrap();
+    let trap=d.install_missing(base).unwrap();
+    assert_eq!(d.memory.read_u32(base).unwrap(),trap);
+    assert_eq!(d.memory.read_bytes(trap,2).unwrap(),vec![0x0f,0x0b]);
+    assert!(d.memory.write_u32(trap,0).is_err());
 }
