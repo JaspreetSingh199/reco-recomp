@@ -153,6 +153,12 @@ fn main() -> Result<(), String> {
     let first = a.next().ok_or(
         "usage: recoil-runtime <analyze|map-pe|plan-iat|bind-iat|boot-probe|play|diff-run> <exe>",
     )?;
+    if first == "native-bind" {
+        let game = a.next().ok_or("native-bind requires input PE")?;
+        let output = a.next().ok_or("native-bind requires output RN32")?;
+        let paths: Vec<String> = a.collect();
+        return native_image::bind(&game, &output, &paths);
+    }
     if first == "native-dll-audit" {
         let game = a.next().ok_or("native-dll-audit requires a PE32 path")?;
         let paths: Vec<String> = a.collect();
