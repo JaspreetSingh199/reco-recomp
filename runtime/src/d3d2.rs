@@ -167,7 +167,7 @@ impl DevicePrototype {
             24 => { if value > 255 { return Err("alpha reference exceeds byte".into()); } next.alpha_ref = value as i32; }
             25 => next.alpha_func = match value { 1..=8 => value as i32, _ => return Err("unsupported alpha comparison".into()) },
             28 => next.fog = bool_state(value)?,
-            29 => { if bool_state(value)? { return Err("specular lighting unsupported".into()); } }
+            29 => { if bool_state(value)? != 0 { return Err("specular lighting unsupported".into()); } }
             34 => next.fog_color = value & 0x00ffffff,
             35 => { if value != 0 { return Err("table fog unsupported".into()); } }
             41 => next.color_key = bool_state(value)?,
