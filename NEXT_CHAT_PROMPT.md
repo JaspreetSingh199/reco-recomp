@@ -2925,3 +2925,8 @@ Verified D3DSTATS layout in Wine include/d3dtypes.h: six DWORDs, 24 bytes, size/
 ## Detached capability descriptor candidate after 5e9aabc
 
 Inspected Wine d3dcaps.h and ddraw.h for D3DDEVICEDESC field order, nested sizes, TL vertex flags and DDBD_16. Added bounded candidate serializer for 172/204/252-byte layouts with nested sizes, TL submission flags, 16-bit target/depth and vertex limit, optional texture dimension fields. Intentionally does not advertise triangle capability masks, hardware rasterization, lighting or unsupported features. Not connected to GetCaps/EnumDevices: historical accepted sizes and actual host limits still need validation. Added size/offset/limit fixture. Small Codex validation batches remain the agreed strategy. No retail assets, CPU routing or hardware activation. Compilation pending.
+
+
+## Surface pin reconciliation foundation after 25b7b20
+
+Added registry required_surfaces snapshot covering device targets, registered texture handles and texture objects, deduplicated by backing surface. Added detached SurfacePins reconciliation plan with explicit acquisition/release acknowledgment and duplicate/unknown pin rejection. Fixture checks shared dependency lifetime and pending operations. This is not actual DirectDraw retention: live dispatch must canonicalize surface identities, acquire before publication/destruction, handle failures and release through existing ownership logic. No CPU routing or hardware enumeration enabled. Small Codex compile/test/repair batches remain agreed; no retail assets added, preserve legitimate installed media and licensing.

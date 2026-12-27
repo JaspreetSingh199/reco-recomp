@@ -495,6 +495,22 @@ impl ObjectRegistry {
     /// Report surfaces that must remain alive while logical objects exist.
     /// The DirectDraw owner must consume this information before destroying
     /// any surface; this helper itself does not alter DirectDraw refcounts.
+    /// Unique backing surfaces requiring a lifetime pin. A device may
+    /// reference the same surface through its target and texture handles.
+    pub fn required_surfaces(&self)->std::collections::BTreeSet<u32> {
+        let mut surfaces=std::collections::BTreeSet::new();
+        for entry in self.objects.values() {
+            match &entry.payload {
+                ObjectPayload::Texture { surface }=>{ surfaces.insert(*surface); }
+                ObjectPayload::Device { target,device,.. }=>{
+                    surfaces.insert(*target);
+                    surfaces.extend(device.textures.values().copied());
+                }
+                _=>{}
+            }
+        }
+        surfaces
+    }
     pub fn surface_users(&self,surface:u32) -> usize {
         self.objects.values().filter(|entry| match &entry.payload {
             ObjectPayload::Texture { surface:s } => *s == surface,
@@ -1006,6 +1022,30 @@ impl PrototypeCapabilities {
     }
 }
 
+/// Detached reconciliation plan for a future DirectDraw lifetime owner.
+/// Acquire new pins before releasing obsolete pins. The caller must
+/// acknowledge each successful operation; failed operations stay pending.
+#[derive(Debug,Default)]
+pub struct SurfacePins {
+    held:std::collections::BTreeSet<u32>,
+}
+impl SurfacePins {
+    pub fn plan(&self,registry:&ObjectRegistry)->(Vec<u32>,Vec<u32>) {
+        let required=registry.required_surfaces();
+        (required.difference(&self.held).copied().collect(),
+         self.held.difference(&required).copied().collect())
+    }
+    pub fn acquired(&mut self,surface:u32)->Result<(),String> {
+        if surface==0 || !self.held.insert(surface) { return Err("invalid or duplicate surface pin".into()); }
+        Ok(())
+    }
+    pub fn released(&mut self,surface:u32)->Result<(),String> {
+        if !self.held.remove(&surface) { return Err("surface pin not held".into()); }
+        Ok(())
+    }
+    pub fn contains(&self,surface:u32)->bool { self.held.contains(&surface) }
+}
+
 /// HRESULT translation for explicitly classified adapter errors. Guest
 /// memory faults and unexpected internal failures must remain diagnostic
 /// errors, not be silently converted into a successful COM return.
@@ -1338,6 +1378,25 @@ mod tests {
         fn allocation_size(&self, _: u32) -> Result<u32, String> {
             Err("unused".into())
         }
+    }
+
+    #[test]
+    fn surface_pin_plan_deduplicates_and_waits_for_acknowledgment() {
+        let mut registry=ObjectRegistry::default();
+        let a=registry.insert(None,ObjectPayload::Texture { surface:16 }).unwrap();
+        let b=registry.insert(None,ObjectPayload::Texture { surface:16 }).unwrap();
+        let mut pins=SurfacePins::default();
+        assert_eq!(pins.plan(&registry),(vec![16],vec![]));
+        assert_eq!(pins.plan(&registry),(vec![16],vec![]));
+        pins.acquired(16).unwrap();
+        assert!(pins.acquired(16).is_err());
+        registry.release(a).unwrap();
+        assert_eq!(pins.plan(&registry),(vec![],vec![]));
+        registry.release(b).unwrap();
+        assert_eq!(pins.plan(&registry),(vec![],vec![16]));
+        pins.released(16).unwrap();
+        assert!(pins.released(16).is_err());
+        assert_eq!(pins.plan(&registry),(vec![],vec![]));
     }
 
     #[test]
