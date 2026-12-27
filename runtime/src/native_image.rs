@@ -245,6 +245,10 @@ pub(crate) fn dependency_inventory(paths: &[String]) -> Result<(), String> {
             crate::compat::ImportSymbol::Ordinal(symbol.strip_prefix("ordinal:").ok_or("invalid symbol")?.parse::<u16>().map_err(|e| e.to_string())?)
         });
         let candidate = registry.target_address(&identity).is_some();
+        if let Some(registration) = registry.registration(&identity) {
+            println!("NATIVE_PROVIDER_ABI dll={dll} symbol={symbol} args={} callee_pop={} implementation={:?}",
+                registration.convention.argument_count(), registration.convention.callee_pops_arguments(), registration.implementation);
+        }
         if candidate { candidates += 1; candidate_slots += count; }
         println!("NATIVE_EXTERNAL dll={dll} symbol={symbol} slots={count} existing_provider={candidate}");
         unique += 1;
