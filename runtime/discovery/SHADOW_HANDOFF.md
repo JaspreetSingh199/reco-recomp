@@ -1411,3 +1411,28 @@ The test passed and was removed after the audit. No demonstrated
 camera-emulation discrepancy was found. The saved camera transform
 itself remains unverified against a matched retail pose. No runtime
 change or new gameplay replay was made.
+
+### Near/far clipping differential after 2ebea386
+
+The call at `0x004776cf` invokes `0x0047aa80` when either of mask
+`0x30` is set. Bit `0x20` enables the far-plane whole-polygon
+rejection check. A mixed far-plane case with just that bit set was
+passed through in the tested routine. Bit `0x10` enables the near-plane
+edge loop. That path computes intersection parameters with x87 division,
+interpolates position and UV, and copies the surviving vertices from
+scratch storage back to the guest arrays.
+
+A temporary differential harness ran the same retail routine in native
+i386 and the discovery CPU with synthetic XYZ/UV arrays, near Z=2 and
+far Z=10. The eight cases cover crossing, on-plane and fully rejected
+near geometry, mixed and fully rejected far geometry, both flags,
+neither flag, and a fractional-intersection quad. Each ran in
+24-, 53- and 64-bit guest precision settings with round-to-nearest.
+All 24 cases matched in acceptance and count. Accepted XYZ and UV
+output bytes also matched exactly. The runtime x87 stack was empty
+after every case. The temporary fixture was removed from the runtime
+and no retail bytes were added to Git. The local result summary is
+`recoil-boot-logs/mission1-compositor-20261227/near-far-clip-differential.log`.
+
+No clipping discrepancy was identified in the tested cases. There was
+no runtime change or new gameplay replay.

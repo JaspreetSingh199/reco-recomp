@@ -2603,3 +2603,12 @@ passed for coordinate order and preservation of the equality flag.
 No concrete camera discrepancy was identified. The saved transform
 still lacks a matched retail reference. No runtime change or replay
 was made. See the final section of SHADOW_HANDOFF for call sites.
+
+## Near/far clipping audit after 2ebea386
+
+The retail routine called at `0x004776cf` matched native i386 in 24
+synthetic differential cases covering near/far flags, on-plane and
+crossing vertices, rejection, and XYZ/UV interpolation. Acceptance,
+vertex count and accepted output bytes matched. No clipping fix was
+justified. No runtime change or gameplay replay was made. See the final
+section of SHADOW_HANDOFF for the case details.
