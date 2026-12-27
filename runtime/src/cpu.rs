@@ -17912,6 +17912,30 @@ mod tests {
         assert!(code.check(0, 1, false, true).is_ok());
     }
 
+    #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn modrm_cached_displacement_uses_live_registers_and_code() {
+        let mut mapped = image(&[0x45, 0xfc, 0x90]);
+        mapped.sections[0].writable = true;
+        let start = mapped.entrypoint_va;
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        assert!(cpu.code_stamp(&mut mapped, start).is_some());
+        cpu.state.ebp = 0x1000;
+        let first = cpu.decode_modrm(&mut mapped, start, false).unwrap();
+        assert_eq!(first.offset, 0xffc);
+        assert!(first.default_ss);
+        assert!(cpu.operand_cache.is_some());
+        cpu.state.ebp = 0x2000;
+        let second = cpu.decode_modrm(&mut mapped, start, false).unwrap();
+        assert_eq!(second.offset, 0x1ffc);
+        assert_eq!(second.consumed, 2);
+        mapped.write_va(start + 1, &[8]).unwrap();
+        assert!(cpu.code_stamp(&mut mapped, start).is_some());
+        let third = cpu.decode_modrm(&mut mapped, start, false).unwrap();
+        assert_eq!(third.offset, 0x2008);
+        assert!(third.default_ss);
+    }
+
     #[test]
     fn modrm_memory_reads_and_writes_use_segment_cache_limits() {
         // A read through [EAX] must be checked against DS before the
