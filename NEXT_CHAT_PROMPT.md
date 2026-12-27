@@ -3254,3 +3254,6 @@ User verified 12/12 native_memory tests. Added minimal PEB allocation with Image
 
 
 Verified 13/13 native_memory tests. Added run_with_teb and integrated synthetic regression reading FS:30h, passing PEB memory through mapped IAT to checked InterlockedIncrement, restoring host FS/stack. Pending local validation. Host callback currently runs with guest FS active (Linux i686 uses GS for TLS); no separate host stack, guard pages, SEH, threads or retail execution. Next prioritize retail metadata binding and process parameters. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
+
+
+Verified 14/14 i686 native_memory tests. Added native-bind-live CLI: maps original local PE files directly, validates import slots, patches supplied direct exports and approved InterlockedIncrement native provider, explicitly zeros unresolved slots. No RN32 intermediate required; no retail execution. Pending local compile and actual three-image binding validation. Only one provider identity approved; forwarders, other providers, process parameters and DLL attach pending. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game only, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
