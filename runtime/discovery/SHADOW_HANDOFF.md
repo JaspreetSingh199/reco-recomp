@@ -2568,3 +2568,6 @@ Verified 7/7 native_memory i686 tests. Added native-map CLI (Linux i686 discover
 
 
 User verified native-map of all three actual images (00400000,5f400000,78000000), 369 direct bindings and 719 pending, execution disabled. Added loader-only aligned non-code IAT patch primitive with temporary RW and restored original page permissions; abort on restore failure. Synthetic regression pending. Not yet wired to import metadata or executable thunk arena. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
+
+
+Verified 8/8 i686 native_memory tests. Added owned RX thunk arena (RW staging, RX seal, INT3 padding) and synthetic mapped x86 code calling a patched IAT slot into generated stdcall thunk and host dispatcher 100 times. Pending local validation. Synthetic dispatcher only; next connect checked generic provider context and actual PE import metadata, stack and TEB. No retail execution. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
