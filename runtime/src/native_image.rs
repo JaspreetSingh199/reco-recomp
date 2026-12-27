@@ -204,3 +204,34 @@ pub(crate) fn bind(game: &str, output: &str, paths: &[String]) -> Result<(), Str
     println!("NATIVE_BIND bound={bound} pending={pending} execution=disabled");
     Ok(())
 }
+
+pub(crate) fn dependency_inventory(paths: &[String]) -> Result<(), String> {
+    let mut supplied = std::collections::BTreeSet::new();
+    let mut required = std::collections::BTreeMap::<(String,String),usize>::new();
+    for path in paths {
+        let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str())
+            .ok_or("invalid module filename")?.to_ascii_lowercase();
+        if !supplied.insert(name) { return Err("duplicate module filename".into()); }
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let pe = Pe::parse(&bytes)?;
+        for dll in pe.imports()? {
+            for symbol in dll.symbols {
+                let identity = match symbol {
+                    crate::pe::Symbol::Name(n) => format!("name:{n}"),
+                    crate::pe::Symbol::Ordinal(n) => format!("ordinal:{n}"),
+                };
+                *required.entry((dll.name.to_ascii_lowercase(),identity)).or_default() += 1;
+            }
+        }
+    }
+    let mut unique = 0;
+    let mut slots = 0;
+    for ((dll,symbol),count) in required {
+        if supplied.contains(&dll) { continue; }
+        println!("NATIVE_EXTERNAL dll={dll} symbol={symbol} slots={count}");
+        unique += 1;
+        slots += count;
+    }
+    println!("NATIVE_EXTERNAL_TOTAL unique={unique} slots={slots}");
+    Ok(())
+}
