@@ -3221,3 +3221,6 @@ User verified both native_memory tests on i686 Linux. Added real registry Interl
 
 
 Verified 3/3 i686 native_memory tests including existing InterlockedIncrement provider. Added test-only generated stdcall thunk -> Rust extern C dispatcher -> existing registry -> live heap, 100 calls. Trusted synthetic frame only, no production binding, PE/stack/TEB integration or callback/thread support. Local validation pending. Preserve launcher, renderer, interpreter fallback; x64 future only. Game preservation, legitimate user-supplied installed game, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
+
+
+Verified 4/4 i686 native_memory tests, including generated thunk to real Rust provider. Extracted reusable metadata-driven emitter for cdecl/stdcall, checked frame size and null dispatcher; added regression. Still no production dispatch, live PE/stack/TEB mapping integration, callbacks or retail execution. Next integrate actual mappings and generic provider dispatch. x64 future only; preserve launcher and renderer/interpreter. Legitimate user-supplied installed game only, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
