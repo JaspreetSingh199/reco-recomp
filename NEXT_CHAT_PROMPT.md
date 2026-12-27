@@ -2653,3 +2653,17 @@ The final handoff section records the differential and replay.
 All 40 targeted x87 tests passed. The release replay reached gameplay
 update six with exit 0 and visible HUD text. The pale band remains
 visible in the saved frame.
+
+## Mission 1 asset-loading audit after 3c5b135
+
+A loader-only run stopped after retail node fixups. The local Mission 1
+`gamez.zbd` matched all 6,000 descriptor count fields and 2,170
+named node-to-model references. Seven horizon and dock/ocean samples
+also matched vertex coordinates, face flags and material bindings.
+The decoded model payload ended at the declared node section.
+See the final handoff section for the exact scope and local evidence.
+
+No asset-loading discrepancy was confirmed. The temporary probe was
+removed and no runtime fix or gameplay replay was made. The pale band
+remains unresolved. For any follow-up, identify a specific missing
+primitive before expanding the asset audit.

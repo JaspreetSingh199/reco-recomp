@@ -1552,3 +1552,33 @@ after 753,948,787 instructions. The inspected capture shows visible
 HUD text and the same pale band at the comparable camera position.
 The local frame is `projection-rounding-frame.png` in the compositor
 evidence directory above.
+
+## Mission 1 archive-to-memory comparison after 3c5b135
+
+Reused the existing `zrdr.zbd` scene research and dock/ocean model IDs.
+The mesh records checked here are in Mission 1 `gamez.zbd`. A single
+`runtime/tools/recoil_launch.fish` run used the existing Mission 1
+menu inputs without the final Space and stopped at `0x00455647`,
+after the retail material, model and node loaders (`0x004808c0`,
+`0x00481fa0`, `0x00455350`) returned. The probe exited 0 at
+144,046,521 guest instructions.
+
+- The archived and loaded count fields matched across all 6,000
+  88-byte model descriptors. Walking the serialized arrays and face
+  payloads reached the node section at the declared offset `0x1b3d54`.
+- The node loader requested 16,000 × 196 bytes. All 2,170 nonempty
+  named slots with valid archived model indices retained their names
+  and resolved to the expected loaded model addresses.
+- Models 468, 490, 509, 517 and 520–522 matched the source XYZ bytes,
+  face flags and resolved material pointers. Material RGB fields
+  matched for slots 208, 212 and 216.
+
+The local summary is
+`recoil-boot-logs/mission1-compositor-20261227/asset-load-comparison.log`.
+The loader log is under `/tmp/recoil-asset-load-only` and the local
+comparison script and dumps are under `/tmp/recoil-asset-audit`.
+The comparison sampled mesh contents and did not verify every face
+index array, allocation or linked node field. No discrepancy was
+confirmed in the checked fields. The temporary probe was removed.
+No runtime change, regression test run or full gameplay replay was
+needed. The pale band is still unresolved.
