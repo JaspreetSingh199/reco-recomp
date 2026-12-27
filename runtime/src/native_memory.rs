@@ -379,11 +379,47 @@ pub(crate) struct NativeDispatch {
     command_lines:[u32;2],
     global_blocks:BTreeMap<u32,(u32,u32,u32,bool)>,
     local_blocks:BTreeMap<u32,(u32,u32,u32,bool)>,
+    #[cfg(feature="interactive")]
+    window:Option<crate::live::Window>,
+    #[cfg(feature="interactive")]
+    next_window_pump:std::time::Instant,
 }
 #[cfg(all(target_os="linux",target_arch="x86"))]
 impl NativeDispatch {
     pub(crate) fn new(registry:crate::dispatch::GuestCallRegistry)->Self{
-        Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None,critical_sections:BTreeMap::new(),command_lines:[0;2],global_blocks:BTreeMap::new(),local_blocks:BTreeMap::new()}
+        Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None,critical_sections:BTreeMap::new(),command_lines:[0;2],global_blocks:BTreeMap::new(),local_blocks:BTreeMap::new(),
+            #[cfg(feature="interactive")] window:None,
+            #[cfg(feature="interactive")] next_window_pump:std::time::Instant::now(),
+        }
+    }
+    #[cfg(feature="interactive")]
+    pub(crate) fn enable_window(&mut self,fullscreen:bool)->Result<(),String>{
+        self.window=Some(crate::live::Window::open(fullscreen)?);
+        self.crt.live=Some(crate::live::Input::default());
+        self.next_window_pump=std::time::Instant::now();
+        Ok(())
+    }
+    fn primary_frame(crt:&crate::dispatch::CrtState,memory:&live::LiveMemory)->Result<Option<(u32,u32,Vec<u8>)>,String>{
+        let Some(surface)=crt.ddraw.surfaces.get(&crt.ddraw.primary) else{return Ok(None);};
+        if surface.lost || surface.locked || surface.dc_count!=0{return Ok(None);}
+        let palette=crt.ddraw.palettes.get(&surface.palette);
+        let pixels=crate::dispatch::ddraw_surface_to_bgra(memory,surface,palette).map_err(|e|format!("native frame conversion: {e:?}"))?;
+        Ok(Some((surface.width,surface.height,pixels)))
+    }
+    #[cfg(feature="interactive")]
+    fn service_window(window:&mut Option<crate::live::Window>,crt:&mut crate::dispatch::CrtState,
+        memory:&live::LiveMemory,next:&mut std::time::Instant)->Result<bool,String>{
+        let Some(window)=window.as_mut() else{return Ok(true);};
+        let now=std::time::Instant::now();
+        if now<*next{return Ok(true);}
+        *next=now+std::time::Duration::from_millis(2);
+        if !window.pump(crt)?{return Ok(false);}
+        if window.frame_due(){
+            let frame=Self::primary_frame(crt,memory)?;
+            // Keep the previous displayed image during a guest surface lock.
+            if frame.is_some() || crt.ddraw.primary==0{window.present(crt,frame)?;}
+        }
+        Ok(true)
     }
     pub(crate) fn bind(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32)->Result<Vec<u8>,String>{
         if id==0 || self.bindings.contains_key(&id){return Err("duplicate or zero native binding".into());}
@@ -639,6 +675,46 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::UserSetFocus
             | crate::dispatch::InternalProvider::UserSetForegroundWindow
             | crate::dispatch::InternalProvider::UserCallNextHookEx
+            | crate::dispatch::InternalProvider::UserWaitMessage
+            | crate::dispatch::InternalProvider::UserSetTimer
+            | crate::dispatch::InternalProvider::UserKillTimer
+            | crate::dispatch::InternalProvider::UserLoadMenuA
+            | crate::dispatch::InternalProvider::UserSetMenu
+            | crate::dispatch::InternalProvider::UserDrawMenuBar
+            | crate::dispatch::InternalProvider::UserRemoveMenu
+            | crate::dispatch::InternalProvider::UserGetSubMenu
+            | crate::dispatch::InternalProvider::UserCheckMenuItem
+            | crate::dispatch::InternalProvider::UserLoadStringA
+            | crate::dispatch::InternalProvider::UserSetWindowTextA
+            | crate::dispatch::InternalProvider::UserBeginPaint
+            | crate::dispatch::InternalProvider::UserEndPaint
+            | crate::dispatch::InternalProvider::UserInvalidateRect
+            | crate::dispatch::InternalProvider::UserSystemParametersInfoA
+            | crate::dispatch::InternalProvider::UserFindWindowA
+            | crate::dispatch::InternalProvider::UserGetLastActivePopup
+            | crate::dispatch::InternalProvider::UserIsIconic
+            | crate::dispatch::InternalProvider::UserMessageBoxA
+            | crate::dispatch::InternalProvider::UserMessageBoxExA
+            | crate::dispatch::InternalProvider::UserDrawTextA
+            | crate::dispatch::InternalProvider::UserSetDlgItemTextA
+            | crate::dispatch::InternalProvider::UserEnableWindow
+            | crate::dispatch::InternalProvider::UserMessageBeep
+            | crate::dispatch::InternalProvider::GdiLoadBitmapA
+            | crate::dispatch::InternalProvider::GdiBitBlt
+            | crate::dispatch::InternalProvider::GdiStretchBlt
+            | crate::dispatch::InternalProvider::GdiSetTextColor
+            | crate::dispatch::InternalProvider::GdiSetBkMode
+            | crate::dispatch::InternalProvider::GdiSetBkColor
+            | crate::dispatch::InternalProvider::GdiGetTextMetricsA
+            | crate::dispatch::InternalProvider::GdiGetTextExtentPoint32A
+            | crate::dispatch::InternalProvider::KernelOutputDebugStringA
+            | crate::dispatch::InternalProvider::KernelLstrlenA
+            | crate::dispatch::InternalProvider::KernelFormatMessageA
+            | crate::dispatch::InternalProvider::KernelGetLogicalDriveStringsA
+            | crate::dispatch::InternalProvider::KernelGetThreadPriority
+            | crate::dispatch::InternalProvider::KernelSetThreadPriority
+            | crate::dispatch::InternalProvider::KernelGlobalMemoryStatus
+            | crate::dispatch::InternalProvider::KernelCreateDirectoryA
             | crate::dispatch::InternalProvider::DdrawCreate
             | crate::dispatch::InternalProvider::DdrawEnumerateA
             | crate::dispatch::InternalProvider::DdrawMethod(_)
@@ -757,6 +833,11 @@ impl NativeDispatch {
     }
     fn invoke_boundary(&mut self,id:u32,stack:u32,ecx:u32)->Result<NativeBoundaryResult,String>{
         use crate::dispatch::{GuestCallFrame,ProviderReturn};
+        #[cfg(feature="interactive")]
+        if !Self::service_window(&mut self.window,&mut self.crt,&self.memory,&mut self.next_window_pump)?{
+            return Ok(NativeBoundaryResult::Exit(0));
+        }
+
         let identity=self.bindings.get(&id).ok_or("unknown native binding")?;
         let r=self.registry.registration(identity).ok_or("missing registration")?;
         let target=r.address.0;
@@ -956,11 +1037,23 @@ impl NativeDispatch {
                 self.crt.last_error=87;
                 Ok(ProviderReturn::U32(if peek{0}else{u32::MAX}))
             }else{
-                let index=self.crt.message_queue.iter().position(|msg|{
-                    msg.message==0x12 ||
-                    ((hwnd==0 || msg.hwnd==hwnd || (hwnd==u32::MAX && msg.hwnd==0))
-                    && ((minimum==0 && maximum==0) || (minimum<=msg.message && msg.message<=maximum)))
-                });
+                let index=loop{
+                    let index=self.crt.message_queue.iter().position(|msg|{
+                        msg.message==0x12 ||
+                        ((hwnd==0 || msg.hwnd==hwnd || (hwnd==u32::MAX && msg.hwnd==0))
+                        && ((minimum==0 && maximum==0) || (minimum<=msg.message && msg.message<=maximum)))
+                    });
+                    if peek || index.is_some(){break index;}
+                    #[cfg(feature="interactive")]
+                    if self.window.is_some(){
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        if !Self::service_window(&mut self.window,&mut self.crt,&self.memory,&mut self.next_window_pump)?{
+                            return Ok(NativeBoundaryResult::Exit(0));
+                        }
+                        continue;
+                    }
+                    break None;
+                };
                 if let Some(index)=index{
                     let msg=self.crt.message_queue[index].clone();
                     let raw:[u32;7]=[msg.hwnd,msg.message,msg.wparam,msg.lparam,msg.time,msg.pt_x as u32,msg.pt_y as u32];
@@ -973,6 +1066,19 @@ impl NativeDispatch {
                     Ok(ProviderReturn::U32(u32::from(peek || msg.message!=0x12)))
                 }else if peek{Ok(ProviderReturn::U32(0))}
                 else{return Err("native GetMessageA would block: no asynchronous host event source".into());}
+            }
+        }else if r.implementation==crate::dispatch::InternalProvider::UserWaitMessage{
+            loop{
+                if !self.crt.message_queue.is_empty(){break Ok(ProviderReturn::U32(1));}
+                #[cfg(feature="interactive")]
+                if self.window.is_some(){
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    if !Self::service_window(&mut self.window,&mut self.crt,&self.memory,&mut self.next_window_pump)?{
+                        return Ok(NativeBoundaryResult::Exit(0));
+                    }
+                    continue;
+                }
+                return Err("native WaitMessage requires a host event source".into());
             }
         }else if matches!(r.implementation,crate::dispatch::InternalProvider::KernelQueryPerformanceFrequency | crate::dispatch::InternalProvider::KernelQueryPerformanceCounter){
             let output=frame.arguments[0];
@@ -2387,8 +2493,30 @@ fn native_memory_reads_user_asset_through_file_provider(){
     assert_eq!(call(&mut d,frame,3,&[file,0]),6);
     assert_eq!(call(&mut d,frame,4,&[file,2,0,0]),2);
     assert_eq!(call(&mut d,frame,2,&[file,out,4,out+8,0]),1);
-    assert_eq!(d.memory.read_bytes(out,4).unwrap(),b"tive");
+    assert_eq!(d.memory.read_bytes(out,4).unwrap(),b"tive".to_vec());
     assert_eq!(d.memory.read_u32(out+8).unwrap(),4);
     assert_eq!(call(&mut d,frame,5,&[file]),1);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_primary_frame_uses_existing_rgb565_conversion(){
+    use crate::dispatch::*;
+    let mut d=NativeDispatch::new(GuestCallRegistry::new());
+    let pixels=d.memory.allocate(4).unwrap();
+    d.memory.write_bytes(pixels,&[0,0xf8,0x1f,0]).unwrap();
+    let handle=0x1234;
+    d.crt.ddraw.primary=handle;
+    d.crt.ddraw.surfaces.insert(handle,DdrawSurface{
+        width:2,height:1,pitch:4,bpp:16,
+        pixel_format:DdrawPixelFormat{flags:0x40,bit_count:16,red_mask:0xf800,green_mask:0x07e0,blue_mask:0x001f,alpha_mask:0},
+        caps:0,caps2:0,pixels,locked:false,lost:false,attached:vec![],palette:0,
+        src_color_key:None,dest_color_key:None,is_primary:true,dc_count:0,
+    });
+    let (width,height,frame)=NativeDispatch::primary_frame(&d.crt,&d.memory).unwrap().unwrap();
+    assert_eq!((width,height),(2,1));
+    assert_eq!(frame,vec![0,0,255,255,255,0,0,255]);
+    d.crt.ddraw.surfaces.get_mut(&handle).unwrap().locked=true;
+    assert!(NativeDispatch::primary_frame(&d.crt,&d.memory).unwrap().is_none());
 }
