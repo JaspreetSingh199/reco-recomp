@@ -461,6 +461,7 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelLoadLibraryA
             | crate::dispatch::InternalProvider::KernelGetProcAddress
             | crate::dispatch::InternalProvider::KernelFreeLibrary
+            | crate::dispatch::InternalProvider::KernelSetErrorMode
         ))
     }
     pub(crate) fn install(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32,slot:u32)->Result<u32,String>{
@@ -1236,5 +1237,23 @@ fn native_memory_exception_filter_registration(){
     for (next,previous) in [(0x78001e8a,0),(0x78002000,0x78001e8a),(0,0x78002000)]{
         d.memory.write_u32(f+4,next).unwrap();
         assert_eq!(d.invoke(1,f,0).unwrap(),previous);
+    }
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_error_mode_roundtrip(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let f=d.memory.allocate(8).unwrap();
+    d.memory.write_u32(f,1).unwrap();
+    d.bind(1,ImportIdentity::new("kernel32.dll",ImportSymbol::Name("SetErrorMode".into())),1).unwrap();
+    for (next,previous) in [(1,0),(3,1),(0,3)]{
+        d.memory.write_u32(f+4,next).unwrap();
+        assert_eq!(d.invoke(1,f,0).unwrap(),previous);
+        assert_eq!(d.crt.error_mode,next);
     }
 }
