@@ -140,6 +140,29 @@ pub fn surface_bgra(
     Ok((surface.width, surface.height, pixels))
 }
 
+/// Snapshot a registered surface into tightly packed top-down RGBA texels.
+/// Color keys are not applied here; their semantics belong to render state.
+pub fn surface_rgba_texture(
+    io: &dyn GuestIo,
+    crt: &CrtState,
+    handle: u32,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let surface = crt.ddraw.surfaces.get(&handle).ok_or("unknown DirectDraw surface")?;
+    if surface.dc_count != 0 || surface.width == 0 || surface.height == 0
+        || surface.width > 4096 || surface.height > 4096
+    {
+        return Err("invalid or CPU-owned texture surface".into());
+    }
+    let (width, height, mut pixels) = surface_bgra(io, crt, handle)?;
+    if pixels.len() != width as usize * height as usize * 4 {
+        return Err("invalid texture snapshot length".into());
+    }
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Ok((width, height, pixels))
+}
+
 /// Copy a bottom-up RGBA GPU readback into a registered top-down RGB565
 /// surface. This is an explicit full-target transfer, not implicit COM sync.
 /// Preserve row padding and reject unsupported formats or active CPU access.
@@ -281,6 +304,35 @@ mod tests {
         assert!(read_triangle_draw(&io, 4, 1, 16, 3, None).is_err());
     }
 
+    #[cfg(feature = "d3d2-gpu-test")]
+    #[test]
+    fn texture_surface_gpu_render_target_roundtrip() {
+        let mut io = Memory(RefCell::new(vec![0; 16384]));
+        io.write_bytes(16, &[0x00,0xf8,0xe0,0x07,0x1f,0x00,0xff,0xff]).unwrap();
+        let mut crt = CrtState::default();
+        for (handle, width, height, pitch, pixels) in [(1,2,2,4,16), (2,64,64,130,128)] {
+            crt.ddraw.surfaces.insert(handle, DdrawSurface {
+                width, height, pitch, pixels, bpp: 16,
+                pixel_format: DdrawPixelFormat { flags: 0x40, bit_count: 16, red_mask: 0xf800, green_mask: 0x07e0, blue_mask: 0x001f, alpha_mask: 0 },
+                caps: 0, caps2: 0, locked: false, lost: false, attached: vec![], palette: 0,
+                src_color_key: None, dest_color_key: None, is_primary: false, dc_count: 0,
+            });
+        }
+        io.write_bytes(128, &vec![0xaa; 130*64]).unwrap();
+        let triangle = TriangleDraw {
+            topology: TriangleTopology::List,
+            vertices: [(8.0,8.0),(56.0,8.0),(32.0,56.0)].into_iter()
+                .map(|(x,y)| TlVertex { position: [x,y,0.5], rhw: 1.0, diffuse: 0xffffffff, specular: 0, uv: [0.75,0.25] }).collect(),
+            indices: Some(vec![0,1,2]),
+        };
+        super::gpu_test::render_surface(&mut io, &crt, 1, 2, &triangle).unwrap();
+        assert_eq!(io.read_bytes(128+32*130+32*2,2).unwrap(), [0xe0,0x07]);
+        assert_eq!(io.read_bytes(128,2).unwrap(), [0,0]);
+        assert_eq!(io.read_bytes(128+128,2).unwrap(), [0xaa,0xaa]);
+        let (_,_,pixels) = surface_bgra(&io,&crt,2).unwrap();
+        assert_eq!(&pixels[(32*64+32)*4..(32*64+32)*4+4], &[0,255,0,255]);
+    }
+
     #[test]
     fn surface_snapshot_uses_registered_rgb565_pitch_and_masks() {
         let mut io = Memory(RefCell::new(vec![0; 128]));
@@ -323,6 +375,9 @@ mod tests {
             pixels,
             [0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255]
         );
+        let (w, h, rgba) = surface_rgba_texture(&io, &crt, 1).unwrap();
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(rgba, [255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,255]);
         // GL readback starts at the bottom row. Use distinct colors to
         // verify both orientation and channel packing.
         let rgba = [
@@ -498,6 +553,27 @@ mod gpu_test {
             return Err(message);
         }
         Ok((pixels, message))
+    }
+
+    // Explicit synchronous prototype transfer. No guest COM hooks yet.
+    pub(super) fn render_surface(
+        io: &mut dyn super::GuestIo,
+        crt: &super::CrtState,
+        source: u32,
+        destination: u32,
+        draw: &TriangleDraw,
+    ) -> Result<(), String> {
+        if source == destination { return Err("texture/render target alias".into()); }
+        let (tw, th, rgba) = super::surface_rgba_texture(io, crt, source)?;
+        let dst = crt.ddraw.surfaces.get(&destination).ok_or("unknown render target")?;
+        if dst.lost || dst.locked || dst.dc_count != 0 {
+            return Err("render target unavailable".into());
+        }
+        let (width, height) = (dst.width, dst.height);
+        let texture = Texture { width: tw, height: th, rgba: &rgba };
+        let mut target = Target::new(width, height)?;
+        let (pixels, _) = render_textured(&mut target, &[(draw, Some(&texture))], false)?;
+        super::write_rgb565_readback(io, crt, destination, width, height, &pixels)
     }
 
     #[test]

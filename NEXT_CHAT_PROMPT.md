@@ -2815,3 +2815,8 @@ Added write_rgb565_readback to the optional prototype. Converts bottom-up RGBA r
 ## Synthetic texture sampling after 3e24186
 
 Added UV transport and optional per-draw RGBA texture upload to the EGL/GLES2 prototype. Uses nearest/clamp sampling and diffuse modulation, with top-down texture bytes interpreted at v=0. Textures are transient per submission, not cached guest handles. Added a 2x2 distinct-color fixture and untextured follow-up on the same target. Rejects invalid texture dimensions/data and nonfinite UV or reciprocal RHW. Compilation, formatting and GPU execution remain unverified for the connector-authored checkpoints. Next: surface snapshot to texture conversion, render-to-surface integration, explicit render states and verified COM ABI. No retail assets added; hardware enumeration remains disabled.
+
+
+## Explicit textured surface roundtrip after 67339ad
+
+Added surface_rgba_texture using existing DirectDraw BGRA conversion and channel swapping, with bounded dimensions and CPU ownership checks. Added a synchronous prototype render_surface helper connecting a registered texture surface to GPU sampling and RGB565 target writeback, rejecting source/destination aliasing. New fixture checks RGB565 texture sampling, destination center/background, row padding and BGRA presentation snapshot. This is an explicit single-draw full-target transfer, not automatic synchronization or preservation of existing HUD pixels. Color keys, texture cache, render states and COM remain open. All connector-authored changes still require local formatting, compilation and regression execution. Next implement per-draw render states and blending, then scene/COM integration. No retail assets added; enumeration remains disabled.
