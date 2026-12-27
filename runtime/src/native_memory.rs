@@ -339,7 +339,7 @@ impl NativeDispatch {
         Ok(code)
     }
     pub(crate) fn approved(&self,identity:&crate::dispatch::ImportIdentity)->bool{
-        self.registry.registration(identity).is_some_and(|r|matches!(r.implementation,crate::dispatch::InternalProvider::KernelInterlockedIncrement | crate::dispatch::InternalProvider::KernelInterlockedDecrement | crate::dispatch::InternalProvider::KernelInterlockedExchange | crate::dispatch::InternalProvider::KernelInterlockedCompareExchange | crate::dispatch::InternalProvider::KernelInterlockedExchangeAdd | crate::dispatch::InternalProvider::KernelGetCurrentProcessId | crate::dispatch::InternalProvider::KernelGetCurrentThreadId | crate::dispatch::InternalProvider::KernelGetCurrentProcess | crate::dispatch::InternalProvider::KernelGetCurrentThread | crate::dispatch::InternalProvider::KernelGetLastError | crate::dispatch::InternalProvider::KernelSetLastError))
+        self.registry.registration(identity).is_some_and(|r|matches!(r.implementation,crate::dispatch::InternalProvider::KernelInterlockedIncrement | crate::dispatch::InternalProvider::KernelInterlockedDecrement | crate::dispatch::InternalProvider::KernelInterlockedExchange | crate::dispatch::InternalProvider::KernelInterlockedCompareExchange | crate::dispatch::InternalProvider::KernelInterlockedExchangeAdd | crate::dispatch::InternalProvider::KernelGetCurrentProcessId | crate::dispatch::InternalProvider::KernelGetCurrentThreadId | crate::dispatch::InternalProvider::KernelGetCurrentProcess | crate::dispatch::InternalProvider::KernelGetCurrentThread | crate::dispatch::InternalProvider::KernelGetLastError | crate::dispatch::InternalProvider::KernelSetLastError | crate::dispatch::InternalProvider::KernelHeapCreate | crate::dispatch::InternalProvider::KernelHeapDestroy | crate::dispatch::InternalProvider::KernelHeapAlloc | crate::dispatch::InternalProvider::KernelHeapReAlloc | crate::dispatch::InternalProvider::KernelHeapFree | crate::dispatch::InternalProvider::KernelGetVersion | crate::dispatch::InternalProvider::KernelGetOEMCP))
     }
     pub(crate) fn install(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32,slot:u32)->Result<u32,String>{
         let code=self.bind(id,identity,dispatcher)?;
@@ -791,4 +791,38 @@ fn native_memory_last_error_teb(){
     assert_eq!(d.invoke(2,frame,0).unwrap(),456);
     d.active_teb=None;
     drop(teb);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_heap_provider_batch(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let frame=d.memory.allocate(20).unwrap();
+    d.memory.write_u32(frame,1).unwrap();
+    for (i,name) in ["HeapCreate","HeapAlloc","HeapReAlloc","HeapFree","HeapDestroy","GetVersion","GetOEMCP"].into_iter().enumerate(){
+        d.bind(i as u32+1,ImportIdentity::new("kernel32.dll",ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    fn call(d:&mut NativeDispatch,frame:u32,id:u32,args:&[u32])->u32{
+        for (i,&v) in args.iter().enumerate(){d.memory.write_u32(frame+4+i as u32*4,v).unwrap();}
+        d.invoke(id,frame,0).unwrap()
+    }
+    let heap=call(&mut d,frame,1,&[0,0,0]);
+    assert_ne!(heap,0);
+    let p=call(&mut d,frame,2,&[heap,8,16]);
+    assert_ne!(p,0);
+    assert_eq!(d.memory.read_bytes(p,16).unwrap(),vec![0;16]);
+    d.memory.write_u32(p,42).unwrap();
+    let q=call(&mut d,frame,3,&[heap,8,p,32]);
+    assert_ne!(q,0);
+    assert_eq!(d.memory.read_u32(q).unwrap(),42);
+    assert_eq!(d.memory.read_bytes(q+16,16).unwrap(),vec![0;16]);
+    assert_eq!(call(&mut d,frame,4,&[heap,0,q]),1);
+    assert!(d.memory.read_u32(q).is_err());
+    assert_eq!(call(&mut d,frame,5,&[heap]),1);
+    assert_eq!(call(&mut d,frame,6,&[]),0x08930005);
+    assert_eq!(call(&mut d,frame,7,&[]),437);
 }
