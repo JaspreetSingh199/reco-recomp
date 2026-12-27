@@ -12,6 +12,8 @@ mod dispatch;
 mod iat;
 mod image;
 mod native_image;
+#[cfg(feature = "discovery-dispatch")]
+mod native_memory;
 #[cfg(feature = "interactive")]
 mod live;
 mod paging;
