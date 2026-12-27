@@ -1,5 +1,7 @@
 mod compat;
 mod cpu;
+#[cfg(feature = "d3d2-prototype")]
+mod d3d2;
 #[cfg(not(feature = "discovery-dispatch"))]
 mod dispatch;
 #[cfg(feature = "discovery-dispatch")]

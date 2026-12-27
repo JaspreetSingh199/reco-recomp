@@ -1,0 +1,273 @@
+//! Checked guest-memory input for the optional Direct3D2 prototype.
+//!
+//! This module does not register COM interfaces or report GPU capabilities.
+//! Its owned buffers provide a boundary for a future backend to consume.
+
+#![allow(dead_code)]
+
+use crate::dispatch::{ddraw_surface_to_bgra, CrtState, GuestIo};
+
+const D3DVT_TLVERTEX: u32 = 3;
+const D3DPT_TRIANGLELIST: u32 = 4;
+const D3DPT_TRIANGLESTRIP: u32 = 5;
+const D3DPT_TRIANGLEFAN: u32 = 6;
+const TL_VERTEX_SIZE: usize = 32;
+const MAX_VERTICES: u32 = 65_535;
+
+#[derive(Debug, PartialEq)]
+pub struct TlVertex {
+    pub position: [f32; 3],
+    pub rhw: f32,
+    pub diffuse: u32,
+    pub specular: u32,
+    pub uv: [f32; 2],
+}
+
+#[derive(Debug, PartialEq)]
+pub enum TriangleTopology {
+    List,
+    Strip,
+    Fan,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct TriangleDraw {
+    pub topology: TriangleTopology,
+    pub vertices: Vec<TlVertex>,
+    pub indices: Option<Vec<u16>>,
+}
+
+fn read_guest(
+    io: &dyn GuestIo,
+    address: u32,
+    count: u32,
+    stride: usize,
+) -> Result<Vec<u8>, String> {
+    let length = (count as usize)
+        .checked_mul(stride)
+        .ok_or("guest buffer size overflow")?;
+    if length != 0 && address == 0 {
+        return Err("null guest buffer".into());
+    }
+    if length > 0 && u64::from(address) + length as u64 > u64::from(u32::MAX) + 1 {
+        return Err("guest buffer wraps address space".into());
+    }
+    if length == 0 {
+        Ok(Vec::new())
+    } else {
+        io.read_bytes(address, length)
+    }
+}
+
+pub fn read_triangle_draw(
+    io: &dyn GuestIo,
+    primitive: u32,
+    vertex_type: u32,
+    vertices: u32,
+    vertex_count: u32,
+    indices: Option<(u32, u32)>,
+) -> Result<TriangleDraw, String> {
+    if vertex_type != D3DVT_TLVERTEX {
+        return Err(format!("unsupported Direct3D2 vertex type {vertex_type}"));
+    }
+    let topology = match primitive {
+        D3DPT_TRIANGLELIST => TriangleTopology::List,
+        D3DPT_TRIANGLESTRIP => TriangleTopology::Strip,
+        D3DPT_TRIANGLEFAN => TriangleTopology::Fan,
+        _ => return Err(format!("unsupported Direct3D2 primitive type {primitive}")),
+    };
+    if vertex_count > MAX_VERTICES {
+        return Err("Direct3D2 vertex count exceeds prototype limit".into());
+    }
+    let raw = read_guest(io, vertices, vertex_count, TL_VERTEX_SIZE)?;
+    let vertices = raw
+        .chunks_exact(TL_VERTEX_SIZE)
+        .map(|record| {
+            let word = |offset| u32::from_le_bytes(record[offset..offset + 4].try_into().unwrap());
+            TlVertex {
+                position: [
+                    f32::from_bits(word(0)),
+                    f32::from_bits(word(4)),
+                    f32::from_bits(word(8)),
+                ],
+                rhw: f32::from_bits(word(12)),
+                diffuse: word(16),
+                specular: word(20),
+                uv: [f32::from_bits(word(24)), f32::from_bits(word(28))],
+            }
+        })
+        .collect();
+    let indices = if let Some((address, count)) = indices {
+        if count > MAX_VERTICES {
+            return Err("Direct3D2 index count exceeds prototype limit".into());
+        }
+        let raw = read_guest(io, address, count, 2)?;
+        let values: Vec<_> = raw
+            .chunks_exact(2)
+            .map(|v| u16::from_le_bytes([v[0], v[1]]))
+            .collect();
+        if values.iter().any(|&index| u32::from(index) >= vertex_count) {
+            return Err("Direct3D2 index exceeds vertex count".into());
+        }
+        Some(values)
+    } else {
+        None
+    };
+    Ok(TriangleDraw {
+        topology,
+        vertices,
+        indices,
+    })
+}
+
+/// Snapshot a guest surface using the same pitch, palette and mask conversion
+/// as the DirectDraw/GetDC path. The caller supplies a registered surface.
+pub fn surface_bgra(
+    io: &dyn GuestIo,
+    crt: &CrtState,
+    handle: u32,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let surface = crt
+        .ddraw
+        .surfaces
+        .get(&handle)
+        .ok_or("unknown DirectDraw surface")?;
+    if surface.lost || surface.locked {
+        return Err("DirectDraw surface is lost or locked".into());
+    }
+    let pixels = ddraw_surface_to_bgra(io, surface, crt.ddraw.palettes.get(&surface.palette))
+        .map_err(|error| format!("cannot read DirectDraw surface: {error:?}"))?;
+    Ok((surface.width, surface.height, pixels))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dispatch::{DdrawPixelFormat, DdrawSurface};
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Memory(RefCell<Vec<u8>>);
+    impl GuestIo for Memory {
+        fn read_u32(&self, address: u32) -> Result<u32, String> {
+            Ok(u32::from_le_bytes(
+                self.read_bytes(address, 4)?.try_into().unwrap(),
+            ))
+        }
+        fn write_u32(&mut self, address: u32, value: u32) -> Result<(), String> {
+            self.write_bytes(address, &value.to_le_bytes())
+        }
+        fn write_bytes(&mut self, address: u32, bytes: &[u8]) -> Result<(), String> {
+            let mut data = self.0.borrow_mut();
+            let dst = data
+                .get_mut(address as usize..address as usize + bytes.len())
+                .ok_or("unmapped")?;
+            dst.copy_from_slice(bytes);
+            Ok(())
+        }
+        fn read_bytes(&self, address: u32, length: usize) -> Result<Vec<u8>, String> {
+            self.0
+                .borrow()
+                .get(address as usize..address as usize + length)
+                .map(|v| v.to_vec())
+                .ok_or("unmapped".into())
+        }
+        fn allocate(&mut self, _: u32) -> Result<u32, String> {
+            Err("unused".into())
+        }
+        fn allocate_aligned(&mut self, _: u32, _: u32) -> Result<u32, String> {
+            Err("unused".into())
+        }
+        fn free(&mut self, _: u32) -> Result<(), String> {
+            Err("unused".into())
+        }
+        fn allocation_size(&self, _: u32) -> Result<u32, String> {
+            Err("unused".into())
+        }
+    }
+
+    #[test]
+    fn synthetic_triangle_marshalling_checks_abi_and_indices() {
+        let mut io = Memory(RefCell::new(vec![0; 256]));
+        for (i, (x, y, color)) in [
+            (1.0f32, 2.0f32, 0xffff0000u32),
+            (8.0, 2.0, 0xff00ff00),
+            (1.0, 9.0, 0xff0000ff),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let address = 16 + i as u32 * 32;
+            for (offset, word) in [
+                x.to_bits(),
+                y.to_bits(),
+                0.5f32.to_bits(),
+                1.0f32.to_bits(),
+                color,
+                0,
+                0,
+                0,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                io.write_u32(address + offset as u32 * 4, word).unwrap();
+            }
+        }
+        io.write_bytes(160, &[0, 0, 1, 0, 2, 0]).unwrap();
+        let draw = read_triangle_draw(&io, 4, 3, 16, 3, Some((160, 3))).unwrap();
+        assert_eq!(draw.vertices[2].position, [1.0, 9.0, 0.5]);
+        assert_eq!(draw.vertices[0].diffuse, 0xffff0000);
+        assert_eq!(draw.indices, Some(vec![0, 1, 2]));
+        io.write_bytes(164, &[3, 0]).unwrap();
+        assert!(read_triangle_draw(&io, 4, 3, 16, 3, Some((160, 3))).is_err());
+        assert!(read_triangle_draw(&io, 4, 3, u32::MAX - 4, 3, None).is_err());
+        assert!(read_triangle_draw(&io, 4, 1, 16, 3, None).is_err());
+    }
+
+    #[test]
+    fn surface_snapshot_uses_registered_rgb565_pitch_and_masks() {
+        let mut io = Memory(RefCell::new(vec![0; 128]));
+        io.write_bytes(
+            16,
+            &[0x00, 0xf8, 0xe0, 0x07, 0xaa, 0xaa, 0x1f, 0x00, 0xff, 0xff],
+        )
+        .unwrap();
+        let mut crt = CrtState::default();
+        crt.ddraw.surfaces.insert(
+            1,
+            DdrawSurface {
+                width: 2,
+                height: 2,
+                pitch: 6,
+                bpp: 16,
+                pixel_format: DdrawPixelFormat {
+                    flags: 0x40,
+                    bit_count: 16,
+                    red_mask: 0xf800,
+                    green_mask: 0x07e0,
+                    blue_mask: 0x001f,
+                    alpha_mask: 0,
+                },
+                caps: 0,
+                caps2: 0,
+                pixels: 16,
+                locked: false,
+                lost: false,
+                attached: vec![],
+                palette: 0,
+                src_color_key: None,
+                dest_color_key: None,
+                is_primary: false,
+                dc_count: 0,
+            },
+        );
+        let (_, _, pixels) = surface_bgra(&io, &crt, 1).unwrap();
+        assert_eq!(
+            pixels,
+            [0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255]
+        );
+        crt.ddraw.surfaces.get_mut(&1).unwrap().locked = true;
+        assert!(surface_bgra(&io, &crt, 1).is_err());
+    }
+}

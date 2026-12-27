@@ -2776,3 +2776,13 @@ fails after local Meson fixes because the native header bundle lacks
 implementation. The Vulkan core and WSI static libraries built locally.
 No GPU backend or synthetic draw was integrated. See the final handoff
 for build logs, licensing and bridge requirements.
+
+## Direct3D2 prototype after b1db001
+
+The optional `d3d2-prototype` feature adds checked copies of guest
+TL vertices, triangle topology and 16-bit indices, plus snapshots of
+registered DirectDraw surfaces through existing format conversion.
+It does not register Direct3D COM objects or report hardware devices.
+Synthetic marshalling and RGB565 tests passed. GPU drawing, device
+enumeration, surface synchronization and Mission 1 hardware validation
+remain outstanding. See the final shadow handoff for the chosen route.

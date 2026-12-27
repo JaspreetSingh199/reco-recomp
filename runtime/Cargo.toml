@@ -9,6 +9,7 @@ license = "MIT"
 default = []
 discovery-dispatch = []
 interactive = ["discovery-dispatch"]
+d3d2-prototype = ["discovery-dispatch"]
 
 [dependencies]
 iced-x86 = "1.17.0"

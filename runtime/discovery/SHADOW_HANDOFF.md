@@ -1923,3 +1923,41 @@ against the pinned Windows D7VK build under Wine, with original media checks
 preserved for any later retail run. Establish the required calls and image
 semantics there, then assess a native proxy and ABI bridge against that
 contract. No runtime code or capability reporting changed in this audit.
+
+## Direct3D2 prototype after b1db001
+
+Direct3D hardware mode is the intended future renderer. The existing
+GameZ software path remains the fallback. For the current Linux Rust
+runtime the shorter route is an optional native Vulkan backend behind
+its existing guest DirectDraw surfaces and a small Direct3D2 COM bridge.
+The pinned D7VK/DXVK code remains useful source for API/state mappings,
+but its DirectDraw frontend depends on a Windows-style proxy, native
+headers are incomplete, and its D3D5 path rejects paletted textures.
+Linking D7VK requires a separate proxy and ABI adapter as well as the
+recorded native build repairs. Reassess its DXVK Vulkan core for reuse
+before implementing a renderer, including zlib/MIT and other subproject
+license obligations. No third-party code was incorporated here.
+
+Added opt-in `d3d2-prototype` feature and `runtime/src/d3d2.rs`. It reads
+D3DTLVERTEX position/RHW, ARGB diffuse/specular and UV fields and checks
+triangle list/strip/fan and optional 16-bit index buffers through GuestIo.
+It rejects unsupported layouts, invalid indices and wrapping guest ranges.
+A surface snapshot uses the existing DirectDraw pixel-mask, pitch and
+palette conversion, rejecting lost or locked surfaces. Both interfaces
+return owned data for a later backend and are not connected to guest COM
+or device enumeration. The existing provider continues to return
+E_NOINTERFACE for Direct3D2 and reports no hardware device.
+
+The prototype synthetic triangle test validates ABI decoding and index
+rejection. The synthetic RGB565 test validates surface conversion and
+pitch. These are memory and surface tests; no GPU rendering was performed.
+All 61 targeted x87, DirectDraw, live-input and prototype tests passed.
+The combined `interactive d3d2-prototype` release build succeeded. No
+Mission 1 hardware replay was attempted because no GPU submission, COM
+device or capability-gated enumeration exists yet.
+
+Next implement a headless Vulkan synthetic draw with readback, then bridge
+render targets and explicit synchronization to DirectDraw surfaces. Add
+only verified Direct3D2/Device2 COM methods and enumeration once the draw,
+texture formats, render state, depth and HUD composition pass fixtures.
+Compare actual retail calls and frame output before exposing hardware mode.
