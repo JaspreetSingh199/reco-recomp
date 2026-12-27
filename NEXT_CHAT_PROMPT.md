@@ -2767,3 +2767,12 @@ The shortest proof is a separate authorized 32-bit Windows/Wine harness
 using pinned D7VK, followed by an explicit guest-to-host graphics bridge.
 The final shadow handoff records requirements and unresolved format/state
 coverage. No hardware support has been implemented or advertised.
+
+## Native D7VK build attempt after 98d0d4e
+
+Pinned D7VK source includes DXVK Native, but the Linux DirectDraw build
+fails after local Meson fixes because the native header bundle lacks
+`ddraw.h`. Its DirectDraw layer also requires a proxied DirectDraw
+implementation. The Vulkan core and WSI static libraries built locally.
+No GPU backend or synthetic draw was integrated. See the final handoff
+for build logs, licensing and bridge requirements.

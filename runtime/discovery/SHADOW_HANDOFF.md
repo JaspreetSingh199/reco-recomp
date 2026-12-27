@@ -1878,3 +1878,48 @@ including synchronized 2D surfaces and presentation. Keep capability
 reporting gated until enumeration, texture upload, scene, HUD and fallback
 fixtures pass. Verify the selected source versions and their license terms
 before reuse or distribution. No backend or capability changes were made.
+
+## Native D7VK build attempt after 98d0d4e
+
+Fetched `WinterSnowfall/d7vk` commit
+`73b8daf0afc884113c176c578d36f0c4c427a53a` and its pinned submodules
+into `/tmp/recoil-d7vk-src`. This revision contains its modified DXVK
+D3D9 and Vulkan implementation in the same tree. The root license is
+zlib/libpng. Its `dxbc-spirv` subproject is MIT licensed. Preserve the
+applicable notices and inspect the remaining subproject licenses before
+redistribution. No third-party code or game assets were added to this repo.
+
+The native Meson branch supplies Unix compatibility headers and SDL/XCB/
+Wayland WSI, with a Vulkan core reusable in principle. D7VK's Direct3D2
+frontend supports the legacy vertex variants and translates rendering to
+its D3D9 bridge. However `ddraw_main.cpp` dynamically loads a Windows-style
+DirectDraw proxy, and DirectDraw2 forwards surface creation, palettes,
+clippers and capability queries to that object. Native compatibility shims
+also leave several Win32 synchronization and GDI functions unimplemented.
+A Rust integration needs x86 guest COM thunks and validated guest-memory
+copies, native DirectDraw proxy objects backed by existing surfaces, host
+Direct3D2/device/texture objects and callbacks, plus synchronized 2D/3D
+presentation. Exact retail method, format and state coverage remains a
+hardware-trace dependency. Hardware capabilities must stay disabled until
+that contract works end to end.
+
+Native proof attempt used Meson with DXGI, D3D8, D3D10 and D3D11 disabled.
+The unmodified native configuration first failed because `d3d9_static`
+receives shared-library `version` kwargs. In the temporary checkout only,
+removed that kwargs and disabled a reference to the absent `d3d9_dll`,
+then removed the undefined `d3d9_dep` assignment in the DirectDraw build.
+After fetching the nested SPIR-V headers, Ninja successfully built Vulkan,
+DXVK core, WSI, utility and shader-compiler static libraries. It stopped
+compiling `ddraw_main.cpp` because `include/native/directx/d3dtypes.h`
+requires `ddraw.h`, absent from the pinned native header bundle. The Linux
+DirectDraw proxy and Win32 calls would still need implementation after the
+header issue. No synthetic triangle was built or run. Full local logs are
+`/tmp/recoil-d7vk-native-setup*.log` and
+`/tmp/recoil-d7vk-native-build2.log`; temporary Meson edits are visible in
+`git -C /tmp/recoil-d7vk-src diff`.
+
+The shortest next proof is a small synthetic DirectDraw2/D3D2 harness
+against the pinned Windows D7VK build under Wine, with original media checks
+preserved for any later retail run. Establish the required calls and image
+semantics there, then assess a native proxy and ABI bridge against that
+contract. No runtime code or capability reporting changed in this audit.
