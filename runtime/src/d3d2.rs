@@ -1536,6 +1536,7 @@ mod gpu_test {
             target: *mut std::ffi::c_void,
             draws: *const Draw,
             draw_count: usize,
+            clip_x: i32, clip_y: i32, clip_width: i32, clip_height: i32,
             rgba: *mut u8,
             error: *mut c_char,
             error_size: usize,
@@ -1553,6 +1554,7 @@ mod gpu_test {
         raw: std::ptr::NonNull<std::ffi::c_void>,
         width: u32,
         height: u32,
+        clip: super::TransferRect,
         _guard: std::sync::MutexGuard<'static, ()>,
     }
     impl Drop for Target {
@@ -1565,7 +1567,7 @@ mod gpu_test {
             let mut error = [0i8; 256];
             let raw = unsafe { recoil_d3d2_target_create(width as i32, height as i32, error.as_mut_ptr(), error.len()) };
             let raw = std::ptr::NonNull::new(raw).ok_or_else(|| unsafe { CStr::from_ptr(error.as_ptr()) }.to_string_lossy().into_owned())?;
-            Ok(Self { raw, width, height, _guard: guard })
+            Ok(Self { raw, width, height, clip: super::TransferRect { x:0,y:0,width,height }, _guard: guard })
         }
     }
     // One context, clear and readback per synthetic scene, not per primitive.
@@ -1583,6 +1585,7 @@ mod gpu_test {
     }
     fn render_states(target: &mut Target, draws: &[(&TriangleDraw, Option<&Texture<'_>>, RenderState)]) -> Result<(Vec<u8>, String), String> {
         let (width, height) = (target.width, target.height);
+        target.clip.validate(width,height)?;
         let mut storage = Vec::with_capacity(draws.len());
         let mut commands = Vec::with_capacity(draws.len());
         for &(draw, texture, state) in draws {
@@ -1651,6 +1654,7 @@ mod gpu_test {
                 target.raw.as_ptr(),
                 commands.as_ptr(),
                 commands.len(),
+                target.clip.x as i32, target.clip.y as i32, target.clip.width as i32, target.clip.height as i32,
                 pixels.as_mut_ptr(),
                 error.as_mut_ptr(),
                 error.len(),
@@ -1684,10 +1688,10 @@ mod gpu_test {
         if dst.lost || dst.locked || dst.dc_count != 0 { return Err("render target unavailable".into()); }
         let (width,height) = (dst.width,dst.height);
         rect.validate(width,height)?;
-        // Rendering is still full-target. Cropping the transfer is only
-        // correct for the current pretransformed vertex subset, not general
-        // viewport transforms or viewport changes between queued draws.
+        // Screen-space TL vertices retain full-target coordinates. The
+        // selected viewport restricts rasterization and destination transfer.
         let mut target = Target::new(width,height)?;
+        target.clip = rect;
         let (pixels,_) = render_queued(&mut target,scene)?;
         super::write_rgb565_region(io,crt,destination,width,height,&pixels,rect)
     }
@@ -1725,6 +1729,24 @@ mod gpu_test {
         let mut target = Target::new(width, height)?;
         let (pixels, _) = render_textured(&mut target, &[(draw, Some(&texture))], false)?;
         super::write_rgb565_readback(io, crt, destination, width, height, &pixels)
+    }
+
+    #[test]
+    fn gpu_scissor_uses_top_down_viewport_coordinates() {
+        use super::{TlVertex, TriangleDraw, TriangleTopology};
+        let vertex = |x,y| TlVertex { position:[x,y,0.5],rhw:1.0,diffuse:0xffff0000,specular:0,uv:[0.0,0.0] };
+        let triangle = TriangleDraw { topology:TriangleTopology::List,
+            vertices:vec![vertex(0.0,0.0),vertex(128.0,0.0),vertex(0.0,128.0)],indices:None };
+        let mut target = Target::new(64,64).unwrap();
+        target.clip = super::TransferRect { x:8,y:4,width:16,height:16 };
+        let (pixels,_) = render(&mut target,&[&triangle],false).unwrap();
+        let pixel = |x:usize,y:usize| &pixels[((63-y)*64+x)*4..((63-y)*64+x)*4+4];
+        assert_eq!(pixel(12,12), &[255,0,0,255]);
+        assert_eq!(pixel(12,40), &[0,0,0,255]);
+        assert_eq!(pixel(30,12), &[0,0,0,255]);
+        target.clip = super::TransferRect { x:0,y:0,width:64,height:64 };
+        let (pixels,_) = render(&mut target,&[&triangle],false).unwrap();
+        assert_eq!(&pixels[((63-40)*64+12)*4..((63-40)*64+12)*4+4], &[255,0,0,255]);
     }
 
     #[test]

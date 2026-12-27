@@ -96,15 +96,23 @@ done:
     return NULL;
 }
 int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, size_t draw_count,
+                            int clip_x, int clip_y, int clip_width, int clip_height,
                             uint8_t *rgba, char *error, size_t error_size) {
     if (!eglMakeCurrent(t->display,t->surface,t->surface,t->context)) {
         snprintf(error,error_size,"EGL make current failed (%#x)",eglGetError()); return 0;
     }
     int width=t->width, height=t->height;
+    if (clip_x < 0 || clip_y < 0 || clip_width <= 0 || clip_height <= 0 ||
+        clip_width > width || clip_height > height || clip_x > width-clip_width || clip_y > height-clip_height) {
+        snprintf(error,error_size,"invalid GPU clip rectangle"); return 0;
+    }
     GLuint program=t->program;
     glUseProgram(program); glUniform2f(glGetUniformLocation(program,"size"),(float)width,(float)height);
     glViewport(0,0,width,height); glDepthMask(GL_TRUE); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
+    glDisable(GL_SCISSOR_TEST);
     glClearColor(0,0,0,1); glClearDepthf(1.0f); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(clip_x,height-clip_y-clip_height,clip_width,clip_height);
     for (size_t i = 0; i < draw_count; ++i) {
     const struct gpu_vertex *vertices = draws[i].vertices;
     size_t count = draws[i].count, index_count = draws[i].index_count;
@@ -150,6 +158,7 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     else glDrawArrays((GLenum)topology,0,(GLsizei)count);
     if (texture) glDeleteTextures(1,&texture);
     }
+    glDisable(GL_SCISSOR_TEST);
     glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
     GLenum gl_error=glGetError();
     if (gl_error != GL_NO_ERROR) { snprintf(error,error_size,"OpenGL draw/readback failed (%#x)",gl_error); return 0; }

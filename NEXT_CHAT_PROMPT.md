@@ -2890,3 +2890,8 @@ Added explicit checked guest RGB565 region writeback and scene_transfer_rect der
 ## Keyed RGB565 draw path after 04a3d87
 
 Added provisional legacy COLORKEYENABLE state 41, per-draw keyed snapshot selection using existing DirectDraw single packed source key, RGB565 alpha marker and GLES fragment discard before diffuse modulation/alpha test/depth write. Reject keyed ARGB1555 and other formats, and filtered keyed textures until independent coverage/filter semantics exist. Unkeyed and untextured draws explicitly disable discard. Updated matching Rust/C state layout and explicit mediump varying qualifiers. Added state validation fixture; existing packed decoder fixture checks key alpha. GPU integration fixture, ABI verification and compile/run remain pending. No hardware enumeration or CPU routing enabled; no retail assets added.
+
+
+## GPU scissor integration after a60fb22
+
+Added checked top-down clip rectangle to Rust target and matching C draw ABI. GLES scissor converts to bottom-up coordinates, clips rasterization, resets each draw batch and preserves full-target default for existing tests. Detached viewport region flush now applies scissor as well as cropped guest writeback. Added asymmetric viewport and subsequent full-target reset GPU fixture. Full offscreen clear remains intentional for deterministic prototype readback; guest pixels outside region preserved by transfer, inside region still overwritten. No general viewport transforms or retail Clear semantics yet. Compilation/GPU fixture execution and ABI audit pending. No hardware enumeration, CPU routing or retail assets added.
