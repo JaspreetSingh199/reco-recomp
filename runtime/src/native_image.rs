@@ -101,3 +101,51 @@ mod tests {
         assert_eq!(pages, [R, R | X]);
     }
 }
+
+/** Audit direct imports against explicitly supplied local PE DLLs. */
+pub(crate) fn audit(game: &str, paths: &[String]) -> Result<(), String> {
+    use crate::pe::ExportResolution;
+    let bytes = std::fs::read(game).map_err(|e| e.to_string())?;
+    let pe = Pe::parse(&bytes)?;
+    let imports = pe.imports()?;
+    let mut supplied = std::collections::BTreeMap::new();
+    for path in paths {
+        let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str())
+            .ok_or("invalid DLL filename")?.to_ascii_lowercase();
+        let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        if supplied.insert(name, data).is_some() { return Err("duplicate supplied DLL".into()); }
+    }
+    let (mut direct, mut forwarded, mut missing, mut absent) = (0,0,0,0);
+    for dll in imports {
+        let Some(data) = supplied.get(&dll.name.to_ascii_lowercase()) else {
+            absent += dll.symbols.len();
+            continue;
+        };
+        let module = Pe::parse(data)?;
+        let mapped = MappedImage::from_pe(&module)?;
+        println!("NATIVE_DLL name={} base={:#x} size={} dependencies={}", dll.name,
+            mapped.preferred_base, mapped.bytes().len(), module.imports()?.len());
+        for symbol in dll.symbols {
+            let entry = match &symbol {
+                crate::pe::ImportSymbol::Name(name) => module.export_named_entry(name),
+                crate::pe::ImportSymbol::Ordinal(n) => module.export_entry(*n),
+            };
+            match entry {
+                Ok(e) => match e.resolution {
+                    ExportResolution::Forwarder(target) => {
+                        forwarded += 1;
+                        println!("NATIVE_FORWARD {} {:?} -> {}", dll.name, symbol, target);
+                    }
+                    _ if e.rva != 0 && (e.rva as usize) < mapped.bytes().len() => { direct += 1; }
+                    _ => { missing += 1; println!("NATIVE_INVALID {} {:?}", dll.name, symbol); }
+                },
+                Err(e) => { missing += 1; println!("NATIVE_MISSING {} {:?}: {}", dll.name, symbol, e); }
+            }
+        }
+        for dependency in module.imports()? {
+            println!("NATIVE_DLL_DEPENDENCY parent={} dll={} slots={}", dll.name, dependency.name, dependency.symbols.len());
+        }
+    }
+    println!("NATIVE_DLL_AUDIT direct={direct} forwarded={forwarded} missing={missing} unsupplied={absent}");
+    Ok(())
+}
