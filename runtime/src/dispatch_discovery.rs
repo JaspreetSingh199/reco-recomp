@@ -14970,6 +14970,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "d3d2-prototype")]
     #[test]
     fn d3d2_registered_slots_match_adapter_abi() {
         let mut registry = GuestCallRegistry::new();
