@@ -280,6 +280,16 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
         d.memory.map_image(image.preferred_base,image.bytes(),&plan(&image)?)?;
         let path=paths.iter().find(|p|std::path::Path::new(p).file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case(name))).ok_or("missing module path")?;
         d.register_image(name,path,image.preferred_base,path==&paths[0]);
+        for (symbol,rva) in pe.export_names()? {
+            if rva!=0 && rva<pe.size_image && !matches!(pe.export_named_entry(&symbol)?,Some(ExportResolution::Forwarder(_))){
+                d.register_export(image.preferred_base,symbol,image.preferred_base.checked_add(rva).ok_or("export overflow")?);
+            }
+        }
+        for (ordinal,rva) in pe.export_ordinals()? {
+            if rva!=0 && rva<pe.size_image && !matches!(pe.export_entry(ordinal)?,Some(ExportResolution::Forwarder(_))){
+                d.register_export(image.preferred_base,format!("\0#{ordinal}"),image.preferred_base.checked_add(rva).ok_or("export overflow")?);
+            }
+        }
     }
     let (mut direct,mut provider,mut pending)=(0u32,0u32,0u32);
     let mut seen=std::collections::BTreeSet::new();
