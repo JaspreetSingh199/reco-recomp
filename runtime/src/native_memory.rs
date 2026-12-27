@@ -83,6 +83,12 @@ mod tests {
     }
     impl LiveMemory {
         // Resize a live allocation without changing its address, within reserved pages.
+        pub(crate) fn is_executable(&self, address: u32) -> bool {
+            self.images.range(..=address).next_back().is_some_and(|(&base,(len,pages))|{
+                let offset=(address-base) as usize;
+                offset<*len && pages[offset/4096]&4!=0
+            })
+        }
         pub(crate) fn resize_in_place(&mut self, address: u32, size: u32) -> bool {
             let Some((capacity, old_size)) = self.regions.get_mut(&address) else {
                 return false;
@@ -343,6 +349,13 @@ fn native_memory_thunk_metadata(){
 }
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
+enum NativeBoundaryResult {
+    Value(u32),
+    Calls(Vec<crate::dispatch::GuestCall>,Option<u32>),
+    Window(crate::dispatch::WindowCreation),
+}
+
+#[cfg(all(target_os="linux",target_arch="x86"))]
 pub(crate) struct NativeDispatch {
     registry:crate::dispatch::GuestCallRegistry,
     crt:crate::dispatch::CrtState,
@@ -553,6 +566,20 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::WinmmMciSendCommandA
             | crate::dispatch::InternalProvider::WinmmMciGetErrorStringA
             | crate::dispatch::InternalProvider::DsoundCreate
+            | crate::dispatch::InternalProvider::UserCreateWindowExA
+            | crate::dispatch::InternalProvider::UserDefWindowProcA
+            | crate::dispatch::InternalProvider::UserSetWindowLongA
+            | crate::dispatch::InternalProvider::UserGetWindowLongA
+            | crate::dispatch::InternalProvider::UserGetParent
+            | crate::dispatch::InternalProvider::UserSendMessageA
+            | crate::dispatch::InternalProvider::UserDispatchMessageA
+            | crate::dispatch::InternalProvider::UserSetWindowsHookExA
+            | crate::dispatch::InternalProvider::UserUnhookWindowsHookEx
+            | crate::dispatch::InternalProvider::UserShowWindow
+            | crate::dispatch::InternalProvider::UserUpdateWindow
+            | crate::dispatch::InternalProvider::UserDestroyWindow
+            | crate::dispatch::InternalProvider::UserPostMessageA
+            | crate::dispatch::InternalProvider::UserPostQuitMessage
         ))
     }
     pub(crate) fn install(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32,slot:u32)->Result<u32,String>{
@@ -612,6 +639,12 @@ impl NativeDispatch {
         Ok(record)
     }
     pub(crate) fn invoke(&mut self,id:u32,stack:u32,ecx:u32)->Result<u32,String>{
+        match self.invoke_boundary(id,stack,ecx)?{
+            NativeBoundaryResult::Value(value)=>Ok(value),
+            _=>Err("native guest callback requires active bridge".into()),
+        }
+    }
+    fn invoke_boundary(&mut self,id:u32,stack:u32,ecx:u32)->Result<NativeBoundaryResult,String>{
         use crate::dispatch::{GuestCallFrame,ProviderReturn};
         let identity=self.bindings.get(&id).ok_or("unknown native binding")?;
         let r=self.registry.registration(identity).ok_or("missing registration")?;
@@ -632,7 +665,7 @@ impl NativeDispatch {
             }
         }
         if r.implementation==crate::dispatch::InternalProvider::KernelTlsAlloc && self.crt.tls_slots.iter().take(64).all(Option::is_some) && self.crt.tls_slots.len()>=64{
-            return Ok(u32::MAX);
+            return Ok(NativeBoundaryResult::Value(u32::MAX));
         }
         // Bootstrap only: existing virtual-region bookkeeping uses RW backing.
         // Reject unsupported page protections rather than pretending to enforce them.
@@ -834,12 +867,12 @@ impl NativeDispatch {
             eprintln!("NATIVE_API {:?} caller={:08x} args={:08x?} result={:?} last_error={}",r.implementation,frame.return_address,frame.arguments,outcome,self.crt.last_error);
         }
         match outcome{
-            Ok(ProviderReturn::U32(v)|ProviderReturn::GuestPointer(v))=>Ok(v),
+            Ok(ProviderReturn::U32(v)|ProviderReturn::GuestPointer(v))=>Ok(NativeBoundaryResult::Value(v)),
             Ok(ProviderReturn::Void)=>{
                 if r.implementation==crate::dispatch::InternalProvider::KernelInitializeCriticalSection{
                     self.critical_sections.insert(frame.arguments[0],0);
                 }
-                Ok(0)
+                Ok(NativeBoundaryResult::Value(0))
             },
             Ok(ProviderReturn::Thread(action))=>{
                 use crate::dispatch::ThreadAction;
@@ -867,8 +900,12 @@ impl NativeDispatch {
                     }
                     _=>return Err("native thread action unsupported".into()),
                 }
-                Ok(0)
+                Ok(NativeBoundaryResult::Value(0))
             },
+            Ok(ProviderReturn::GuestCallSequence{calls,final_eax}) if matches!(r.implementation,
+                crate::dispatch::InternalProvider::UserSendMessageA | crate::dispatch::InternalProvider::UserDispatchMessageA
+            )=>Ok(NativeBoundaryResult::Calls(calls,final_eax)),
+            Ok(ProviderReturn::WindowCreation(window))=>Ok(NativeBoundaryResult::Window(window)),
             Ok(_)=>Err("native callback or thread action unsupported".into()),
             Err(e)=>Err(format!("native provider error: {e:?}")),
         }
@@ -1022,13 +1059,75 @@ mod bridge {
     use super::*;
     use std::cell::Cell;
     thread_local! {static ACTIVE:Cell<*mut NativeDispatch>=const{Cell::new(std::ptr::null_mut())};}
+    // Call only validated synchronous stdcall window procedures/hooks.
+    // No Rust reference to the dispatcher may live across a guest call,
+    // because the guest can reenter this bridge via an imported provider.
+    unsafe fn call_guest(p:*mut NativeDispatch,call:&crate::dispatch::GuestCall)->Result<u32,String>{
+        if !(unsafe{(&*p).memory.is_executable(call.target)}){
+            return Err(format!("native callback target not executable: {:08x}",call.target));
+        }
+        let result=match call.arguments.as_slice(){
+            [a,b,c]=>{
+                let f:extern "stdcall" fn(u32,u32,u32)->u32=unsafe{std::mem::transmute(call.target)};
+                f(*a,*b,*c)
+            }
+            [a,b,c,d]=>{
+                let f:extern "stdcall" fn(u32,u32,u32,u32)->u32=unsafe{std::mem::transmute(call.target)};
+                f(*a,*b,*c,*d)
+            }
+            _=>return Err("unsupported native window callback ABI".into()),
+        };
+        Ok(result)
+    }
+    unsafe fn finish_window(p:*mut NativeDispatch,window:crate::dispatch::WindowCreation)->Result<u32,String>{
+        if let Some(hook)=&window.hook_call{
+            let _=unsafe{call_guest(p,hook)}?;
+        }
+        let hwnd=window.hwnd;
+        let mut accepted=true;
+        for message in [0x81u32,1]{
+            let target=unsafe{(&*p).crt.window_proc.get(&hwnd).copied().unwrap_or(0)};
+            if target==0{accepted=false;break;}
+            let call=crate::dispatch::GuestCall{target,arguments:vec![hwnd,message,0,window.create_struct]};
+            let result=unsafe{call_guest(p,&call)}?;
+            if (message==0x81 && result==0) || (message==1 && result==u32::MAX){
+                accepted=false;break;
+            }
+        }
+        // The structure remains live for the complete creation sequence.
+        let d=unsafe{&mut *p};
+        d.memory.free(window.create_struct)?;
+        if !accepted{
+            d.crt.window_proc.remove(&hwnd);
+            d.crt.window_class.remove(&hwnd);
+            d.crt.window_long.retain(|(candidate,_),_|*candidate!=hwnd);
+            d.crt.window_menu.remove(&hwnd);
+            d.crt.window_text.remove(&hwnd);
+            d.crt.window_rect.remove(&hwnd);
+            d.crt.window_parent.remove(&hwnd);
+            d.crt.window_id.remove(&hwnd);
+            d.crt.window_style.remove(&hwnd);
+            d.crt.window_enabled.remove(&hwnd);
+            d.crt.window_minimized.remove(&hwnd);
+            d.crt.window_visible.remove(&hwnd);
+        }
+        Ok(if accepted{hwnd}else{0})
+    }
     extern "C" fn callback(id:u32,frame:u32,ecx:u32)->u32 {
         let result=std::panic::catch_unwind(||ACTIVE.with(|active|{
             let p=active.replace(std::ptr::null_mut());
             if p.is_null(){return Err("inactive or reentrant native dispatcher".to_string());}
-            let result=unsafe{(&mut *p).invoke(id,frame,ecx)};
+            let result=unsafe{(&mut *p).invoke_boundary(id,frame,ecx)};
             active.set(p);
-            result
+            match result?{
+                NativeBoundaryResult::Value(value)=>Ok(value),
+                NativeBoundaryResult::Calls(calls,final_eax)=>{
+                    let mut value=0;
+                    for call in &calls{value=unsafe{call_guest(p,call)}?;}
+                    Ok(final_eax.unwrap_or(value))
+                }
+                NativeBoundaryResult::Window(window)=>unsafe{finish_window(p,window)},
+            }
         }));
         match result {
             Ok(Ok(v))=>v,
@@ -1892,4 +1991,49 @@ fn native_memory_multimedia_and_gdi_bootstrap(){
     d.memory.write_u32(out,0xdeadbeef).unwrap();
     assert_eq!(call(&mut d,f,12,&[0,out,0]),0x80004005);
     assert_eq!(d.memory.read_u32(out).unwrap(),0);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_window_creation_reenters_provider(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_user32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let class=d.memory.allocate(40).unwrap();
+    let name=d.memory.allocate(8).unwrap();
+    d.memory.write_bytes(name,b"Native\0").unwrap();
+    let def=d.bind(1,ImportIdentity::new("user32.dll",ImportSymbol::Name("DefWindowProcA".into())),bridge_address()).unwrap();
+    let def=d.memory.map_thunks(&def).unwrap();
+    // Forward all four WndProc arguments into a nested imported stdcall.
+    let mut wndproc=vec![];
+    for _ in 0..4{wndproc.extend_from_slice(&[0xff,0x74,0x24,0x10]);}
+    wndproc.push(0xb8);
+    wndproc.extend_from_slice(&def.to_le_bytes());
+    wndproc.extend_from_slice(&[0xff,0xd0,0xc2,0x10,0]);
+    let wndproc=d.memory.map_thunks(&wndproc).unwrap();
+    d.memory.write_u32(class+4,wndproc).unwrap();
+    d.memory.write_u32(class+36,name).unwrap();
+    d.bind(2,ImportIdentity::new("user32.dll",ImportSymbol::Name("RegisterClassA".into())),bridge_address()).unwrap();
+    let f=d.memory.allocate(8).unwrap();
+    d.memory.write_u32(f,1).unwrap();
+    d.memory.write_u32(f+4,class).unwrap();
+    let atom=d.invoke(2,f,0).unwrap();
+    assert_ne!(atom,0);
+    let create=d.bind(3,ImportIdentity::new("user32.dll",ImportSymbol::Name("CreateWindowExA".into())),bridge_address()).unwrap();
+    let create=d.memory.map_thunks(&create).unwrap();
+    let mut wrapper=vec![];
+    for arg in [0u32,atom,name,0,0,0,64,64,0,0,0,0].into_iter().rev(){
+        wrapper.push(0x68);
+        wrapper.extend_from_slice(&arg.to_le_bytes());
+    }
+    wrapper.push(0xb8);
+    wrapper.extend_from_slice(&create.to_le_bytes());
+    wrapper.extend_from_slice(&[0xff,0xd0,0xc3]);
+    let entry=d.memory.map_thunks(&wrapper).unwrap();
+    let stack=d.memory.allocate(1024*1024).unwrap();
+    let hwnd=unsafe{bridge::run(&mut d,entry,stack+1024*1024)}.unwrap();
+    assert_ne!(hwnd,0);
+    assert_eq!(d.crt.window_proc.get(&hwnd),Some(&wndproc));
 }
