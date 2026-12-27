@@ -358,10 +358,14 @@ impl NativeDispatch {
         Ok(address)
     }
     pub(crate) fn probe_dll_attach(&mut self,base:u32,path:&str,dll_base:u32,entry:u32)->Result<(),String>{
+        self.probe_dll_sequence(base,path,&[(dll_base,entry)])
+    }
+    pub(crate) fn probe_dll_sequence(&mut self,base:u32,path:&str,entries:&[(u32,u32)])->Result<(),String>{
         let stack=self.memory.allocate(1024*1024)?;
         let teb=teb::Teb::new(&mut self.memory,stack,1024*1024)?;
         let peb=teb.attach_peb(&mut self.memory,base)?;
         teb.process_parameters(&mut self.memory,peb,path)?;
+        for &(dll_base,entry) in entries {
         // stdcall DllMain(hModule, DLL_PROCESS_ATTACH, NULL).
         // Reserve alignment padding, push arguments, call, restore padding, return.
         let mut code=vec![0x83,0xec,0x08,0x6a,0,0x6a,1,0x68];
@@ -375,8 +379,9 @@ impl NativeDispatch {
         std::io::stdout().flush().map_err(|e|e.to_string())?;
         let result=unsafe{bridge::run_with_teb(self,wrapper,stack+1024*1024,&teb)}?;
         println!("NATIVE_ATTACH_RETURN eax={result:08x}");
+        if result==0{return Err(format!("DLL process attach returned FALSE: {dll_base:08x}"));}
+        }
         drop(teb);
-        if result==0{return Err("DLL process attach returned FALSE".into());}
         Ok(())
     }
     pub(crate) fn prepare_process(&mut self,base:u32,path:&str)->Result<(),String>{
