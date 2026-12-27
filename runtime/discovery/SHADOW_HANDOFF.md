@@ -2475,3 +2475,8 @@ Commits b955658, 495e89d, 83597b2 implement bounded chaining of up to 15 additio
 ## Heap MOV batching
 
 ce084b6 batches up to 32 consecutive recognized heap MOV instructions within same stamped code span and scheduler budget. Each operation retains live address/segment checks and precise partial exit; stops at gameplay marker. Regression covers dependent load, unbacked second access and budget exit. User reported previous tier 8 passed, 1 ignored; new batch untested. Still predecoded Rust, not machine-code memory emission. Benchmark before expanding; heap precedence/alignment audit remains pending. No retail assets bundled, legitimate user-supplied installation, preservation and upstream licensing. Main untouched, skip CI.
+
+
+## Canonical RAM MOV and mixed chaining
+
+User confirmed 9 passed, 1 ignored at 9bc43e1. DeepSeek unavailable; resumed remote source work. 6f02c08 switches MOV backing to GuestMemory backed_slice/write_slice, preserving low/stack/TEB/CRT/heap precedence, rejects cross-page and paged accesses, allows cached MOV blocks on chained edges, synchronizes fetch page hint. Added stack differential and cross-page fallback regression; updated unmapped fixtures. Local compile/test and equivalent gameplay A/B pending. No measured speedup. Mixed chaining is not fused native code. Audit remaining instrumentation and x87 before expansion. Preservation, legitimate user-supplied installation, no retail assets, respect licensing; main untouched, skip CI.
