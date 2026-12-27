@@ -159,6 +159,10 @@ fn main() -> Result<(), String> {
     if first == "native-map" {
         return native_memory::inspect_rn32(&a.collect::<Vec<_>>());
     }
+    #[cfg(all(target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
+    if first == "native-bind-live" {
+        return native_image::native_bind_live(&a.collect::<Vec<_>>());
+    }
     if first == "native-dependencies" {
         let paths: Vec<String> = a.collect();
         if paths.is_empty() { return Err("native-dependencies requires local PE paths".into()); }
