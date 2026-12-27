@@ -53,6 +53,8 @@ pub(crate) fn inspect(path: &str, output: Option<&str>) -> Result<(), String> {
     }
     let imports = pe.imports()?;
     let mut count = 0usize;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut modules = std::collections::BTreeMap::new();
     for dll in &imports {
         for (index, symbol) in dll.symbols.iter().enumerate() {
             let offset = u32::try_from(index).map_err(|_| "import index overflow")?
@@ -62,10 +64,15 @@ pub(crate) fn inspect(path: &str, output: Option<&str>) -> Result<(), String> {
             if end as usize > image.bytes().len() || rva % 4 != 0 {
                 return Err(format!("invalid native IAT slot {rva:#x}"));
             }
+            if !seen.insert(rva) { return Err(format!("duplicate IAT slot {rva:#x}")); }
+            *modules.entry(dll.name.to_ascii_lowercase()).or_insert(0usize) += 1;
             let va = image.preferred_base.checked_add(rva).ok_or("IAT VA overflow")?;
             println!("NATIVE_IMPORT va={va:#010x} dll={:?} symbol={symbol:?}", dll.name);
             count += 1;
         }
+    }
+    for (module, slots) in modules {
+        println!("NATIVE_IMPORT_MODULE dll={module} slots={slots}");
     }
     println!("NATIVE_IMPORTS modules={} slots={count}", imports.len());
     if let Some(output) = output {
