@@ -220,7 +220,7 @@ pub enum ObjectKind { Direct3D, Device, Texture, Viewport }
 #[derive(Debug)]
 enum ObjectPayload {
     Direct3D,
-    Device { target: u32, device: DevicePrototype },
+    Device { target: u32, device: DevicePrototype, viewports: Vec<u32>, current: Option<u32> },
     Texture { surface: u32 },
     Viewport,
 }
@@ -270,7 +270,7 @@ impl ObjectRegistry {
         if surface.lost || surface.locked || surface.dc_count != 0 || surface.bpp != 16 {
             return Err("unsupported or unavailable render target".into());
         }
-        self.insert(Some(root), ObjectPayload::Device { target, device: DevicePrototype::default() })
+        self.insert(Some(root), ObjectPayload::Device { target, device: DevicePrototype::default(), viewports: Vec::new(), current: None })
     }
     pub fn create_texture(&mut self, crt: &CrtState, surface: u32) -> Result<u32, String> {
         if !crt.ddraw.surfaces.contains_key(&surface) { return Err("unknown texture surface".into()); }
@@ -291,6 +291,9 @@ impl ObjectRegistry {
         let refs = entry.refs;
         if refs == 0 {
             let entry = self.objects.remove(&id).expect("registered object");
+            if let ObjectPayload::Device { viewports, .. } = entry.payload {
+                for viewport in viewports { self.release(viewport)?; }
+            }
             if let Some(parent) = entry.parent { self.release(parent)?; }
         }
         Ok(refs)
@@ -312,6 +315,47 @@ impl ObjectRegistry {
         match &self.objects.get(&id).ok_or("unknown D3D object")?.payload {
             ObjectPayload::Device { target, .. } => Ok(*target),
             _ => Err("not a D3D device".into()),
+        }
+    }
+    pub fn attach_viewport(&mut self, device: u32, viewport: u32) -> Result<(),String> {
+        self.require_kind(device,ObjectKind::Device)?;
+        self.require_kind(viewport,ObjectKind::Viewport)?;
+        if self.objects[&device].parent != self.objects[&viewport].parent {
+            return Err("viewport belongs to another root".into());
+        }
+        if let ObjectPayload::Device { viewports, .. } = &self.objects[&device].payload {
+            if viewports.contains(&viewport) { return Err("viewport already attached".into()); }
+        }
+        self.add_ref(viewport)?;
+        if let ObjectPayload::Device { viewports, .. } = &mut self.objects.get_mut(&device).unwrap().payload {
+            viewports.push(viewport);
+        }
+        Ok(())
+    }
+    pub fn detach_viewport(&mut self, device: u32, viewport: u32) -> Result<(),String> {
+        match &mut self.objects.get_mut(&device).ok_or("unknown device")?.payload {
+            ObjectPayload::Device { viewports, current, .. } => {
+                let index = viewports.iter().position(|&v| v == viewport).ok_or("viewport not attached")?;
+                viewports.remove(index);
+                if *current == Some(viewport) { *current = None; }
+            }
+            _ => return Err("not a device".into()),
+        }
+        self.release(viewport)?;
+        Ok(())
+    }
+    pub fn set_current_viewport(&mut self, device: u32, viewport: u32) -> Result<(),String> {
+        match &mut self.objects.get_mut(&device).ok_or("unknown device")?.payload {
+            ObjectPayload::Device { viewports, current, .. } if viewports.contains(&viewport) => {
+                *current = Some(viewport); Ok(())
+            }
+            _ => Err("viewport not attached".into()),
+        }
+    }
+    pub fn current_viewport(&self, device: u32) -> Result<u32,String> {
+        match &self.objects.get(&device).ok_or("unknown device")?.payload {
+            ObjectPayload::Device { current: Some(v), .. } => Ok(*v),
+            _ => Err("no current viewport".into()),
         }
     }
     pub fn texture_handle(&mut self, crt: &CrtState, texture: u32, device: u32) -> Result<u32, String> {
@@ -456,6 +500,21 @@ impl GuestAdapter {
         self.pointers.retain(|_,id| self.registry.objects.contains_key(id));
         self.reverse.retain(|id,_| self.registry.objects.contains_key(id));
     }
+    fn output_new(&mut self, io: &mut dyn GuestIo, id: u32, output: u32) -> Result<u32,String> {
+        let result = self.publish(io,id).and_then(|ptr| io.write_u32(output,ptr));
+        if let Err(e) = result {
+            self.registry.release(id)?;
+            self.prune();
+            return Err(e);
+        }
+        Ok(0)
+    }
+    fn output_existing(&mut self, io: &mut dyn GuestIo, id: u32, output: u32) -> Result<u32,String> {
+        if output == 0 { return Ok(0x80004003); }
+        io.write_u32(output,0)?;
+        self.registry.add_ref(id)?;
+        self.output_new(io,id,output)
+    }
     /// Detached IUnknown and input-method dispatch. Output writes happen
     /// before successful QI reference acquisition is committed.
     pub fn invoke(&mut self, io: &mut dyn GuestIo, crt: &CrtState, address: u32, args: &[u32]) -> Result<u32,String> {
@@ -477,6 +536,52 @@ impl GuestAdapter {
             }
             1 => self.registry.add_ref(id),
             2 => { let refs = self.registry.release(id)?; self.prune(); Ok(refs) }
+            6 if kind == ObjectKind::Direct3D => {
+                if args[1] == 0 { return Ok(0x80004003); }
+                io.write_u32(args[1],0)?;
+                if args[2] != 0 { return Ok(0x80040110); }
+                let viewport = self.registry.create_viewport(id)?;
+                self.output_new(io,viewport,args[1])
+            }
+            3 if kind == ObjectKind::Texture => {
+                if args[2] == 0 { return Ok(0x80004003); }
+                io.write_u32(args[2],0)?;
+                let device = self.resolve(args[1],ObjectKind::Device)?;
+                let handle = self.registry.texture_handle(crt,id,device)?;
+                io.write_u32(args[2],handle)?;
+                Ok(0)
+            }
+            6 | 7 | 13 if kind == ObjectKind::Device => {
+                let viewport = self.resolve(args[1],ObjectKind::Viewport)?;
+                match slot {
+                    6 => self.registry.attach_viewport(id,viewport)?,
+                    7 => self.registry.detach_viewport(id,viewport)?,
+                    _ => self.registry.set_current_viewport(id,viewport)?,
+                }
+                self.prune();
+                Ok(0)
+            }
+            12 if kind == ObjectKind::Device => {
+                let root = self.registry.objects[&id].parent.ok_or("device has no root")?;
+                self.output_existing(io,root,args[1])
+            }
+            14 if kind == ObjectKind::Device => {
+                let viewport = self.registry.current_viewport(id)?;
+                self.output_existing(io,viewport,args[1])
+            }
+            11 if kind == ObjectKind::Device => {
+                #[cfg(feature = "d3d2-gpu-test")]
+                {
+                    let target = self.registry.target(id)?;
+                    let device = self.registry.device_mut(id)?;
+                    let scene = device.scene.as_ref().ok_or("no active scene")?;
+                    gpu_test::flush_scene(io,crt,target,scene)?;
+                    device.end_scene()?;
+                    Ok(0)
+                }
+                #[cfg(not(feature = "d3d2-gpu-test"))]
+                { Ok(0x80004001) }
+            }
             _ if kind == ObjectKind::Device => {
                 let mut logical = args.to_vec();
                 logical[0] = id;
@@ -764,7 +869,7 @@ mod tests {
     #[test]
     fn device_state_and_scene_lifecycle() {
         let mut device = DevicePrototype::default();
-        let io = Memory::default();
+        let io = Memory(RefCell::new(vec![0;128]));
         let crt = CrtState::default();
         assert!(device.end_scene().is_err());
         assert!(device.set_render_state(1, 999).is_err());
