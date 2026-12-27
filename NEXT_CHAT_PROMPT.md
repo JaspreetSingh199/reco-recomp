@@ -3251,3 +3251,6 @@ Verified 11/11 i686 native_memory tests including managed stack and real checked
 
 
 User verified 12/12 native_memory tests. Added minimal PEB allocation with ImageBaseAddress and TEB FS:30h pointer, plus managed-stack native leaf code regression reading FS:30h then PEB+8. FS restored before host code resumes; full provider bridge with FS active still pending, as are process parameters, loader lists, TLS and SEH. Local validation pending. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game only, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
+
+
+Verified 13/13 native_memory tests. Added run_with_teb and integrated synthetic regression reading FS:30h, passing PEB memory through mapped IAT to checked InterlockedIncrement, restoring host FS/stack. Pending local validation. Host callback currently runs with guest FS active (Linux i686 uses GS for TLS); no separate host stack, guard pages, SEH, threads or retail execution. Next prioritize retail metadata binding and process parameters. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
