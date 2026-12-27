@@ -2061,3 +2061,8 @@ Connected validated viewport parameters to logical viewport objects, added detac
 ## Packed texture Load and surface dependency query after f1b0855
 
 Added checked same-size same-format RGB565/ARGB1555 surface Load, staged source and destination spans, preserved destination padding, rejected CPU-owned/lost surfaces and unsupported conversion, added preflight/no-mutation row-copy fixture. Detached Texture2 Load handler uses logical texture identity. Added surface_users dependency query for device targets, registered texture handles and texture objects; DirectDraw destruction path must consume it or implement actual reference retention, so ownership is not solved yet. No mipmaps, palette copying, color-key propagation or resizing. Capability descriptors and CPU routing remain pending. Hardware enumeration disabled; no retail assets added. All connector-authored code requires compilation and independent ABI validation.
+
+
+## Internal capability contract and device publication after f950f00
+
+Added conservative internal PrototypeCapabilities with host texture-limit narrowing and validation; this is not a guest D3DDEVICEDESC, and feature flags describe intended prototype support, not validated host capabilities. Added explicit generic COM HRESULT classifications, detached device creation/output helper (caller must verify GUID and retain surface), and adapter-level surface dependency query. Added capability and HRESULT regression fixtures. Guest enumeration, descriptor serialization, actual host capability probing, DirectDraw lifetime integration, color-key rendering and CPU routing remain pending. No retail assets added; hardware enumeration disabled. All connector-authored code still requires compile/test and ABI audit.

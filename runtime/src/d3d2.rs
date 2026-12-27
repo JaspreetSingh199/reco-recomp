@@ -783,6 +783,88 @@ fn copy_packed_rows(source:&[u8],src_pitch:usize,destination:&mut [u8],dst_pitch
     Ok(())
 }
 
+/// Internal capability contract, deliberately not a D3DDEVICEDESC wire
+/// structure. Enumeration must translate this only after ABI verification.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct PrototypeCapabilities {
+    pub max_texture_width:u32,
+    pub max_texture_height:u32,
+    pub max_vertices:u32,
+    pub rgb565_target:bool,
+    pub argb1555_texture:bool,
+    pub transformed_vertices:bool,
+    pub depth_test:bool,
+    pub alpha_test:bool,
+    pub alpha_blend:bool,
+    pub vertex_fog:bool,
+    pub mipmaps:bool,
+    pub paletted_textures:bool,
+    pub hardware_enumeration:bool,
+}
+impl PrototypeCapabilities {
+    pub const fn conservative() -> Self {
+        Self { max_texture_width:4096,max_texture_height:4096,max_vertices:65535,
+            rgb565_target:true,argb1555_texture:true,transformed_vertices:true,
+            depth_test:true,alpha_test:true,alpha_blend:true,vertex_fog:true,
+            mipmaps:false,paletted_textures:false,hardware_enumeration:false }
+    }
+    /// Host limits can narrow but never expand the implementation contract.
+    pub fn constrain_texture_size(mut self,host_limit:u32) -> Result<Self,String> {
+        if host_limit == 0 { return Err("invalid host texture limit".into()); }
+        self.max_texture_width = self.max_texture_width.min(host_limit);
+        self.max_texture_height = self.max_texture_height.min(host_limit);
+        Ok(self)
+    }
+    pub fn validate_texture(&self,width:u32,height:u32) -> Result<(),String> {
+        if width == 0 || height == 0 || width > self.max_texture_width || height > self.max_texture_height {
+            return Err("texture exceeds prototype capability".into());
+        }
+        Ok(())
+    }
+}
+
+/// HRESULT translation for explicitly classified adapter errors. Guest
+/// memory faults and unexpected internal failures must remain diagnostic
+/// errors, not be silently converted into a successful COM return.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum AdapterRejection {
+    InvalidArgument,
+    NullPointer,
+    NoInterface,
+    NotImplemented,
+    NoAggregation,
+    OutOfMemory,
+}
+impl AdapterRejection {
+    pub const fn hresult(self) -> u32 {
+        match self {
+            Self::InvalidArgument => 0x80070057,
+            Self::NullPointer => 0x80004003,
+            Self::NoInterface => 0x80004002,
+            Self::NotImplemented => 0x80004001,
+            Self::NoAggregation => 0x80040110,
+            Self::OutOfMemory => 0x8007000e,
+        }
+    }
+}
+
+impl GuestAdapter {
+    /// Creation helper for a future verified CreateDevice provider. The
+    /// caller must first resolve the requested device GUID and retain the
+    /// DirectDraw surface. This does not expose hardware enumeration.
+    pub fn create_device_output(&mut self,io:&mut dyn GuestIo,crt:&CrtState,root_pointer:u32,target:u32,output:u32) -> Result<u32,String> {
+        if output == 0 { return Ok(AdapterRejection::NullPointer.hresult()); }
+        io.write_u32(output,0)?;
+        let root = self.resolve(root_pointer,ObjectKind::Direct3D)?;
+        let id = self.registry.create_device(crt,root,target)?;
+        self.output_new(io,id,output)
+    }
+    /// Report live dependencies to the DirectDraw lifetime manager.
+    pub fn surface_users(&self,surface:u32) -> usize {
+        self.registry.surface_users(surface)
+    }
+}
+
 fn read_guest(
     io: &dyn GuestIo,
     address: u32,
@@ -1025,6 +1107,27 @@ mod tests {
         fn allocation_size(&self, _: u32) -> Result<u32, String> {
             Err("unused".into())
         }
+    }
+
+    #[test]
+    fn capability_contract_only_narrows_host_limits() {
+        let caps = PrototypeCapabilities::conservative();
+        assert!(!caps.hardware_enumeration);
+        assert!(!caps.mipmaps);
+        assert_eq!(caps.constrain_texture_size(8192).unwrap(),caps);
+        let limited = caps.constrain_texture_size(1024).unwrap();
+        assert!(limited.validate_texture(1024,1024).is_ok());
+        assert!(limited.validate_texture(1025,1).is_err());
+        assert!(limited.validate_texture(0,1).is_err());
+        assert!(caps.constrain_texture_size(0).is_err());
+    }
+
+    #[test]
+    fn adapter_hresult_values_are_explicit() {
+        assert_eq!(AdapterRejection::NullPointer.hresult(),0x80004003);
+        assert_eq!(AdapterRejection::NoInterface.hresult(),0x80004002);
+        assert_eq!(AdapterRejection::InvalidArgument.hresult(),0x80070057);
+        assert_eq!(AdapterRejection::NoAggregation.hresult(),0x80040110);
     }
 
     #[test]
