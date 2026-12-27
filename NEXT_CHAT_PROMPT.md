@@ -3203,3 +3203,6 @@ User verified RECOIL_NATIVE_MULTI_OK images=3, preferred bases game 00400000, MF
 
 
 User verified native-bind 281/155, 88/422, 0/142 bound/pending. Added native-dependencies to deduplicate external module/symbol identities across supplied local PE files (inventory only, not export validation). Next compare against existing provider registry and evaluate reusable Win32 implementation. Preserve custom launcher, renderer and interpreter fallback; standalone native backend goal. Legitimate user-supplied game/DLLs only, no retail redistribution, respect upstream licensing. Local validation pending; main untouched, skip CI.
+
+
+Verified native-dependencies unique=563 slots=719. Added registry comparison to same command; use --features discovery-dispatch to audit active discovery providers. Candidate registration is not native ABI readiness or semantic completeness; synthetic addresses must never be called natively. Next implement ABI bridge with validated memory/callback handling, prioritize CRT initialization. Preserve launcher, renderer and interpreter fallback. Legitimate user-supplied game/DLLs only, no retail redistribution, respect upstream licensing. Compile/validation pending. Main untouched, skip CI.
