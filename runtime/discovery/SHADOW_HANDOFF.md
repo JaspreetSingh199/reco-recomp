@@ -2644,3 +2644,6 @@ Native x86: 997d323 passed 27/27 native_memory tests and i686 build; MFC next tr
 
 
 Native x86: 002a4fe validated 27 tests and build, MFC throws noncontinuable MSVC exception e06d7363 via MSVCRT RaiseException IAT 78036118. 56af769 and 05ce6c3 implement diagnostic exception record, bounded SEH chain walk and fail-closed RaiseException binding; expect 28 native_memory tests. Probe now deliberately aborts after NATIVE_EXCEPTION/NATIVE_SEH_CHAIN diagnostics; not actual delivery. Full register context capture, handler invocation, RtlUnwind and nonlocal transfer remain outstanding. Inspect exception arguments and handler addresses before implementing; no assumption GlobalHandle caused throw. Preserve launcher, no main, [skip ci], legitimate user-supplied game files only, no redistribution.
+
+
+09c9830 validated 28/28 and build. MFC exception e06d7363 magic 19930520 ThrowInfo 5f4afa98 caller 5f41be2f, SEH chain empty. 306bfd8 adds bounded MSVC x86 type decoding, opt-in RECOIL_NATIVE_TRACE API arguments/results, synthetic FS registration preservation and metadata tests. Expect 30 tests. GDB disassemble 0x5f41bdf0..0x5f41be40 at abort and inspect NATIVE_CPP_TYPES and API trace. Actual context capture/delivery/unwind not implemented; no exception class confirmed yet. Preserve launcher, no main, [skip ci], legitimate user-supplied game only, no redistribution.
