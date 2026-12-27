@@ -330,12 +330,15 @@ impl NativeDispatch {
         if id==0 || self.bindings.contains_key(&id){return Err("duplicate or zero native binding".into());}
         let r=self.registry.registration(&identity).ok_or("not a callable provider")?;
         // Initially admit only the provider whose native behavior has been tested.
-        if r.implementation!=crate::dispatch::InternalProvider::KernelInterlockedIncrement {
+        if !self.approved(&identity) {
             return Err("provider not yet approved for native dispatch".into());
         }
         let code=emit_provider_thunk(id,dispatcher,r.convention)?;
         self.bindings.insert(id,identity);
         Ok(code)
+    }
+    pub(crate) fn approved(&self,identity:&crate::dispatch::ImportIdentity)->bool{
+        self.registry.registration(identity).is_some_and(|r|matches!(r.implementation,crate::dispatch::InternalProvider::KernelInterlockedIncrement | crate::dispatch::InternalProvider::KernelInterlockedDecrement | crate::dispatch::InternalProvider::KernelInterlockedExchange | crate::dispatch::InternalProvider::KernelInterlockedCompareExchange | crate::dispatch::InternalProvider::KernelInterlockedExchangeAdd | crate::dispatch::InternalProvider::KernelGetCurrentProcessId | crate::dispatch::InternalProvider::KernelGetCurrentThreadId | crate::dispatch::InternalProvider::KernelGetCurrentProcess | crate::dispatch::InternalProvider::KernelGetCurrentThread))
     }
     pub(crate) fn install(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32,slot:u32)->Result<u32,String>{
         let code=self.bind(id,identity,dispatcher)?;
@@ -728,3 +731,29 @@ fn native_memory_teb_provider_bridge(){
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
 pub(crate) fn bridge_address()->u32{bridge::address()}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_provider_batch(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let a=d.memory.allocate(4).unwrap();
+    let frame=d.memory.allocate(16).unwrap();
+    d.memory.write_u32(frame,1).unwrap();
+    d.memory.write_u32(a,41).unwrap();
+    let cases=[("InterlockedDecrement",vec![a],40),("InterlockedExchange",vec![a,42],40),
+        ("InterlockedCompareExchange",vec![a,43,42],42),("InterlockedExchangeAdd",vec![a,2],43),
+        ("GetCurrentProcessId",vec![],1),("GetCurrentThreadId",vec![],1),
+        ("GetCurrentProcess",vec![],u32::MAX),("GetCurrentThread",vec![],u32::MAX-1)];
+    for (i,(name,args,expected)) in cases.into_iter().enumerate(){
+        let identity=ImportIdentity::new("kernel32.dll",ImportSymbol::Name(name.into()));
+        assert!(d.approved(&identity),"{name}");
+        d.bind(i as u32+1,identity,1).unwrap();
+        for (j,arg) in args.into_iter().enumerate(){d.memory.write_u32(frame+4+j as u32*4,arg).unwrap();}
+        assert_eq!(d.invoke(i as u32+1,frame,0).unwrap(),expected,"{name}");
+    }
+    assert_eq!(d.memory.read_u32(a).unwrap(),45);
+}
