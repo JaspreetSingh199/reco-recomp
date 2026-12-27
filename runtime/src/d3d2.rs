@@ -599,6 +599,8 @@ pub struct GuestAdapter {
     allocations: std::collections::BTreeMap<u32,(u32,u32)>,
     retirement_failures: u64,
     surface_pins: SurfacePins,
+    roots: std::collections::BTreeMap<u32,u32>,
+    texture_views: std::collections::BTreeMap<u32,u32>,
 }
 impl ObjectKind {
     fn ordinal(self) -> usize {
@@ -620,7 +622,7 @@ impl GuestAdapter {
                 }
             }
         }
-        Ok(Self { registry: Default::default(), pointers: Default::default(), reverse: Default::default(), bases, allocations: Default::default(), retirement_failures:0, surface_pins:Default::default() })
+        Ok(Self { registry: Default::default(), pointers: Default::default(), reverse: Default::default(), bases, allocations: Default::default(), retirement_failures:0, surface_pins:Default::default(), roots:Default::default(), texture_views:Default::default() })
     }
     /// Explicit synchronization boundary for the future live provider.
     /// Call before returning newly published objects to guest execution.
@@ -692,6 +694,8 @@ impl GuestAdapter {
     /// Remove stale identities before releasing guest storage. A failed
     /// allocator free is counted, not retried against potentially reused memory.
     pub fn prune(&mut self,io:&mut dyn GuestIo) {
+        self.roots.retain(|_,id| self.registry.objects.contains_key(id));
+        self.texture_views.retain(|_,id| self.registry.objects.contains_key(id));
         self.pointers.retain(|_,id| self.registry.objects.contains_key(id));
         self.reverse.retain(|id,_| self.registry.objects.contains_key(id));
         let dead:Vec<u32> = self.allocations.keys().copied()
@@ -747,6 +751,27 @@ impl GuestAdapter {
         self.output_new(io,root,output)
     }
 
+    pub fn root_view(&mut self,io:&mut dyn GuestIo,owner:u32,output:u32)->Result<u32,String> {
+        if let Some(&id)=self.roots.get(&owner) { return self.output_existing(io,id,output); }
+        io.write_u32(output,0)?;
+        let id=self.registry.create_root()?;
+        let result=self.output_new(io,id,output)?;
+        self.roots.insert(owner,id);
+        Ok(result)
+    }
+    pub fn texture_view(&mut self,io:&mut dyn GuestIo,crt:&mut CrtState,surface:u32,output:u32)->Result<u32,String> {
+        if let Some(&id)=self.texture_views.get(&surface) { return self.output_existing(io,id,output); }
+        io.write_u32(output,0)?;
+        let id=self.registry.create_texture(crt,surface)?;
+        if let Err(e)=self.reconcile_surface_pins(crt,io) {
+            self.registry.release(id)?;
+            return Err(e);
+        }
+        let result=self.output_new(io,id,output);
+        self.reconcile_surface_pins(crt,io)?;
+        if result.is_ok() { self.texture_views.insert(surface,id); }
+        result
+    }
     pub fn invoke(&mut self, io: &mut dyn GuestIo, crt: &CrtState, address: u32, args: &[u32]) -> Result<u32,String> {
         let (kind,slot,bytes) = self.decode_provider(address).ok_or("unknown D3D provider")?;
         if args.len() != (bytes/4) as usize { return Err("wrong D3D argument count".into()); }
