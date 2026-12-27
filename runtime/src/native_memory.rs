@@ -379,6 +379,9 @@ pub(crate) struct NativeDispatch {
     command_lines:[u32;2],
     global_blocks:BTreeMap<u32,(u32,u32,u32,bool)>,
     local_blocks:BTreeMap<u32,(u32,u32,u32,bool)>,
+    provider_modules:BTreeMap<u32,String>,
+    provider_exports:BTreeMap<crate::dispatch::ImportIdentity,u32>,
+    next_dynamic_id:u32,
     #[cfg(feature="interactive")]
     window:Option<crate::live::Window>,
     #[cfg(feature="interactive")]
@@ -388,6 +391,7 @@ pub(crate) struct NativeDispatch {
 impl NativeDispatch {
     pub(crate) fn new(registry:crate::dispatch::GuestCallRegistry)->Self{
         Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None,critical_sections:BTreeMap::new(),command_lines:[0;2],global_blocks:BTreeMap::new(),local_blocks:BTreeMap::new(),
+            provider_modules:BTreeMap::new(),provider_exports:BTreeMap::new(),next_dynamic_id:0x4000_0000,
             #[cfg(feature="interactive")] window:None,
             #[cfg(feature="interactive")] next_window_pump:std::time::Instant::now(),
         }
@@ -493,6 +497,51 @@ impl NativeDispatch {
         Ok(())
     }
     pub(crate) fn set_asset_root(&mut self,root:std::path::PathBuf){self.crt.asset_root=Some(root);}
+    // Runtime-owned modules expose only explicitly approved function thunks.
+    // Their handles are opaque tokens, not fabricated PE image headers.
+    pub(crate) fn register_provider_modules(&mut self)->Result<(),String>{
+        for name in ["kernel32.dll","user32.dll","gdi32.dll","ddraw.dll","dinput.dll","winmm.dll","dsound.dll","ole32.dll"]{
+            if self.crt.modules.contains_key(name){continue;}
+            let token=self.memory.allocate(1)?;
+            self.provider_modules.insert(token,name.to_owned());
+            self.register_image(name,&format!("C:\\Windows\\System32\\{name}"),token,false);
+        }
+        Ok(())
+    }
+    fn provider_export(&mut self,module:u32,key:&str)->Result<u32,String>{
+        use crate::compat::ImportSymbol;
+        let Some(name)=self.provider_modules.get(&module) else{return Ok(0);};
+        let symbol=if let Some(ordinal)=key.strip_prefix("\0#"){
+            let Ok(ordinal)=ordinal.parse::<u16>() else{return Ok(0);};
+            ImportSymbol::Ordinal(ordinal)
+        }else{
+            if key.starts_with("__com_") || key.is_empty(){return Ok(0);}
+            ImportSymbol::Name(key.to_owned())
+        };
+        let identity=crate::dispatch::ImportIdentity::new(name,symbol);
+        if !self.approved(&identity){return Ok(0);}
+        if let Some(&address)=self.provider_exports.get(&identity){return Ok(address);}
+        let id=self.next_dynamic_id;
+        if id>=0x8000_0000{return Err("dynamic provider ID space exhausted".into());}
+        self.next_dynamic_id+=1;
+        let code=self.bind(id,identity.clone(),bridge_address())?;
+        let address=match self.memory.map_thunks(&code){
+            Ok(address)=>address,
+            Err(error)=>{self.bindings.remove(&id);return Err(error);}
+        };
+        self.provider_exports.insert(identity,address);
+        Ok(address)
+    }
+    fn bounded_native_string(&self,ptr:u32)->Result<String,String>{
+        if ptr==0{return Err("null native string".into());}
+        let mut bytes=Vec::new();
+        for i in 0..4096u32{
+            let byte=self.memory.read_bytes(ptr.checked_add(i).ok_or("native string overflow")?,1)?[0];
+            if byte==0{return Ok(String::from_utf8_lossy(&bytes).into_owned());}
+            bytes.push(byte);
+        }
+        Err("unterminated native string".into())
+    }
     pub(crate) fn register_export(&mut self,base:u32,name:String,address:u32){self.crt.module_exports.entry(base).or_default().insert(name,address);}
     pub(crate) fn register_image(&mut self,name:&str,path:&str,base:u32,main:bool){
         self.crt.modules.insert(name.to_ascii_lowercase(),base);
@@ -770,12 +819,13 @@ impl NativeDispatch {
         Ok(())
     }
     pub(crate) fn install(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32,slot:u32)->Result<u32,String>{
-        let code=self.bind(id,identity,dispatcher)?;
+        let code=self.bind(id,identity.clone(),dispatcher)?;
         let result=self.memory.map_thunks(&code).and_then(|address|{
             self.memory.patch_iat(slot,address)?;
             Ok(address)
         });
-        if result.is_err(){self.bindings.remove(&id);}
+        if let Ok(address)=&result{self.provider_exports.entry(identity).or_insert(*address);}
+        else{self.bindings.remove(&id);}
         result
     }
     // Read the guest registration chain without invoking unvalidated handlers.
@@ -838,8 +888,8 @@ impl NativeDispatch {
             return Ok(NativeBoundaryResult::Exit(0));
         }
 
-        let identity=self.bindings.get(&id).ok_or("unknown native binding")?;
-        let r=self.registry.registration(identity).ok_or("missing registration")?;
+        let identity=self.bindings.get(&id).cloned().ok_or("unknown native binding")?;
+        let r=self.registry.registration(&identity).cloned().ok_or("missing registration")?;
         let target=r.address.0;
         let count=r.convention.argument_count();
         let size=count.checked_add(1).and_then(|n|n.checked_mul(4)).ok_or("native frame overflow")?;
@@ -871,38 +921,32 @@ impl NativeDispatch {
                 eprintln!("NATIVE_SEH_CHAIN {:?}",self.seh_chain(teb));
             }
             return Err("native exception delivery and unwind not implemented".into());
-        }else if r.implementation==crate::dispatch::InternalProvider::KernelLoadLibraryA {
-            let mut bytes=Vec::new();
+        }else if matches!(r.implementation,crate::dispatch::InternalProvider::KernelLoadLibraryA | crate::dispatch::InternalProvider::KernelGetModuleHandleA){
             let ptr=frame.arguments[0];
-            if ptr!=0 {
-                for i in 0..1024u32 {
-                    let b=self.memory.read_bytes(ptr.checked_add(i).ok_or("module name overflow")?,1)?[0];
-                    if b==0{break;}
-                    bytes.push(b);
-                }
-            }
-            let raw=String::from_utf8_lossy(&bytes).to_ascii_lowercase();
-            let name=raw.rsplit(['/', '\\']).next().unwrap_or("");
-            let result=self.crt.modules.get(name).or_else(||self.crt.modules.get(&format!("{name}.dll"))).copied().unwrap_or(0);
+            let lookup=r.implementation==crate::dispatch::InternalProvider::KernelGetModuleHandleA;
+            let result=if ptr==0 && lookup{self.crt.main_module_base}
+            else if ptr==0{0}
+            else{
+                let raw=self.bounded_native_string(ptr)?.to_ascii_lowercase();
+                let name=raw.rsplit(['/', '\\']).next().unwrap_or("");
+                self.crt.modules.get(name).or_else(||self.crt.modules.get(&format!("{name}.dll"))).or_else(||self.crt.modules.get(&format!("{name}.exe"))).copied().unwrap_or(0)
+            };
             if result==0{self.crt.last_error=126;}
-            println!("NATIVE_LOAD_LIBRARY name={name} result={result:08x}");
             Ok(ProviderReturn::U32(result))
-        }else if r.implementation==crate::dispatch::InternalProvider::KernelGetProcAddress {
+        }else if r.implementation==crate::dispatch::InternalProvider::KernelGetProcAddress{
             let module=frame.arguments[0];
             let ptr=frame.arguments[1];
-            let key=if ptr<65536{format!("\0#{}",ptr)}else{
-                let mut bytes=Vec::new();
-                for i in 0..1024u32{
-                    let b=self.memory.read_bytes(ptr.checked_add(i).ok_or("export name overflow")?,1)?[0];
-                    if b==0{break;}
-                    bytes.push(b);
-                }
-                String::from_utf8_lossy(&bytes).into_owned()
-            };
-            let result=self.crt.module_exports.get(&module).and_then(|e|e.get(&key)).copied().unwrap_or(0);
+            let key=if ptr<65536{format!("\0#{ptr}")}else{self.bounded_native_string(ptr)?};
+            let direct=self.crt.module_exports.get(&module).and_then(|e|e.get(&key)).copied().unwrap_or(0);
+            let result=if direct!=0{direct}else{self.provider_export(module,&key)?};
             if result==0{self.crt.last_error=127;}
             println!("NATIVE_GET_PROC module={module:08x} name={key:?} result={result:08x}");
             Ok(ProviderReturn::U32(result))
+        }else if r.implementation==crate::dispatch::InternalProvider::KernelFreeLibrary{
+            let known=self.crt.modules.values().any(|&base|base==frame.arguments[0]);
+            if !known{self.crt.last_error=6;}
+            // Images and opaque provider tokens remain process-lifetime mappings.
+            Ok(ProviderReturn::U32(u32::from(known)))
         }else if r.implementation==crate::dispatch::InternalProvider::KernelGlobalHandle{
             let p=frame.arguments[0];
             let h=self.global_blocks.iter().find_map(|(&h,&(base,_,_,_))|if p==base{Some(h)}else{None}).unwrap_or(0);
@@ -1104,7 +1148,7 @@ impl NativeDispatch {
             self.crt.last_error=87;
             Ok(ProviderReturn::U32(0))
         }else{
-            self.registry.invoke_with_io(identity,target,&frame,&mut self.crt,&mut self.memory)
+            self.registry.invoke_with_io(&identity,target,&frame,&mut self.crt,&mut self.memory)
         };
         if let Some(teb)=self.active_teb{
             self.memory.write_u32(teb+0x34,self.crt.last_error)?;
@@ -2519,4 +2563,49 @@ fn native_memory_primary_frame_uses_existing_rgb565_conversion(){
     assert_eq!(frame,vec![0,0,255,255,255,0,0,255]);
     d.crt.ddraw.surfaces.get_mut(&handle).unwrap().locked=true;
     assert!(NativeDispatch::primary_frame(&d.crt,&d.memory).unwrap().is_none());
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_provider_module_dynamic_exports_are_callable(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    d.register_provider_modules().unwrap();
+    for (i,name) in ["LoadLibraryA","GetModuleHandleA","GetProcAddress","FreeLibrary"].into_iter().enumerate(){
+        d.bind(i as u32+1,ImportIdentity::new("kernel32.dll",ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    let f=d.memory.allocate(16).unwrap();
+    let name=d.memory.allocate(64).unwrap();
+    let symbol=d.memory.allocate(64).unwrap();
+    d.memory.write_u32(f,1).unwrap();
+    d.memory.write_bytes(name,b"KERNEL32\0").unwrap();
+    d.memory.write_bytes(symbol,b"InterlockedIncrement\0").unwrap();
+    let call=|d:&mut NativeDispatch,id:u32,args:&[u32]|{
+        for (i,&v) in args.iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
+        d.invoke(id,f,0).unwrap()
+    };
+    let module=call(&mut d,1,&[name]);
+    assert_ne!(module,0);
+    assert_eq!(module,call(&mut d,2,&[name]));
+    let target=call(&mut d,3,&[module,symbol]);
+    assert!(d.memory.is_executable(target));
+    assert_eq!(target,call(&mut d,3,&[module,symbol]));
+    let counter=d.memory.allocate(4).unwrap();
+    d.memory.write_u32(counter,41).unwrap();
+    let mut code=vec![0x68];
+    code.extend_from_slice(&counter.to_le_bytes());
+    code.push(0xb8);
+    code.extend_from_slice(&target.to_le_bytes());
+    code.extend_from_slice(&[0xff,0xd0,0xc3]);
+    let entry=d.memory.map_thunks(&code).unwrap();
+    let stack=d.memory.allocate(1024*1024).unwrap()+1024*1024;
+    assert_eq!(unsafe{bridge::run(&mut d,entry,stack)}.unwrap(),42);
+    d.memory.write_bytes(symbol,b"NotAnExport\0").unwrap();
+    assert_eq!(call(&mut d,3,&[module,symbol]),0);
+    assert_eq!(d.crt.last_error,127);
+    assert_eq!(call(&mut d,4,&[module]),1);
+    assert_eq!(call(&mut d,4,&[0]),0);
 }
