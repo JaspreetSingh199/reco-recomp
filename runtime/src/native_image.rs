@@ -278,9 +278,36 @@ pub(crate) fn dependency_inventory(paths: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+// Deterministic dependency-first order for the explicitly supplied images.
+// A back-edge is rejected rather than pretending Windows initialization of a
+// cyclic component is equivalent to a simple topological walk.
+#[cfg(all(target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
+fn native_attach_order(graph:&std::collections::BTreeMap<String,Vec<String>>,main:&str)->Result<Vec<String>,String>{
+    use std::collections::BTreeSet;
+    fn visit(name:&str,graph:&std::collections::BTreeMap<String,Vec<String>>,active:&mut BTreeSet<String>,done:&mut BTreeSet<String>,out:&mut Vec<String>)->Result<(),String>{
+        if done.contains(name){return Ok(());}
+        if !graph.contains_key(name){return Ok(());}
+        if !active.insert(name.to_owned()){return Err(format!("cyclic native DLL dependency involving {name}"));}
+        for dep in &graph[name]{visit(dep,graph,active,done,out)?;}
+        active.remove(name);
+        done.insert(name.to_owned());
+        out.push(name.to_owned());
+        Ok(())
+    }
+    let mut active=BTreeSet::new();
+    let mut done=BTreeSet::new();
+    let mut out=Vec::new();
+    for required in ["msvcrt.dll","mfc42.dll",main]{
+        visit(required,graph,&mut active,&mut done,&mut out)?;
+    }
+    for name in graph.keys(){visit(name,graph,&mut active,&mut done,&mut out)?;}
+    out.retain(|name|name!=main);
+    Ok(out)
+}
+
 #[cfg(all(target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
 pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
-    let (attach,paths)=match paths.first().map(String::as_str){Some("--probe-crt")=>(1,&paths[1..]),Some("--probe-mfc")=>(2,&paths[1..]),_=>(0,paths)};
+    let (attach,paths)=match paths.first().map(String::as_str){Some("--probe-crt")=>(1,&paths[1..]),Some("--probe-mfc")=>(2,&paths[1..]),Some("--probe-game")=>(3,&paths[1..]),_=>(0,paths)};
     use crate::dispatch::*;
     use crate::pe::{Symbol,ExportResolution};
     use crate::native_memory::NativeDispatch;
@@ -299,13 +326,18 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     register_bootstrap_ole32(&mut registry)?;
     register_bootstrap_ddraw(&mut registry)?;
     let mut d=NativeDispatch::new(registry);
+    let main_path=std::fs::canonicalize(&paths[0]).map_err(|e|e.to_string())?;
+    d.set_asset_root(main_path.parent().ok_or("game installation directory missing")?.to_path_buf());
+    let main_name=main_path.file_name().and_then(|n|n.to_str()).ok_or("invalid game filename")?.to_owned();
+    let guest_main=format!("C:\\{main_name}");
     d.prepare_com_thunks()?;
     for (name,data) in &sources{
         let pe=Pe::parse(data)?;
         let image=MappedImage::from_pe(&pe)?;
         d.memory.map_image(image.preferred_base,image.bytes(),&plan(&image)?)?;
         let path=paths.iter().find(|p|std::path::Path::new(p).file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case(name))).ok_or("missing module path")?;
-        d.register_image(name,path,image.preferred_base,path==&paths[0]);
+        let guest_path=if path==&paths[0]{guest_main.clone()}else{format!("C:\\{name}")};
+        d.register_image(name,if attach==3{&guest_path}else{path},image.preferred_base,path==&paths[0]);
         for (symbol,rva) in pe.export_names()? {
             if rva!=0 && rva<pe.size_image && native_export_is_direct(&pe.export_named_entry(&symbol)?, pe.size_image){
                 d.register_export(image.preferred_base,symbol,image.preferred_base.checked_add(rva).ok_or("export overflow")?);
@@ -357,6 +389,29 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     for (dll,count) in missing_modules{println!("NATIVE_MISSING_MODULE dll={dll} slots={count}");}
     let main_bytes=std::fs::read(&paths[0]).map_err(|e|e.to_string())?;
     let main_pe=Pe::parse(&main_bytes)?;
+    if attach==3{
+        if !sources.contains_key("msvcrt.dll") || !sources.contains_key("mfc42.dll"){
+            return Err("MSVCRT and MFC42 required for native game probe".into());
+        }
+        if main_pe.entry_rva==0{return Err("game has no entrypoint".into());}
+        let mut graph=std::collections::BTreeMap::new();
+        for (name,data) in &sources{
+            let pe=Pe::parse(data)?;
+            graph.insert(name.clone(),pe.imports()?.into_iter().map(|dll|dll.name.to_ascii_lowercase()).collect());
+        }
+        let main_key=std::path::Path::new(&paths[0]).file_name().and_then(|n|n.to_str()).ok_or("invalid game filename")?.to_ascii_lowercase();
+        let mut entries=Vec::new();
+        for name in native_attach_order(&graph,&main_key)?{
+            let pe=Pe::parse(&sources[&name])?;
+            if pe.entry_rva!=0{
+                entries.push((pe.image_base,pe.image_base.checked_add(pe.entry_rva).ok_or("DLL entry overflow")?));
+            }
+        }
+        let entry=main_pe.image_base.checked_add(main_pe.entry_rva).ok_or("game entry overflow")?;
+        println!("NATIVE_PROBE execution=game-entry direct={direct} provider={provider} pending={pending}");
+        d.probe_game_entry(main_pe.image_base,&guest_main,&entries,entry)?;
+        return Ok(());
+    }
     if attach!=0{
         let crt=Pe::parse(sources.get("msvcrt.dll").ok_or("MSVCRT required for attach probe")?)?;
         let entry=crt.image_base.checked_add(crt.entry_rva).ok_or("CRT entry overflow")?;
@@ -374,4 +429,19 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     d.prepare_process(main_pe.image_base,&paths[0])?;
     println!("NATIVE_LIVE_BIND direct={direct} provider={provider} pending={pending} execution=disabled");
     Ok(())
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
+#[test]
+fn native_image_attach_order_is_dependency_first(){
+    let graph=std::collections::BTreeMap::from([
+        ("game.exe".to_owned(),vec!["mfc42.dll".to_owned(),"msvcp50.dll".to_owned()]),
+        ("mfc42.dll".to_owned(),vec!["msvcrt.dll".to_owned(),"kernel32.dll".to_owned()]),
+        ("msvcp50.dll".to_owned(),vec!["msvcrt.dll".to_owned()]),
+        ("msvcrt.dll".to_owned(),vec![]),
+    ]);
+    assert_eq!(native_attach_order(&graph,"game.exe").unwrap(),vec!["msvcrt.dll","mfc42.dll","msvcp50.dll"]);
+    let mut cyclic=graph;
+    cyclic.get_mut("msvcrt.dll").unwrap().push("mfc42.dll".into());
+    assert!(native_attach_order(&cyclic,"game.exe").is_err());
 }
