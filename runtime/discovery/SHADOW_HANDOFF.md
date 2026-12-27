@@ -2136,3 +2136,8 @@ GuestAdapter owns SurfacePins and exposes explicit reconcile_surface_pins, acqui
 ## Adapter live invocation and capability output
 
 Added invoke_live synchronization before and after logical dispatch, including error paths, root output publication, and Device2 GetCaps candidate output with both descriptor sizes checked before writes. Software descriptor is size-only; hardware candidate remains unverified and not advertised. Root identity caching and provider registration are not part of this commit. No compilation or tests run; deferred per user request. No retail assets or CI.
+
+
+## Live provider registration checkpoint — 2026-12-27
+
+Commit `b4ccf2f128295106704b537d0273097a29ef6dea` registers feature-gated D3D2 COM stdcall providers in discovery DirectDraw bootstrap, reserves candidate ranges at 0x7ffde000 through 0x7ffde300, and routes calls through a temporarily extracted CrtState adapter to invoke_live. Adapter initialization and root QueryInterface publication remain pending; no retail activation or enumeration yet. Validate address ranges against CPU trap routing and all registries, and verify feature combinations. Compilation and runtime tests deferred at user request. Preserve software rendering, user-supplied legitimate installation and upstream licensing; no retail assets or ownership bypass. Work only on work/discovery-shadow; all commits end [skip ci].
