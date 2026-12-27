@@ -668,6 +668,38 @@ impl Cache {
         }
     }
 
+    // Amortize the outer interpreter/scheduler dispatch over already-hot
+    // register blocks. Do not cross the gameplay instrumentation boundary,
+    // compile new blocks, or enter memory translations on a chained edge.
+    pub(super) fn step_chain(&mut self, cpu: &mut Cpu, mapped: &mut MappedImage, budget: usize) -> usize {
+        let mut total = self.step(cpu, mapped, budget);
+        if total == 0 {
+            return 0;
+        }
+        for _ in 0..15 {
+            let address = cpu.state.eip;
+            if total >= budget || address == MISSION_UPDATE {
+                break;
+            }
+            let index = ((address ^ (address >> 12)) as usize) & (SLOTS - 1);
+            let slot = &self.slots[index];
+            if slot.key != address || !slot.stamp.is_some_and(|stamp| mapped.code_stamp_current(stamp)) {
+                break;
+            }
+            let Some(Translation::Native(block)) = &slot.compiled else {
+                break;
+            };
+            let advanced = block.run(cpu, budget - total);
+            if advanced == 0 {
+                break;
+            }
+            total += advanced;
+            self.instructions += advanced;
+            self.entries += 1;
+        }
+        total
+    }
+
     pub(super) fn step(&mut self, cpu: &mut Cpu, mapped: &mut MappedImage, budget: usize) -> usize {
         if !self.active || cpu.cr0 & (1 << 31) != 0 || budget == 0 {
             return 0;
