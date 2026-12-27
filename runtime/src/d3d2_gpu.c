@@ -97,7 +97,7 @@ done:
 }
 int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, size_t draw_count,
                             int clip_x, int clip_y, int clip_width, int clip_height,
-                            uint8_t *rgba, char *error, size_t error_size) {
+                            uint32_t clear_color, uint8_t *rgba, char *error, size_t error_size) {
     if (!eglMakeCurrent(t->display,t->surface,t->surface,t->context)) {
         snprintf(error,error_size,"EGL make current failed (%#x)",eglGetError()); return 0;
     }
@@ -110,7 +110,7 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     glUseProgram(program); glUniform2f(glGetUniformLocation(program,"size"),(float)width,(float)height);
     glViewport(0,0,width,height); glDepthMask(GL_TRUE); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
     glDisable(GL_SCISSOR_TEST);
-    glClearColor(0,0,0,1); glClearDepthf(1.0f); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glClearColor(((clear_color>>16)&255)/255.0f,((clear_color>>8)&255)/255.0f,(clear_color&255)/255.0f,((clear_color>>24)&255)/255.0f); glClearDepthf(1.0f); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glEnable(GL_SCISSOR_TEST);
     glScissor(clip_x,height-clip_y-clip_height,clip_width,clip_height);
     for (size_t i = 0; i < draw_count; ++i) {
