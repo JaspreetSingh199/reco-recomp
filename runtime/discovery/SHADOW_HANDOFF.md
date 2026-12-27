@@ -1383,3 +1383,31 @@ The inspected frame still shows the pale band at the comparable
 camera position, with RGB (173,195,165) at (319,175). No visual
 improvement was observed. The local frame and filtered log are in
 `recoil-boot-logs/mission1-compositor-20261227/`.
+
+### Scripted-to-gameplay camera audit after cc1ae175
+
+The transition wrapper at `0x0045d6b0` passes a restore flag of 1 to
+`0x0045d570`. For the transition's null EDX argument, the callee sets
+the restore bit in the script object's flags and can call `0x0045d310`
+to restore saved scene transforms. The restore helper uses a 12-dword
+matrix copy via `0x0044e4f0` for matrix state or the separate transform
+setters at `0x0044e300`, `0x0044e030` and `0x0044df00` for component
+state. These are guest paths and the audit did not establish which
+saved transform branch ran for the captured frame.
+
+The earlier description of `0x00471de0` as a camera update was too
+broad. It is the input polling dispatcher. It checks device state and
+can call the mouse poll at `0x004703b0`, the controller poll at
+`0x004722c0`, and the keyboard poll at `0x0046f690`. The frame calls
+scene update `0x0044ea70` later at `0x0042f2d7`. Existing replay proves
+that retail clears the scripted pointer and that subsequent steering
+and aiming work.
+
+In the component setter at `0x0044df00`, a compare is followed by
+loads, FXCH, a coordinate store and FNSTSW AX. A temporary focused
+runtime test verified that this sequence stores XYZ in order and
+preserves the comparison's equality bit for zero and nonzero inputs.
+The test passed and was removed after the audit. No demonstrated
+camera-emulation discrepancy was found. The saved camera transform
+itself remains unverified against a matched retail pose. No runtime
+change or new gameplay replay was made.

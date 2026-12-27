@@ -2592,3 +2592,14 @@ The release replay reached Mission 1 update six with exit 0. The
 pale band is still visible at the comparable camera position, with
 the same RGB at (319,175). This corrects x87 precision handling within
 the current backend. The band remains unresolved.
+
+## Camera handoff audit after cc1ae175
+
+Retail `0x0045d6b0` is a scripted-state restore wrapper, and
+`0x00471de0` dispatches input polls. The frame invokes scene update later
+at `0x0042f2d7`. The restore helper has matrix-copy and component
+setter paths. A focused test of the component setter's x87 sequence
+passed for coordinate order and preservation of the equality flag.
+No concrete camera discrepancy was identified. The saved transform
+still lacks a matched retail reference. No runtime change or replay
+was made. See the final section of SHADOW_HANDOFF for call sites.
