@@ -5617,7 +5617,7 @@ impl Default for GuestCallRegistry {
             imports: BTreeMap::new(),
             targets: BTreeMap::new(),
             data: BTreeMap::new(),
-            next_trap_address: if cfg!(feature = "d3d2-prototype") { 0x7ffe_1500 } else { 0x7ffe_1000 },
+            next_trap_address: if cfg!(feature = "d3d2-prototype") { 0x7ffe_1600 } else { 0x7ffe_1000 },
         }
     }
 }
@@ -13767,12 +13767,12 @@ pub fn register_bootstrap_advapi32(registry: &mut GuestCallRegistry) -> Result<(
 }
 
 #[cfg(feature = "d3d2-prototype")]
-const D3D2_PROVIDER_BASES: [u32; 4] = [0x7ffe_1100, 0x7ffe_1200, 0x7ffe_1300, 0x7ffe_1400];
+const D3D2_PROVIDER_BASES: [u32; 5] = [0x7ffe_1100, 0x7ffe_1200, 0x7ffe_1300, 0x7ffe_1400, 0x7ffe_1500];
 
 pub fn register_bootstrap_ddraw(registry: &mut GuestCallRegistry) -> Result<(), String> {
     #[cfg(feature = "d3d2-prototype")]
     for (kind, base) in [crate::d3d2::ObjectKind::Direct3D, crate::d3d2::ObjectKind::Device,
-        crate::d3d2::ObjectKind::Texture, crate::d3d2::ObjectKind::Viewport].into_iter().zip(D3D2_PROVIDER_BASES) {
+        crate::d3d2::ObjectKind::Texture, crate::d3d2::ObjectKind::Viewport,crate::d3d2::ObjectKind::Material].into_iter().zip(D3D2_PROVIDER_BASES) {
         for (slot, &count) in kind.argument_counts().iter().enumerate() {
             registry.register_internal(
                 ImportIdentity::new("DDRAW.dll", ImportSymbol::Name(format!("__com_D3D2_{kind:?}_{slot}"))),
@@ -14893,10 +14893,10 @@ mod tests {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_ddraw(&mut registry).unwrap();
         let adapter = crate::d3d2::GuestAdapter::new(D3D2_PROVIDER_BASES).unwrap();
-        assert!(registry.next_trap_address >= 0x7ffe_1500);
-        assert!(D3D2_PROVIDER_BASES.iter().all(|&base| (0x7ffe_1100..0x7ffe_1500).contains(&base)));
+        assert!(registry.next_trap_address >= 0x7ffe_1600);
+        assert!(D3D2_PROVIDER_BASES.iter().all(|&base| (0x7ffe_1100..0x7ffe_1600).contains(&base)));
         for (kind,base) in [crate::d3d2::ObjectKind::Direct3D,crate::d3d2::ObjectKind::Device,
-            crate::d3d2::ObjectKind::Texture,crate::d3d2::ObjectKind::Viewport].into_iter().zip(D3D2_PROVIDER_BASES) {
+            crate::d3d2::ObjectKind::Texture,crate::d3d2::ObjectKind::Viewport,crate::d3d2::ObjectKind::Material].into_iter().zip(D3D2_PROVIDER_BASES) {
             for (slot,&count) in kind.argument_counts().iter().enumerate() {
                 let address=base+slot as u32*4;
                 let identity=ImportIdentity::new("DDRAW.dll",ImportSymbol::Name(format!("__com_D3D2_{kind:?}_{slot}")));
