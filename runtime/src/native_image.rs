@@ -81,8 +81,27 @@ pub(crate) fn inspect(path: &str, output: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(test, all(target_os="linux", target_arch="x86", feature="discovery-dispatch")))]
+fn native_export_is_direct(entry: &crate::pe::ExportEntry, size: u32) -> bool {
+    entry.rva != 0 && entry.rva < size
+        && !matches!(&entry.resolution, crate::pe::ExportResolution::Forwarder(_))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_export_registration_rejects_forwarders_and_invalid_rvas() {
+        use crate::pe::{ExportEntry, ExportResolution};
+        let named = ExportEntry { rva: 0x1000, resolution: ExportResolution::Named("Func".into()) };
+        let ordinal = ExportEntry { rva: 0x1000, resolution: ExportResolution::OrdinalOnly { ordinal: 7, rva: 0x1000 } };
+        let forwarded = ExportEntry { rva: 0x1000, resolution: ExportResolution::Forwarder("OTHER.Func".into()) };
+        assert!(native_export_is_direct(&named, 0x2000));
+        assert!(native_export_is_direct(&ordinal, 0x2000));
+        assert!(!native_export_is_direct(&forwarded, 0x2000));
+        assert!(!native_export_is_direct(&named, 0x1000));
+        assert!(!native_export_is_direct(&ExportEntry { rva: 0, ..named }, 0x2000));
+    }
+
     use super::*;
     #[test]
     fn native_page_plan_merges_shared_pages_and_rejects_out_of_range() {
@@ -281,12 +300,12 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
         let path=paths.iter().find(|p|std::path::Path::new(p).file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case(name))).ok_or("missing module path")?;
         d.register_image(name,path,image.preferred_base,path==&paths[0]);
         for (symbol,rva) in pe.export_names()? {
-            if rva!=0 && rva<pe.size_image && !matches!(pe.export_named_entry(&symbol)?,Some(ExportResolution::Forwarder(_))){
+            if rva!=0 && rva<pe.size_image && native_export_is_direct(&pe.export_named_entry(&symbol)?, pe.size_image){
                 d.register_export(image.preferred_base,symbol,image.preferred_base.checked_add(rva).ok_or("export overflow")?);
             }
         }
         for (ordinal,rva) in pe.export_ordinals()? {
-            if rva!=0 && rva<pe.size_image && !matches!(pe.export_entry(ordinal)?,Some(ExportResolution::Forwarder(_))){
+            if rva!=0 && rva<pe.size_image && native_export_is_direct(&pe.export_entry(ordinal)?, pe.size_image){
                 d.register_export(image.preferred_base,format!("\0#{ordinal}"),image.preferred_base.checked_add(rva).ok_or("export overflow")?);
             }
         }
