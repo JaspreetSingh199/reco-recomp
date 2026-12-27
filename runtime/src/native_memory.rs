@@ -382,7 +382,7 @@ impl NativeDispatch {
         let outcome=self.registry.invoke_with_io(identity,target,&frame,&mut self.crt,&mut self.memory);
         if let Some(teb)=self.active_teb{
             self.memory.write_u32(teb+0x34,self.crt.last_error)?;
-            for i in 0..64{self.memory.write_u32(teb+0xe10+i as u32*4,self.crt.tls_slots.get(i).copied().flatten().unwrap_or(0))?;}
+            for (i,slot) in self.crt.tls_slots.iter().take(64).enumerate(){self.memory.write_u32(teb+0xe10+i as u32*4,slot.unwrap_or(0))?;}
         }
         match outcome{
             Ok(ProviderReturn::U32(v)|ProviderReturn::GuestPointer(v))=>Ok(v),
@@ -689,6 +689,26 @@ mod teb {
             memory.write_u32(peb+8,image_base)?;
             memory.write_u32(self.base+0x30,peb)?;
             Ok(peb)
+        }
+        pub(crate) fn process_parameters(&self,memory:&mut live::LiveMemory,peb:u32,path:&str)->Result<u32,String>{
+            let command=format!("\\"{}\\"",path);
+            let params=memory.allocate_aligned(4096,4096)?;
+            memory.write_u32(params,4096)?;
+            memory.write_u32(params+4,0x90)?;
+            memory.write_u32(params+8,1)?;
+            for (offset,value) in [(0x38u32,path),(0x40u32,command.as_str())]{
+                let wide:Vec<u8>=value.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                let length=u16::try_from(wide.len()).map_err(|_|"process string too long")?;
+                let max=length.checked_add(2).ok_or("process string overflow")?;
+                let buffer=memory.allocate(max as u32)?;
+                memory.write_bytes(buffer,&wide)?;
+                memory.write_bytes(buffer+length as u32,&[0,0])?;
+                memory.write_bytes(params+offset,&length.to_le_bytes())?;
+                memory.write_bytes(params+offset+2,&max.to_le_bytes())?;
+                memory.write_u32(params+offset+4,buffer)?;
+            }
+            memory.write_u32(peb+0x10,params)?;
+            Ok(params)
         }
         pub(crate) fn selector(&self)->u16{((self.entry<<3)|3) as u16}
     }
