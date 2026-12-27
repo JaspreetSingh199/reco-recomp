@@ -167,6 +167,7 @@ impl DevicePrototype {
             24 => { if value > 255 { return Err("alpha reference exceeds byte".into()); } next.alpha_ref = value as i32; }
             25 => next.alpha_func = match value { 1..=8 => value as i32, _ => return Err("unsupported alpha comparison".into()) },
             28 => next.fog = bool_state(value)?,
+            29 => { if bool_state(value)? { return Err("specular lighting unsupported".into()); } }
             34 => next.fog_color = value & 0x00ffffff,
             35 => { if value != 0 { return Err("table fog unsupported".into()); } }
             41 => next.color_key = bool_state(value)?,
@@ -203,7 +204,7 @@ impl DevicePrototype {
             17=>filter(s.mag_filter),18=>filter(s.min_filter),19=>blend(s.src_blend),20=>blend(s.dst_blend),
             22=>match s.cull { 0=>Ok(1),0x0405=>Ok(2),0x0404=>Ok(3),_=>Err("invalid internal cull".into()) },
             23=>Ok((s.depth_func-0x0200+1) as u32),24=>Ok(s.alpha_ref as u32),25=>Ok(s.alpha_func as u32),
-            27=>Ok(s.blend as u32),28=>Ok(s.fog as u32),34=>Ok(s.fog_color),35=>Ok(0),
+            27=>Ok(s.blend as u32),28=>Ok(s.fog as u32),29=>Ok(0),34=>Ok(s.fog_color),35=>Ok(0),
             41=>Ok(s.color_key as u32),44=>address(s.address_u),45=>address(s.address_v),
             _=>Err(format!("unsupported D3D render state {kind}")),
         }
@@ -552,7 +553,7 @@ impl ObjectKind {
             Self::Direct3D => &[3,1,1,3,3,3,3,3,4],
             Self::Device => &[3,1,1,3,3,2,2,2,4,3,1,1,2,2,2,3,2,4,6,2,2,2,3,3,3,3,3,3,3,6,8,2,2],
             Self::Texture => &[3,1,1,3,3,2],
-            Self::Viewport => &[3,1,1,2,2,2,5,2,3,2,3,3,4,2,2,4,2,2],
+            Self::Viewport => &[3,1,1,2,2,2,5,3,2,3,2,3,4,2,2,4,2,2],
             Self::Material => &[3,1,1,2,2,3],
         }
     }
@@ -848,10 +849,10 @@ impl GuestAdapter {
                 io.write_u32(args[2],id)?;
                 Ok(0)
             }
-            7 | 8 if kind == ObjectKind::Viewport => {
-                if slot==7 && args[1]!=0 && self.registry.kind(args[1]).ok()!=Some(ObjectKind::Material) { return Ok(0x80070057); }
+            8 | 9 if kind == ObjectKind::Viewport => {
+                if slot==8 && args[1]!=0 && self.registry.kind(args[1]).ok()!=Some(ObjectKind::Material) { return Ok(0x80070057); }
                 if let ObjectPayload::Viewport { background,.. }=&mut self.registry.objects.get_mut(&id).unwrap().payload {
-                    if slot==7 { *background=args[1]; }
+                    if slot==8 { *background=args[1]; }
                     else {
                         if args[1]==0 || args[2]==0 { return Ok(0x80004003); }
                         io.write_u32(args[1],*background)?;
@@ -2304,4 +2305,15 @@ mod gpu_test {
         let (pixels,_) = render_states(&mut target,&[(&triangle,None,device.state)]).unwrap();
         assert_eq!(&pixels[center..center+4], &[0,0,255,64]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn retail_background_abi_and_disabled_specular() {
+    assert_eq!(ObjectKind::Viewport.stack_bytes(8),Some(8));
+    assert_eq!(ObjectKind::Viewport.stack_bytes(9),Some(12));
+    let mut device=DevicePrototype::default();
+    assert!(device.set_render_state(29,0).is_ok());
+    assert_eq!(device.get_render_state(29).unwrap(),0);
+    assert!(device.set_render_state(29,1).is_err());
 }
