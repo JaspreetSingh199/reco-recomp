@@ -519,6 +519,31 @@ mod bridge {
         match result {Ok(Ok(v))=>v,_=>std::process::abort()}
     }
     pub(crate) fn address()->u32{callback as *const () as u32}
+    pub(crate) unsafe fn run_with_teb(d:&mut NativeDispatch,entry:u32,stack_top:u32,teb:&super::teb::Teb)->Result<u32,String>{
+        if entry==0 || stack_top%16!=0 || stack_top<4096{return Err("invalid native entry or stack".into());}
+        ACTIVE.with(|active|{
+            if !active.get().is_null(){return Err("native dispatcher already active".into());}
+            active.set(d as *mut _);
+            let result:u32;
+            unsafe{std::arch::asm!(
+                "push fs",
+                "push ebx",
+                "mov ebx, esp",
+                "mov fs, cx",
+                "mov esp, edx",
+                "call eax",
+                "mov esp, ebx",
+                "pop ebx",
+                "pop fs",
+                inlateout("eax") entry=>result,
+                inlateout("edx") stack_top=>_,
+                inlateout("ecx") teb.selector() as u32=>_,
+                clobber_abi("C"),
+            );}
+            active.set(std::ptr::null_mut());
+            Ok(result)
+        })
+    }
     // Only trusted, synchronous guest code; no other threads or reentry.
     pub(crate) unsafe fn run(d:&mut NativeDispatch,entry:u32,stack_top:u32)->Result<u32,String>{
         if entry==0 || stack_top%16!=0 || stack_top<4096{return Err("invalid native entry or stack".into());}
@@ -667,5 +692,31 @@ fn native_memory_teb_peb_bridge(){
     );}
     assert_eq!(result,base);
     assert_eq!(d.memory.read_u32(teb.base+0x30).unwrap(),peb);
+    drop(teb);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_teb_provider_bridge(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let stack=d.memory.allocate(1024*1024).unwrap();
+    let teb=teb::Teb::new(&mut d.memory,stack,1024*1024).unwrap();
+    let base=0x00a00000u32;
+    let peb=teb.attach_peb(&mut d.memory,base).unwrap();
+    d.memory.write_u32(peb+0x100,41).unwrap();
+    // Read PEB through FS, pass a pointer into it to InterlockedIncrement.
+    let mut image=vec![0;8192];
+    image[..15].copy_from_slice(&[0x64,0xa1,0x30,0,0,0,0x05,0,1,0,0,0x50,0xff,0x15,0]);
+    image[14..18].copy_from_slice(&(base+4096).to_le_bytes());
+    image[18]=0xc3;
+    d.memory.map_image(base,&image,&[5,1]).unwrap();
+    let identity=ImportIdentity::new("kernel32.dll",ImportSymbol::Name("InterlockedIncrement".into()));
+    d.install(1,identity,bridge::address(),base+4096).unwrap();
+    assert_eq!(unsafe{bridge::run_with_teb(&mut d,base,stack+1024*1024,&teb)}.unwrap(),42);
+    assert_eq!(d.memory.read_u32(peb+0x100).unwrap(),42);
     drop(teb);
 }
