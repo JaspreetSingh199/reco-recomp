@@ -2565,3 +2565,6 @@ Verified 6/6 i686 native_memory tests. Added LiveMemory fixed-address image mapp
 
 
 Verified 7/7 native_memory i686 tests. Added native-map CLI (Linux i686 discovery-dispatch) loading local RN32 images into LiveMemory with exact file length, layout and executable entry validation, fixed mapping and cleanup. Retail execution disabled; validate three locally exported game/MFC/CRT images next. Preserve launcher, renderer and interpreter; x64 future only. Legitimate user-supplied installed game, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
+
+
+User verified native-map of all three actual images (00400000,5f400000,78000000), 369 direct bindings and 719 pending, execution disabled. Added loader-only aligned non-code IAT patch primitive with temporary RW and restored original page permissions; abort on restore failure. Synthetic regression pending. Not yet wired to import metadata or executable thunk arena. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
