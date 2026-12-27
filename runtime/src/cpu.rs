@@ -5600,9 +5600,13 @@ impl Cpu {
                             reg_field: (entry.modrm >> 3) & 7,
                             is_reg: false,
                             rm_reg: rm,
-                            offset: self.read_reg32(rm).wrapping_add(entry.displacement),
+                            offset: entry.displacement
+                                .wrapping_add(entry.base.map_or(0, |reg| self.read_reg32(reg)))
+                                .wrapping_add(entry.index.map_or(0, |reg| {
+                                    self.read_reg32(reg).wrapping_shl(u32::from(entry.scale))
+                                })),
                             consumed: entry.consumed,
-                            default_ss: rm == 5,
+                            default_ss: entry.default_ss,
                         });
                     }
                 }
@@ -5745,7 +5749,7 @@ impl Cpu {
             }
         }
         #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
-        if !address_override && matches!(mode, 1 | 2) && rm != 4
+        if !address_override && (matches!(mode, 1 | 2) || rm == 4 || rm == 5)
             && self.cr0 & (1 << 31) == 0
             && self.state.eflags & (1 << 17) == 0
             && self.cs.valid && self.cs.descriptor.present()
@@ -5755,13 +5759,31 @@ impl Cpu {
         {
             if let Some(stamp) = self.executable_page {
                 let consumed = cursor.wrapping_sub(start);
-                if mapped.stamped_code(stamp, start, consumed as usize).is_some() {
+                if let Some(bytes) = mapped.stamped_code(stamp, start, consumed as usize) {
+                    let (base, scaled_index, scale) = if rm == 4 {
+                        let sib = bytes[1];
+                        let base = sib & 7;
+                        let index = (sib >> 3) & 7;
+                        ((mode != 0 || base != 5).then_some(base),
+                         (index != 4).then_some(index), sib >> 6)
+                    } else {
+                        ((mode != 0 || rm != 5).then_some(rm), None, 0)
+                    };
+                    let displacement = offset
+                        .wrapping_sub(base.map_or(0, |reg| self.read_reg32(reg)))
+                        .wrapping_sub(scaled_index.map_or(0, |reg| {
+                            self.read_reg32(reg).wrapping_shl(u32::from(scale))
+                        }));
                     let index = ((start ^ (start >> 12)) as usize) & 1023;
                     let entry = CachedOperand {
                         start,
                         stamp,
                         modrm,
-                        displacement: offset.wrapping_sub(self.read_reg32(rm)),
+                        base,
+                        index: scaled_index,
+                        scale,
+                        default_ss,
+                        displacement,
                         consumed,
                     };
                     self.operand_cache.get_or_insert_with(|| Box::new([None; 1024]))[index] =
@@ -5885,6 +5907,10 @@ struct CachedOperand {
     start: u32,
     stamp: crate::image::CodeStamp,
     modrm: u8,
+    base: Option<u8>,
+    index: Option<u8>,
+    scale: u8,
+    default_ss: bool,
     displacement: u32,
     consumed: u32,
 }
@@ -17934,6 +17960,35 @@ mod tests {
         let third = cpu.decode_modrm(&mut mapped, start, false).unwrap();
         assert_eq!(third.offset, 0x2008);
         assert!(third.default_ss);
+    }
+
+    #[cfg(all(feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn modrm_cached_sib_matches_uncached_addressing() {
+        for bytes in [
+            &[0x44, 0x8d, 0xfc][..], // EBP + ECX*4 - 4
+            &[0x04, 0x8d, 0x10, 0, 0, 0][..], // ECX*4 + disp32
+            &[0x04, 0x24][..], // ESP, no index
+            &[0x05, 0x10, 0, 0, 0][..], // disp32 only
+        ] {
+            let mut mapped = image(bytes);
+            let start = mapped.entrypoint_va;
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            assert!(cpu.code_stamp(&mut mapped, start).is_some());
+            cpu.decode_modrm(&mut mapped, start, false).unwrap();
+            assert!(cpu.operand_cache.is_some());
+            cpu.state.ebp = 0xffff_fffc;
+            cpu.state.ecx = 7;
+            cpu.state.esp = 0x1234;
+            let cached = cpu.decode_modrm(&mut mapped, start, false).unwrap();
+            cpu.operand_cache = None;
+            cpu.executable_page = None;
+            let reference = cpu.decode_modrm(&mut mapped, start, false).unwrap();
+            assert_eq!(cached.offset, reference.offset);
+            assert_eq!(cached.default_ss, reference.default_ss);
+            assert_eq!(cached.consumed, reference.consumed);
+            assert_eq!(cached.reg_field, reference.reg_field);
+        }
     }
 
     #[test]
