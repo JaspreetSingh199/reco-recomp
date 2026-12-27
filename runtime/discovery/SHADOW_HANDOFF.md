@@ -1812,3 +1812,20 @@ tank, HUD and roadway with the pale band absent. Temporary probes
 were removed. Local evidence is under `/tmp/recoil-perf` and
 `interactive-perf-summary.log` and `interactive-perf-frame.png` in
 the compositor evidence directory.
+
+## Executable fetch after a39cd02
+
+The single-byte executable fetch checks the current section and reads the
+current backing byte directly. All error cases use the existing slow path.
+This retains dynamic writes and section permission checks. No decode cache
+was added because invalidation and permission semantics require further work.
+
+The same 12-frame interactive Mission 1 replay measured 0.881 FPS,
+1,135.5 ms/frame and 9.567 million guest instructions/sec, compared with
+0.751 FPS, 1,331.8 ms/frame and 8.159 million instructions/sec at a39cd02.
+Conversion took 1,283 ms, SDL presentation 650 ms, and guest execution
+11,654 ms over the instrumented measurement window. Idle waits were zero.
+All 189 targeted CPU, paging, x87, DirectDraw and input tests passed.
+The replay reached the gameplay frame boundary. It did not separately
+instrument collision contacts, so the collision fix is not reverified by
+this measurement. Raw local evidence is in `/tmp/recoil-perf/next.log`.

@@ -293,6 +293,20 @@ impl MappedImage {
                 return self.modules[index].read_executable_va(address, length);
             }
         }
+        // Fetches are overwhelmingly one byte. Check the current section and
+        // backing bytes directly so writes to executable memory remain visible.
+        if length == 1 {
+            if let Some(offset) = address.checked_sub(self.preferred_base).map(|v| v as usize) {
+                if let Some(byte) = self.bytes.get(offset) {
+                    if self.sections.iter().find(|section| {
+                        let start = section.rva as usize;
+                        start <= offset && offset - start < section.mapped_size as usize
+                    }).is_some_and(|section| section.executable) {
+                        return Ok(std::slice::from_ref(byte));
+                    }
+                }
+            }
+        }
         let range = self.checked_range(address, length)?;
         let section = self.section_for_range(&range).ok_or_else(|| {
             format!("instruction fetch at {address:#010x} is not contained in one mapped section")

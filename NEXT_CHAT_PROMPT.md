@@ -2749,3 +2749,10 @@ Mean frame time fell from 3,636 to 1,332 ms. Both runs executed about
 10.87 million instructions per frame. The 30 FPS target remains unmet.
 Guest execution and executable-memory checks still dominate. The
 optimized capture shows normal terrain in the former pale band area.
+
+## Executable fetch after a39cd02
+
+A single-byte executable-section fast path improved the same 12-frame
+Mission 1 benchmark from 0.751 to 0.881 FPS (1,332 to 1,136 ms per
+frame). It reads live backing bytes and checks current section permissions.
+The 30 FPS target remains unmet. See the final shadow handoff for limits.
