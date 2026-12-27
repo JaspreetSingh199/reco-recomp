@@ -2146,3 +2146,8 @@ Commit `b4ccf2f128295106704b537d0273097a29ef6dea` registers feature-gated D3D2 C
 ## Opt-in live D3D2 integration — 2026-12-27
 
 Source commits e4ccfbe (root/texture caches and pins), dd7fb36 (DirectDraw QI opt-in via RECOIL_D3D2 with d3d2-gpu-test), d49dc57 (shared discovery test types), e36206d (HAL CreateDevice), 5a8b2f4 (single HAL and RGB565 enumeration callbacks), cad67dc (provider ABI regression). All uncompiled and untested at user request. Software default retained. This is an experimental live route, not verified retail hardware activation: registry selection HWAPI/TextureMemory_HW, CPU provider address reachability, callback descriptor offsets/caps, COM canonical IUnknown and owner retention, callback allocation retirement and failure rollback need validation/repair. No claim that retail selects HAL or renders correctly. No retail assets or ownership bypass; require legitimately acquired user installation and respect licensing. Never touch main; every commit ends [skip ci].
+
+
+## Hardware first-run repair — 2026-12-27
+
+Local GPU-feature build and 700 tests passed. Launcher strips RECOIL_* and builds interactive only; direct GPU-enabled binary with RECOIL_D3D2=1 reached retail D3D2 QI then video initialization failed, followed by invalid guest EIP 0x000d90de. Commit 2aa7da01 relocates D3D2 providers from TEB overlap to 0x7ffe_1100–0x7ffe_14ff, moves dynamic traps to 0x7ffe_1500 for prototype builds, adds range assertions and QI/method traces. Repair not yet compiled or replayed. Rebuild with d3d2-gpu-test,interactive and rerun direct launch with RECOIL_DDRAW_TRACE=1. Enumeration acceptance, callback results, GPU rendering and software parity remain unverified. Preserve user-supplied legitimate installation and software default.
