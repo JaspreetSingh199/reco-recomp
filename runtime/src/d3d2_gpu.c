@@ -67,7 +67,7 @@ struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error,
         snprintf(error,error_size,"EGL context creation failed (%#x)",eglGetError()); goto done;
     }
     const char *vs = "attribute vec4 p; attribute vec4 color; attribute vec2 uv; attribute float fog_factor; varying mediump float fog_amount; varying mediump vec2 texcoord; varying mediump vec4 c; uniform vec2 size;"
-                     "void main(){ float w=1.0/p.w; gl_Position=vec4((p.x*2.0/size.x-1.0)*w,"
+                     "void main(){ gl_PointSize=1.0; float w=1.0/p.w; gl_Position=vec4((p.x*2.0/size.x-1.0)*w,"
                      "(1.0-p.y*2.0/size.y)*w,(p.z*2.0-1.0)*w,w); c=color; texcoord=uv; fog_amount=fog_factor; }";
     const char *fs = "precision mediump float; varying mediump vec4 c; varying mediump vec2 texcoord; varying mediump float fog_amount;"
         "uniform sampler2D tex; uniform bool textured; uniform int texture_blend; uniform bool color_key; uniform bool alpha_test; uniform int alpha_func;"
