@@ -571,8 +571,42 @@ impl HeapMove {
     }
 }
 
+struct HeapMoves {
+    moves: Vec<HeapMove>,
+}
+
+impl HeapMoves {
+    fn recognize(bytes: &[u8], start: u32) -> Option<Self> {
+        let mut moves = Vec::new();
+        let mut address = start;
+        while moves.len() < MAX_INSTRUCTIONS && address != MISSION_UPDATE {
+            let offset = (address - start) as usize;
+            let Some(op) = HeapMove::recognize(bytes.get(offset..)?, address) else {
+                break;
+            };
+            address = op.end;
+            moves.push(op);
+            if (address - start) as usize >= bytes.len() {
+                break;
+            }
+        }
+        if moves.is_empty() { None } else { Some(Self { moves }) }
+    }
+
+    fn run(&self, cpu: &mut Cpu, budget: usize) -> usize {
+        let mut count = 0;
+        for op in self.moves.iter().take(budget) {
+            if op.run(cpu, budget - count) == 0 {
+                break;
+            }
+            count += 1;
+        }
+        count
+    }
+}
+
 enum Translation {
-    HeapMove(HeapMove),
+    HeapMove(HeapMoves),
     Native(Compiled),
     KeyedWords(KeyedWords),
 }
@@ -845,7 +879,7 @@ impl Cache {
                         KeyedWords::recognize(bytes, address)
                             .map(Translation::KeyedWords)
                             .or_else(|| Compiled::compile(bytes, address).map(Translation::Native))
-                            .or_else(|| HeapMove::recognize(bytes, address).map(Translation::HeapMove))
+                            .or_else(|| HeapMoves::recognize(bytes, address).map(Translation::HeapMove))
                     });
             }
         }
@@ -1189,6 +1223,31 @@ fn native_cache_tracks_guest_writes_and_scheduler_budget() {
     assert_eq!(cache.step(&mut cpu, &mut mapped, 3), 0);
     interpret(&mut cpu, &mut mapped, 1);
     assert_eq!(cpu.state.eax, 7);
+}
+
+#[test]
+fn heap_move_batch_preserves_partial_exit() {
+    // MOV EAX,[EBX]; MOV EDX,[EAX] -- second address depends on first.
+    let code = [0x8b, 0x03, 0x8b, 0x10];
+    let mapped = image(&code);
+    let start = mapped.entrypoint_va;
+    let block = HeapMoves::recognize(&code, start).unwrap();
+    let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+    cpu.memory.allocate(128).unwrap();
+    cpu.state.ebx = cpu.memory.heap_base;
+    cpu.memory.write_u32(cpu.state.ebx, 0).unwrap();
+    assert_eq!(block.run(&mut cpu, 2), 1);
+    assert_eq!(cpu.state.eax, 0);
+    assert_eq!(cpu.state.eip, start + 2);
+    cpu.state.eip = start;
+    cpu.memory.write_u32(cpu.state.ebx, cpu.state.ebx + 4).unwrap();
+    cpu.memory.write_u32(cpu.state.ebx + 4, 123).unwrap();
+    assert_eq!(block.run(&mut cpu, 1), 1);
+    assert_eq!(cpu.state.eip, start + 2);
+    cpu.state.eip = start;
+    assert_eq!(block.run(&mut cpu, 2), 2);
+    assert_eq!(cpu.state.edx, 123);
+    assert_eq!(cpu.state.eip, start + 4);
 }
 
 #[test]
