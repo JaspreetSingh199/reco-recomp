@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 struct gpu_vertex { float x, y, z, rhw; uint8_t r, g, b, a; };
 
@@ -20,14 +21,32 @@ static GLuint shader(GLenum type, const char *source) {
 
 struct gpu_draw { const struct gpu_vertex *vertices; size_t count; const uint16_t *indices; size_t index_count; int topology; };
 
-/* Offscreen scene validation only. No guest capabilities or COM methods use this. */
-int recoil_d3d2_draw_scene(const struct gpu_draw *draws, size_t draw_count, int depth,
-                     int width, int height, uint8_t *rgba, char *error, size_t error_size) {
+/* A single owner per thread/display is required by this prototype. */
+struct gpu_target {
+    EGLDisplay display;
+    EGLContext context;
+    EGLSurface surface;
+    GLuint program;
+    int width, height;
+};
+static void destroy_target(struct gpu_target *t) {
+    if (!t) return;
+    if (t->context != EGL_NO_CONTEXT) {
+        eglMakeCurrent(t->display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
+        eglDestroyContext(t->display,t->context);
+    }
+    if (t->surface != EGL_NO_SURFACE) eglDestroySurface(t->display,t->surface);
+    if (t->display != EGL_NO_DISPLAY) eglTerminate(t->display);
+    free(t);
+}
+void recoil_d3d2_target_destroy(struct gpu_target *t) { destroy_target(t); }
+struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error, size_t error_size) {
+    struct gpu_target *t = calloc(1,sizeof(*t));
+    if (!t) { snprintf(error,error_size,"target allocation failed"); return NULL; }
     EGLDisplay display = EGL_NO_DISPLAY;
     EGLContext context = EGL_NO_CONTEXT;
     EGLSurface surface = EGL_NO_SURFACE;
     GLuint vertex_shader = 0, fragment_shader = 0, program = 0;
-    int ok = 0;
     EGLint n = 0;
     const EGLint config_attrs[] = {EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,
         EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_DEPTH_SIZE,16,EGL_NONE};
@@ -56,6 +75,22 @@ int recoil_d3d2_draw_scene(const struct gpu_draw *draws, size_t draw_count, int 
     glBindAttribLocation(program,0,"p"); glBindAttribLocation(program,1,"color"); glLinkProgram(program);
     GLint linked=0; glGetProgramiv(program,GL_LINK_STATUS,&linked);
     if (!linked) { snprintf(error,error_size,"shader linking failed"); goto done; }
+    glDeleteShader(vertex_shader); glDeleteShader(fragment_shader);
+    t->display=display; t->context=context; t->surface=surface; t->program=program;
+    t->width=width; t->height=height;
+    return t;
+done:
+    t->display=display; t->context=context; t->surface=surface;
+    destroy_target(t);
+    return NULL;
+}
+int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, size_t draw_count, int depth,
+                            uint8_t *rgba, char *error, size_t error_size) {
+    if (!eglMakeCurrent(t->display,t->surface,t->surface,t->context)) {
+        snprintf(error,error_size,"EGL make current failed (%#x)",eglGetError()); return 0;
+    }
+    int width=t->width, height=t->height;
+    GLuint program=t->program;
     glUseProgram(program); glUniform2f(glGetUniformLocation(program,"size"),(float)width,(float)height);
     glViewport(0,0,width,height); if (depth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST); glDepthFunc(GL_LESS); glDepthMask(GL_TRUE); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
     glClearColor(0,0,0,1); glClearDepthf(1.0f); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -72,18 +107,7 @@ int recoil_d3d2_draw_scene(const struct gpu_draw *draws, size_t draw_count, int 
     }
     glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
     GLenum gl_error=glGetError();
-    if (gl_error != GL_NO_ERROR) { snprintf(error,error_size,"OpenGL draw/readback failed (%#x)",gl_error); goto done; }
+    if (gl_error != GL_NO_ERROR) { snprintf(error,error_size,"OpenGL draw/readback failed (%#x)",gl_error); return 0; }
     snprintf(error,error_size,"%s",glGetString(GL_RENDERER));
-    ok = 1;
-done:
-    if (context != EGL_NO_CONTEXT) {
-        if (program) glDeleteProgram(program);
-        if (vertex_shader) glDeleteShader(vertex_shader);
-        if (fragment_shader) glDeleteShader(fragment_shader);
-        eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
-        eglDestroyContext(display,context);
-    }
-    if (surface != EGL_NO_SURFACE) eglDestroySurface(display,surface);
-    if (display != EGL_NO_DISPLAY) eglTerminate(display);
-    return ok;
+    return 1;
 }

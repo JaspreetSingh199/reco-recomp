@@ -296,12 +296,13 @@ mod gpu_test {
     }
 
     extern "C" {
-        fn recoil_d3d2_draw_scene(
+        fn recoil_d3d2_target_create(width: i32, height: i32, error: *mut c_char, error_size: usize) -> *mut std::ffi::c_void;
+        fn recoil_d3d2_target_destroy(target: *mut std::ffi::c_void);
+        fn recoil_d3d2_target_draw(
+            target: *mut std::ffi::c_void,
             draws: *const Draw,
             draw_count: usize,
             depth: i32,
-            width: i32,
-            height: i32,
             rgba: *mut u8,
             error: *mut c_char,
             error_size: usize,
@@ -312,11 +313,35 @@ mod gpu_test {
         draw_scene(&[draw], width, height, false)
     }
 
+    // EGL ownership is thread-affine; serialize prototype targets because
+    // eglTerminate affects the shared display.
+    static TARGET_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct Target {
+        raw: std::ptr::NonNull<std::ffi::c_void>,
+        width: u32,
+        height: u32,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+    impl Drop for Target {
+        fn drop(&mut self) { unsafe { recoil_d3d2_target_destroy(self.raw.as_ptr()) } }
+    }
+    impl Target {
+        fn new(width: u32, height: u32) -> Result<Self, String> {
+            if width == 0 || height == 0 || width > 4096 || height > 4096 { return Err("invalid test target dimensions".into()); }
+            let guard = TARGET_LOCK.lock().map_err(|_| "GPU target lock poisoned")?;
+            let mut error = [0i8; 256];
+            let raw = unsafe { recoil_d3d2_target_create(width as i32, height as i32, error.as_mut_ptr(), error.len()) };
+            let raw = std::ptr::NonNull::new(raw).ok_or_else(|| unsafe { CStr::from_ptr(error.as_ptr()) }.to_string_lossy().into_owned())?;
+            Ok(Self { raw, width, height, _guard: guard })
+        }
+    }
     // One context, clear and readback per synthetic scene, not per primitive.
     pub fn draw_scene(draws: &[&TriangleDraw], width: u32, height: u32, depth: bool) -> Result<(Vec<u8>, String), String> {
-        if width == 0 || height == 0 || width > 4096 || height > 4096 {
-            return Err("invalid test target dimensions".into());
-        }
+        let mut target = Target::new(width, height)?;
+        render(&mut target, draws, depth)
+    }
+    fn render(target: &mut Target, draws: &[&TriangleDraw], depth: bool) -> Result<(Vec<u8>, String), String> {
+        let (width, height) = (target.width, target.height);
         let mut storage = Vec::with_capacity(draws.len());
         let mut commands = Vec::with_capacity(draws.len());
         for draw in draws {
@@ -367,12 +392,11 @@ mod gpu_test {
         let mut pixels = vec![0; width as usize * height as usize * 4];
         let mut error = [0i8; 256];
         let result = unsafe {
-            recoil_d3d2_draw_scene(
+            recoil_d3d2_target_draw(
+                target.raw.as_ptr(),
                 commands.as_ptr(),
                 commands.len(),
                 i32::from(depth),
-                width as i32,
-                height as i32,
                 pixels.as_mut_ptr(),
                 error.as_mut_ptr(),
                 error.len(),
@@ -424,11 +448,12 @@ mod gpu_test {
         };
         let near = triangle(0.2, 0xffff0000);
         let far = triangle(0.8, 0xff0000ff);
+        let mut target = Target::new(64, 64).unwrap();
         for draws in [[&near, &far], [&far, &near]] {
-            let (pixels, _) = draw_scene(&draws, 64, 64, true).unwrap();
+            let (pixels, _) = render(&mut target, &draws, true).unwrap();
             assert_eq!(&pixels[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4], &[255, 0, 0, 255]);
         }
-        let (pixels, _) = draw_scene(&[&near, &far], 64, 64, false).unwrap();
+        let (pixels, _) = render(&mut target, &[&near, &far], false).unwrap();
         assert_eq!(&pixels[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4], &[0, 0, 255, 255]);
     }
 }
