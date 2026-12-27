@@ -1192,6 +1192,33 @@ fn native_cache_tracks_guest_writes_and_scheduler_budget() {
 }
 
 #[test]
+fn heap_move_matches_interpreter_and_rejects_unbacked_address() {
+    let code = [0x89, 0x44, 0x8b, 0x04, 0x8b, 0x54, 0x8b, 0x04];
+    let mut mapped = image(&code);
+    let start = mapped.entrypoint_va;
+    let store = HeapMove::recognize(&code, start).unwrap();
+    let load = HeapMove::recognize(&code[4..], start + 4).unwrap();
+    let mut reference = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+    let mut native = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+    for cpu in [&mut reference, &mut native] {
+        cpu.memory.allocate(128).unwrap();
+        cpu.state.ebx = cpu.memory.heap_base;
+        cpu.state.ecx = 3;
+        cpu.state.eax = 0x1234abcd;
+    }
+    assert_eq!(store.run(&mut native, 1), 1);
+    assert_eq!(load.run(&mut native, 1), 1);
+    interpret(&mut reference, &mut mapped, 2);
+    assert_eq!(native.state, reference.state);
+    assert_eq!(native.memory.heap, reference.memory.heap);
+    native.state.ebx = 0;
+    native.state.eip = start;
+    let before = native.state;
+    assert_eq!(store.run(&mut native, 1), 0);
+    assert_eq!(native.state, before);
+}
+
+#[test]
 fn native_cache_chain_respects_budget_and_live_code() {
     let mut mapped = image(&[0x40, 0x43, 0x75, 0xfc]);
     mapped.sections[0].writable = true;
