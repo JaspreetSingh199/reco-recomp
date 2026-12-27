@@ -2653,3 +2653,6 @@ Native x86 0dd5e9c validated 30/30 serial native tests, i686 build, FS synthetic
 
 
 7e36b5d validated 30/30 serial native tests, LCMapString regression, i686 build. MFC progressed past CMemoryException to USER32 RegisterWindowMessageA IAT 5f4cf518, caller 5f407b5d. 4d5f5e4 enables five USER32 bootstrap providers and native regression; 9c1a1f6 registers USER32 in live loader (previously kernel32 only). Expect 31 native tests; rerun guarded traced MFC probe. Cursor/icon handles synthetic, metrics fixed, no real window creation, remaining USER32 imports not audited exhaustively, MFC attach incomplete, full SEH pending. Preserve launcher, never main, [skip ci], legitimate user-supplied game only, no redistribution.
+
+
+b50a57a validated 31/31 native tests and i686 build; MFC registered messages and queried metrics, next trap USER32 GetDC(NULL), IAT 5f4cf6e0 caller 5f407eb1. 22116d9 enables GetDC/ReleaseDC/GetSysColor/GetSysColorBrush/GetDeviceCaps/GetSystemPaletteEntries and screen DC regression; ec15a25 registers GDI32 in live loader. Expect 32 serial native tests and fresh traced probe. Existing synthetic caps/colors/palette, permissive ReleaseDC, no real host display; MFC attach and full SEH pending. Preserve launcher, no main, [skip ci], legitimate user-supplied files only, no redistribution.
