@@ -2544,3 +2544,6 @@ Provider audit verified 257 unique/394 slots registered, 306 unique/325 slots mi
 
 
 Verified RECOIL_NATIVE_THUNK_OK and cargo check discovery-dispatch (50 warnings). Added native_memory.rs checked GuestIo staging adapter with owned byte regions and permission/bounds regression. This is NOT live native memory; allocation deliberately fails closed. Next replace staging backing with validated live mappings and connect provider invocation, callbacks and allocator. Preserve launcher, renderer and interpreter fallback. Legitimate user-supplied installed game only, no retail redistribution, respect upstream licensing. Local test pending. Main untouched, skip CI.
+
+
+Staging native_memory regression passed (1/1). Added Linux i686 LiveMemory GuestIo owning RW mmap allocations, checked logical bounds, exact pointer identity, alignment <=4096, free/drop and native pointer roundtrip test. No arbitrary mapping registration, PE/stack/TEB access or provider invocation yet. Requires i686 Rust target for validation. Preserve custom launcher and existing renderer/interpreter. Preservation only; legitimate user-supplied installed game, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
