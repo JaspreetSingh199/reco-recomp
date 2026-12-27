@@ -282,6 +282,7 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     }
     let (mut direct,mut provider,mut pending)=(0u32,0u32,0u32);
     let mut seen=std::collections::BTreeSet::new();
+    let mut missing_modules=std::collections::BTreeMap::<String,u32>::new();
     for (name,data) in &sources{
         let pe=Pe::parse(data)?;
         let image=MappedImage::from_pe(&pe)?;
@@ -308,13 +309,15 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
                     println!("NATIVE_LIVE_PROVIDER image={name} slot={slot:08x} thunk={thunk:08x}");
                     provider+=1;
                 }else{
-                    // Explicitly clear unresolved entries, never leave original lookup RVAs callable.
-                    d.memory.clear_iat(slot)?;
+                    let trap=d.install_missing(slot)?;
+                    *missing_modules.entry(dll.name.to_ascii_lowercase()).or_default()+=1;
+                    println!("NATIVE_MISSING image={name} dll={} symbol={symbol:?} slot={slot:08x} trap={trap:08x}",dll.name);
                     pending+=1;
                 }
             }
         }
     }
+    for (dll,count) in missing_modules{println!("NATIVE_MISSING_MODULE dll={dll} slots={count}");}
     let main_bytes=std::fs::read(&paths[0]).map_err(|e|e.to_string())?;
     let main_pe=Pe::parse(&main_bytes)?;
     d.prepare_process(main_pe.image_base,&paths[0])?;
