@@ -474,6 +474,7 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelGlobalLock
             | crate::dispatch::InternalProvider::KernelGlobalUnlock
             | crate::dispatch::InternalProvider::KernelGlobalSize
+            | crate::dispatch::InternalProvider::KernelGlobalHandle
             | crate::dispatch::InternalProvider::KernelGlobalReAlloc
         ))
     }
@@ -543,6 +544,11 @@ impl NativeDispatch {
             if result==0{self.crt.last_error=127;}
             println!("NATIVE_GET_PROC module={module:08x} name={key:?} result={result:08x}");
             Ok(ProviderReturn::U32(result))
+        }else if r.implementation==crate::dispatch::InternalProvider::KernelGlobalHandle{
+            let p=frame.arguments[0];
+            let h=self.global_blocks.iter().find_map(|(&h,&(base,_,_,_))|if p==base{Some(h)}else{None}).unwrap_or(0);
+            if h==0{self.crt.last_error=6;}
+            Ok(ProviderReturn::U32(h))
         }else if matches!(r.implementation,crate::dispatch::InternalProvider::KernelGlobalAlloc | crate::dispatch::InternalProvider::KernelGlobalFree | crate::dispatch::InternalProvider::KernelGlobalLock | crate::dispatch::InternalProvider::KernelGlobalUnlock | crate::dispatch::InternalProvider::KernelGlobalSize | crate::dispatch::InternalProvider::KernelGlobalReAlloc){
             use crate::dispatch::InternalProvider::*;
             let op=r.implementation.clone();
@@ -1414,7 +1420,7 @@ fn native_memory_global_batch(){
     let mut d=NativeDispatch::new(registry);
     let f=d.memory.allocate(16).unwrap();
     d.memory.write_u32(f,1).unwrap();
-    for (i,name) in ["GlobalAlloc","GlobalFree","GlobalLock","GlobalUnlock","GlobalSize","GlobalReAlloc"].into_iter().enumerate(){
+    for (i,name) in ["GlobalAlloc","GlobalFree","GlobalLock","GlobalUnlock","GlobalSize","GlobalReAlloc","GlobalHandle"].into_iter().enumerate(){
         d.bind(i as u32+1,ImportIdentity::new("kernel32.dll",ImportSymbol::Name(name.into())),1).unwrap();
     }
     fn call(d:&mut NativeDispatch,f:u32,id:u32,args:&[u32])->u32{
@@ -1425,6 +1431,9 @@ fn native_memory_global_batch(){
     assert_ne!(h,0);
     let p=call(&mut d,f,3,&[h]);
     assert_ne!(p,h);
+    assert_eq!(call(&mut d,f,7,&[p]),h);
+    assert_eq!(call(&mut d,f,7,&[0]),0);
+    assert_eq!(d.crt.last_error,6);
     assert_eq!(d.memory.read_bytes(p,16).unwrap(),vec![0;16]);
     d.memory.write_u32(p,42).unwrap();
     assert_eq!(call(&mut d,f,3,&[h]),p);
@@ -1441,5 +1450,6 @@ fn native_memory_global_batch(){
     let fixed=call(&mut d,f,1,&[0x40,8]);
     assert_ne!(fixed,0);
     assert_eq!(call(&mut d,f,3,&[fixed]),fixed);
+    assert_eq!(call(&mut d,f,7,&[fixed]),fixed);
     assert_eq!(call(&mut d,f,2,&[fixed]),0);
 }
