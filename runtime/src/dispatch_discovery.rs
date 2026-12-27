@@ -2596,6 +2596,8 @@ const DDBLT_COLORFILL: u32 = 0x0000_0400;
 const DDBLT_KEYSRC: u32 = 0x0000_8000;
 const DDERR_NOCOLORKEY: u32 = 0x8876_00d7;
 const DDBLT_WAIT: u32 = 0x0100_0000;
+const DDBLT_DEPTHFILL: u32 = 0x0200_0000;
+const DDSCAPS_ZBUFFER: u32 = 0x0002_0000;
 const DDBLT_DONOTWAIT: u32 = 0x0800_0000;
 
 const DDBLTFAST_SRCCOLORKEY: u32 = 0x0000_0001;
@@ -11039,6 +11041,7 @@ impl GuestCallRegistry {
                             | DDBLT_DONOTWAIT
                             | DDBLT_ASYNC
                             | DDBLT_COLORFILL
+                            | DDBLT_DEPTHFILL
                             | DDBLT_KEYSRC;
                         if flags & !allowed_flags != 0 {
                             return Err(DispatchError::GuestIo(format!(
@@ -11051,6 +11054,16 @@ impl GuestCallRegistry {
                             &dest,
                         );
                         if dest_rect.2 <= dest_rect.0 || dest_rect.3 <= dest_rect.1 {
+                            return Ok(ProviderReturn::U32(DD_OK));
+                        }
+                        if flags & DDBLT_DEPTHFILL != 0 {
+                            if fx_pointer == 0 || src_handle != 0 || flags & (DDBLT_COLORFILL | DDBLT_KEYSRC) != 0 || dest.caps & DDSCAPS_ZBUFFER == 0 {
+                                return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                            }
+                            let size=io.read_u32(fx_pointer).map_err(DispatchError::GuestIo)?;
+                            if size < 84 { return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS)); }
+                            let depth=io.read_u32(fx_pointer+80).map_err(DispatchError::GuestIo)?;
+                            ddraw_fill_rect(io,&dest,dest_rect,depth)?;
                             return Ok(ProviderReturn::U32(DD_OK));
                         }
                         if flags & DDBLT_COLORFILL != 0 {
