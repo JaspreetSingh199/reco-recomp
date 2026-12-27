@@ -693,6 +693,7 @@ pub struct CrtState {
     pub window_menu: BTreeMap<u32, u32>,
     pub window_text: BTreeMap<u32, String>,
     pub window_rect: BTreeMap<u32, (i32, i32, i32, i32)>,
+    pub screensaver_active: bool,
     pub window_parent: BTreeMap<u32, u32>,
     pub window_id: BTreeMap<u32, u32>,
     pub window_style: BTreeMap<u32, u32>,
@@ -842,6 +843,7 @@ impl Default for CrtState {
             window_menu: BTreeMap::new(),
             window_text: BTreeMap::new(),
             window_rect: BTreeMap::new(),
+            screensaver_active: true,
             window_parent: BTreeMap::new(),
             window_id: BTreeMap::new(),
             window_style: BTreeMap::new(),
@@ -10183,6 +10185,18 @@ impl GuestCallRegistry {
                 let action = frame.arguments[0];
                 let output = frame.arguments[2];
                 match action {
+                    0x10 => {
+                        // SPI_GETSCREENSAVEACTIVE: guest-local BOOL.
+                        if output == 0 { return Ok(ProviderReturn::U32(0)); }
+                        io.write_u32(output,u32::from(crt.screensaver_active)).map_err(DispatchError::GuestIo)?;
+                        Ok(ProviderReturn::U32(1))
+                    }
+                    0x11 | 0x61 => {
+                        // 0x11 is SETSCREENSAVEACTIVE; 0x61 is SETSCREENSAVERRUNNING.
+                        // Running state is separate from the enabled preference.
+                        if action==0x11 { crt.screensaver_active=frame.arguments[1]!=0; }
+                        Ok(ProviderReturn::U32(1))
+                    }
                     0x30 => {
                         // SPI_GETWORKAREA writes a RECT in guest memory.
                         if output == 0 {
