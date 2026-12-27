@@ -11123,6 +11123,9 @@ impl GuestCallRegistry {
                         {
                             eprintln!("HUD_BLT return={:#x} src={src_handle:#x} src_pixels={:#x} src_pitch={} dest={base:#x} dest_pixels={:#x} dest_pitch={} flags={flags:#x} key={source_key:x?} src_rect={src_rect:?} dest_rect={dest_rect:?}", frame.return_address, src.pixels, src.pitch, dest.pixels, dest.pitch);
                         }
+                        if base == crt.ddraw.primary && std::env::var_os("RECOIL_COMPOSITION_TRACE").is_some() {
+                            eprintln!("PRIMARY_COPY method=Blt src={src_handle:#010x} dst={base:#010x} src_rect={src_rect:?} dst_rect={dest_rect:?} caller={:#010x}",frame.return_address);
+                        }
                         ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect, source_key)?;
                         Ok(ProviderReturn::U32(DD_OK))
                     }
@@ -11172,6 +11175,9 @@ impl GuestCallRegistry {
                         if dest_rect.1 > y {
                             src_rect.1 += dest_rect.1 - y;
                         }
+                        if base == crt.ddraw.primary && std::env::var_os("RECOIL_COMPOSITION_TRACE").is_some() {
+                            eprintln!("PRIMARY_COPY method=BltFast src={src_handle:#010x} dst={base:#010x} src_rect={src_rect:?} dst_rect={dest_rect:?} caller={:#010x}",frame.return_address);
+                        }
                         ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect, None)?;
                         Ok(ProviderReturn::U32(DD_OK))
                     }
@@ -11199,6 +11205,9 @@ impl GuestCallRegistry {
                         };
                         let dest_rect = (0, 0, dest.width as i32, dest.height as i32);
                         let src_rect = (0, 0, source.width as i32, source.height as i32);
+                        if base == crt.ddraw.primary && std::env::var_os("RECOIL_COMPOSITION_TRACE").is_some() {
+                            eprintln!("PRIMARY_COPY method=Flip src={source_handle:#010x} dst={base:#010x} src_rect={src_rect:?} dst_rect={dest_rect:?} caller={:#010x}",frame.return_address);
+                        }
                         ddraw_copy_rect(io, &dest, dest_rect, &source, src_rect, None)?;
                         Ok(ProviderReturn::U32(DD_OK))
                     }
