@@ -2106,3 +2106,8 @@ Fixed packed surface helper type resolution by importing DdrawSurface from crate
 ## Detached COM allocation retirement after 9424d06
 
 Track owned guest object/vtable allocation pairs by logical ID. Prune removes stale pointer identities and retires allocations for all destroyed objects, including cascading parent/viewport releases and failed output publication. Best-effort free failures counted, never retried blindly; no false HRESULT after logical release. Added cascade and failed-free/no-double-free fixture using existing Memory stub. Successful allocator free and address reuse need integration tests; direct external registry mutation requires explicit prune. This does not retain underlying DirectDraw surfaces or provide canonical cross-interface identity. No CPU routing, hardware enumeration or retail assets added. Compilation remains pending; validate accumulated changes before activation.
+
+
+## Legacy statistics wire output after 33c3970
+
+Verified D3DSTATS layout in Wine include/d3dtypes.h: six DWORDs, 24 bytes, size/triangles/lines/points/spans/vertices. Added saturating legacy encoder and detached GetStats slot 5 with null and size validation, one guest write, and wire fixture. Counts are completed submitted triangles and vertices, not measured native post-clipping statistics; unsupported primitive counters remain zero. No claim of native reset semantics. User requested implementation here and small Codex validation/repair batches: first compile d3d2-prototype without GPU, then GPU feature and fixtures, then combined interactive build, then retail integration. Preserve user-owned installed media requirement and upstream licensing. No retail assets, hardware enumeration or CPU routing added. Compilation pending.

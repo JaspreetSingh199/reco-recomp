@@ -121,6 +121,17 @@ pub struct SubmissionStats {
     pub triangles:u64,
 }
 impl SubmissionStats {
+    /// Legacy six-DWORD D3DSTATS wire layout. These are completed
+    /// submission counts, not measured post-clipping raster statistics.
+    pub fn encode_legacy(self)->[u8;24] {
+        let narrow=|n:u64| n.min(u64::from(u32::MAX)) as u32;
+        let words=[24,narrow(self.triangles),0,0,0,narrow(self.vertices)];
+        let mut bytes=[0;24];
+        for (dst,word) in bytes.chunks_exact_mut(4).zip(words) {
+            dst.copy_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    }
     fn record(&mut self,scene:&[SceneDraw]) {
         self.scenes=self.scenes.saturating_add(1);
         for item in scene {
@@ -740,6 +751,13 @@ impl GuestAdapter {
                 self.prune(io);
                 Ok(0)
             }
+            5 if kind == ObjectKind::Device => {
+                if args[1]==0 { return Ok(AdapterRejection::NullPointer.hresult()); }
+                if io.read_u32(args[1])?!=24 { return Ok(AdapterRejection::InvalidArgument.hresult()); }
+                let stats=self.registry.device_mut(id)?.submission_stats().encode_legacy();
+                io.write_bytes(args[1],&stats)?;
+                Ok(0)
+            }
             8 if kind == ObjectKind::Device => {
                 if args[2]==0 { return Ok(AdapterRejection::NullPointer.hresult()); }
                 io.write_u32(args[2],0)?;
@@ -1294,6 +1312,14 @@ mod tests {
         fn allocation_size(&self, _: u32) -> Result<u32, String> {
             Err("unused".into())
         }
+    }
+
+    #[test]
+    fn legacy_stats_wire_layout_saturates_counts() {
+        let stats=SubmissionStats { scenes:2,draws:3,vertices:u64::MAX,triangles:7 };
+        let bytes=stats.encode_legacy();
+        let words:Vec<u32>=bytes.chunks_exact(4).map(|v|u32::from_le_bytes(v.try_into().unwrap())).collect();
+        assert_eq!(words,[24,7,0,0,0,u32::MAX]);
     }
 
     #[test]
