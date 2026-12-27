@@ -6728,52 +6728,25 @@ impl GuestCallRegistry {
                 let lowercase = casing == LCMAP_LOWERCASE;
                 let (encoded, required) = if is_wide {
                     let units = read_wide_input(io, source, source_count)?;
+                    // Legacy NLS casing uses simple, width-preserving mappings.
+                    // Do not expand sharp-s or ligatures into multiple characters.
                     let mut mapped = Vec::with_capacity(units.len());
-                    let mut index = 0usize;
-                    while index < units.len() {
-                        let unit = units[index];
-                        if (0xd800..=0xdbff).contains(&unit)
-                            && index + 1 < units.len()
-                            && (0xdc00..=0xdfff).contains(&units[index + 1])
-                        {
-                            let high = u32::from(unit - 0xd800);
-                            let low = u32::from(units[index + 1] - 0xdc00);
-                            if let Some(ch) = char::from_u32(0x1_0000 + (high << 10) + low) {
-                                if lowercase {
-                                    for mapped_ch in ch.to_lowercase() {
-                                        let mut buffer = [0u16; 2];
-                                        mapped
-                                            .extend_from_slice(mapped_ch.encode_utf16(&mut buffer));
-                                    }
+                    for item in char::decode_utf16(units.iter().copied()) {
+                        match item {
+                            Ok(ch) => {
+                                let candidates: Vec<char> = if lowercase {
+                                    ch.to_lowercase().collect()
                                 } else {
-                                    for mapped_ch in ch.to_uppercase() {
-                                        let mut buffer = [0u16; 2];
-                                        mapped
-                                            .extend_from_slice(mapped_ch.encode_utf16(&mut buffer));
-                                    }
-                                }
-                                index += 2;
-                                continue;
+                                    ch.to_uppercase().collect()
+                                };
+                                let chosen = if candidates.len() == 1 && candidates[0].len_utf16() == ch.len_utf16() {
+                                    candidates[0]
+                                } else { ch };
+                                let mut buffer = [0u16; 2];
+                                mapped.extend_from_slice(chosen.encode_utf16(&mut buffer));
                             }
+                            Err(e) => mapped.push(e.unpaired_surrogate()),
                         }
-                        if unit == 0 || (0xd800..=0xdfff).contains(&unit) {
-                            mapped.push(unit);
-                        } else if let Some(ch) = char::from_u32(u32::from(unit)) {
-                            if lowercase {
-                                for mapped_ch in ch.to_lowercase() {
-                                    let mut buffer = [0u16; 2];
-                                    mapped.extend_from_slice(mapped_ch.encode_utf16(&mut buffer));
-                                }
-                            } else {
-                                for mapped_ch in ch.to_uppercase() {
-                                    let mut buffer = [0u16; 2];
-                                    mapped.extend_from_slice(mapped_ch.encode_utf16(&mut buffer));
-                                }
-                            }
-                        } else {
-                            mapped.push(unit);
-                        }
-                        index += 1;
                     }
                     let required = u32::try_from(mapped.len())
                         .map_err(|_| DispatchError::GuestIo("mapped string too long".into()))?;
@@ -17802,6 +17775,13 @@ mod tests {
             ProviderReturn::U32(0)
         );
         assert_eq!(crt.last_error, 87);
+        // CP1252 sharp-s must not expand in the legacy CRT case table.
+        io.write_bytes(0x180, &[0xdf, 0, b'a', 0]).unwrap();
+        assert_eq!(registry.invoke_with_io(&wide, wide_target,
+            &frame(vec![0, 0x200, 0x180, 2, 0x200, 2]), &mut crt, &mut io).unwrap(),
+            ProviderReturn::U32(2));
+        assert_eq!(io.read_bytes(0x200, 4).unwrap(), vec![0xdf, 0, b'A', 0]);
+
     }
 
     #[test]
