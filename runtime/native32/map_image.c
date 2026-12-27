@@ -9,9 +9,8 @@
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000
 #endif
-int main(int argc,char **argv) {
-    if(argc!=2 || sizeof(void*)!=4 || sysconf(_SC_PAGESIZE)!=4096) return 2;
-    FILE *f=fopen(argv[1],"rb");
+static int map_one(const char *path) {
+    FILE *f=fopen(path,"rb");
     if(!f) { perror("open"); return 3; }
     char magic[4]; uint32_t h[4];
     if(fread(magic,1,4,f)!=4 || memcmp(magic,"RN32",4) || fread(h,4,4,f)!=4) return 4;
@@ -38,7 +37,16 @@ int main(int argc,char **argv) {
         i=j;
     }
     printf("RECOIL_NATIVE_IMAGE_OK base=%08x entry=%08x pages=%u\n",base,entry,count);
-    munmap(p,length);
     free(flags);
+    return 0;
+}
+
+int main(int argc,char **argv) {
+    if(argc<2 || sizeof(void*)!=4 || sysconf(_SC_PAGESIZE)!=4096) return 2;
+    for(int i=1;i<argc;i++) {
+        int result=map_one(argv[i]);
+        if(result) { fprintf(stderr,"mapping failed: %s (%d)\n",argv[i],result); return result; }
+    }
+    printf("RECOIL_NATIVE_MULTI_OK images=%d\n",argc-1);
     return 0;
 }
