@@ -567,3 +567,62 @@ fn native_memory_checked_iat_bridge(){
     assert_eq!(unsafe{bridge::run(&mut d,base,stack+1024*1024)}.unwrap(),42);
     assert_eq!(d.memory.read_u32(a).unwrap(),42);
 }
+
+#[cfg(all(target_os="linux",target_arch="x86"))]
+mod teb {
+    use super::*;
+    #[repr(C)]
+    struct UserDesc { entry:u32, base:u32, limit:u32, flags:u32 }
+    unsafe extern "C" {fn syscall(number:i32,...)->i32;}
+    pub(crate) struct Teb {pub base:u32, entry:u32}
+    impl Teb {
+        pub(crate) fn new(memory:&mut live::LiveMemory,stack:u32,size:u32)->Result<Self,String>{
+            let top=stack.checked_add(size).ok_or("stack overflow")?;
+            if size==0 || memory.allocation_size(stack)?!=size{return Err("invalid TEB stack".into());}
+            let base=memory.allocate_aligned(4096,4096)?;
+            memory.write_u32(base,u32::MAX)?;
+            memory.write_u32(base+4,top)?;
+            memory.write_u32(base+8,stack)?;
+            memory.write_u32(base+0x18,base)?;
+            let mut desc=UserDesc{entry:u32::MAX,base,limit:4095,flags:0x41};
+            if unsafe{syscall(243,&mut desc as *mut UserDesc)}!=0{
+                memory.free(base)?;
+                return Err("set_thread_area failed".into());
+            }
+            Ok(Self{base,entry:desc.entry})
+        }
+        pub(crate) fn selector(&self)->u16{((self.entry<<3)|3) as u16}
+    }
+    impl Drop for Teb {
+        fn drop(&mut self){
+            let mut desc=UserDesc{entry:self.entry,base:0,limit:0,flags:0x28};
+            if unsafe{syscall(243,&mut desc as *mut UserDesc)}!=0{std::process::abort();}
+        }
+    }
+    #[test]
+    fn native_memory_teb_environment(){
+        let mut memory=live::LiveMemory::default();
+        let stack=memory.allocate(65536).unwrap();
+        let teb=Teb::new(&mut memory,stack,65536).unwrap();
+        let selector=teb.selector();
+        let self_ptr:u32;
+        let exception:u32;
+        unsafe{std::arch::asm!(
+            "push fs",
+            "mov fs, {sel:x}",
+            "mov eax, fs:[0x18]",
+            "mov edx, fs:[0]",
+            "pop fs",
+            sel=in(reg) selector as u32,
+            lateout("eax") self_ptr,
+            lateout("edx") exception,
+        );}
+        assert_eq!(self_ptr,teb.base);
+        assert_eq!(exception,u32::MAX);
+        assert_eq!(memory.read_u32(teb.base+4).unwrap(),stack+65536);
+        assert_eq!(memory.read_u32(teb.base+8).unwrap(),stack);
+        let base=teb.base;
+        drop(teb);
+        memory.free(base).unwrap();
+    }
+}
