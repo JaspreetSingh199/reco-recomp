@@ -380,6 +380,22 @@ impl ObjectRegistry {
             _ => Err("no current viewport".into()),
         }
     }
+    pub fn texture_surface(&self,id:u32) -> Result<u32,String> {
+        match &self.objects.get(&id).ok_or("unknown texture")?.payload {
+            ObjectPayload::Texture { surface } => Ok(*surface),
+            _ => Err("not a texture".into()),
+        }
+    }
+    /// Report surfaces that must remain alive while logical objects exist.
+    /// The DirectDraw owner must consume this information before destroying
+    /// any surface; this helper itself does not alter DirectDraw refcounts.
+    pub fn surface_users(&self,surface:u32) -> usize {
+        self.objects.values().filter(|entry| match &entry.payload {
+            ObjectPayload::Texture { surface:s } => *s == surface,
+            ObjectPayload::Device { target,device,.. } => *target == surface || device.textures.values().any(|&s| s == surface),
+            _ => false,
+        }).count()
+    }
     pub fn texture_handle(&mut self, crt: &CrtState, texture: u32, device: u32) -> Result<u32, String> {
         let surface = match &self.objects.get(&texture).ok_or("unknown D3D object")?.payload {
             ObjectPayload::Texture { surface } => *surface,
@@ -578,6 +594,13 @@ impl GuestAdapter {
                 let viewport = self.registry.create_viewport(id)?;
                 self.output_new(io,viewport,args[1])
             }
+            5 if kind == ObjectKind::Texture => {
+                let source = self.resolve(args[1],ObjectKind::Texture)?;
+                let src = self.registry.texture_surface(source)?;
+                let dst = self.registry.texture_surface(id)?;
+                load_packed_surface(io,crt,src,dst)?;
+                Ok(0)
+            }
             3 if kind == ObjectKind::Texture => {
                 if args[2] == 0 { return Ok(0x80004003); }
                 io.write_u32(args[2],0)?;
@@ -712,6 +735,52 @@ pub fn decode_packed_texture(
         }
     }
     Ok(rgba)
+}
+
+/// Copy a complete packed texture between equal-format surfaces.
+/// Stage all source rows before changing destination storage, including
+/// when the underlying allocations overlap. Preserve destination padding.
+pub fn load_packed_surface(io:&mut dyn GuestIo,crt:&CrtState,source:u32,destination:u32) -> Result<(),String> {
+    let src = crt.ddraw.surfaces.get(&source).ok_or("unknown source texture")?;
+    let dst = crt.ddraw.surfaces.get(&destination).ok_or("unknown destination texture")?;
+    let masks = |s:&super::DdrawSurface| {
+        let f = &s.pixel_format;
+        (f.red_mask,f.green_mask,f.blue_mask,f.alpha_mask)
+    };
+    for s in [src,dst] {
+        if s.lost || s.locked || s.dc_count != 0 || s.bpp != 16 ||
+            s.pixel_format.bit_count != 16 || s.pixel_format.flags & 0x40 == 0 ||
+            !matches!(masks(s),(0xf800,0x07e0,0x001f,0)|(0x7c00,0x03e0,0x001f,0x8000)) ||
+            s.width == 0 || s.height == 0 || s.width > 4096 || s.height > 4096 ||
+            s.pitch < s.width*2 {
+            return Err("unsupported packed texture layout".into());
+        }
+    }
+    if src.width != dst.width || src.height != dst.height || masks(src) != masks(dst) {
+        return Err("texture conversion or resizing not supported".into());
+    }
+    let span = |s:&super::DdrawSurface| -> Result<usize,String> {
+        let n = u64::from(s.height-1)*u64::from(s.pitch)+u64::from(s.width)*2;
+        if n > 128*1024*1024 || s.pixels == 0 || u64::from(s.pixels)+n > u64::from(u32::MAX)+1 {
+            return Err("invalid texture allocation range".into());
+        }
+        Ok(n as usize)
+    };
+    let source_bytes = io.read_bytes(src.pixels,span(src)?)?;
+    let mut output = io.read_bytes(dst.pixels,span(dst)?)?;
+    copy_packed_rows(&source_bytes,src.pitch as usize,&mut output,dst.pitch as usize,src.width as usize*2,src.height as usize)?;
+    io.write_bytes(dst.pixels,&output)
+}
+fn copy_packed_rows(source:&[u8],src_pitch:usize,destination:&mut [u8],dst_pitch:usize,row:usize,height:usize) -> Result<(),String> {
+    if row == 0 || height == 0 || src_pitch < row || dst_pitch < row { return Err("invalid row layout".into()); }
+    let span = |pitch:usize| pitch.checked_mul(height-1).and_then(|n| n.checked_add(row));
+    if span(src_pitch).is_none_or(|n| n > source.len()) || span(dst_pitch).is_none_or(|n| n > destination.len()) {
+        return Err("short texture storage".into());
+    }
+    for y in 0..height {
+        destination[y*dst_pitch..y*dst_pitch+row].copy_from_slice(&source[y*src_pitch..y*src_pitch+row]);
+    }
+    Ok(())
 }
 
 fn read_guest(
@@ -956,6 +1025,17 @@ mod tests {
         fn allocation_size(&self, _: u32) -> Result<u32, String> {
             Err("unused".into())
         }
+    }
+
+    #[test]
+    fn packed_load_preserves_padding_and_preflights_lengths() {
+        let source = [1,2,3,4,99,99,5,6,7,8];
+        let mut dst = [0xaa;12];
+        copy_packed_rows(&source,6,&mut dst,8,4,2).unwrap();
+        assert_eq!(dst,[1,2,3,4,0xaa,0xaa,0xaa,0xaa,5,6,7,8]);
+        let before = dst;
+        assert!(copy_packed_rows(&source[..9],6,&mut dst,8,4,2).is_err());
+        assert_eq!(dst,before);
     }
 
     #[test]
