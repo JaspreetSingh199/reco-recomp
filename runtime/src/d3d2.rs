@@ -355,6 +355,7 @@ mod gpu_test {
         z: f32,
         rhw: f32,
         color: [u8; 4],
+        uv: [f32; 2],
     }
 
     #[repr(C)]
@@ -364,7 +365,12 @@ mod gpu_test {
         indices: *const u16,
         index_count: usize,
         topology: i32,
+        texture: *const u8,
+        tex_width: i32,
+        tex_height: i32,
     }
+
+    struct Texture<'a> { width: u32, height: u32, rgba: &'a [u8] }
 
     extern "C" {
         fn recoil_d3d2_target_create(width: i32, height: i32, error: *mut c_char, error_size: usize) -> *mut std::ffi::c_void;
@@ -412,10 +418,19 @@ mod gpu_test {
         render(&mut target, draws, depth)
     }
     fn render(target: &mut Target, draws: &[&TriangleDraw], depth: bool) -> Result<(Vec<u8>, String), String> {
+        let submissions: Vec<_> = draws.iter().map(|&draw| (draw, None)).collect();
+        render_textured(target, &submissions, depth)
+    }
+    fn render_textured(target: &mut Target, draws: &[(&TriangleDraw, Option<&Texture<'_>>)], depth: bool) -> Result<(Vec<u8>, String), String> {
         let (width, height) = (target.width, target.height);
         let mut storage = Vec::with_capacity(draws.len());
         let mut commands = Vec::with_capacity(draws.len());
-        for draw in draws {
+        for &(draw, texture) in draws {
+        let (texture, tex_width, tex_height) = match texture {
+            Some(t) if t.width > 0 && t.height > 0 && t.width <= 4096 && t.height <= 4096 && t.rgba.len() == t.width as usize * t.height as usize * 4 => (t.rgba.as_ptr(), t.width as i32, t.height as i32),
+            Some(_) => return Err("invalid texture dimensions or data".into()),
+            None => (std::ptr::null(), 0, 0),
+        };
         if draw.vertices.len() > 65_535 || draw.indices.as_ref().is_some_and(|v| v.len() > 65_535) {
             return Err("draw exceeds prototype limits".into());
         }
@@ -424,6 +439,8 @@ mod gpu_test {
             if !vertex.rhw.is_finite()
                 || vertex.rhw <= 0.0
                 || vertex.position.iter().any(|x| !x.is_finite())
+                || vertex.uv.iter().any(|x| !x.is_finite())
+                || !vertex.rhw.recip().is_finite()
             {
                 return Err("invalid transformed vertex".into());
             }
@@ -433,6 +450,7 @@ mod gpu_test {
                 y: vertex.position[1],
                 z: vertex.position[2],
                 rhw: vertex.rhw,
+                uv: vertex.uv,
                 color: [
                     (color >> 16) as u8,
                     (color >> 8) as u8,
@@ -457,7 +475,7 @@ mod gpu_test {
             TriangleTopology::Strip => 5,
             TriangleTopology::Fan => 6,
         };
-        commands.push(Draw { vertices: vertices.as_ptr(), count: vertices.len(), indices, index_count: count, topology });
+        commands.push(Draw { vertices: vertices.as_ptr(), count: vertices.len(), indices, index_count: count, topology, texture, tex_width, tex_height });
         storage.push(vertices);
         }
         let mut pixels = vec![0; width as usize * height as usize * 4];
@@ -526,5 +544,22 @@ mod gpu_test {
         }
         let (pixels, _) = render(&mut target, &[&near, &far], false).unwrap();
         assert_eq!(&pixels[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn synthetic_texture_samples_top_down_texels_and_resets_binding() {
+        use super::TlVertex;
+        let triangle = TriangleDraw {
+            topology: TriangleTopology::List,
+            vertices: [(8.0, 8.0), (56.0, 8.0), (32.0, 56.0)].into_iter()
+                .map(|(x,y)| TlVertex { position: [x,y,0.5], rhw: 1.0, diffuse: 0xffffffff, specular: 0, uv: [0.75,0.25] }).collect(),
+            indices: None,
+        };
+        let texture = Texture { width: 2, height: 2, rgba: &[255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,255] };
+        let mut target = Target::new(64,64).unwrap();
+        let (pixels, _) = render_textured(&mut target, &[(&triangle, Some(&texture))], false).unwrap();
+        assert_eq!(&pixels[(32*64+32)*4..(32*64+32)*4+4], &[0,255,0,255]);
+        let (pixels, _) = render(&mut target, &[&triangle], false).unwrap();
+        assert_eq!(&pixels[(32*64+32)*4..(32*64+32)*4+4], &[255,255,255,255]);
     }
 }

@@ -7,7 +7,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-struct gpu_vertex { float x, y, z, rhw; uint8_t r, g, b, a; };
+struct gpu_vertex { float x, y, z, rhw; uint8_t r, g, b, a; float u, v; };
 
 static GLuint shader(GLenum type, const char *source) {
     GLuint result = glCreateShader(type);
@@ -19,7 +19,7 @@ static GLuint shader(GLenum type, const char *source) {
     return result;
 }
 
-struct gpu_draw { const struct gpu_vertex *vertices; size_t count; const uint16_t *indices; size_t index_count; int topology; };
+struct gpu_draw { const struct gpu_vertex *vertices; size_t count; const uint16_t *indices; size_t index_count; int topology; const uint8_t *texture; int tex_width, tex_height; };
 
 /* A single owner per thread/display is required by this prototype. */
 struct gpu_target {
@@ -65,14 +65,14 @@ struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error,
     if (surface == EGL_NO_SURFACE || context == EGL_NO_CONTEXT || !eglMakeCurrent(display,surface,surface,context)) {
         snprintf(error,error_size,"EGL context creation failed (%#x)",eglGetError()); goto done;
     }
-    const char *vs = "attribute vec4 p; attribute vec4 color; varying vec4 c; uniform vec2 size;"
+    const char *vs = "attribute vec4 p; attribute vec4 color; attribute vec2 uv; varying vec2 texcoord; varying vec4 c; uniform vec2 size;"
                      "void main(){ float w=1.0/p.w; gl_Position=vec4((p.x*2.0/size.x-1.0)*w,"
-                     "(1.0-p.y*2.0/size.y)*w,(p.z*2.0-1.0)*w,w); c=color; }";
-    const char *fs = "precision mediump float; varying vec4 c; void main(){ gl_FragColor=c; }";
+                     "(1.0-p.y*2.0/size.y)*w,(p.z*2.0-1.0)*w,w); c=color; texcoord=uv; }";
+    const char *fs = "precision mediump float; varying vec4 c; varying vec2 texcoord; uniform sampler2D tex; uniform bool textured; void main(){ gl_FragColor=textured ? c*texture2D(tex,texcoord) : c; }";
     vertex_shader=shader(GL_VERTEX_SHADER,vs); fragment_shader=shader(GL_FRAGMENT_SHADER,fs);
     if (!vertex_shader || !fragment_shader) { snprintf(error,error_size,"shader compilation failed"); goto done; }
     program=glCreateProgram(); glAttachShader(program,vertex_shader); glAttachShader(program,fragment_shader);
-    glBindAttribLocation(program,0,"p"); glBindAttribLocation(program,1,"color"); glLinkProgram(program);
+    glBindAttribLocation(program,0,"p"); glBindAttribLocation(program,1,"color"); glBindAttribLocation(program,2,"uv"); glLinkProgram(program);
     GLint linked=0; glGetProgramiv(program,GL_LINK_STATUS,&linked);
     if (!linked) { snprintf(error,error_size,"shader linking failed"); goto done; }
     glDeleteShader(vertex_shader); glDeleteShader(fragment_shader);
@@ -101,9 +101,23 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     int topology = draws[i].topology;
     glVertexAttribPointer(0,4,GL_FLOAT,GL_FALSE,sizeof(*vertices),vertices);
     glVertexAttribPointer(1,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(*vertices),(const char *)vertices+offsetof(struct gpu_vertex,r));
-    glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
+    glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,sizeof(*vertices),(const char *)vertices+offsetof(struct gpu_vertex,u));
+    glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glEnableVertexAttribArray(2);
+    GLuint texture=0;
+    glUniform1i(glGetUniformLocation(program,"textured"),draws[i].texture != NULL);
+    if (draws[i].texture) {
+        glActiveTexture(GL_TEXTURE0);
+        glGenTextures(1,&texture); glBindTexture(GL_TEXTURE_2D,texture);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,draws[i].tex_width,draws[i].tex_height,0,GL_RGBA,GL_UNSIGNED_BYTE,draws[i].texture);
+        glUniform1i(glGetUniformLocation(program,"tex"),0);
+    }
     if (indices) glDrawElements((GLenum)topology,(GLsizei)index_count,GL_UNSIGNED_SHORT,indices);
     else glDrawArrays((GLenum)topology,0,(GLsizei)count);
+    if (texture) glDeleteTextures(1,&texture);
     }
     glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
     GLenum gl_error=glGetError();
