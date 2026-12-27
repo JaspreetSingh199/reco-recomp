@@ -3029,3 +3029,13 @@ Normal launch validates uniform depth clear 0 with GL_GEQUAL 518; GPU colored pi
 
 ### Presentation isolation
 User reports GPU captures show mission, window still briefing. PRIMARY_COPY confirms repeated full-size Flip from 0x60bfa118 to 0x60b64010 caller 0x004a9bd8. 8f27b8d2 switches hardware-only SDL presentation to direct window surface with opaque blit and aspect fit; software retains renderer. e3465b42 captures final BGRA window input as RGB PPM every 60 presentations. c38358a8 forwards RECOIL_SDL_RENDERER=1 to select old path. Test normal hardware with RECOIL_CAPTURE_DIR=/tmp/recoil-capture-new, compare window and GPU captures; if direct surface fails use old path. Hypothesis not validated; direct surface mouse coordinate scaling may differ on resize/fullscreen. No compilation or runtime validation yet. Never commit captures.
+
+## Hardware presentation validation after 1e21ce1
+
+The hardware launcher opens on the local desktop and the 46 focused
+Direct3D/DirectDraw/input tests pass. In the deterministic X11 test,
+startup and the New Game replay advanced, but device creation failed
+at guest `0x004a9b48` with `EGL context creation failed (0x3002)` before
+Mission 1. The test build temporarily selected replay input and was
+restored. Actual Mission 1 presentation and controls remain unverified.
+See the final shadow handoff for logs and the new blocker.

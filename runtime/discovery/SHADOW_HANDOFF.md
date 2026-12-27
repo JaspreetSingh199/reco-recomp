@@ -2220,3 +2220,30 @@ Normal launch validates uniform depth clear 0 with GL_GEQUAL 518; GPU colored pi
 
 ### Presentation isolation
 User reports GPU captures show mission, window still briefing. PRIMARY_COPY confirms repeated full-size Flip from 0x60bfa118 to 0x60b64010 caller 0x004a9bd8. 8f27b8d2 switches hardware-only SDL presentation to direct window surface with opaque blit and aspect fit; software retains renderer. e3465b42 captures final BGRA window input as RGB PPM every 60 presentations. c38358a8 forwards RECOIL_SDL_RENDERER=1 to select old path. Test normal hardware with RECOIL_CAPTURE_DIR=/tmp/recoil-capture-new, compare window and GPU captures; if direct surface fails use old path. Hypothesis not validated; direct surface mouse coordinate scaling may differ on resize/fullscreen. No compilation or runtime validation yet. Never commit captures.
+
+## Hardware presentation validation after 1e21ce1
+
+Confirmed HEAD `1e21ce1`. The normal hardware launcher opened its SDL
+window on the local desktop. Captured X11 startup showed the Game menu,
+and 46 focused Direct3D, DirectDraw and live-input tests passed. The
+existing `/tmp/recoil-capture-new` evidence includes changing final
+window-input captures, though its last image is the New Game screen and
+does not establish a visible Mission 1 frame.
+
+A temporary local test build routed the established replay through the
+interactive DirectInput provider. After using the hardware launcher to
+build, the identical binary was run with the standard test-only replay.
+It advanced through menu input, then stopped at `0x004a9b48` because
+`recoil_d3d2_target_create` reported `EGL context creation failed (0x3002)`.
+The local run log is `/tmp/recoil-presentation-direct/run.log`. It did
+not reach GPU draws or the mission checkpoint, so this attempt cannot
+compare mission pixels with the actual window. No frame or rendering
+correction is claimed. Temporary source and launcher changes were
+restored. The hardware executable built during this test contains those
+temporary changes and must be rebuilt before normal use.
+
+Next isolate which EGL creation or `eglMakeCurrent` call reports
+`EGL_BAD_ACCESS`, including existing displays and thread/context ownership.
+Then compare actual visible window pixels with both GPU and primary
+captures during the same mission frame. Confirm keyboard, mouse and
+movement after presentation works. No retail captures were committed.
