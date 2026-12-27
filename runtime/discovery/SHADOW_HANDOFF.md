@@ -2556,3 +2556,6 @@ Verified 3/3 i686 native_memory tests including existing InterlockedIncrement pr
 
 
 Verified 4/4 i686 native_memory tests, including generated thunk to real Rust provider. Extracted reusable metadata-driven emitter for cdecl/stdcall, checked frame size and null dispatcher; added regression. Still no production dispatch, live PE/stack/TEB mapping integration, callbacks or retail execution. Next integrate actual mappings and generic provider dispatch. x64 future only; preserve launcher and renderer/interpreter. Legitimate user-supplied installed game only, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
+
+
+Verified 5/5 native_memory i686 tests. Added NativeDispatch context with checked frame reads, unique binding IDs, metadata-driven thunk generation and explicit provider allowlist (InterlockedIncrement only), scalar result handling and regression. No production trampoline callback integration or real stack/PE mappings yet. Future x64 only; preserve launcher, renderer and interpreter fallback. Legitimate user-supplied installed game, no retail redistribution, respect upstream licensing. Main untouched, skip CI. Local test pending.
