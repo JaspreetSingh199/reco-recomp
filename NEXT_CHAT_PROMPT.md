@@ -2667,3 +2667,13 @@ No asset-loading discrepancy was confirmed. The temporary probe was
 removed and no runtime fix or gameplay replay was made. The pale band
 remains unresolved. For any follow-up, identify a specific missing
 primitive before expanding the asset audit.
+
+## x87 integer stores after 04a8aa7
+
+FIST/FISTP now check the signed destination range after guest rounding.
+Masked invalid stores integer indefinite and sets IE. Unmasked invalid
+sets IE/ES/B and suppresses the write and pop. Valid inexact stores
+update PE and C1. All 900 native x86 differential cases and 41 targeted
+x87 tests passed. No Mission 1 dependency on the corrected exceptional
+behaviour was established, so no gameplay replay was run. The pale band
+remains unresolved.

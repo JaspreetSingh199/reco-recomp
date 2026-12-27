@@ -1311,14 +1311,35 @@ impl FpuState {
         self.set(register, f64::from_bits(sign | rounded))
     }
 
-    fn round_for_store(&self, value: f64) -> i64 {
+    fn integer_for_store(&mut self, value: f64, width: usize) -> Option<i64> {
         let rounded = match (self.control_word >> 10) & 3 {
             0 => value.round_ties_even(),
             1 => value.floor(),
             2 => value.ceil(),
             _ => value.trunc(),
         };
-        rounded as i64
+        // The positive limit is exclusive, including for m64int where
+        // i64::MAX rounds up to 2^63 when represented as an f64.
+        let bound = (1u64 << (width * 8 - 1)) as f64;
+        self.status_word &= !(1 << 9); // C1
+        if !(-bound..bound).contains(&rounded) {
+            self.status_word |= 1; // Invalid operation
+            if self.control_word & 1 == 0 {
+                self.status_word |= (1 << 7) | (1 << 15); // ES and B
+                return None;
+            }
+            return Some((-bound) as i64); // Integer indefinite
+        }
+        if rounded != value {
+            self.status_word |= 1 << 5; // Precision
+            if rounded.abs() > value.abs() {
+                self.status_word |= 1 << 9;
+            }
+            if self.control_word & (1 << 5) == 0 {
+                self.status_word |= (1 << 7) | (1 << 15);
+            }
+        }
+        Some(rounded as i64)
     }
 }
 
@@ -6816,20 +6837,15 @@ impl Cpu {
                             };
                             self.fpu.push(value)?;
                         }
-                        2 => {
-                            let value = self.fpu.round_for_store(self.fpu.get(0)?);
+                        2 | 3 => {
                             let width = if opcode == 0xdb { 4 } else { 2 };
-                            self.write_mem(mapped, ea, width, value as u32)?;
-                        }
-                        3 => {
-                            let value = self.fpu.round_for_store(self.fpu.get(0)?);
-                            self.write_mem(
-                                mapped,
-                                ea,
-                                if opcode == 0xdb { 4 } else { 2 },
-                                value as u32,
-                            )?;
-                            self.fpu.pop()?;
+                            if let Some(value) = self.fpu.integer_for_store(self.fpu.get(0)?, width)
+                            {
+                                self.write_mem(mapped, ea, width, value as u32)?;
+                                if extension == 3 {
+                                    self.fpu.pop()?;
+                                }
+                            }
                         }
                         5 if opcode == 0xdb => {
                             let mut bytes = [0u8; 10];
@@ -6891,11 +6907,12 @@ impl Cpu {
                             self.fpu.push((lo | (hi << 32)) as i64 as f64)?;
                         }
                         7 if opcode == 0xdf => {
-                            let value = self.fpu.round_for_store(self.fpu.get(0)?);
-                            let bits = value as u64;
-                            self.write_mem(mapped, ea, 4, bits as u32)?;
-                            self.write_mem(mapped, ea.wrapping_add(4), 4, (bits >> 32) as u32)?;
-                            self.fpu.pop()?;
+                            if let Some(value) = self.fpu.integer_for_store(self.fpu.get(0)?, 8) {
+                                let bits = value as u64;
+                                self.write_mem(mapped, ea, 4, bits as u32)?;
+                                self.write_mem(mapped, ea.wrapping_add(4), 4, (bits >> 32) as u32)?;
+                                self.fpu.pop()?;
+                            }
                         }
                         _ => {
                             return Err(format!(
@@ -16486,6 +16503,77 @@ mod tests {
         assert_eq!(cpu.memory.read_u32(address).unwrap(), 1);
         assert_eq!(cpu.fpu.depth, 0);
         assert_eq!(cpu.state.eip, 0x0040_1004);
+    }
+
+    #[test]
+    fn x87_fist_and_fistp_match_native_integer_store_cases() {
+        const FORMS: [(u8, u8, usize); 5] = [
+            (0xdf, 0x10, 2),
+            (0xdf, 0x18, 2),
+            (0xdb, 0x10, 4),
+            (0xdb, 0x18, 4),
+            (0xdf, 0x38, 8),
+        ];
+        let values = [
+            2.5,
+            -2.5,
+            3.5,
+            -3.5,
+            32767.5,
+            -32768.5,
+            2147483647.5,
+            -2147483648.5,
+            9223372036854775808.0,
+            -9223372036854775808.0,
+            9223372036854774784.0,
+            -9223372036854777856.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        let cases = [
+            (0x037f, 0, 0, 2, 0x3820),  // FIST keeps ST(0).
+            (0x037f, 3, 1, -4, 0x0220), // Nearest, ties to even.
+            (0x077f, 1, 3, -3, 0x0220), // Down.
+            (0x0b7f, 0, 4, 3, 0x0220),  // Up.
+            (0x0f7f, 3, 3, -3, 0x0020), // Toward zero.
+            (0x037f, 4, 1, -32768, 0x0001),
+            (0x037f, 5, 1, -32768, 0x0020),
+            (0x037f, 6, 3, i32::MIN as i64, 0x0001),
+            (0x037f, 7, 3, i32::MIN as i64, 0x0020),
+            (0x037f, 8, 4, i64::MIN, 0x0001),
+            (0x037f, 9, 4, i64::MIN, 0x0000),
+            (0x037f, 10, 4, 9223372036854774784, 0x0000),
+            (0x037f, 11, 4, i64::MIN, 0x0001),
+            (0x037f, 12, 0, -32768, 0x3801),
+            (0x037f, 13, 3, i32::MIN as i64, 0x0001),
+            (0x037f, 14, 4, i64::MIN, 0x0001),
+            (0x037e, 12, 3, 123, 0xb881), // Unmasked invalid suppresses write and pop.
+            (0x037e, 8, 4, 123, 0xb881),
+            (0x035f, 2, 3, 4, 0x82a0), // Unmasked precision still writes and pops.
+        ];
+        for (control, input, form, expected, status) in cases {
+            let (opcode, modrm, width) = FORMS[form];
+            let mut mapped = image(&[opcode, modrm]);
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            let address = 0x7fff_ee00;
+            cpu.state.eax = address;
+            cpu.memory
+                .write_slice(address, &123i64.to_le_bytes())
+                .unwrap();
+            cpu.fpu.control_word = control;
+            cpu.fpu.push(values[input]).unwrap();
+            cpu.fpu.status_word |= 1 << 9; // Verify stale C1 is cleared.
+            assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+            let case = (control, input, form);
+            assert_eq!(
+                cpu.memory.read_slice(address, width).unwrap(),
+                &expected.to_le_bytes()[..width],
+                "{case:?}"
+            );
+            assert_eq!(cpu.fpu.status_word, status, "{case:?}");
+            assert_eq!(cpu.fpu.depth, u8::from(status & 0x3800 != 0), "{case:?}");
+        }
     }
 
     #[test]

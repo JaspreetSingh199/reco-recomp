@@ -1582,3 +1582,25 @@ index array, allocation or linked node field. No discrepancy was
 confirmed in the checked fields. The temporary probe was removed.
 No runtime change, regression test run or full gameplay replay was
 needed. The pale band is still unresolved.
+
+## Native x86 FIST/FISTP conversion audit after 04a8aa7
+
+The old rounded-to-host-integer cast saturated at the i64 range and
+then truncated to the destination width. It also mapped NaN to zero
+and left the x87 exception flags untouched. The new conversion rounds
+using guest RC, checks the signed 16-, 32- or 64-bit result range and
+writes the destination's integer-indefinite value for masked invalid.
+Unmasked invalid sets IE/ES/B and leaves the destination and stack
+intact. Inexact valid results update PE and C1. Native unmasked
+precision still writes and pops for FISTP. This change covers
+instruction effects and status bits, with deferred exception delivery
+and the existing f64 register representation outside this audit.
+
+All 900 native x86 cases matched guest stores and status words across
+five instruction forms, all four rounding modes, finite boundaries,
+ties, NaN and both infinities, with invalid and precision masks tested.
+The local fixture and logs are under `/tmp/recoil-fist`. The permanent
+regression is included in the 41 passing targeted `x87_` tests.
+Existing Mission 1 evidence did not establish an effect from the
+corrected behaviour. No gameplay replay was run and the pale band
+remains unresolved.
