@@ -82,6 +82,23 @@ mod tests {
         images:BTreeMap<u32,(usize,Vec<u8>)>,
     }
     impl LiveMemory {
+        // Resize a live allocation without changing its address, within reserved pages.
+        pub(crate) fn resize_in_place(&mut self, address: u32, size: u32) -> bool {
+            let Some((capacity, old_size)) = self.regions.get_mut(&address) else {
+                return false;
+            };
+            if size == 0 || size as usize > *capacity || address.checked_add(size).is_none() {
+                return false;
+            }
+            if size > *old_size {
+                // Previously truncated bytes must not become visible again.
+                unsafe {
+                    std::ptr::write_bytes((address + *old_size) as *mut u8, 0, (size - *old_size) as usize);
+                }
+            }
+            *old_size = size;
+            true
+        }
         pub(crate) fn map_thunks(&mut self,code:&[u8])->Result<u32,String>{
             if code.is_empty() || code.len()>1024*1024{return Err("invalid thunk arena size".into());}
             let len=(code.len()+4095)&!4095;
@@ -335,11 +352,12 @@ pub(crate) struct NativeDispatch {
     critical_sections:BTreeMap<u32,u32>,
     command_lines:[u32;2],
     global_blocks:BTreeMap<u32,(u32,u32,u32,bool)>,
+    local_blocks:BTreeMap<u32,(u32,u32,u32,bool)>,
 }
 #[cfg(all(target_os="linux",target_arch="x86"))]
 impl NativeDispatch {
     pub(crate) fn new(registry:crate::dispatch::GuestCallRegistry)->Self{
-        Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None,critical_sections:BTreeMap::new(),command_lines:[0;2],global_blocks:BTreeMap::new()}
+        Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None,critical_sections:BTreeMap::new(),command_lines:[0;2],global_blocks:BTreeMap::new(),local_blocks:BTreeMap::new()}
     }
     pub(crate) fn bind(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32)->Result<Vec<u8>,String>{
         if id==0 || self.bindings.contains_key(&id){return Err("duplicate or zero native binding".into());}
@@ -679,49 +697,60 @@ impl NativeDispatch {
                 }
             }else{self.crt.last_error=6;if op==KernelGlobalFree{h}else{0}};
             Ok(ProviderReturn::U32(value))
-        }else if r.implementation==crate::dispatch::InternalProvider::KernelLocalAlloc {
-            // Fixed local allocations only; movable handles need a separate handle table.
-            let flags=frame.arguments[0];
-            if flags & !0x40 != 0 {
-                self.crt.last_error=87;
-                Ok(ProviderReturn::U32(0))
-            }else{
-                let p=self.memory.allocate(frame.arguments[1].max(1)).unwrap_or(0);
-                if p==0{self.crt.last_error=8;}
-                Ok(ProviderReturn::U32(p))
-            }
-        }else if r.implementation==crate::dispatch::InternalProvider::KernelLocalReAlloc {
-            let p=frame.arguments[0];
-            let size=frame.arguments[1].max(1);
-            let flags=frame.arguments[2];
-            // LMEM_MOVEABLE permits relocation of an existing fixed block.
-            if flags & !0x42 != 0 {
-                self.crt.last_error=87;
-                Ok(ProviderReturn::U32(0))
-            }else if let Ok(old)=self.memory.allocation_size(p){
-                let bytes=self.memory.read_bytes(p,old.min(size) as usize)?;
-                match self.memory.allocate(size){
-                    Ok(q)=>{
-                        self.memory.write_bytes(q,&bytes)?;
+        }else if matches!(r.implementation,crate::dispatch::InternalProvider::KernelLocalAlloc | crate::dispatch::InternalProvider::KernelLocalFree | crate::dispatch::InternalProvider::KernelLocalLock | crate::dispatch::InternalProvider::KernelLocalUnlock | crate::dispatch::InternalProvider::KernelLocalSize | crate::dispatch::InternalProvider::KernelLocalReAlloc){
+            use crate::dispatch::InternalProvider::*;
+            let op=r.implementation.clone();
+            let h=frame.arguments[0];
+            let value=if op==KernelLocalAlloc{
+                let flags=h;
+                let size=frame.arguments[1].max(1);
+                if flags & !0x42 != 0 {self.crt.last_error=87;0}
+                else if let Ok(p)=self.memory.allocate(size){
+                    let movable=flags&2!=0;
+                    let handle=if movable{self.memory.allocate(4).unwrap_or(0)}else{p};
+                    if handle==0{self.memory.free(p)?;self.crt.last_error=8;0}
+                    else{self.local_blocks.insert(handle,(p,size,0,movable));handle}
+                }else{self.crt.last_error=8;0}
+            }else if h==0 && op==KernelLocalFree{0}
+            else if let Some(&(p,size,locks,movable))=self.local_blocks.get(&h){
+                match op{
+                    KernelLocalFree=>{
                         self.memory.free(p)?;
-                        Ok(ProviderReturn::U32(q))
+                        if movable{self.memory.free(h)?;}
+                        self.local_blocks.remove(&h);0
                     }
-                    Err(_)=>{self.crt.last_error=8;Ok(ProviderReturn::U32(0))}
+                    KernelLocalLock=>{
+                        if movable{self.local_blocks.get_mut(&h).unwrap().2=locks.saturating_add(1).min(255);}
+                        p
+                    }
+                    KernelLocalUnlock=>{
+                        if !movable || locks==0{self.crt.last_error=158;0}
+                        else{self.local_blocks.get_mut(&h).unwrap().2=locks-1;self.crt.last_error=0;u32::from(locks>1)}
+                    }
+                    KernelLocalSize=>size,
+                    KernelLocalReAlloc=>{
+                        let n=frame.arguments[1].max(1);
+                        let flags=frame.arguments[2];
+                        if flags & !0x42 != 0 {self.crt.last_error=87;0}
+                        else if n==size{h}
+                        else if locks!=0{self.crt.last_error=8;0}
+                        else if !movable && flags&2==0{
+                            if self.memory.resize_in_place(p,n){
+                                self.local_blocks.get_mut(&h).unwrap().1=n;h
+                            }else{self.crt.last_error=8;0}
+                        }
+                        else if let Ok(q)=self.memory.allocate(n){
+                            let bytes=self.memory.read_bytes(p,size.min(n) as usize)?;
+                            self.memory.write_bytes(q,&bytes)?;
+                            self.memory.free(p)?;
+                            self.local_blocks.remove(&h);
+                            let new_handle=if movable{h}else{q};
+                            self.local_blocks.insert(new_handle,(q,n,0,movable));new_handle
+                        }else{self.crt.last_error=8;0}
+                    }
+                    _=>unreachable!()
                 }
-            }else{self.crt.last_error=6;Ok(ProviderReturn::U32(0))}
-        }else if r.implementation==crate::dispatch::InternalProvider::KernelLocalFree {
-            let p=frame.arguments[0];
-            if p==0 || self.memory.free(p).is_ok(){Ok(ProviderReturn::U32(0))}
-            else{self.crt.last_error=6;Ok(ProviderReturn::U32(p))}
-        }else if r.implementation==crate::dispatch::InternalProvider::KernelLocalUnlock {
-            self.crt.last_error=if self.memory.allocation_size(frame.arguments[0]).is_ok(){158}else{6};
-            Ok(ProviderReturn::U32(0))
-        }else if matches!(r.implementation,crate::dispatch::InternalProvider::KernelLocalLock | crate::dispatch::InternalProvider::KernelLocalSize){
-            let p=frame.arguments[0];
-            let value=match self.memory.allocation_size(p){
-                Ok(size)=>if r.implementation==crate::dispatch::InternalProvider::KernelLocalLock{p}else{size},
-                Err(_)=>{self.crt.last_error=6;0}
-            };
+            }else{self.crt.last_error=6;if op==KernelLocalFree{h}else{0}};
             Ok(ProviderReturn::U32(value))
         }else if matches!(r.implementation,crate::dispatch::InternalProvider::KernelGetCommandLineA | crate::dispatch::InternalProvider::KernelGetCommandLineW){
             let wide=r.implementation==crate::dispatch::InternalProvider::KernelGetCommandLineW;
@@ -1475,7 +1504,7 @@ fn native_memory_local_fixed_batch(){
         for (i,&v) in args.iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
         d.invoke(id,f,0).unwrap()
     }
-    assert_eq!(call(&mut d,f,1,&[2,16]),0);
+    assert_eq!(call(&mut d,f,1,&[0x80,16]),0);
     let p=call(&mut d,f,1,&[0x40,16]);
     assert_ne!(p,0);
     assert_eq!(d.memory.read_bytes(p,16).unwrap(),vec![0;16]);
@@ -1496,6 +1525,35 @@ fn native_memory_local_fixed_batch(){
     assert!(d.memory.read_u32(q).is_err());
     assert_eq!(call(&mut d,f,2,&[0]),0);
     assert_eq!(call(&mut d,f,5,&[q]),0);
+    // Unknown pointers (including the caller's own stack) are not local blocks.
+    assert_eq!(call(&mut d,f,2,&[f]),f);
+    assert_eq!(call(&mut d,f,5,&[f]),0);
+    // Fixed resize without relocation preserves address within committed pages.
+    let fixed=call(&mut d,f,1,&[0,16]);
+    d.memory.write_u32(fixed+8,0xdeadbeef).unwrap();
+    assert_eq!(call(&mut d,f,6,&[fixed,8,0]),fixed);
+    assert_eq!(call(&mut d,f,6,&[fixed,16,0x40]),fixed);
+    assert_eq!(d.memory.read_u32(fixed+8).unwrap(),0);
+    assert_eq!(call(&mut d,f,6,&[fixed,8192,0]),0);
+    assert_eq!(call(&mut d,f,5,&[fixed]),16);
+    assert_eq!(call(&mut d,f,2,&[fixed]),0);
+    // Movable local handles retain identity across unlocked reallocations.
+    let h=call(&mut d,f,1,&[0x42,16]);
+    let p=call(&mut d,f,3,&[h]);
+    assert_ne!(h,p);
+    assert_ne!(p,0);
+    d.memory.write_u32(p,42).unwrap();
+    assert_eq!(call(&mut d,f,3,&[h]),p);
+    assert_eq!(call(&mut d,f,4,&[h]),1);
+    assert_eq!(call(&mut d,f,6,&[h,32,2]),0);
+    assert_eq!(call(&mut d,f,4,&[h]),0);
+    assert_eq!(call(&mut d,f,6,&[h,32,0x42]),h);
+    let q=call(&mut d,f,3,&[h]);
+    assert_eq!(d.memory.read_u32(q).unwrap(),42);
+    assert_eq!(call(&mut d,f,5,&[h]),32);
+    assert_eq!(call(&mut d,f,4,&[h]),0);
+    assert_eq!(call(&mut d,f,2,&[h]),0);
+    assert_eq!(call(&mut d,f,3,&[h]),0);
     // MFC slot table: fixed eight-byte allocation, then relocation permitted.
     let p=call(&mut d,f,1,&[0,8]);
     assert_ne!(p,0);
