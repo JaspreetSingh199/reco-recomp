@@ -2888,7 +2888,7 @@ fn ddraw_bgra_to_surface(
         .map_err(DispatchError::GuestIo)
 }
 
-fn ddraw_surface_base(crt: &CrtState, handle: u32) -> Option<u32> {
+pub(crate) fn ddraw_surface_base(crt: &CrtState, handle: u32) -> Option<u32> {
     if crt.ddraw.surfaces.contains_key(&handle) {
         return Some(handle);
     }
@@ -9041,6 +9041,18 @@ impl GuestCallRegistry {
                             0xe0, 0xf3, 0xa6, 0xb3, 0x43, 0x2b, 0xcf, 0x11, 0xa2, 0xde, 0x00, 0xaa,
                             0x00, 0xb9, 0x33, 0x56,
                         ];
+                        #[cfg(feature = "d3d2-prototype")]
+                        if cfg!(feature = "d3d2-gpu-test") && std::env::var_os("RECOIL_D3D2").is_some()
+                            && riid.as_slice() == crate::d3d2::IID_D3D2.as_slice() {
+                            let owner = crt.ddraw.views.get(&this).copied().unwrap_or(this);
+                            let mut adapter = match crt.d3d2.take() {
+                                Some(adapter) => adapter,
+                                None => crate::d3d2::GuestAdapter::new(D3D2_PROVIDER_BASES).map_err(DispatchError::GuestIo)?,
+                            };
+                            let result = adapter.root_view(io, owner, output);
+                            crt.d3d2 = Some(adapter);
+                            return result.map(ProviderReturn::U32).map_err(DispatchError::GuestIo);
+                        }
                         if riid.as_slice() == iid_ddraw2.as_slice() {
                             let existing = crt
                                 .ddraw
@@ -10902,6 +10914,13 @@ impl GuestCallRegistry {
                         ];
                         if !crt.ddraw.surfaces.contains_key(&base) {
                             return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
+                        }
+                        #[cfg(feature = "d3d2-prototype")]
+                        if riid.as_slice() == crate::d3d2::IID_TEXTURE2.as_slice() && crt.d3d2.is_some() {
+                            let mut adapter = crt.d3d2.take().unwrap();
+                            let result = adapter.texture_view(io, crt, base, output);
+                            crt.d3d2 = Some(adapter);
+                            return result.map(ProviderReturn::U32).map_err(DispatchError::GuestIo);
                         }
                         let version = if riid.as_slice() == iid_unknown.as_slice()
                             || riid.as_slice() == iid_surface1.as_slice()
