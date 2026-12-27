@@ -3324,3 +3324,6 @@ Native x86 0dd5e9c validated 30/30 serial native tests, i686 build, FS synthetic
 
 
 b50a57a validated 31/31 native tests and i686 build; MFC registered messages and queried metrics, next trap USER32 GetDC(NULL), IAT 5f4cf6e0 caller 5f407eb1. 22116d9 enables GetDC/ReleaseDC/GetSysColor/GetSysColorBrush/GetDeviceCaps/GetSystemPaletteEntries and screen DC regression; ec15a25 registers GDI32 in live loader. Expect 32 serial native tests and fresh traced probe. Existing synthetic caps/colors/palette, permissive ReleaseDC, no real host display; MFC attach and full SEH pending. Preserve launcher, no main, [skip ci], legitimate user-supplied files only, no redistribution.
+
+
+Verified 32 native tests and CRT attach; combined MFC probe resolved msvcrt.dll to 78000000 and then trapped on GetCursorPos IAT 5f4cf688. Enabled 11 existing USER32 cursor/window query provider variants and added signed POINT roundtrip/null regression. Cursor and window state remain synthetic, not host input; local compile and MFC rerun pending. Preserve launcher, renderer, interpreter, future x64; legitimate user-supplied game only, no retail redistribution, respect licensing. Main untouched, skip CI.
