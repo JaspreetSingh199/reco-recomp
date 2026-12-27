@@ -57,11 +57,12 @@ pub struct RenderState {
     fog_color: u32,
     address_u: i32,
     address_v: i32,
+    color_key: i32,
 }
 impl RenderState {
     fn opaque(depth: bool) -> Self {
         Self { depth: i32::from(depth), depth_write: 1, depth_func: 0x0201,
-            blend: 0, src_blend: 1, dst_blend: 0, min_filter: 0x2600, mag_filter: 0x2600, cull: 0, alpha_test: 0, alpha_func: 8, alpha_ref: 0, fog: 0, fog_color: 0, address_u: 0x812f, address_v: 0x812f }
+            blend: 0, src_blend: 1, dst_blend: 0, min_filter: 0x2600, mag_filter: 0x2600, cull: 0, alpha_test: 0, alpha_func: 8, alpha_ref: 0, fog: 0, fog_color: 0, address_u: 0x812f, address_v: 0x812f, color_key: 0 }
     }
     fn alpha(depth: bool) -> Self {
         Self { blend: 1, src_blend: 0x0302, dst_blend: 0x0303, ..Self::opaque(depth) }
@@ -135,6 +136,7 @@ impl DevicePrototype {
             28 => next.fog = bool_state(value)?,
             34 => next.fog_color = value & 0x00ffffff,
             35 => { if value != 0 { return Err("table fog unsupported".into()); } }
+            41 => next.color_key = bool_state(value)?,
             44 => next.address_u = address_mode(value)?,
             45 => next.address_v = address_mode(value)?,
             7 => next.depth = bool_state(value)?,
@@ -186,6 +188,8 @@ impl DevicePrototype {
                 || v.position.iter().chain(v.uv.iter()).any(|x| !x.is_finite()))
         { return Err("invalid scene geometry".into()); }
         let mut bytes = draw.vertices.len() * TL_VERTEX_SIZE + draw.indices.as_ref().map_or(0, |v| v.len()*2);
+        let mut draw_state = self.state;
+        draw_state.color_key = 0;
         let texture = if self.bound_texture == 0 { None } else {
             let surface = *self.textures.get(&self.bound_texture).ok_or("unknown bound texture")?;
             let desc = crt.ddraw.surfaces.get(&surface).ok_or("released texture surface")?;
@@ -193,11 +197,16 @@ impl DevicePrototype {
             if size > (MAX_SCENE_BYTES/4) as u64 { return Err("texture exceeds scene budget".into()); }
             bytes += size as usize * 4;
             if bytes > MAX_SCENE_BYTES - self.scene_bytes { return Err("scene byte limit".into()); }
-            let (width,height,rgba) = surface_rgba_texture(io,crt,surface)?;
+            let keyed = self.state.color_key != 0 && desc.src_color_key.is_some();
+            if keyed && (self.state.min_filter != 0x2600 || self.state.mag_filter != 0x2600) {
+                return Err("filtered color-key textures unsupported".into());
+            }
+            let (width,height,rgba) = surface_rgba_texture_with_key(io,crt,surface,keyed)?;
+            draw_state.color_key = i32::from(keyed);
             Some(OwnedTexture { width,height,rgba })
         };
         if bytes > MAX_SCENE_BYTES - self.scene_bytes { return Err("scene byte limit".into()); }
-        scene.push(SceneDraw { draw, state: self.state, texture });
+        scene.push(SceneDraw { draw, state: draw_state, texture });
         self.scene_bytes += bytes;
         Ok(())
     }
@@ -1003,6 +1012,10 @@ pub fn surface_rgba_texture(
     crt: &CrtState,
     handle: u32,
 ) -> Result<(u32, u32, Vec<u8>), String> {
+    surface_rgba_texture_with_key(io,crt,handle,false)
+}
+
+fn surface_rgba_texture_with_key(io:&dyn GuestIo,crt:&CrtState,handle:u32,keyed:bool) -> Result<(u32,u32,Vec<u8>),String> {
     let surface = crt.ddraw.surfaces.get(&handle).ok_or("unknown DirectDraw surface")?;
     if surface.dc_count != 0 || surface.width == 0 || surface.height == 0
         || surface.width > 4096 || surface.height > 4096
@@ -1021,10 +1034,18 @@ pub fn surface_rgba_texture(
             return Err("invalid packed texture range".into());
         }
         let raw = io.read_bytes(surface.pixels,span as usize)?;
-        // Color-key enable is device state, not implied by a surface key.
-        let pixels = decode_packed_texture(&raw,surface.width,surface.height,surface.pitch,masks.3 != 0,None)?;
+        // RGB565 has no native alpha, so zero alpha uniquely marks a key.
+        // ARGB1555 requires a separate coverage mask and is rejected here.
+        let key = if keyed {
+            if masks.3 != 0 { return Err("keyed alpha textures unsupported".into()); }
+            let value = surface.src_color_key.ok_or("missing source color key")?;
+            let value = u16::try_from(value).map_err(|_| "color key exceeds packed word")?;
+            Some((value,value))
+        } else { None };
+        let pixels = decode_packed_texture(&raw,surface.width,surface.height,surface.pitch,masks.3 != 0,key)?;
         return Ok((surface.width,surface.height,pixels));
     }
+    if keyed { return Err("unsupported keyed texture format".into()); }
     let (width, height, mut pixels) = surface_bgra(io, crt, handle)?;
     if pixels.len() != width as usize * height as usize * 4 {
         return Err("invalid texture snapshot length".into());
@@ -1171,6 +1192,17 @@ mod tests {
         fn allocation_size(&self, _: u32) -> Result<u32, String> {
             Err("unused".into())
         }
+    }
+
+    #[test]
+    fn color_key_state_rejects_invalid_values() {
+        let mut device = DevicePrototype::default();
+        assert_eq!(device.state.color_key,0);
+        device.set_render_state(41,1).unwrap();
+        assert!(device.set_render_state(41,2).is_err());
+        assert_eq!(device.state.color_key,1);
+        device.set_render_state(41,0).unwrap();
+        assert_eq!(device.state.color_key,0);
     }
 
     #[test]
