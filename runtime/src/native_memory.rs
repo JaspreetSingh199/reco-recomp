@@ -517,6 +517,42 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::UserGetForegroundWindow
             | crate::dispatch::InternalProvider::UserIsWindowVisible
             | crate::dispatch::InternalProvider::UserGetWindowThreadProcessId
+            | crate::dispatch::InternalProvider::KernelQueryPerformanceFrequency
+            | crate::dispatch::InternalProvider::KernelQueryPerformanceCounter
+            | crate::dispatch::InternalProvider::GdiGetStockObject
+            | crate::dispatch::InternalProvider::GdiCreateSolidBrush
+            | crate::dispatch::InternalProvider::GdiCreateCompatibleDC
+            | crate::dispatch::InternalProvider::GdiCreateCompatibleBitmap
+            | crate::dispatch::InternalProvider::GdiCreateFont
+            | crate::dispatch::InternalProvider::GdiSelectObjectSemantic
+            | crate::dispatch::InternalProvider::GdiGetObject
+            | crate::dispatch::InternalProvider::GdiDeleteObject
+            | crate::dispatch::InternalProvider::GdiDeleteDC
+            | crate::dispatch::InternalProvider::UserSetRectEmpty
+            | crate::dispatch::InternalProvider::UserSetRect
+            | crate::dispatch::InternalProvider::UserCopyRect
+            | crate::dispatch::InternalProvider::UserOffsetRect
+            | crate::dispatch::InternalProvider::UserInflateRect
+            | crate::dispatch::InternalProvider::UserEqualRect
+            | crate::dispatch::InternalProvider::UserIntersectRect
+            | crate::dispatch::InternalProvider::UserRegisterClassA
+            | crate::dispatch::InternalProvider::UserUnregisterClassA
+            | crate::dispatch::InternalProvider::UserSetCursor
+            | crate::dispatch::InternalProvider::UserShowCursor
+            | crate::dispatch::InternalProvider::UserGetClientRect
+            | crate::dispatch::InternalProvider::UserGetMessagePos
+            | crate::dispatch::InternalProvider::UserGetMessageTime
+            | crate::dispatch::InternalProvider::OleCoInitialize
+            | crate::dispatch::InternalProvider::OleCoUninitialize
+            | crate::dispatch::InternalProvider::OleCoCreateInstanceUnregistered
+            | crate::dispatch::InternalProvider::WinmmTimeGetTime
+            | crate::dispatch::InternalProvider::WinmmAuxGetDevCapsA
+            | crate::dispatch::InternalProvider::WinmmAuxGetNumDevs
+            | crate::dispatch::InternalProvider::WinmmAuxGetVolume
+            | crate::dispatch::InternalProvider::WinmmAuxSetVolume
+            | crate::dispatch::InternalProvider::WinmmMciSendCommandA
+            | crate::dispatch::InternalProvider::WinmmMciGetErrorStringA
+            | crate::dispatch::InternalProvider::DsoundCreate
         ))
     }
     pub(crate) fn install(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32,slot:u32)->Result<u32,String>{
@@ -764,6 +800,26 @@ impl NativeDispatch {
                 self.command_lines[index]=p;
             }
             Ok(ProviderReturn::U32(self.command_lines[index]))
+        }else if matches!(r.implementation,crate::dispatch::InternalProvider::KernelQueryPerformanceFrequency | crate::dispatch::InternalProvider::KernelQueryPerformanceCounter){
+            let output=frame.arguments[0];
+            if output==0{Ok(ProviderReturn::U32(0))}
+            else{
+                let ticks=if r.implementation==crate::dispatch::InternalProvider::KernelQueryPerformanceFrequency{
+                    10_000_000u64
+                }else{
+                    (self.crt.time_origin.elapsed().as_nanos()/100).min(u64::MAX as u128) as u64
+                };
+                self.memory.write_bytes(output,&ticks.to_le_bytes())?;
+                Ok(ProviderReturn::U32(1))
+            }
+        }else if r.implementation==crate::dispatch::InternalProvider::DsoundCreate{
+            // Explicitly unavailable until native COM/audio objects are implemented.
+            let output=frame.arguments[1];
+            if output==0{Ok(ProviderReturn::U32(0x80004003))}
+            else{
+                self.memory.write_u32(output,0)?;
+                Ok(ProviderReturn::U32(0x80004005))
+            }
         }else if r.implementation==crate::dispatch::InternalProvider::KernelVirtualAlloc && frame.arguments[3]!=4{
             self.crt.last_error=87;
             Ok(ProviderReturn::U32(0))
@@ -1771,4 +1827,69 @@ fn native_memory_cursor_queries(){
     assert_eq!(d.invoke(1,f,0).unwrap(),0);
     assert_ne!(d.invoke(3,f,0).unwrap(),0);
     assert_eq!(d.invoke(4,f,0).unwrap(),d.invoke(5,f,0).unwrap());
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_multimedia_and_gdi_bootstrap(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    register_bootstrap_gdi32(&mut registry).unwrap();
+    register_bootstrap_winmm(&mut registry).unwrap();
+    register_bootstrap_dsound(&mut registry).unwrap();
+    register_bootstrap_ole32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    for (i,(dll,name)) in [
+        ("kernel32.dll","QueryPerformanceFrequency"),
+        ("kernel32.dll","QueryPerformanceCounter"),
+        ("winmm.dll","timeGetTime"),
+        ("winmm.dll","auxGetNumDevs"),
+        ("ole32.dll","CoInitialize"),
+        ("ole32.dll","CoUninitialize"),
+        ("gdi32.dll","CreateCompatibleDC"),
+        ("gdi32.dll","CreateCompatibleBitmap"),
+        ("gdi32.dll","GetObjectA"),
+        ("gdi32.dll","DeleteObject"),
+        ("gdi32.dll","DeleteDC"),
+    ].into_iter().enumerate(){
+        d.bind(i as u32+1,ImportIdentity::new(dll,ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    d.bind(12,ImportIdentity::new("dsound.dll",ImportSymbol::Ordinal(1)),1).unwrap();
+    let f=d.memory.allocate(32).unwrap();
+    let out=d.memory.allocate(24).unwrap();
+    d.memory.write_u32(f,1).unwrap();
+    fn call(d:&mut NativeDispatch,f:u32,id:u32,args:&[u32])->u32{
+        for (i,&v) in args.iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
+        d.invoke(id,f,0).unwrap()
+    }
+    assert_eq!(call(&mut d,f,1,&[out]),1);
+    assert_eq!(d.memory.read_u32(out).unwrap(),10_000_000);
+    assert_eq!(call(&mut d,f,2,&[out]),1);
+    let before=u64::from_le_bytes(d.memory.read_bytes(out,8).unwrap().try_into().unwrap());
+    assert_eq!(call(&mut d,f,2,&[out]),1);
+    assert!(u64::from_le_bytes(d.memory.read_bytes(out,8).unwrap().try_into().unwrap())>=before);
+    let ms=call(&mut d,f,3,&[]);
+    assert!(call(&mut d,f,3,&[]).wrapping_sub(ms)<1000);
+    assert_eq!(call(&mut d,f,4,&[]),0);
+    assert_eq!(call(&mut d,f,5,&[0]),0);
+    assert_eq!(call(&mut d,f,5,&[0]),1);
+    assert_eq!(call(&mut d,f,6,&[]),0);
+    assert_eq!(call(&mut d,f,6,&[]),0);
+    let dc=call(&mut d,f,7,&[0]);
+    assert_ne!(dc,0);
+    let bitmap=call(&mut d,f,8,&[dc,4,2]);
+    assert_ne!(bitmap,0);
+    assert_eq!(call(&mut d,f,9,&[bitmap,24,out]),24);
+    assert_eq!(d.memory.read_u32(out+4).unwrap(),4);
+    assert_eq!(d.memory.read_u32(out+8).unwrap(),2);
+    let pixels=d.memory.read_u32(out+20).unwrap();
+    assert_eq!(d.memory.read_bytes(pixels,32).unwrap(),vec![0;32]);
+    assert_eq!(call(&mut d,f,10,&[bitmap]),1);
+    assert!(d.memory.read_u32(pixels).is_err());
+    assert_eq!(call(&mut d,f,11,&[dc]),1);
+    d.memory.write_u32(out,0xdeadbeef).unwrap();
+    assert_eq!(call(&mut d,f,12,&[0,out,0]),0x80004005);
+    assert_eq!(d.memory.read_u32(out).unwrap(),0);
 }
