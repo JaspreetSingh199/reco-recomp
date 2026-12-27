@@ -697,18 +697,26 @@ impl Cache {
             return 0;
         }
         let bytes_left = (4096 - (address & 4095) as usize).min(MAX_BYTES);
-        let Some(bytes) = mapped.tracked_page_bytes(hint, address, bytes_left) else {
-            return 0;
-        };
-        let candidate = match bytes {
-            [0x66, 0x8b, ..] => true, // Possible keyed word loop.
-            [0x01 | 0x03 | 0x09 | 0x0b | 0x21 | 0x23 | 0x29 | 0x2b | 0x31 | 0x33 | 0x39 | 0x3b
-            | 0x81 | 0x83 | 0x85 | 0x89 | 0x8b | 0xc7, modrm, ..] => *modrm >= 0xc0,
-            [0x05 | 0x0d | 0x25 | 0x2d | 0x35 | 0x3d | 0x40..=0x4f | 0xb8..=0xbf, ..] => true,
-            _ => false,
-        };
-        if !candidate {
-            return 0;
+        // A previously accepted candidate on the same live code generation
+        // does not need another opcode classification. Still acquire the
+        // CPU's live stamp below before using any compiled translation.
+        let known_candidate = rejected.key == address
+            && rejected.visits != 0
+            && rejected.stamp.is_some_and(|stamp| mapped.code_stamp_current(stamp));
+        if !known_candidate {
+            let Some(bytes) = mapped.tracked_page_bytes(hint, address, bytes_left.min(2)) else {
+                return 0;
+            };
+            let candidate = match bytes {
+                [0x66, 0x8b, ..] => true, // Possible keyed word loop.
+                [0x01 | 0x03 | 0x09 | 0x0b | 0x21 | 0x23 | 0x29 | 0x2b | 0x31 | 0x33 | 0x39 | 0x3b
+                | 0x81 | 0x83 | 0x85 | 0x89 | 0x8b | 0xc7, modrm, ..] => *modrm >= 0xc0,
+                [0x05 | 0x0d | 0x25 | 0x2d | 0x35 | 0x3d | 0x40..=0x4f | 0xb8..=0xbf, ..] => true,
+                _ => false,
+            };
+            if !candidate {
+                return 0;
+            }
         }
 
         let Some(stamp) = cpu.code_stamp(mapped, address) else {
