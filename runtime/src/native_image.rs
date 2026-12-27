@@ -294,6 +294,9 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     register_bootstrap_kernel32(&mut registry)?;
     register_bootstrap_user32(&mut registry)?;
     register_bootstrap_gdi32(&mut registry)?;
+    register_bootstrap_winmm(&mut registry)?;
+    register_bootstrap_dsound(&mut registry)?;
+    register_bootstrap_ole32(&mut registry)?;
     let mut d=NativeDispatch::new(registry);
     for (name,data) in &sources{
         let pe=Pe::parse(data)?;
