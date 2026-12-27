@@ -475,6 +475,7 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelGlobalUnlock
             | crate::dispatch::InternalProvider::KernelGlobalSize
             | crate::dispatch::InternalProvider::KernelGlobalHandle
+            | crate::dispatch::InternalProvider::KernelRaiseException
             | crate::dispatch::InternalProvider::KernelGlobalReAlloc
         ))
     }
@@ -486,6 +487,32 @@ impl NativeDispatch {
         });
         if result.is_err(){self.bindings.remove(&id);}
         result
+    }
+    // Read the guest registration chain without invoking unvalidated handlers.
+    fn seh_chain(&self,teb:u32)->Result<Vec<(u32,u32)>,String>{
+        let top=self.memory.read_u32(teb+4)?;
+        let low=self.memory.read_u32(teb+8)?;
+        let mut p=self.memory.read_u32(teb)?;
+        let mut frames=Vec::new();
+        while p!=u32::MAX{
+            if p%4!=0 || p<low || p.checked_add(8).map_or(true,|end|end>top) || frames.len()>=1024{
+                return Err("invalid SEH registration chain".into());
+            }
+            let next=self.memory.read_u32(p)?;
+            let handler=self.memory.read_u32(p+4)?;
+            if handler==0 || (next!=u32::MAX && next<=p){return Err("invalid SEH registration link".into());}
+            frames.push((p,handler));
+            p=next;
+        }
+        Ok(frames)
+    }
+    fn exception_record(&self,code:u32,flags:u32,address:u32,count:u32,args:u32)->Result<[u32;20],String>{
+        let mut record=[0u32;20];
+        record[0]=code;record[1]=flags&1;record[3]=address;record[4]=count.min(15);
+        for i in 0..record[4]{
+            record[5+i as usize]=self.memory.read_u32(args.checked_add(i*4).ok_or("exception argument overflow")?)?;
+        }
+        Ok(record)
     }
     pub(crate) fn invoke(&mut self,id:u32,stack:u32,ecx:u32)->Result<u32,String>{
         use crate::dispatch::{GuestCallFrame,ProviderReturn};
@@ -512,7 +539,14 @@ impl NativeDispatch {
         }
         // Bootstrap only: existing virtual-region bookkeeping uses RW backing.
         // Reject unsupported page protections rather than pretending to enforce them.
-        let outcome=if r.implementation==crate::dispatch::InternalProvider::KernelLoadLibraryA {
+        let outcome=if r.implementation==crate::dispatch::InternalProvider::KernelRaiseException {
+            let record=self.exception_record(frame.arguments[0],frame.arguments[1],frame.return_address,frame.arguments[2],frame.arguments[3])?;
+            eprintln!("NATIVE_EXCEPTION record={:08x?} esp={:08x} ecx={:08x}",record,stack,ecx);
+            if let Some(teb)=self.active_teb{
+                eprintln!("NATIVE_SEH_CHAIN {:?}",self.seh_chain(teb));
+            }
+            return Err("native exception delivery and unwind not implemented".into());
+        }else if r.implementation==crate::dispatch::InternalProvider::KernelLoadLibraryA {
             let mut bytes=Vec::new();
             let ptr=frame.arguments[0];
             if ptr!=0 {
@@ -1452,4 +1486,27 @@ fn native_memory_global_batch(){
     assert_eq!(call(&mut d,f,3,&[fixed]),fixed);
     assert_eq!(call(&mut d,f,7,&[fixed]),fixed);
     assert_eq!(call(&mut d,f,2,&[fixed]),0);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_seh_record_and_chain(){
+    use crate::dispatch::*;
+    let mut d=NativeDispatch::new(GuestCallRegistry::new());
+    let stack=d.memory.allocate(4096).unwrap();
+    let teb=d.memory.allocate(4096).unwrap();
+    d.memory.write_u32(teb,stack).unwrap();
+    d.memory.write_u32(teb+4,stack+4096).unwrap();
+    d.memory.write_u32(teb+8,stack).unwrap();
+    d.memory.write_u32(stack,stack+8).unwrap();
+    d.memory.write_u32(stack+4,0x401000).unwrap();
+    d.memory.write_u32(stack+8,u32::MAX).unwrap();
+    d.memory.write_u32(stack+12,0x402000).unwrap();
+    assert_eq!(d.seh_chain(teb).unwrap(),vec![(stack,0x401000),(stack+8,0x402000)]);
+    d.memory.write_u32(stack+8,stack).unwrap();
+    assert!(d.seh_chain(teb).is_err());
+    d.memory.write_u32(stack+16,0x19930520).unwrap();
+    let r=d.exception_record(0xe06d7363,1,0x403000,1,stack+16).unwrap();
+    assert_eq!(&r[..6],&[0xe06d7363,1,0,0x403000,1,0x19930520]);
+    assert!(d.exception_record(1,0,0,1,0).is_err());
 }
