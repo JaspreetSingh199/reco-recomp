@@ -3068,3 +3068,17 @@ texture upload. The retained EGL target still restores SDL's binding
 around drawing. Use `RECOIL_HW_PROFILE=1` with the normal hardware
 launcher for a bounded timing sample. See the shadow handoff for
 methodology, numeric breakdown, tests and capture paths.
+
+## Execution backend proof of concept
+
+Selected tiered dynamic recompilation for further work. The opt-in
+Linux x86-64 test harness compares the current interpreter, cached
+decoded ALU blocks and actual native emission on the existing guest
+state model. Three differential tests passed. Guarded native execution
+was 2.15–3.01× faster across the three synthetic workloads. Live
+executable byte validation and boundary handling consumed most of the
+guarded time. The game continues to use its existing interpreter.
+
+See [execution backend decision and benchmarks](runtime/docs/EXECUTION_BACKEND_POC.md).
+Next sample the hardware Mission 1 instruction and exit mix, then test
+page generations and precise scheduler/fault exits before integration.

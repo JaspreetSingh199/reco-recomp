@@ -15323,12 +15323,16 @@ pub fn probe_file(
     Ok(())
 }
 
+#[cfg(all(test, feature = "native-block-poc", target_os = "linux", target_arch = "x86_64"))]
+#[path = "native_block.rs"]
+mod native_block;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::image::MappedSection;
 
-    fn image(code: &[u8]) -> MappedImage {
+    pub(super) fn image(code: &[u8]) -> MappedImage {
         let mut bytes = vec![0; 0x2000];
         bytes[0x1000..0x1000 + code.len()].copy_from_slice(code);
         MappedImage {

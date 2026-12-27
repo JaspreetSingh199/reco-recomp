@@ -2344,3 +2344,31 @@ work dominate. More GPU or SDL tuning has limited upside at these
 timings. The next CPU investigation should use a current hardware-run
 host profile to separate instruction dispatch from emulation helpers
 and HLE work before pursuing broader optimizations.
+
+## Execution architecture and native block experiment
+
+Reviewed the earlier pcrecomp static C lift, its Windows native32
+bridge and the Linux HLE plan at `c39e2a4`. Selected a tiered dynamic
+backend as the most promising path to reuse the Rust interpreter's
+memory, x87, thread, fault and provider contracts while removing
+dispatch overhead in hot blocks.
+
+The Linux x86-64 `native-block-poc` feature runs in the test harness.
+It validates and encodes up to 32 register/immediate instructions
+through iced-x86, with a private RW-to-RX mapping. Differential tests
+passed on registers, flags, EIP, instruction count, memory and
+conditional branch boundaries. Writes, execute permissions, segment
+limits, paging, debug state and instruction budget are covered by
+guard tests. Core native timings were 3.0–4.1 ns per synthetic block.
+Checked native timings were 187.8–392.4 ns against 565.5–844.3 ns for
+the existing interpreter (2.15–3.01×). Cached decoded blocks were
+198.4–479.7 ns with the same checks. Results and commands are in
+[the execution backend decision](../docs/EXECUTION_BACKEND_POC.md).
+The measured Mission 1 baseline remains 2.61–2.80 FPS.
+
+Next sample the actual guest mix and quantify block coverage. Before
+integrating with retail execution, audit executable mapping generations
+and write invalidation, preserve exact scheduler budgets and add
+memory/branch side exits with precise exceptions. Keep x87 and host
+API calls on the interpreter until their respective boundaries are
+differentially verified.
