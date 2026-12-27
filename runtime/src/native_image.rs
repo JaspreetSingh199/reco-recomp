@@ -27,7 +27,7 @@ fn plan(image: &MappedImage) -> Result<Vec<u8>, String> {
     if pages.iter().any(|p| p & (W | X) == (W | X)) {
         return Err("native mapping would require writable executable pages".into());
     }
-    if !pages.get(image.entry_rva as usize / PAGE).is_some_and(|p| p & X != 0) {
+    if image.entry_rva!=0 && !pages.get(image.entry_rva as usize / PAGE).is_some_and(|p| p & X != 0) {
         return Err("native entry page is not executable".into());
     }
     Ok(pages)
@@ -278,6 +278,49 @@ pub(crate) fn dependency_inventory(paths: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(test,all(target_os="linux",target_arch="x86",feature="discovery-dispatch")))]
+fn parse_native_forwarder(value:&str)->Result<(String,crate::pe::Symbol),String>{
+    let (module,symbol)=value.rsplit_once('.').ok_or("invalid PE export forwarder")?;
+    if module.is_empty() || symbol.is_empty() || module.contains(['/', '\\']){return Err("invalid PE export forwarder".into());}
+    let mut module=module.to_ascii_lowercase();
+    if !module.ends_with(".dll"){module.push_str(".dll");}
+    let symbol=if let Some(ordinal)=symbol.strip_prefix('#'){
+        crate::pe::Symbol::Ordinal(ordinal.parse().map_err(|_|"invalid forwarder ordinal")?)
+    }else{crate::pe::Symbol::Name(symbol.to_owned())};
+    Ok((module,symbol))
+}
+
+#[cfg(all(target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
+fn resolve_native_export(sources:&std::collections::BTreeMap<String,Vec<u8>>,
+    d:&mut crate::native_memory::NativeDispatch,module:&str,symbol:&crate::pe::Symbol)->Result<Option<u32>,String>{
+    use crate::pe::{Symbol,ExportResolution};
+    let mut module=module.to_ascii_lowercase();
+    let mut symbol=symbol.clone();
+    let mut visited=std::collections::BTreeSet::new();
+    for _ in 0..32{
+        let key=match &symbol{Symbol::Name(name)=>name.clone(),Symbol::Ordinal(n)=>format!("\0#{n}")};
+        if !visited.insert((module.clone(),key.clone())){return Ok(None);}
+        let Some(data)=sources.get(&module)else{
+            let address=d.provider_export_by_module(&module,&key)?;
+            return Ok((address!=0).then_some(address));
+        };
+        let pe=Pe::parse(data)?;
+        let entry=match &symbol{Symbol::Name(name)=>pe.export_named_entry(name),Symbol::Ordinal(n)=>pe.export_entry(*n)};
+        let Ok(entry)=entry else{return Ok(None);};
+        match &entry.resolution{
+            ExportResolution::Forwarder(value)=>{
+                let Ok((next,next_symbol))=parse_native_forwarder(value)else{return Ok(None);};
+                module=next;symbol=next_symbol;
+            }
+            _=>{
+                if !native_export_is_direct(&entry,pe.size_image){return Ok(None);}
+                return Ok(pe.image_base.checked_add(entry.rva));
+            }
+        }
+    }
+    Ok(None)
+}
+
 // Deterministic dependency-first order for the explicitly supplied images.
 // A back-edge is rejected rather than pretending Windows initialization of a
 // cyclic component is equivalent to a simple topological walk.
@@ -355,6 +398,25 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
         }
     }
     d.register_provider_modules()?;
+    // Resolve forwarded dynamic exports only against supplied PE images or
+    // explicitly admitted runtime providers. Never return interpreter addresses.
+    for (name,data) in &sources{
+        let pe=Pe::parse(data)?;
+        for (symbol,_) in pe.export_names()?{
+            if matches!(pe.export_named_entry(&symbol)?.resolution,ExportResolution::Forwarder(_)){
+                if let Some(address)=resolve_native_export(&sources,&mut d,name,&Symbol::Name(symbol.clone()))?{
+                    d.register_export(pe.image_base,symbol,address);
+                }
+            }
+        }
+        for (ordinal,_) in pe.export_ordinals()?{
+            if matches!(pe.export_entry(ordinal)?.resolution,ExportResolution::Forwarder(_)){
+                if let Some(address)=resolve_native_export(&sources,&mut d,name,&Symbol::Ordinal(ordinal))?{
+                    d.register_export(pe.image_base,format!("\0#{ordinal}"),address);
+                }
+            }
+        }
+    }
     let (mut direct,mut provider,mut pending)=(0u32,0u32,0u32);
     let mut seen=std::collections::BTreeSet::new();
     let mut missing_modules=std::collections::BTreeMap::<String,u32>::new();
@@ -368,12 +430,8 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
                 let slot=pe.image_base.checked_add(rva).ok_or("IAT address overflow")?;
                 image.validate_loader_fixup_va(slot,4)?;
                 if slot%4!=0 || !seen.insert(slot){return Err("invalid or duplicate IAT slot".into());}
-                let target=if let Some(m)=&module{
-                    let e=match symbol{Symbol::Name(n)=>m.export_named_entry(n),Symbol::Ordinal(n)=>m.export_entry(*n)}?;
-                    if matches!(e.resolution,ExportResolution::Forwarder(_)){None}else{
-                        if e.rva==0 || e.rva>=m.size_image{return Err("invalid export RVA".into());}
-                        Some(m.image_base.checked_add(e.rva).ok_or("export overflow")?)
-                    }
+                let target=if module.is_some(){
+                    resolve_native_export(&sources,&mut d,&dll.name,symbol)?
                 }else{None};
                 if let Some(target)=target{
                     d.memory.patch_iat(slot,target)?;
@@ -456,4 +514,15 @@ fn native_image_attach_order_is_dependency_first(){
     let mut cyclic=graph;
     cyclic.get_mut("msvcrt.dll").unwrap().push("mfc42.dll".into());
     assert!(native_attach_order(&cyclic,"game.exe").is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn native_image_forwarder_parses_names_ordinals_and_rejects_paths(){
+    use crate::pe::Symbol;
+    assert_eq!(parse_native_forwarder("KERNEL32.Sleep").unwrap(),("kernel32.dll".into(),Symbol::Name("Sleep".into())));
+    assert_eq!(parse_native_forwarder("other.dll.#42").unwrap(),("other.dll".into(),Symbol::Ordinal(42)));
+    assert!(parse_native_forwarder("other.#65536").is_err());
+    assert!(parse_native_forwarder("other.").is_err());
+    assert!(parse_native_forwarder("C:\\other.Func").is_err());
 }
