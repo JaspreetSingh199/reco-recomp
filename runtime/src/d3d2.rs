@@ -277,14 +277,15 @@ impl DevicePrototype {
 /// Internal object registry for the future guest COM adapter. IDs here are
 /// logical tokens, never guest pointers or provider addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ObjectKind { Direct3D, Device, Texture, Viewport }
+pub enum ObjectKind { Direct3D, Device, Texture, Viewport, Material }
 
 #[derive(Debug)]
 enum ObjectPayload {
     Direct3D,
     Device { target: u32, device: DevicePrototype, viewports: Vec<u32>, current: Option<u32> },
     Texture { surface: u32 },
-    Viewport { parameters: Option<ViewportParameters> },
+    Viewport { parameters: Option<ViewportParameters>, background: u32 },
+    Material { bytes: [u8;80] },
 }
 impl ObjectPayload {
     fn kind(&self) -> ObjectKind {
@@ -293,6 +294,7 @@ impl ObjectPayload {
             Self::Device { .. } => ObjectKind::Device,
             Self::Texture { .. } => ObjectKind::Texture,
             Self::Viewport { .. } => ObjectKind::Viewport,
+            Self::Material { .. } => ObjectKind::Material,
         }
     }
 }
@@ -343,7 +345,7 @@ impl ObjectRegistry {
     }
     pub fn create_viewport(&mut self, root: u32) -> Result<u32, String> {
         self.require_kind(root, ObjectKind::Direct3D)?;
-        self.insert(Some(root), ObjectPayload::Viewport { parameters: None })
+        self.insert(Some(root), ObjectPayload::Viewport { parameters: None, background: 0 })
     }
     pub fn add_ref(&mut self, id: u32) -> Result<u32, String> {
         let entry = self.objects.get_mut(&id).ok_or("unknown D3D object")?;
@@ -388,13 +390,13 @@ impl ObjectRegistry {
             return Err("viewport update during scene unsupported".into());
         }
         match &mut self.objects.get_mut(&id).ok_or("unknown viewport")?.payload {
-            ObjectPayload::Viewport { parameters: stored } => { *stored = Some(parameters); Ok(()) }
+            ObjectPayload::Viewport { parameters: stored, .. } => { *stored = Some(parameters); Ok(()) }
             _ => Err("not a viewport".into()),
         }
     }
     pub fn viewport_parameters(&self,id:u32) -> Result<ViewportParameters,String> {
         match &self.objects.get(&id).ok_or("unknown viewport")?.payload {
-            ObjectPayload::Viewport { parameters: Some(v) } => Ok(*v),
+            ObjectPayload::Viewport { parameters: Some(v), .. } => Ok(*v),
             _ => Err("viewport parameters unavailable".into()),
         }
     }
@@ -543,14 +545,15 @@ pub const IID_VIEWPORT2: [u8;16] = related_iid(0);
 impl ObjectKind {
     pub fn iid(self) -> [u8;16] {
         match self { Self::Direct3D => IID_D3D2, Self::Device => IID_DEVICE2,
-            Self::Texture => IID_TEXTURE2, Self::Viewport => IID_VIEWPORT2 }
+            Self::Texture => IID_TEXTURE2, Self::Viewport => IID_VIEWPORT2, Self::Material => related_iid(3) }
     }
     pub fn argument_counts(self) -> &'static [u8] {
         match self {
             Self::Direct3D => &[3,1,1,3,3,3,3,3,4],
             Self::Device => &[3,1,1,3,3,2,2,2,4,3,1,1,2,2,2,3,2,4,6,2,2,2,3,3,3,3,3,3,3,6,8,2,2],
             Self::Texture => &[3,1,1,3,3,2],
-            Self::Viewport => &[3,1,1,2,2,2,5,3,2,3,2,3,4,2,2,4,2,2],
+            Self::Viewport => &[3,1,1,2,2,2,5,2,3,2,3,3,4,2,2,4,2,2],
+            Self::Material => &[3,1,1,2,2,3],
         }
     }
     pub fn stack_bytes(self, slot: usize) -> Option<u32> {
@@ -596,7 +599,7 @@ pub struct GuestAdapter {
     pub registry: ObjectRegistry,
     pointers: std::collections::BTreeMap<u32,u32>,
     reverse: std::collections::BTreeMap<u32,u32>,
-    bases: [u32;4],
+    bases: [u32;5],
     allocations: std::collections::BTreeMap<u32,(u32,u32)>,
     retirement_failures: u64,
     surface_pins: SurfacePins,
@@ -605,12 +608,12 @@ pub struct GuestAdapter {
 }
 impl ObjectKind {
     fn ordinal(self) -> usize {
-        match self { Self::Direct3D => 0, Self::Device => 1, Self::Texture => 2, Self::Viewport => 3 }
+        match self { Self::Direct3D => 0, Self::Device => 1, Self::Texture => 2, Self::Viewport => 3, Self::Material => 4 }
     }
 }
 impl GuestAdapter {
-    pub fn new(bases: [u32;4]) -> Result<Self,String> {
-        let kinds = [ObjectKind::Direct3D,ObjectKind::Device,ObjectKind::Texture,ObjectKind::Viewport];
+    pub fn new(bases: [u32;5]) -> Result<Self,String> {
+        let kinds = [ObjectKind::Direct3D,ObjectKind::Device,ObjectKind::Texture,ObjectKind::Viewport,ObjectKind::Material];
         for (i,&base) in bases.iter().enumerate() {
             let end = u64::from(base) + kinds[i].argument_counts().len() as u64 * 4;
             if base == 0 || base % 4 != 0 || end > u64::from(u32::MAX)+1 {
@@ -647,7 +650,7 @@ impl GuestAdapter {
         Ok(())
     }
     pub fn decode_provider(&self, address: u32) -> Option<(ObjectKind,usize,u32)> {
-        for kind in [ObjectKind::Direct3D,ObjectKind::Device,ObjectKind::Texture,ObjectKind::Viewport] {
+        for kind in [ObjectKind::Direct3D,ObjectKind::Device,ObjectKind::Texture,ObjectKind::Viewport,ObjectKind::Material] {
             if let Some(offset) = address.checked_sub(self.bases[kind.ordinal()]) {
                 if offset % 4 == 0 {
                     let slot = (offset/4) as usize;
@@ -818,6 +821,43 @@ impl GuestAdapter {
                 if args[1] == 0 { return Ok(0x80004003); }
                 let parameters = ViewportParameters::read(io,args[1])?;
                 self.registry.set_viewport_parameters(id,parameters)?;
+                Ok(0)
+            }
+            5 if kind == ObjectKind::Direct3D => {
+                if args[1]==0 { return Ok(0x80004003); }
+                io.write_u32(args[1],0)?;
+                if args[2]!=0 { return Ok(0x80040110); }
+                let mut bytes=[0u8;80];
+                bytes[..4].copy_from_slice(&80u32.to_le_bytes());
+                let material=self.registry.insert(Some(id),ObjectPayload::Material { bytes })?;
+                self.output_new(io,material,args[1])
+            }
+            3 | 4 if kind == ObjectKind::Material => {
+                if args[1]==0 { return Ok(0x80004003); }
+                if io.read_u32(args[1])?!=80 { return Ok(0x80070057); }
+                if let ObjectPayload::Material { bytes }=&mut self.registry.objects.get_mut(&id).unwrap().payload {
+                    if slot==3 { *bytes=io.read_bytes(args[1],80)?.try_into().map_err(|_|"short material")?; }
+                    else { io.write_bytes(args[1],bytes)?; }
+                }
+                Ok(0)
+            }
+            5 if kind == ObjectKind::Material => {
+                if args[2]==0 { return Ok(0x80004003); }
+                let device=self.resolve(args[1],ObjectKind::Device)?;
+                if self.registry.objects[&device].parent!=self.registry.objects[&id].parent { return Ok(0x80070057); }
+                io.write_u32(args[2],id)?;
+                Ok(0)
+            }
+            7 | 8 if kind == ObjectKind::Viewport => {
+                if slot==7 && args[1]!=0 && self.registry.kind(args[1]).ok()!=Some(ObjectKind::Material) { return Ok(0x80070057); }
+                if let ObjectPayload::Viewport { background,.. }=&mut self.registry.objects.get_mut(&id).unwrap().payload {
+                    if slot==7 { *background=args[1]; }
+                    else {
+                        if args[1]==0 || args[2]==0 { return Ok(0x80004003); }
+                        io.write_u32(args[1],*background)?;
+                        io.write_u32(args[2],u32::from(*background!=0))?;
+                    }
+                }
                 Ok(0)
             }
             6 if kind == ObjectKind::Direct3D => {
@@ -1528,7 +1568,7 @@ mod tests {
 
     #[test]
     fn retirement_removes_cascaded_identities_even_if_free_fails() {
-        let mut adapter=GuestAdapter::new([0x1000,0x2000,0x3000,0x4000]).unwrap();
+        let mut adapter=GuestAdapter::new([0x1000,0x2000,0x3000,0x4000,0x5000]).unwrap();
         let root=adapter.registry.create_root().unwrap();
         let viewport=adapter.registry.create_viewport(root).unwrap();
         for (id,ptr,table) in [(root,16,32),(viewport,64,80)] {
@@ -1678,9 +1718,9 @@ mod tests {
 
     #[test]
     fn detached_provider_ranges_are_checked() {
-        assert!(GuestAdapter::new([0x1000,0x1004,0x2000,0x3000]).is_err());
-        assert!(GuestAdapter::new([0x1001,0x2000,0x3000,0x4000]).is_err());
-        let adapter = GuestAdapter::new([0x1000,0x2000,0x3000,0x4000]).unwrap();
+        assert!(GuestAdapter::new([0x1000,0x1004,0x2000,0x3000,0x4000]).is_err());
+        assert!(GuestAdapter::new([0x1001,0x2000,0x3000,0x4000,0x5000]).is_err());
+        let adapter = GuestAdapter::new([0x1000,0x2000,0x3000,0x4000,0x5000]).unwrap();
         assert_eq!(adapter.decode_provider(0x2000+29*4),Some((ObjectKind::Device,29,24)));
         assert_eq!(adapter.decode_provider(0x2001),None);
         assert_eq!(adapter.decode_provider(0x2000+33*4),None);
