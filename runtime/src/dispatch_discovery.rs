@@ -2737,6 +2737,19 @@ fn ddraw_pack_channel(value: u8, mask: u32) -> u32 {
     ((component as u32) << shift) & mask
 }
 
+fn rgb565_to_bgra(raw: &[u8], pitch: usize, width: usize, output: &mut [u8]) {
+    if width == 0 { return; }
+    for (source, row) in raw.chunks_exact(pitch).zip(output.chunks_exact_mut(width * 4)) {
+        for (packed, bgra) in source[..width * 2].chunks_exact(2).zip(row.chunks_exact_mut(4)) {
+            let word = u32::from(u16::from_le_bytes([packed[0], packed[1]]));
+            let blue = ((word & 31) * 255 + 15) / 31;
+            let green = (((word >> 5) & 63) * 255 + 31) / 63;
+            let red = ((word >> 11) * 255 + 15) / 31;
+            bgra.copy_from_slice(&[blue as u8, green as u8, red as u8, 255]);
+        }
+    }
+}
+
 pub(crate) fn ddraw_surface_to_bgra(
     io: &dyn GuestIo,
     surface: &DdrawSurface,
@@ -2767,6 +2780,11 @@ pub(crate) fn ddraw_surface_to_bgra(
         .and_then(|pixels| pixels.checked_mul(4))
         .ok_or_else(|| DispatchError::GuestIo("GDI staging buffer size overflow".into()))?;
     let mut output = vec![0u8; output_len];
+    let format = &surface.pixel_format;
+    if surface.bpp == 16 && (format.red_mask, format.green_mask, format.blue_mask) == (0xf800, 0x07e0, 0x001f) {
+        rgb565_to_bgra(&raw, pitch, surface.width as usize, &mut output);
+        return Ok(output);
+    }
     for y in 0..surface.height as usize {
         for x in 0..surface.width as usize {
             let src = y * pitch + x * bytes_per_pixel;
@@ -3512,6 +3530,8 @@ fn ddraw_copy_rect(
         .checked_mul(bytes_per_pixel)
         .ok_or_else(|| DispatchError::GuestIo("blit row size overflow".into()))?
         as usize;
+    #[cfg(feature = "d3d2-gpu-test")]
+    let copy_started = crate::hw_profile::start();
     for row in 0..copy_height {
         let src_row = (src_rect.1 as u32)
             .checked_add(row)
@@ -3556,6 +3576,8 @@ fn ddraw_copy_rect(
         io.write_bytes(dst_address, &row_data)
             .map_err(DispatchError::GuestIo)?;
     }
+    #[cfg(feature = "d3d2-gpu-test")]
+    crate::hw_profile::copy_done(copy_started);
     Ok(())
 }
 
@@ -11208,7 +11230,11 @@ impl GuestCallRegistry {
                         if base == crt.ddraw.primary && std::env::var_os("RECOIL_COMPOSITION_TRACE").is_some() {
                             eprintln!("PRIMARY_COPY method=Flip src={source_handle:#010x} dst={base:#010x} src_rect={src_rect:?} dst_rect={dest_rect:?} caller={:#010x}",frame.return_address);
                         }
+                        #[cfg(feature = "d3d2-gpu-test")]
+                        crate::hw_profile::begin_flip();
                         ddraw_copy_rect(io, &dest, dest_rect, &source, src_rect, None)?;
+                        #[cfg(feature = "d3d2-gpu-test")]
+                        crate::hw_profile::finish_flip(base == crt.ddraw.primary);
                         Ok(ProviderReturn::U32(DD_OK))
                     }
                     12 => {
@@ -14925,6 +14951,25 @@ mod tests {
     }
 
     #[cfg(feature = "d3d2-prototype")]
+    #[test]
+    fn directdraw_rgb565_fast_path_matches_mask_expansion() {
+        let mut raw: Vec<_> = (0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
+        let pitch = raw.len() + 2;
+        raw.extend_from_slice(&[0xff; 2]);
+        raw.extend_from_within(..);
+        let mut output = vec![0; 2 * 65536 * 4];
+        rgb565_to_bgra(&raw, pitch, 65536, &mut output);
+        for (index, pixel) in output.chunks_exact(4).enumerate() {
+            let word = (index as u16) as u32;
+            assert_eq!(pixel, &[
+                ddraw_unpack_channel(word, 0x001f),
+                ddraw_unpack_channel(word, 0x07e0),
+                ddraw_unpack_channel(word, 0xf800),
+                255,
+            ]);
+        }
+    }
+
     #[test]
     fn d3d2_registered_slots_match_adapter_abi() {
         let mut registry = GuestCallRegistry::new();

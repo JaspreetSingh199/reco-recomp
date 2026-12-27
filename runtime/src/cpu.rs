@@ -4421,7 +4421,22 @@ impl Cpu {
         Ok(())
     }
 
+    #[inline]
     fn fetch_u8(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u8, String> {
+        let code = self.cs.descriptor;
+        if self.cr0 & (1 << 31) == 0
+            && self.state.eflags & (1 << 17) == 0
+            && self.cs.valid
+            && code.present()
+            && code.executable()
+            && code.base == 0
+            && address <= code.effective_limit
+            && self.instruction_start.is_none_or(|start| address.wrapping_sub(start) < 15)
+        {
+            // Flat, unpaged byte fetch. Backing and execute permissions are
+            // still checked against live memory, including guest-written code.
+            return self.read_backing(mapped, address, 1, true).map(|bytes| bytes[0]);
+        }
         let [byte] = self.fetch_instruction_bytes(mapped, address)?;
         Ok(byte)
     }
@@ -15017,12 +15032,18 @@ pub fn probe_file(
         eprintln!("Interactive Recoil window opened");
         let trace_present = std::env::var_os("RECOIL_PRESENT_TRACE").is_some();
         let mut last_present_trace = std::time::Instant::now();
+        #[cfg(feature = "d3d2-gpu-test")]
+        if std::env::var_os("RECOIL_HW_PROFILE").is_some() {
+            crate::hw_profile::enable();
+        }
         loop {
             if !window.pump(&mut crt)? {
                 eprintln!("Recoil window closed");
                 return Ok(());
             }
             if window.frame_due() {
+                #[cfg(feature = "d3d2-gpu-test")]
+                let convert_started = crate::hw_profile::start();
                 let frame = crt.ddraw.surfaces.get(&crt.ddraw.primary).filter(|surface| !surface.lost && !surface.locked)
                     .map(|surface| {
                         let io = CpuGuestIo {
@@ -15034,6 +15055,8 @@ pub fn probe_file(
                         ).map_err(|error| format!("Could not read the guest framebuffer: {error:?}"))?;
                         Ok::<_, String>((surface.width, surface.height, pixels))
                     }).transpose()?;
+                #[cfg(feature = "d3d2-gpu-test")]
+                crate::hw_profile::end(crate::hw_profile::Phase::Convert, convert_started);
                 if trace_present && last_present_trace.elapsed() >= std::time::Duration::from_secs(1) {
                     last_present_trace = std::time::Instant::now();
                     if let Some((width, height, pixels)) = &frame {
@@ -15043,9 +15066,20 @@ pub fn probe_file(
                         eprintln!("WINDOW_FRAME primary={:#010x} unavailable", crt.ddraw.primary);
                     }
                 }
+                #[cfg(feature = "d3d2-gpu-test")]
+                let present_started = crate::hw_profile::start();
                 window.present(&crt, frame)?;
+                #[cfg(feature = "d3d2-gpu-test")]
+                crate::hw_profile::end(crate::hw_profile::Phase::Present, present_started);
             }
+            #[cfg(feature = "d3d2-gpu-test")]
+            let guest_started = crate::hw_profile::start();
             let stop = cpu.run_with_dispatch(&mut mapped, 32768, &providers, &slot_map, &mut crt);
+            #[cfg(feature = "d3d2-gpu-test")]
+            {
+                crate::hw_profile::end(crate::hw_profile::Phase::Guest, guest_started);
+                crate::hw_profile::finish_slice();
+            }
             if let Some(code) = crt.live_exit_code {
                 return if code == 0 { Ok(()) } else { Err(format!("Recoil exited with code {code}")) };
             }
@@ -27289,6 +27323,21 @@ mod tests {
                 super::super::dispatch::ddraw_method_provider_address(index)
             );
         }
+    }
+
+    #[test]
+    fn instruction_fetch_observes_live_bytes_and_execute_permissions() {
+        let mut mapped = image(&[0x90]);
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        let address = cpu.state.eip;
+        cpu.instruction_start = Some(address);
+        assert_eq!(cpu.fetch_u8(&mut mapped, address).unwrap(), 0x90);
+
+        let offset = (address - mapped.preferred_base) as usize;
+        mapped.bytes[offset] = 0x40;
+        assert_eq!(cpu.fetch_u8(&mut mapped, address).unwrap(), 0x40);
+        mapped.sections[0].executable = false;
+        assert!(cpu.fetch_u8(&mut mapped, address).is_err());
     }
 
     #[test]

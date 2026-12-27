@@ -2,6 +2,8 @@ mod compat;
 mod cpu;
 #[cfg(feature = "d3d2-prototype")]
 mod d3d2;
+#[cfg(feature = "d3d2-gpu-test")]
+mod hw_profile;
 #[cfg(not(feature = "discovery-dispatch"))]
 mod dispatch;
 #[cfg(feature = "discovery-dispatch")]

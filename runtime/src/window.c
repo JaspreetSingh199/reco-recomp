@@ -51,8 +51,12 @@ int recoil_window_present(const void *pixels, int width, int height) {
         if ((long long)w*height>(long long)h*width) w=h*width/height;
         else h=w*height/width;
         SDL_Rect rect={(dst->w-w)/2,(dst->h-h)/2,w,h};
-        int rc=SDL_FillRect(dst,NULL,0);
-        if (!rc) rc=SDL_BlitScaled(src,NULL,dst,&rect);
+        int rc = 0;
+        if (w != dst->w || h != dst->h)
+            rc = SDL_FillRect(dst, NULL, 0);
+        if (!rc)
+            rc = w == width && h == height ? SDL_BlitSurface(src, NULL, dst, &rect)
+                                         : SDL_BlitScaled(src, NULL, dst, &rect);
         SDL_FreeSurface(src);
         return rc<0 ? rc : SDL_UpdateWindowSurface(window);
     }

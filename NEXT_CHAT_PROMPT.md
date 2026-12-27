@@ -3051,3 +3051,20 @@ intro camera and then the player tank, terrain, reticle and HUD. The game
 closed with exit 0. Focused tests passed (37 D3D2, 9 DirectDraw, 1 live
 input). See the shadow handoff for local evidence. Full Wayland gameplay
 and isolated tank displacement were not verified.
+
+## Hardware Mission 1 performance on X11
+
+The same 12-scene Mission 1 release replay improved from 2.268 to
+2.610–2.803 FPS (440.93 to 356.77–383.07 ms/frame). Exact RGB565 conversion and removal
+of redundant SDL clears reached 2.490 FPS. Retaining the EGL target
+and validating/reusing packed texture snapshots and GPU uploads reached
+2.583 FPS. The guarded flat, unpaged byte-fetch path reached 2.803 FPS
+while still reading live executable memory. Desktop captures verified
+the player view and forward movement using a live Up key hold.
+
+Guest execution and other dispatch work remain the limiting cost
+(335–357 ms/frame), ahead of framebuffer conversion, presentation and
+texture upload. The retained EGL target still restores SDL's binding
+around drawing. Use `RECOIL_HW_PROFILE=1` with the normal hardware
+launcher for a bounded timing sample. See the shadow handoff for
+methodology, numeric breakdown, tests and capture paths.

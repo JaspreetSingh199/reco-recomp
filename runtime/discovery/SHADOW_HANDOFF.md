@@ -2287,3 +2287,60 @@ input). The software launch configuration retains its existing SDL
 renderer choice. Full Wayland gameplay and isolated tank displacement
 were not verified. Menu blue background and briefing artwork fidelity
 remain outside this fix.
+
+## Hardware Mission 1 release performance on X11
+
+The same player-camera replay was run on AMD Radeon Renoir with Mesa
+radeonsi, confirmed by an offscreen EGL readback test on the desktop.
+Each run measured 12 successful hardware scene-to-primary flips after
+12 warm-up scenes. The profiling clock covers the interactive loop,
+including conversion and SDL. GPU draw time is host submission time.
+Synchronous readback includes the GPU work it waits for. “Guest” is
+dispatch time after subtracting measured D3D2 and DirectDraw phases,
+so it includes remaining provider work.
+
+| Build | FPS | Frame ms | Guest ms | D3D2 submit ms | EGL target ms | Upload ms | Draw ms | Readback ms | RGB565 transfer ms | Flip ms | Window conversion ms | SDL ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 837b5a3 baseline | 2.268 | 440.93 | 352.36 | 13.22 | 2.91 | 22.47 | 0.72 | 0.59 | 0.65 | 0.11 | 36.21 | 10.77 |
+| RGB565 and SDL | 2.490 | 401.64 | 340.65 | 12.92 | 2.99 | 22.88 | 0.71 | 0.62 | 0.73 | 0.12 | 10.24 | 8.93 |
+| EGL and texture reuse | 2.583 | 387.22 | 358.58 | 2.68 | <0.01 | 2.48 | 0.39 | 0.50 | 0.64 | 0.12 | 11.36 | 9.03 |
+| Guarded byte fetch | 2.803 | 356.77 | 334.68 | 2.33 | <0.01 | 2.19 | 0.37 | 0.38 | 0.57 | 0.11 | 9.23 | 6.16 |
+
+A final repeat with separate timings for all DirectDraw rectangle
+copies measured 2.610 FPS (383.07 ms/frame), with 357.31 ms in guest
+dispatch, 0.12 ms in Flip and under 0.01 ms in other host blits. The
+final range is 15–24% above baseline. The isolated speedup from the
+byte-fetch change varies with guest workload and run-to-run timing.
+Common packed texture snapshots are reused only after checking the
+current guest bytes and layout. A changed surface gets a new immutable
+snapshot, preserving previously queued draws. The target is retained
+on its creating thread and resized on demand. It clears color and
+depth each scene and preserves the previous EGL binding. The byte-fetch
+fast path applies to flat, unpaged code and checks current backing and
+execute permission. Paged and nonflat accesses retain the existing
+path. Per-scene logging is opt-in through `RECOIL_PRESENT_TRACE=1`.
+
+To profile a local installation without replay injection:
+
+```fish
+env SDL_VIDEODRIVER=x11 RECOIL_HW_PROFILE=1 fish runtime/tools/play_recoil.fish --hardware
+```
+
+Start Island Storm, advance the intro, and read the `HW_PROFILE` line
+in the launcher log. The local deterministic comparison used
+`/tmp/recoil-hw-perf/run.sh`, isolated replay-enabled binaries and
+the same existing Mission 1 input sequence for each run. The committed
+launcher uses live input. Actual desktop frames before and after a
+live Up hold show the tank moving toward the road in the final build.
+See `/tmp/recoil-hw-perf/cpu/movement.png` and the run logs under
+`/tmp/recoil-hw-perf/`. Keep all retail-derived frames local.
+
+The hardware release build, software-feature compile check and 70
+focused fetch, decoder, paging, D3D2, DirectDraw and live-input tests
+passed, including the changed-texture snapshot and GPU cache tests and
+exhaustive RGB565 conversion. All 38 D3D2 tests also passed on the desktop
+Radeon EGL driver. Guest interpreter and remaining provider
+work dominate. More GPU or SDL tuning has limited upside at these
+timings. The next CPU investigation should use a current hardware-run
+host profile to separate instruction dispatch from emulation helpers
+and HLE work before pursuing broader optimizations.

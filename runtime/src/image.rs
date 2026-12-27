@@ -288,11 +288,6 @@ impl MappedImage {
 
     /// Fetches instruction bytes only from a mapped executable section.
     pub fn read_executable_va(&self, address: u32, length: usize) -> Result<&[u8], String> {
-        if !self.contains_address(address) {
-            if let Some(index) = self.module_index_containing(address) {
-                return self.modules[index].read_executable_va(address, length);
-            }
-        }
         // Fetches are overwhelmingly one byte. Check the current section and
         // backing bytes directly so writes to executable memory remain visible.
         if length == 1 {
@@ -305,6 +300,11 @@ impl MappedImage {
                         return Ok(std::slice::from_ref(byte));
                     }
                 }
+            }
+        }
+        if !self.contains_address(address) {
+            if let Some(index) = self.module_index_containing(address) {
+                return self.modules[index].read_executable_va(address, length);
             }
         }
         let range = self.checked_range(address, length)?;

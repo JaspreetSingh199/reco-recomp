@@ -97,6 +97,7 @@ fn filter_mode(value: u32) -> Result<i32, String> {
 
 #[derive(Debug)]
 pub struct OwnedTexture {
+    id: u64,
     width: u32,
     height: u32,
     rgba: Vec<u8>,
@@ -105,8 +106,66 @@ pub struct OwnedTexture {
 pub struct SceneDraw {
     draw: TriangleDraw,
     state: RenderState,
-    texture: Option<OwnedTexture>,
+    texture: Option<std::sync::Arc<OwnedTexture>>,
 }
+const TEXTURE_CACHE_SLOTS: usize = 128;
+
+#[derive(Debug, PartialEq, Eq)]
+struct PackedTexture {
+    width: u32,
+    height: u32,
+    pitch: u32,
+    alpha: bool,
+    key: Option<(u16, u16)>,
+    raw: Vec<u8>,
+}
+
+impl PackedTexture {
+    fn decode(&self) -> Result<Vec<u8>, String> {
+        decode_packed_texture(&self.raw, self.width, self.height, self.pitch, self.alpha, self.key)
+    }
+}
+
+#[derive(Debug, Default)]
+struct TextureCache {
+    snapshots: std::collections::BTreeMap<(u32, bool), (PackedTexture, std::sync::Arc<OwnedTexture>)>,
+}
+
+impl TextureCache {
+    fn snapshot(&mut self, io: &dyn GuestIo, crt: &CrtState, surface: u32, keyed: bool)
+        -> Result<std::sync::Arc<OwnedTexture>, String>
+    {
+        use std::sync::{atomic::{AtomicU64, Ordering}, Arc};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let Some(packed) = common_packed_texture(io, crt, surface, keyed)? else {
+            let (width, height, rgba) = surface_rgba_texture_with_key(io, crt, surface, keyed)?;
+            return Ok(Arc::new(OwnedTexture { id: 0, width, height, rgba }));
+        };
+        let cacheable = packed.width <= 256 && packed.height <= 256 && packed.raw.len() <= 128 * 1024;
+        if !cacheable {
+            return Ok(Arc::new(OwnedTexture { id: 0, width: packed.width, height: packed.height, rgba: packed.decode()? }));
+        }
+        let key = (surface, keyed);
+        if let Some((previous, texture)) = self.snapshots.get(&key) {
+            if *previous == packed {
+                return Ok(Arc::clone(texture));
+            }
+        } else if self.snapshots.len() == TEXTURE_CACHE_SLOTS {
+            self.snapshots.clear();
+        }
+        // Retain immutable pixels for queued draws even if this surface is
+        // subsequently modified or reused by the guest.
+        let texture = Arc::new(OwnedTexture {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            width: packed.width,
+            height: packed.height,
+            rgba: packed.decode()?,
+        });
+        self.snapshots.insert(key, (packed, Arc::clone(&texture)));
+        Ok(texture)
+    }
+}
+
 #[derive(Debug)]
 pub struct DevicePrototype {
     state: RenderState,
@@ -115,6 +174,7 @@ pub struct DevicePrototype {
     clear_color: u32,
     textures: std::collections::BTreeMap<u32, u32>,
     next_handle: u32,
+    texture_cache: TextureCache,
     scene: Option<Vec<SceneDraw>>,
     scene_bytes: usize,
     completed: SubmissionStats,
@@ -154,7 +214,7 @@ impl SubmissionStats {
 impl Default for DevicePrototype {
     fn default() -> Self {
         Self { state: RenderState::opaque(false), bound_texture: 0, shade_mode: 2, clear_color: 0xff000000,
-            textures: Default::default(), next_handle: 1, scene: None, scene_bytes: 0, completed: SubmissionStats::default() }
+            textures: Default::default(), next_handle: 1, texture_cache: Default::default(), scene: None, scene_bytes: 0, completed: SubmissionStats::default() }
     }
 }
 impl DevicePrototype {
@@ -270,9 +330,8 @@ impl DevicePrototype {
             if keyed && (self.state.min_filter != 0x2600 || self.state.mag_filter != 0x2600) {
                 return Err("filtered color-key textures unsupported".into());
             }
-            let (width,height,rgba) = surface_rgba_texture_with_key(io,crt,surface,keyed)?;
             draw_state.color_key = i32::from(keyed);
-            Some(OwnedTexture { width,height,rgba })
+            Some(self.texture_cache.snapshot(io, crt, surface, keyed)?)
         };
         if bytes > MAX_SCENE_BYTES - self.scene_bytes { return Err("scene byte limit".into()); }
         scene.push(SceneDraw { draw, state: draw_state, texture });
@@ -628,6 +687,8 @@ pub struct GuestAdapter {
     surface_pins: SurfacePins,
     roots: std::collections::BTreeMap<u32,u32>,
     texture_views: std::collections::BTreeMap<u32,u32>,
+    #[cfg(feature = "d3d2-gpu-test")]
+    gpu_target: Option<gpu_test::Target>,
 }
 impl ObjectKind {
     fn ordinal(self) -> usize {
@@ -649,7 +710,10 @@ impl GuestAdapter {
                 }
             }
         }
-        Ok(Self { registry: Default::default(), pointers: Default::default(), reverse: Default::default(), bases, allocations: Default::default(), retirement_failures:0, surface_pins:Default::default(), roots:Default::default(), texture_views:Default::default() })
+        Ok(Self { registry: Default::default(), pointers: Default::default(), reverse: Default::default(), bases, allocations: Default::default(), retirement_failures:0, surface_pins:Default::default(), roots:Default::default(), texture_views:Default::default(),
+            #[cfg(feature = "d3d2-gpu-test")]
+            gpu_target: None,
+        })
     }
     /// Explicit synchronization boundary for the future live provider.
     /// Call before returning newly published objects to guest execution.
@@ -1022,7 +1086,7 @@ impl GuestAdapter {
                     let rect = self.registry.scene_transfer_rect(crt,id)?;
                     let device = self.registry.device_mut(id)?;
                     let scene = device.scene.as_ref().ok_or("no active scene")?;
-                    gpu_test::flush_scene_region(io,crt,target,scene,rect,device.clear_color)?;
+                    gpu_test::flush_scene_region(&mut self.gpu_target,io,crt,target,scene,rect,device.clear_color)?;
                     device.end_scene()?;
                     Ok(0)
                 }
@@ -1032,7 +1096,11 @@ impl GuestAdapter {
             10 | 23 | 29 | 30 if kind == ObjectKind::Device => {
                 let mut logical = args.to_vec();
                 logical[0] = id;
+                #[cfg(feature = "d3d2-gpu-test")]
+                let submit_started = crate::hw_profile::start();
                 self.registry.invoke_device_input(io,crt,slot,&logical)?;
+                #[cfg(feature = "d3d2-gpu-test")]
+                crate::hw_profile::end(crate::hw_profile::Phase::Submit, submit_started);
                 Ok(0)
             }
             _ => Ok(0x80004001),
@@ -1459,7 +1527,7 @@ pub fn surface_rgba_texture(
     surface_rgba_texture_with_key(io,crt,handle,false)
 }
 
-fn surface_rgba_texture_with_key(io:&dyn GuestIo,crt:&CrtState,handle:u32,keyed:bool) -> Result<(u32,u32,Vec<u8>),String> {
+fn common_packed_texture(io: &dyn GuestIo, crt: &CrtState, handle: u32, keyed: bool) -> Result<Option<PackedTexture>, String> {
     let surface = crt.ddraw.surfaces.get(&handle).ok_or("unknown DirectDraw surface")?;
     if surface.dc_count != 0 || surface.width == 0 || surface.height == 0
         || surface.width > 4096 || surface.height > 4096
@@ -1486,9 +1554,21 @@ fn surface_rgba_texture_with_key(io:&dyn GuestIo,crt:&CrtState,handle:u32,keyed:
             let value = u16::try_from(value).map_err(|_| "color key exceeds packed word")?;
             Some((value,value))
         } else { None };
-        let pixels = decode_packed_texture(&raw,surface.width,surface.height,surface.pitch,masks.3 != 0,key)?;
-        return Ok((surface.width,surface.height,pixels));
+        return Ok(Some(PackedTexture {
+            width: surface.width, height: surface.height, pitch: surface.pitch,
+            alpha: masks.3 != 0, key, raw,
+        }));
     }
+    Ok(None)
+}
+
+fn surface_rgba_texture_with_key(io:&dyn GuestIo,crt:&CrtState,handle:u32,keyed:bool) -> Result<(u32,u32,Vec<u8>),String> {
+    if let Some(packed) = common_packed_texture(io, crt, handle, keyed)? {
+        return Ok((packed.width, packed.height, packed.decode()?));
+    }
+    let surface = crt.ddraw.surfaces.get(&handle).ok_or("unknown DirectDraw surface")?;
+    let fmt = &surface.pixel_format;
+    let masks = (fmt.red_mask,fmt.green_mask,fmt.blue_mask,fmt.alpha_mask);
     let channels=[masks.0,masks.1,masks.2,masks.3];
     if surface.bpp==16 && fmt.bit_count==16 && fmt.flags&0x40!=0 && packed_masks_valid(channels) {
         if surface.lost || surface.locked || surface.pitch<surface.width*2 {return Err("packed texture unavailable".into());}
@@ -1969,6 +2049,31 @@ mod tests {
         assert!(read_triangle_draw(&io, 4, 1, 16, 3, None).is_err());
     }
 
+    #[test]
+    fn texture_cache_preserves_queued_pixels_after_guest_write() {
+        let mut io = Memory(RefCell::new(vec![0, 0, 0x00, 0xf8, 0, 0]));
+        let mut crt = CrtState::default();
+        crt.ddraw.surfaces.insert(1, DdrawSurface {
+            width: 1, height: 1, pitch: 2, pixels: 2, bpp: 16,
+            pixel_format: DdrawPixelFormat { flags: 0x40, bit_count: 16, red_mask: 0xf800, green_mask: 0x07e0, blue_mask: 0x001f, alpha_mask: 0 },
+            caps: 0, caps2: 0, locked: false, lost: false, attached: vec![], palette: 0,
+            src_color_key: None, dest_color_key: None, is_primary: false, dc_count: 0,
+        });
+        let mut cache = TextureCache::default();
+        let old = cache.snapshot(&io, &crt, 1, false).unwrap();
+        let same = cache.snapshot(&io, &crt, 1, false).unwrap();
+        assert_eq!(same.id, old.id);
+        io.write_bytes(2, &[0xe0, 0x07]).unwrap();
+        let new = cache.snapshot(&io, &crt, 1, false).unwrap();
+        assert_ne!(new.id, old.id);
+        assert_eq!(old.rgba, [255, 0, 0, 255]);
+        assert_eq!(new.rgba, [0, 255, 0, 255]);
+        crt.ddraw.surfaces.get_mut(&1).unwrap().src_color_key = Some(0x07e0);
+        assert_eq!(cache.snapshot(&io, &crt, 1, true).unwrap().rgba, [0, 255, 0, 0]);
+        crt.ddraw.surfaces.get_mut(&1).unwrap().locked = true;
+        assert!(cache.snapshot(&io, &crt, 1, false).is_err());
+    }
+
     #[cfg(feature = "d3d2-gpu-test")]
     #[test]
     fn texture_surface_gpu_render_target_roundtrip() {
@@ -2089,10 +2194,11 @@ mod gpu_test {
         texture: *const u8,
         tex_width: i32,
         tex_height: i32,
+        texture_id: u64,
         state: RenderState,
     }
 
-    struct Texture<'a> { width: u32, height: u32, rgba: &'a [u8] }
+    struct Texture<'a> { id: u64, width: u32, height: u32, rgba: &'a [u8] }
 
     extern "C" {
         fn recoil_d3d2_target_create(width: i32, height: i32, error: *mut c_char, error_size: usize) -> *mut std::ffi::c_void;
@@ -2104,7 +2210,7 @@ mod gpu_test {
             clip_x: i32, clip_y: i32, clip_width: i32, clip_height: i32,
             clear_color: u32,
             clear_depth: f32,
-            rgba: *mut u8,
+            rgba: *mut u8, timings: *mut u64,
             error: *mut c_char,
             error_size: usize,
         ) -> i32;
@@ -2114,16 +2220,15 @@ mod gpu_test {
         draw_scene(&[draw], width, height, false)
     }
 
-    // Keep each target on its creating thread and serialize prototype GPU work.
-    static TARGET_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    struct Target {
+    // NonNull keeps the EGL context on its creating host thread.
+    #[derive(Debug)]
+    pub(super) struct Target {
         raw: std::ptr::NonNull<std::ffi::c_void>,
         width: u32,
         height: u32,
         clip: super::TransferRect,
         clear_color: u32,
         clear_depth: f32,
-        _guard: std::sync::MutexGuard<'static, ()>,
     }
     impl Drop for Target {
         fn drop(&mut self) { unsafe { recoil_d3d2_target_destroy(self.raw.as_ptr()) } }
@@ -2131,11 +2236,10 @@ mod gpu_test {
     impl Target {
         fn new(width: u32, height: u32) -> Result<Self, String> {
             if width == 0 || height == 0 || width > 4096 || height > 4096 { return Err("invalid test target dimensions".into()); }
-            let guard = TARGET_LOCK.lock().map_err(|_| "GPU target lock poisoned")?;
             let mut error = [0i8; 256];
             let raw = unsafe { recoil_d3d2_target_create(width as i32, height as i32, error.as_mut_ptr(), error.len()) };
             let raw = std::ptr::NonNull::new(raw).ok_or_else(|| unsafe { CStr::from_ptr(error.as_ptr()) }.to_string_lossy().into_owned())?;
-            Ok(Self { raw, width, height, clear_color:0xff000000, clear_depth:1.0, clip: super::TransferRect { x:0,y:0,width,height }, _guard: guard })
+            Ok(Self { raw, width, height, clear_color:0xff000000, clear_depth:1.0, clip: super::TransferRect { x:0,y:0,width,height } })
         }
     }
     // One context, clear and readback per synthetic scene, not per primitive.
@@ -2154,6 +2258,8 @@ mod gpu_test {
     fn render_states(target: &mut Target, draws: &[(&TriangleDraw, Option<&Texture<'_>>, RenderState)]) -> Result<(Vec<u8>, String), String> {
         let (width, height) = (target.width, target.height);
         target.clip.validate(width,height)?;
+        use crate::hw_profile::{self, Phase};
+        let prepare_started = hw_profile::start();
         let mut storage = Vec::with_capacity(draws.len());
         let mut commands = Vec::with_capacity(draws.len());
         for &(draw, texture, state) in draws {
@@ -2162,10 +2268,10 @@ mod gpu_test {
                 return Err("GLES2 NPOT repeat unsupported by prototype".into());
             }
         }
-        let (texture, tex_width, tex_height) = match texture {
-            Some(t) if t.width > 0 && t.height > 0 && t.width <= 4096 && t.height <= 4096 && t.rgba.len() == t.width as usize * t.height as usize * 4 => (t.rgba.as_ptr(), t.width as i32, t.height as i32),
+        let (texture, tex_width, tex_height, texture_id) = match texture {
+            Some(t) if t.width > 0 && t.height > 0 && t.width <= 4096 && t.height <= 4096 && t.rgba.len() == t.width as usize * t.height as usize * 4 => (t.rgba.as_ptr(), t.width as i32, t.height as i32, t.id),
             Some(_) => return Err("invalid texture dimensions or data".into()),
-            None => (std::ptr::null(), 0, 0),
+            None => (std::ptr::null(), 0, 0, 0),
         };
         if draw.vertices.len() > 65_535 || draw.indices.as_ref().is_some_and(|v| v.len() > 65_535) {
             return Err("draw exceeds prototype limits".into());
@@ -2215,11 +2321,14 @@ mod gpu_test {
             TriangleTopology::Strip => 5,
             TriangleTopology::Fan => 6,
         };
-        commands.push(Draw { vertices: vertices.as_ptr(), count: vertices.len(), indices, index_count: count, topology, texture, tex_width, tex_height, state });
+        commands.push(Draw { vertices: vertices.as_ptr(), count: vertices.len(), indices, index_count: count, topology, texture, tex_width, tex_height, texture_id, state });
         storage.push(vertices);
         }
         let mut pixels = vec![0; width as usize * height as usize * 4];
         let mut error = [0i8; 256];
+        hw_profile::end(Phase::Submit, prepare_started);
+        let mut timings = [0; 3];
+        let measured = hw_profile::start().is_some();
         let result = unsafe {
             recoil_d3d2_target_draw(
                 target.raw.as_ptr(),
@@ -2229,10 +2338,16 @@ mod gpu_test {
                 target.clear_color,
                 target.clear_depth,
                 pixels.as_mut_ptr(),
+                if measured { timings.as_mut_ptr() } else { std::ptr::null_mut() },
                 error.as_mut_ptr(),
                 error.len(),
             )
         };
+        if measured {
+            for (phase, time) in [Phase::Upload, Phase::Draw, Phase::Readback].into_iter().zip(timings) {
+                hw_profile::add(phase, time);
+            }
+        }
         let message = unsafe { CStr::from_ptr(error.as_ptr()) }
             .to_string_lossy()
             .into_owned();
@@ -2244,13 +2359,14 @@ mod gpu_test {
 
     fn render_queued(target: &mut Target, scene: &[SceneDraw]) -> Result<(Vec<u8>, String), String> {
         let textures: Vec<_> = scene.iter().map(|s| s.texture.as_ref().map(|t| Texture {
-            width: t.width, height: t.height, rgba: &t.rgba
+            id: t.id, width: t.width, height: t.height, rgba: &t.rgba
         })).collect();
         let draws: Vec<_> = scene.iter().zip(textures.iter()).map(|(s,t)| (&s.draw,t.as_ref(),s.state)).collect();
         render_states(target,&draws)
     }
 
     pub(super) fn flush_scene_region(
+        retained: &mut Option<Target>,
         io: &mut dyn super::GuestIo,
         crt: &super::CrtState,
         destination: u32,
@@ -2264,9 +2380,17 @@ mod gpu_test {
         rect.validate(width,height)?;
         // Screen-space TL vertices retain full-target coordinates. The
         // selected viewport restricts rasterization and destination transfer.
-        let mut target = Target::new(width,height)?;
+        use crate::hw_profile::{self, Phase};
+        let target_started = hw_profile::start();
+        if retained.as_ref().is_none_or(|target| (target.width, target.height) != (width, height)) {
+            *retained = Some(Target::new(width,height)?);
+        }
+        let target = retained.as_mut().unwrap();
+        hw_profile::end(Phase::Target, target_started);
+        let transfer_started = hw_profile::start();
         target.clip = rect;
         target.clear_color=clear_color;
+        target.clear_depth=1.0;
         // Retail may clear an attached 16-bit depth surface through DirectDraw.
         // Import a uniform clear value; nonuniform depth contents are not yet shared.
         for handle in &dst.attached {
@@ -2284,7 +2408,8 @@ mod gpu_test {
             }
         }
         let mode = std::env::var("RECOIL_D3D2_DIAGNOSTIC").unwrap_or_default();
-        let (pixels,_) = render_queued(&mut target,scene)?;
+        hw_profile::end(Phase::Transfer, transfer_started);
+        let (pixels,_) = render_queued(target,scene)?;
         if std::env::var_os("RECOIL_PRESENT_TRACE").is_some() {
             let mut lo = [f32::INFINITY;3]; let mut hi = [f32::NEG_INFINITY;3];
             for v in scene.iter().flat_map(|s| s.draw.vertices.iter()) { for i in 0..3 { lo[i]=lo[i].min(v.position[i]); hi[i]=hi[i].max(v.position[i]); } }
@@ -2292,7 +2417,10 @@ mod gpu_test {
             let colored = pixels.chunks_exact(4).filter(|p| p[0]!=0 || p[1]!=0 || p[2]!=0).count();
             eprintln!("D3D2_RASTER clip={},{},{}x{} depth_clear={} bounds={lo:?}..{hi:?} states={states:?} colored={colored} mode={mode}",rect.x,rect.y,rect.width,rect.height,target.clear_depth);
         }
+        let transfer_started = hw_profile::start();
         super::write_rgb565_region(io,crt,destination,width,height,&pixels,rect)?;
+        hw_profile::end(Phase::Transfer, transfer_started);
+        hw_profile::scene();
         // Optional local evidence: capture one GPU frame every 60 scenes.
         // Never publish these retail-derived pixels to the repository.
         if let Some(dir) = std::env::var_os("RECOIL_CAPTURE_DIR") {
@@ -2344,7 +2472,7 @@ mod gpu_test {
             return Err("render target unavailable".into());
         }
         let (width, height) = (dst.width, dst.height);
-        let texture = Texture { width: tw, height: th, rgba: &rgba };
+        let texture = Texture { id: 0, width: tw, height: th, rgba: &rgba };
         let mut target = Target::new(width, height)?;
         let (pixels, _) = render_textured(&mut target, &[(draw, Some(&texture))], false)?;
         super::write_rgb565_readback(io, crt, destination, width, height, &pixels)
@@ -2423,10 +2551,17 @@ mod gpu_test {
                 .map(|(x,y)| TlVertex { position: [x,y,0.5], rhw: 1.0, diffuse: 0xffffffff, specular: 0, uv: [0.75,0.25] }).collect(),
             indices: None,
         };
-        let texture = Texture { width: 2, height: 2, rgba: &[255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,255] };
+        let texture = Texture { id: 1, width: 2, height: 2, rgba: &[255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,255] };
+        let replacement = Texture { id: 129, width: 1, height: 1, rgba: &[0,0,255,255] };
         let mut target = Target::new(64,64).unwrap();
         let (pixels, _) = render_textured(&mut target, &[(&triangle, Some(&texture))], false).unwrap();
         assert_eq!(&pixels[(32*64+32)*4..(32*64+32)*4+4], &[0,255,0,255]);
+        for (sample, expected) in [
+            (&texture, [0,255,0,255]), (&replacement, [0,0,255,255]), (&texture, [0,255,0,255]),
+        ] {
+            let (pixels, _) = render_textured(&mut target, &[(&triangle, Some(sample))], false).unwrap();
+            assert_eq!(&pixels[(32*64+32)*4..(32*64+32)*4+4], &expected);
+        }
         let (pixels, _) = render(&mut target, &[&triangle], false).unwrap();
         assert_eq!(&pixels[(32*64+32)*4..(32*64+32)*4+4], &[255,255,255,255]);
     }

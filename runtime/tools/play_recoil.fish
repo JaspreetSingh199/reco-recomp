@@ -111,7 +111,13 @@ for name in (set --names --export | string match 'RECOIL_*')
 end
 set -l renderer_env
 if test -n "$hardware"
-    set renderer_env RECOIL_D3D2=1 RECOIL_PRESENT_TRACE=1
+    set renderer_env RECOIL_D3D2=1
+    if set -q RECOIL_PRESENT_TRACE
+        set -a renderer_env RECOIL_PRESENT_TRACE=1
+    end
+    if set -q RECOIL_HW_PROFILE
+        set -a renderer_env RECOIL_HW_PROFILE=1
+    end
 end
 if set -q RECOIL_DDRAW_TRACE
     set -a renderer_env RECOIL_DDRAW_TRACE=1

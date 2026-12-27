@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <time.h>
 
 struct gpu_vertex { float x, y, z, rhw; uint8_t r, g, b, a; float u, v, fog_factor; };
 
@@ -20,15 +21,20 @@ static GLuint shader(GLenum type, const char *source) {
 }
 
 struct gpu_state { int depth, depth_write, depth_func, blend, src_blend, dst_blend, min_filter, mag_filter, cull; int alpha_test, alpha_func, alpha_ref, fog; uint32_t fog_color; int address_u, address_v, color_key, texture_blend, dither; };
-struct gpu_draw { const struct gpu_vertex *vertices; size_t count; const uint16_t *indices; size_t index_count; int topology; const uint8_t *texture; int tex_width, tex_height; struct gpu_state state; };
+struct gpu_draw { const struct gpu_vertex *vertices; size_t count; const uint16_t *indices; size_t index_count; int topology; const uint8_t *texture; int tex_width, tex_height; uint64_t texture_id; struct gpu_state state; };
 
-/* A single owner per thread/display is required by this prototype. */
+/* Cache upload objects belonging to immutable Rust texture snapshots. */
+#define TEXTURE_CACHE_SLOTS 128
+struct cached_texture { uint64_t id; GLuint name; };
+
+
 struct gpu_target {
     EGLDisplay display;
     EGLContext context;
     EGLSurface surface;
     GLuint program;
     int width, height;
+    struct cached_texture textures[TEXTURE_CACHE_SLOTS];
 };
 /* SDL may leave a context current on the same host thread. Preserve its
  * binding across offscreen rendering, including when the client APIs differ. */
@@ -143,9 +149,16 @@ done:
     destroy_target(t);
     return NULL;
 }
+static uint64_t monotonic_ns(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
 int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, size_t draw_count,
                             int clip_x, int clip_y, int clip_width, int clip_height,
-                            uint32_t clear_color, float clear_depth, uint8_t *rgba, char *error, size_t error_size) {
+                            uint32_t clear_color, float clear_depth, uint8_t *rgba, uint64_t *timings, char *error, size_t error_size) {
+    uint64_t draw_start = timings ? monotonic_ns() : 0;
     int width = t->width, height = t->height;
     if (clip_x < 0 || clip_y < 0 || clip_width <= 0 || clip_height <= 0 ||
         clip_width > width || clip_height > height || clip_x > width-clip_width || clip_y > height-clip_height) {
@@ -206,14 +219,27 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     GLuint texture=0;
     glUniform1i(glGetUniformLocation(program,"textured"),draws[i].texture != NULL);
     if (draws[i].texture) {
+        uint64_t upload_start = timings ? monotonic_ns() : 0;
         glActiveTexture(GL_TEXTURE0);
-        glGenTextures(1,&texture); glBindTexture(GL_TEXTURE_2D,texture);
+        uint64_t id = draws[i].texture_id;
+        struct cached_texture *entry = &t->textures[id % TEXTURE_CACHE_SLOTS];
+        int upload = !id || entry->id != id;
+        if (upload) {
+            if (id && entry->name)
+                glDeleteTextures(1, &entry->name);
+            glGenTextures(1, &texture);
+            if (id) *entry = (struct cached_texture){id, texture};
+        } else {
+            texture = entry->name;
+        }
+        glBindTexture(GL_TEXTURE_2D, texture);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,s->min_filter);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,s->mag_filter);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,s->address_u);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,s->address_v);
-        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,draws[i].tex_width,draws[i].tex_height,0,GL_RGBA,GL_UNSIGNED_BYTE,draws[i].texture);
+        if (upload) glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,draws[i].tex_width,draws[i].tex_height,0,GL_RGBA,GL_UNSIGNED_BYTE,draws[i].texture);
         glUniform1i(glGetUniformLocation(program,"tex"),0);
+        if (timings) timings[0] += monotonic_ns() - upload_start;
     }
     /* Explicit diagnostic only: isolate fragment rejection without changing defaults. */
     if (diagnostic && (!strcmp(diagnostic,"depth") || !strcmp(diagnostic,"all"))) glDisable(GL_DEPTH_TEST);
@@ -228,10 +254,15 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     }
     if (indices) glDrawElements((GLenum)topology,(GLsizei)index_count,GL_UNSIGNED_SHORT,indices);
     else glDrawArrays((GLenum)topology,0,(GLsizei)count);
-    if (texture) glDeleteTextures(1,&texture);
+    if (texture && !draws[i].texture_id) glDeleteTextures(1,&texture);
     }
     glDisable(GL_SCISSOR_TEST);
+    uint64_t readback_start = timings ? monotonic_ns() : 0;
     glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
+    if (timings) {
+        timings[1] = readback_start - draw_start - timings[0];
+        timings[2] = monotonic_ns() - readback_start;
+    }
     GLenum gl_error=glGetError();
     if (gl_error != GL_NO_ERROR)
         snprintf(error, error_size, "OpenGL draw/readback failed (%#x)", gl_error);
