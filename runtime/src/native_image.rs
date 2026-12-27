@@ -408,6 +408,12 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
             }
         }
         let entry=main_pe.image_base.checked_add(main_pe.entry_rva).ok_or("game entry overflow")?;
+        if std::env::var_os("RECOIL_NATIVE_WINDOW").is_some(){
+            #[cfg(feature="interactive")]
+            d.enable_window(std::env::var_os("RECOIL_FULLSCREEN").is_some())?;
+            #[cfg(not(feature="interactive"))]
+            return Err("RECOIL_NATIVE_WINDOW requires the interactive feature".into());
+        }
         println!("NATIVE_PROBE execution=game-entry direct={direct} provider={provider} pending={pending}");
         d.probe_game_entry(main_pe.image_base,&guest_main,&entries,entry)?;
         return Ok(());
