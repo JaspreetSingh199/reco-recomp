@@ -2613,3 +2613,6 @@ Actual CRT attach probe reached unresolved KERNEL32 VirtualAlloc, confirmed GDB 
 
 
 CRT progressed beyond VirtualAlloc to GetStdHandle(-10), GDB confirmed UD2 at f78e9000, IAT 78036030. Approved standard handles/file type/handle count, wide empty environment and free providers, module lookup, native cached ANSI/UTF16 command line buffers; regression added. Standard handles synthetic, no host console I/O, empty environment, ANSI path uses UTF8 bytes (ASCII paths recommended). Local validation pending. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
+
+
+Verified 22 native tests pass and CRT progressed to GetStringTypeW (IAT 780360f4, GDB UD2 f78b8000). Enabled existing GetStringType A/W, CPInfo, ACP/OEMCP, multibyte/wide conversions, ANSI empty environment, LCMapString A/W; added native locale regression. Existing bootstrap codepage/classification limitations remain; pending local tests and attach rerun. Preserve custom launcher, renderer, interpreter, future x64; user-supplied legitimate game only, no retail redistribution, respect licensing. Main untouched, skip CI.
