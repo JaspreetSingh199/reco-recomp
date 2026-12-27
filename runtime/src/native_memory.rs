@@ -488,6 +488,17 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelGlobalHandle
             | crate::dispatch::InternalProvider::KernelRaiseException
             | crate::dispatch::InternalProvider::KernelGlobalReAlloc
+            | crate::dispatch::InternalProvider::UserGetCursorPos
+            | crate::dispatch::InternalProvider::UserSetCursorPos
+            | crate::dispatch::InternalProvider::UserScreenToClient
+            | crate::dispatch::InternalProvider::UserClientToScreen
+            | crate::dispatch::InternalProvider::UserGetDesktopWindow
+            | crate::dispatch::InternalProvider::UserGetWindowRect
+            | crate::dispatch::InternalProvider::UserGetFocus
+            | crate::dispatch::InternalProvider::UserGetActiveWindow
+            | crate::dispatch::InternalProvider::UserGetForegroundWindow
+            | crate::dispatch::InternalProvider::UserIsWindowVisible
+            | crate::dispatch::InternalProvider::UserGetWindowThreadProcessId
         ))
     }
     pub(crate) fn install(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32,slot:u32)->Result<u32,String>{
@@ -1661,4 +1672,31 @@ fn native_memory_screen_dc_bootstrap(){
     let brush=d.invoke(5,f,0).unwrap();
     assert_ne!(brush,0);
     assert_eq!(d.invoke(5,f,0).unwrap(),brush);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_cursor_queries(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_user32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let f=d.memory.allocate(16).unwrap();
+    let p=d.memory.allocate(8).unwrap();
+    d.memory.write_u32(f,1).unwrap();
+    for (i,name) in ["GetCursorPos","SetCursorPos","GetDesktopWindow","GetFocus","GetActiveWindow"].into_iter().enumerate(){
+        d.bind(i as u32+1,ImportIdentity::new("user32.dll",ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    d.memory.write_u32(f+4,(-12i32) as u32).unwrap();
+    d.memory.write_u32(f+8,34).unwrap();
+    assert_eq!(d.invoke(2,f,0).unwrap(),1);
+    d.memory.write_u32(f+4,p).unwrap();
+    assert_eq!(d.invoke(1,f,0).unwrap(),1);
+    assert_eq!(d.memory.read_u32(p).unwrap(),(-12i32) as u32);
+    assert_eq!(d.memory.read_u32(p+4).unwrap(),34);
+    d.memory.write_u32(f+4,0).unwrap();
+    assert_eq!(d.invoke(1,f,0).unwrap(),0);
+    assert_ne!(d.invoke(3,f,0).unwrap(),0);
+    assert_eq!(d.invoke(4,f,0).unwrap(),d.invoke(5,f,0).unwrap());
 }
