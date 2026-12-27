@@ -315,6 +315,9 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
             }
         }
     }
+    let main_bytes=std::fs::read(&paths[0]).map_err(|e|e.to_string())?;
+    let main_pe=Pe::parse(&main_bytes)?;
+    d.prepare_process(main_pe.image_base,&paths[0])?;
     println!("NATIVE_LIVE_BIND direct={direct} provider={provider} pending={pending} execution=disabled");
     Ok(())
 }
