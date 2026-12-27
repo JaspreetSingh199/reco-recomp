@@ -2011,3 +2011,8 @@ Added UV transport and optional per-draw RGBA texture upload to the EGL/GLES2 pr
 ## Explicit textured surface roundtrip after 67339ad
 
 Added surface_rgba_texture using existing DirectDraw BGRA conversion and channel swapping, with bounded dimensions and CPU ownership checks. Added a synchronous prototype render_surface helper connecting a registered texture surface to GPU sampling and RGB565 target writeback, rejecting source/destination aliasing. New fixture checks RGB565 texture sampling, destination center/background, row padding and BGRA presentation snapshot. This is an explicit single-draw full-target transfer, not automatic synchronization or preservation of existing HUD pixels. Color keys, texture cache, render states and COM remain open. All connector-authored changes still require local formatting, compilation and regression execution. Next implement per-draw render states and blending, then scene/COM integration. No retail assets added; enumeration remains disabled.
+
+
+## Per-draw host render state after b1a1980
+
+Added a C-compatible per-submission host state for depth enable/write/compare, blend enable/factors, texture filtering and culling. Each draw applies its own state; scene clear restores depth writes first. Existing wrappers preserve their prior opaque defaults. Added synthetic alpha blend, disabled depth write and subsequent scene reset fixtures. Host GL constants are internal only, not guest D3D values. Guest state decoding, alpha test, fog, address modes, texture handles and COM remain outstanding. No retail assets added, enumeration disabled. All connector-authored checkpoints still require formatting, compilation and GPU regression validation. Next implement checked guest render-state translation and state snapshots.

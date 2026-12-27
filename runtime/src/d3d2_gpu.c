@@ -19,7 +19,8 @@ static GLuint shader(GLenum type, const char *source) {
     return result;
 }
 
-struct gpu_draw { const struct gpu_vertex *vertices; size_t count; const uint16_t *indices; size_t index_count; int topology; const uint8_t *texture; int tex_width, tex_height; };
+struct gpu_state { int depth, depth_write, depth_func, blend, src_blend, dst_blend, filter, cull; };
+struct gpu_draw { const struct gpu_vertex *vertices; size_t count; const uint16_t *indices; size_t index_count; int topology; const uint8_t *texture; int tex_width, tex_height; struct gpu_state state; };
 
 /* A single owner per thread/display is required by this prototype. */
 struct gpu_target {
@@ -84,7 +85,7 @@ done:
     destroy_target(t);
     return NULL;
 }
-int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, size_t draw_count, int depth,
+int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, size_t draw_count,
                             uint8_t *rgba, char *error, size_t error_size) {
     if (!eglMakeCurrent(t->display,t->surface,t->surface,t->context)) {
         snprintf(error,error_size,"EGL make current failed (%#x)",eglGetError()); return 0;
@@ -92,13 +93,25 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     int width=t->width, height=t->height;
     GLuint program=t->program;
     glUseProgram(program); glUniform2f(glGetUniformLocation(program,"size"),(float)width,(float)height);
-    glViewport(0,0,width,height); if (depth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST); glDepthFunc(GL_LESS); glDepthMask(GL_TRUE); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
+    glViewport(0,0,width,height); glDepthMask(GL_TRUE); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
     glClearColor(0,0,0,1); glClearDepthf(1.0f); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     for (size_t i = 0; i < draw_count; ++i) {
     const struct gpu_vertex *vertices = draws[i].vertices;
     size_t count = draws[i].count, index_count = draws[i].index_count;
     const uint16_t *indices = draws[i].indices;
     int topology = draws[i].topology;
+    const struct gpu_state *s = &draws[i].state;
+    if (s->depth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+    glDepthMask(s->depth_write ? GL_TRUE : GL_FALSE);
+    glDepthFunc((GLenum)s->depth_func);
+    if (s->blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFunc((GLenum)s->src_blend,(GLenum)s->dst_blend);
+    if (s->cull) {
+        glEnable(GL_CULL_FACE);
+        glFrontFace(GL_CCW);
+        glCullFace((GLenum)s->cull);
+    } else glDisable(GL_CULL_FACE);
     glVertexAttribPointer(0,4,GL_FLOAT,GL_FALSE,sizeof(*vertices),vertices);
     glVertexAttribPointer(1,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(*vertices),(const char *)vertices+offsetof(struct gpu_vertex,r));
     glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,sizeof(*vertices),(const char *)vertices+offsetof(struct gpu_vertex,u));
@@ -108,8 +121,8 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     if (draws[i].texture) {
         glActiveTexture(GL_TEXTURE0);
         glGenTextures(1,&texture); glBindTexture(GL_TEXTURE_2D,texture);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,s->filter);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,s->filter);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,draws[i].tex_width,draws[i].tex_height,0,GL_RGBA,GL_UNSIGNED_BYTE,draws[i].texture);

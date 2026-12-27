@@ -413,6 +413,28 @@ mod gpu_test {
         uv: [f32; 2],
     }
 
+    // Host-side state only; guest D3D numeric values must be translated.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct RenderState {
+        depth: i32,
+        depth_write: i32,
+        depth_func: i32,
+        blend: i32,
+        src_blend: i32,
+        dst_blend: i32,
+        filter: i32,
+        cull: i32,
+    }
+    impl RenderState {
+        fn opaque(depth: bool) -> Self {
+            Self { depth: i32::from(depth), depth_write: 1, depth_func: 0x0201,
+                blend: 0, src_blend: 1, dst_blend: 0, filter: 0x2600, cull: 0 }
+        }
+        fn alpha(depth: bool) -> Self {
+            Self { blend: 1, src_blend: 0x0302, dst_blend: 0x0303, ..Self::opaque(depth) }
+        }
+    }
     #[repr(C)]
     struct Draw {
         vertices: *const Vertex,
@@ -423,6 +445,7 @@ mod gpu_test {
         texture: *const u8,
         tex_width: i32,
         tex_height: i32,
+        state: RenderState,
     }
 
     struct Texture<'a> { width: u32, height: u32, rgba: &'a [u8] }
@@ -434,7 +457,6 @@ mod gpu_test {
             target: *mut std::ffi::c_void,
             draws: *const Draw,
             draw_count: usize,
-            depth: i32,
             rgba: *mut u8,
             error: *mut c_char,
             error_size: usize,
@@ -477,10 +499,14 @@ mod gpu_test {
         render_textured(target, &submissions, depth)
     }
     fn render_textured(target: &mut Target, draws: &[(&TriangleDraw, Option<&Texture<'_>>)], depth: bool) -> Result<(Vec<u8>, String), String> {
+        let submissions: Vec<_> = draws.iter().map(|&(draw, texture)| (draw, texture, RenderState::opaque(depth))).collect();
+        render_states(target, &submissions)
+    }
+    fn render_states(target: &mut Target, draws: &[(&TriangleDraw, Option<&Texture<'_>>, RenderState)]) -> Result<(Vec<u8>, String), String> {
         let (width, height) = (target.width, target.height);
         let mut storage = Vec::with_capacity(draws.len());
         let mut commands = Vec::with_capacity(draws.len());
-        for &(draw, texture) in draws {
+        for &(draw, texture, state) in draws {
         let (texture, tex_width, tex_height) = match texture {
             Some(t) if t.width > 0 && t.height > 0 && t.width <= 4096 && t.height <= 4096 && t.rgba.len() == t.width as usize * t.height as usize * 4 => (t.rgba.as_ptr(), t.width as i32, t.height as i32),
             Some(_) => return Err("invalid texture dimensions or data".into()),
@@ -530,7 +556,7 @@ mod gpu_test {
             TriangleTopology::Strip => 5,
             TriangleTopology::Fan => 6,
         };
-        commands.push(Draw { vertices: vertices.as_ptr(), count: vertices.len(), indices, index_count: count, topology, texture, tex_width, tex_height });
+        commands.push(Draw { vertices: vertices.as_ptr(), count: vertices.len(), indices, index_count: count, topology, texture, tex_width, tex_height, state });
         storage.push(vertices);
         }
         let mut pixels = vec![0; width as usize * height as usize * 4];
@@ -540,7 +566,6 @@ mod gpu_test {
                 target.raw.as_ptr(),
                 commands.as_ptr(),
                 commands.len(),
-                i32::from(depth),
                 pixels.as_mut_ptr(),
                 error.as_mut_ptr(),
                 error.len(),
@@ -637,5 +662,29 @@ mod gpu_test {
         assert_eq!(&pixels[(32*64+32)*4..(32*64+32)*4+4], &[0,255,0,255]);
         let (pixels, _) = render(&mut target, &[&triangle], false).unwrap();
         assert_eq!(&pixels[(32*64+32)*4..(32*64+32)*4+4], &[255,255,255,255]);
+    }
+
+    #[test]
+    fn per_draw_blend_and_depth_write_are_independent() {
+        use super::TlVertex;
+        let triangle = |z, diffuse| TriangleDraw {
+            topology: TriangleTopology::List,
+            vertices: [(8.0,8.0),(56.0,8.0),(32.0,56.0)].into_iter()
+                .map(|(x,y)| TlVertex { position: [x,y,z], rhw: 1.0, diffuse, specular: 0, uv: [0.0,0.0] }).collect(),
+            indices: None,
+        };
+        let red = triangle(0.2,0xffff0000);
+        let blue = triangle(0.8,0xff0000ff);
+        let half_blue = triangle(0.1,0x800000ff);
+        let mut target = Target::new(64,64).unwrap();
+        let center = (32*64+32)*4;
+        let (pixels,_) = render_states(&mut target, &[(&red,None,RenderState::opaque(false)),(&half_blue,None,RenderState::alpha(false))]).unwrap();
+        assert!((126..=128).contains(&pixels[center]));
+        assert!((127..=129).contains(&pixels[center+2]));
+        let no_write = RenderState { depth_write: 0, ..RenderState::opaque(true) };
+        let (pixels,_) = render_states(&mut target, &[(&red,None,no_write),(&blue,None,RenderState::opaque(true))]).unwrap();
+        assert_eq!(&pixels[center..center+4], &[0,0,255,255]);
+        let (pixels,_) = render_states(&mut target, &[(&red,None,RenderState::opaque(true)),(&blue,None,RenderState::opaque(true))]).unwrap();
+        assert_eq!(&pixels[center..center+4], &[255,0,0,255]);
     }
 }
