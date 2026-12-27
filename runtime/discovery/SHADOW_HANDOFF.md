@@ -1497,3 +1497,29 @@ No discrepancy was found in the tested path. The blocker is a
 specific nearer node that should enter submission in the affected
 frame, with a matched visibility/bounding input showing where it is
 discarded. No runtime change or gameplay replay was made.
+
+### Bounding-volume calculation differential after ba3ce45
+
+The native i386 and discovery CPU fixtures executed retail
+`0x00476700` and its projection helper at `0x00474b20` with supplied
+viewport constants, a translated matrix and radius-one spheres. The
+tested path transforms the centre, checks depth minus radius, projects
+the centre, computes the screen-space radius and compares the extents
+against the viewport. The fixture supplies matrix-stack setup and
+teardown and a truncating conversion at the CRT boundary. The retail
+span query uses the empty-row branch in these cases. The bounding
+result itself is computed by retail instructions.
+
+All seven synthetic cases matched for transformed centre, projected
+coordinates and reciprocal depth where calculated, horizontal bound
+words, exit integer flags and acceptance. The centred and partially
+visible spheres, left-edge case and near-plane intersection were
+accepted. Wholly offscreen right, top and bottom cases were rejected.
+One targeted test ran the seven cases and passed. The temporary
+fixture was removed and the local summary is
+`recoil-boot-logs/mission1-compositor-20261227/bounding-volume-differential.log`.
+
+No discrepancy was found for the supplied matrix and empty span lists.
+The live input matrix, radius and resident-span state of a specific
+missing Mission 1 node remain unverified. No runtime change or gameplay
+replay was made.

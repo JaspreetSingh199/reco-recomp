@@ -2632,3 +2632,12 @@ callbacks. It did not validate live bounding inputs. Existing
 Mission 1 traces prove that several nearby ocean and dock nodes enter
 the renderer. A specific missing node and its expected visibility
 remain unidentified. No runtime change or replay was made.
+
+## Bounding-volume audit after ba3ce45
+
+Seven native i386 differential cases exercised the retail bounding
+calculation with an explicit translated matrix and empty span rows.
+Transformed centres, projection, horizontal bounds, flags and
+acceptance matched for visible, partial, boundary and offscreen cases.
+No runtime change or replay was made. To relate this to Mission 1,
+identify a specific missing node and its live bounding inputs.
