@@ -3260,3 +3260,6 @@ Verified 14/14 i686 native_memory tests. Added native-bind-live CLI: maps origin
 
 
 Verified live retail binding: direct=369 provider=3 pending=716, all three images bound InterlockedIncrement. Expanded shared approval policy to nine audited single-thread providers (five interlocked operations and four process/thread ID or pseudo-handle queries). Added batch regression; local validation pending. Interlocked implementations are not atomic across threads; IDs are synthetic. Deferred TLS/last-error until TEB synchronization semantics addressed. No retail execution. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game only, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
+
+
+Verified live binding direct=369 provider=14 pending=705. Prior 15-test result not separately supplied. Added active TEB tracking and bidirectional FS:34h last-error synchronization around provider dispatch, approved GetLastError/SetLastError, regression checks both directions. TLS still pending; no retail execution. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game only, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
