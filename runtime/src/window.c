@@ -5,6 +5,7 @@ static SDL_Window *window;
 static SDL_Renderer *renderer;
 static SDL_Texture *texture;
 static int frame_width, frame_height;
+static int direct_surface;
 
 void recoil_window_close(void) {
     SDL_DestroyTexture(texture);
@@ -24,6 +25,8 @@ int recoil_window_open(int fullscreen) {
                               (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
     if (!window)
         return -1;
+    direct_surface = SDL_getenv("RECOIL_D3D2") != NULL && SDL_getenv("RECOIL_SDL_RENDERER") == NULL;
+    if (direct_surface) return SDL_GetWindowSurface(window) ? 0 : -1;
     renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
     return renderer ? 0 : -1;
 }
@@ -33,12 +36,28 @@ const char *recoil_window_error(void) {
 }
 
 int recoil_window_present(const void *pixels, int width, int height) {
+    if (direct_surface) {
+        SDL_Surface *dst = SDL_GetWindowSurface(window);
+        if (!dst) return -1;
+        SDL_Surface *src = SDL_CreateRGBSurfaceWithFormatFrom((void *)pixels,width,height,32,width*4,SDL_PIXELFORMAT_BGRA32);
+        if (!src) return -1;
+        SDL_SetSurfaceBlendMode(src,SDL_BLENDMODE_NONE);
+        int w=dst->w,h=dst->h;
+        if ((long long)w*height>(long long)h*width) w=h*width/height;
+        else h=w*height/width;
+        SDL_Rect rect={(dst->w-w)/2,(dst->h-h)/2,w,h};
+        int rc=SDL_FillRect(dst,NULL,0);
+        if (!rc) rc=SDL_BlitScaled(src,NULL,dst,&rect);
+        SDL_FreeSurface(src);
+        return rc<0 ? rc : SDL_UpdateWindowSurface(window);
+    }
     if (!texture || width != frame_width || height != frame_height) {
         SDL_DestroyTexture(texture);
         texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_BGRA32,
                                     SDL_TEXTUREACCESS_STREAMING, width, height);
         if (!texture || SDL_RenderSetLogicalSize(renderer, width, height) < 0)
             return -1;
+        if (SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_NONE) < 0) return -1;
         frame_width = width;
         frame_height = height;
     }
