@@ -3018,7 +3018,7 @@ pub(crate) fn ddraw_pin_d3d_surface(crt:&mut CrtState,handle:u32)->Result<u32,Di
 
 #[cfg(feature = "d3d2-prototype")]
 pub(crate) fn ddraw_unpin_d3d_surface(crt:&mut CrtState,io:&mut dyn GuestIo,base:u32)->Result<(),DispatchError> {
-    if !crt.ddraw.d3d_surface_pins.remove(&base) {
+    if !crt.ddraw.d3d_surface_pins.contains(&base) {
         return Err(DispatchError::GuestIo("unknown D3D surface pin".into()));
     }
     if crt.ddraw.deferred_surface_destruction.contains(&base) {
@@ -3034,8 +3034,11 @@ pub(crate) fn ddraw_unpin_d3d_surface(crt:&mut CrtState,io:&mut dyn GuestIo,base
                 }
             }
         }
+        crt.ddraw.d3d_surface_pins.remove(&base);
         if !active { ddraw_destroy_surface_object(crt,io,base)?; }
         else { crt.ddraw.deferred_surface_destruction.remove(&base); }
+    } else {
+        crt.ddraw.d3d_surface_pins.remove(&base);
     }
     Ok(())
 }

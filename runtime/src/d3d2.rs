@@ -598,6 +598,7 @@ pub struct GuestAdapter {
     bases: [u32;4],
     allocations: std::collections::BTreeMap<u32,(u32,u32)>,
     retirement_failures: u64,
+    surface_pins: SurfacePins,
 }
 impl ObjectKind {
     fn ordinal(self) -> usize {
@@ -619,7 +620,28 @@ impl GuestAdapter {
                 }
             }
         }
-        Ok(Self { registry: Default::default(), pointers: Default::default(), reverse: Default::default(), bases, allocations: Default::default(), retirement_failures:0 })
+        Ok(Self { registry: Default::default(), pointers: Default::default(), reverse: Default::default(), bases, allocations: Default::default(), retirement_failures:0, surface_pins:Default::default() })
+    }
+    /// Explicit synchronization boundary for the future live provider.
+    /// Call before returning newly published objects to guest execution.
+    pub fn reconcile_surface_pins(&mut self,crt:&mut CrtState,io:&mut dyn GuestIo)->Result<(),String> {
+        let (acquire,release)=self.surface_pins.plan(&self.registry);
+        for surface in acquire {
+            let base=crate::dispatch::ddraw_pin_d3d_surface(crt,surface)
+                .map_err(|e|format!("{e:?}"))?;
+            if base!=surface {
+                crate::dispatch::ddraw_unpin_d3d_surface(crt,io,base)
+                    .map_err(|e|format!("{e:?}"))?;
+                return Err("noncanonical D3D surface dependency".into());
+            }
+            self.surface_pins.acquired(surface)?;
+        }
+        for surface in release {
+            crate::dispatch::ddraw_unpin_d3d_surface(crt,io,surface)
+                .map_err(|e|format!("{e:?}"))?;
+            self.surface_pins.released(surface)?;
+        }
+        Ok(())
     }
     pub fn decode_provider(&self, address: u32) -> Option<(ObjectKind,usize,u32)> {
         for kind in [ObjectKind::Direct3D,ObjectKind::Device,ObjectKind::Texture,ObjectKind::Viewport] {
