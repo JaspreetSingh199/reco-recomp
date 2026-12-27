@@ -222,7 +222,7 @@ enum ObjectPayload {
     Direct3D,
     Device { target: u32, device: DevicePrototype, viewports: Vec<u32>, current: Option<u32> },
     Texture { surface: u32 },
-    Viewport,
+    Viewport { parameters: Option<ViewportParameters> },
 }
 impl ObjectPayload {
     fn kind(&self) -> ObjectKind {
@@ -230,7 +230,7 @@ impl ObjectPayload {
             Self::Direct3D => ObjectKind::Direct3D,
             Self::Device { .. } => ObjectKind::Device,
             Self::Texture { .. } => ObjectKind::Texture,
-            Self::Viewport => ObjectKind::Viewport,
+            Self::Viewport { .. } => ObjectKind::Viewport,
         }
     }
 }
@@ -267,7 +267,10 @@ impl ObjectRegistry {
     pub fn create_device(&mut self, crt: &CrtState, root: u32, target: u32) -> Result<u32, String> {
         self.require_kind(root, ObjectKind::Direct3D)?;
         let surface = crt.ddraw.surfaces.get(&target).ok_or("unknown render target")?;
-        if surface.lost || surface.locked || surface.dc_count != 0 || surface.bpp != 16 {
+        if surface.lost || surface.locked || surface.dc_count != 0 || surface.bpp != 16 ||
+            surface.pixel_format.bit_count != 16 || surface.pixel_format.flags & 0x40 == 0 ||
+            (surface.pixel_format.red_mask,surface.pixel_format.green_mask,surface.pixel_format.blue_mask,surface.pixel_format.alpha_mask) != (0xf800,0x07e0,0x001f,0) ||
+            surface.width == 0 || surface.height == 0 || surface.width > 4096 || surface.height > 4096 || surface.pitch < surface.width*2 {
             return Err("unsupported or unavailable render target".into());
         }
         self.insert(Some(root), ObjectPayload::Device { target, device: DevicePrototype::default(), viewports: Vec::new(), current: None })
@@ -278,7 +281,7 @@ impl ObjectRegistry {
     }
     pub fn create_viewport(&mut self, root: u32) -> Result<u32, String> {
         self.require_kind(root, ObjectKind::Direct3D)?;
-        self.insert(Some(root), ObjectPayload::Viewport)
+        self.insert(Some(root), ObjectPayload::Viewport { parameters: None })
     }
     pub fn add_ref(&mut self, id: u32) -> Result<u32, String> {
         let entry = self.objects.get_mut(&id).ok_or("unknown D3D object")?;
@@ -316,6 +319,25 @@ impl ObjectRegistry {
             ObjectPayload::Device { target, .. } => Ok(*target),
             _ => Err("not a D3D device".into()),
         }
+    }
+    pub fn set_viewport_parameters(&mut self, id:u32, parameters:ViewportParameters) -> Result<(),String> {
+        parameters.validate()?;
+        match &mut self.objects.get_mut(&id).ok_or("unknown viewport")?.payload {
+            ObjectPayload::Viewport { parameters: stored } => { *stored = Some(parameters); Ok(()) }
+            _ => Err("not a viewport".into()),
+        }
+    }
+    pub fn viewport_parameters(&self,id:u32) -> Result<ViewportParameters,String> {
+        match &self.objects.get(&id).ok_or("unknown viewport")?.payload {
+            ObjectPayload::Viewport { parameters: Some(v) } => Ok(*v),
+            _ => Err("viewport parameters unavailable".into()),
+        }
+    }
+    pub fn validate_current_viewport(&self,crt:&CrtState,device:u32) -> Result<(),String> {
+        let target = self.target(device)?;
+        let surface = crt.ddraw.surfaces.get(&target).ok_or("released render target")?;
+        let viewport = self.current_viewport(device)?;
+        self.viewport_parameters(viewport)?.validate_target(surface.width,surface.height)
     }
     pub fn attach_viewport(&mut self, device: u32, viewport: u32) -> Result<(),String> {
         self.require_kind(device,ObjectKind::Device)?;
@@ -536,6 +558,19 @@ impl GuestAdapter {
             }
             1 => self.registry.add_ref(id),
             2 => { let refs = self.registry.release(id)?; self.prune(); Ok(refs) }
+            16 if kind == ObjectKind::Viewport => {
+                if args[1] == 0 { return Ok(0x80004003); }
+                if io.read_u32(args[1])? != 44 { return Ok(0x80070057); }
+                let parameters = self.registry.viewport_parameters(id)?;
+                io.write_bytes(args[1],&parameters.encode()?)?;
+                Ok(0)
+            }
+            17 if kind == ObjectKind::Viewport => {
+                if args[1] == 0 { return Ok(0x80004003); }
+                let parameters = ViewportParameters::read(io,args[1])?;
+                self.registry.set_viewport_parameters(id,parameters)?;
+                Ok(0)
+            }
             6 if kind == ObjectKind::Direct3D => {
                 if args[1] == 0 { return Ok(0x80004003); }
                 io.write_u32(args[1],0)?;
@@ -795,6 +830,22 @@ pub fn surface_rgba_texture(
     {
         return Err("invalid or CPU-owned texture surface".into());
     }
+    let fmt = &surface.pixel_format;
+    let masks = (fmt.red_mask,fmt.green_mask,fmt.blue_mask,fmt.alpha_mask);
+    if surface.bpp == 16 && fmt.bit_count == 16 && fmt.flags & 0x40 != 0 &&
+        (masks == (0xf800,0x07e0,0x001f,0) || masks == (0x7c00,0x03e0,0x001f,0x8000)) {
+        if surface.lost || surface.locked || surface.pitch < surface.width*2 {
+            return Err("packed texture unavailable".into());
+        }
+        let span = u64::from(surface.height-1)*u64::from(surface.pitch)+u64::from(surface.width)*2;
+        if span > 128*1024*1024 || surface.pixels == 0 || u64::from(surface.pixels)+span > u64::from(u32::MAX)+1 {
+            return Err("invalid packed texture range".into());
+        }
+        let raw = io.read_bytes(surface.pixels,span as usize)?;
+        // Color-key enable is device state, not implied by a surface key.
+        let pixels = decode_packed_texture(&raw,surface.width,surface.height,surface.pitch,masks.3 != 0,None)?;
+        return Ok((surface.width,surface.height,pixels));
+    }
     let (width, height, mut pixels) = surface_bgra(io, crt, handle)?;
     if pixels.len() != width as usize * height as usize * 4 {
         return Err("invalid texture snapshot length".into());
@@ -905,6 +956,19 @@ mod tests {
         fn allocation_size(&self, _: u32) -> Result<u32, String> {
             Err("unused".into())
         }
+    }
+
+    #[test]
+    fn viewport_registry_stores_only_valid_records() {
+        let mut registry = ObjectRegistry::default();
+        let root = registry.create_root().unwrap();
+        let viewport = registry.create_viewport(root).unwrap();
+        assert!(registry.viewport_parameters(viewport).is_err());
+        let p = ViewportParameters { x:0,y:0,width:640,height:480,clip:[-1.0,1.0,2.0,2.0],min_z:0.0,max_z:1.0 };
+        registry.set_viewport_parameters(viewport,p).unwrap();
+        assert!(registry.set_viewport_parameters(viewport,ViewportParameters { width:0,..p }).is_err());
+        assert_eq!(registry.viewport_parameters(viewport).unwrap(),p);
+        assert!(registry.set_viewport_parameters(root,p).is_err());
     }
 
     #[test]
