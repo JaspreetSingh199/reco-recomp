@@ -104,6 +104,7 @@ pub enum InternalProvider {
     KernelGlobalUnlock,
     KernelGlobalSize,
     KernelGlobalHandle,
+    KernelRaiseException,
     KernelHeapCreate,
     KernelHeapDestroy,
     KernelHeapAlloc,
@@ -6855,6 +6856,9 @@ impl GuestCallRegistry {
                 io.allocation_size(frame.arguments[0])
                     .map_err(DispatchError::GuestIo)?;
                 Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::KernelRaiseException => {
+                return Err(DispatchError::InvalidArgument {provider:"KERNEL32.dll!RaiseException",argument:0,value:frame.arguments[0]});
             }
             InternalProvider::KernelGlobalHandle => {
                 let p=frame.arguments[0];
@@ -14300,6 +14304,12 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
             0x7ffe_004cu32,
             1usize,
             InternalProvider::KernelGlobalUnlock,
+        ),
+        (
+            "RaiseException",
+            0x7ffe_3004u32,
+            4usize,
+            InternalProvider::KernelRaiseException,
         ),
         (
             "GlobalHandle",
