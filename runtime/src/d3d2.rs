@@ -2266,7 +2266,12 @@ mod gpu_test {
         target.clip = rect;
         target.clear_color=clear_color;
         let (pixels,_) = render_queued(&mut target,scene)?;
-        super::write_rgb565_region(io,crt,destination,width,height,&pixels,rect)
+        super::write_rgb565_region(io,crt,destination,width,height,&pixels,rect)?;
+        if std::env::var_os("RECOIL_PRESENT_TRACE").is_some() {
+            let hash = pixels.iter().fold(2166136261u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(16777619));
+            eprintln!("D3D2_FRAME target={destination:#010x} primary={:#010x} size={width}x{height} draws={} hash={hash:08x}", crt.ddraw.primary, scene.len());
+        }
+        Ok(())
     }
 
     pub(super) fn flush_scene(
