@@ -2805,3 +2805,8 @@ The optional EGL/GLES2 test path now accepts multiple owned primitive submission
 ## Persistent offscreen target after d89b35d
 
 Split native EGL target creation, scene rendering and destruction. Rust owns the target with Drop and serializes prototype display ownership using a thread-affine mutex guard. The overlapping-triangle fixture now reuses one target across three scenes, each independently clearing color and depth. No guest COM or enumeration changes. This remains a test backend, not a production Vulkan implementation. Compilation, formatting and GPU tests remain pending local validation. Next: explicit RGB565 render-target writeback and texture fixtures, then verified COM integration. No proprietary assets added.
+
+
+## Explicit RGB565 writeback after 3bc8fb4
+
+Added write_rgb565_readback to the optional prototype. Converts bottom-up RGBA readback to top-down little-endian RGB565, checks registered format, dimensions, pitch, buffer length, address range and lost/locked/GetDC ownership, and preserves inter-row padding. The existing surface fixture now checks orientation, packing, padding and rejection without mutation. This is a standalone transfer helper; no automatic scene/DirectDraw synchronization, guest COM, hardware enumeration or actual HUD composition is implemented. Local compilation, formatting and tests remain pending for this and the previous two commits. Next implement texture upload/sampling fixtures and a render-to-surface integration test. No retail assets added.

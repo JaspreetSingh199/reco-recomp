@@ -140,6 +140,62 @@ pub fn surface_bgra(
     Ok((surface.width, surface.height, pixels))
 }
 
+/// Copy a bottom-up RGBA GPU readback into a registered top-down RGB565
+/// surface. This is an explicit full-target transfer, not implicit COM sync.
+/// Preserve row padding and reject unsupported formats or active CPU access.
+pub fn write_rgb565_readback(
+    io: &mut dyn GuestIo,
+    crt: &CrtState,
+    handle: u32,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), String> {
+    let surface = crt.ddraw.surfaces.get(&handle).ok_or("unknown DirectDraw surface")?;
+    if surface.lost || surface.locked || surface.dc_count != 0 {
+        return Err("DirectDraw surface unavailable for GPU writeback".into());
+    }
+    let fmt = &surface.pixel_format;
+    if surface.bpp != 16 || fmt.bit_count != 16 || fmt.flags & 0x40 == 0
+        || (fmt.red_mask, fmt.green_mask, fmt.blue_mask, fmt.alpha_mask)
+            != (0xf800, 0x07e0, 0x001f, 0)
+    {
+        return Err("GPU writeback requires RGB565".into());
+    }
+    if width == 0 || height == 0 || width > 4096 || height > 4096
+        || surface.width != width || surface.height != height
+    {
+        return Err("GPU readback dimensions mismatch".into());
+    }
+    let row = width as usize * 2;
+    let pitch = surface.pitch as usize;
+    if pitch < row || rgba.len() != width as usize * height as usize * 4 {
+        return Err("invalid GPU readback layout".into());
+    }
+    let span = pitch.checked_mul(height as usize - 1)
+        .and_then(|n| n.checked_add(row)).ok_or("surface size overflow")?;
+    if span > 128 * 1024 * 1024 || surface.pixels == 0
+        || u64::from(surface.pixels) + span as u64 > u64::from(u32::MAX) + 1
+    {
+        return Err("invalid GPU destination range".into());
+    }
+    // Read the entire destination before mutation; preserve inter-row padding.
+    // The GuestIo implementation remains responsible for write permissions.
+    let mut output = io.read_bytes(surface.pixels, span)?;
+    for y in 0..height as usize {
+        let src = (height as usize - 1 - y) * width as usize * 4;
+        for x in 0..width as usize {
+            let i = src + x * 4;
+            let value = (u16::from(rgba[i] >> 3) << 11)
+                | (u16::from(rgba[i + 1] >> 2) << 5)
+                | u16::from(rgba[i + 2] >> 3);
+            let dst = y * pitch + x * 2;
+            output[dst..dst + 2].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    io.write_bytes(surface.pixels, &output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,8 +323,23 @@ mod tests {
             pixels,
             [0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255]
         );
+        // GL readback starts at the bottom row. Use distinct colors to
+        // verify both orientation and channel packing.
+        let rgba = [
+            255, 255, 255, 255, 0, 0, 255, 255,
+            0, 255, 0, 255, 255, 0, 0, 255,
+        ];
+        write_rgb565_readback(&mut io, &crt, 1, 2, 2, &rgba).unwrap();
+        let expected = [0xe0, 0x07, 0x00, 0xf8, 0xaa, 0xaa, 0xff, 0xff, 0x1f, 0x00];
+        assert_eq!(io.read_bytes(16, 10).unwrap(), expected);
+        assert!(write_rgb565_readback(&mut io, &crt, 1, 2, 2, &rgba[..12]).is_err());
+        crt.ddraw.surfaces.get_mut(&1).unwrap().dc_count = 1;
+        assert!(write_rgb565_readback(&mut io, &crt, 1, 2, 2, &rgba).is_err());
+        crt.ddraw.surfaces.get_mut(&1).unwrap().dc_count = 0;
         crt.ddraw.surfaces.get_mut(&1).unwrap().locked = true;
         assert!(surface_bgra(&io, &crt, 1).is_err());
+        assert!(write_rgb565_readback(&mut io, &crt, 1, 2, 2, &rgba).is_err());
+        assert_eq!(io.read_bytes(16, 10).unwrap(), expected);
     }
 }
 
