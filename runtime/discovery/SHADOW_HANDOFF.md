@@ -2189,3 +2189,8 @@ ea69877 and de44f847 extend state 21 and the matching Rust/C GPU ABI and shader 
 ## Retail texture loading checkpoint
 
 User confirmed hardware launcher builds and reaches Texture2 Load/GetHandle/Release successfully in windowed and fullscreen. Next blocker at 0x004a8388: DDBLT_DEPTHFILL 0x02000000. 14f8a49 implements synchronous packed depth fill, validates ZBUFFER caps and DDBLTFX size, reads fill union at offset 80. Not yet compiled/tested; GPU depth remains independent of guest depth surface, so nondefault depth synchronization remains pending. Software launcher also built; gameplay not confirmed by log. No consolidated test count supplied.
+
+
+## Hardware main menu reached
+
+User screenshot and log at c60daf3 confirm hardware launcher compiled, depth fill passed and retail main menu displayed with blue background defect. Crash after menu at 0x0042eef5 SystemParametersInfoA 0x61 (SPI_SETSCREENSAVERRUNNING). ccb3158 accepts guest-local screensaver running notification and supports GET/SETSCREENSAVEACTIVE preference, without host settings changes. Running notification is acknowledged only. New patch uncompiled; mission gameplay and GPU triangle output not yet proven. Investigate blue background after boot progression.
