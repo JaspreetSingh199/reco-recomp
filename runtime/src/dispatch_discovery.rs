@@ -230,6 +230,8 @@ pub enum InternalProvider {
     DdrawEnumerateA,
     DdrawCreate,
     DdrawMethod(u8),
+    #[cfg(feature = "d3d2-prototype")]
+    D3d2Method,
     DdrawSurfaceMethod(u8),
     DdrawClipperMethod(u8),
     DinputCreateA,
@@ -631,6 +633,8 @@ pub struct VirtualRegion {
 }
 
 pub struct CrtState {
+    #[cfg(feature = "d3d2-prototype")]
+    pub d3d2: Option<crate::d3d2::GuestAdapter>,
     /// Main-thread COM apartment initialization reference count.
     pub com_init_count: u32,
     /// Stable guest storage for MFC42's process-local base AFX_MODULE_STATE.
@@ -791,6 +795,8 @@ pub struct ResourceHandle {
 impl Default for CrtState {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "d3d2-prototype")]
+            d3d2: None,
             com_init_count: 0,
             mfc_base_module_state: None,
             app_type: None,
@@ -8991,6 +8997,13 @@ impl GuestCallRegistry {
                 }
                 Ok(ProviderReturn::U32(0))
             }
+            #[cfg(feature = "d3d2-prototype")]
+            InternalProvider::D3d2Method => {
+                let mut adapter = crt.d3d2.take().ok_or_else(|| DispatchError::GuestIo("D3D2 adapter not initialized".into()))?;
+                let result = adapter.invoke_live(io, crt, iat_value, &frame.arguments);
+                crt.d3d2 = Some(adapter);
+                result.map(ProviderReturn::U32).map_err(DispatchError::GuestIo)
+            }
             InternalProvider::DdrawMethod(index) => {
                 if std::env::var_os("RECOIL_DDRAW_METHOD_TRACE").is_some() {
                     let name = DDRAW_METHOD_NAMES
@@ -13692,7 +13705,24 @@ pub fn register_bootstrap_advapi32(registry: &mut GuestCallRegistry) -> Result<(
     )
 }
 
+#[cfg(feature = "d3d2-prototype")]
+const D3D2_PROVIDER_BASES: [u32; 4] = [0x7ffd_e000, 0x7ffd_e100, 0x7ffd_e200, 0x7ffd_e300];
+
 pub fn register_bootstrap_ddraw(registry: &mut GuestCallRegistry) -> Result<(), String> {
+    #[cfg(feature = "d3d2-prototype")]
+    for (kind, base) in [crate::d3d2::ObjectKind::Direct3D, crate::d3d2::ObjectKind::Device,
+        crate::d3d2::ObjectKind::Texture, crate::d3d2::ObjectKind::Viewport].into_iter().zip(D3D2_PROVIDER_BASES) {
+        for (slot, &count) in kind.argument_counts().iter().enumerate() {
+            registry.register_internal(
+                ImportIdentity::new("DDRAW.dll", ImportSymbol::Name(format!("__com_D3D2_{kind:?}_{slot}"))),
+                ProviderRegistration {
+                    address: GuestFunctionAddress(base + slot as u32 * 4),
+                    convention: CallingConvention::Stdcall { argument_count: count.into() },
+                    implementation: InternalProvider::D3d2Method,
+                },
+            )?;
+        }
+    }
     registry.register_internal(
         ImportIdentity::new(
             "DDRAW.dll",
