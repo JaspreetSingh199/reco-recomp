@@ -3287,3 +3287,6 @@ Verified 22 native tests pass and CRT progressed to GetStringTypeW (IAT 780360f4
 
 
 Native locale batch verified 23/23 tests and successful build. CRT attach now traps on KERNEL32 SetUnhandledExceptionFilter at IAT 0x78036014 (handler argument observed 0x78001e8a). Enabled existing stateful registration provider and added replacement/reset regression; deduplicated and formatted native provider allowlist. Registration only, not native SEH delivery. Pending 24-test validation and CRT attach rerun. Preserve launcher, interpreter, renderer, future x64; legitimate user-supplied game only, no retail redistribution, respect licensing. Main untouched, skip CI.
+
+
+Verified actual native MSVCRT process attach returned EAX=1 and exited normally after exception-filter repair. Added --probe-mfc to run CRT then MFC attach in dependency order sharing stack, TEB, PEB, and provider state; no game entry execution. Local compile and MFC probe pending. Preserve launcher, renderer, interpreter, future x64. User-supplied legitimate game only; no retail redistribution; respect upstream licensing. Main untouched, skip CI.
