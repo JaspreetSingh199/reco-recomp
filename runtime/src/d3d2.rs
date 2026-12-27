@@ -212,6 +212,117 @@ impl DevicePrototype {
     }
 }
 
+/// Internal object registry for the future guest COM adapter. IDs here are
+/// logical tokens, never guest pointers or provider addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectKind { Direct3D, Device, Texture, Viewport }
+
+#[derive(Debug)]
+enum ObjectPayload {
+    Direct3D,
+    Device { target: u32, device: DevicePrototype },
+    Texture { surface: u32 },
+    Viewport,
+}
+impl ObjectPayload {
+    fn kind(&self) -> ObjectKind {
+        match self {
+            Self::Direct3D => ObjectKind::Direct3D,
+            Self::Device { .. } => ObjectKind::Device,
+            Self::Texture { .. } => ObjectKind::Texture,
+            Self::Viewport => ObjectKind::Viewport,
+        }
+    }
+}
+#[derive(Debug)]
+struct ObjectEntry {
+    refs: u32,
+    parent: Option<u32>,
+    payload: ObjectPayload,
+}
+#[derive(Debug, Default)]
+pub struct ObjectRegistry {
+    next: u32,
+    objects: std::collections::BTreeMap<u32, ObjectEntry>,
+}
+impl ObjectRegistry {
+    fn insert(&mut self, parent: Option<u32>, payload: ObjectPayload) -> Result<u32, String> {
+        if self.objects.len() >= 4096 { return Err("D3D object limit".into()); }
+        let id = self.next.checked_add(1).ok_or("D3D object ID exhaustion")?;
+        if let Some(p) = parent { self.add_ref(p)?; }
+        self.next = id;
+        self.objects.insert(id, ObjectEntry { refs: 1, parent, payload });
+        Ok(id)
+    }
+    pub fn create_root(&mut self) -> Result<u32, String> {
+        self.insert(None, ObjectPayload::Direct3D)
+    }
+    pub fn kind(&self, id: u32) -> Result<ObjectKind, String> {
+        Ok(self.objects.get(&id).ok_or("unknown D3D object")?.payload.kind())
+    }
+    fn require_kind(&self, id: u32, kind: ObjectKind) -> Result<(), String> {
+        if self.kind(id)? != kind { return Err("wrong D3D object type".into()); }
+        Ok(())
+    }
+    pub fn create_device(&mut self, crt: &CrtState, root: u32, target: u32) -> Result<u32, String> {
+        self.require_kind(root, ObjectKind::Direct3D)?;
+        let surface = crt.ddraw.surfaces.get(&target).ok_or("unknown render target")?;
+        if surface.lost || surface.locked || surface.dc_count != 0 || surface.bpp != 16 {
+            return Err("unsupported or unavailable render target".into());
+        }
+        self.insert(Some(root), ObjectPayload::Device { target, device: DevicePrototype::default() })
+    }
+    pub fn create_texture(&mut self, crt: &CrtState, surface: u32) -> Result<u32, String> {
+        if !crt.ddraw.surfaces.contains_key(&surface) { return Err("unknown texture surface".into()); }
+        self.insert(None, ObjectPayload::Texture { surface })
+    }
+    pub fn create_viewport(&mut self, root: u32) -> Result<u32, String> {
+        self.require_kind(root, ObjectKind::Direct3D)?;
+        self.insert(Some(root), ObjectPayload::Viewport)
+    }
+    pub fn add_ref(&mut self, id: u32) -> Result<u32, String> {
+        let entry = self.objects.get_mut(&id).ok_or("unknown D3D object")?;
+        entry.refs = entry.refs.checked_add(1).ok_or("D3D reference overflow")?;
+        Ok(entry.refs)
+    }
+    pub fn release(&mut self, id: u32) -> Result<u32, String> {
+        let entry = self.objects.get_mut(&id).ok_or("unknown D3D object")?;
+        entry.refs -= 1;
+        let refs = entry.refs;
+        if refs == 0 {
+            let entry = self.objects.remove(&id).expect("registered object");
+            if let Some(parent) = entry.parent { self.release(parent)?; }
+        }
+        Ok(refs)
+    }
+    /// Same-interface identity only. Cross-interface QI belongs to the
+    /// eventual guest adapter, including canonical IUnknown identity.
+    pub fn query_same_kind(&mut self, id: u32, kind: ObjectKind) -> Result<u32, String> {
+        self.require_kind(id,kind)?;
+        self.add_ref(id)?;
+        Ok(id)
+    }
+    pub fn device_mut(&mut self, id: u32) -> Result<&mut DevicePrototype, String> {
+        match &mut self.objects.get_mut(&id).ok_or("unknown D3D object")?.payload {
+            ObjectPayload::Device { device, .. } => Ok(device),
+            _ => Err("not a D3D device".into()),
+        }
+    }
+    pub fn target(&self, id: u32) -> Result<u32, String> {
+        match &self.objects.get(&id).ok_or("unknown D3D object")?.payload {
+            ObjectPayload::Device { target, .. } => Ok(*target),
+            _ => Err("not a D3D device".into()),
+        }
+    }
+    pub fn texture_handle(&mut self, crt: &CrtState, texture: u32, device: u32) -> Result<u32, String> {
+        let surface = match &self.objects.get(&texture).ok_or("unknown D3D object")?.payload {
+            ObjectPayload::Texture { surface } => *surface,
+            _ => return Err("not a D3D texture".into()),
+        };
+        self.device_mut(device)?.register_texture(crt,surface)
+    }
+}
+
 fn read_guest(
     io: &dyn GuestIo,
     address: u32,
@@ -438,6 +549,23 @@ mod tests {
         fn allocation_size(&self, _: u32) -> Result<u32, String> {
             Err("unused".into())
         }
+    }
+
+    #[test]
+    fn logical_com_registry_retains_parent_and_rejects_stale_ids() {
+        let mut objects = ObjectRegistry::default();
+        let root = objects.create_root().unwrap();
+        let viewport = objects.create_viewport(root).unwrap();
+        assert_eq!(objects.kind(viewport).unwrap(), ObjectKind::Viewport);
+        assert!(objects.create_viewport(viewport).is_err());
+        assert!(objects.query_same_kind(root,ObjectKind::Device).is_err());
+        assert_eq!(objects.query_same_kind(root,ObjectKind::Direct3D).unwrap(),root);
+        assert_eq!(objects.release(root).unwrap(),2);
+        assert_eq!(objects.release(root).unwrap(),1);
+        assert_eq!(objects.release(viewport).unwrap(),0);
+        assert!(objects.kind(root).is_err());
+        assert!(objects.release(viewport).is_err());
+        assert_ne!(objects.create_root().unwrap(),root);
     }
 
     #[test]
