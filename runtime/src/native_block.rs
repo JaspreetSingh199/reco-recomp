@@ -555,12 +555,17 @@ impl HeapMove {
             .wrapping_add(self.index.map_or(0, |r| cpu.read_reg32(r as u8).wrapping_mul(self.scale)));
         let segment = if self.stack { &cpu.ss } else { &cpu.ds };
         let Ok(linear) = segment.check_guest(offset, 4, self.store, false, self.stack) else { return 0; };
-        let Some(at) = super::GuestMemory::region_offset(linear, cpu.memory.heap_base, cpu.memory.heap.len(), 4) else { return 0; };
+        // The interpreter splits accesses at page boundaries. Keep those
+        // cases on its path and use its backing precedence for the rest.
+        if linear & 4095 > 4092 || cpu.cr0 & (1 << 31) != 0 {
+            return 0;
+        }
+        let Some(bytes) = cpu.memory.backed_slice(linear, 4) else { return 0; };
         if self.store {
-            let bytes = cpu.read_reg32(self.reg as u8).to_le_bytes();
-            cpu.memory.heap[at..at+4].copy_from_slice(&bytes);
+            let value = cpu.read_reg32(self.reg as u8).to_le_bytes();
+            if cpu.memory.write_slice(linear, &value).is_err() { return 0; }
         } else {
-            let value = u32::from_le_bytes(cpu.memory.heap[at..at+4].try_into().unwrap());
+            let value = u32::from_le_bytes(bytes.try_into().unwrap());
             cpu.write_reg32(self.reg as u8, value);
         }
         cpu.last_completed_instruction_eip = Some(cpu.state.eip);
@@ -788,15 +793,17 @@ impl Cache {
             }
             let index = ((address ^ (address >> 12)) as usize) & (SLOTS - 1);
             let Some(stamp) = cpu.code_stamp(mapped, address) else { break; };
+            self.last_fetch_page = Some(address & !4095);
             let slot = &self.slots[index];
             if slot.stamp != Some(stamp) { break; }
             if slot.key != address || !slot.stamp.is_some_and(|stamp| mapped.code_stamp_current(stamp)) {
                 break;
             }
-            let Some(Translation::Native(block)) = &slot.compiled else {
-                break;
+            let advanced = match &slot.compiled {
+                Some(Translation::Native(block)) => block.run(cpu, budget - total),
+                Some(Translation::HeapMove(block)) => block.run(cpu, budget - total),
+                _ => break,
             };
-            let advanced = block.run(cpu, budget - total);
             if advanced == 0 {
                 break;
             }
@@ -813,7 +820,7 @@ impl Cache {
         }
         let address = cpu.state.eip;
         let page = address & !4095;
-        if self.last_fetch_page != Some(page) {
+        if self.last_fetch_page != Some(page) || cpu.executable_page.is_none() {
             self.last_fetch_page = Some(page);
             cpu.executable_page = cpu.code_stamp(mapped, address);
         }
@@ -1226,6 +1233,29 @@ fn native_cache_tracks_guest_writes_and_scheduler_budget() {
 }
 
 #[test]
+fn heap_move_stack_and_cross_page_fallback() {
+    let code = [0x89, 0x45, 0xfc, 0x8b, 0x55, 0xfc];
+    let mut mapped = image(&code);
+    let start = mapped.entrypoint_va;
+    let block = HeapMoves::recognize(&code, start).unwrap();
+    let mut reference = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+    let mut native = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+    for cpu in [&mut reference, &mut native] {
+        cpu.state.ebp = 0x7fff_e010;
+        cpu.state.eax = 0xdeadbeef;
+    }
+    assert_eq!(block.run(&mut native, 2), 2);
+    interpret(&mut reference, &mut mapped, 2);
+    assert_eq!(native.state, reference.state);
+    assert_eq!(native.memory.stack, reference.memory.stack);
+    native.state.eip = start;
+    native.state.ebp = 0x7fff_e002;
+    let before = native.state;
+    assert_eq!(block.run(&mut native, 2), 0);
+    assert_eq!(native.state, before);
+}
+
+#[test]
 fn heap_move_batch_preserves_partial_exit() {
     // MOV EAX,[EBX]; MOV EDX,[EAX] -- second address depends on first.
     let code = [0x8b, 0x03, 0x8b, 0x10];
@@ -1235,9 +1265,9 @@ fn heap_move_batch_preserves_partial_exit() {
     let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
     cpu.memory.allocate(128).unwrap();
     cpu.state.ebx = cpu.memory.heap_base;
-    cpu.memory.write_u32(cpu.state.ebx, 0).unwrap();
+    cpu.memory.write_u32(cpu.state.ebx, 0x5000_0000).unwrap();
     assert_eq!(block.run(&mut cpu, 2), 1);
-    assert_eq!(cpu.state.eax, 0);
+    assert_eq!(cpu.state.eax, 0x5000_0000);
     assert_eq!(cpu.state.eip, start + 2);
     cpu.state.eip = start;
     cpu.memory.write_u32(cpu.state.ebx, cpu.state.ebx + 4).unwrap();
@@ -1270,7 +1300,7 @@ fn heap_move_matches_interpreter_and_rejects_unbacked_address() {
     interpret(&mut reference, &mut mapped, 2);
     assert_eq!(native.state, reference.state);
     assert_eq!(native.memory.heap, reference.memory.heap);
-    native.state.ebx = 0;
+    native.state.ebx = 0x5000_0000;
     native.state.eip = start;
     let before = native.state;
     assert_eq!(store.run(&mut native, 1), 0);
