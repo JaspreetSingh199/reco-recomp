@@ -345,6 +345,28 @@ impl NativeDispatch {
         self.memory.patch_iat(slot,address)?;
         Ok(address)
     }
+    pub(crate) fn probe_dll_attach(&mut self,base:u32,path:&str,dll_base:u32,entry:u32)->Result<(),String>{
+        let stack=self.memory.allocate(1024*1024)?;
+        let teb=teb::Teb::new(&mut self.memory,stack,1024*1024)?;
+        let peb=teb.attach_peb(&mut self.memory,base)?;
+        teb.process_parameters(&mut self.memory,peb,path)?;
+        // stdcall DllMain(hModule, DLL_PROCESS_ATTACH, NULL).
+        // Reserve alignment padding, push arguments, call, restore padding, return.
+        let mut code=vec![0x83,0xec,0x08,0x6a,0,0x6a,1,0x68];
+        code.extend_from_slice(&dll_base.to_le_bytes());
+        code.push(0xb8);
+        code.extend_from_slice(&entry.to_le_bytes());
+        code.extend_from_slice(&[0xff,0xd0,0x83,0xc4,0x08,0xc3]);
+        let wrapper=self.memory.map_thunks(&code)?;
+        println!("NATIVE_ATTACH_BEGIN base={dll_base:08x} entry={entry:08x} wrapper={wrapper:08x}");
+        use std::io::Write;
+        std::io::stdout().flush().map_err(|e|e.to_string())?;
+        let result=unsafe{bridge::run_with_teb(self,wrapper,stack+1024*1024,&teb)}?;
+        println!("NATIVE_ATTACH_RETURN eax={result:08x}");
+        drop(teb);
+        if result==0{return Err("DLL process attach returned FALSE".into());}
+        Ok(())
+    }
     pub(crate) fn prepare_process(&mut self,base:u32,path:&str)->Result<(),String>{
         let stack=self.memory.allocate(1024*1024)?;
         let teb=teb::Teb::new(&mut self.memory,stack,1024*1024)?;
@@ -967,4 +989,16 @@ fn native_memory_missing_import_trap(){
     assert_eq!(d.memory.read_u32(base).unwrap(),trap);
     assert_eq!(d.memory.read_bytes(trap,2).unwrap(),vec![0x0f,0x0b]);
     assert!(d.memory.write_u32(trap,0).is_err());
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_dll_attach_abi(){
+    let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+    let base=0x00c00000u32;
+    let mut image=vec![0;4096];
+    // Return hModule XOR reason XOR reserved; stdcall cleanup.
+    image[..15].copy_from_slice(&[0x8b,0x44,0x24,4,0x33,0x44,0x24,8,0x33,0x44,0x24,12,0xc2,12,0]);
+    d.memory.map_image(base,&image,&[5]).unwrap();
+    d.probe_dll_attach(0x400000,"Recoil.exe",base,base).unwrap();
 }
