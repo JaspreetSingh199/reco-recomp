@@ -393,6 +393,7 @@ impl NativeDispatch {
         drop(teb);
         Ok(())
     }
+    pub(crate) fn register_export(&mut self,base:u32,name:String,address:u32){self.crt.module_exports.entry(base).or_default().insert(name,address);}
     pub(crate) fn register_image(&mut self,name:&str,path:&str,base:u32,main:bool){
         self.crt.modules.insert(name.to_ascii_lowercase(),base);
         self.crt.module_file_names.insert(base,path.to_owned());
@@ -457,6 +458,9 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelLCMapStringA
             | crate::dispatch::InternalProvider::KernelLCMapStringW
             | crate::dispatch::InternalProvider::KernelSetUnhandledExceptionFilter
+            | crate::dispatch::InternalProvider::KernelLoadLibraryA
+            | crate::dispatch::InternalProvider::KernelGetProcAddress
+            | crate::dispatch::InternalProvider::KernelFreeLibrary
         ))
     }
     pub(crate) fn install(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32,slot:u32)->Result<u32,String>{
@@ -493,7 +497,39 @@ impl NativeDispatch {
         }
         // Bootstrap only: existing virtual-region bookkeeping uses RW backing.
         // Reject unsupported page protections rather than pretending to enforce them.
-        let outcome=if matches!(r.implementation,crate::dispatch::InternalProvider::KernelGetCommandLineA | crate::dispatch::InternalProvider::KernelGetCommandLineW){
+        let outcome=if r.implementation==crate::dispatch::InternalProvider::KernelLoadLibraryA {
+            let mut bytes=Vec::new();
+            let ptr=frame.arguments[0];
+            if ptr!=0 {
+                for i in 0..1024u32 {
+                    let b=self.memory.read_bytes(ptr.checked_add(i).ok_or("module name overflow")?,1)?[0];
+                    if b==0{break;}
+                    bytes.push(b);
+                }
+            }
+            let raw=String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+            let name=raw.rsplit(['/', '\\']).next().unwrap_or("");
+            let result=self.crt.modules.get(name).or_else(||self.crt.modules.get(&format!("{name}.dll"))).copied().unwrap_or(0);
+            if result==0{self.crt.last_error=126;}
+            println!("NATIVE_LOAD_LIBRARY name={name} result={result:08x}");
+            Ok(ProviderReturn::U32(result))
+        }else if r.implementation==crate::dispatch::InternalProvider::KernelGetProcAddress {
+            let module=frame.arguments[0];
+            let ptr=frame.arguments[1];
+            let key=if ptr<65536{format!("\0#{}",ptr)}else{
+                let mut bytes=Vec::new();
+                for i in 0..1024u32{
+                    let b=self.memory.read_bytes(ptr.checked_add(i).ok_or("export name overflow")?,1)?[0];
+                    if b==0{break;}
+                    bytes.push(b);
+                }
+                String::from_utf8_lossy(&bytes).into_owned()
+            };
+            let result=self.crt.module_exports.get(&module).and_then(|e|e.get(&key)).copied().unwrap_or(0);
+            if result==0{self.crt.last_error=127;}
+            println!("NATIVE_GET_PROC module={module:08x} name={key:?} result={result:08x}");
+            Ok(ProviderReturn::U32(result))
+        }else if matches!(r.implementation,crate::dispatch::InternalProvider::KernelGetCommandLineA | crate::dispatch::InternalProvider::KernelGetCommandLineW){
             let wide=r.implementation==crate::dispatch::InternalProvider::KernelGetCommandLineW;
             let index=usize::from(wide);
             if self.command_lines[index]==0{
