@@ -76,14 +76,7 @@ pub(crate) fn inspect(path: &str, output: Option<&str>) -> Result<(), String> {
     }
     println!("NATIVE_IMPORTS modules={} slots={count}", imports.len());
     if let Some(output) = output {
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true)
-            .open(output).map_err(|e| e.to_string())?;
-        file.write_all(b"RN32").map_err(|e| e.to_string())?;
-        for value in [image.preferred_base, image.entrypoint_va, image.bytes().len() as u32, pages.len() as u32] {
-            file.write_all(&value.to_le_bytes()).map_err(|e| e.to_string())?;
-        }
-        file.write_all(&pages).and_then(|_| file.write_all(image.bytes())).map_err(|e| e.to_string())?;
+        export_image(&image, &pages, output)?;
     }
     Ok(())
 }
@@ -147,5 +140,67 @@ pub(crate) fn audit(game: &str, paths: &[String]) -> Result<(), String> {
         }
     }
     println!("NATIVE_DLL_AUDIT direct={direct} forwarded={forwarded} missing={missing} unsupplied={absent}");
+    Ok(())
+}
+
+fn export_image(image: &MappedImage, pages: &[u8], output: &str) -> Result<(), String> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true)
+            .open(output).map_err(|e| e.to_string())?;
+        file.write_all(b"RN32").map_err(|e| e.to_string())?;
+        for value in [image.preferred_base, image.entrypoint_va, image.bytes().len() as u32, pages.len() as u32] {
+            file.write_all(&value.to_le_bytes()).map_err(|e| e.to_string())?;
+        }
+        file.write_all(pages).and_then(|_| file.write_all(image.bytes())).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// Prebind only supplied, direct PE exports. Never execute a partial image.
+pub(crate) fn bind(game: &str, output: &str, paths: &[String]) -> Result<(), String> {
+    use crate::pe::{Symbol, ExportResolution};
+    let mut sources = std::collections::BTreeMap::new();
+    for path in paths {
+        let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str())
+            .ok_or("invalid DLL filename")?.to_ascii_lowercase();
+        if sources.insert(name, std::fs::read(path).map_err(|e| e.to_string())?).is_some() {
+            return Err("duplicate DLL".into());
+        }
+    }
+    let bytes = std::fs::read(game).map_err(|e| e.to_string())?;
+    let pe = Pe::parse(&bytes)?;
+    let mut image = MappedImage::from_pe(&pe)?;
+    let mut ranges = vec![(image.preferred_base as u64, image.preferred_base as u64 + image.bytes().len() as u64)];
+    for data in sources.values() {
+        let module = Pe::parse(data)?;
+        let mapped = MappedImage::from_pe(&module)?;
+        let start = mapped.preferred_base as u64;
+        let end = start + mapped.bytes().len() as u64;
+        if ranges.iter().any(|&(a,b)| start < b && a < end) { return Err("native image overlap".into()); }
+        ranges.push((start,end));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let (mut bound, mut pending) = (0,0);
+    for dll in pe.imports()? {
+        let module = sources.get(&dll.name.to_ascii_lowercase()).map(|data| Pe::parse(data)).transpose()?;
+        for (i,symbol) in dll.symbols.iter().enumerate() {
+            let rva = dll.first_thunk_rva.checked_add(u32::try_from(i).map_err(|_| "IAT index overflow")?.checked_mul(4).ok_or("IAT overflow")?).ok_or("IAT overflow")?;
+            if rva % 4 != 0 || !seen.insert(rva) { return Err("invalid or duplicate IAT slot".into()); }
+            let slot = image.preferred_base.checked_add(rva).ok_or("IAT address overflow")?;
+            image.validate_loader_fixup_va(slot,4)?;
+            let target = if let Some(module) = &module {
+                let entry = match symbol { Symbol::Name(n) => module.export_named_entry(n), Symbol::Ordinal(n) => module.export_entry(*n) }?;
+                if matches!(entry.resolution, ExportResolution::Forwarder(_)) { None }
+                else {
+                    if entry.rva == 0 || entry.rva >= module.size_image { return Err("invalid export RVA".into()); }
+                    Some(module.image_base.checked_add(entry.rva).ok_or("export VA overflow")?)
+                }
+            } else { None };
+            image.write_loader_fixup_u32_va(slot,target.unwrap_or(0))?;
+            if target.is_some() { bound += 1; } else { pending += 1; }
+        }
+    }
+    let pages = plan(&image)?;
+    export_image(&image,&pages,output)?;
+    println!("NATIVE_BIND bound={bound} pending={pending} execution=disabled");
     Ok(())
 }
