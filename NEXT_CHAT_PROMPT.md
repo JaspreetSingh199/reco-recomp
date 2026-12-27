@@ -2978,3 +2978,8 @@ Material release build succeeded (50 warnings); test result not yet read because
 ## Texture blend batch
 
 ea69877 and de44f847 extend state 21 and the matching Rust/C GPU ABI and shader for legacy texture blend modes 1,2,3,4,7,8. State roundtrip test added. Flat shading and this batch remain uncompiled. Shader alpha semantics and existing texture tests need validation; modes 5/6 rejected, material clear and remaining states pending. Software default unchanged. Expected 703 tests if all compile.
+
+
+## Material lifetime and clear batch
+
+794ae28 retains materials in device handle tables and viewport backgrounds; 8ecd229 and fea0991 implement full-viewport combined color/depth Clear before geometry, material diffuse RGBA conversion and GPU clear-color ABI. Partial rectangles, independent depth/color clears and mid-scene clears remain unsupported; backend still recreates targets and clears each scene. All changes after 5d14566 remain uncompiled/unvalidated. Expected 704 tests. Software default preserved. No retail assets distributed.
