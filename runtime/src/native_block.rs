@@ -501,7 +501,78 @@ impl Compiled {
     }
 }
 
+// Predecoded MOV with a live effective address. Restrict direct accesses
+// to heap backing; other regions and faulting accesses use the interpreter.
+struct HeapMove {
+    end: u32,
+    reg: usize,
+    base: Option<usize>,
+    index: Option<usize>,
+    scale: u32,
+    displacement: u32,
+    store: bool,
+    stack: bool,
+}
+
+impl HeapMove {
+    fn recognize(bytes: &[u8], start: u32) -> Option<Self> {
+        if !matches!(bytes.first(), Some(0x89 | 0x8b)) {
+            return None;
+        }
+        let mut decoder = Decoder::with_ip(32, bytes, u64::from(start), DecoderOptions::NONE);
+        let ins = decoder.decode();
+        let store = match ins.code() {
+            Code::Mov_rm32_r32 if ins.op0_kind() == OpKind::Memory => true,
+            Code::Mov_r32_rm32 if ins.op1_kind() == OpKind::Memory => false,
+            _ => return None,
+        };
+        let end = ins.next_ip32();
+        if end <= start || (start <= MISSION_UPDATE && end > MISSION_UPDATE) {
+            return None;
+        }
+        let base = ins.memory_base();
+        let index = ins.memory_index();
+        Some(Self {
+            end,
+            reg: register_index(if store { ins.op1_register() } else { ins.op0_register() }).ok()?,
+            base: if base == Register::None { None } else { Some(register_index(base).ok()?) },
+            index: if index == Register::None { None } else { Some(register_index(index).ok()?) },
+            scale: ins.memory_index_scale(),
+            displacement: ins.memory_displacement32(),
+            store,
+            stack: matches!(base, Register::ESP | Register::EBP),
+        })
+    }
+
+    fn run(&self, cpu: &mut Cpu, budget: usize) -> usize {
+        if budget == 0 || !eligible(cpu, self.end) || cpu.write_watch.is_some()
+            || cpu.cam_probe_state.is_some() || !cpu.memory.stack_regions.is_empty() {
+            return 0;
+        }
+        let Some(executed) = cpu.instructions_executed.checked_add(1) else { return 0; };
+        let offset = self.displacement
+            .wrapping_add(self.base.map_or(0, |r| cpu.read_reg32(r as u8)))
+            .wrapping_add(self.index.map_or(0, |r| cpu.read_reg32(r as u8).wrapping_mul(self.scale)));
+        let segment = if self.stack { &cpu.ss } else { &cpu.ds };
+        let Ok(linear) = segment.check_guest(offset, 4, self.store, false, self.stack) else { return 0; };
+        let Some(at) = super::GuestMemory::region_offset(linear, cpu.memory.heap_base, cpu.memory.heap.len(), 4) else { return 0; };
+        if self.store {
+            let bytes = cpu.read_reg32(self.reg as u8).to_le_bytes();
+            cpu.memory.heap[at..at+4].copy_from_slice(&bytes);
+        } else {
+            let value = u32::from_le_bytes(cpu.memory.heap[at..at+4].try_into().unwrap());
+            cpu.write_reg32(self.reg as u8, value);
+        }
+        cpu.last_completed_instruction_eip = Some(cpu.state.eip);
+        cpu.state.eip = self.end;
+        cpu.instructions_executed = executed;
+        cpu.active_segment_override = None;
+        1
+    }
+}
+
 enum Translation {
+    HeapMove(HeapMove),
     Native(Compiled),
     KeyedWords(KeyedWords),
 }
@@ -682,7 +753,9 @@ impl Cache {
                 break;
             }
             let index = ((address ^ (address >> 12)) as usize) & (SLOTS - 1);
+            let Some(stamp) = cpu.code_stamp(mapped, address) else { break; };
             let slot = &self.slots[index];
+            if slot.stamp != Some(stamp) { break; }
             if slot.key != address || !slot.stamp.is_some_and(|stamp| mapped.code_stamp_current(stamp)) {
                 break;
             }
@@ -740,6 +813,7 @@ impl Cache {
                 return 0;
             };
             let candidate = match bytes {
+                [0x89 | 0x8b, modrm, ..] if *modrm < 0xc0 => true,
                 [0x66, 0x8b, ..] => true, // Possible keyed word loop.
                 [0x01 | 0x03 | 0x09 | 0x0b | 0x21 | 0x23 | 0x29 | 0x2b | 0x31 | 0x33 | 0x39 | 0x3b
                 | 0x81 | 0x83 | 0x85 | 0x89 | 0x8b | 0xc7, modrm, ..] => *modrm >= 0xc0,
@@ -771,11 +845,13 @@ impl Cache {
                         KeyedWords::recognize(bytes, address)
                             .map(Translation::KeyedWords)
                             .or_else(|| Compiled::compile(bytes, address).map(Translation::Native))
+                            .or_else(|| HeapMove::recognize(bytes, address).map(Translation::HeapMove))
                     });
             }
         }
         let advanced = match &slot.compiled {
             Some(Translation::Native(block)) => block.run(cpu, budget),
+            Some(Translation::HeapMove(block)) => block.run(cpu, budget),
             Some(Translation::KeyedWords(block)) => {
                 let count = block.execute(cpu, budget).unwrap_or(0);
                 self.keyed += count;
