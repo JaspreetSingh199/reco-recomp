@@ -2480,3 +2480,8 @@ ce084b6 batches up to 32 consecutive recognized heap MOV instructions within sam
 ## Canonical RAM MOV and mixed chaining
 
 User confirmed 9 passed, 1 ignored at 9bc43e1. DeepSeek unavailable; resumed remote source work. 6f02c08 switches MOV backing to GuestMemory backed_slice/write_slice, preserving low/stack/TEB/CRT/heap precedence, rejects cross-page and paged accesses, allows cached MOV blocks on chained edges, synchronizes fetch page hint. Added stack differential and cross-page fallback regression; updated unmapped fixtures. Local compile/test and equivalent gameplay A/B pending. No measured speedup. Mixed chaining is not fused native code. Audit remaining instrumentation and x87 before expansion. Preservation, legitimate user-supplied installation, no retail assets, respect licensing; main untouched, skip CI.
+
+
+## Direct native i386 pivot
+
+Active experiment branch work/native-x86, forked from work/discovery-shadow. Preserve interpreter baseline. Latest reported fetch-only 3.897 updates/s vs native tier 2.623; workloads differed, no causal attribution. First synthetic freestanding Linux ELF32 probe runtime/native32/probe.S exercises actual i386 execution, indirect stdcall import, stack cleanup and x87. Build with as --32 and ld -m elf_i386; run locally. Not a PE loader or game boot yet. Next implement isolated 32-bit process PE mapping with checked relocations and section permissions, FS/TEB and ABI thunks; design IPC or in-process i686 provider integration after auditing existing provider coupling. No retail code/assets bundled; user supplies legitimate installation; respect licensing. No main changes, skip CI. Local validation pending.
