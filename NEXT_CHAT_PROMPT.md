@@ -3290,3 +3290,6 @@ Native locale batch verified 23/23 tests and successful build. CRT attach now tr
 
 
 Verified actual native MSVCRT process attach returned EAX=1 and exited normally after exception-filter repair. Added --probe-mfc to run CRT then MFC attach in dependency order sharing stack, TEB, PEB, and provider state; no game entry execution. Local compile and MFC probe pending. Preserve launcher, renderer, interpreter, future x64. User-supplied legitimate game only; no retail redistribution; respect upstream licensing. Main untouched, skip CI.
+
+
+24 native tests passed; CRT attach success repeated, MFC entry 5f406c92 reached and trapped on LoadLibraryA IAT 5f4cf330. Native LoadLibraryA now resolves only already mapped local modules (case insensitive), GetProcAddress resolves mapped named/ordinal direct exports, FreeLibrary retains mappings. Missing modules return zero, no fake interpreter pointers, forwarders not resolved. Local compile and MFC rerun pending. Preserve launcher, renderer, interpreter, future x64; legitimate user-supplied game only, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
