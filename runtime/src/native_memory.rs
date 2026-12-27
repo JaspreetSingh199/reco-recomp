@@ -179,10 +179,21 @@ mod tests {
         }
         fn allocate(&mut self,size:u32)->Result<u32,String>{self.allocate_aligned(size,16)}
         fn allocate_aligned(&mut self,size:u32,alignment:u32)->Result<u32,String>{
-            if size==0 || !alignment.is_power_of_two() || alignment>4096 {return Err("unsupported native allocation layout".into());}
+            if size==0 || !alignment.is_power_of_two() || alignment>65536 {return Err("unsupported native allocation layout".into());}
             let len=size.checked_add(4095).ok_or("allocation overflow")? as usize & !4095;
-            let p=unsafe{mmap(std::ptr::null_mut(),len,3,0x22,-1,0)};
-            if p as usize==usize::MAX{return Err("native mmap failed".into());}
+            let align=alignment.max(4096) as usize;
+            let total=len.checked_add(align-4096).ok_or("allocation overflow")?;
+            let raw=unsafe{mmap(std::ptr::null_mut(),total,3,0x22,-1,0)};
+            if raw as usize==usize::MAX{return Err("native mmap failed".into());}
+            let start=raw as usize;
+            let Some(aligned)=start.checked_add(align-1).map(|v|v & !(align-1)) else{
+                unsafe{munmap(raw,total);}return Err("alignment overflow".into());
+            };
+            let prefix=aligned-start;
+            let suffix=total-prefix-len;
+            if prefix!=0 && unsafe{munmap(raw,prefix)}!=0{std::process::abort();}
+            if suffix!=0 && unsafe{munmap((aligned+len) as *mut c_void,suffix)}!=0{std::process::abort();}
+            let p=aligned as *mut c_void;
             let a=p as u32;
             if a==0 || a.checked_add(size).is_none(){
                 unsafe{munmap(p,len);}
@@ -382,7 +393,7 @@ impl NativeDispatch {
         if main{self.crt.main_module_base=base;}
     }
     pub(crate) fn approved(&self,identity:&crate::dispatch::ImportIdentity)->bool{
-        self.registry.registration(identity).is_some_and(|r|matches!(r.implementation,crate::dispatch::InternalProvider::KernelInterlockedIncrement | crate::dispatch::InternalProvider::KernelInterlockedDecrement | crate::dispatch::InternalProvider::KernelInterlockedExchange | crate::dispatch::InternalProvider::KernelInterlockedCompareExchange | crate::dispatch::InternalProvider::KernelInterlockedExchangeAdd | crate::dispatch::InternalProvider::KernelGetCurrentProcessId | crate::dispatch::InternalProvider::KernelGetCurrentThreadId | crate::dispatch::InternalProvider::KernelGetCurrentProcess | crate::dispatch::InternalProvider::KernelGetCurrentThread | crate::dispatch::InternalProvider::KernelGetLastError | crate::dispatch::InternalProvider::KernelSetLastError | crate::dispatch::InternalProvider::KernelHeapCreate | crate::dispatch::InternalProvider::KernelHeapDestroy | crate::dispatch::InternalProvider::KernelHeapAlloc | crate::dispatch::InternalProvider::KernelHeapReAlloc | crate::dispatch::InternalProvider::KernelHeapFree | crate::dispatch::InternalProvider::KernelGetVersion | crate::dispatch::InternalProvider::KernelGetOEMCP | crate::dispatch::InternalProvider::KernelGetACP | crate::dispatch::InternalProvider::KernelGetCPInfo | crate::dispatch::InternalProvider::KernelGetProcessVersion | crate::dispatch::InternalProvider::KernelGetTickCount | crate::dispatch::InternalProvider::KernelGetStartupInfoA | crate::dispatch::InternalProvider::KernelGetVersionExA | crate::dispatch::InternalProvider::KernelMultiByteToWideChar | crate::dispatch::InternalProvider::KernelWideCharToMultiByte | crate::dispatch::InternalProvider::KernelGetTimeZoneInformation | crate::dispatch::InternalProvider::KernelGetLocalTime | crate::dispatch::InternalProvider::KernelGetSystemTime | crate::dispatch::InternalProvider::KernelInitializeCriticalSection | crate::dispatch::InternalProvider::KernelEnterCriticalSection | crate::dispatch::InternalProvider::KernelLeaveCriticalSection | crate::dispatch::InternalProvider::KernelDeleteCriticalSection | crate::dispatch::InternalProvider::KernelTlsAlloc | crate::dispatch::InternalProvider::KernelTlsFree | crate::dispatch::InternalProvider::KernelTlsGetValue | crate::dispatch::InternalProvider::KernelTlsSetValue | crate::dispatch::InternalProvider::KernelDisableThreadLibraryCalls | crate::dispatch::InternalProvider::KernelGetModuleFileNameA))
+        self.registry.registration(identity).is_some_and(|r|matches!(r.implementation,crate::dispatch::InternalProvider::KernelInterlockedIncrement | crate::dispatch::InternalProvider::KernelInterlockedDecrement | crate::dispatch::InternalProvider::KernelInterlockedExchange | crate::dispatch::InternalProvider::KernelInterlockedCompareExchange | crate::dispatch::InternalProvider::KernelInterlockedExchangeAdd | crate::dispatch::InternalProvider::KernelGetCurrentProcessId | crate::dispatch::InternalProvider::KernelGetCurrentThreadId | crate::dispatch::InternalProvider::KernelGetCurrentProcess | crate::dispatch::InternalProvider::KernelGetCurrentThread | crate::dispatch::InternalProvider::KernelGetLastError | crate::dispatch::InternalProvider::KernelSetLastError | crate::dispatch::InternalProvider::KernelHeapCreate | crate::dispatch::InternalProvider::KernelHeapDestroy | crate::dispatch::InternalProvider::KernelHeapAlloc | crate::dispatch::InternalProvider::KernelHeapReAlloc | crate::dispatch::InternalProvider::KernelHeapFree | crate::dispatch::InternalProvider::KernelGetVersion | crate::dispatch::InternalProvider::KernelGetOEMCP | crate::dispatch::InternalProvider::KernelGetACP | crate::dispatch::InternalProvider::KernelGetCPInfo | crate::dispatch::InternalProvider::KernelGetProcessVersion | crate::dispatch::InternalProvider::KernelGetTickCount | crate::dispatch::InternalProvider::KernelGetStartupInfoA | crate::dispatch::InternalProvider::KernelGetVersionExA | crate::dispatch::InternalProvider::KernelMultiByteToWideChar | crate::dispatch::InternalProvider::KernelWideCharToMultiByte | crate::dispatch::InternalProvider::KernelGetTimeZoneInformation | crate::dispatch::InternalProvider::KernelGetLocalTime | crate::dispatch::InternalProvider::KernelGetSystemTime | crate::dispatch::InternalProvider::KernelInitializeCriticalSection | crate::dispatch::InternalProvider::KernelEnterCriticalSection | crate::dispatch::InternalProvider::KernelLeaveCriticalSection | crate::dispatch::InternalProvider::KernelDeleteCriticalSection | crate::dispatch::InternalProvider::KernelTlsAlloc | crate::dispatch::InternalProvider::KernelTlsFree | crate::dispatch::InternalProvider::KernelTlsGetValue | crate::dispatch::InternalProvider::KernelTlsSetValue | crate::dispatch::InternalProvider::KernelDisableThreadLibraryCalls | crate::dispatch::InternalProvider::KernelGetModuleFileNameA | crate::dispatch::InternalProvider::KernelVirtualAlloc | crate::dispatch::InternalProvider::KernelVirtualFree))
     }
     pub(crate) fn install(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32,slot:u32)->Result<u32,String>{
         let code=self.bind(id,identity,dispatcher)?;
@@ -416,7 +427,14 @@ impl NativeDispatch {
         if r.implementation==crate::dispatch::InternalProvider::KernelTlsAlloc && self.crt.tls_slots.iter().take(64).all(Option::is_some) && self.crt.tls_slots.len()>=64{
             return Ok(u32::MAX);
         }
-        let outcome=self.registry.invoke_with_io(identity,target,&frame,&mut self.crt,&mut self.memory);
+        // Bootstrap only: existing virtual-region bookkeeping uses RW backing.
+        // Reject unsupported page protections rather than pretending to enforce them.
+        let outcome=if r.implementation==crate::dispatch::InternalProvider::KernelVirtualAlloc && frame.arguments[3]!=4{
+            self.crt.last_error=87;
+            Ok(ProviderReturn::U32(0))
+        }else{
+            self.registry.invoke_with_io(identity,target,&frame,&mut self.crt,&mut self.memory)
+        };
         if let Some(teb)=self.active_teb{
             self.memory.write_u32(teb+0x34,self.crt.last_error)?;
             for (i,slot) in self.crt.tls_slots.iter().take(64).enumerate(){self.memory.write_u32(teb+0xe10+i as u32*4,slot.unwrap_or(0))?;}
@@ -1001,4 +1019,29 @@ fn native_memory_dll_attach_abi(){
     image[..15].copy_from_slice(&[0x8b,0x44,0x24,4,0x33,0x44,0x24,8,0x33,0x44,0x24,12,0xc2,12,0]);
     d.memory.map_image(base,&image,&[5]).unwrap();
     d.probe_dll_attach(0x400000,"Recoil.exe",base,base).unwrap();
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_virtual_alloc_bootstrap(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let f=d.memory.allocate(20).unwrap();
+    d.memory.write_u32(f,1).unwrap();
+    for (id,name) in [(1,"VirtualAlloc"),(2,"VirtualFree")]{
+        d.bind(id,ImportIdentity::new("kernel32.dll",ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    for (i,v) in [0,8192,0x3000,4].into_iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
+    let p=d.invoke(1,f,0).unwrap();
+    assert_ne!(p,0);
+    assert_eq!(p&65535,0);
+    assert_eq!(d.memory.read_u32(p).unwrap(),0);
+    d.memory.write_u32(p+4096,42).unwrap();
+    assert_eq!(unsafe{((p+4096) as *const u32).read()},42);
+    for (i,v) in [p,0,0x8000].into_iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
+    assert_eq!(d.invoke(2,f,0).unwrap(),1);
+    assert!(d.memory.read_u32(p).is_err());
 }
