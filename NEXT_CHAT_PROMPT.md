@@ -2739,3 +2739,13 @@ presentation and live input over the existing software renderer.
 Interactive startup, a Mission 1 frame with the corrected horizon,
 and clean desktop-window close were observed. The direct launch
 also worked with saved settings and no environment overrides.
+
+## Interactive Mission 1 performance after e8b9169
+
+Removing heap allocations from instruction fetch and common scalar
+memory accesses raised the 12-frame release benchmark from 0.275 to
+0.751 FPS and from 2.99 to 8.16 million guest instructions per second.
+Mean frame time fell from 3,636 to 1,332 ms. Both runs executed about
+10.87 million instructions per frame. The 30 FPS target remains unmet.
+Guest execution and executable-memory checks still dominate. The
+optimized capture shows normal terrain in the former pale band area.

@@ -1770,3 +1770,45 @@ default configuration and reused the build. The first screenshot
 is local at `recoil-boot-logs/mission1-compositor-20261227/interactive-launch-frame.png`.
 The interactive input, DirectDraw and replay filter passed 23 tests.
 Full manual controls and timing parity remain for player testing.
+
+## Interactive Mission 1 performance after e8b9169
+
+Measured 12 completed retail game frames at `0x0042f82e` per release
+build after two warm-up frames, using the same real SDL X11 window
+and menu replay. Replay input was used for benchmark setup only.
+The benchmark counted game frames independently of SDL presents.
+
+| Metric | Before | After |
+| --- | --- | --- |
+| FPS | 0.275 | 0.751 |
+| Mean frame time | 3,635.5 ms | 1,331.8 ms |
+| Frame time range | 3,516–3,788 ms | 1,239–1,445 ms |
+| Guest instructions/sec | 2.989 million | 8.159 million |
+| Guest instructions/frame | 10.866 million | 10.867 million |
+| Timed guest execution | 37,847 ms | 13,302 ms |
+| Framebuffer conversion | 3,488 ms | 1,614 ms |
+| SDL presentation | 2,095 ms | 984 ms |
+| Idle message waits | 0 ms | 0 ms |
+
+Normal diagnostics were disabled. Disabled EIP tracing now avoids its
+initial guest reads. Instruction fetches use stack arrays and reuse
+the already-fetched opcode. Scalar reads and ordinary single-page
+writes avoid allocations while retaining segment checks, paging,
+debug traps and the full multi-page write validation path.
+
+The baseline gprofng collector produced no PC samples. Release
+ITIMER_PROF sampling during the optimized gameplay window placed
+CPU instruction dispatch first, followed by executable reads and
+framebuffer channel expansion. Fetch, mapped range checks and
+ModR/M decode were also high in the sample counts. Remaining
+dispatch samples include the loop and scheduler checks, so they
+are not a direct measurement of trace overhead. SDL presentation
+and idle waits were secondary. No timing, framebuffer or SDL code
+was changed. 30 FPS would require roughly 326 million guest
+instructions/sec at the observed instruction count per frame.
+
+All 189 targeted interactive tests passed. The optimized capture retained the
+tank, HUD and roadway with the pale band absent. Temporary probes
+were removed. Local evidence is under `/tmp/recoil-perf` and
+`interactive-perf-summary.log` and `interactive-perf-frame.png` in
+the compositor evidence directory.

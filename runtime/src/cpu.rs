@@ -291,34 +291,38 @@ impl GuestMemory {
             || Self::region_offset(address, self.heap_base, self.heap.len(), length).is_some()
     }
 
-    fn read_slice(&self, address: u32, length: usize) -> Result<&[u8], String> {
-        let end = || format!("unmapped guest read at {address:#010x}+{length:#x}");
+    fn backed_slice(&self, address: u32, length: usize) -> Option<&[u8]> {
         if let Some(offset) =
             Self::region_offset(address, self.low_memory_base, self.low_memory.len(), length)
         {
-            return Ok(&self.low_memory[offset..offset + length]);
+            return Some(&self.low_memory[offset..offset + length]);
         }
         if let Some(offset) =
             Self::region_offset(address, self.stack_base, self.stack.len(), length)
         {
-            return Ok(&self.stack[offset..offset + length]);
+            return Some(&self.stack[offset..offset + length]);
         }
         for (&base, bytes) in &self.stack_regions {
             if let Some(offset) = Self::region_offset(address, base, bytes.len(), length) {
-                return Ok(&bytes[offset..offset + length]);
+                return Some(&bytes[offset..offset + length]);
             }
         }
         if let Some(offset) = Self::region_offset(address, self.teb_base, self.teb.len(), length) {
-            return Ok(&self.teb[offset..offset + length]);
+            return Some(&self.teb[offset..offset + length]);
         }
         if let Some(offset) = Self::region_offset(address, self.crt_base, self.crt.len(), length) {
-            return Ok(&self.crt[offset..offset + length]);
+            return Some(&self.crt[offset..offset + length]);
         }
         if let Some(offset) = Self::region_offset(address, self.heap_base, self.heap.len(), length)
         {
-            return Ok(&self.heap[offset..offset + length]);
+            return Some(&self.heap[offset..offset + length]);
         }
-        Err(end())
+        None
+    }
+
+    fn read_slice(&self, address: u32, length: usize) -> Result<&[u8], String> {
+        self.backed_slice(address, length)
+            .ok_or_else(|| format!("unmapped guest read at {address:#010x}+{length:#x}"))
     }
 
     fn write_slice(&mut self, address: u32, data: &[u8]) -> Result<(), String> {
@@ -4368,27 +4372,25 @@ impl Cpu {
         }
     }
 
-    fn fetch_instruction_bytes(
+    fn fetch_instruction_bytes<const N: usize>(
         &mut self,
         mapped: &mut MappedImage,
         address: u32,
-        width: usize,
-    ) -> Result<Vec<u8>, String> {
-        self.validate_instruction_fetch_length(address, width)?;
-        let mut linear_addresses = Vec::with_capacity(width);
-        for index in 0..width {
-            let offset = self.advance_code_offset(
-                address,
-                u32::try_from(index).map_err(|_| "instruction fetch width overflow")?,
-            )?;
-            linear_addresses
-                .push(self.check_segment_access(self.cs, offset, 1, false, true, false)?);
+    ) -> Result<[u8; N], String> {
+        self.validate_instruction_fetch_length(address, N)?;
+        let mut linear_addresses = [0; N];
+        for (index, linear) in linear_addresses.iter_mut().enumerate() {
+            let offset = self.advance_code_offset(address, index as u32)?;
+            *linear = self.check_segment_access(self.cs, offset, 1, false, true, false)?;
         }
-        // Complete all segment-limit checks before any page walk so a later
-        // #GP/#SS-style segment fault cannot be hidden by an earlier #PF.
-        let mut bytes = Vec::with_capacity(width);
-        for linear in linear_addresses {
-            bytes.push(self.read_linear_bytes(mapped, linear, 1, true)?[0]);
+        // Check every CS offset before paging. This preserves segment fault
+        // priority and allows individual bytes to cross PE section boundaries.
+        let user_access = self.current_cpl() == 3;
+        let mut bytes = [0; N];
+        for (byte, linear) in bytes.iter_mut().zip(linear_addresses) {
+            let physical =
+                self.translate_linear_for_access(mapped, linear, false, true, user_access)?;
+            *byte = self.read_backing(mapped, physical, 1, true)?[0];
         }
         Ok(bytes)
     }
@@ -4420,21 +4422,16 @@ impl Cpu {
     }
 
     fn fetch_u8(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u8, String> {
-        Ok(self.fetch_instruction_bytes(mapped, address, 1)?[0])
+        let [byte] = self.fetch_instruction_bytes(mapped, address)?;
+        Ok(byte)
     }
 
     fn fetch_u32(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u32, String> {
-        let bytes = self.fetch_instruction_bytes(mapped, address, 4)?;
-        Ok(u32::from_le_bytes(
-            bytes.try_into().expect("four-byte instruction read"),
-        ))
+        Ok(u32::from_le_bytes(self.fetch_instruction_bytes(mapped, address)?))
     }
 
     fn fetch_u16(&mut self, mapped: &mut MappedImage, address: u32) -> Result<u16, String> {
-        let bytes = self.fetch_instruction_bytes(mapped, address, 2)?;
-        Ok(u16::from_le_bytes(
-            bytes.try_into().expect("two-byte instruction read"),
-        ))
+        Ok(u16::from_le_bytes(self.fetch_instruction_bytes(mapped, address)?))
     }
 
     fn stack_offset_for_segment(segment: SegmentCache, esp: u32) -> u32 {
@@ -5076,19 +5073,51 @@ impl Cpu {
             let chunk = (width - offset).min(page_remaining);
             let physical =
                 self.translate_linear_for_access(mapped, linear, false, execute, user_access)?;
-            if self.memory.contains(physical, chunk) {
-                // The 80386 paging format has no NX bit. Guest RAM remains
-                // executable when its linear page is present; PE section
-                // execute metadata applies only to mapped-image backing.
-                output.extend_from_slice(self.memory.read_slice(physical, chunk)?);
-            } else if execute {
-                output.extend_from_slice(mapped.read_executable_va(physical, chunk)?);
-            } else {
-                output.extend_from_slice(mapped.read_va(physical, chunk)?);
-            }
+            output.extend_from_slice(self.read_backing(mapped, physical, chunk, execute)?);
             offset += chunk;
         }
         Ok(output)
+    }
+
+    fn read_backing<'a>(
+        &'a self,
+        mapped: &'a MappedImage,
+        physical: u32,
+        width: usize,
+        execute: bool,
+    ) -> Result<&'a [u8], String> {
+        if let Some(bytes) = self.memory.backed_slice(physical, width) {
+            // 80386 paging has no NX bit. PE section permissions apply
+            // only to mapped image backing.
+            Ok(bytes)
+        } else if execute {
+            mapped.read_executable_va(physical, width)
+        } else {
+            mapped.read_va(physical, width)
+        }
+    }
+
+    fn read_linear_scalar(
+        &mut self,
+        mapped: &mut MappedImage,
+        address: u32,
+        width: usize,
+        user_access: bool,
+    ) -> Result<u32, String> {
+        if width == 0 {
+            return Ok(0);
+        }
+        let mut bytes = [0; 4];
+        if width <= 0x1000 - (address as usize & 0xfff) {
+            let physical =
+                self.translate_linear_for_access(mapped, address, false, false, user_access)?;
+            bytes[..width].copy_from_slice(self.read_backing(mapped, physical, width, false)?);
+        } else {
+            bytes[..width].copy_from_slice(
+                &self.read_linear_bytes_for_access(mapped, address, width, false, user_access)?,
+            );
+        }
+        Ok(u32::from_le_bytes(bytes))
     }
 
     fn write_linear_bytes(
@@ -5209,6 +5238,19 @@ impl Cpu {
         data: &[u8],
         user_access: bool,
     ) -> Result<(), String> {
+        if !data.is_empty()
+            && self.write_watch.is_none()
+            && self.cam_probe_state.is_none()
+            && data.len() <= 0x1000 - (address as usize & 0xfff)
+        {
+            let physical =
+                self.translate_linear_for_access(mapped, address, true, false, user_access)?;
+            if self.memory.contains(physical, data.len()) {
+                return self.memory.write_slice(physical, data);
+            }
+            return mapped.write_va(physical, data);
+        }
+        // Multi-page writes validate every page before storing any bytes.
         self.write_linear_regions_for_access(mapped, &[(address, data)], user_access)
     }
 
@@ -5385,7 +5427,7 @@ impl Cpu {
         if width > 4 {
             return Err(format!("unsupported scalar guest read width {width}"));
         }
-        let bytes = self.read_linear_bytes(mapped, address, width, false).map_err(|error| {
+        let value = self.read_linear_scalar(mapped, address, width, self.current_cpl() == 3).map_err(|error| {
             format!(
                 "guest data read failed: EIP={:#010x}, address={:#010x}, width={:#x}, ESP={:#010x}, EBP={:#010x}, EAX={:#010x}, EBX={:#010x}, ECX={:#010x}, EDX={:#010x}, ESI={:#010x}, EDI={:#010x}: {}",
                 self.state.eip, address, width, self.state.esp, self.state.ebp,
@@ -5393,12 +5435,10 @@ impl Cpu {
                 self.state.esi, self.state.edi, error
             )
         })?;
-        let mut buf = [0u8; 4];
-        buf[..width].copy_from_slice(&bytes);
-        if self.debug_access_active {
+        if self.debug_access_active && self.debug_registers[7] & 0xff != 0 {
             self.record_data_breakpoint_hits(address, width, false);
         }
-        Ok(u32::from_le_bytes(buf))
+        Ok(value)
     }
 
     fn write_mem(
@@ -5412,7 +5452,7 @@ impl Cpu {
             return Err(format!("unsupported scalar guest write width {width}"));
         }
         self.write_linear_bytes(mapped, address, &value.to_le_bytes()[..width])?;
-        if self.debug_access_active {
+        if self.debug_access_active && self.debug_registers[7] & 0xff != 0 {
             self.record_data_breakpoint_hits(address, width, true);
         }
         Ok(())
@@ -5427,10 +5467,7 @@ impl Cpu {
         if width > 4 {
             return Err(format!("unsupported scalar system read width {width}"));
         }
-        let bytes = self.read_linear_bytes_for_access(mapped, address, width, false, false)?;
-        let mut buf = [0u8; 4];
-        buf[..width].copy_from_slice(&bytes);
-        Ok(u32::from_le_bytes(buf))
+        self.read_linear_scalar(mapped, address, width, false)
     }
 
     fn write_system_mem(
@@ -7679,6 +7716,9 @@ impl Cpu {
             self.state.eflags &= !(1 << 16);
             return Ok(false);
         }
+        if self.debug_registers[7] & 0xff == 0 {
+            return Ok(false);
+        }
         let linear_eip = self.cs_base.wrapping_add(self.state.eip);
         let mut hit_mask = 0u32;
         for index in 0..4 {
@@ -7904,7 +7944,7 @@ impl Cpu {
         // x86 instructions are at most 15 bytes long. Permit a full
         // prefix train (up to 14 prefixes followed by the opcode) instead
         // of imposing an unrelated eight-prefix implementation limit.
-        let mut opcode_found = false;
+        let mut opcode = None;
         for _ in 0..15 {
             let byte = self.fetch_u8(mapped, cursor)?;
             match byte {
@@ -7942,18 +7982,17 @@ impl Cpu {
                     cursor = self.advance_code_offset(cursor, 1)?;
                 }
                 _ => {
-                    opcode_found = true;
+                    opcode = Some(byte);
                     break;
                 }
             }
         }
-        if !opcode_found {
+        let Some(opcode) = opcode else {
             return self.raise_guest_fault(
                 GuestFault::InvalidOpcode,
                 format!("instruction at {start:#010x} exceeds the 15-byte x86 limit (#UD)"),
             );
-        }
-        let opcode = self.fetch_u8(mapped, cursor)?;
+        };
         // REP/REPE/REPNE are ignored on non-string instructions. Keep
         // the prefix in the decoded instruction stream (not as a stop reason);
         // string opcodes consume it in exec_string_op/exec_string_io below.
@@ -11672,9 +11711,15 @@ impl Cpu {
         let mut mfc_app_callback_entered = false;
         let mut trace_counts: std::collections::BTreeMap<u32, u64> =
             std::collections::BTreeMap::new();
-        let mut last_screen = self.read_mem(mapped, 0x004f_3d70, 4).unwrap_or(0);
-        let mut last_pending = self.read_mem(mapped, 0x004f_3dec, 4).unwrap_or(0);
-        let mut last_manager_event = self.read_mem(mapped, 0x004f_3d6c, 4).unwrap_or(0);
+        let (mut last_screen, mut last_pending, mut last_manager_event) = if trace {
+            (
+                self.read_mem(mapped, 0x004f_3d70, 4).unwrap_or(0),
+                self.read_mem(mapped, 0x004f_3dec, 4).unwrap_or(0),
+                self.read_mem(mapped, 0x004f_3d6c, 4).unwrap_or(0),
+            )
+        } else {
+            (0, 0, 0)
+        };
         let mut initial_screen_object = 0u32;
         let mut initial_animation_controller_before = 0u32;
         let mut last_com_create_hresult = 0u32;
