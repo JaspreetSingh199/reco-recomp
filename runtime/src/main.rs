@@ -11,6 +11,7 @@ mod dispatch;
 mod dispatch;
 mod iat;
 mod image;
+mod native_image;
 #[cfg(feature = "interactive")]
 mod live;
 mod paging;
@@ -152,6 +153,11 @@ fn main() -> Result<(), String> {
     let first = a.next().ok_or(
         "usage: recoil-runtime <analyze|map-pe|plan-iat|bind-iat|boot-probe|play|diff-run> <exe>",
     )?;
+    if first == "native-inspect" {
+        let path = a.next().ok_or("native-inspect requires a PE32 path")?;
+        if a.next().is_some() { return Err("unexpected native-inspect argument".into()); }
+        return native_image::inspect(&path);
+    }
     let path = if matches!(first.as_str(), "boot-probe" | "play") {
         let play = first == "play";
         if play && !cfg!(feature = "interactive") {
