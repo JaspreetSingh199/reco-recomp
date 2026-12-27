@@ -261,6 +261,7 @@ pub(crate) fn dependency_inventory(paths: &[String]) -> Result<(), String> {
 
 #[cfg(all(target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
 pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
+    let (attach,paths)=if paths.first().is_some_and(|p|p=="--probe-crt"){(true,&paths[1..])}else{(false,paths)};
     use crate::dispatch::*;
     use crate::pe::{Symbol,ExportResolution};
     use crate::native_memory::NativeDispatch;
@@ -320,6 +321,13 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     for (dll,count) in missing_modules{println!("NATIVE_MISSING_MODULE dll={dll} slots={count}");}
     let main_bytes=std::fs::read(&paths[0]).map_err(|e|e.to_string())?;
     let main_pe=Pe::parse(&main_bytes)?;
+    if attach{
+        let crt=Pe::parse(sources.get("msvcrt.dll").ok_or("MSVCRT required for attach probe")?)?;
+        let entry=crt.image_base.checked_add(crt.entry_rva).ok_or("CRT entry overflow")?;
+        if crt.entry_rva==0{return Err("CRT has no entrypoint".into());}
+        println!("NATIVE_PROBE execution=crt-attach-only");
+        return d.probe_dll_attach(main_pe.image_base,&paths[0],crt.image_base,entry);
+    }
     d.prepare_process(main_pe.image_base,&paths[0])?;
     println!("NATIVE_LIVE_BIND direct={direct} provider={provider} pending={pending} execution=disabled");
     Ok(())
