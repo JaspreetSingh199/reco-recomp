@@ -51,6 +51,23 @@ pub(crate) fn inspect(path: &str, output: Option<&str>) -> Result<(), String> {
     for (index, (rva, size)) in pe.directories.iter().enumerate() {
         if *size != 0 { println!("NATIVE_DIRECTORY index={index} rva={rva:#x} size={size:#x}"); }
     }
+    let imports = pe.imports()?;
+    let mut count = 0usize;
+    for dll in &imports {
+        for (index, symbol) in dll.symbols.iter().enumerate() {
+            let offset = u32::try_from(index).map_err(|_| "import index overflow")?
+                .checked_mul(4).ok_or("import offset overflow")?;
+            let rva = dll.first_thunk_rva.checked_add(offset).ok_or("IAT RVA overflow")?;
+            let end = rva.checked_add(4).ok_or("IAT extent overflow")?;
+            if end as usize > image.bytes().len() || rva % 4 != 0 {
+                return Err(format!("invalid native IAT slot {rva:#x}"));
+            }
+            let va = image.preferred_base.checked_add(rva).ok_or("IAT VA overflow")?;
+            println!("NATIVE_IMPORT va={va:#010x} dll={:?} symbol={symbol:?}", dll.name);
+            count += 1;
+        }
+    }
+    println!("NATIVE_IMPORTS modules={} slots={count}", imports.len());
     if let Some(output) = output {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true)
