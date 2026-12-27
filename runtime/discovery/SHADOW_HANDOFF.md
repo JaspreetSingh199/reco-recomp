@@ -2495,3 +2495,8 @@ User explicitly removed Rust-only requirement. Prefer existing mature components
 ## Native PE32 bridge checkpoint
 
 17469bb adds runtime/tools/native_recoil.fish --probe and --baseline, original MIT C bridge and synthetic PE32 caller. Uses external Wine and i686 MinGW, separate native-wine prefix, existing installation configuration, no retail redistribution. Probe validates LoadLibrary/GetProcAddress and stdcall exports; baseline is stock Wine, not our renderer. Local tests pending. Next audit renderer/provider dependencies and extract reusable graphics core behind a narrow native COM adapter; do not claim integration before it exists. Preserve interpreter, hardware renderer, diagnostics and licensing. Main untouched, skip CI.
+
+
+## Standalone native loader preflight
+
+User approved standalone native runtime as ultimate goal; Wine only development reference. 0a0356c / 00320b2 reuse existing strict Pe and MappedImage implementations for native page protection planning, merged page permissions, reject W+X and non-executable entry page, report PE directories. Command cargo run --manifest-path runtime/Cargo.toml -- native-inspect /path/to/Recoil.exe. Unit test native_page_plan. No native mappings or guest calls yet; local compile and retail preflight pending. Next isolated i386 mapper and synthetic import/FS/TEB fixtures, then provider bridge. Preserve original renderer and interpreter, legitimate user-supplied game, no retail files, upstream licensing. Main untouched, skip CI.
