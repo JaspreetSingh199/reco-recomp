@@ -965,6 +965,32 @@ impl PrototypeCapabilities {
             depth_test:true,alpha_test:true,alpha_blend:true,vertex_fog:true,
             mipmaps:false,paletted_textures:false,hardware_enumeration:false }
     }
+    /// Detached descriptor candidate, using the original 172-byte
+    /// D3DDEVICEDESC prefix or the later 204/252-byte layouts.
+    /// Do not advertise this through EnumDevices until host validation.
+    pub fn encode_device_desc(&self,size:u32)->Result<Vec<u8>,String> {
+        if !matches!(size,172|204|252) { return Err("unsupported device descriptor size".into()); }
+        let mut words=vec![0u32;size as usize/4];
+        words[0]=size;
+        // Valid fields: device caps, render/depth bit depths, max vertices.
+        words[1]=0x482;
+        if self.depth_test { words[1]|=0x100; }
+        if self.transformed_vertices { words[3]=0x440; }
+        words[4]=8; // transform caps size
+        words[7]=16; // lighting caps size
+        words[11]=56; // line caps size; no line support advertised
+        words[25]=56; // triangle caps size; flags not advertised yet
+        words[39]=if self.rgb565_target {0x400} else {0};
+        words[40]=if self.depth_test {0x400} else {0};
+        words[42]=self.max_vertices;
+        if size>=204 {
+            words[43]=1;
+            words[44]=1;
+            words[45]=self.max_texture_width;
+            words[46]=self.max_texture_height;
+        }
+        Ok(words.into_iter().flat_map(u32::to_le_bytes).collect())
+    }
     /// Host limits can narrow but never expand the implementation contract.
     pub fn constrain_texture_size(mut self,host_limit:u32) -> Result<Self,String> {
         if host_limit == 0 { return Err("invalid host texture limit".into()); }
@@ -1312,6 +1338,25 @@ mod tests {
         fn allocation_size(&self, _: u32) -> Result<u32, String> {
             Err("unused".into())
         }
+    }
+
+    #[test]
+    fn candidate_caps_wire_sizes_and_limits() {
+        let caps=PrototypeCapabilities::conservative().constrain_texture_size(1024).unwrap();
+        for size in [172,204,252] {
+            let bytes=caps.encode_device_desc(size).unwrap();
+            let word=|i:usize|u32::from_le_bytes(bytes[i*4..i*4+4].try_into().unwrap());
+            assert_eq!(bytes.len(),size as usize);
+            assert_eq!(word(0),size);
+            assert_eq!(word(3),0x440);
+            assert_eq!(word(11),56);
+            assert_eq!(word(25),56);
+            assert_eq!(word(39),0x400);
+            assert_eq!(word(42),65535);
+            if size>=204 { assert_eq!(word(45),1024); assert_eq!(word(46),1024); }
+        }
+        assert!(caps.encode_device_desc(173).is_err());
+        assert!(!caps.hardware_enumeration);
     }
 
     #[test]
