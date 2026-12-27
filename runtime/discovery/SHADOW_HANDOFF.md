@@ -1436,3 +1436,28 @@ and no retail bytes were added to Git. The local result summary is
 
 No clipping discrepancy was identified in the tested cases. There was
 no runtime change or new gameplay replay.
+
+### Backface and polygon-rejection differential after 8c41a02
+
+The retail sequence at `0x00477223–0x00477327` builds the normal from
+two edges, dots it with a camera-space vertex, and tests x87 C0/C3
+against the signed tolerance. The polygon's two-sided bit can allow
+the opposite winding and negate its normal. The separate projected
+area sequence at `0x00477954–0x00477996` takes the absolute area,
+so reversing winding alone does not trigger its small-area reject.
+Its loop uses DEC/JNE across intervening x87 instructions.
+
+The temporary native i386 differential used both windings, a
+non-collinear edge-on face, a collinear face and a thin face near the
+tolerance. It used 24-, 53- and 64-bit control-word precision modes
+with round-to-nearest. The normal-path cases used both one-sided and two-sided flags
+for every face. All 45 cases matched the discovery CPU for
+acceptance, orientation register, x87 C0/C2/C3 and integer flags.
+The normal components and dot products also matched bit-for-bit,
+and the runtime x87 stack was empty at both branch exits. One focused
+test ran the full case matrix and passed. The fixture was removed.
+The local result summary is
+`recoil-boot-logs/mission1-compositor-20261227/backface-differential.log`.
+
+No emulation discrepancy was confirmed in these cases. No runtime
+change or gameplay replay was made.

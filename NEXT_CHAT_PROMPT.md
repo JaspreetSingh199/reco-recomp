@@ -2612,3 +2612,12 @@ crossing vertices, rejection, and XYZ/UV interpolation. Acceptance,
 vertex count and accepted output bytes matched. No clipping fix was
 justified. No runtime change or gameplay replay was made. See the final
 section of SHADOW_HANDOFF for the case details.
+
+## Backface and polygon-rejection audit after 8c41a02
+
+The retail camera-space normal/dot test and projected area reject
+matched native i386 in 45 synthetic cases, including both windings,
+edge-on and collinear faces, and a near-threshold thin face. Decisions,
+flags, and normal/dot results matched. No emulation correction was
+justified. No runtime change or gameplay replay was made. See the final
+handoff section for the tested addresses and local result summary.
