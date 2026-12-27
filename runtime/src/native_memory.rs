@@ -64,3 +64,82 @@ mod tests {
         assert!(m.allocate(4).is_err());
     }
 }
+
+ // Owned, address-identical allocations for the Linux i686 worker.
+ // No arbitrary host pointer registration: all mappings originate here.
+ #[cfg(all(target_os="linux",target_arch="x86"))]
+ pub(crate) mod live {
+    use super::*;
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn mmap(addr:*mut c_void,len:usize,prot:i32,flags:i32,fd:i32,offset:i32)->*mut c_void;
+        fn munmap(addr:*mut c_void,len:usize)->i32;
+    }
+    #[derive(Default)]
+    pub(crate) struct LiveMemory {
+        regions:BTreeMap<u32,(usize,u32)>,
+    }
+    impl LiveMemory {
+        fn check(&self,a:u32,n:usize)->Result<(),String>{
+            let (&b,&(_,size))=self.regions.range(..=a).next_back().ok_or("unmapped native address")?;
+            if ((a-b) as usize).checked_add(n).is_none_or(|end|end>size as usize){
+                return Err("native allocation bounds".into());
+            }
+            Ok(())
+        }
+    }
+    impl GuestIo for LiveMemory {
+        fn read_u32(&self,a:u32)->Result<u32,String>{
+            Ok(u32::from_le_bytes(self.read_bytes(a,4)?.try_into().unwrap()))
+        }
+        fn write_u32(&mut self,a:u32,v:u32)->Result<(),String>{self.write_bytes(a,&v.to_le_bytes())}
+        fn read_bytes(&self,a:u32,n:usize)->Result<Vec<u8>,String>{
+            self.check(a,n)?;
+            let mut out=vec![0;n];
+            unsafe {std::ptr::copy_nonoverlapping(a as *const u8,out.as_mut_ptr(),n);}
+            Ok(out)
+        }
+        fn write_bytes(&mut self,a:u32,v:&[u8])->Result<(),String>{
+            self.check(a,v.len())?;
+            unsafe {std::ptr::copy_nonoverlapping(v.as_ptr(),a as *mut u8,v.len());}
+            Ok(())
+        }
+        fn allocate(&mut self,size:u32)->Result<u32,String>{self.allocate_aligned(size,16)}
+        fn allocate_aligned(&mut self,size:u32,alignment:u32)->Result<u32,String>{
+            if size==0 || !alignment.is_power_of_two() || alignment>4096 {return Err("unsupported native allocation layout".into());}
+            let len=size.checked_add(4095).ok_or("allocation overflow")? as usize & !4095;
+            let p=unsafe{mmap(std::ptr::null_mut(),len,3,0x22,-1,0)};
+            if p as usize==usize::MAX{return Err("native mmap failed".into());}
+            let a=p as u32;
+            if a==0 || a.checked_add(size).is_none(){
+                unsafe{munmap(p,len);}
+                return Err("native allocation address overflow".into());
+            }
+            self.regions.insert(a,(len,size));
+            Ok(a)
+        }
+        fn free(&mut self,a:u32)->Result<(),String>{
+            let &(len,_)=self.regions.get(&a).ok_or("unknown native allocation")?;
+            if unsafe{munmap(a as *mut c_void,len)}!=0{return Err("native munmap failed".into());}
+            self.regions.remove(&a);
+            Ok(())
+        }
+        fn allocation_size(&self,a:u32)->Result<u32,String>{self.regions.get(&a).map(|r|r.1).ok_or("unknown native allocation".into())}
+    }
+    impl Drop for LiveMemory {
+        fn drop(&mut self){for (&a,&(len,_)) in &self.regions{unsafe{munmap(a as *mut c_void,len);}}}
+    }
+    #[test]
+    fn native_memory_live_roundtrip(){
+        let mut m=LiveMemory::default();
+        let a=m.allocate_aligned(17,16).unwrap();
+        m.write_u32(a,42).unwrap();
+        assert_eq!(unsafe{(a as *const u32).read()},42);
+        unsafe{(a as *mut u32).write(99);}
+        assert_eq!(m.read_u32(a).unwrap(),99);
+        assert!(m.write_u32(a+15,0).is_err());
+        assert_eq!(m.allocation_size(a).unwrap(),17);
+        m.free(a).unwrap();
+        assert!(m.read_u32(a).is_err());
+    }
+ }
