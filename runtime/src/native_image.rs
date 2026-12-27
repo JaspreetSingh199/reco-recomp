@@ -273,10 +273,12 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     let mut registry=GuestCallRegistry::new();
     register_bootstrap_kernel32(&mut registry)?;
     let mut d=NativeDispatch::new(registry);
-    for data in sources.values(){
+    for (name,data) in &sources{
         let pe=Pe::parse(data)?;
         let image=MappedImage::from_pe(&pe)?;
         d.memory.map_image(image.preferred_base,image.bytes(),&plan(&image)?)?;
+        let path=paths.iter().find(|p|std::path::Path::new(p).file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case(name))).ok_or("missing module path")?;
+        d.register_image(name,path,image.preferred_base,path==&paths[0]);
     }
     let (mut direct,mut provider,mut pending)=(0u32,0u32,0u32);
     let mut seen=std::collections::BTreeSet::new();
