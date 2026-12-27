@@ -18,9 +18,10 @@ static GLuint shader(GLenum type, const char *source) {
     return result;
 }
 
-/* Offscreen validation only. No guest capabilities or COM methods use this. */
-int recoil_d3d2_draw(const struct gpu_vertex *vertices, size_t count,
-                     const uint16_t *indices, size_t index_count, int topology,
+struct gpu_draw { const struct gpu_vertex *vertices; size_t count; const uint16_t *indices; size_t index_count; int topology; };
+
+/* Offscreen scene validation only. No guest capabilities or COM methods use this. */
+int recoil_d3d2_draw_scene(const struct gpu_draw *draws, size_t draw_count, int depth,
                      int width, int height, uint8_t *rgba, char *error, size_t error_size) {
     EGLDisplay display = EGL_NO_DISPLAY;
     EGLContext context = EGL_NO_CONTEXT;
@@ -29,7 +30,7 @@ int recoil_d3d2_draw(const struct gpu_vertex *vertices, size_t count,
     int ok = 0;
     EGLint n = 0;
     const EGLint config_attrs[] = {EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,
-        EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_NONE};
+        EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_DEPTH_SIZE,16,EGL_NONE};
     const EGLint surface_attrs[] = {EGL_WIDTH,width,EGL_HEIGHT,height,EGL_NONE};
     const EGLint context_attrs[] = {EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE};
     EGLConfig config;
@@ -56,13 +57,19 @@ int recoil_d3d2_draw(const struct gpu_vertex *vertices, size_t count,
     GLint linked=0; glGetProgramiv(program,GL_LINK_STATUS,&linked);
     if (!linked) { snprintf(error,error_size,"shader linking failed"); goto done; }
     glUseProgram(program); glUniform2f(glGetUniformLocation(program,"size"),(float)width,(float)height);
-    glViewport(0,0,width,height); glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
-    glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT);
+    glViewport(0,0,width,height); if (depth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST); glDepthFunc(GL_LESS); glDepthMask(GL_TRUE); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
+    glClearColor(0,0,0,1); glClearDepthf(1.0f); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    for (size_t i = 0; i < draw_count; ++i) {
+    const struct gpu_vertex *vertices = draws[i].vertices;
+    size_t count = draws[i].count, index_count = draws[i].index_count;
+    const uint16_t *indices = draws[i].indices;
+    int topology = draws[i].topology;
     glVertexAttribPointer(0,4,GL_FLOAT,GL_FALSE,sizeof(*vertices),vertices);
     glVertexAttribPointer(1,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(*vertices),(const char *)vertices+offsetof(struct gpu_vertex,r));
     glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
     if (indices) glDrawElements((GLenum)topology,(GLsizei)index_count,GL_UNSIGNED_SHORT,indices);
     else glDrawArrays((GLenum)topology,0,(GLsizei)count);
+    }
     glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
     GLenum gl_error=glGetError();
     if (gl_error != GL_NO_ERROR) { snprintf(error,error_size,"OpenGL draw/readback failed (%#x)",gl_error); goto done; }

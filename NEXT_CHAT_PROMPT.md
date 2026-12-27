@@ -2795,3 +2795,8 @@ pixels back. Host testing used AMD Radeon hardware and passed; sandbox
 Mesa llvmpipe also passed. This is a validation path, not a Direct3D
 backend. COM, GPU render states, textures, synchronization and Vulkan
 integration remain open. Hardware enumeration is still disabled.
+
+
+## Batched offscreen scene checkpoint after 38bad3f
+
+The optional EGL/GLES2 test path now accepts multiple owned primitive submissions per context, clear and readback, with an optional depth buffer using LESS and depth writes. Added an overlapping-triangle fixture in both submission orders and a depth-disabled control. This is still a synthetic scene, not persistent across frames or connected to guest COM. Hardware enumeration remains disabled. Source changes were made through the repository connector; compilation, formatting and GPU execution have not been verified in this session. Next run cargo fmt and the d3d2-gpu-test tests locally, then implement persistent context ownership and explicit surface synchronization. No retail assets or third-party source added.

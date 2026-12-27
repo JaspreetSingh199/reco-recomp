@@ -1986,3 +1986,8 @@ Those and a production backend remain required before advertising
 hardware support. D7VK reuse remains subject to the previous native
 DirectDraw proxy and build blockers. Local test logs are
 `/tmp/recoil-d3d2-gpu-host.log` and `/tmp/recoil-d3d2-gpu-all.log`.
+
+
+## Batched offscreen scene checkpoint after 38bad3f
+
+The optional EGL/GLES2 test path now accepts multiple owned primitive submissions per context, clear and readback, with an optional depth buffer using LESS and depth writes. Added an overlapping-triangle fixture in both submission orders and a depth-disabled control. This is still a synthetic scene, not persistent across frames or connected to guest COM. Hardware enumeration remains disabled. Source changes were made through the repository connector; compilation, formatting and GPU execution have not been verified in this session. Next run cargo fmt and the d3d2-gpu-test tests locally, then implement persistent context ownership and explicit surface synchronization. No retail assets or third-party source added.

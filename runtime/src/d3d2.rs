@@ -286,13 +286,20 @@ mod gpu_test {
         color: [u8; 4],
     }
 
+    #[repr(C)]
+    struct Draw {
+        vertices: *const Vertex,
+        count: usize,
+        indices: *const u16,
+        index_count: usize,
+        topology: i32,
+    }
+
     extern "C" {
-        fn recoil_d3d2_draw(
-            vertices: *const Vertex,
-            count: usize,
-            indices: *const u16,
-            index_count: usize,
-            topology: i32,
+        fn recoil_d3d2_draw_scene(
+            draws: *const Draw,
+            draw_count: usize,
+            depth: i32,
             width: i32,
             height: i32,
             rgba: *mut u8,
@@ -301,11 +308,20 @@ mod gpu_test {
         ) -> i32;
     }
 
-    // This temporary offscreen path validates vertex and index transport. It
-    // creates no guest device and intentionally implements no render states.
     pub fn draw(draw: &TriangleDraw, width: u32, height: u32) -> Result<(Vec<u8>, String), String> {
+        draw_scene(&[draw], width, height, false)
+    }
+
+    // One context, clear and readback per synthetic scene, not per primitive.
+    pub fn draw_scene(draws: &[&TriangleDraw], width: u32, height: u32, depth: bool) -> Result<(Vec<u8>, String), String> {
         if width == 0 || height == 0 || width > 4096 || height > 4096 {
             return Err("invalid test target dimensions".into());
+        }
+        let mut storage = Vec::with_capacity(draws.len());
+        let mut commands = Vec::with_capacity(draws.len());
+        for draw in draws {
+        if draw.vertices.len() > 65_535 || draw.indices.as_ref().is_some_and(|v| v.len() > 65_535) {
+            return Err("draw exceeds prototype limits".into());
         }
         let mut vertices = Vec::with_capacity(draw.vertices.len());
         for vertex in &draw.vertices {
@@ -345,15 +361,16 @@ mod gpu_test {
             TriangleTopology::Strip => 5,
             TriangleTopology::Fan => 6,
         };
+        commands.push(Draw { vertices: vertices.as_ptr(), count: vertices.len(), indices, index_count: count, topology });
+        storage.push(vertices);
+        }
         let mut pixels = vec![0; width as usize * height as usize * 4];
         let mut error = [0i8; 256];
         let result = unsafe {
-            recoil_d3d2_draw(
-                vertices.as_ptr(),
-                vertices.len(),
-                indices,
-                count,
-                topology,
+            recoil_d3d2_draw_scene(
+                commands.as_ptr(),
+                commands.len(),
+                i32::from(depth),
                 width as i32,
                 height as i32,
                 pixels.as_mut_ptr(),
@@ -391,5 +408,27 @@ mod gpu_test {
         assert_eq!(pixel(32, 32), &[255, 0, 0, 255]);
         assert_eq!(pixel(1, 1), &[0, 0, 0, 255]);
         eprintln!("Offscreen GL renderer: {renderer}");
+    }
+
+    #[test]
+    fn synthetic_scene_preserves_depth_between_draws() {
+        use super::TlVertex;
+        let triangle = |z, diffuse| TriangleDraw {
+            topology: TriangleTopology::List,
+            vertices: [(8.0, 8.0), (56.0, 8.0), (32.0, 56.0)]
+                .into_iter()
+                .map(|(x, y)| TlVertex {
+                    position: [x, y, z], rhw: 1.0, diffuse, specular: 0, uv: [0.0, 0.0],
+                }).collect(),
+            indices: Some(vec![0, 1, 2]),
+        };
+        let near = triangle(0.2, 0xffff0000);
+        let far = triangle(0.8, 0xff0000ff);
+        for draws in [[&near, &far], [&far, &near]] {
+            let (pixels, _) = draw_scene(&draws, 64, 64, true).unwrap();
+            assert_eq!(&pixels[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4], &[255, 0, 0, 255]);
+        }
+        let (pixels, _) = draw_scene(&[&near, &far], 64, 64, false).unwrap();
+        assert_eq!(&pixels[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4], &[0, 0, 255, 255]);
     }
 }
