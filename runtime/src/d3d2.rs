@@ -108,6 +108,7 @@ pub struct DevicePrototype {
     state: RenderState,
     bound_texture: u32,
     shade_mode: u32,
+    clear_color: u32,
     textures: std::collections::BTreeMap<u32, u32>,
     next_handle: u32,
     scene: Option<Vec<SceneDraw>>,
@@ -148,7 +149,7 @@ impl SubmissionStats {
 }
 impl Default for DevicePrototype {
     fn default() -> Self {
-        Self { state: RenderState::opaque(false), bound_texture: 0, shade_mode: 2,
+        Self { state: RenderState::opaque(false), bound_texture: 0, shade_mode: 2, clear_color: 0xff000000,
             textures: Default::default(), next_handle: 1, scene: None, scene_bytes: 0, completed: SubmissionStats::default() }
     }
 }
@@ -864,6 +865,34 @@ impl GuestAdapter {
                 }
                 Ok(0)
             }
+            12 if kind == ObjectKind::Viewport => {
+                let flags=args[3];
+                if flags==0 || flags & !3 !=0 { return Ok(0x80070057); }
+                let v=self.registry.viewport_parameters(id)?;
+                let rect=TransferRect {x:v.x,y:v.y,width:v.width,height:v.height};
+                // Only full viewport clears before geometry are supported.
+                if args[1]!=0 {
+                    if args[1]!=1 || args[2]==0 { return Ok(0x80004001); }
+                    let b=io.read_bytes(args[2],16)?;
+                    let word=|i:usize|u32::from_le_bytes(b[i*4..i*4+4].try_into().unwrap());
+                    if [word(0),word(1),word(2),word(3)] != [rect.x,rect.y,rect.x+rect.width,rect.y+rect.height] { return Ok(0x80004001); }
+                }
+                let handle=match &self.registry.objects[&id].payload { ObjectPayload::Viewport {background,..}=>*background,_=>unreachable!() };
+                let color=if handle==0 {0xff000000} else {
+                    match &self.registry.objects.get(&handle).ok_or("missing background material")?.payload {
+                        ObjectPayload::Material {bytes}=>material_clear_color(bytes)?,
+                        _=>return Err("invalid background material".into()),
+                    }
+                };
+                let devices:Vec<u32>=self.registry.objects.iter().filter_map(|(&key,e)|match &e.payload {
+                    ObjectPayload::Device {current:Some(v),..} if *v==id=>Some(key),_=>None
+                }).collect();
+                if devices.len()!=1 || flags!=3 { return Ok(0x80004001); }
+                let device=self.registry.device_mut(devices[0])?;
+                if device.scene.as_ref().is_some_and(|s|!s.is_empty()) { return Ok(0x80004001); }
+                device.clear_color=color;
+                Ok(0)
+            }
             8 | 9 if kind == ObjectKind::Viewport => {
                 if slot==8 {
                     let handle=args[1];
@@ -972,7 +1001,7 @@ impl GuestAdapter {
                     let rect = self.registry.scene_transfer_rect(crt,id)?;
                     let device = self.registry.device_mut(id)?;
                     let scene = device.scene.as_ref().ok_or("no active scene")?;
-                    gpu_test::flush_scene_region(io,crt,target,scene,rect)?;
+                    gpu_test::flush_scene_region(io,crt,target,scene,rect,device.clear_color)?;
                     device.end_scene()?;
                     Ok(0)
                 }
@@ -1993,6 +2022,7 @@ mod gpu_test {
             draws: *const Draw,
             draw_count: usize,
             clip_x: i32, clip_y: i32, clip_width: i32, clip_height: i32,
+            clear_color: u32,
             rgba: *mut u8,
             error: *mut c_char,
             error_size: usize,
@@ -2011,6 +2041,7 @@ mod gpu_test {
         width: u32,
         height: u32,
         clip: super::TransferRect,
+        clear_color: u32,
         _guard: std::sync::MutexGuard<'static, ()>,
     }
     impl Drop for Target {
@@ -2023,7 +2054,7 @@ mod gpu_test {
             let mut error = [0i8; 256];
             let raw = unsafe { recoil_d3d2_target_create(width as i32, height as i32, error.as_mut_ptr(), error.len()) };
             let raw = std::ptr::NonNull::new(raw).ok_or_else(|| unsafe { CStr::from_ptr(error.as_ptr()) }.to_string_lossy().into_owned())?;
-            Ok(Self { raw, width, height, clip: super::TransferRect { x:0,y:0,width,height }, _guard: guard })
+            Ok(Self { raw, width, height, clear_color:0xff000000, clip: super::TransferRect { x:0,y:0,width,height }, _guard: guard })
         }
     }
     // One context, clear and readback per synthetic scene, not per primitive.
@@ -2111,6 +2142,7 @@ mod gpu_test {
                 commands.as_ptr(),
                 commands.len(),
                 target.clip.x as i32, target.clip.y as i32, target.clip.width as i32, target.clip.height as i32,
+                target.clear_color,
                 pixels.as_mut_ptr(),
                 error.as_mut_ptr(),
                 error.len(),
@@ -2139,6 +2171,7 @@ mod gpu_test {
         destination: u32,
         scene: &[SceneDraw],
         rect: super::TransferRect,
+        clear_color:u32,
     ) -> Result<(), String> {
         let dst = crt.ddraw.surfaces.get(&destination).ok_or("unknown render target")?;
         if dst.lost || dst.locked || dst.dc_count != 0 { return Err("render target unavailable".into()); }
@@ -2148,6 +2181,7 @@ mod gpu_test {
         // selected viewport restricts rasterization and destination transfer.
         let mut target = Target::new(width,height)?;
         target.clip = rect;
+        target.clear_color=clear_color;
         let (pixels,_) = render_queued(&mut target,scene)?;
         super::write_rgb565_region(io,crt,destination,width,height,&pixels,rect)
     }
@@ -2384,4 +2418,20 @@ fn texture_blend_state_roundtrip() {
     for mode in [1,2,3,4,7,8] { d.set_render_state(21,mode).unwrap(); assert_eq!(d.get_render_state(21).unwrap(),mode); }
     assert!(d.set_render_state(21,5).is_err());
     assert_eq!(d.get_render_state(21).unwrap(),8);
+}
+
+fn material_clear_color(bytes:&[u8;80])->Result<u32,String> {
+    let mut channels=[0u32;4];
+    for (i,c) in channels.iter_mut().enumerate() {
+        let v=f32::from_le_bytes(bytes[4+i*4..8+i*4].try_into().unwrap());
+        if !v.is_finite() { return Err("nonfinite material color".into()); }
+        *c=(v.clamp(0.,1.)*255.).round() as u32;
+    }
+    Ok((channels[3]<<24)|(channels[0]<<16)|(channels[1]<<8)|channels[2])
+}
+#[test]
+fn material_background_color_conversion() {
+    let mut b=[0u8;80];
+    for (i,v) in [1.0f32,0.5,0.0,1.0].iter().enumerate() { b[4+i*4..8+i*4].copy_from_slice(&v.to_le_bytes()); }
+    assert_eq!(material_clear_color(&b).unwrap(),0xffff8000);
 }
