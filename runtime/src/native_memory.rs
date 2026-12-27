@@ -462,6 +462,12 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelGetProcAddress
             | crate::dispatch::InternalProvider::KernelFreeLibrary
             | crate::dispatch::InternalProvider::KernelSetErrorMode
+            | crate::dispatch::InternalProvider::KernelLocalAlloc
+            | crate::dispatch::InternalProvider::KernelLocalFree
+            | crate::dispatch::InternalProvider::KernelLocalLock
+            | crate::dispatch::InternalProvider::KernelLocalUnlock
+            | crate::dispatch::InternalProvider::KernelLocalSize
+            | crate::dispatch::InternalProvider::KernelLocalReAlloc
         ))
     }
     pub(crate) fn install(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32,slot:u32)->Result<u32,String>{
@@ -530,6 +536,49 @@ impl NativeDispatch {
             if result==0{self.crt.last_error=127;}
             println!("NATIVE_GET_PROC module={module:08x} name={key:?} result={result:08x}");
             Ok(ProviderReturn::U32(result))
+        }else if r.implementation==crate::dispatch::InternalProvider::KernelLocalAlloc {
+            // Fixed local allocations only; movable handles need a separate handle table.
+            let flags=frame.arguments[0];
+            if flags & !0x40 != 0 {
+                self.crt.last_error=87;
+                Ok(ProviderReturn::U32(0))
+            }else{
+                let p=self.memory.allocate(frame.arguments[1].max(1)).unwrap_or(0);
+                if p==0{self.crt.last_error=8;}
+                Ok(ProviderReturn::U32(p))
+            }
+        }else if r.implementation==crate::dispatch::InternalProvider::KernelLocalReAlloc {
+            let p=frame.arguments[0];
+            let size=frame.arguments[1].max(1);
+            let flags=frame.arguments[2];
+            if flags & !0x40 != 0 {
+                self.crt.last_error=87;
+                Ok(ProviderReturn::U32(0))
+            }else if let Ok(old)=self.memory.allocation_size(p){
+                let bytes=self.memory.read_bytes(p,old.min(size) as usize)?;
+                match self.memory.allocate(size){
+                    Ok(q)=>{
+                        self.memory.write_bytes(q,&bytes)?;
+                        self.memory.free(p)?;
+                        Ok(ProviderReturn::U32(q))
+                    }
+                    Err(_)=>{self.crt.last_error=8;Ok(ProviderReturn::U32(0))}
+                }
+            }else{self.crt.last_error=6;Ok(ProviderReturn::U32(0))}
+        }else if r.implementation==crate::dispatch::InternalProvider::KernelLocalFree {
+            let p=frame.arguments[0];
+            if p==0 || self.memory.free(p).is_ok(){Ok(ProviderReturn::U32(0))}
+            else{self.crt.last_error=6;Ok(ProviderReturn::U32(p))}
+        }else if r.implementation==crate::dispatch::InternalProvider::KernelLocalUnlock {
+            self.crt.last_error=if self.memory.allocation_size(frame.arguments[0]).is_ok(){158}else{6};
+            Ok(ProviderReturn::U32(0))
+        }else if matches!(r.implementation,crate::dispatch::InternalProvider::KernelLocalLock | crate::dispatch::InternalProvider::KernelLocalSize){
+            let p=frame.arguments[0];
+            let value=match self.memory.allocation_size(p){
+                Ok(size)=>if r.implementation==crate::dispatch::InternalProvider::KernelLocalLock{p}else{size},
+                Err(_)=>{self.crt.last_error=6;0}
+            };
+            Ok(ProviderReturn::U32(value))
         }else if matches!(r.implementation,crate::dispatch::InternalProvider::KernelGetCommandLineA | crate::dispatch::InternalProvider::KernelGetCommandLineW){
             let wide=r.implementation==crate::dispatch::InternalProvider::KernelGetCommandLineW;
             let index=usize::from(wide);
@@ -1256,4 +1305,44 @@ fn native_memory_error_mode_roundtrip(){
         assert_eq!(d.invoke(1,f,0).unwrap(),previous);
         assert_eq!(d.crt.error_mode,next);
     }
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_local_fixed_batch(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let f=d.memory.allocate(16).unwrap();
+    d.memory.write_u32(f,1).unwrap();
+    for (i,name) in ["LocalAlloc","LocalFree","LocalLock","LocalUnlock","LocalSize","LocalReAlloc"].into_iter().enumerate(){
+        d.bind(i as u32+1,ImportIdentity::new("kernel32.dll",ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    fn call(d:&mut NativeDispatch,f:u32,id:u32,args:&[u32])->u32{
+        for (i,&v) in args.iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
+        d.invoke(id,f,0).unwrap()
+    }
+    assert_eq!(call(&mut d,f,1,&[2,16]),0);
+    let p=call(&mut d,f,1,&[0x40,16]);
+    assert_ne!(p,0);
+    assert_eq!(d.memory.read_bytes(p,16).unwrap(),vec![0;16]);
+    assert_eq!(call(&mut d,f,3,&[p]),p);
+    assert_eq!(call(&mut d,f,4,&[p]),0);
+    assert_eq!(d.crt.last_error,158);
+    assert_eq!(call(&mut d,f,5,&[p]),16);
+    d.memory.write_u32(p,42).unwrap();
+    assert_eq!(call(&mut d,f,6,&[p,32,2]),0);
+    assert_eq!(d.memory.read_u32(p).unwrap(),42);
+    let q=call(&mut d,f,6,&[p,32,0x40]);
+    assert_ne!(q,0);
+    assert_eq!(d.memory.read_u32(q).unwrap(),42);
+    assert_eq!(d.memory.read_bytes(q+16,16).unwrap(),vec![0;16]);
+    assert_eq!(call(&mut d,f,5,&[q]),32);
+    assert!(d.memory.read_u32(p).is_err());
+    assert_eq!(call(&mut d,f,2,&[q]),0);
+    assert!(d.memory.read_u32(q).is_err());
+    assert_eq!(call(&mut d,f,2,&[0]),0);
+    assert_eq!(call(&mut d,f,5,&[q]),0);
 }
