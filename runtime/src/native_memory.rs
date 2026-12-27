@@ -444,6 +444,10 @@ impl NativeDispatch {
         if main{self.crt.main_module_base=base;}
     }
     pub(crate) fn approved(&self,identity:&crate::dispatch::ImportIdentity)->bool{
+        #[cfg(feature="d3d2-prototype")]
+        if self.registry.registration(identity).is_some_and(|r|matches!(r.implementation,crate::dispatch::InternalProvider::D3d2Method)){
+            return true;
+        }
         self.registry.registration(identity).is_some_and(|r|matches!(r.implementation,
             crate::dispatch::InternalProvider::KernelInterlockedIncrement
             | crate::dispatch::InternalProvider::KernelInterlockedDecrement
@@ -622,11 +626,22 @@ impl NativeDispatch {
             (DINPUT_INTERFACE_METHOD_COUNT,dinput_interface_method_provider_address),
             (DINPUT_DEVICE_METHOD_COUNT,dinput_device_method_provider_address),
         ];
+        let mut providers=Vec::new();
+        for (count,address) in families{
+            providers.extend((0..count).map(address));
+        }
+        #[cfg(feature="d3d2-prototype")]
+        for kind in [crate::d3d2::ObjectKind::Direct3D,crate::d3d2::ObjectKind::Device,
+            crate::d3d2::ObjectKind::Texture,crate::d3d2::ObjectKind::Viewport,crate::d3d2::ObjectKind::Material]{
+            for slot in 0..kind.argument_counts().len(){
+                let identity=ImportIdentity::new("DDRAW.dll",crate::compat::ImportSymbol::Name(format!("__com_D3D2_{kind:?}_{slot}")));
+                providers.push(self.registry.target_address(&identity).ok_or("D3D2 provider registration missing")?);
+            }
+        }
         let mut code=Vec::new();
         let mut offsets=Vec::new();
-        for (count,address) in families{
-            for index in 0..count{
-                let provider=address(index);
+        for provider in providers{
+
                 let (_,identity)=self.registry.resolve_by_target(GuestFunctionAddress(provider))
                     .map_err(|e|format!("COM provider lookup: {e:?}"))?;
                 let id=0x8000_0000u32+offsets.len() as u32;
@@ -634,7 +649,6 @@ impl NativeDispatch {
                 while code.len()%16!=0{code.push(0xcc);}
                 offsets.push((provider,code.len() as u32));
                 code.extend_from_slice(&thunk);
-            }
         }
         let base=self.memory.map_thunks(&code)?;
         for (provider,offset) in offsets{
@@ -729,15 +743,6 @@ impl NativeDispatch {
         }
         // Bootstrap only: existing virtual-region bookkeeping uses RW backing.
         // Reject unsupported page protections rather than pretending to enforce them.
-        // D3D2 prototype has its own vtable publication scheme, not yet translated.
-        // Do not expose a synthetic D3D2 object from a native DirectDraw query.
-        #[cfg(feature="d3d2-prototype")]
-        if matches!(r.implementation,crate::dispatch::InternalProvider::DdrawMethod(0))
-            && frame.arguments[1]!=0 && frame.arguments[2]!=0
-            && self.memory.read_bytes(frame.arguments[1],16)?.as_slice()==crate::d3d2::IID_D3D2.as_slice(){
-            self.memory.write_u32(frame.arguments[2],0)?;
-            return Ok(NativeBoundaryResult::Value(0x80004002));
-        }
         let outcome=if r.implementation==crate::dispatch::InternalProvider::KernelRaiseException {
             let record=self.exception_record(frame.arguments[0],frame.arguments[1],frame.return_address,frame.arguments[2],frame.arguments[3])?;
             eprintln!("NATIVE_EXCEPTION record={:08x?} esp={:08x} ecx={:08x}",record,stack,ecx);
@@ -965,6 +970,10 @@ impl NativeDispatch {
         if std::env::var_os("RECOIL_NATIVE_TRACE").is_some(){
             eprintln!("NATIVE_API {:?} caller={:08x} args={:08x?} result={:?} last_error={}",r.implementation,frame.return_address,frame.arguments,outcome,self.crt.last_error);
         }
+        let callback_provider=matches!(r.implementation,
+            crate::dispatch::InternalProvider::UserSendMessageA | crate::dispatch::InternalProvider::UserDispatchMessageA | crate::dispatch::InternalProvider::DdrawEnumerateA);
+        #[cfg(feature="d3d2-prototype")]
+        let callback_provider=callback_provider || matches!(r.implementation,crate::dispatch::InternalProvider::D3d2Method);
         match outcome{
             Ok(ProviderReturn::U32(v)|ProviderReturn::GuestPointer(v))=>Ok(NativeBoundaryResult::Value(v)),
             Ok(ProviderReturn::Void)=>{
@@ -1001,9 +1010,7 @@ impl NativeDispatch {
                 }
                 Ok(NativeBoundaryResult::Value(0))
             },
-            Ok(ProviderReturn::GuestCallSequence{calls,final_eax}) if matches!(r.implementation,
-                crate::dispatch::InternalProvider::UserSendMessageA | crate::dispatch::InternalProvider::UserDispatchMessageA | crate::dispatch::InternalProvider::DdrawEnumerateA
-            )=>Ok(NativeBoundaryResult::Calls(calls,final_eax)),
+            Ok(ProviderReturn::GuestCallSequence{calls,final_eax}) if callback_provider=>Ok(NativeBoundaryResult::Calls(calls,final_eax)),
             Ok(ProviderReturn::WindowCreation(window))=>Ok(NativeBoundaryResult::Window(window)),
             Ok(_)=>Err("native callback or thread action unsupported".into()),
             Err(e)=>Err(format!("native provider error: {e:?}")),
@@ -1166,6 +1173,10 @@ mod bridge {
             return Err(format!("native callback target not executable: {:08x}",call.target));
         }
         let result=match call.arguments.as_slice(){
+            [a,b]=>{
+                let f:extern "stdcall" fn(u32,u32)->u32=unsafe{std::mem::transmute(call.target)};
+                f(*a,*b)
+            }
             [a,b,c]=>{
                 let f:extern "stdcall" fn(u32,u32,u32)->u32=unsafe{std::mem::transmute(call.target)};
                 f(*a,*b,*c)
@@ -1174,7 +1185,11 @@ mod bridge {
                 let f:extern "stdcall" fn(u32,u32,u32,u32)->u32=unsafe{std::mem::transmute(call.target)};
                 f(*a,*b,*c,*d)
             }
-            _=>return Err("unsupported native window callback ABI".into()),
+            [a,b,c,d,e,f]=>{
+                let target:extern "stdcall" fn(u32,u32,u32,u32,u32,u32)->u32=unsafe{std::mem::transmute(call.target)};
+                target(*a,*b,*c,*d,*e,*f)
+            }
+            _=>return Err("unsupported native synchronous callback ABI".into()),
         };
         Ok(result)
     }
@@ -2240,4 +2255,46 @@ fn native_memory_com_vtables_are_executable_and_dispatch(){
     assert_eq!(method(&mut d,stack,input,2,&[]),1);
     assert_eq!(method(&mut d,stack,input,2,&[]),0);
     assert!(d.memory.read_u32(input).is_err());
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86",feature="d3d2-prototype"))]
+#[test]
+fn native_memory_d3d2_root_vtable_calls_and_retirement(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_ddraw(&mut registry).unwrap();
+    register_bootstrap_user32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    d.prepare_com_thunks().unwrap();
+    let kinds=[crate::d3d2::ObjectKind::Direct3D,crate::d3d2::ObjectKind::Device,
+        crate::d3d2::ObjectKind::Texture,crate::d3d2::ObjectKind::Viewport,crate::d3d2::ObjectKind::Material];
+    let bases=kinds.map(|kind|d.registry.target_address(&ImportIdentity::new("DDRAW.dll",ImportSymbol::Name(format!("__com_D3D2_{kind:?}_0")))).unwrap());
+    let mut adapter=crate::d3d2::GuestAdapter::new(bases).unwrap();
+    let out=d.memory.allocate(4).unwrap();
+    assert_eq!(adapter.create_root_output(&mut d.memory,out).unwrap(),0);
+    d.crt.d3d2=Some(adapter);
+    let root=d.memory.read_u32(out).unwrap();
+    let table=d.memory.read_u32(root).unwrap();
+    for slot in 0..kinds[0].argument_counts().len(){
+        let ptr=d.memory.read_u32(table+slot as u32*4).unwrap();
+        assert_ne!(ptr,bases[0]+slot as u32*4);
+        assert!(d.memory.is_executable(ptr));
+    }
+    let stack=d.memory.allocate(1024*1024).unwrap()+1024*1024;
+    let mut method=|slot:u32|{
+        let target=d.memory.read_u32(table+slot*4).unwrap();
+        let mut code=vec![0x68];
+        code.extend_from_slice(&root.to_le_bytes());
+        code.push(0xb8);
+        code.extend_from_slice(&target.to_le_bytes());
+        code.extend_from_slice(&[0xff,0xd0,0xc3]);
+        let wrapper=d.memory.map_thunks(&code).unwrap();
+        unsafe{bridge::run(&mut d,wrapper,stack)}.unwrap()
+    };
+    assert_eq!(method(1),2);
+    assert_eq!(method(2),1);
+    assert_eq!(method(2),0);
+    assert!(d.memory.read_u32(root).is_err());
+    assert!(d.memory.read_u32(table).is_err());
 }
