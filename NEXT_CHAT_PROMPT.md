@@ -3194,3 +3194,6 @@ Native IAT synthetic probe and retail inventory passed locally: 436 slots, 18 mo
 
 
 Native DLL audit command implemented (11368bb): native-dll-audit GAME DLL... uses existing PE mapper and named/ordinal export parser, distinguishes direct/forwarded/missing/unsupplied, lists immediate DLL dependencies. No binding or execution yet. Validate against user-supplied MFC42/MSVCRT/MSVCP50; next multi-image mapping and relocation, recursive forwarders, provider adapters. Preserve renderer and interpreter. Legitimate installed game and DLLs only; no retail redistribution; respect upstream licensing. Main untouched, skip CI.
+
+
+User DLL audit passed: direct=281 forwarded=0 missing=0 unsupplied=155. MFC42 base 0x5f400000 size 970752, MSVCRT base 0x78000000 size 294912. MFC imports 88 CRT,118 kernel,110 GDI,194 user; CRT imports 142 kernel. map_image.c now accepts multiple RN32 files and retains mappings until process exit, rejects collisions via existing fixed-noreplace. No execution or binding; validate all three local packages together. Next native binding and recursive dependency resolution. Preserve existing renderer, legitimate local game/DLLs only, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
