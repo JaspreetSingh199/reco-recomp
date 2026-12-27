@@ -3278,3 +3278,6 @@ Verified diagnostic preflight 369 direct, 68 providers, 651 missing (KERNEL32 24
 
 
 Actual CRT attach probe reached unresolved KERNEL32 VirtualAlloc, confirmed GDB EIP f78cc000 matching MSVCRT IAT 780360a4. Added native 64KiB aligned mmap allocations by trimming overmapping, approved existing VirtualAlloc/VirtualFree providers, reject non-PAGE_READWRITE protections, added allocation/release regression. Bootstrap limitation: reserve/decommit bookkeeping does not enforce host page protections; not full Win32 VM. Pending local tests and CRT rerun. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
+
+
+CRT progressed beyond VirtualAlloc to GetStdHandle(-10), GDB confirmed UD2 at f78e9000, IAT 78036030. Approved standard handles/file type/handle count, wide empty environment and free providers, module lookup, native cached ANSI/UTF16 command line buffers; regression added. Standard handles synthetic, no host console I/O, empty environment, ANSI path uses UTF8 bytes (ASCII paths recommended). Local validation pending. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
