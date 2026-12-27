@@ -17,9 +17,11 @@ mod task;
 
 // Compile the isolated provider experiment only in test builds. The retail
 // executable never links or executes this shadow module.
-#[cfg(test)]
+#[cfg(all(test, not(feature = "discovery-dispatch")))]
 #[path = "dispatch_discovery.rs"]
 mod dispatch_discovery;
+#[cfg(all(test, feature = "discovery-dispatch"))]
+use crate::dispatch as dispatch_discovery;
 
 use compat::{ExportBinding, ImportRegistry, ImportSymbol, ProviderKind, ResolveError};
 use image::MappedImage;
