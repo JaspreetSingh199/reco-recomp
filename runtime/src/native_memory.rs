@@ -102,6 +102,11 @@ mod tests {
         // Loader-only fixup: temporarily remove execute permission and restore original protection.
         pub(crate) fn patch_iat(&mut self,address:u32,target:u32)->Result<(),String>{
             if address%4!=0 || target==0{return Err("invalid native IAT fixup".into());}
+            self.write_iat(address,target)
+        }
+        pub(crate) fn clear_iat(&mut self,address:u32)->Result<(),String>{self.write_iat(address,0)}
+        fn write_iat(&mut self,address:u32,target:u32)->Result<(),String>{
+            if address%4!=0{return Err("unaligned IAT slot".into());}
             let (&base,(len,pages))=self.images.range(..=address).next_back().ok_or("IAT image missing")?;
             let off=(address-base) as usize;
             if off.checked_add(4).is_none_or(|end|end>*len){return Err("IAT slot outside image".into());}
@@ -720,3 +725,6 @@ fn native_memory_teb_provider_bridge(){
     assert_eq!(d.memory.read_u32(peb+0x100).unwrap(),42);
     drop(teb);
 }
+
+#[cfg(all(target_os="linux",target_arch="x86"))]
+pub(crate) fn bridge_address()->u32{bridge::address()}
