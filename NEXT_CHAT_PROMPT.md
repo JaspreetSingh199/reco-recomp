@@ -2579,3 +2579,16 @@ semantics for the near/far clip branch. No compatibility discrepancy
 was identified in those paths. The blocker remains the retail camera
 pose or a specific nearer primitive that should cover the gap. Both
 hypotheses remain open. No runtime change or gameplay replay was made.
+
+## x87 precision control after b83e9e4
+
+Basic arithmetic and square root now round to a 24-bit significand in
+guest single-precision mode without reducing the backend exponent range
+to binary32. Native x87 confirmed the rounding discrepancy. The focused
+x87 filter passed 39 tests. Extended precision and exact single-step
+rounding at edge cases remain limited by the binary64 backend.
+
+The release replay reached Mission 1 update six with exit 0. The
+pale band is still visible at the comparable camera position, with
+the same RGB at (319,175). This corrects x87 precision handling within
+the current backend. The band remains unresolved.

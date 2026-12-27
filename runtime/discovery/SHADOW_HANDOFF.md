@@ -1357,3 +1357,29 @@ The relevant remaining evidence is either a matched retail view and
 camera transform, or a named nearer face known to cover the gap
 whose input and rejection can be traced. No replay was run because
 there was no behaviour change to validate.
+
+### x87 precision control after b83e9e4
+
+The arithmetic instruction handlers previously kept the host binary64
+result regardless of the precision-control field. A native x87 check of
+16,777,216 + 1 gave 16,777,216 with control word `0x007f`, 16,777,218
+with `0x087f`, and 16,777,217 with `0x027f` or `0x037f`.
+
+Basic x87 add, subtract, multiply, divide and square root now round the
+arithmetic result to a 24-bit significand when the guest selects that
+precision, using its rounding direction. The code retains the backend's
+binary64 exponent range and applies the reduction at arithmetic writes.
+Loads and register transfers keep their previous semantics. The 53-bit
+mode uses host binary64, and the 64-bit mode remains limited by the
+binary64 backend. This is result rounding on that backend and can still
+differ from native one-step rounding at edge cases.
+
+The discovery x87 filter passed 39 tests, including two new regressions
+for 24-bit rounding, popping arithmetic, and exponents beyond binary32.
+
+The release replay reached the sixth Mission 1 update at `0x0042f82e`
+with exit 0 after 753,237,746 guest instructions. HUD text is visible.
+The inspected frame still shows the pale band at the comparable
+camera position, with RGB (173,195,165) at (319,175). No visual
+improvement was observed. The local frame and filtered log are in
+`recoil-boot-logs/mission1-compositor-20261227/`.

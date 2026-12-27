@@ -1281,6 +1281,36 @@ impl FpuState {
         self.status_word = status;
     }
 
+    fn set_arithmetic_result(&mut self, register: u8, value: f64) -> Result<(), String> {
+        // The f64 backend already provides 53 significand bits. Single
+        // precision reduces that to 24 without imposing the f32 exponent range.
+        if (self.control_word >> 8) & 3 != 0 || !value.is_finite() || value == 0.0 {
+            return self.set(register, value);
+        }
+        let sign = value.to_bits() & (1 << 63);
+        let magnitude = value.to_bits() & !(1 << 63);
+        let significand_bits = if magnitude < f64::MIN_POSITIVE.to_bits() {
+            64 - magnitude.leading_zeros()
+        } else {
+            53
+        };
+        let discarded = significand_bits.saturating_sub(24);
+        if discarded == 0 {
+            return self.set(register, value);
+        }
+        let unit = 1u64 << discarded;
+        let remainder = magnitude & (unit - 1);
+        let truncated = magnitude - remainder;
+        let upward = match (self.control_word >> 10) & 3 {
+            0 => remainder > unit / 2 || (remainder == unit / 2 && truncated & unit != 0),
+            1 => sign != 0 && remainder != 0,
+            2 => sign == 0 && remainder != 0,
+            _ => false,
+        };
+        let rounded = truncated + if upward { unit } else { 0 };
+        self.set(register, f64::from_bits(sign | rounded))
+    }
+
     fn round_for_store(&self, value: f64) -> i64 {
         let rounded = match (self.control_word >> 10) & 3 {
             0 => value.round_ties_even(),
@@ -6414,8 +6444,8 @@ impl Cpu {
                     // writes ST(0). The compare forms still compare ST(0)
                     // against ST(i), with /3 popping once.
                     match extension {
-                        0 => self.fpu.set(rm.rm_reg, operand + st0)?,
-                        1 => self.fpu.set(rm.rm_reg, operand * st0)?,
+                        0 => self.fpu.set_arithmetic_result(rm.rm_reg, operand + st0)?,
+                        1 => self.fpu.set_arithmetic_result(rm.rm_reg, operand * st0)?,
                         2 | 3 => {
                             let ordering = if st0.is_nan() || operand.is_nan() {
                                 None
@@ -6427,16 +6457,16 @@ impl Cpu {
                                 self.fpu.pop()?;
                             }
                         }
-                        4 => self.fpu.set(rm.rm_reg, st0 - operand)?,
-                        5 => self.fpu.set(rm.rm_reg, operand - st0)?,
-                        6 => self.fpu.set(rm.rm_reg, st0 / operand)?,
-                        7 => self.fpu.set(rm.rm_reg, operand / st0)?,
+                        4 => self.fpu.set_arithmetic_result(rm.rm_reg, st0 - operand)?,
+                        5 => self.fpu.set_arithmetic_result(rm.rm_reg, operand - st0)?,
+                        6 => self.fpu.set_arithmetic_result(rm.rm_reg, st0 / operand)?,
+                        7 => self.fpu.set_arithmetic_result(rm.rm_reg, operand / st0)?,
                         _ => unreachable!(),
                     }
                 } else {
                     match extension {
-                        0 => self.fpu.set(0, st0 + operand)?,
-                        1 => self.fpu.set(0, st0 * operand)?,
+                        0 => self.fpu.set_arithmetic_result(0, st0 + operand)?,
+                        1 => self.fpu.set_arithmetic_result(0, st0 * operand)?,
                         2 | 3 => {
                             let ordering = if st0.is_nan() || operand.is_nan() {
                                 None
@@ -6448,10 +6478,10 @@ impl Cpu {
                                 self.fpu.pop()?;
                             }
                         }
-                        4 => self.fpu.set(0, st0 - operand)?,
-                        5 => self.fpu.set(0, operand - st0)?,
-                        6 => self.fpu.set(0, st0 / operand)?,
-                        7 => self.fpu.set(0, operand / st0)?,
+                        4 => self.fpu.set_arithmetic_result(0, st0 - operand)?,
+                        5 => self.fpu.set_arithmetic_result(0, operand - st0)?,
+                        6 => self.fpu.set_arithmetic_result(0, st0 / operand)?,
+                        7 => self.fpu.set_arithmetic_result(0, operand / st0)?,
                         _ => unreachable!(),
                     }
                 }
@@ -6615,7 +6645,7 @@ impl Cpu {
                             self.fpu.top = (self.fpu.top + 1) & 7;
                             self.fpu.update_top();
                         }
-                        0xfa => self.fpu.set(0, self.fpu.get(0)?.sqrt())?,
+                        0xfa => self.fpu.set_arithmetic_result(0, self.fpu.get(0)?.sqrt())?,
                         0xfc => self.fpu.set(0, self.fpu.get(0)?.round_ties_even())?,
                         0xf2 | 0xfb | 0xfe | 0xff => {
                             const C2: u16 = 1 << 10;
@@ -6685,8 +6715,8 @@ impl Cpu {
                     };
                     let st0 = self.fpu.get(0)?;
                     match extension {
-                        0 => self.fpu.set(0, st0 + integer_operand)?,
-                        1 => self.fpu.set(0, st0 * integer_operand)?,
+                        0 => self.fpu.set_arithmetic_result(0, st0 + integer_operand)?,
+                        1 => self.fpu.set_arithmetic_result(0, st0 * integer_operand)?,
                         2 | 3 => {
                             let ordering = if st0.is_nan() {
                                 None
@@ -6698,10 +6728,10 @@ impl Cpu {
                                 self.fpu.pop()?;
                             }
                         }
-                        4 => self.fpu.set(0, st0 - integer_operand)?,
-                        5 => self.fpu.set(0, integer_operand - st0)?,
-                        6 => self.fpu.set(0, st0 / integer_operand)?,
-                        7 => self.fpu.set(0, integer_operand / st0)?,
+                        4 => self.fpu.set_arithmetic_result(0, st0 - integer_operand)?,
+                        5 => self.fpu.set_arithmetic_result(0, integer_operand - st0)?,
+                        6 => self.fpu.set_arithmetic_result(0, st0 / integer_operand)?,
+                        7 => self.fpu.set_arithmetic_result(0, integer_operand / st0)?,
                         _ => unreachable!(),
                     }
                     Ok(end)
@@ -6719,7 +6749,7 @@ impl Cpu {
                                 7 => target / source,
                                 _ => unreachable!(),
                             };
-                            self.fpu.set(rm.rm_reg, result)?;
+                            self.fpu.set_arithmetic_result(rm.rm_reg, result)?;
                             self.fpu.pop()?;
                         }
                         2 => {
@@ -16289,6 +16319,40 @@ mod tests {
         assert_eq!(cpu.state.ecx, 0);
         assert_eq!(cpu.state.edi, address + 16);
         assert_eq!(cpu.state.eip, 0x0040_1002);
+    }
+
+    #[test]
+    fn x87_precision_control_rounds_arithmetic_without_rounding_loads() {
+        // FADD ST(0),ST(1); FSTP ST(1).
+        let mut mapped = image(&[0xd8, 0xc1, 0xdd, 0xd9]);
+        for (control, expected) in [
+            (0x007f, 16_777_216.0),
+            (0x087f, 16_777_218.0),
+            (0x027f, 16_777_217.0),
+            (0x037f, 16_777_217.0),
+        ] {
+            let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+            cpu.fpu.control_word = control;
+            cpu.fpu.push(1.0).unwrap();
+            cpu.fpu.push(16_777_216.0).unwrap();
+            cpu.run(&mut mapped, 2).unwrap();
+            assert_eq!(cpu.fpu.get(0).unwrap(), expected);
+            assert_eq!(cpu.fpu.depth, 1);
+        }
+    }
+
+    #[test]
+    fn x87_single_precision_keeps_wide_exponents_on_popping_arithmetic() {
+        let mut mapped = image(&[0xde, 0xc1]); // FADDP ST(1),ST(0)
+        let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+        cpu.fpu.control_word = 0x047f; // 24 bits, round toward negative infinity
+        let large = 2.0f64.powi(200);
+        cpu.fpu.push(-large).unwrap();
+        cpu.fpu.push(-2.0f64.powi(176)).unwrap();
+        assert_eq!(cpu.fpu.get(0).unwrap(), -2.0f64.powi(176));
+        cpu.run(&mut mapped, 1).unwrap();
+        assert_eq!(cpu.fpu.get(0).unwrap(), -large - 2.0f64.powi(177));
+        assert_eq!(cpu.fpu.depth, 1);
     }
 
     #[test]
