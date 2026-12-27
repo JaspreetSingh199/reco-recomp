@@ -614,7 +614,7 @@ impl NativeDispatch {
             let value=if op==KernelGlobalAlloc{
                 let flags=h;
                 let size=frame.arguments[1];
-                if flags & !0x42 != 0 {self.crt.last_error=87;0}
+                if flags & !0x2042 != 0 {self.crt.last_error=87;0}
                 else if let Ok(p)=self.memory.allocate(size.max(1)){
                     let movable=flags&2!=0;
                     let handle=if movable{self.memory.allocate(4).unwrap_or(0)}else{p};
@@ -641,7 +641,7 @@ impl NativeDispatch {
                     KernelGlobalReAlloc=>{
                         let n=frame.arguments[1];
                         let flags=frame.arguments[2];
-                        if flags & !0x42 != 0 || n==0 {self.crt.last_error=87;0}
+                        if flags & !0x2042 != 0 || n==0 {self.crt.last_error=87;0}
                         else if n==size{h}
                         else if locks!=0 || (!movable && flags&2==0){self.crt.last_error=8;0}
                         else if let Ok(q)=self.memory.allocate(n){
@@ -1488,6 +1488,16 @@ fn native_memory_global_batch(){
         for (i,&v) in args.iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
         d.invoke(id,f,0).unwrap()
     }
+    // MFC42 requests GMEM_MOVEABLE | GMEM_SHARE during process attach.
+    let shared=call(&mut d,f,1,&[0x2002,0x100]);
+    assert_ne!(shared,0);
+    let shared_ptr=call(&mut d,f,3,&[shared]);
+    assert_ne!(shared_ptr,shared);
+    assert_ne!(shared_ptr,0);
+    assert_eq!(call(&mut d,f,4,&[shared]),0);
+    assert_eq!(call(&mut d,f,6,&[shared,0x200,0x2002]),shared);
+    assert_eq!(call(&mut d,f,5,&[shared]),0x200);
+    assert_eq!(call(&mut d,f,2,&[shared]),0);
     let h=call(&mut d,f,1,&[0x42,16]);
     assert_ne!(h,0);
     let p=call(&mut d,f,3,&[h]);
