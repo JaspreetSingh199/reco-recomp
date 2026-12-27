@@ -2659,3 +2659,7 @@ b50a57a validated 31/31 native tests and i686 build; MFC registered messages and
 
 
 Verified 32 native tests and CRT attach; combined MFC probe resolved msvcrt.dll to 78000000 and then trapped on GetCursorPos IAT 5f4cf688. Enabled 11 existing USER32 cursor/window query provider variants and added signed POINT roundtrip/null regression. Cursor and window state remain synthetic, not host input; local compile and MFC rerun pending. Preserve launcher, renderer, interpreter, future x64; legitimate user-supplied game only, no retail redistribution, respect licensing. Main untouched, skip CI.
+
+
+### Native x86 allocator checkpoint (2026-12-28)
+On `work/native-x86`, commit `e26dd50e007c9e2f8e0c440660908997bb4e4740` accepts LMEM_MOVEABLE for fixed LocalReAlloc, adds an MFC-shaped regression and reports bridge errors before abort. CRT attach returned 1; MFC attach entered and initial LocalAlloc(0,8) appeared successful. Reallocation failure remains a hypothesis pending live validation. General movable local handles and SEH delivery remain unimplemented. PC offline; compile/test/probe deferred. Next: build i686, run native_memory_local_fixed_batch, then native-bind-live --probe-mfc with user-supplied game/MFC/CRT. Preserve unrelated local log changes; never stage them accidentally. Game preservation only; legitimately acquired user-supplied installation, no retail assets/binaries bundled or ownership bypass; respect upstream licensing. Never touch main; commits end [skip ci].
