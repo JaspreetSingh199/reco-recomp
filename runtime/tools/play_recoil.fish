@@ -119,6 +119,9 @@ end
 if set -q RECOIL_DDRAW_METHOD_TRACE
     set -a renderer_env RECOIL_DDRAW_METHOD_TRACE=1
 end
+if set -q RECOIL_D3D2_DIAGNOSTIC
+    set -a renderer_env RECOIL_D3D2_DIAGNOSTIC=$RECOIL_D3D2_DIAGNOSTIC
+end
 env $clean_env $renderer_env RECOIL_RUNTIME_FS="$state/guest-fs" RUST_BACKTRACE=1 "$binary" play "$files[1]" $fullscreen \
     --module "mfc42.dll=$files[2]" --module "msvcrt.dll=$files[3]" >>"$logfile" 2>&1
 set -l result $status
