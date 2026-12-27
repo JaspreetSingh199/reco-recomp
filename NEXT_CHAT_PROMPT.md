@@ -3153,3 +3153,8 @@ User confirmed 9 passed, 1 ignored at 9bc43e1. DeepSeek unavailable; resumed rem
 ## Direct native i386 pivot
 
 Active experiment branch work/native-x86, forked from work/discovery-shadow. Preserve interpreter baseline. Latest reported fetch-only 3.897 updates/s vs native tier 2.623; workloads differed, no causal attribution. First synthetic freestanding Linux ELF32 probe runtime/native32/probe.S exercises actual i386 execution, indirect stdcall import, stack cleanup and x87. Build with as --32 and ld -m elf_i386; run locally. Not a PE loader or game boot yet. Next implement isolated 32-bit process PE mapping with checked relocations and section permissions, FS/TEB and ABI thunks; design IPC or in-process i686 provider integration after auditing existing provider coupling. No retail code/assets bundled; user supplies legitimate installation; respect licensing. No main changes, skip CI. Local validation pending.
+
+
+## Mixed-language reuse policy
+
+User explicitly removed Rust-only requirement. Prefer existing mature components over new implementations: evaluate Wine as native i386 execution/Win32 substrate with our renderer as a replacement DLL/provider, versus standalone loader. C/C++/assembly/Rust allowed. Audit upstream license and per-file notices before importing; prefer unmodified external dependencies and narrow ABI bridges. Do not copy code until provenance, license compatibility and distribution obligations are established. Preserve interpreter as reference, legitimate user-supplied game, no retail binaries/assets. No new dependency imported or validated yet. Main untouched, skip CI.
