@@ -11956,7 +11956,7 @@ impl Cpu {
                 let budget = self.native_scheduler_budget(remaining + 1);
                 #[cfg(not(feature = "discovery-dispatch"))]
                 let budget = remaining + 1;
-                let advanced = cache.step(self, mapped, budget);
+                let advanced = cache.step_chain(self, mapped, budget);
                 self.native_blocks = Some(cache);
                 if advanced != 0 {
                     remaining -= advanced - 1;
