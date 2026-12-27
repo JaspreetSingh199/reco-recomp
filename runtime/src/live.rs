@@ -508,6 +508,16 @@ impl Window {
                 }
             }
         }
+        if let Some(dir) = std::env::var_os("RECOIL_CAPTURE_DIR") {
+            static FRAME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n % 60 == 0 {
+                let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
+                for p in pixels.chunks_exact(4) { ppm.extend_from_slice(&[p[2],p[1],p[0]]); }
+                let path = std::path::PathBuf::from(dir).join(format!("window-{n:06}.ppm"));
+                if let Err(e) = std::fs::write(path, ppm) { eprintln!("WINDOW_CAPTURE failed: {e}"); }
+            }
+        }
         if unsafe {
             recoil_window_present(
                 pixels.as_ptr().cast(),
