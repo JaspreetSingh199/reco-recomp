@@ -240,3 +240,67 @@ fn native_memory_thunk_metadata(){
     assert!(emit_provider_thunk(0,0,Cdecl{argument_count:0}).is_err());
     assert!(emit_provider_thunk(1,1,Stdcall{argument_count:16384}).is_err());
 }
+
+#[cfg(all(target_os="linux",target_arch="x86"))]
+pub(crate) struct NativeDispatch {
+    registry:crate::dispatch::GuestCallRegistry,
+    crt:crate::dispatch::CrtState,
+    pub(crate) memory:live::LiveMemory,
+    bindings: BTreeMap<u32,crate::dispatch::ImportIdentity>,
+}
+#[cfg(all(target_os="linux",target_arch="x86"))]
+impl NativeDispatch {
+    pub(crate) fn new(registry:crate::dispatch::GuestCallRegistry)->Self{
+        Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new()}
+    }
+    pub(crate) fn bind(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32)->Result<Vec<u8>,String>{
+        if id==0 || self.bindings.contains_key(&id){return Err("duplicate or zero native binding".into());}
+        let r=self.registry.registration(&identity).ok_or("not a callable provider")?;
+        // Initially admit only the provider whose native behavior has been tested.
+        if r.implementation!=crate::dispatch::InternalProvider::KernelInterlockedIncrement {
+            return Err("provider not yet approved for native dispatch".into());
+        }
+        let code=emit_provider_thunk(id,dispatcher,r.convention)?;
+        self.bindings.insert(id,identity);
+        Ok(code)
+    }
+    pub(crate) fn invoke(&mut self,id:u32,stack:u32,ecx:u32)->Result<u32,String>{
+        use crate::dispatch::{GuestCallFrame,ProviderReturn};
+        let identity=self.bindings.get(&id).ok_or("unknown native binding")?;
+        let r=self.registry.registration(identity).ok_or("missing registration")?;
+        let target=r.address.0;
+        let count=r.convention.argument_count();
+        let size=count.checked_add(1).and_then(|n|n.checked_mul(4)).ok_or("native frame overflow")?;
+        let bytes=self.memory.read_bytes(stack,size)?;
+        let mut words=bytes.chunks_exact(4).map(|b|u32::from_le_bytes(b.try_into().unwrap()));
+        let frame=GuestCallFrame{return_address:words.next().ok_or("empty frame")?,ecx,
+            argument_base:stack.checked_add(4).ok_or("argument base overflow")?,arguments:words.collect()};
+        match self.registry.invoke_with_io(identity,target,&frame,&mut self.crt,&mut self.memory){
+            Ok(ProviderReturn::U32(v)|ProviderReturn::GuestPointer(v))=>Ok(v),
+            Ok(ProviderReturn::Void)=>Ok(0),
+            Ok(_)=>Err("native callback or thread action unsupported".into()),
+            Err(e)=>Err(format!("native provider error: {e:?}")),
+        }
+    }
+}
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_generic_dispatch(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let identity=ImportIdentity::new("kernel32.dll",ImportSymbol::Name("InterlockedIncrement".into()));
+    d.bind(1,identity.clone(),1).unwrap();
+    assert!(d.bind(1,identity,1).is_err());
+    let a=d.memory.allocate(4).unwrap();
+    let stack=d.memory.allocate(8).unwrap();
+    d.memory.write_u32(a,41).unwrap();
+    d.memory.write_u32(stack,1).unwrap();
+    d.memory.write_u32(stack+4,a).unwrap();
+    assert!(d.invoke(2,stack,0).is_err());
+    assert!(d.invoke(1,stack+4,0).is_err());
+    assert_eq!(d.invoke(1,stack,0).unwrap(),42);
+    assert_eq!(d.memory.read_u32(a).unwrap(),42);
+}
