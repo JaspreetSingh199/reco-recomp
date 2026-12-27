@@ -14878,6 +14878,24 @@ mod tests {
         ImportIdentity::new("MSVCRT.DLL", ImportSymbol::Name("__set_app_type".into()))
     }
 
+    #[cfg(feature = "d3d2-prototype")]
+    #[test]
+    fn d3d2_registered_slots_match_adapter_abi() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_ddraw(&mut registry).unwrap();
+        let adapter = crate::d3d2::GuestAdapter::new(D3D2_PROVIDER_BASES).unwrap();
+        for (kind,base) in [crate::d3d2::ObjectKind::Direct3D,crate::d3d2::ObjectKind::Device,
+            crate::d3d2::ObjectKind::Texture,crate::d3d2::ObjectKind::Viewport].into_iter().zip(D3D2_PROVIDER_BASES) {
+            for (slot,&count) in kind.argument_counts().iter().enumerate() {
+                let address=base+slot as u32*4;
+                let identity=ImportIdentity::new("DDRAW.dll",ImportSymbol::Name(format!("__com_D3D2_{kind:?}_{slot}")));
+                let registration=registry.resolve_iat_target(&identity,address).unwrap();
+                assert_eq!(registration.convention.argument_count(),usize::from(count));
+                assert_eq!(adapter.decode_provider(address),Some((kind,slot,u32::from(count)*4)));
+            }
+        }
+    }
+
     #[test]
     fn bootstrap_provider_registries_have_disjoint_addresses() {
         let mut registry = GuestCallRegistry::new();
