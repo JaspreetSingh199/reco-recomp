@@ -502,3 +502,68 @@ fn native_memory_install_provider(){
     d.memory.write_u32(frame+4,a).unwrap();
     assert_eq!(d.invoke(1,frame,0).unwrap(),42);
 }
+
+#[cfg(all(target_os="linux",target_arch="x86"))]
+mod bridge {
+    use super::*;
+    use std::cell::Cell;
+    thread_local! {static ACTIVE:Cell<*mut NativeDispatch>=const{Cell::new(std::ptr::null_mut())};}
+    extern "C" fn callback(id:u32,frame:u32,ecx:u32)->u32 {
+        let result=std::panic::catch_unwind(||ACTIVE.with(|active|{
+            let p=active.replace(std::ptr::null_mut());
+            if p.is_null(){return Err("inactive or reentrant native dispatcher".to_string());}
+            let result=unsafe{(&mut *p).invoke(id,frame,ecx)};
+            active.set(p);
+            result
+        }));
+        match result {Ok(Ok(v))=>v,_=>std::process::abort()}
+    }
+    pub(crate) fn address()->u32{callback as *const () as u32}
+    // Only trusted, synchronous guest code; no other threads or reentry.
+    pub(crate) unsafe fn run(d:&mut NativeDispatch,entry:u32,stack_top:u32)->Result<u32,String>{
+        if entry==0 || stack_top%16!=0 || stack_top<4096{return Err("invalid native entry or stack".into());}
+        ACTIVE.with(|active|{
+            if !active.get().is_null(){return Err("native dispatcher already active".into());}
+            active.set(d as *mut _);
+            let result:u32;
+            unsafe{std::arch::asm!(
+                "push ebx",
+                "mov ebx, esp",
+                "mov esp, edx",
+                "call eax",
+                "mov esp, ebx",
+                "pop ebx",
+                inlateout("eax") entry=>result,
+                inlateout("edx") stack_top=>_,
+                lateout("ecx") _,
+                clobber_abi("C"),
+            );}
+            active.set(std::ptr::null_mut());
+            Ok(result)
+        })
+    }
+}
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_checked_iat_bridge(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let a=d.memory.allocate(4).unwrap();
+    let stack=d.memory.allocate(1024*1024).unwrap();
+    d.memory.write_u32(a,41).unwrap();
+    let base=0x00800000u32;
+    let mut image=vec![0;8192];
+    image[0]=0x68;
+    image[1..5].copy_from_slice(&a.to_le_bytes());
+    image[5..7].copy_from_slice(&[0xff,0x15]);
+    image[7..11].copy_from_slice(&(base+4096).to_le_bytes());
+    image[11]=0xc3;
+    d.memory.map_image(base,&image,&[5,1]).unwrap();
+    let identity=ImportIdentity::new("kernel32.dll",ImportSymbol::Name("InterlockedIncrement".into()));
+    d.install(1,identity,bridge::address(),base+4096).unwrap();
+    assert_eq!(unsafe{bridge::run(&mut d,base,stack+1024*1024)}.unwrap(),42);
+    assert_eq!(d.memory.read_u32(a).unwrap(),42);
+}
