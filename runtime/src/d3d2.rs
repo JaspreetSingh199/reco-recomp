@@ -2103,6 +2103,7 @@ mod gpu_test {
             draw_count: usize,
             clip_x: i32, clip_y: i32, clip_width: i32, clip_height: i32,
             clear_color: u32,
+            clear_depth: f32,
             rgba: *mut u8,
             error: *mut c_char,
             error_size: usize,
@@ -2122,6 +2123,7 @@ mod gpu_test {
         height: u32,
         clip: super::TransferRect,
         clear_color: u32,
+        clear_depth: f32,
         _guard: std::sync::MutexGuard<'static, ()>,
     }
     impl Drop for Target {
@@ -2134,7 +2136,7 @@ mod gpu_test {
             let mut error = [0i8; 256];
             let raw = unsafe { recoil_d3d2_target_create(width as i32, height as i32, error.as_mut_ptr(), error.len()) };
             let raw = std::ptr::NonNull::new(raw).ok_or_else(|| unsafe { CStr::from_ptr(error.as_ptr()) }.to_string_lossy().into_owned())?;
-            Ok(Self { raw, width, height, clear_color:0xff000000, clip: super::TransferRect { x:0,y:0,width,height }, _guard: guard })
+            Ok(Self { raw, width, height, clear_color:0xff000000, clear_depth:1.0, clip: super::TransferRect { x:0,y:0,width,height }, _guard: guard })
         }
     }
     // One context, clear and readback per synthetic scene, not per primitive.
@@ -2226,6 +2228,7 @@ mod gpu_test {
                 commands.len(),
                 target.clip.x as i32, target.clip.y as i32, target.clip.width as i32, target.clip.height as i32,
                 target.clear_color,
+                target.clear_depth,
                 pixels.as_mut_ptr(),
                 error.as_mut_ptr(),
                 error.len(),
@@ -2265,7 +2268,31 @@ mod gpu_test {
         let mut target = Target::new(width,height)?;
         target.clip = rect;
         target.clear_color=clear_color;
+        // Retail may clear an attached 16-bit depth surface through DirectDraw.
+        // Import a uniform clear value; nonuniform depth contents are not yet shared.
+        for handle in &dst.attached {
+            if let Some(depth) = crt.ddraw.surfaces.get(handle) {
+                if depth.caps & 0x20000 != 0 && depth.bpp == 16 && !depth.lost && !depth.locked && depth.width == width && depth.height == height && depth.pitch >= width*2 {
+                    let bytes = io.read_bytes(depth.pixels, (depth.pitch as usize).checked_mul(height as usize).ok_or("depth size overflow")?)?;
+                    if bytes.len() >= 2 {
+                        let word = [bytes[0],bytes[1]];
+                        if bytes.chunks_exact(depth.pitch as usize).all(|row| row[..width as usize*2].chunks_exact(2).all(|p| p == word.as_slice())) {
+                            target.clear_depth = f32::from(u16::from_le_bytes(word))/65535.0;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        let mode = std::env::var("RECOIL_D3D2_DIAGNOSTIC").unwrap_or_default();
         let (pixels,_) = render_queued(&mut target,scene)?;
+        if std::env::var_os("RECOIL_PRESENT_TRACE").is_some() {
+            let mut lo = [f32::INFINITY;3]; let mut hi = [f32::NEG_INFINITY;3];
+            for v in scene.iter().flat_map(|s| s.draw.vertices.iter()) { for i in 0..3 { lo[i]=lo[i].min(v.position[i]); hi[i]=hi[i].max(v.position[i]); } }
+            let states: std::collections::BTreeSet<_> = scene.iter().map(|s| (s.state.depth,s.state.depth_func,s.state.cull,s.state.alpha_test,s.state.blend)).collect();
+            let colored = pixels.chunks_exact(4).filter(|p| p[0]!=0 || p[1]!=0 || p[2]!=0).count();
+            eprintln!("D3D2_RASTER clip={},{},{}x{} depth_clear={} bounds={lo:?}..{hi:?} states={states:?} colored={colored} mode={mode}",rect.x,rect.y,rect.width,rect.height,target.clear_depth);
+        }
         super::write_rgb565_region(io,crt,destination,width,height,&pixels,rect)?;
         if std::env::var_os("RECOIL_PRESENT_TRACE").is_some() {
             let hash = pixels.iter().fold(2166136261u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(16777619));
