@@ -155,8 +155,9 @@ fn main() -> Result<(), String> {
     )?;
     if first == "native-inspect" {
         let path = a.next().ok_or("native-inspect requires a PE32 path")?;
+        let output = a.next();
         if a.next().is_some() { return Err("unexpected native-inspect argument".into()); }
-        return native_image::inspect(&path);
+        return native_image::inspect(&path, output.as_deref());
     }
     let path = if matches!(first.as_str(), "boot-probe" | "play") {
         let play = first == "play";
