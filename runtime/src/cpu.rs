@@ -12270,7 +12270,7 @@ impl Cpu {
                     eprintln!(
                         "GRAPHICS_MODE_INIT_ENTER frame={frame:#010x} d3d_driver_record={:#010x} d3d_interface={:#010x} mode_state={:#010x} selected={:#010x} slots=[{:#010x},{:#010x},{:#010x},{:#010x}]",
                         rd!(0x0063_2f98),
-                        rd!(0x0063_33d8),
+                        rd!(0x0063_33ec),
                         rd!(frame.wrapping_add(0x1f0)),
                         rd!(frame.wrapping_add(0x1f4)),
                         rd!(frame.wrapping_add(0x1fc)),
@@ -12284,7 +12284,7 @@ impl Cpu {
                     eprintln!(
                         "GRAPHICS_MODE_INIT_RETURN frame={frame:#010x} d3d_driver_record={:#010x} d3d_interface={:#010x} mode_state={:#010x} selected={:#010x} slots=[{:#010x},{:#010x},{:#010x},{:#010x}] mode_object={:#010x}",
                         rd!(0x0063_2f98),
-                        rd!(0x0063_33d8),
+                        rd!(0x0063_33ec),
                         rd!(frame.wrapping_add(0x1f0)),
                         rd!(frame.wrapping_add(0x1f4)),
                         rd!(frame.wrapping_add(0x1fc)),
@@ -12304,7 +12304,7 @@ impl Cpu {
                     eprintln!(
                         "GRAPHICS_MODE_COMMAND eip={eip:#010x} requested_index={requested} d3d_driver_record={:#010x} d3d_interface={:#010x}",
                         rd!(0x0063_2f98),
-                        rd!(0x0063_33d8)
+                        rd!(0x0063_33ec)
                     );
                 }
                 if eip == 0x0043_04eb {

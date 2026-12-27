@@ -2534,10 +2534,9 @@ pub fn ddraw_palette_method_provider_address(index: usize) -> u32 {
 }
 
 const DD_OK: u32 = 0;
-// Primary display advertises the software DirectDraw blit path only.
-// DDCAPS_3D is intentionally absent until a Direct3D interface exists.
-const DDRAW_PRIMARY_CAPS: u32 = 0x0000_017c;
-const DDCAPS_3D: u32 = 0x0000_2000;
+// The software emulation layer supports basic blits.
+const DDCAPS_BLT: u32 = 0x0000_0040;
+const DDCAPS_DX7_SIZE: usize = 0x17c;
 const DDERR_INVALIDOBJECT: u32 = 0x8876_0082;
 const DDERR_INVALIDPARAMS: u32 = 0x8007_0057;
 const DDERR_PRIMARYSURFACEALREADYEXISTS: u32 = 0x8876_0234;
@@ -9169,23 +9168,32 @@ impl GuestCallRegistry {
                     11 => {
                         let driver_caps = frame.arguments[1];
                         let hel_caps = frame.arguments[2];
+                        if driver_caps == 0 && hel_caps == 0 {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        }
+                        let mut outputs = [(driver_caps, 0, 0), (hel_caps, DDCAPS_BLT, 0)];
+                        for (address, _, size) in &mut outputs {
+                            if *address != 0 {
+                                *size = io.read_u32(*address).map_err(DispatchError::GuestIo)?;
+                                // DX3, DX5, and DX6/DX7 DDCAPS layouts.
+                                if !matches!(*size, 0x13c | 0x16c | 0x17c) {
+                                    return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                                }
+                            }
+                        }
+                        for (address, caps, size) in outputs {
+                            if address != 0 {
+                                let mut bytes = [0; DDCAPS_DX7_SIZE];
+                                bytes[..4].copy_from_slice(&size.to_le_bytes());
+                                bytes[4..8].copy_from_slice(&caps.to_le_bytes());
+                                io.write_bytes(address, &bytes[..size as usize])
+                                    .map_err(DispatchError::GuestIo)?;
+                            }
+                        }
                         if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
                             eprintln!(
-                                "DDRAW_GETCAPS this={:#010x} driver_caps={driver_caps:#010x} hel_caps={hel_caps:#010x} caps=0x17c caps2=0 (no DDCAPS_3D)",
-                                frame.arguments[0]
+                                "DDRAW_GETCAPS driver_caps={driver_caps:#010x} hel_caps={hel_caps:#010x} driver_flags=0 hel_flags={DDCAPS_BLT:#x}"
                             );
-                        }
-                        if driver_caps != 0 {
-                            io.write_u32(driver_caps, DDRAW_PRIMARY_CAPS)
-                                .map_err(DispatchError::GuestIo)?;
-                            io.write_u32(driver_caps.checked_add(4).unwrap(), 0)
-                                .map_err(DispatchError::GuestIo)?;
-                        }
-                        if hel_caps != 0 {
-                            io.write_u32(hel_caps, DDRAW_PRIMARY_CAPS)
-                                .map_err(DispatchError::GuestIo)?;
-                            io.write_u32(hel_caps.checked_add(4).unwrap(), 0)
-                                .map_err(DispatchError::GuestIo)?;
                         }
                         Ok(ProviderReturn::U32(DD_OK))
                     }
@@ -18905,8 +18913,48 @@ mod injected_command_tests {
         assert!(crt.message_queue.is_empty());
     }
     #[test]
-    fn primary_directdraw_caps_do_not_advertise_hardware_3d() {
-        assert_eq!(DDRAW_PRIMARY_CAPS & DDCAPS_3D, 0);
+    fn directdraw_getcaps_preserves_size_and_reports_software_blits() {
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_ddraw(&mut registry).unwrap();
+        let mut crt = CrtState::default();
+        let mut io = DdrawTestIo::new(0x20000);
+        let identity = ImportIdentity::new(
+            "DDRAW.dll",
+            ImportSymbol::Name("__com_IDirectDraw_GetCaps".into()),
+        );
+        let target = registry.target_address(&identity).unwrap();
+        let frame = GuestCallFrame {
+            arguments: vec![0, 0x200, 0x400],
+            return_address: 0x0040_1000,
+            ecx: 0,
+            argument_base: 0,
+        };
+        for (ptr, size) in [(0x200, 0x17c), (0x400, 0x13c)] {
+            io.write_bytes(ptr, &vec![0xff; size + 4]).unwrap();
+            io.write_u32(ptr, size as u32).unwrap();
+        }
+        assert_eq!(
+            registry
+                .invoke_with_io(&identity, target, &frame, &mut crt, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(DD_OK)
+        );
+        for (ptr, size, caps) in [(0x200, 0x17c, 0), (0x400, 0x13c, 0x40)] {
+            assert_eq!(io.read_u32(ptr).unwrap(), size);
+            assert_eq!(io.read_u32(ptr + 4).unwrap(), caps);
+            assert_eq!(
+                io.read_bytes(ptr + 8, size as usize - 8).unwrap(),
+                vec![0; size as usize - 8]
+            );
+            assert_eq!(io.read_u32(ptr + size).unwrap(), u32::MAX);
+        }
+        io.write_u32(0x400, 8).unwrap();
+        assert_eq!(
+            registry
+                .invoke_with_io(&identity, target, &frame, &mut crt, &mut io)
+                .unwrap(),
+            ProviderReturn::U32(DDERR_INVALIDPARAMS)
+        );
     }
 
     #[test]

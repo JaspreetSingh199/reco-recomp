@@ -667,9 +667,9 @@ The current bootstrap DirectDraw provider:
 - Enumerates one `Primary Display Driver` adapter.
 - Supports `IUnknown`, `IDirectDraw`, and `IDirectDraw2` QueryInterface views.
 - Does not expose `IDirect3D` / `IDirect3D2` interfaces.
-- Returns `DDCAPS.dwCaps = 0x17c`, `dwCaps2 = 0`, with no `DDCAPS_3D) capability bit.
+- Preserves the caller’s `DDCAPS.dwSize` and reports basic blits in the software HEL’s `dwCaps`. Hardware capability flags and `dwCaps2` are zero.
 
-Therefore the current runtime is expected to use the retail software renderer fallback, provided the game accepts the advertised 2D DirectDraw capabilities. Hardware 3D rendering is not implemented on this branch and must not be claimed. This is a static expectation; the actual selected menu mode will be visible in the next runtime trace.
+Therefore the current runtime is expected to use the retail software renderer fallback, provided the game accepts the advertised 2D DirectDraw capabilities. Hardware 3D rendering is not implemented on this branch and must not be claimed. See the renderer selection audit in `runtime/discovery/SHADOW_HANDOFF.md` for current Mission 1 evidence.
 
 ### Graphics diagnostics
 

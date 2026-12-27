@@ -1604,3 +1604,51 @@ regression is included in the 41 passing targeted `x87_` tests.
 Existing Mission 1 evidence did not establish an effect from the
 corrected behaviour. No gameplay replay was run and the pale band
 remains unresolved.
+
+## Renderer selection and DirectDraw capability audit after 8ca9b65
+
+- Retail `0x00431730` checks the `HWAPI` setting through
+  `0x00408320` and the enumerated 3D driver count at `0x00632f98`.
+  A zero in either check selects slot 0, Software - GameZ.
+  The software route at `0x004a74a0` sets the active hardware mode
+  at `0x0056bbe8` to zero. The software setup writes `0x00476cf0`
+  to renderer dispatch slot `0x0057d9e0` at `0x00475c68`.
+  The setup at `0x00475e70` installs `0x00477b30` only when
+  hardware mode is nonzero.
+- Retail probes Direct3D2 at `0x004a962d` before device enumeration.
+  The provider exposes DirectDraw2 and returns `E_NOINTERFACE` for
+  Direct3D2. Updated the graphics-mode diagnostic to read the actual
+  Direct3D2 interface global `0x006333ec` instead of the DirectDraw
+  pointer at `0x006333d8`.
+- Texture setup at `0x0046eb50` selects `TextureMemory_HW` or
+  `TextureMemory_SW` using active hardware mode. Archive selection at
+  `0x0046dfce` also requires active hardware mode and a successful
+  memory query to use the `rtextureN.zbd` tier, with lower-tier
+  fallback on unavailable files. The software path probes
+  `texturemax.zbd` and the ordinary `textureN.zbd` tiers.
+- Confirmed GetCaps ABI error at retail call site `0x004a94e1`.
+  The two `0x17c`-byte structures begin with `dwSize`. The old
+  provider overwrote that field with the same value and left real
+  `dwCaps` zero. The corrected provider preserves the caller's
+  size, initializes the declared layout and advertises basic blits
+  through HEL. Driver caps and both `dwCaps2` fields stay zero.
+
+Earlier compatibility research is retained in Git at `5388578`,
+`0b6ecad` and `907b318`. The pcrecomp D3D6 shim translates
+pretransformed primitives to GPU3D while retaining DirectDraw surfaces.
+Pinned D7VK instead provides an IDirect3D2-compatible frontend backed
+by bundled modified DXVK and proxies DirectDraw to Wine or Windows.
+These are source findings about separate translation paths. This audit
+did not execute a D7VK or D3D6 hardware path.
+
+All 14 targeted `directdraw` tests passed. One release replay using
+the existing six-update launcher command with `RECOIL_DDRAW_TRACE=1`
+and `RECOIL_FILE_TRACE=1` exited 0 at `0x0042f82e`. It logged the
+corrected GetCaps flags, the failed Direct3D2 probe and successful
+opens of `zbd\m1\texture6.zbd`. The launcher disabled EIP tracing
+for this run, so the software path is supported by those API and
+archive observations and the retail branches above. The inspected
+640×480 capture shows the tank, HUD and pale band. Pixel (319,175)
+is still RGB (173,195,165), matching the previous projection replay.
+Evidence is local at `/tmp/recoil-renderer-selection/replay`. No
+incorrect renderer or archive selection was established.

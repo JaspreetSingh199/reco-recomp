@@ -2677,3 +2677,17 @@ update PE and C1. All 900 native x86 differential cases and 41 targeted
 x87 tests passed. No Mission 1 dependency on the corrected exceptional
 behaviour was established, so no gameplay replay was run. The pale band
 remains unresolved.
+
+## Renderer selection audit after 8ca9b65
+
+Fixed DirectDraw GetCaps to preserve `DDCAPS.dwSize` and report
+basic blits in the software HEL capabilities. The old provider wrote
+the structure size where it intended to write flags. Corrected the
+graphics diagnostic's Direct3D2 pointer. Retail fallback, HWAPI,
+texture-tier selection and the earlier D7VK/DXVK/D3D6 research are
+mapped in the final shadow handoff section.
+
+All 14 targeted DirectDraw tests passed. One Mission 1 replay reached
+gameplay update six with the software `texture6.zbd` pack. The inspected
+frame still shows the pale band. No renderer or archive mismatch was
+found and no graphics backend was added.
