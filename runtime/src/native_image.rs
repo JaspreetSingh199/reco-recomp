@@ -325,6 +325,11 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     register_bootstrap_dsound(&mut registry)?;
     register_bootstrap_ole32(&mut registry)?;
     register_bootstrap_ddraw(&mut registry)?;
+    register_bootstrap_advapi32(&mut registry)?;
+    register_bootstrap_avifil32(&mut registry)?;
+    register_bootstrap_msvfw32(&mut registry)?;
+    register_bootstrap_msvcp50(&mut registry)?;
+    crate::native_memory::register_native_game_providers(&mut registry)?;
     let mut d=NativeDispatch::new(registry);
     let main_path=std::fs::canonicalize(&paths[0]).map_err(|e|e.to_string())?;
     d.set_asset_root(main_path.parent().ok_or("game installation directory missing")?.to_path_buf());
