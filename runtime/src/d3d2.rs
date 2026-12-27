@@ -106,6 +106,7 @@ pub struct SceneDraw {
 pub struct DevicePrototype {
     state: RenderState,
     bound_texture: u32,
+    shade_mode: u32,
     textures: std::collections::BTreeMap<u32, u32>,
     next_handle: u32,
     scene: Option<Vec<SceneDraw>>,
@@ -146,7 +147,7 @@ impl SubmissionStats {
 }
 impl Default for DevicePrototype {
     fn default() -> Self {
-        Self { state: RenderState::opaque(false), bound_texture: 0,
+        Self { state: RenderState::opaque(false), bound_texture: 0, shade_mode: 2,
             textures: Default::default(), next_handle: 1, scene: None, scene_bytes: 0, completed: SubmissionStats::default() }
     }
 }
@@ -163,6 +164,7 @@ impl DevicePrototype {
                 self.bound_texture = value;
             }
             3 => { let mode = address_mode(value)?; next.address_u = mode; next.address_v = mode; }
+            9 => { if !matches!(value,1|2) { return Err("unsupported shade mode".into()); } self.shade_mode=value; }
             15 => next.alpha_test = bool_state(value)?,
             24 => { if value > 255 { return Err("alpha reference exceeds byte".into()); } next.alpha_ref = value as i32; }
             25 => next.alpha_func = match value { 1..=8 => value as i32, _ => return Err("unsupported alpha comparison".into()) },
@@ -200,7 +202,7 @@ impl DevicePrototype {
         match kind {
             1=>Ok(self.bound_texture),
             3 if s.address_u==s.address_v=>address(s.address_u),
-            7=>Ok(s.depth as u32),14=>Ok(s.depth_write as u32),15=>Ok(s.alpha_test as u32),
+            7=>Ok(s.depth as u32),9=>Ok(self.shade_mode),14=>Ok(s.depth_write as u32),15=>Ok(s.alpha_test as u32),
             17=>filter(s.mag_filter),18=>filter(s.min_filter),19=>blend(s.src_blend),20=>blend(s.dst_blend),
             22=>match s.cull { 0=>Ok(1),0x0405=>Ok(2),0x0404=>Ok(3),_=>Err("invalid internal cull".into()) },
             23=>Ok((s.depth_func-0x0200+1) as u32),24=>Ok(s.alpha_ref as u32),25=>Ok(s.alpha_func as u32),
@@ -239,6 +241,7 @@ impl DevicePrototype {
             || draw.vertices.iter().any(|v| !v.rhw.is_finite() || v.rhw <= 0.0 || !v.rhw.recip().is_finite()
                 || v.position.iter().chain(v.uv.iter()).any(|x| !x.is_finite()))
         { return Err("invalid scene geometry".into()); }
+        let draw = if self.shade_mode == 1 { flat_shaded(draw)? } else { draw };
         let mut bytes = draw.vertices.len() * TL_VERTEX_SIZE + draw.indices.as_ref().map_or(0, |v| v.len()*2);
         let mut draw_state = self.state;
         draw_state.color_key = 0;
@@ -2316,4 +2319,39 @@ fn retail_background_abi_and_disabled_specular() {
     assert!(device.set_render_state(29,0).is_ok());
     assert_eq!(device.get_render_state(29).unwrap(),0);
     assert!(device.set_render_state(29,1).is_err());
+}
+
+fn flat_shaded(draw: TriangleDraw) -> Result<TriangleDraw,String> {
+    let count=draw.indices.as_ref().map_or(draw.vertices.len(),Vec::len);
+    let triangles=match draw.topology { TriangleTopology::List=>count/3,_=>count.saturating_sub(2) };
+    if triangles*3>MAX_VERTICES as usize { return Err("flat shaded draw exceeds vertex limit".into()); }
+    let vertex=|i:usize| &draw.vertices[draw.indices.as_ref().map_or(i,|v|usize::from(v[i]))];
+    let mut vertices=Vec::with_capacity(triangles*3);
+    for i in 0..triangles {
+        let ids=match draw.topology {
+            TriangleTopology::List=>[i*3,i*3+1,i*3+2],
+            TriangleTopology::Strip if i%2==1=>[i+1,i,i+2],
+            TriangleTopology::Strip=>[i,i+1,i+2],
+            TriangleTopology::Fan=>[0,i+1,i+2],
+        };
+        let first=vertex(match draw.topology { TriangleTopology::Strip=>i,_=>ids[0] });
+        for j in ids {
+            let v=vertex(j);
+            vertices.push(TlVertex { position:v.position,rhw:v.rhw,diffuse:first.diffuse,specular:first.specular,uv:v.uv });
+        }
+    }
+    Ok(TriangleDraw { topology:TriangleTopology::List,vertices,indices:None })
+}
+
+#[test]
+fn flat_shade_preserves_geometry_and_uses_first_color() {
+    let mut d=DevicePrototype::default();
+    assert_eq!(d.get_render_state(9).unwrap(),2);
+    d.set_render_state(9,1).unwrap();
+    assert_eq!(d.get_render_state(9).unwrap(),1);
+    assert!(d.set_render_state(9,3).is_err());
+    let draw=TriangleDraw { topology:TriangleTopology::Strip,indices:None,vertices:(0..4).map(|i|TlVertex {position:[i as f32,0.,0.],rhw:1.,diffuse:i,specular:0,uv:[0.,0.]}).collect() };
+    let flat=flat_shaded(draw).unwrap();
+    assert_eq!(flat.vertices.iter().map(|v|v.diffuse).collect::<Vec<_>>(),vec![0,0,0,1,1,1]);
+    assert_eq!(flat.vertices.iter().map(|v|v.position[0] as u32).collect::<Vec<_>>(),vec![0,1,2,2,1,3]);
 }
