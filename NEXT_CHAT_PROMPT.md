@@ -2700,3 +2700,12 @@ only x=173–353 and kept both nearer residents. Equal-depth, crossing
 depth, split and replacement cases matched native, as did the final
 flat pixel writer. No discrepancy was confirmed. No runtime change
 or gameplay replay was made. The pale band remains unresolved.
+
+## Tank descent and ground contact after 0661a4c
+
+DeepSeek's saved trace confirms a stationary tank descends from
+Y=3.275 to −2.975 and the chase camera follows four units above it.
+The tank crosses the local Y≈0 rendered water level. All 77 sampled
+collision record counts are zero. The expected collision surface
+and why the query yields no records remain unverified, so no
+runtime fix or new replay was made. The pale band remains visible.

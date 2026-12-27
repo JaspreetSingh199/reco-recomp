@@ -1677,3 +1677,24 @@ Local fixture and test log are under `/tmp/recoil-span-diff`.
 The temporary test was removed after it passed. No runtime correction
 or gameplay replay was made. This comparison covers the sampled
 span stage. The pale band remains unresolved.
+
+## Tank descent and ground contact after 0661a4c
+
+Reused DeepSeek's opt-in trace at `/tmp/opencode/cam-probe5/03-probe.log`.
+The player remains at X=2222.1, Z=1294.2 for 11 updates. At
+`0x0042c079` its Y decreases by 0.625 each update, from 3.275 to
+−2.975, with vertical velocity −5 and dt=0.125. Ten camera samples
+at `0x00479ce0` match tank Y + 4. Mission 1 archive node `g15`
+(model 517, material 208) has bounds covering that X/Z at Y≈0,
+consistent with descent below the rendered water plane. This does
+not establish the expected solid collision height.
+
+The routine called at `0x0042c084` returns 1, but the post-call
+trace records zero candidate counts in all 77 sampled contact slots.
+The selected normals seen by the response at `0x0042c420` are zero.
+The saved trace asserts the descent and the missing contacts but
+does not identify a wrongly rejected collision triangle or an
+emulation discrepancy. No runtime change, new regression test or
+gameplay replay was made. The saved frame retains the pale band at
+(319,175), RGB (173,195,165). Existing DeepSeek code and evidence
+were preserved.
