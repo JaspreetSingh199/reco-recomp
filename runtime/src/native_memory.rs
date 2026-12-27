@@ -591,6 +591,13 @@ mod teb {
             }
             Ok(Self{base,entry:desc.entry})
         }
+        pub(crate) fn attach_peb(&self,memory:&mut live::LiveMemory,image_base:u32)->Result<u32,String>{
+            if image_base==0{return Err("invalid process image base".into());}
+            let peb=memory.allocate_aligned(4096,4096)?;
+            memory.write_u32(peb+8,image_base)?;
+            memory.write_u32(self.base+0x30,peb)?;
+            Ok(peb)
+        }
         pub(crate) fn selector(&self)->u16{((self.entry<<3)|3) as u16}
     }
     impl Drop for Teb {
@@ -625,4 +632,40 @@ mod teb {
         drop(teb);
         memory.free(base).unwrap();
     }
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_teb_peb_bridge(){
+    let mut d=NativeDispatch::new(crate::dispatch::GuestCallRegistry::new());
+    let stack=d.memory.allocate(1024*1024).unwrap();
+    let teb=teb::Teb::new(&mut d.memory,stack,1024*1024).unwrap();
+    let base=0x00900000u32;
+    let peb=teb.attach_peb(&mut d.memory,base).unwrap();
+    // mov eax,fs:[30h]; mov eax,[eax+8]; ret
+    let mut image=vec![0;4096];
+    image[..10].copy_from_slice(&[0x64,0xa1,0x30,0,0,0,0x8b,0x40,8,0xc3]);
+    d.memory.map_image(base,&image,&[5]).unwrap();
+    let selector=teb.selector() as u32;
+    let result:u32;
+    // Trusted leaf code only: no host calls while FS is changed.
+    unsafe{std::arch::asm!(
+        "push fs",
+        "push ebx",
+        "mov ebx, esp",
+        "mov fs, {sel:x}",
+        "mov esp, edx",
+        "call eax",
+        "mov esp, ebx",
+        "pop ebx",
+        "pop fs",
+        sel=in(reg) selector,
+        inlateout("eax") base=>result,
+        inlateout("edx") (stack+1024*1024)=>_,
+        lateout("ecx") _,
+        clobber_abi("C"),
+    );}
+    assert_eq!(result,base);
+    assert_eq!(d.memory.read_u32(teb.base+0x30).unwrap(),peb);
+    drop(teb);
 }
