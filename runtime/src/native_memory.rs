@@ -200,11 +200,7 @@ fn native_memory_thunk_provider_roundtrip() {
     let address=memory.allocate(4).unwrap();
     memory.write_u32(address,41).unwrap();
     CTX.with(|c|*c.borrow_mut()=Some(Context{registry,crt:CrtState::default(),memory}));
-    let mut code=vec![0x55,0x89,0xe5,0x83,0xe4,0xf0,0x83,0xec,0x04,0x51,0x8d,0x45,0x04,0x50,0x68];
-    code.extend_from_slice(&1u32.to_le_bytes());
-    code.push(0xb8);
-    code.extend_from_slice(&(dispatch as *const () as u32).to_le_bytes());
-    code.extend_from_slice(&[0xff,0xd0,0xc9,0xc2,4,0]);
+    let code=emit_provider_thunk(1,dispatch as *const () as u32,CallingConvention::Stdcall{argument_count:1}).unwrap();
     unsafe {
         let p=mmap(std::ptr::null_mut(),4096,3,0x22,-1,0);
         assert_ne!(p as usize,usize::MAX);
@@ -216,4 +212,31 @@ fn native_memory_thunk_provider_roundtrip() {
         assert_eq!(munmap(p,4096),0);
     }
     CTX.with(|c|*c.borrow_mut()=None);
+}
+
+#[cfg(all(target_os="linux",target_arch="x86"))]
+pub(crate) fn emit_provider_thunk(id:u32, dispatcher:u32, convention:crate::dispatch::CallingConvention)->Result<Vec<u8>,String>{
+    if dispatcher==0{return Err("null native dispatcher".into());}
+    let bytes=convention.argument_count().checked_mul(4).ok_or("argument size overflow")?;
+    let pop=u16::try_from(bytes).map_err(|_|"native argument frame too large")?;
+    let mut code=vec![0x55,0x89,0xe5,0x83,0xe4,0xf0,0x83,0xec,0x04,0x51,0x8d,0x45,0x04,0x50,0x68];
+    code.extend_from_slice(&id.to_le_bytes());
+    code.push(0xb8);
+    code.extend_from_slice(&dispatcher.to_le_bytes());
+    code.extend_from_slice(&[0xff,0xd0,0xc9]);
+    if convention.callee_pops_arguments() && pop!=0 {
+        code.push(0xc2);code.extend_from_slice(&pop.to_le_bytes());
+    }else{code.push(0xc3);}
+    Ok(code)
+}
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_thunk_metadata(){
+    use crate::dispatch::CallingConvention::*;
+    let a=emit_provider_thunk(7,0x12345678,Stdcall{argument_count:3}).unwrap();
+    assert_eq!(&a[a.len()-3..],&[0xc2,12,0]);
+    let b=emit_provider_thunk(8,0x12345678,Cdecl{argument_count:3}).unwrap();
+    assert_eq!(b.last(),Some(&0xc3));
+    assert!(emit_provider_thunk(0,0,Cdecl{argument_count:0}).is_err());
+    assert!(emit_provider_thunk(1,1,Stdcall{argument_count:16384}).is_err());
 }
