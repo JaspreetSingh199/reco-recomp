@@ -530,6 +530,7 @@ impl ObjectRegistry {
 // ABI facts cross-checked against Wine include/d3d.h (2026-12-27).
 // https://github.com/wine-mirror/wine/blob/master/include/d3d.h
 // Counts include the implicit this pointer and use 32-bit stack slots.
+pub const IID_HAL_DEVICE: [u8;16] = [0xe0,0x3d,0xe6,0x84,0xaa,0x46,0xcf,0x11,0x81,0x6f,0,0,0xc0,0x20,0x15,0x6e];
 pub const IID_UNKNOWN: [u8;16] = [0,0,0,0,0,0,0,0,0xc0,0,0,0,0,0,0,0x46];
 pub const IID_D3D2: [u8;16] = [0xc1,0x1e,0xae,0x6a,0x2a,0x66,0xd0,0x11,0x88,0x9d,0,0xaa,0,0xbb,0xb7,0x6a];
 const fn related_iid(first: u8) -> [u8;16] {
@@ -733,7 +734,22 @@ impl GuestAdapter {
     /// logical call reports an error after changing registry state.
     pub fn invoke_live(&mut self,io:&mut dyn GuestIo,crt:&mut CrtState,address:u32,args:&[u32])->Result<u32,String> {
         self.reconcile_surface_pins(crt,io)?;
-        let result=self.invoke(io,crt,address,args);
+        let result=(|| {
+            if self.decode_provider(address).map(|(kind,slot,_)|(kind,slot)) == Some((ObjectKind::Direct3D,8)) && args.len()==4 {
+                if args[1]==0 || args[3]==0 { return Ok(0x80004003); }
+                io.write_u32(args[3],0)?;
+                if io.read_bytes(args[1],16)?.as_slice()!=IID_HAL_DEVICE.as_slice() { return Ok(0x80070057); }
+                let target=crate::dispatch::ddraw_surface_base(crt,args[2]).ok_or("unknown render target")?;
+                let root=self.resolve(args[0],ObjectKind::Direct3D)?;
+                let id=self.registry.create_device(crt,root,target)?;
+                if let Err(e)=self.reconcile_surface_pins(crt,io) {
+                    self.registry.release(id)?;
+                    return Err(e);
+                }
+                return self.output_new(io,id,args[3]);
+            }
+            self.invoke(io,crt,address,args)
+        })();
         let sync=self.reconcile_surface_pins(crt,io);
         match (result,sync) {
             (Ok(value),Ok(()))=>Ok(value),
