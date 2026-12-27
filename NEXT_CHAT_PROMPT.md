@@ -2993,3 +2993,8 @@ ea69877 and de44f847 extend state 21 and the matching Rust/C GPU ABI and shader 
 ## Hardware launcher and publication checkpoint
 
 6f150e0 adds opt-in --hardware to play_recoil.fish, separate build cache and explicit feature/env activation; software remains default. e00fbb8 adds null output checks, stale cache retirement and texture handle rollback on failed guest publication. Existing EndScene RGB565 transfer is the presentation bridge; retail presentation not validated and persistent target/partial clear limitations remain. No new tests in this batch; expected 705, last verified 701 at 5d14566. All later changes need consolidated build/test and retail replay. User-supplied legitimate installation required; no retail assets or binaries bundled.
+
+
+## Retail texture loading checkpoint
+
+User confirmed hardware launcher builds and reaches Texture2 Load/GetHandle/Release successfully in windowed and fullscreen. Next blocker at 0x004a8388: DDBLT_DEPTHFILL 0x02000000. 14f8a49 implements synchronous packed depth fill, validates ZBUFFER caps and DDBLTFX size, reads fill union at offset 80. Not yet compiled/tested; GPU depth remains independent of guest depth surface, so nondefault depth synchronization remains pending. Software launcher also built; gameplay not confirmed by log. No consolidated test count supplied.
