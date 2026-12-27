@@ -3008,3 +3008,8 @@ User screenshot and log at c60daf3 confirm hardware launcher compiled, depth fil
 ## Mission loading texture checkpoint
 
 9fc47b3 compiled and passed menu transition; loading fails at 0x004aa4b7 Texture2 Load unsupported packed layout. 94df58b generalizes contiguous disjoint 16-bit RGB(A) masks, same-size conversion, GPU snapshot decoding and diagnostics; adds conversion regression test. Actual rejected format unknown until replay. Resizing, indexed formats and keyed alpha remain unsupported. Blue menu background persists. No compile/test of new patch yet.
+
+
+## Campaign draw submission checkpoint
+
+fc77190 built and reached campaign 1 briefing (Island Storm); screenshot shows blue background and incomplete briefing text. Texture load passed. Triangle fan submission succeeds, point list at 0x004acc98 fails. 2d44d22 and 600a9b8 implement TL point/list/strip line primitives, count validation, flat line expansion, GL mapping and one-pixel point size; point regression added. Uncompiled. EndScene/present and gameplay not yet proven. Blue background remains unresolved.
