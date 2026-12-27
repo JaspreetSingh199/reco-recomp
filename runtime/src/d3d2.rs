@@ -271,3 +271,125 @@ mod tests {
         assert!(surface_bgra(&io, &crt, 1).is_err());
     }
 }
+
+#[cfg(feature = "d3d2-gpu-test")]
+mod gpu_test {
+    use super::{TriangleDraw, TriangleTopology};
+    use std::ffi::{c_char, CStr};
+
+    #[repr(C)]
+    struct Vertex {
+        x: f32,
+        y: f32,
+        z: f32,
+        rhw: f32,
+        color: [u8; 4],
+    }
+
+    extern "C" {
+        fn recoil_d3d2_draw(
+            vertices: *const Vertex,
+            count: usize,
+            indices: *const u16,
+            index_count: usize,
+            topology: i32,
+            width: i32,
+            height: i32,
+            rgba: *mut u8,
+            error: *mut c_char,
+            error_size: usize,
+        ) -> i32;
+    }
+
+    // This temporary offscreen path validates vertex and index transport. It
+    // creates no guest device and intentionally implements no render states.
+    pub fn draw(draw: &TriangleDraw, width: u32, height: u32) -> Result<(Vec<u8>, String), String> {
+        if width == 0 || height == 0 || width > 4096 || height > 4096 {
+            return Err("invalid test target dimensions".into());
+        }
+        let mut vertices = Vec::with_capacity(draw.vertices.len());
+        for vertex in &draw.vertices {
+            if !vertex.rhw.is_finite()
+                || vertex.rhw <= 0.0
+                || vertex.position.iter().any(|x| !x.is_finite())
+            {
+                return Err("invalid transformed vertex".into());
+            }
+            let color = vertex.diffuse;
+            vertices.push(Vertex {
+                x: vertex.position[0],
+                y: vertex.position[1],
+                z: vertex.position[2],
+                rhw: vertex.rhw,
+                color: [
+                    (color >> 16) as u8,
+                    (color >> 8) as u8,
+                    color as u8,
+                    (color >> 24) as u8,
+                ],
+            });
+        }
+        if draw
+            .indices
+            .as_ref()
+            .is_some_and(|indices| indices.iter().any(|&i| usize::from(i) >= vertices.len()))
+        {
+            return Err("index exceeds vertex count".into());
+        }
+        let (indices, count) = draw
+            .indices
+            .as_ref()
+            .map_or((std::ptr::null(), 0), |v| (v.as_ptr(), v.len()));
+        let topology = match draw.topology {
+            TriangleTopology::List => 4,
+            TriangleTopology::Strip => 5,
+            TriangleTopology::Fan => 6,
+        };
+        let mut pixels = vec![0; width as usize * height as usize * 4];
+        let mut error = [0i8; 256];
+        let result = unsafe {
+            recoil_d3d2_draw(
+                vertices.as_ptr(),
+                vertices.len(),
+                indices,
+                count,
+                topology,
+                width as i32,
+                height as i32,
+                pixels.as_mut_ptr(),
+                error.as_mut_ptr(),
+                error.len(),
+            )
+        };
+        let message = unsafe { CStr::from_ptr(error.as_ptr()) }
+            .to_string_lossy()
+            .into_owned();
+        if result == 0 {
+            return Err(message);
+        }
+        Ok((pixels, message))
+    }
+
+    #[test]
+    fn synthetic_indexed_triangle_renders_and_reads_back() {
+        use super::{TlVertex, TriangleDraw, TriangleTopology};
+        let vertex = |x, y| TlVertex {
+            position: [x, y, 0.5],
+            rhw: 1.0,
+            diffuse: 0xffff0000,
+            specular: 0,
+            uv: [0.0, 0.0],
+        };
+        let triangle = TriangleDraw {
+            topology: TriangleTopology::List,
+            vertices: vec![vertex(8.0, 8.0), vertex(56.0, 8.0), vertex(32.0, 56.0)],
+            indices: Some(vec![0, 1, 2]),
+        };
+        let (pixels, renderer) =
+            draw(&triangle, 64, 64).expect("offscreen EGL/GLES rendering failed");
+        let pixel = |x: usize, y: usize| &pixels[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4];
+        assert_eq!(pixel(32, 32), &[255, 0, 0, 255]);
+        assert_eq!(pixel(1, 1), &[0, 0, 0, 255]);
+        eprintln!("Offscreen GL renderer: {renderer}");
+    }
+}

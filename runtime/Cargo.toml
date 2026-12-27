@@ -10,6 +10,7 @@ default = []
 discovery-dispatch = []
 interactive = ["discovery-dispatch"]
 d3d2-prototype = ["discovery-dispatch"]
+d3d2-gpu-test = ["d3d2-prototype"]
 
 [dependencies]
 iced-x86 = "1.17.0"

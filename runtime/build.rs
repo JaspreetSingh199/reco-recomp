@@ -2,11 +2,19 @@ use std::{env, path::PathBuf, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-changed=src/window.c");
-    if env::var_os("CARGO_FEATURE_INTERACTIVE").is_none() {
-        return;
+    println!("cargo:rerun-if-changed=src/d3d2_gpu.c");
+    if env::var_os("CARGO_FEATURE_D3D2_GPU_TEST").is_some() {
+        build_library("d3d2_gpu", "src/d3d2_gpu.c", &["egl", "glesv2"]);
     }
+    if env::var_os("CARGO_FEATURE_INTERACTIVE").is_some() {
+        build_library("window", "src/window.c", &["sdl2"]);
+    }
+}
+
+fn build_library(name: &str, source: &str, packages: &[&str]) {
     let config = Command::new("pkg-config")
-        .args(["--cflags", "--libs", "sdl2"])
+        .args(["--cflags", "--libs"])
+        .args(packages)
         .output()
         .expect("interactive builds require pkg-config and SDL2 development files");
     assert!(
@@ -15,8 +23,8 @@ fn main() {
         String::from_utf8_lossy(&config.stderr)
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let object = out.join("window.o");
-    let archive = out.join("librecoil_window.a");
+    let object = out.join(format!("{name}.o"));
+    let archive = out.join(format!("librecoil_{name}.a"));
     let flags = String::from_utf8(config.stdout).unwrap();
     assert!(
         Command::new(env::var_os("CC").unwrap_or_else(|| "cc".into()))
@@ -25,7 +33,7 @@ fn main() {
                     .split_whitespace()
                     .filter(|arg| !arg.starts_with("-l") && !arg.starts_with("-L"))
             )
-            .args(["-O2", "-c", "src/window.c", "-o"])
+            .args(["-O2", "-c", source, "-o"])
             .arg(&object)
             .status()
             .expect("interactive builds require a C compiler")
@@ -41,7 +49,7 @@ fn main() {
             .success()
     );
     println!("cargo:rustc-link-search=native={}", out.display());
-    println!("cargo:rustc-link-lib=static=recoil_window");
+    println!("cargo:rustc-link-lib=static=recoil_{name}");
     for flag in flags.split_whitespace() {
         if let Some(path) = flag.strip_prefix("-L") {
             println!("cargo:rustc-link-search=native={path}");

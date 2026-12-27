@@ -2786,3 +2786,12 @@ It does not register Direct3D COM objects or report hardware devices.
 Synthetic marshalling and RGB565 tests passed. GPU drawing, device
 enumeration, surface synchronization and Mission 1 hardware validation
 remain outstanding. See the final shadow handoff for the chosen route.
+
+## Offscreen GPU proof after 1d10bfe
+
+The opt-in `d3d2-gpu-test` feature submits a synthetic indexed triangle
+from owned TL vertex buffers to an offscreen EGL/GLES2 target and reads
+pixels back. Host testing used AMD Radeon hardware and passed; sandbox
+Mesa llvmpipe also passed. This is a validation path, not a Direct3D
+backend. COM, GPU render states, textures, synchronization and Vulkan
+integration remain open. Hardware enumeration is still disabled.

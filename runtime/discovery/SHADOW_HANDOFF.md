@@ -1961,3 +1961,28 @@ render targets and explicit synchronization to DirectDraw surfaces. Add
 only verified Direct3D2/Device2 COM methods and enumeration once the draw,
 texture formats, render state, depth and HUD composition pass fixtures.
 Compare actual retail calls and frame output before exposing hardware mode.
+
+## Offscreen GPU proof after 1d10bfe
+
+Added the opt-in `d3d2-gpu-test` feature. It converts the prototype's
+owned transformed vertices and optional 16-bit indices into an offscreen
+EGL/GLES2 draw, then reads the RGBA pbuffer. The shader transforms screen
+coordinates and RHW to clip coordinates and sends the diffuse color.
+A targeted indexed synthetic triangle test checks a red interior pixel
+and a black exterior pixel. Invalid dimensions, vertices and indices
+are rejected before the native call. This is deliberately isolated from
+COM, DirectDraw surfaces, the launcher and device enumeration.
+
+The unprivileged sandbox used `llvmpipe`. A host desktop run with access
+to `/dev/dri` used `AMD Radeon Graphics (radeonsi, renoir)` and passed
+pixel readback on the GPU. All 62 targeted prototype, DirectDraw, x87
+and live-input tests passed. The combined interactive/prototype/GPU-test
+release build succeeded. No gameplay replay was run.
+
+This short proof uses system EGL/GLES2 instead of the intended native
+Vulkan or D7VK/DXVK backend. It does not implement textures, depth,
+render states, blending, surface synchronization or guest COM calls.
+Those and a production backend remain required before advertising
+hardware support. D7VK reuse remains subject to the previous native
+DirectDraw proxy and build blockers. Local test logs are
+`/tmp/recoil-d3d2-gpu-host.log` and `/tmp/recoil-d3d2-gpu-all.log`.

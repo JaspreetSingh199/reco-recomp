@@ -1,0 +1,82 @@
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES2/gl2.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+struct gpu_vertex { float x, y, z, rhw; uint8_t r, g, b, a; };
+
+static GLuint shader(GLenum type, const char *source) {
+    GLuint result = glCreateShader(type);
+    GLint success = 0;
+    glShaderSource(result, 1, &source, NULL);
+    glCompileShader(result);
+    glGetShaderiv(result, GL_COMPILE_STATUS, &success);
+    if (!success) { glDeleteShader(result); return 0; }
+    return result;
+}
+
+/* Offscreen validation only. No guest capabilities or COM methods use this. */
+int recoil_d3d2_draw(const struct gpu_vertex *vertices, size_t count,
+                     const uint16_t *indices, size_t index_count, int topology,
+                     int width, int height, uint8_t *rgba, char *error, size_t error_size) {
+    EGLDisplay display = EGL_NO_DISPLAY;
+    EGLContext context = EGL_NO_CONTEXT;
+    EGLSurface surface = EGL_NO_SURFACE;
+    GLuint vertex_shader = 0, fragment_shader = 0, program = 0;
+    int ok = 0;
+    EGLint n = 0;
+    const EGLint config_attrs[] = {EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,
+        EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_NONE};
+    const EGLint surface_attrs[] = {EGL_WIDTH,width,EGL_HEIGHT,height,EGL_NONE};
+    const EGLint context_attrs[] = {EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE};
+    EGLConfig config;
+    PFNEGLGETPLATFORMDISPLAYEXTPROC platform = (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
+    if (!platform) { snprintf(error,error_size,"EGL surfaceless platform unavailable"); goto done; }
+    display = platform(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
+    if (display == EGL_NO_DISPLAY || !eglInitialize(display, NULL, NULL) ||
+        !eglBindAPI(EGL_OPENGL_ES_API) || !eglChooseConfig(display,config_attrs,&config,1,&n) || n != 1) {
+        snprintf(error,error_size,"EGL initialization failed (%#x)",eglGetError()); goto done;
+    }
+    surface = eglCreatePbufferSurface(display,config,surface_attrs);
+    context = eglCreateContext(display,config,EGL_NO_CONTEXT,context_attrs);
+    if (surface == EGL_NO_SURFACE || context == EGL_NO_CONTEXT || !eglMakeCurrent(display,surface,surface,context)) {
+        snprintf(error,error_size,"EGL context creation failed (%#x)",eglGetError()); goto done;
+    }
+    const char *vs = "attribute vec4 p; attribute vec4 color; varying vec4 c; uniform vec2 size;"
+                     "void main(){ float w=1.0/p.w; gl_Position=vec4((p.x*2.0/size.x-1.0)*w,"
+                     "(1.0-p.y*2.0/size.y)*w,(p.z*2.0-1.0)*w,w); c=color; }";
+    const char *fs = "precision mediump float; varying vec4 c; void main(){ gl_FragColor=c; }";
+    vertex_shader=shader(GL_VERTEX_SHADER,vs); fragment_shader=shader(GL_FRAGMENT_SHADER,fs);
+    if (!vertex_shader || !fragment_shader) { snprintf(error,error_size,"shader compilation failed"); goto done; }
+    program=glCreateProgram(); glAttachShader(program,vertex_shader); glAttachShader(program,fragment_shader);
+    glBindAttribLocation(program,0,"p"); glBindAttribLocation(program,1,"color"); glLinkProgram(program);
+    GLint linked=0; glGetProgramiv(program,GL_LINK_STATUS,&linked);
+    if (!linked) { snprintf(error,error_size,"shader linking failed"); goto done; }
+    glUseProgram(program); glUniform2f(glGetUniformLocation(program,"size"),(float)width,(float)height);
+    glViewport(0,0,width,height); glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
+    glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT);
+    glVertexAttribPointer(0,4,GL_FLOAT,GL_FALSE,sizeof(*vertices),vertices);
+    glVertexAttribPointer(1,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(*vertices),(const char *)vertices+offsetof(struct gpu_vertex,r));
+    glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
+    if (indices) glDrawElements((GLenum)topology,(GLsizei)index_count,GL_UNSIGNED_SHORT,indices);
+    else glDrawArrays((GLenum)topology,0,(GLsizei)count);
+    glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
+    GLenum gl_error=glGetError();
+    if (gl_error != GL_NO_ERROR) { snprintf(error,error_size,"OpenGL draw/readback failed (%#x)",gl_error); goto done; }
+    snprintf(error,error_size,"%s",glGetString(GL_RENDERER));
+    ok = 1;
+done:
+    if (context != EGL_NO_CONTEXT) {
+        if (program) glDeleteProgram(program);
+        if (vertex_shader) glDeleteShader(vertex_shader);
+        if (fragment_shader) glDeleteShader(fragment_shader);
+        eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
+        eglDestroyContext(display,context);
+    }
+    if (surface != EGL_NO_SURFACE) eglDestroySurface(display,surface);
+    if (display != EGL_NO_DISPLAY) eglTerminate(display);
+    return ok;
+}
