@@ -361,6 +361,35 @@ fn native_memory_thunk_metadata(){
 }
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
+const NATIVE_GAME_APIS:&[(&str,&str,usize)]=&[
+    ("kernel32.dll","CreateEventA",4),
+    ("kernel32.dll","SetEvent",1),
+    ("kernel32.dll","ResetEvent",1),
+    ("kernel32.dll","WaitForSingleObject",2),
+    ("kernel32.dll","WaitForMultipleObjects",4),
+    ("kernel32.dll","CompareFileTime",2),
+    ("kernel32.dll","GetSystemDefaultLangID",0),
+    ("advapi32.dll","RegCreateKeyExA",9),
+    ("advapi32.dll","RegQueryValueExA",6),
+    ("advapi32.dll","RegSetValueExA",6),
+];
+
+#[cfg(all(target_os="linux",target_arch="x86"))]
+pub(crate) fn register_native_game_providers(registry:&mut crate::dispatch::GuestCallRegistry)->Result<(),String>{
+    use crate::dispatch::*;
+    for (index,(dll,name,count)) in NATIVE_GAME_APIS.iter().enumerate(){
+        let identity=ImportIdentity::new(dll,crate::compat::ImportSymbol::Name((*name).into()));
+        if registry.registration(&identity).is_some(){return Err(format!("native game provider already registered: {name}"));}
+        registry.register_internal(identity,ProviderRegistration{
+            address:GuestFunctionAddress(0x7ffe_0f40+index as u32*4),
+            convention:CallingConvention::Stdcall{argument_count:*count},
+            implementation:InternalProvider::NativeGuest,
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(all(target_os="linux",target_arch="x86"))]
 enum NativeBoundaryResult {
     Value(u32),
     Calls(Vec<crate::dispatch::GuestCall>,Option<u32>),
@@ -382,6 +411,9 @@ pub(crate) struct NativeDispatch {
     provider_modules:BTreeMap<u32,String>,
     provider_exports:BTreeMap<crate::dispatch::ImportIdentity,u32>,
     next_dynamic_id:u32,
+    registry_keys:BTreeMap<(u32,String),BTreeMap<String,(u32,Vec<u8>)>>,
+    registry_handles:BTreeMap<u32,(u32,String)>,
+    events:BTreeMap<u32,(bool,bool)>,
     #[cfg(feature="interactive")]
     window:Option<crate::live::Window>,
     #[cfg(feature="interactive")]
@@ -392,6 +424,7 @@ impl NativeDispatch {
     pub(crate) fn new(registry:crate::dispatch::GuestCallRegistry)->Self{
         Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None,critical_sections:BTreeMap::new(),command_lines:[0;2],global_blocks:BTreeMap::new(),local_blocks:BTreeMap::new(),
             provider_modules:BTreeMap::new(),provider_exports:BTreeMap::new(),next_dynamic_id:0x4000_0000,
+            registry_keys:BTreeMap::new(),registry_handles:BTreeMap::new(),events:BTreeMap::new(),
             #[cfg(feature="interactive")] window:None,
             #[cfg(feature="interactive")] next_window_pump:std::time::Instant::now(),
         }
@@ -500,7 +533,7 @@ impl NativeDispatch {
     // Runtime-owned modules expose only explicitly approved function thunks.
     // Their handles are opaque tokens, not fabricated PE image headers.
     pub(crate) fn register_provider_modules(&mut self)->Result<(),String>{
-        for name in ["kernel32.dll","user32.dll","gdi32.dll","ddraw.dll","dinput.dll","winmm.dll","dsound.dll","ole32.dll"]{
+        for name in ["kernel32.dll","user32.dll","gdi32.dll","ddraw.dll","dinput.dll","winmm.dll","dsound.dll","ole32.dll","advapi32.dll","avifil32.dll","msvfw32.dll","msvcp50.dll"]{
             if self.crt.modules.contains_key(name){continue;}
             let token=self.memory.allocate(1)?;
             self.provider_modules.insert(token,name.to_owned());
@@ -549,6 +582,10 @@ impl NativeDispatch {
         if main{self.crt.main_module_base=base;}
     }
     pub(crate) fn approved(&self,identity:&crate::dispatch::ImportIdentity)->bool{
+        if self.registry.registration(identity).is_some_and(|r|r.implementation==crate::dispatch::InternalProvider::NativeGuest){
+            return NATIVE_GAME_APIS.iter().any(|(dll,name,_)|identity.module==*dll &&
+                matches!(&identity.symbol,crate::compat::ImportSymbol::Name(symbol) if symbol==name));
+        }
         #[cfg(feature="d3d2-prototype")]
         if self.registry.registration(identity).is_some_and(|r|matches!(r.implementation,crate::dispatch::InternalProvider::D3d2Method)){
             return true;
@@ -764,6 +801,23 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelSetThreadPriority
             | crate::dispatch::InternalProvider::KernelGlobalMemoryStatus
             | crate::dispatch::InternalProvider::KernelCreateDirectoryA
+            | crate::dispatch::InternalProvider::AdvapiRegOpenKeyExA
+            | crate::dispatch::InternalProvider::AdvapiRegCloseKey
+            | crate::dispatch::InternalProvider::AdvapiGetUserNameA
+            | crate::dispatch::InternalProvider::CppLockitCtor
+            | crate::dispatch::InternalProvider::CppLockitDtor
+            | crate::dispatch::InternalProvider::AvifilAviFileInit
+            | crate::dispatch::InternalProvider::AvifilAviFileExit
+            | crate::dispatch::InternalProvider::AvifilAviStreamOpenFromFileA
+            | crate::dispatch::InternalProvider::AvifilAviStreamRelease
+            | crate::dispatch::InternalProvider::AvifilAviStreamInfoA
+            | crate::dispatch::InternalProvider::AvifilAviStreamLength
+            | crate::dispatch::InternalProvider::AvifilAviStreamReadFormat
+            | crate::dispatch::InternalProvider::AvifilAviStreamRead
+            | crate::dispatch::InternalProvider::MsvfwICDecompress
+            | crate::dispatch::InternalProvider::MsvfwICLocate
+            | crate::dispatch::InternalProvider::MsvfwICSendMessage
+            | crate::dispatch::InternalProvider::MsvfwICClose
             | crate::dispatch::InternalProvider::DdrawCreate
             | crate::dispatch::InternalProvider::DdrawEnumerateA
             | crate::dispatch::InternalProvider::DdrawMethod(_)
@@ -875,6 +929,123 @@ impl NativeDispatch {
         }
         Ok(record)
     }
+    fn next_object_handle(&mut self)->Result<u32,String>{
+        let handle=self.crt.next_object_handle;
+        self.crt.next_object_handle=handle.checked_add(4).ok_or("native object handle exhaustion")?;
+        Ok(handle)
+    }
+    fn registry_key(&self,handle:u32)->Option<(u32,String)>{
+        if matches!(handle,0x80000000..=0x80000003){Some((handle,String::new()))}
+        else{self.registry_handles.get(&handle).cloned()}
+    }
+    fn native_registry(&mut self,name:&str,args:&[u32])->Result<u32,String>{
+        match name{
+            "RegCloseKey"=>{
+                if self.registry_handles.remove(&args[0]).is_some() || matches!(args[0],0x80000000..=0x80000003){Ok(0)}else{Ok(6)}
+            }
+            "RegOpenKeyExA" | "RegCreateKeyExA"=>{
+                let create=name=="RegCreateKeyExA";
+                let output=if create{args[7]}else{args[4]};
+                if output==0{return Ok(87);}
+                self.memory.write_u32(output,0)?;
+                let Some((root,parent))=self.registry_key(args[0])else{return Ok(6);};
+                let child=if args[1]==0{String::new()}else{self.bounded_native_string(args[1])?.to_ascii_lowercase()};
+                let mut path=parent;
+                let full=child.split('\\').filter(|p|!p.is_empty()).fold(path.clone(),|mut p,part|{
+                    if !p.is_empty(){p.push('\\');}p.push_str(part);p
+                });
+                let existed=full.is_empty() || self.registry_keys.contains_key(&(root,full));
+                for component in child.split('\\').filter(|p|!p.is_empty()){
+                    if !path.is_empty(){path.push('\\');}
+                    path.push_str(component);
+                    if create{self.registry_keys.entry((root,path.clone())).or_default();}
+                }
+                let key=(root,path);
+                // Empty root keys always exist.
+                if key.1.is_empty(){self.registry_keys.entry(key.clone()).or_default();}
+                if !self.registry_keys.contains_key(&key){return Ok(2);}
+                let handle=self.next_object_handle()?;
+                self.registry_handles.insert(handle,key);
+                self.memory.write_u32(output,handle)?;
+                if create && args[8]!=0{
+                    self.memory.write_u32(args[8],if existed{2}else{1})?;
+                }
+                Ok(0)
+            }
+            "RegSetValueExA"=>{
+                if args[2]!=0 || args[5]>16*1024*1024{return Ok(87);}
+                let Some(key)=self.registry_key(args[0])else{return Ok(6);};
+                let value=if args[1]==0{String::new()}else{self.bounded_native_string(args[1])?.to_ascii_lowercase()};
+                let bytes=if args[5]==0{vec![]}else if args[4]==0{return Ok(87);}else{self.memory.read_bytes(args[4],args[5] as usize)?};
+                self.registry_keys.entry(key).or_default().insert(value,(args[3],bytes));
+                Ok(0)
+            }
+            "RegQueryValueExA"=>{
+                if args[2]!=0 || args[5]==0{return Ok(87);}
+                let Some(key)=self.registry_key(args[0])else{return Ok(6);};
+                let value=if args[1]==0{String::new()}else{self.bounded_native_string(args[1])?.to_ascii_lowercase()};
+                let Some((kind,bytes))=self.registry_keys.get(&key).and_then(|v|v.get(&value)).cloned()else{return Ok(2);};
+                let capacity=if args[4]==0{0}else{self.memory.read_u32(args[5])?};
+                self.memory.write_u32(args[5],bytes.len() as u32)?;
+                if args[3]!=0{self.memory.write_u32(args[3],kind)?;}
+                if args[4]==0{return Ok(0);}
+                if capacity<bytes.len() as u32{return Ok(234);}
+                self.memory.write_bytes(args[4],&bytes)?;
+                Ok(0)
+            }
+            _=>Err("unknown native registry API".into()),
+        }
+    }
+    fn native_sync(&mut self,name:&str,args:&[u32])->Result<u32,String>{
+        match name{
+            "CreateEventA"=>{
+                // Named cross-process events and security descriptors are not modeled.
+                if args[0]!=0 || args[3]!=0{self.crt.last_error=87;return Ok(0);}
+                let handle=self.next_object_handle()?;
+                self.events.insert(handle,(args[1]!=0,args[2]!=0));
+                Ok(handle)
+            }
+            "SetEvent" | "ResetEvent"=>{
+                if let Some(event)=self.events.get_mut(&args[0]){event.1=name=="SetEvent";Ok(1)}
+                else{self.crt.last_error=6;Ok(0)}
+            }
+            "WaitForSingleObject" | "WaitForMultipleObjects"=>{
+                let (handles,all,ms)=if name=="WaitForSingleObject"{(vec![args[0]],false,args[1])}
+                else{
+                    if args[0]==0 || args[0]>64 || args[1]==0{self.crt.last_error=87;return Ok(u32::MAX);}
+                    let bytes=self.memory.read_bytes(args[1],args[0] as usize*4)?;
+                    (bytes.chunks_exact(4).map(|b|u32::from_le_bytes(b.try_into().unwrap())).collect(),args[2]!=0,args[3])
+                };
+                if handles.iter().any(|h|!self.events.contains_key(h)){
+                    self.crt.last_error=6;return Ok(u32::MAX);
+                }
+                if all && handles.iter().collect::<std::collections::BTreeSet<_>>().len()!=handles.len(){
+                    self.crt.last_error=87;return Ok(u32::MAX);
+                }
+                if all && handles.iter().all(|h|self.events[h].1){
+                    for handle in handles{let event=self.events.get_mut(&handle).unwrap();if !event.0{event.1=false;}}
+                    return Ok(0);
+                }
+                if !all{
+                    if let Some(i)=handles.iter().position(|h|self.events[h].1){
+                        let event=self.events.get_mut(&handles[i]).unwrap();
+                        if !event.0{event.1=false;}
+                        return Ok(i as u32);
+                    }
+                }
+                if ms==u32::MAX{return Err("native infinite event wait requires worker thread scheduling".into());}
+                if ms!=0{std::thread::sleep(std::time::Duration::from_millis(ms.into()));}
+                Ok(258)
+            }
+            "CompareFileTime"=>{
+                let a=u64::from_le_bytes(self.memory.read_bytes(args[0],8)?.try_into().unwrap());
+                let b=u64::from_le_bytes(self.memory.read_bytes(args[1],8)?.try_into().unwrap());
+                Ok(if a<b{u32::MAX}else if a>b{1}else{0})
+            }
+            "GetSystemDefaultLangID"=>Ok(0x0409),
+            _=>Err("unknown native synchronization API".into()),
+        }
+    }
     pub(crate) fn invoke(&mut self,id:u32,stack:u32,ecx:u32)->Result<u32,String>{
         match self.invoke_boundary(id,stack,ecx)?{
             NativeBoundaryResult::Value(value)=>Ok(value),
@@ -911,7 +1082,15 @@ impl NativeDispatch {
         }
         // Bootstrap only: existing virtual-region bookkeeping uses RW backing.
         // Reject unsupported page protections rather than pretending to enforce them.
-        let outcome=if r.implementation==crate::dispatch::InternalProvider::KernelRaiseException {
+        let outcome=if r.implementation==crate::dispatch::InternalProvider::NativeGuest || matches!(r.implementation,
+            crate::dispatch::InternalProvider::AdvapiRegOpenKeyExA | crate::dispatch::InternalProvider::AdvapiRegCloseKey){
+            let crate::compat::ImportSymbol::Name(name)=&identity.symbol else{return Err("native game API requires named import".into());};
+            let value=if identity.module=="advapi32.dll"{self.native_registry(name,&frame.arguments)?}
+                else{self.native_sync(name,&frame.arguments)?};
+            Ok(ProviderReturn::U32(value))
+        }else if r.implementation==crate::dispatch::InternalProvider::KernelCloseHandle && self.events.remove(&frame.arguments[0]).is_some(){
+            Ok(ProviderReturn::U32(1))
+        }else if r.implementation==crate::dispatch::InternalProvider::KernelRaiseException {
             let record=self.exception_record(frame.arguments[0],frame.arguments[1],frame.return_address,frame.arguments[2],frame.arguments[3])?;
             eprintln!("NATIVE_EXCEPTION record={:08x?} esp={:08x} ecx={:08x}",record,stack,ecx);
             if record[0]==0xe06d7363 && record[4]==3 && record[5]==0x19930520{
@@ -2608,4 +2787,62 @@ fn native_memory_provider_module_dynamic_exports_are_callable(){
     assert_eq!(d.crt.last_error,127);
     assert_eq!(call(&mut d,4,&[module]),1);
     assert_eq!(call(&mut d,4,&[0]),0);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_game_registry_and_event_state(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    register_bootstrap_advapi32(&mut registry).unwrap();
+    register_native_game_providers(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    for (i,(dll,name)) in [
+        ("advapi32.dll","RegCreateKeyExA"),("advapi32.dll","RegSetValueExA"),("advapi32.dll","RegQueryValueExA"),
+        ("advapi32.dll","RegCloseKey"),("advapi32.dll","RegOpenKeyExA"),
+        ("kernel32.dll","CreateEventA"),("kernel32.dll","SetEvent"),("kernel32.dll","WaitForSingleObject"),
+        ("kernel32.dll","ResetEvent"),("kernel32.dll","CloseHandle"),("kernel32.dll","WaitForMultipleObjects"),
+    ].into_iter().enumerate(){
+        d.bind(i as u32+1,ImportIdentity::new(dll,ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    let f=d.memory.allocate(48).unwrap();
+    let key=d.memory.allocate(32).unwrap();
+    let value=d.memory.allocate(32).unwrap();
+    let out=d.memory.allocate(32).unwrap();
+    d.memory.write_u32(f,1).unwrap();
+    d.memory.write_bytes(key,b"Software\\Fixture\0").unwrap();
+    d.memory.write_bytes(value,b"Mode\0").unwrap();
+    let call=|d:&mut NativeDispatch,id:u32,args:&[u32]|{
+        for (i,&v) in args.iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
+        d.invoke(id,f,0).unwrap()
+    };
+    assert_eq!(call(&mut d,1,&[0x80000001,key,0,0,0,0,0,out,out+4]),0);
+    assert_eq!(d.memory.read_u32(out+4).unwrap(),1);
+    let h=d.memory.read_u32(out).unwrap();
+    d.memory.write_u32(out+8,42).unwrap();
+    assert_eq!(call(&mut d,2,&[h,value,0,4,out+8,4]),0);
+    d.memory.write_u32(out+12,2).unwrap();
+    assert_eq!(call(&mut d,3,&[h,value,0,out+4,out+16,out+12]),234);
+    assert_eq!(d.memory.read_u32(out+12).unwrap(),4);
+    assert_eq!(call(&mut d,3,&[h,value,0,out+4,out+16,out+12]),0);
+    assert_eq!(d.memory.read_u32(out+16).unwrap(),42);
+    assert_eq!(call(&mut d,4,&[h]),0);
+    assert_eq!(call(&mut d,5,&[0x80000001,key,0,0,out]),0);
+    assert_ne!(d.memory.read_u32(out).unwrap(),h);
+    let auto=call(&mut d,6,&[0,0,0,0]);
+    let manual=call(&mut d,6,&[0,1,1,0]);
+    assert_ne!(auto,0);
+    assert_eq!(call(&mut d,8,&[auto,0]),258);
+    assert_eq!(call(&mut d,7,&[auto]),1);
+    d.memory.write_u32(out,auto).unwrap();
+    d.memory.write_u32(out+4,manual).unwrap();
+    assert_eq!(call(&mut d,11,&[2,out,1,0]),0);
+    assert_eq!(call(&mut d,8,&[auto,0]),258);
+    assert_eq!(call(&mut d,8,&[manual,0]),0);
+    assert_eq!(call(&mut d,9,&[manual]),1);
+    assert_eq!(call(&mut d,8,&[manual,0]),258);
+    assert_eq!(call(&mut d,10,&[auto]),1);
+    assert_eq!(call(&mut d,8,&[auto,0]),u32::MAX);
 }
