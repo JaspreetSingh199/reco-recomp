@@ -5,7 +5,7 @@
 
 #![allow(dead_code)]
 
-use crate::dispatch::{ddraw_surface_to_bgra, CrtState, GuestIo};
+use crate::dispatch::{ddraw_surface_to_bgra, CrtState, DdrawSurface, GuestIo};
 
 const D3DVT_TLVERTEX: u32 = 3;
 const D3DPT_TRIANGLELIST: u32 = 4;
@@ -171,7 +171,7 @@ impl DevicePrototype {
             }
             20 => next.dst_blend = blend_factor(value)?,
             // D3D screen-space Y increases downwards; the shader flips Y.
-            22 => next.cull = match value { 1 => 0, 2 => 0x0404, 3 => 0x0405, _ => return Err("unsupported cull mode".into()) },
+            22 => next.cull = match value { 1 => 0, 2 => 0x0405, 3 => 0x0404, _ => return Err("unsupported cull mode".into()) },
             23 => next.depth_func = match value { 1..=8 => 0x0200 + value as i32 - 1, _ => return Err("unsupported depth comparison".into()) },
             27 => next.blend = bool_state(value)?,
             _ => return Err(format!("unsupported D3D render state {kind}")),
@@ -190,7 +190,7 @@ impl DevicePrototype {
             3 if s.address_u==s.address_v=>address(s.address_u),
             7=>Ok(s.depth as u32),14=>Ok(s.depth_write as u32),15=>Ok(s.alpha_test as u32),
             17=>filter(s.mag_filter),18=>filter(s.min_filter),19=>blend(s.src_blend),20=>blend(s.dst_blend),
-            22=>match s.cull { 0=>Ok(1),0x0404=>Ok(2),0x0405=>Ok(3),_=>Err("invalid internal cull".into()) },
+            22=>match s.cull { 0=>Ok(1),0x0405=>Ok(2),0x0404=>Ok(3),_=>Err("invalid internal cull".into()) },
             23=>Ok((s.depth_func-0x0200+1) as u32),24=>Ok(s.alpha_ref as u32),25=>Ok(s.alpha_func as u32),
             27=>Ok(s.blend as u32),28=>Ok(s.fog as u32),34=>Ok(s.fog_color),35=>Ok(0),
             41=>Ok(s.color_key as u32),44=>address(s.address_u),45=>address(s.address_v),
@@ -604,22 +604,30 @@ impl GuestAdapter {
         None
     }
     /// Publish one stable guest pointer for an existing logical object.
-    /// Allocation failures may leave unused guest heap blocks; ownership of
-    /// those allocations must be integrated with the runtime allocator.
+    /// Failed publication attempts release newly allocated blocks where safe.
+    /// Successful publication still needs runtime lifetime integration.
     pub fn publish(&mut self, io: &mut dyn GuestIo, id: u32) -> Result<u32,String> {
         let kind = self.registry.kind(id)?;
         if let Some(&ptr) = self.reverse.get(&id) { return Ok(ptr); }
         let count = kind.argument_counts().len();
         let vtable = io.allocate((count*4) as u32)?;
-        let ptr = io.allocate(4)?;
-        if ptr == 0 || vtable == 0 || self.pointers.contains_key(&ptr) {
+        if vtable == 0 { return Err("null guest vtable allocation".into()); }
+        let ptr = match io.allocate(4) {
+            Ok(ptr) => ptr,
+            Err(e) => { let _ = io.free(vtable); return Err(e); }
+        };
+        if ptr == 0 || ptr == vtable || self.pointers.contains_key(&ptr) {
+            let _ = io.free(vtable);
             return Err("invalid guest COM allocation".into());
         }
         let base = self.bases[kind.ordinal()];
         let mut bytes = Vec::with_capacity(count*4);
         for slot in 0..count { bytes.extend_from_slice(&(base+slot as u32*4).to_le_bytes()); }
-        io.write_bytes(vtable,&bytes)?;
-        io.write_u32(ptr,vtable)?;
+        if let Err(e) = io.write_bytes(vtable,&bytes).and_then(|_|io.write_u32(ptr,vtable)) {
+            let _ = io.free(ptr);
+            let _ = io.free(vtable);
+            return Err(e);
+        }
         self.pointers.insert(ptr,id);
         self.reverse.insert(id,ptr);
         Ok(ptr)
@@ -856,7 +864,7 @@ pub fn decode_packed_texture(
 pub fn load_packed_surface(io:&mut dyn GuestIo,crt:&CrtState,source:u32,destination:u32) -> Result<(),String> {
     let src = crt.ddraw.surfaces.get(&source).ok_or("unknown source texture")?;
     let dst = crt.ddraw.surfaces.get(&destination).ok_or("unknown destination texture")?;
-    let masks = |s:&super::DdrawSurface| {
+    let masks = |s:&DdrawSurface| {
         let f = &s.pixel_format;
         (f.red_mask,f.green_mask,f.blue_mask,f.alpha_mask)
     };
@@ -872,7 +880,7 @@ pub fn load_packed_surface(io:&mut dyn GuestIo,crt:&CrtState,source:u32,destinat
     if src.width != dst.width || src.height != dst.height || masks(src) != masks(dst) {
         return Err("texture conversion or resizing not supported".into());
     }
-    let span = |s:&super::DdrawSurface| -> Result<usize,String> {
+    let span = |s:&DdrawSurface| -> Result<usize,String> {
         let n = u64::from(s.height-1)*u64::from(s.pitch)+u64::from(s.width)*2;
         if n > 128*1024*1024 || s.pixels == 0 || u64::from(s.pixels)+n > u64::from(u32::MAX)+1 {
             return Err("invalid texture allocation range".into());
@@ -1268,6 +1276,15 @@ mod tests {
         fn allocation_size(&self, _: u32) -> Result<u32, String> {
             Err("unused".into())
         }
+    }
+
+    #[test]
+    fn screen_winding_maps_to_gl_cull_faces() {
+        let mut device=DevicePrototype::default();
+        device.set_render_state(22,2).unwrap();
+        assert_eq!(device.state.cull,0x0405);
+        device.set_render_state(22,3).unwrap();
+        assert_eq!(device.state.cull,0x0404);
     }
 
     #[test]
