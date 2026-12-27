@@ -3191,3 +3191,6 @@ User confirmed TEB/ABI probe passes. c81e09b adds actual retail import slot inve
 
 
 Native IAT synthetic probe and retail inventory passed locally: 436 slots, 18 modules, MFC42 193, MSVCRT 88, USER32 49, KERNEL32 48. Prefer existing native DLL implementations for CRT/MFC, reuse existing graphics/provider logic; do not recreate MFC. Added duplicate slot rejection and module summaries; local validation pending. Next audit existing DLL loader and export resolution for native reuse. No retail files bundled; main untouched; skip CI.
+
+
+Native DLL audit command implemented (11368bb): native-dll-audit GAME DLL... uses existing PE mapper and named/ordinal export parser, distinguishes direct/forwarded/missing/unsupplied, lists immediate DLL dependencies. No binding or execution yet. Validate against user-supplied MFC42/MSVCRT/MSVCP50; next multi-image mapping and relocation, recursive forwarders, provider adapters. Preserve renderer and interpreter. Legitimate installed game and DLLs only; no retail redistribution; respect upstream licensing. Main untouched, skip CI.
