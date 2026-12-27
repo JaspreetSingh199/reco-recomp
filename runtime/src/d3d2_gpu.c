@@ -7,7 +7,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-struct gpu_vertex { float x, y, z, rhw; uint8_t r, g, b, a; float u, v; };
+struct gpu_vertex { float x, y, z, rhw; uint8_t r, g, b, a; float u, v, fog_factor; };
 
 static GLuint shader(GLenum type, const char *source) {
     GLuint result = glCreateShader(type);
@@ -19,7 +19,7 @@ static GLuint shader(GLenum type, const char *source) {
     return result;
 }
 
-struct gpu_state { int depth, depth_write, depth_func, blend, src_blend, dst_blend, min_filter, mag_filter, cull; };
+struct gpu_state { int depth, depth_write, depth_func, blend, src_blend, dst_blend, min_filter, mag_filter, cull; int alpha_test, alpha_func, alpha_ref, fog; uint32_t fog_color; int address_u, address_v; };
 struct gpu_draw { const struct gpu_vertex *vertices; size_t count; const uint16_t *indices; size_t index_count; int topology; const uint8_t *texture; int tex_width, tex_height; struct gpu_state state; };
 
 /* A single owner per thread/display is required by this prototype. */
@@ -66,14 +66,24 @@ struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error,
     if (surface == EGL_NO_SURFACE || context == EGL_NO_CONTEXT || !eglMakeCurrent(display,surface,surface,context)) {
         snprintf(error,error_size,"EGL context creation failed (%#x)",eglGetError()); goto done;
     }
-    const char *vs = "attribute vec4 p; attribute vec4 color; attribute vec2 uv; varying vec2 texcoord; varying vec4 c; uniform vec2 size;"
+    const char *vs = "attribute vec4 p; attribute vec4 color; attribute vec2 uv; attribute float fog_factor; varying float fog_amount; varying vec2 texcoord; varying vec4 c; uniform vec2 size;"
                      "void main(){ float w=1.0/p.w; gl_Position=vec4((p.x*2.0/size.x-1.0)*w,"
-                     "(1.0-p.y*2.0/size.y)*w,(p.z*2.0-1.0)*w,w); c=color; texcoord=uv; }";
-    const char *fs = "precision mediump float; varying vec4 c; varying vec2 texcoord; uniform sampler2D tex; uniform bool textured; void main(){ gl_FragColor=textured ? c*texture2D(tex,texcoord) : c; }";
+                     "(1.0-p.y*2.0/size.y)*w,(p.z*2.0-1.0)*w,w); c=color; texcoord=uv; fog_amount=fog_factor; }";
+    const char *fs = "precision mediump float; varying vec4 c; varying vec2 texcoord; varying float fog_amount;"
+        "uniform sampler2D tex; uniform bool textured; uniform bool alpha_test; uniform int alpha_func;"
+        "uniform float alpha_ref; uniform bool fog; uniform vec3 fog_color;"
+        "bool pass_alpha(float a){ float v=floor(a*255.0+0.5);"
+        "if(alpha_func==1)return false; if(alpha_func==2)return v<alpha_ref;"
+        "if(alpha_func==3)return v==alpha_ref; if(alpha_func==4)return v<=alpha_ref;"
+        "if(alpha_func==5)return v>alpha_ref; if(alpha_func==6)return v!=alpha_ref;"
+        "if(alpha_func==7)return v>=alpha_ref; return true; }"
+        "void main(){ vec4 p=textured ? c*texture2D(tex,texcoord) : c;"
+        "if(alpha_test && !pass_alpha(p.a))discard;"
+        "if(fog)p.rgb=mix(fog_color,p.rgb,clamp(fog_amount,0.0,1.0)); gl_FragColor=p; }";
     vertex_shader=shader(GL_VERTEX_SHADER,vs); fragment_shader=shader(GL_FRAGMENT_SHADER,fs);
     if (!vertex_shader || !fragment_shader) { snprintf(error,error_size,"shader compilation failed"); goto done; }
     program=glCreateProgram(); glAttachShader(program,vertex_shader); glAttachShader(program,fragment_shader);
-    glBindAttribLocation(program,0,"p"); glBindAttribLocation(program,1,"color"); glBindAttribLocation(program,2,"uv"); glLinkProgram(program);
+    glBindAttribLocation(program,0,"p"); glBindAttribLocation(program,1,"color"); glBindAttribLocation(program,2,"uv"); glBindAttribLocation(program,3,"fog_factor"); glLinkProgram(program);
     GLint linked=0; glGetProgramiv(program,GL_LINK_STATUS,&linked);
     if (!linked) { snprintf(error,error_size,"shader linking failed"); goto done; }
     glDeleteShader(vertex_shader); glDeleteShader(fragment_shader);
@@ -116,6 +126,13 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     glVertexAttribPointer(1,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(*vertices),(const char *)vertices+offsetof(struct gpu_vertex,r));
     glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,sizeof(*vertices),(const char *)vertices+offsetof(struct gpu_vertex,u));
     glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glEnableVertexAttribArray(2);
+    glVertexAttribPointer(3,1,GL_FLOAT,GL_FALSE,sizeof(*vertices),(const char *)vertices+offsetof(struct gpu_vertex,fog_factor));
+    glEnableVertexAttribArray(3);
+    glUniform1i(glGetUniformLocation(program,"alpha_test"),s->alpha_test);
+    glUniform1i(glGetUniformLocation(program,"alpha_func"),s->alpha_func);
+    glUniform1f(glGetUniformLocation(program,"alpha_ref"),(float)s->alpha_ref);
+    glUniform1i(glGetUniformLocation(program,"fog"),s->fog);
+    glUniform3f(glGetUniformLocation(program,"fog_color"),((s->fog_color>>16)&255)/255.0f,((s->fog_color>>8)&255)/255.0f,(s->fog_color&255)/255.0f);
     GLuint texture=0;
     glUniform1i(glGetUniformLocation(program,"textured"),draws[i].texture != NULL);
     if (draws[i].texture) {
@@ -123,8 +140,8 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
         glGenTextures(1,&texture); glBindTexture(GL_TEXTURE_2D,texture);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,s->min_filter);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,s->mag_filter);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,s->address_u);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,s->address_v);
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,draws[i].tex_width,draws[i].tex_height,0,GL_RGBA,GL_UNSIGNED_BYTE,draws[i].texture);
         glUniform1i(glGetUniformLocation(program,"tex"),0);
     }

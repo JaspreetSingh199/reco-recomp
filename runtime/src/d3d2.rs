@@ -50,11 +50,18 @@ pub struct RenderState {
     min_filter: i32,
     mag_filter: i32,
     cull: i32,
+    alpha_test: i32,
+    alpha_func: i32,
+    alpha_ref: i32,
+    fog: i32,
+    fog_color: u32,
+    address_u: i32,
+    address_v: i32,
 }
 impl RenderState {
     fn opaque(depth: bool) -> Self {
         Self { depth: i32::from(depth), depth_write: 1, depth_func: 0x0201,
-            blend: 0, src_blend: 1, dst_blend: 0, min_filter: 0x2600, mag_filter: 0x2600, cull: 0 }
+            blend: 0, src_blend: 1, dst_blend: 0, min_filter: 0x2600, mag_filter: 0x2600, cull: 0, alpha_test: 0, alpha_func: 8, alpha_ref: 0, fog: 0, fog_color: 0, address_u: 0x812f, address_v: 0x812f }
     }
     fn alpha(depth: bool) -> Self {
         Self { blend: 1, src_blend: 0x0302, dst_blend: 0x0303, ..Self::opaque(depth) }
@@ -74,6 +81,9 @@ fn blend_factor(value: u32) -> Result<i32, String> {
         8 => Ok(0x0305), 9 => Ok(0x0306), 10 => Ok(0x0307),
         _ => Err("unsupported blend factor".into()),
     }
+}
+fn address_mode(value: u32) -> Result<i32, String> {
+    match value { 1 => Ok(0x2901), 2 => Ok(0x8370), 3 => Ok(0x812f), _ => Err("unsupported texture address mode".into()) }
 }
 fn filter_mode(value: u32) -> Result<i32, String> {
     match value { 1 => Ok(0x2600), 2 => Ok(0x2601), _ => Err("unsupported texture filter".into()) }
@@ -118,6 +128,15 @@ impl DevicePrototype {
                 }
                 self.bound_texture = value;
             }
+            3 => { let mode = address_mode(value)?; next.address_u = mode; next.address_v = mode; }
+            15 => next.alpha_test = bool_state(value)?,
+            24 => { if value > 255 { return Err("alpha reference exceeds byte".into()); } next.alpha_ref = value as i32; }
+            25 => next.alpha_func = match value { 1..=8 => value as i32, _ => return Err("unsupported alpha comparison".into()) },
+            28 => next.fog = bool_state(value)?,
+            34 => next.fog_color = value & 0x00ffffff,
+            35 => { if value != 0 { return Err("table fog unsupported".into()); } }
+            44 => next.address_u = address_mode(value)?,
+            45 => next.address_v = address_mode(value)?,
             7 => next.depth = bool_state(value)?,
             14 => next.depth_write = bool_state(value)?,
             17 => next.mag_filter = filter_mode(value)?,
@@ -601,6 +620,7 @@ mod gpu_test {
         rhw: f32,
         color: [u8; 4],
         uv: [f32; 2],
+        fog_factor: f32,
     }
 
     #[repr(C)]
@@ -675,6 +695,11 @@ mod gpu_test {
         let mut storage = Vec::with_capacity(draws.len());
         let mut commands = Vec::with_capacity(draws.len());
         for &(draw, texture, state) in draws {
+        if let Some(t) = texture {
+            if (!t.width.is_power_of_two() || !t.height.is_power_of_two()) && (state.address_u != 0x812f || state.address_v != 0x812f) {
+                return Err("GLES2 NPOT repeat unsupported by prototype".into());
+            }
+        }
         let (texture, tex_width, tex_height) = match texture {
             Some(t) if t.width > 0 && t.height > 0 && t.width <= 4096 && t.height <= 4096 && t.rgba.len() == t.width as usize * t.height as usize * 4 => (t.rgba.as_ptr(), t.width as i32, t.height as i32),
             Some(_) => return Err("invalid texture dimensions or data".into()),
@@ -700,6 +725,7 @@ mod gpu_test {
                 z: vertex.position[2],
                 rhw: vertex.rhw,
                 uv: vertex.uv,
+                fog_factor: ((vertex.specular >> 24) as u8) as f32 / 255.0,
                 color: [
                     (color >> 16) as u8,
                     (color >> 8) as u8,
@@ -754,6 +780,20 @@ mod gpu_test {
         })).collect();
         let draws: Vec<_> = scene.iter().zip(textures.iter()).map(|(s,t)| (&s.draw,t.as_ref(),s.state)).collect();
         render_states(target,&draws)
+    }
+
+    pub(super) fn flush_scene(
+        io: &mut dyn super::GuestIo,
+        crt: &super::CrtState,
+        destination: u32,
+        scene: &[SceneDraw],
+    ) -> Result<(), String> {
+        let dst = crt.ddraw.surfaces.get(&destination).ok_or("unknown render target")?;
+        if dst.lost || dst.locked || dst.dc_count != 0 { return Err("render target unavailable".into()); }
+        let (width,height) = (dst.width,dst.height);
+        let mut target = Target::new(width,height)?;
+        let (pixels,_) = render_queued(&mut target,scene)?;
+        super::write_rgb565_readback(io,crt,destination,width,height,&pixels)
     }
 
     // Explicit synchronous prototype transfer. No guest COM hooks yet.
@@ -879,5 +919,27 @@ mod gpu_test {
         assert_eq!(&pixels[center..center+4], &[0,0,255,255]);
         let (pixels,_) = render_states(&mut target, &[(&red,None,RenderState::opaque(true)),(&blue,None,RenderState::opaque(true))]).unwrap();
         assert_eq!(&pixels[center..center+4], &[255,0,0,255]);
+    }
+
+    #[test]
+    fn alpha_rejection_and_vertex_fog_reach_shader() {
+        use super::{DevicePrototype,TlVertex};
+        let triangle = TriangleDraw { topology: TriangleTopology::List,
+            vertices: [(8.0,8.0),(56.0,8.0),(32.0,56.0)].into_iter().map(|(x,y)| TlVertex {
+                position: [x,y,0.5], rhw: 1.0, diffuse: 0x40ff0000, specular: 0, uv: [0.0,0.0]
+            }).collect(), indices: None };
+        let mut device = DevicePrototype::default();
+        device.set_render_state(15,1).unwrap();
+        device.set_render_state(24,128).unwrap();
+        device.set_render_state(25,5).unwrap();
+        let mut target = Target::new(64,64).unwrap();
+        let center = (32*64+32)*4;
+        let (pixels,_) = render_states(&mut target,&[(&triangle,None,device.state)]).unwrap();
+        assert_eq!(&pixels[center..center+4], &[0,0,0,255]);
+        device.set_render_state(15,0).unwrap();
+        device.set_render_state(28,1).unwrap();
+        device.set_render_state(34,0x0000ff).unwrap();
+        let (pixels,_) = render_states(&mut target,&[(&triangle,None,device.state)]).unwrap();
+        assert_eq!(&pixels[center..center+4], &[0,0,255,64]);
     }
 }
