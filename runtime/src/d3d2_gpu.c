@@ -30,20 +30,48 @@ struct gpu_target {
     GLuint program;
     int width, height;
 };
+/* SDL may leave a context current on the same host thread. Preserve its
+ * binding across offscreen rendering, including when the client APIs differ. */
+struct egl_binding {
+    EGLDisplay display;
+    EGLContext context;
+    EGLSurface draw, read;
+    EGLenum api;
+};
+
+static struct egl_binding current_binding(void) {
+    return (struct egl_binding){
+        eglGetCurrentDisplay(), eglGetCurrentContext(),
+        eglGetCurrentSurface(EGL_DRAW), eglGetCurrentSurface(EGL_READ), eglQueryAPI()
+    };
+}
+
+static EGLBoolean restore_binding(struct egl_binding previous) {
+    if (eglGetCurrentContext() != EGL_NO_CONTEXT &&
+        !eglMakeCurrent(eglGetCurrentDisplay(), EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT))
+        return EGL_FALSE;
+    if (!eglBindAPI(previous.api))
+        return EGL_FALSE;
+    return previous.context == EGL_NO_CONTEXT ||
+        eglMakeCurrent(previous.display, previous.draw, previous.read, previous.context);
+}
+
 static void destroy_target(struct gpu_target *t) {
     if (!t) return;
     if (t->context != EGL_NO_CONTEXT) {
-        eglMakeCurrent(t->display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
+        if (eglGetCurrentContext() == t->context)
+            eglMakeCurrent(t->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         eglDestroyContext(t->display,t->context);
     }
     if (t->surface != EGL_NO_SURFACE) eglDestroySurface(t->display,t->surface);
-    if (t->display != EGL_NO_DISPLAY) eglTerminate(t->display);
+    /* The EGL display is shared. Target teardown owns only its context and pbuffer. */
     free(t);
 }
 void recoil_d3d2_target_destroy(struct gpu_target *t) { destroy_target(t); }
 struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error, size_t error_size) {
     struct gpu_target *t = calloc(1,sizeof(*t));
     if (!t) { snprintf(error,error_size,"target allocation failed"); return NULL; }
+    struct egl_binding previous = current_binding();
     EGLDisplay display = EGL_NO_DISPLAY;
     EGLContext context = EGL_NO_CONTEXT;
     EGLSurface surface = EGL_NO_SURFACE;
@@ -57,14 +85,29 @@ struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error,
     PFNEGLGETPLATFORMDISPLAYEXTPROC platform = (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
     if (!platform) { snprintf(error,error_size,"EGL surfaceless platform unavailable"); goto done; }
     display = platform(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
+    if (previous.context != EGL_NO_CONTEXT &&
+        !eglMakeCurrent(previous.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)) {
+        snprintf(error, error_size, "EGL release presenter binding failed (%#x)", eglGetError());
+        free(t);
+        return NULL;
+    }
     if (display == EGL_NO_DISPLAY || !eglInitialize(display, NULL, NULL) ||
         !eglBindAPI(EGL_OPENGL_ES_API) || !eglChooseConfig(display,config_attrs,&config,1,&n) || n != 1) {
         snprintf(error,error_size,"EGL initialization failed (%#x)",eglGetError()); goto done;
     }
-    surface = eglCreatePbufferSurface(display,config,surface_attrs);
-    context = eglCreateContext(display,config,EGL_NO_CONTEXT,context_attrs);
-    if (surface == EGL_NO_SURFACE || context == EGL_NO_CONTEXT || !eglMakeCurrent(display,surface,surface,context)) {
-        snprintf(error,error_size,"EGL context creation failed (%#x)",eglGetError()); goto done;
+    surface = eglCreatePbufferSurface(display, config, surface_attrs);
+    if (surface == EGL_NO_SURFACE) {
+        snprintf(error, error_size, "eglCreatePbufferSurface failed (%#x)", eglGetError());
+        goto done;
+    }
+    context = eglCreateContext(display, config, EGL_NO_CONTEXT, context_attrs);
+    if (context == EGL_NO_CONTEXT) {
+        snprintf(error, error_size, "eglCreateContext failed (%#x)", eglGetError());
+        goto done;
+    }
+    if (!eglMakeCurrent(display, surface, surface, context)) {
+        snprintf(error, error_size, "eglMakeCurrent for new target failed (%#x)", eglGetError());
+        goto done;
     }
     const char *vs = "attribute vec4 p; attribute vec4 color; attribute vec2 uv; attribute float fog_factor; varying mediump float fog_amount; varying mediump vec2 texcoord; varying mediump vec4 c; uniform vec2 size;"
                      "void main(){ gl_PointSize=1.0; float w=1.0/p.w; gl_Position=vec4((p.x*2.0/size.x-1.0)*w,"
@@ -89,8 +132,13 @@ struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error,
     glDeleteShader(vertex_shader); glDeleteShader(fragment_shader);
     t->display=display; t->context=context; t->surface=surface; t->program=program;
     t->width=width; t->height=height;
+    if (!restore_binding(previous)) {
+        snprintf(error, error_size, "EGL restore presenter binding failed (%#x)", eglGetError());
+        goto done;
+    }
     return t;
 done:
+    restore_binding(previous);
     t->display=display; t->context=context; t->surface=surface;
     destroy_target(t);
     return NULL;
@@ -98,13 +146,23 @@ done:
 int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, size_t draw_count,
                             int clip_x, int clip_y, int clip_width, int clip_height,
                             uint32_t clear_color, float clear_depth, uint8_t *rgba, char *error, size_t error_size) {
-    if (!eglMakeCurrent(t->display,t->surface,t->surface,t->context)) {
-        snprintf(error,error_size,"EGL make current failed (%#x)",eglGetError()); return 0;
-    }
-    int width=t->width, height=t->height;
+    int width = t->width, height = t->height;
     if (clip_x < 0 || clip_y < 0 || clip_width <= 0 || clip_height <= 0 ||
         clip_width > width || clip_height > height || clip_x > width-clip_width || clip_y > height-clip_height) {
-        snprintf(error,error_size,"invalid GPU clip rectangle"); return 0;
+        snprintf(error, error_size, "invalid GPU clip rectangle");
+        return 0;
+    }
+    struct egl_binding previous = current_binding();
+    if (previous.context != EGL_NO_CONTEXT &&
+        !eglMakeCurrent(previous.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)) {
+        snprintf(error, error_size, "EGL release presenter binding failed (%#x)", eglGetError());
+        return 0;
+    }
+    if (!eglBindAPI(EGL_OPENGL_ES_API) ||
+        !eglMakeCurrent(t->display, t->surface, t->surface, t->context)) {
+        snprintf(error, error_size, "EGL bind draw target failed (%#x)", eglGetError());
+        restore_binding(previous);
+        return 0;
     }
     GLuint program=t->program;
     glUseProgram(program); glUniform2f(glGetUniformLocation(program,"size"),(float)width,(float)height);
@@ -175,7 +233,13 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     glDisable(GL_SCISSOR_TEST);
     glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
     GLenum gl_error=glGetError();
-    if (gl_error != GL_NO_ERROR) { snprintf(error,error_size,"OpenGL draw/readback failed (%#x)",gl_error); return 0; }
-    snprintf(error,error_size,"%s",glGetString(GL_RENDERER));
-    return 1;
+    if (gl_error != GL_NO_ERROR)
+        snprintf(error, error_size, "OpenGL draw/readback failed (%#x)", gl_error);
+    else
+        snprintf(error, error_size, "%s", glGetString(GL_RENDERER));
+    if (!restore_binding(previous)) {
+        snprintf(error, error_size, "EGL restore presenter binding failed (%#x)", eglGetError());
+        return 0;
+    }
+    return gl_error == GL_NO_ERROR;
 }

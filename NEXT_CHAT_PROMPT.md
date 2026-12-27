@@ -3039,3 +3039,15 @@ at guest `0x004a9b48` with `EGL context creation failed (0x3002)` before
 Mission 1. The test build temporarily selected replay input and was
 restored. Actual Mission 1 presentation and controls remain unverified.
 See the final shadow handoff for logs and the new blocker.
+
+## Hardware Mission 1 visible on X11
+
+Fixed the X11 SDL/GLX conflict that caused offscreen EGL
+`eglMakeCurrent` to fail with `0x3002`. Hardware mode now uses a CPU
+window surface on X11, while offscreen GPU work releases and restores
+any EGL binding on the host thread. Normal `play_recoil.fish --hardware`
+entered Island Storm through live menu input. Desktop captures show the
+intro camera and then the player tank, terrain, reticle and HUD. The game
+closed with exit 0. Focused tests passed (37 D3D2, 9 DirectDraw, 1 live
+input). See the shadow handoff for local evidence. Full Wayland gameplay
+and isolated tank displacement were not verified.

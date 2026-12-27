@@ -20,12 +20,17 @@ void recoil_window_close(void) {
 int recoil_window_open(int fullscreen) {
     if (SDL_Init(SDL_INIT_VIDEO) < 0)
         return -1;
+    const int hardware = SDL_getenv("RECOIL_D3D2") != NULL;
+    /* SDL's accelerated X11 framebuffer can leave a GLX context current.
+     * That binding prevents the offscreen EGL renderer from becoming current. */
+    if (hardware && SDL_strcmp(SDL_GetCurrentVideoDriver(), "x11") == 0)
+        SDL_SetHintWithPriority(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0", SDL_HINT_OVERRIDE);
     window = SDL_CreateWindow("Recoil", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                               640, 480, SDL_WINDOW_RESIZABLE |
                               (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
     if (!window)
         return -1;
-    direct_surface = SDL_getenv("RECOIL_D3D2") != NULL && SDL_getenv("RECOIL_SDL_RENDERER") == NULL;
+    direct_surface = hardware && SDL_getenv("RECOIL_SDL_RENDERER") == NULL;
     if (direct_surface) return SDL_GetWindowSurface(window) ? 0 : -1;
     renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
     return renderer ? 0 : -1;

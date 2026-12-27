@@ -2247,3 +2247,43 @@ Next isolate which EGL creation or `eglMakeCurrent` call reports
 Then compare actual visible window pixels with both GPU and primary
 captures during the same mission frame. Confirm keyboard, mouse and
 movement after presentation works. No retail captures were committed.
+
+## Hardware Mission 1 actual desktop validation
+
+An X11 synthetic probe reproduced `EGL_BAD_ACCESS` at
+`eglMakeCurrent` after presenting with the default SDL surface, then
+created the same offscreen target successfully with SDL framebuffer
+acceleration disabled. The hardware X11 launcher now requests an
+unaccelerated window surface for both presentation modes. Wayland
+retains its SDL framebuffer configuration. The EGL target preserves
+the calling thread's previous EGL client API and binding across
+creation and drawing, and target teardown leaves display lifetime
+alone. The synthetic probe passed on X11 and Wayland with both SDL
+presentation modes after the fix.
+
+The deterministic X11 replay entered Island Storm using an isolated
+local test binary. The normal release launcher then reproduced the
+result with no replay or guest command injection. Reproduction with
+local captures:
+
+```fish
+env SDL_VIDEODRIVER=x11 RECOIL_CAPTURE_DIR=/tmp/recoil-egl-normal \
+    fish runtime/tools/play_recoil.fish --hardware
+```
+
+Select Game > Start, New Game, enter a player name, select Start and
+wait through the loading screen. Space advances the intro camera. The
+normal run rendered and read back 48 GPU scenes and closed with exit 0. Actual desktop captures showed the scripted dock
+view, the player camera and the HUD. The nearby final framebuffer
+capture shows the same composed gameplay, and GPU readback shows the
+underlying 3D scene. These were asynchronous samples. Local evidence
+is under `/tmp/recoil-egl-normal/` (`compare.png`, `mission-*.ppm`,
+`window-*.ppm`, `gpu-*.ppm`) and `/tmp/recoil-egl-normal-state/` (log).
+The earlier deterministic comparison is `/tmp/recoil-egl-cpu/compare.png`.
+Keep the retail-derived captures local.
+
+Release build and focused tests passed (37 D3D2, 9 DirectDraw, 1 live
+input). The software launch configuration retains its existing SDL
+renderer choice. Full Wayland gameplay and isolated tank displacement
+were not verified. Menu blue background and briefing artwork fidelity
+remain outside this fix.

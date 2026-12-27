@@ -2114,8 +2114,7 @@ mod gpu_test {
         draw_scene(&[draw], width, height, false)
     }
 
-    // EGL ownership is thread-affine; serialize prototype targets because
-    // eglTerminate affects the shared display.
+    // Keep each target on its creating thread and serialize prototype GPU work.
     static TARGET_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     struct Target {
         raw: std::ptr::NonNull<std::ffi::c_void>,
