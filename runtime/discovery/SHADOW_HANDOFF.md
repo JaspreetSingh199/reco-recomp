@@ -2455,3 +2455,8 @@ Commit 0841c59 adds a bounded fast path for flat unpaged 32-bit register and bas
 ## Persistent operand expression cache
 
 User reported final paging batch 11/11 passed after 0841c59; earlier filters inferred successful from stop-on-failure loop. Commits e20693a and 964ea3f add a lazy 1024-entry direct-mapped cache of base+disp8/disp32 ModR/M expressions, restricted to flat unpaged 32-bit executable primary PE pages, no stack overlays, no SIB or address override. Cache hits require current code generation, CS limit and instruction-length checks; effective addresses use live registers and existing memory checks. Added modrm_cached_displacement_uses_live_registers_and_code. Shared decoder benefits eligible x87 memory forms, but no full x87 cache or native x87 yet. Local compilation and tests pending; compare release fetch-only/native after validation. No measured gain claimed. Preserve software mode, legitimate user-supplied game, upstream licensing; no retail assets; never touch main; [skip ci].
+
+
+## SIB operand expression cache
+
+90d0445 extends cached expressions to optional base/index, scale and default segment, including SIB and absolute disp32. Live register arithmetic wraps as before; existing code generation, instruction length, segment and overlay guards retained. Added modrm_cached_sib_matches_uncached_addressing covering four forms and changed registers. Previous local paging batch 11/11 passed, preceding filters inferred successful from stop-on-failure loop. New patch uncompiled/unbenchmarked; run focused tests and compare gameplay before expanding further. Dedicated x87 decoding/native execution remains pending. Preserve user-supplied legitimate installation, upstream licensing, no retail assets, main untouched, [skip ci].
