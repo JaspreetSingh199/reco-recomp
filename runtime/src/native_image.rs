@@ -33,7 +33,7 @@ fn plan(image: &MappedImage) -> Result<Vec<u8>, String> {
     Ok(pages)
 }
 
-pub(crate) fn inspect(path: &str) -> Result<(), String> {
+pub(crate) fn inspect(path: &str, output: Option<&str>) -> Result<(), String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let pe = Pe::parse(&bytes)?;
     let image = MappedImage::from_pe(&pe)?;
@@ -50,6 +50,16 @@ pub(crate) fn inspect(path: &str) -> Result<(), String> {
     }
     for (index, (rva, size)) in pe.directories.iter().enumerate() {
         if *size != 0 { println!("NATIVE_DIRECTORY index={index} rva={rva:#x} size={size:#x}"); }
+    }
+    if let Some(output) = output {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true)
+            .open(output).map_err(|e| e.to_string())?;
+        file.write_all(b"RN32").map_err(|e| e.to_string())?;
+        for value in [image.preferred_base, image.entrypoint_va, image.bytes().len() as u32, pages.len() as u32] {
+            file.write_all(&value.to_le_bytes()).map_err(|e| e.to_string())?;
+        }
+        file.write_all(&pages).and_then(|_| file.write_all(image.bytes())).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
