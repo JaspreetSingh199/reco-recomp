@@ -261,7 +261,7 @@ pub(crate) fn dependency_inventory(paths: &[String]) -> Result<(), String> {
 
 #[cfg(all(target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
 pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
-    let (attach,paths)=if paths.first().is_some_and(|p|p=="--probe-crt"){(true,&paths[1..])}else{(false,paths)};
+    let (attach,paths)=match paths.first().map(String::as_str){Some("--probe-crt")=>(1,&paths[1..]),Some("--probe-mfc")=>(2,&paths[1..]),_=>(0,paths)};
     use crate::dispatch::*;
     use crate::pe::{Symbol,ExportResolution};
     use crate::native_memory::NativeDispatch;
@@ -321,10 +321,17 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     for (dll,count) in missing_modules{println!("NATIVE_MISSING_MODULE dll={dll} slots={count}");}
     let main_bytes=std::fs::read(&paths[0]).map_err(|e|e.to_string())?;
     let main_pe=Pe::parse(&main_bytes)?;
-    if attach{
+    if attach!=0{
         let crt=Pe::parse(sources.get("msvcrt.dll").ok_or("MSVCRT required for attach probe")?)?;
         let entry=crt.image_base.checked_add(crt.entry_rva).ok_or("CRT entry overflow")?;
         if crt.entry_rva==0{return Err("CRT has no entrypoint".into());}
+        if attach==2 {
+            let mfc=Pe::parse(sources.get("mfc42.dll").ok_or("MFC42 required for attach probe")?)?;
+            if mfc.entry_rva==0{return Err("MFC has no entrypoint".into());}
+            let mfc_entry=mfc.image_base.checked_add(mfc.entry_rva).ok_or("MFC entry overflow")?;
+            println!("NATIVE_PROBE execution=crt-mfc-attach");
+            return d.probe_dll_sequence(main_pe.image_base,&paths[0],&[(crt.image_base,entry),(mfc.image_base,mfc_entry)]);
+        }
         println!("NATIVE_PROBE execution=crt-attach-only");
         return d.probe_dll_attach(main_pe.image_base,&paths[0],crt.image_base,entry);
     }
