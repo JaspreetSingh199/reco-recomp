@@ -258,3 +258,61 @@ pub(crate) fn dependency_inventory(paths: &[String]) -> Result<(), String> {
     println!("NATIVE_PROVIDER_CANDIDATES unique={candidates} slots={candidate_slots} missing_unique={} missing_slots={}",unique-candidates,slots-candidate_slots);
     Ok(())
 }
+
+#[cfg(all(target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
+pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
+    use crate::dispatch::*;
+    use crate::pe::{Symbol,ExportResolution};
+    use crate::native_memory::NativeDispatch;
+    if paths.is_empty(){return Err("native-bind-live requires local PE paths".into());}
+    let mut sources=std::collections::BTreeMap::new();
+    for path in paths{
+        let name=std::path::Path::new(path).file_name().and_then(|n|n.to_str()).ok_or("invalid filename")?.to_ascii_lowercase();
+        if sources.insert(name,std::fs::read(path).map_err(|e|e.to_string())?).is_some(){return Err("duplicate module".into());}
+    }
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry)?;
+    let mut d=NativeDispatch::new(registry);
+    for data in sources.values(){
+        let pe=Pe::parse(data)?;
+        let image=MappedImage::from_pe(&pe)?;
+        d.memory.map_image(image.preferred_base,image.bytes(),&plan(&image)?)?;
+    }
+    let (mut direct,mut provider,mut pending)=(0u32,0u32,0u32);
+    let mut seen=std::collections::BTreeSet::new();
+    for (name,data) in &sources{
+        let pe=Pe::parse(data)?;
+        let image=MappedImage::from_pe(&pe)?;
+        for dll in pe.imports()?{
+            let module=sources.get(&dll.name.to_ascii_lowercase()).map(|b|Pe::parse(b)).transpose()?;
+            for (i,symbol) in dll.symbols.iter().enumerate(){
+                let rva=dll.first_thunk_rva.checked_add(u32::try_from(i).map_err(|_|"IAT index overflow")?.checked_mul(4).ok_or("IAT overflow")?).ok_or("IAT overflow")?;
+                let slot=pe.image_base.checked_add(rva).ok_or("IAT address overflow")?;
+                image.validate_loader_fixup_va(slot,4)?;
+                if slot%4!=0 || !seen.insert(slot){return Err("invalid or duplicate IAT slot".into());}
+                let target=if let Some(m)=&module{
+                    let e=match symbol{Symbol::Name(n)=>m.export_named_entry(n),Symbol::Ordinal(n)=>m.export_entry(*n)}?;
+                    if matches!(e.resolution,ExportResolution::Forwarder(_)){None}else{
+                        if e.rva==0 || e.rva>=m.size_image{return Err("invalid export RVA".into());}
+                        Some(m.image_base.checked_add(e.rva).ok_or("export overflow")?)
+                    }
+                }else{None};
+                if let Some(target)=target{
+                    d.memory.patch_iat(slot,target)?;
+                    direct+=1;
+                }else if module.is_none() && dll.name.eq_ignore_ascii_case("kernel32.dll") && matches!(symbol,Symbol::Name(n) if n=="InterlockedIncrement"){
+                    let identity=ImportIdentity::new(&dll.name,crate::compat::ImportSymbol::Name("InterlockedIncrement".into()));
+                    let thunk=d.install(provider+1,identity,crate::native_memory::bridge_address(),slot)?;
+                    println!("NATIVE_LIVE_PROVIDER image={name} slot={slot:08x} thunk={thunk:08x}");
+                    provider+=1;
+                }else{
+                    // Explicitly clear unresolved entries, never leave original lookup RVAs callable.
+                    d.memory.clear_iat(slot)?;
+                    pending+=1;
+                }
+            }
+        }
+    }
+    println!("NATIVE_LIVE_BIND direct={direct} provider={provider} pending={pending} execution=disabled");
+    Ok(())
+}
