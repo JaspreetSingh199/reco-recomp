@@ -3263,3 +3263,6 @@ Verified live retail binding: direct=369 provider=3 pending=716, all three image
 
 
 Verified live binding direct=369 provider=14 pending=705. Prior 15-test result not separately supplied. Added active TEB tracking and bidirectional FS:34h last-error synchronization around provider dispatch, approved GetLastError/SetLastError, regression checks both directions. TLS still pending; no retail execution. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game only, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
+
+
+Verified live binding direct=369 provider=19 pending=700. Expanded approval to HeapCreate/Alloc/ReAlloc/Free/Destroy, GetVersion/GetOEMCP; added native heap lifecycle regression including zeroing, copying, freeing and scalar queries. Existing heap provider flags/limits are partial and native realloc may move; TLS and process heap initialization still pending. Local validation pending, retail execution disabled. Preserve launcher, renderer, interpreter; x64 future only. Legitimate user-supplied installed game only, no retail redistribution, respect upstream licensing. Main untouched, skip CI.
