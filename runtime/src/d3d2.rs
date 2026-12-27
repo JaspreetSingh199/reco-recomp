@@ -765,9 +765,13 @@ impl GuestAdapter {
             return Err("invalid guest COM allocation".into());
         }
         let base = self.bases[kind.ordinal()];
-        let mut bytes = Vec::with_capacity(count*4);
-        for slot in 0..count { bytes.extend_from_slice(&(base+slot as u32*4).to_le_bytes()); }
-        if let Err(e) = io.write_bytes(vtable,&bytes).and_then(|_|io.write_u32(ptr,vtable)) {
+        let publication = (|| {
+            for slot in 0..count {
+                io.write_provider_pointer(vtable+slot as u32*4,base+slot as u32*4)?;
+            }
+            io.write_u32(ptr,vtable)
+        })();
+        if let Err(e) = publication {
             let _ = io.free(ptr);
             let _ = io.free(vtable);
             return Err(e);
