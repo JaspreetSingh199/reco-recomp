@@ -2151,3 +2151,8 @@ Source commits e4ccfbe (root/texture caches and pins), dd7fb36 (DirectDraw QI op
 ## Hardware first-run repair — 2026-12-27
 
 Local GPU-feature build and 700 tests passed. Launcher strips RECOIL_* and builds interactive only; direct GPU-enabled binary with RECOIL_D3D2=1 reached retail D3D2 QI then video initialization failed, followed by invalid guest EIP 0x000d90de. Commit 2aa7da01 relocates D3D2 providers from TEB overlap to 0x7ffe_1100–0x7ffe_14ff, moves dynamic traps to 0x7ffe_1500 for prototype builds, adds range assertions and QI/method traces. Repair not yet compiled or replayed. Rebuild with d3d2-gpu-test,interactive and rerun direct launch with RECOIL_DDRAW_TRACE=1. Enumeration acceptance, callback results, GPU rendering and software parity remain unverified. Preserve user-supplied legitimate installation and software default.
+
+
+## Material initialization checkpoint
+
+Provider relocation validated locally: 700 tests passed, release build succeeded, retail EnumDevices, CreateDevice, CreateViewport, AddViewport, SetViewport2 and SetCurrentViewport reached success. CreateMaterial returned E_NOTIMPL and retail aborted. Commits 8c629d2 and a9bc979 add Material2 object storage, COM publication, Set/GetMaterial, logical GetHandle and viewport background state, plus fifth provider range at 0x7ffe_1500 and dynamic traps from 0x7ffe_1600. Uncompiled and untested. Material handles currently logical object IDs, background color not yet applied to GPU clear, lifetime and ABI need validation. Re-run GPU feature tests and direct hardware trace. Software remains default; no retail assets distributed.
