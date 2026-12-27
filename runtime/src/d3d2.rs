@@ -59,11 +59,12 @@ pub struct RenderState {
     address_v: i32,
     color_key: i32,
     texture_blend: i32,
+    dither: i32,
 }
 impl RenderState {
     fn opaque(depth: bool) -> Self {
         Self { depth: i32::from(depth), depth_write: 1, depth_func: 0x0201,
-            blend: 0, src_blend: 1, dst_blend: 0, min_filter: 0x2600, mag_filter: 0x2600, cull: 0, alpha_test: 0, alpha_func: 8, alpha_ref: 0, fog: 0, fog_color: 0, address_u: 0x812f, address_v: 0x812f, color_key: 0, texture_blend: 2 }
+            blend: 0, src_blend: 1, dst_blend: 0, min_filter: 0x2600, mag_filter: 0x2600, cull: 0, alpha_test: 0, alpha_func: 8, alpha_ref: 0, fog: 0, fog_color: 0, address_u: 0x812f, address_v: 0x812f, color_key: 0, texture_blend: 4, dither: 0 }
     }
     fn alpha(depth: bool) -> Self {
         Self { blend: 1, src_blend: 0x0302, dst_blend: 0x0303, ..Self::opaque(depth) }
@@ -166,6 +167,12 @@ impl DevicePrototype {
                 self.bound_texture = value;
             }
             3 => { let mode = address_mode(value)?; next.address_u = mode; next.address_v = mode; }
+            2 | 5 | 6 | 11 | 30 | 33 | 39 | 40 => { if value != 0 { return Err(format!("unsupported enabled render state {kind}")); } }
+            4 | 16 => { if value != 1 { return Err(format!("unsupported disabled render state {kind}")); } }
+            8 => { if value != 3 { return Err("unsupported non-solid fill".into()); } }
+            12 => { if value != 13 { return Err("unsupported raster operation".into()); } }
+            13 => { if value != u32::MAX { return Err("unsupported plane mask".into()); } }
+            26 => next.dither=bool_state(value)?,
             9 => { if !matches!(value,1|2) { return Err("unsupported shade mode".into()); } self.shade_mode=value; }
             15 => next.alpha_test = bool_state(value)?,
             24 => { if value > 255 { return Err("alpha reference exceeds byte".into()); } next.alpha_ref = value as i32; }
@@ -204,6 +211,7 @@ impl DevicePrototype {
         let blend = |v:i32| match v { 0=>Ok(1),1=>Ok(2),0x0300..=0x0307=>Ok((v-0x0300+3) as u32),_=>Err("invalid internal blend factor".to_string()) };
         match kind {
             1=>Ok(self.bound_texture),
+            2|5|6|11|30|33|39|40=>Ok(0),4|16=>Ok(1),8=>Ok(3),12=>Ok(13),13=>Ok(u32::MAX),26=>Ok(s.dither as u32),
             3 if s.address_u==s.address_v=>address(s.address_u),
             7=>Ok(s.depth as u32),9=>Ok(self.shade_mode),14=>Ok(s.depth_write as u32),15=>Ok(s.alpha_test as u32),
             17=>filter(s.mag_filter),18=>filter(s.min_filter),19=>blend(s.src_blend),20=>blend(s.dst_blend),21=>Ok(s.texture_blend as u32),
@@ -2434,4 +2442,14 @@ fn material_background_color_conversion() {
     let mut b=[0u8;80];
     for (i,v) in [1.0f32,0.5,0.0,1.0].iter().enumerate() { b[4+i*4..8+i*4].copy_from_slice(&v.to_le_bytes()); }
     assert_eq!(material_clear_color(&b).unwrap(),0xffff8000);
+}
+
+#[test]
+fn neutral_legacy_states_and_dither_roundtrip() {
+    let mut d=DevicePrototype::default();
+    for (k,v) in [(2,0),(5,0),(6,0),(11,0),(30,0),(33,0),(39,0),(40,0),(4,1),(16,1),(8,3),(12,13),(13,u32::MAX)] {
+        d.set_render_state(k,v).unwrap(); assert_eq!(d.get_render_state(k).unwrap(),v);
+        assert!(d.set_render_state(k,v^1).is_err());
+    }
+    d.set_render_state(26,1).unwrap(); assert_eq!(d.get_render_state(26).unwrap(),1);
 }
