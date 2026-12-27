@@ -320,11 +320,12 @@ pub(crate) struct NativeDispatch {
     crt:crate::dispatch::CrtState,
     pub(crate) memory:live::LiveMemory,
     bindings: BTreeMap<u32,crate::dispatch::ImportIdentity>,
+    active_teb:Option<u32>,
 }
 #[cfg(all(target_os="linux",target_arch="x86"))]
 impl NativeDispatch {
     pub(crate) fn new(registry:crate::dispatch::GuestCallRegistry)->Self{
-        Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new()}
+        Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None}
     }
     pub(crate) fn bind(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32)->Result<Vec<u8>,String>{
         if id==0 || self.bindings.contains_key(&id){return Err("duplicate or zero native binding".into());}
@@ -338,7 +339,7 @@ impl NativeDispatch {
         Ok(code)
     }
     pub(crate) fn approved(&self,identity:&crate::dispatch::ImportIdentity)->bool{
-        self.registry.registration(identity).is_some_and(|r|matches!(r.implementation,crate::dispatch::InternalProvider::KernelInterlockedIncrement | crate::dispatch::InternalProvider::KernelInterlockedDecrement | crate::dispatch::InternalProvider::KernelInterlockedExchange | crate::dispatch::InternalProvider::KernelInterlockedCompareExchange | crate::dispatch::InternalProvider::KernelInterlockedExchangeAdd | crate::dispatch::InternalProvider::KernelGetCurrentProcessId | crate::dispatch::InternalProvider::KernelGetCurrentThreadId | crate::dispatch::InternalProvider::KernelGetCurrentProcess | crate::dispatch::InternalProvider::KernelGetCurrentThread))
+        self.registry.registration(identity).is_some_and(|r|matches!(r.implementation,crate::dispatch::InternalProvider::KernelInterlockedIncrement | crate::dispatch::InternalProvider::KernelInterlockedDecrement | crate::dispatch::InternalProvider::KernelInterlockedExchange | crate::dispatch::InternalProvider::KernelInterlockedCompareExchange | crate::dispatch::InternalProvider::KernelInterlockedExchangeAdd | crate::dispatch::InternalProvider::KernelGetCurrentProcessId | crate::dispatch::InternalProvider::KernelGetCurrentThreadId | crate::dispatch::InternalProvider::KernelGetCurrentProcess | crate::dispatch::InternalProvider::KernelGetCurrentThread | crate::dispatch::InternalProvider::KernelGetLastError | crate::dispatch::InternalProvider::KernelSetLastError))
     }
     pub(crate) fn install(&mut self,id:u32,identity:crate::dispatch::ImportIdentity,dispatcher:u32,slot:u32)->Result<u32,String>{
         let code=self.bind(id,identity,dispatcher)?;
@@ -360,7 +361,14 @@ impl NativeDispatch {
         let mut words=bytes.chunks_exact(4).map(|b|u32::from_le_bytes(b.try_into().unwrap()));
         let frame=GuestCallFrame{return_address:words.next().ok_or("empty frame")?,ecx,
             argument_base:stack.checked_add(4).ok_or("argument base overflow")?,arguments:words.collect()};
-        match self.registry.invoke_with_io(identity,target,&frame,&mut self.crt,&mut self.memory){
+        if let Some(teb)=self.active_teb{
+            self.crt.last_error=self.memory.read_u32(teb+0x34)?;
+        }
+        let outcome=self.registry.invoke_with_io(identity,target,&frame,&mut self.crt,&mut self.memory);
+        if let Some(teb)=self.active_teb{
+            self.memory.write_u32(teb+0x34,self.crt.last_error)?;
+        }
+        match outcome{
             Ok(ProviderReturn::U32(v)|ProviderReturn::GuestPointer(v))=>Ok(v),
             Ok(ProviderReturn::Void)=>Ok(0),
             Ok(_)=>Err("native callback or thread action unsupported".into()),
@@ -531,6 +539,7 @@ mod bridge {
         if entry==0 || stack_top%16!=0 || stack_top<4096{return Err("invalid native entry or stack".into());}
         ACTIVE.with(|active|{
             if !active.get().is_null(){return Err("native dispatcher already active".into());}
+            d.active_teb=Some(teb.base);
             active.set(d as *mut _);
             let result:u32;
             unsafe{std::arch::asm!(
@@ -549,6 +558,7 @@ mod bridge {
                 clobber_abi("C"),
             );}
             active.set(std::ptr::null_mut());
+            d.active_teb=None;
             Ok(result)
         })
     }
@@ -756,4 +766,29 @@ fn native_memory_provider_batch(){
         assert_eq!(d.invoke(i as u32+1,frame,0).unwrap(),expected,"{name}");
     }
     assert_eq!(d.memory.read_u32(a).unwrap(),45);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_last_error_teb(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let stack=d.memory.allocate(65536).unwrap();
+    let teb=teb::Teb::new(&mut d.memory,stack,65536).unwrap();
+    let frame=d.memory.allocate(8).unwrap();
+    d.memory.write_u32(frame,1).unwrap();
+    d.memory.write_u32(frame+4,123).unwrap();
+    for (id,name) in [(1,"SetLastError"),(2,"GetLastError")]{
+        d.bind(id,ImportIdentity::new("kernel32.dll",ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    d.active_teb=Some(teb.base);
+    d.invoke(1,frame,0).unwrap();
+    assert_eq!(d.memory.read_u32(teb.base+0x34).unwrap(),123);
+    d.memory.write_u32(teb.base+0x34,456).unwrap();
+    assert_eq!(d.invoke(2,frame,0).unwrap(),456);
+    d.active_teb=None;
+    drop(teb);
 }
