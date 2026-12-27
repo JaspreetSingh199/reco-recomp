@@ -1507,6 +1507,8 @@ struct Cpu {
     write_watch_count: u8,
     write_watch_arm_eip: Option<u32>,
     write_watch_word: Option<[u8; 2]>,
+    cam_probe_state: Option<u32>,
+    cam_probe_writes: u8,
     probe_stop: Option<(u32, usize)>,
     #[cfg(feature = "discovery-dispatch")]
     threads: guest_threads::ThreadScheduler,
@@ -1599,6 +1601,8 @@ impl Cpu {
             write_watch_count: 0,
             write_watch_arm_eip: None,
             write_watch_word: None,
+            cam_probe_state: None,
+            cam_probe_writes: 0,
             probe_stop: None,
             #[cfg(feature = "discovery-dispatch")]
             threads: guest_threads::ThreadScheduler::default(),
@@ -5153,6 +5157,31 @@ impl Cpu {
                     self.write_watch_count += 1;
                     if self.write_watch_count == 16 {
                         break;
+                    }
+                }
+            }
+        }
+        if let Some(state) = self.cam_probe_state {
+            if self.cam_probe_writes < 255 {
+                for &(address, data) in regions {
+                    let lo = address.wrapping_sub(state);
+                    let hi = lo.wrapping_add(data.len() as u32);
+                    let watched = (lo < 0xd0 && hi > 0xa0)
+                        || (lo < 0x320 && hi > 0x310)
+                        || (lo < 0x3fc && hi > 0x3e8)
+                        || (lo < 0x594 && hi > 0x58c)
+                        || (lo < 0x518 && hi > 0x50c)
+                        || (lo < 0x64 && hi > 0x5c)
+                        || (lo < 0x260 && hi > 0x258);
+                    if watched {
+                        self.cam_probe_writes = self.cam_probe_writes.saturating_add(1);
+                        eprintln!(
+                            "CAM_STATE_WRITE step={} eip={:#010x} state={state:#010x} off={lo:#x} len={} bytes={:02x?}",
+                            self.instructions_executed,
+                            self.state.eip,
+                            data.len(),
+                            data,
+                        );
                     }
                 }
             }
@@ -11612,6 +11641,15 @@ impl Cpu {
         let mut trace_horizon_span = false;
         let mut span_trace_remaining = 24;
         let mut flat_trace_remaining = 16;
+        let scene_trace = std::env::var_os("RECOIL_SCENE_TRACE").is_some();
+        let cam_probe = std::env::var_os("RECOIL_CAM_PROBE").is_some();
+        let mut cam_probe_counts: std::collections::BTreeMap<&'static str, u32> =
+            std::collections::BTreeMap::new();
+        let mut scene_trace_active = false;
+        let mut scene_stop_hits = 0u32;
+        let mut scene_draws = 0usize;
+        let mut scene_face_logs = 0usize;
+        let mut scene_node_label = String::from("?");
         // Retail MFC42 AfxWinMain calls CWinApp::InitApplication (+0x8c),
         // InitInstance (+0x58), then Run (+0x5c). Resolve each target from the
         // live application's vtable and trace its actual entry/return.
@@ -11638,6 +11676,171 @@ impl Cpu {
                 self.write_watch_arm_eip = None;
                 eprintln!("GUEST_WRITE_WATCH_ARMED eip={:#010x}", self.state.eip);
             }
+            if scene_trace {
+                let eip = self.state.eip;
+                if eip == 0x0042_f82e {
+                    scene_stop_hits += 1;
+                }
+                if eip == 0x0042_f280 {
+                    scene_trace_active = scene_stop_hits == 5;
+                    if scene_trace_active {
+                        let f = |cpu: &mut Self, mapped: &mut MappedImage, address: u32| {
+                            cpu.read_mem(mapped, address, 4)
+                                .ok()
+                                .map(f32::from_bits)
+                        };
+                        let ptr = self.read_mem(mapped, 0x0057_6214, 4).unwrap_or(0);
+                        eprintln!(
+                            "SCENE_FRAME camera_ptr={ptr:#x} proj={:?}/{:?} center={:?}/{:?} clip={:?}/{:?}/{:?}/{:?} near_far={:?}/{:?}/{:?}",
+                            f(self, mapped, 0x0056_6850),
+                            f(self, mapped, 0x0056_6854),
+                            f(self, mapped, 0x0057_61e0),
+                            f(self, mapped, 0x0057_61e4),
+                            f(self, mapped, 0x0057_623c),
+                            f(self, mapped, 0x0057_6240),
+                            f(self, mapped, 0x0057_6244),
+                            f(self, mapped, 0x0057_6248),
+                            f(self, mapped, 0x004d_297c),
+                            f(self, mapped, 0x0057_6224),
+                            f(self, mapped, 0x0057_624c),
+                        );
+                        if ptr != 0 {
+                            for line in 0..36 {
+                                let base = ptr.wrapping_add(line * 16);
+                                eprintln!(
+                                    "SCENE_CAM +{:#04x}: {:?} {:?} {:?} {:?}",
+                                    line * 16,
+                                    f(self, mapped, base),
+                                    f(self, mapped, base + 4),
+                                    f(self, mapped, base + 8),
+                                    f(self, mapped, base + 12),
+                                );
+                            }
+                        }
+                        for line in 0..8 {
+                            let base = 0x0057_6218u32.wrapping_add(line * 16);
+                            eprintln!(
+                                "SCENE_STATE {base:#x}: {:?} {:?} {:?} {:?}",
+                                f(self, mapped, base),
+                                f(self, mapped, base + 4),
+                                f(self, mapped, base + 8),
+                                f(self, mapped, base + 12),
+                            );
+                        }
+                        if cam_probe {
+                            let rd = |cpu: &mut Self, mapped: &mut MappedImage, a: u32| {
+                                cpu.read_mem(mapped, a, 4).ok()
+                            };
+                            let rf = |cpu: &mut Self, mapped: &mut MappedImage, a: u32| {
+                                cpu.read_mem(mapped, a, 4).ok().map(f32::from_bits)
+                            };
+                            let ru = rd;
+                            for (label, addr) in [
+                                ("0x4f36bc", 0x004f_36bcu32),
+                                ("0x4f36c0", 0x004f_36c0),
+                                ("0x4f36b8", 0x004f_36b8),
+                                ("0x5398fc", 0x0053_98fc),
+                                ("0x576214", 0x0057_6214),
+                                ("0x4f3ab0", 0x004f_3ab0),
+                                ("0x57da28", 0x0057_da28),
+                            ] {
+                                let value = rd(self, mapped, addr).unwrap_or(0);
+                                let value2 = rd(self, mapped, value.wrapping_add(0x38)).unwrap_or(0);
+                                let value4 = rd(self, mapped, value.wrapping_add(0x04)).unwrap_or(0);
+                                eprintln!(
+                                    "CAM_PTR {label} value={value:#010x} [+0x04]={value4:#010x} [+0x38]={value2:#010x}"
+                                );
+                            }
+                            if let Some(state) = self.cam_probe_state {
+                                let mut words = Vec::new();
+                                for i in 0..0x18 {
+                                    let off = 0x3e0 + i * 4;
+                                    words.push((
+                                        off,
+                                        rd(self, mapped, state.wrapping_add(off)).unwrap_or(0),
+                                    ));
+                                }
+                                eprintln!(
+                                    "CAM_STATE_DUMP state={state:#010x} words={words:x?}"
+                                );
+                                let mut fields = Vec::new();
+                                for off in [
+                                    0x0,0x4,0x8,0xc,0x10,0x14,0x18,0x1c,0x20,0x24,0x60,
+                                    0xa0,0xa4,0xa8,0xac,0xb0,0xb4,0xb8,0xbc,0xc0,0xc4,
+                                    0x258,0x25c,0x260,0x288,0x290,0x2b0,0x2b4,0x2c0,
+                                    0x310,0x314,0x318,0x31c,0x3b0,0x3b4,0x3bc,0x3c0,
+                                    0x3c4,0x3e0,0x3ec,0x3f0,0x3f4,0x3f8,0x3fc,
+                                    0x444,0x448,0x44c,0x4ec,0x4f8,0x4fc,0x500,0x504,
+                                    0x508,0x50c,0x510,0x514,0x58c,0x5a0,0x5a4,0x5a8,
+                                    0x5e4,0x5e8,
+                                ] {
+                                    fields.push((off, rd(self, mapped, state.wrapping_add(off)).unwrap_or(0)));
+                                }
+                                eprintln!("CAM_STATE_FIELDS state={state:#010x} fields={fields:x?}");
+                            }
+                            for (label, addr) in [
+                                ("4f3a7c", 0x004f_3a7cu32),
+                                ("4f3a88", 0x004f_3a88),
+                                ("4f36a4", 0x004f_36a4),
+                                ("4f36b0", 0x004f_36b0),
+                                ("4f36b4", 0x004f_36b4),
+                                ("4f36b8", 0x004f_36b8),
+                                ("4f36f0", 0x004f_36f0),
+                                ("4f3c8c", 0x004f_3c8c),
+                                ("4f3bf8", 0x004f_3bf8),
+                                ("4f3bfc", 0x004f_3bfc),
+                                ("4f3c00", 0x004f_3c00),
+                                ("4f3ac4", 0x004f_3ac4),
+                                ("4f3aac", 0x004f_3aac),
+                            ] {
+                                eprintln!("CAM_GLOBAL {label}={:#010x}", rd(self, mapped, addr).unwrap_or(0));
+                            }
+                            let mut head = rd(self, mapped, 0x004f_3a7cu32).unwrap_or(0);
+                            let mut seen = 0;
+                            while head != 0 && seen < 24 {
+                                let st = rd(self, mapped, head.wrapping_add(4)).unwrap_or(0);
+                                let sub = rd(self, mapped, head.wrapping_add(8)).unwrap_or(0);
+                                let sub4 = rd(self, mapped, sub.wrapping_add(4)).unwrap_or(0);
+                                eprintln!(
+                                    "CAM_ACTOR idx={seen} actor={head:#010x} obj0={:#010x} state={st:#010x} sub={sub:#010x} sub4={sub4:#010x} mode60={} cam58c={} pos=({:?},{:?},{:?}) vel=({:?},{:?},{:?}) y318={:?} y314={:?} g={:?}",
+                                    rd(self, mapped, head).unwrap_or(0),
+                                    rd(self, mapped, st.wrapping_add(0x60)).unwrap_or(0),
+                                    rd(self, mapped, st.wrapping_add(0x58c)).unwrap_or(0),
+                                    rf(self, mapped, st.wrapping_add(0x3ec)),
+                                    rf(self, mapped, st.wrapping_add(0x3f0)),
+                                    rf(self, mapped, st.wrapping_add(0x3f4)),
+                                    rf(self, mapped, st.wrapping_add(0xa4)),
+                                    rf(self, mapped, st.wrapping_add(0xa8)),
+                                    rf(self, mapped, st.wrapping_add(0xac)),
+                                    rf(self, mapped, st.wrapping_add(0x318)),
+                                    rf(self, mapped, st.wrapping_add(0x314)),
+                                    rf(self, mapped, st.wrapping_add(0xc)),
+                                );
+                                head = rd(self, mapped, head).unwrap_or(0);
+                                seen += 1;
+                            }
+                            if let Some(actor) = 0x602b_e820u32.checked_sub(0) {
+                                let mut dw = Vec::new();
+                                for i in 0..24 { dw.push(rd(self, mapped, actor.wrapping_add(i*4)).unwrap_or(0)); }
+                                eprintln!("CAM_ACTOR_RAW actor={actor:#010x} dwords={dw:x?}");
+                            }
+                            for (label, base) in [
+                                ("camera", ptr),
+                                ("playerobj", 0x6180_eb60u32),
+                                ("targetobj", 0x6180_ea9cu32),
+                            ] {
+                                let mut dwords = Vec::new();
+                                for i in 0..0x30 {
+                                    dwords.push(
+                                        rd(self, mapped, base.wrapping_add(i * 4)).unwrap_or(0),
+                                    );
+                                }
+                                eprintln!("CAM_OBJ {label} base={base:#010x} dwords={dwords:x?}");
+                            }
+                        }
+                    }
+                }
+            }
             if stop_at_eip.is_none() {
                 if let Some((address, hits)) = &mut self.probe_stop {
                     if self.state.eip == *address {
@@ -11654,6 +11857,491 @@ impl Cpu {
                 return Ok(StopReason::GuestCallReturned);
             }
             let before_eip = self.state.eip;
+            if cam_probe {
+                let step = self.instructions_executed;
+                let count = |counts: &mut std::collections::BTreeMap<&'static str, u32>,
+                             key: &'static str|
+                 -> bool {
+                    let entry = counts.entry(key).or_insert(0);
+                    *entry += 1;
+                    *entry <= 300
+                };
+                let rf = |cpu: &mut Self, mapped: &mut MappedImage, a: u32| {
+                    cpu.read_mem(mapped, a, 4).ok().map(f32::from_bits)
+                };
+                let ru = |cpu: &mut Self, mapped: &mut MappedImage, a: u32| {
+                    cpu.read_mem(mapped, a, 4).ok()
+                };
+                match before_eip {
+                    0x0040_4e90 if count(&mut cam_probe_counts, "404e90") => {
+                        let this = self.state.ecx;
+                        let state = ru(self, mapped, this.wrapping_add(4)).unwrap_or(0);
+                        self.cam_probe_state = Some(state);
+                        let ptr = ru(self, mapped, 0x004f_36bc).unwrap_or(0);
+                        let xform = ru(self, mapped, ptr.wrapping_add(0x38)).unwrap_or(0);
+                        eprintln!(
+                            "CAM_404E90 step={} this={this:#010x} state={state:#010x} mode={:?} pos=({:?},{:?},{:?}) v508={:?} v50c={:?} v4fc={:?} obj={ptr:#010x} xform={xform:#010x}",
+                            step,
+                            ru(self, mapped, state.wrapping_add(0x58c)),
+                            rf(self, mapped, state.wrapping_add(0x3ec)),
+                            rf(self, mapped, state.wrapping_add(0x3f0)),
+                            rf(self, mapped, state.wrapping_add(0x3f4)),
+                            rf(self, mapped, state.wrapping_add(0x508)),
+                            rf(self, mapped, state.wrapping_add(0x50c)),
+                            rf(self, mapped, state.wrapping_add(0x4fc)),
+                        );
+                    }
+                    0x0040_5040 if count(&mut cam_probe_counts, "405040") => {
+                        let this = self.state.ecx;
+                        let state = ru(self, mapped, this.wrapping_add(4)).unwrap_or(0);
+                        eprintln!(
+                            "CAM_405040 step={} state={state:#010x} mode={:?} pos=({:?},{:?},{:?}) v508={:?} v50c={:?} v4fc={:?}",
+                            step,
+                            ru(self, mapped, state.wrapping_add(0x58c)),
+                            rf(self, mapped, state.wrapping_add(0x3ec)),
+                            rf(self, mapped, state.wrapping_add(0x3f0)),
+                            rf(self, mapped, state.wrapping_add(0x3f4)),
+                            rf(self, mapped, state.wrapping_add(0x508)),
+                            rf(self, mapped, state.wrapping_add(0x50c)),
+                            rf(self, mapped, state.wrapping_add(0x4fc)),
+                        );
+                    }
+                    0x0044_a0f0 if count(&mut cam_probe_counts, "44a0f0") => {
+                        let this = self.state.ecx;
+                        let xform = ru(self, mapped, this.wrapping_add(0x38)).unwrap_or(0);
+                        let esp = self.state.esp;
+                        let ret = ru(self, mapped, esp);
+                        let x = rf(self, mapped, esp.wrapping_add(4));
+                        let y = rf(self, mapped, esp.wrapping_add(8));
+                        let z = rf(self, mapped, esp.wrapping_add(12));
+                        eprintln!(
+                            "CAM_44A0F0 step={} this={this:#010x} xform={xform:#010x} ret={ret:x?} arg=({x:?},{y:?},{z:?}) flags={:?}",
+                            step,
+                            ru(self, mapped, xform.wrapping_add(0x10)),
+                        );
+                    }
+                    0x0047_9ce0 if count(&mut cam_probe_counts, "479ce0") => {
+                        let this = self.state.ecx;
+                        let target = ru(self, mapped, this.wrapping_add(4)).unwrap_or(0);
+                        eprintln!(
+                            "CAM_479CE0 step={} this={this:#010x} target={target:#010x} pos=({:?},{:?},{:?}) pos2=({:?},{:?},{:?}) ang=({:?},{:?})",
+                            step,
+                            rf(self, mapped, this.wrapping_add(0x14)),
+                            rf(self, mapped, this.wrapping_add(0x18)),
+                            rf(self, mapped, this.wrapping_add(0x1c)),
+                            rf(self, mapped, this.wrapping_add(0x2c)),
+                            rf(self, mapped, this.wrapping_add(0x30)),
+                            rf(self, mapped, this.wrapping_add(0x34)),
+                            rf(self, mapped, this.wrapping_add(0x20)),
+                            rf(self, mapped, this.wrapping_add(0x24)),
+                        );
+                    }
+                    0x0044_d3a0 if count(&mut cam_probe_counts, "44d3a0") => {
+                        let this = self.state.ecx;
+                        let xform = ru(self, mapped, this.wrapping_add(0x38)).unwrap_or(0);
+                        eprintln!(
+                            "CAM_44D3A0 step={} this={this:#010x} xform={xform:#010x}",
+                            step
+                        );
+                    }
+                    0x0040_6470 if count(&mut cam_probe_counts, "406470") => {
+                        eprintln!(
+                            "CAM_406470 step={} ecx={:#010x} edx={:#010x}",
+                            step, self.state.ecx, self.state.edx
+                        );
+                    }
+                    0x0042_bf90 if count(&mut cam_probe_counts, "42bf90") => {
+                        let actor = self.state.ecx;
+                        let arg = self.state.edx;
+                        let st = ru(self, mapped, actor.wrapping_add(4)).unwrap_or(0);
+                        eprintln!(
+                            "CAM_42BF90 step={} actor={actor:#010x} state={st:#010x} mode={} arg={arg:#x} pos=({:?},{:?},{:?}) vel=({:?},{:?},{:?}) g={:?} y318={:?} m25c={} m60={}",
+                            step,
+                            ru(self, mapped, st.wrapping_add(0x60)).unwrap_or(0),
+                            rf(self, mapped, st.wrapping_add(0x3ec)),
+                            rf(self, mapped, st.wrapping_add(0x3f0)),
+                            rf(self, mapped, st.wrapping_add(0x3f4)),
+                            rf(self, mapped, st.wrapping_add(0xa4)),
+                            rf(self, mapped, st.wrapping_add(0xa8)),
+                            rf(self, mapped, st.wrapping_add(0xac)),
+                            rf(self, mapped, st.wrapping_add(0xc)),
+                            rf(self, mapped, st.wrapping_add(0x318)),
+                            ru(self, mapped, st.wrapping_add(0x25c)).unwrap_or(0),
+                            ru(self, mapped, st.wrapping_add(0x60)).unwrap_or(0),
+                        );
+                        if step < 520_000_000 {
+                            let node = ru(self, mapped, 0x004f_36b8).unwrap_or(0);
+                            let grid = ru(self, mapped, node.wrapping_add(0x38)).unwrap_or(0);
+                            let mut dw = Vec::new();
+                            for k in 0..0x30 { dw.push(ru(self, mapped, grid.wrapping_add(k*4)).unwrap_or(0)); }
+                            eprintln!("CAM_GRID node={node:#010x} grid={grid:#010x} dw0={dw:x?}");
+                            let mut f = Vec::new();
+                            for k in 0x30..0x90 {
+                                f.push(rf(self, mapped, grid.wrapping_add(k*4)));
+                            }
+                            eprintln!("CAM_GRID_F grid={grid:#010x} f30={f:?}");
+                            let rows = ru(self, mapped, grid.wrapping_add(0x80)).unwrap_or(0);
+                            let rh = ru(self, mapped, grid.wrapping_add(0x7c)).unwrap_or(0);
+                            let rw = ru(self, mapped, grid.wrapping_add(0x78)).unwrap_or(0);
+                            eprintln!("CAM_GRID_DIM grid={grid:#010x} rowsptr={rows:#010x} w={rw} h={rh}");
+                            let mut rowptrs = Vec::new();
+                            for k in 0..rh.min(8) {
+                                let rp = ru(self, mapped, rows.wrapping_add(k*4)).unwrap_or(0);
+                                rowptrs.push((rp, ru(self, mapped, rp).unwrap_or(0), ru(self, mapped, rp.wrapping_add(4)).unwrap_or(0)));
+                            }
+                            eprintln!("CAM_GRID_ROWS {rowptrs:x?}");
+                            let px = rf(self, mapped, st.wrapping_add(0x3ec)).unwrap_or(0.0);
+                            let py = rf(self, mapped, st.wrapping_add(0x3f0)).unwrap_or(0.0);
+                            let pz = rf(self, mapped, st.wrapping_add(0x3f4)).unwrap_or(0.0);
+                            let ox = rf(self, mapped, grid.wrapping_add(0x34)).unwrap_or(0.0) as f64;
+                            let oz = rf(self, mapped, grid.wrapping_add(0x38)).unwrap_or(0.0) as f64;
+                            let sx = rf(self, mapped, grid.wrapping_add(0x64)).unwrap_or(0.0) as f64;
+                            let sz = rf(self, mapped, grid.wrapping_add(0x68)).unwrap_or(0.0) as f64;
+                            let xi = ((px as f64 - ox) * sx).floor() as i32;
+                            let zi = ((pz as f64 - oz) * sz).floor() as i32;
+                            eprintln!("CAM_GRID_POS p=({px},{py},{pz}) xi={xi} zi={zi} origin=({ox},{oz}) scale=({sx},{sz})");
+                            if xi >= 0 && zi >= 0 && xi < rw as i32 && zi < rh as i32 {
+                                let colptr = ru(self, mapped, rows.wrapping_add((zi as u32)*4)).unwrap_or(0);
+                                let cell = ru(self, mapped, colptr.wrapping_add((xi as u32)*64)).unwrap_or(0);
+                                eprintln!("CAM_GRID_CELL colptr={colptr:#010x} cell={cell:#010x}");
+                                if cell != 0 {
+                                    let mut cd = Vec::new();
+                                    for k in 0..32 { cd.push(ru(self, mapped, cell.wrapping_add(k*4)).unwrap_or(0)); }
+                                    eprintln!("CAM_GRID_CELLDW cell={cell:#010x} dw={cd:x?}");
+                                } else {
+                                    let mut c0 = Vec::new();
+                                    for k in 0..16 { c0.push(ru(self, mapped, colptr.wrapping_add((xi as u32)*64 + k*4)).unwrap_or(0)); }
+                                    eprintln!("CAM_GRID_CELLRAW colptr={colptr:#010x} xi={xi} zi={zi} off={:#x} dw={c0:x?}", xi*64);
+                                }
+                            }
+                            let sub = ru(self, mapped, actor.wrapping_add(8)).unwrap_or(0);
+                            let sb = ru(self, mapped, sub.wrapping_add(4)).unwrap_or(0);
+                            let mut sd = Vec::new();
+                            for k in 0..0x40 { sd.push(ru(self, mapped, sb.wrapping_add(k*4)).unwrap_or(0)); }
+                            eprintln!("CAM_SUB4 sub={sub:#010x} sub4={sb:#010x} dw={sd:x?}");
+                            let mut s2 = Vec::new();
+                            for k in 0x1a0..0x1d0 { s2.push(ru(self, mapped, sb.wrapping_add(k*4)).unwrap_or(0)); }
+                            eprintln!("CAM_SUB4_PTS off1a0={s2:x?}");
+                        }
+                    }
+                    0x0042_c098 if count(&mut cam_probe_counts, "42c098") => {
+                        let st = self.state.esi;
+                        let mut flags = Vec::new();
+                        for k in 0..7u32 { flags.push(ru(self, mapped, 0x004f_3bd0u32.wrapping_add(k*4)).unwrap_or(0)); }
+                        eprintln!("CAM_C098 step={} flags={flags:x?} c8c={} sel=[{:#x},{:#x},{:#x}] m10={} a8={:?}", step, ru(self, mapped, 0x004f_3c8c).unwrap_or(0), ru(self, mapped, 0x004f_3bf8).unwrap_or(0), ru(self, mapped, 0x004f_3bfc).unwrap_or(0), ru(self, mapped, 0x004f_3c00).unwrap_or(0), ru(self, mapped, st.wrapping_add(0x10)).unwrap_or(0), rf(self, mapped, st.wrapping_add(0xa8)));
+                    }
+                    0x0042_c079 if count(&mut cam_probe_counts, "42c079") => {
+                        let st = self.state.esi;
+                        eprintln!(
+                            "CAM_42C079 step={} state={st:#010x} pos=({:?},{:?},{:?}) vel=({:?},{:?},{:?}) g={:?} dt={:?}",
+                            step,
+                            rf(self, mapped, st.wrapping_add(0x3ec)),
+                            rf(self, mapped, st.wrapping_add(0x3f0)),
+                            rf(self, mapped, st.wrapping_add(0x3f4)),
+                            rf(self, mapped, st.wrapping_add(0xa4)),
+                            rf(self, mapped, st.wrapping_add(0xa8)),
+                            rf(self, mapped, st.wrapping_add(0xac)),
+                            rf(self, mapped, st.wrapping_add(0xc)),
+                            rf(self, mapped, 0x004f_3ac4),
+                        );
+                        let actor = self.state.ebx;
+                        let sub = ru(self, mapped, actor.wrapping_add(8)).unwrap_or(0);
+                        let cnt = ru(self, mapped, sub.wrapping_add(8)).unwrap_or(0);
+                        let ptr = ru(self, mapped, sub.wrapping_add(4)).unwrap_or(0);
+                        eprintln!("CAM_SUB actor={actor:#010x} sub={sub:#010x} count={cnt} ptr={ptr:#010x}");
+                        let buf = self.state.esp.wrapping_add(0x10);
+                        for i in 0..7u32 {
+                            let idx = ru(self, mapped, buf.wrapping_add(i*4)).unwrap_or(0);
+                            let h = rf(self, mapped, buf.wrapping_add(0x24 + i*4));
+                            let ty = ru(self, mapped, buf.wrapping_add(0x5c + i*4)).unwrap_or(0);
+                            let th = rf(self, mapped, 0x004f_3c24u32.wrapping_add(i*12));
+                            let th2 = rf(self, mapped, 0x004f_3c24u32.wrapping_add(i*12+4));
+                            let th3 = rf(self, mapped, 0x004f_3c24u32.wrapping_add(i*12+8));
+                            let sb = buf.wrapping_add(0x210 + i*1284);
+                            let cnt2 = ru(self, mapped, sb).unwrap_or(0);
+                            let rec = sb.wrapping_add(4 + idx*40);
+                            let nx = rf(self, mapped, rec);
+                            let ny = rf(self, mapped, rec.wrapping_add(4));
+                            let nz = rf(self, mapped, rec.wrapping_add(8));
+                            let r4 = rf(self, mapped, rec.wrapping_add(12));
+                            let r8 = rf(self, mapped, rec.wrapping_add(16));
+                            let r12 = rf(self, mapped, rec.wrapping_add(20));
+                            let r16 = rf(self, mapped, rec.wrapping_add(24));
+                            let r20 = rf(self, mapped, rec.wrapping_add(28));
+                            let r24 = rf(self, mapped, rec.wrapping_add(32));
+                            let r28 = rf(self, mapped, rec.wrapping_add(36));
+                            let s0 = ru(self, mapped, sb.wrapping_add(4)).unwrap_or(0);
+                            let s1 = ru(self, mapped, sb.wrapping_add(8)).unwrap_or(0);
+                            eprintln!("CAM_CONTACT i={i} idx={idx} h={h:?} ty={ty:#x} th=({th:?},{th2:?},{th3:?}) sb={sb:#x} cnt={cnt2} s0={s0:#x} s1={s1:#x}");
+                            eprintln!("CAM_REC i={i} base={rec:#x} n=({nx:?},{ny:?},{nz:?}) r4={r4:?} r8={r8:?} r12={r12:?} r16={r16:?} r20={r20:?} r24={r24:?} r28={r28:?}");
+                        }
+                    }
+                    0x0042_c089 if count(&mut cam_probe_counts, "42c089") => {
+                        let st = self.state.esi;
+                        let ret = self.state.eax;
+                        eprintln!(
+                            "CAM_42C089 step={} d5c0_ret={ret:#x} state={st:#010x} y={:?} m25c={} y318={:?} a8={:?} c8c={}",
+                            step,
+                            rf(self, mapped, st.wrapping_add(0x3f0)),
+                            ru(self, mapped, st.wrapping_add(0x25c)).unwrap_or(0),
+                            rf(self, mapped, st.wrapping_add(0x318)),
+                            rf(self, mapped, st.wrapping_add(0xa8)),
+                            ru(self, mapped, 0x004f_3c8c).unwrap_or(0),
+                        );
+                        let mut flags = Vec::new();
+                        let mut k = 0;
+                        while k < 7 {
+                            flags.push(ru(self, mapped, 0x004f_3bd0u32.wrapping_add(k*4)).unwrap_or(0));
+                            k += 1;
+                        }
+                        eprintln!("CAM_C0D0 flags={flags:x?} sel=[{:#x},{:#x},{:#x}]", ru(self, mapped, 0x004f_3bf8).unwrap_or(0), ru(self, mapped, 0x004f_3bfc).unwrap_or(0), ru(self, mapped, 0x004f_3c00).unwrap_or(0));
+                        let buf = self.state.esp.wrapping_add(0x10);
+                        for i in 0..7u32 {
+                            let idx = ru(self, mapped, buf.wrapping_add(i*4)).unwrap_or(0);
+                            let h = rf(self, mapped, buf.wrapping_add(0x24 + i*4));
+                            let ty = ru(self, mapped, buf.wrapping_add(0x5c + i*4)).unwrap_or(0);
+                            let py = rf(self, mapped, 0x004f_3c24u32.wrapping_add(i*12));
+                            let pz = rf(self, mapped, 0x004f_3c24u32.wrapping_add(i*12+4));
+                            let px = rf(self, mapped, 0x004f_3c24u32.wrapping_add(i*12+8));
+                            let sb = buf.wrapping_add(0x210 + i*1284);
+                            let cnt2 = ru(self, mapped, sb).unwrap_or(0);
+                            let rec = sb.wrapping_add(4 + idx*40);
+                            let nx = rf(self, mapped, rec);
+                            let ny = rf(self, mapped, rec.wrapping_add(4));
+                            let nz = rf(self, mapped, rec.wrapping_add(8));
+                            eprintln!("CAM_C089_CONTACT i={i} idx={idx} h={h:?} ty={ty:#x} p=({px:?},{py:?},{pz:?}) sb={sb:#x} cnt={cnt2} rec={rec:#x} n=({nx:?},{ny:?},{nz:?})");
+                        }
+                    }
+                    0x0042_c0d0 if count(&mut cam_probe_counts, "42c0d0") => {
+                        let st = self.state.esi;
+                        eprintln!(
+                            "CAM_42C0D0 step={} state={st:#010x} y={:?} a8={:?}",
+                            step,
+                            rf(self, mapped, st.wrapping_add(0x3f0)),
+                            rf(self, mapped, st.wrapping_add(0xa8)),
+                        );
+                    }
+                    0x0042_c2e0 if count(&mut cam_probe_counts, "42c2e0") => {
+                        let this = self.state.ecx;
+                        let st = ru(self, mapped, this.wrapping_add(4)).unwrap_or(0);
+                        eprintln!(
+                            "CAM_42C2E0 step={} state={st:#010x} y={:?} y318={:?} a8={:?} g={:?} c8c={} aac={:?}",
+                            step,
+                            rf(self, mapped, st.wrapping_add(0x3f0)),
+                            rf(self, mapped, st.wrapping_add(0x318)),
+                            rf(self, mapped, st.wrapping_add(0xa8)),
+                            rf(self, mapped, st.wrapping_add(0xc)),
+                            ru(self, mapped, 0x004f_3c8c).unwrap_or(0),
+                            rf(self, mapped, 0x004f_3aac),
+                        );
+                    }
+                    0x0042_c420 if count(&mut cam_probe_counts, "42c420") => {
+                        let this = self.state.ecx;
+                        let st = ru(self, mapped, this.wrapping_add(4)).unwrap_or(0);
+                        let buf = self.state.edx;
+                        let mut picks = Vec::new();
+                        for j in 0..3u32 {
+                            let ci = ru(self, mapped, 0x004f_3bf8u32.wrapping_add(j*4)).unwrap_or(0);
+                            let idx = ru(self, mapped, buf.wrapping_add(ci*4)).unwrap_or(0);
+                            let rec = buf.wrapping_add(ci*1284 + 0x214 + idx*40);
+                            picks.push((ci, idx, rf(self, mapped, rec), rf(self, mapped, rec.wrapping_add(4)), rf(self, mapped, rec.wrapping_add(8))));
+                        }
+                        eprintln!(
+                            "CAM_42C420 step={} state={st:#010x} buf={buf:#x} y={:?} a8={:?} c={:?} c8c={} picks={picks:?} 3338={:?}",
+                            step,
+                            rf(self, mapped, st.wrapping_add(0x3f0)),
+                            rf(self, mapped, st.wrapping_add(0xa8)),
+                            rf(self, mapped, st.wrapping_add(0xc)),
+                            ru(self, mapped, 0x004f_3c8c).unwrap_or(0),
+                            rf(self, mapped, 0x004f_3338),
+                        );
+                    }
+                    0x0042_be00 if count(&mut cam_probe_counts, "42be00") => {
+                        let actor = self.state.ecx;
+                        let st = ru(self, mapped, actor.wrapping_add(4)).unwrap_or(0);
+                        let pos = self.state.edx;
+                        let p = self.state.esp;
+                        eprintln!(
+                            "CAM_42BE00 step={} actor={actor:#010x} state={st:#010x} src={pos:#x} xyz=({:?},{:?},{:?}) arg={:?}",
+                            step,
+                            rf(self, mapped, pos),
+                            rf(self, mapped, pos.wrapping_add(4)),
+                            rf(self, mapped, pos.wrapping_add(8)),
+                            rf(self, mapped, p.wrapping_add(4)),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            if scene_trace_active && before_eip == 0x0047_6cf0 {
+                if scene_draws < 20000 {
+                    scene_draws += 1;
+                    let node = self.state.ecx;
+                    let name = self
+                        .read_linear_bytes(mapped, node, 32, false)
+                        .ok()
+                        .map(|bytes| {
+                            let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+                            String::from_utf8_lossy(&bytes[..end]).into_owned()
+                        })
+                        .unwrap_or_else(|| "?".into());
+                    scene_node_label = name.clone();
+                    let rd = |cpu: &mut Self, mapped: &mut MappedImage, a: u32| {
+                        cpu.read_mem(mapped, a, 4).ok()
+                    };
+                    let model = rd(self, mapped, node.wrapping_add(0x3c)).unwrap_or(0);
+                    let mtype = rd(self, mapped, model).unwrap_or(0);
+                    let mflags = rd(self, mapped, model.wrapping_add(4)).unwrap_or(0);
+                    let mverts = rd(self, mapped, model.wrapping_add(0x10)).unwrap_or(0);
+                    let mfaces = rd(self, mapped, model.wrapping_add(0x1c)).unwrap_or(0);
+                    eprintln!(
+                        "SCENE_DRAW node={node:#x} name={name:?} flags={:#x} ntype={:#x} obj={:#x} model={model:#x} mtype={mtype:#x} mflags={mflags:#x} verts={mverts} faces={mfaces} bounds={:?}/{:?}/{:?}/{:?}/{:?}/{:?}",
+                        rd(self, mapped, node.wrapping_add(0x24)).unwrap_or(0),
+                        rd(self, mapped, node.wrapping_add(0x34)).unwrap_or(0),
+                        rd(self, mapped, node.wrapping_add(0x38)).unwrap_or(0),
+                        rd(self, mapped, node.wrapping_add(0x64))
+                            .map(f32::from_bits),
+                        rd(self, mapped, node.wrapping_add(0x68))
+                            .map(f32::from_bits),
+                        rd(self, mapped, node.wrapping_add(0x6c))
+                            .map(f32::from_bits),
+                        rd(self, mapped, node.wrapping_add(0x70))
+                            .map(f32::from_bits),
+                        rd(self, mapped, node.wrapping_add(0x74))
+                            .map(f32::from_bits),
+                        rd(self, mapped, node.wrapping_add(0x78))
+                            .map(f32::from_bits),
+                    );
+                }
+            }
+            if scene_trace_active
+                && matches!(before_eip, 0x0047_7223 | 0x0047_72e9 | 0x0047_7328)
+            {
+                let selected = matches!(
+                    scene_node_label.as_str(),
+                    "g15" | "g830" | "g32" | "g943" | "g944" | "g113" | "horizon"
+                        | "dockside" | "docksnd" | "g842" | "g901" | "g902"
+                        | "hills07" | "road" | "HEM"
+                );
+                if selected {
+                    let ebp = self.state.ebp;
+                    let face = self
+                        .read_mem(mapped, ebp.wrapping_sub(0x1c), 4)
+                        .unwrap_or(0);
+                    let fflags = self.read_mem(mapped, face, 4).unwrap_or(0);
+                    let material = self
+                        .read_mem(mapped, face.wrapping_add(0x14), 4)
+                        .unwrap_or(0);
+                    let mat0 = self.read_mem(mapped, material, 4).unwrap_or(0);
+                    let read_f = |cpu: &mut Self, mapped: &mut MappedImage, a: u32| {
+                        cpu.read_mem(mapped, a, 4).ok().map(f32::from_bits)
+                    };
+                    if before_eip == 0x0047_7223 {
+                        let mut v = [0f32; 9];
+                        for i in 0..9 {
+                            v[i] = read_f(
+                                self,
+                                mapped,
+                                0x0057_c5c4u32.wrapping_add((i * 4) as u32),
+                            )
+                            .unwrap_or(f32::NAN);
+                        }
+                        eprintln!(
+                            "SCENE_VCULL node={:?} flags={fflags:#x} mat={material:#x}/{mat0:#010x} v0=({:.3},{:.3},{:.3}) v1=({:.3},{:.3},{:.3}) v2=({:.3},{:.3},{:.3})",
+                            scene_node_label,
+                            v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8],
+                        );
+                    } else if before_eip == 0x0047_72e9 {
+                        let d = read_f(self, mapped, ebp.wrapping_sub(0x24)).unwrap_or(f32::NAN);
+                        let c0 = read_f(self, mapped, 0x004e_0fc0).unwrap_or(f32::NAN);
+                        eprintln!(
+                            "SCENE_VDOT node={:?} flags={fflags:#x} d={d:.6} c0={c0:.6} two_sided={}",
+                            scene_node_label,
+                            self.state.esi & 0xff,
+                        );
+                    } else {
+                        eprintln!(
+                            "SCENE_VACCEPT node={:?} flags={fflags:#x} facing={}",
+                            scene_node_label,
+                            self.state.edi,
+                        );
+                    }
+                }
+            }
+            if scene_trace_active
+                && matches!(before_eip, 0x0047_74d4 | 0x0047_76f7 | 0x0047_7954)
+                && scene_face_logs < 20000
+            {
+                let ebp = self.state.ebp;
+                let count = self.read_mem(mapped, ebp.wrapping_sub(4), 4).unwrap_or(0) as usize;
+                if (3..=64).contains(&count) {
+                    let mut min_x = f32::INFINITY;
+                    let mut max_x = f32::NEG_INFINITY;
+                    let mut min_y = f32::INFINITY;
+                    let mut max_y = f32::NEG_INFINITY;
+                    let mut max_recip = f32::NEG_INFINITY;
+                    let mut min_recip = f32::INFINITY;
+                    for i in 0..count {
+                        let base = 0x0057_c8c4u32.wrapping_add((i * 12) as u32);
+                        let x = self
+                            .read_mem(mapped, base, 4)
+                            .ok()
+                            .map(f32::from_bits)
+                            .unwrap_or(f32::NAN);
+                        let y = self
+                            .read_mem(mapped, base + 4, 4)
+                            .ok()
+                            .map(f32::from_bits)
+                            .unwrap_or(f32::NAN);
+                        let r = self
+                            .read_mem(mapped, base + 8, 4)
+                            .ok()
+                            .map(f32::from_bits)
+                            .unwrap_or(f32::NAN);
+                        if x.is_finite() && y.is_finite() {
+                            min_x = min_x.min(x);
+                            max_x = max_x.max(x);
+                            min_y = min_y.min(y);
+                            max_y = max_y.max(y);
+                        }
+                        if r.is_finite() {
+                            min_recip = min_recip.min(r);
+                            max_recip = max_recip.max(r);
+                        }
+                    }
+                    let selected = matches!(
+                        scene_node_label.as_str(),
+                        "g15" | "g830" | "g32" | "g943" | "g944" | "g113" | "horizon"
+                    );
+                    if selected || (min_x <= 319.0 && max_x >= 319.0) {
+                        scene_face_logs += 1;
+                        let face = self.read_mem(mapped, ebp.wrapping_sub(0x1c), 4).unwrap_or(0);
+                        let material =
+                            self.read_mem(mapped, ebp.wrapping_sub(0x2c), 4).unwrap_or(0);
+                        let mat_bytes = self
+                            .read_linear_bytes(mapped, material, 16, false)
+                            .ok()
+                            .map(|bytes| {
+                                bytes
+                                    .iter()
+                                    .map(|b| format!("{b:02x}"))
+                                    .collect::<Vec<_>>()
+                                    .join("")
+                            })
+                            .unwrap_or_default();
+                        let face_words = (0..4)
+                            .map(|i| {
+                                self.read_mem(mapped, face.wrapping_add(i * 4), 4)
+                                    .unwrap_or(0)
+                            })
+                            .collect::<Vec<_>>();
+                        eprintln!(
+                            "SCENE_FACE path={before_eip:#x} node={:?} count={count} x=[{min_x:.2},{max_x:.2}] y=[{min_y:.2},{max_y:.2}] recip=[{min_recip:.5},{max_recip:.5}] face={face:#x} fw={face_words:x?} material={material:#x} mat={mat_bytes}",
+                            scene_node_label,
+                        );
+                    }
+                }
+            }
             // Sample the span that covers the same pixel as the band write watch.
             if horizon_span_trace && self.write_watch_arm_eip.is_none() && span_trace_remaining > 0
             {
