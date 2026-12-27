@@ -143,3 +143,23 @@ mod tests {
         assert!(m.read_u32(a).is_err());
     }
  }
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_real_provider_roundtrip() {
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    let mut crt=CrtState::default();
+    let mut memory=live::LiveMemory::default();
+    let address=memory.allocate(4).unwrap();
+    memory.write_u32(address,41).unwrap();
+    let identity=ImportIdentity::new("kernel32.dll",ImportSymbol::Name("InterlockedIncrement".into()));
+    let target=registry.target_address(&identity).unwrap();
+    let frame=GuestCallFrame{return_address:1,ecx:0,argument_base:0,arguments:vec![address]};
+    let result=registry.invoke_with_io(&identity,target,&frame,&mut crt,&mut memory).unwrap();
+    assert_eq!(result,ProviderReturn::U32(42));
+    assert_eq!(unsafe{(address as *const u32).read()},42);
+    memory.free(address).unwrap();
+}
