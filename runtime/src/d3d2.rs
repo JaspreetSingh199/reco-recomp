@@ -110,11 +110,33 @@ pub struct DevicePrototype {
     next_handle: u32,
     scene: Option<Vec<SceneDraw>>,
     scene_bytes: usize,
+    completed: SubmissionStats,
+}
+/// Internal completed submission counters, not native D3DSTATS semantics.
+#[derive(Debug,Default,Clone,Copy,PartialEq,Eq)]
+pub struct SubmissionStats {
+    pub scenes:u64,
+    pub draws:u64,
+    pub vertices:u64,
+    pub triangles:u64,
+}
+impl SubmissionStats {
+    fn record(&mut self,scene:&[SceneDraw]) {
+        self.scenes=self.scenes.saturating_add(1);
+        for item in scene {
+            let draw=&item.draw;
+            let n=draw.indices.as_ref().map_or(draw.vertices.len(),Vec::len) as u64;
+            let triangles=match draw.topology { TriangleTopology::List=>n/3,_=>n.saturating_sub(2) };
+            self.draws=self.draws.saturating_add(1);
+            self.vertices=self.vertices.saturating_add(draw.vertices.len() as u64);
+            self.triangles=self.triangles.saturating_add(triangles);
+        }
+    }
 }
 impl Default for DevicePrototype {
     fn default() -> Self {
         Self { state: RenderState::opaque(false), bound_texture: 0,
-            textures: Default::default(), next_handle: 1, scene: None, scene_bytes: 0 }
+            textures: Default::default(), next_handle: 1, scene: None, scene_bytes: 0, completed: SubmissionStats::default() }
     }
 }
 impl DevicePrototype {
@@ -231,8 +253,10 @@ impl DevicePrototype {
     pub fn end_scene(&mut self) -> Result<Vec<SceneDraw>, String> {
         let scene = self.scene.take().ok_or("no active scene")?;
         self.scene_bytes = 0;
+        self.completed.record(&scene);
         Ok(scene)
     }
+    pub fn submission_stats(&self) -> SubmissionStats { self.completed }
     pub fn abort_scene(&mut self) {
         self.scene = None;
         self.scene_bytes = 0;
@@ -427,6 +451,23 @@ impl ObjectRegistry {
             }
             _ => Err("viewport not attached".into()),
         }
+    }
+    pub fn next_viewport(&self,device:u32,reference:Option<u32>,flags:u32) -> Result<u32,String> {
+        let viewports=match &self.objects.get(&device).ok_or("unknown device")?.payload {
+            ObjectPayload::Device { viewports,.. }=>viewports,
+            _=>return Err("not a device".into()),
+        };
+        let result=match flags {
+            2=>viewports.first(),
+            4=>viewports.last(),
+            1=>{
+                let reference=reference.ok_or("missing reference viewport")?;
+                let i=viewports.iter().position(|&v|v==reference).ok_or("reference viewport not attached")?;
+                viewports.get(i+1)
+            }
+            _=>return Err("invalid viewport enumeration flag".into()),
+        };
+        result.copied().ok_or_else(||"no matching viewport".into())
     }
     pub fn current_viewport(&self, device: u32) -> Result<u32,String> {
         match &self.objects.get(&device).ok_or("unknown device")?.payload {
@@ -672,6 +713,17 @@ impl GuestAdapter {
                 }
                 self.prune();
                 Ok(0)
+            }
+            8 if kind == ObjectKind::Device => {
+                if args[2]==0 { return Ok(AdapterRejection::NullPointer.hresult()); }
+                io.write_u32(args[2],0)?;
+                if !matches!(args[3],1|2|4) { return Ok(AdapterRejection::InvalidArgument.hresult()); }
+                let reference=if args[3]==1 {
+                    if args[1]==0 { return Ok(AdapterRejection::InvalidArgument.hresult()); }
+                    Some(self.resolve(args[1],ObjectKind::Viewport)?)
+                } else { None };
+                let viewport=self.registry.next_viewport(id,reference,args[3])?;
+                self.output_existing(io,viewport,args[2])
             }
             12 if kind == ObjectKind::Device => {
                 let root = self.registry.objects[&id].parent.ok_or("device has no root")?;
@@ -1216,6 +1268,20 @@ mod tests {
         fn allocation_size(&self, _: u32) -> Result<u32, String> {
             Err("unused".into())
         }
+    }
+
+    #[test]
+    fn submission_stats_count_only_completed_batches() {
+        let mut device=DevicePrototype::default();
+        device.begin_scene().unwrap();
+        device.abort_scene();
+        assert_eq!(device.submission_stats(),SubmissionStats::default());
+        device.begin_scene().unwrap();
+        device.end_scene().unwrap();
+        assert_eq!(device.submission_stats().scenes,1);
+        assert_eq!(device.submission_stats().draws,0);
+        assert!(device.end_scene().is_err());
+        assert_eq!(device.submission_stats().scenes,1);
     }
 
     #[test]

@@ -2091,3 +2091,8 @@ Added checked top-down clip rectangle to Rust target and matching C draw ABI. GL
 ## ABI header audit and render-state retrieval after ca5da4e
 
 Actually retrieved Wine include/d3d.h blob f118deb113d40d236763f94694395752dbb7249d and include/d3dtypes.h blob 06e120d6c9b393f0e4e9a0a02fd18046583f1ea8 via GitHub. Compared four interface declarations: root 9, device 33, texture 6, viewport 18 slots and existing argument-count tables match; GUIDs, D3DVIEWPORT2 44-byte layout and COLORKEYENABLE=41 confirmed. This verifies header-level facts, not native behavior. Added reverse render-state enum translation, detached GetRenderState slot 22, roundtrip fixture and restricted device input fallback to implemented slots (others use existing E_NOTIMPL fallback). Combined texture address query rejects divergent U/V; fog color currently normalized to RGB. Draw flags and native semantic parity still need audit. No hardware enumeration, CPU routing or retail assets added. Compilation pending.
+
+
+## Completed submission counters and viewport traversal after 87d55e9
+
+Added internal saturating completed scene/draw/vertex/triangle counters, recorded only on successful logical EndScene (detached GPU handler calls EndScene after flush), not on abort or failed EndScene. Added lifecycle fixture. Added logical viewport head/tail/next traversal and detached NextViewport slot 8 with output zeroing and AddRef via output_existing. Flags NEXT=1 HEAD=2 TAIL=4 checked against Wine d3d.h. End-of-list HRESULT and native statistics semantics still require verification; no D3DSTATS wire handler or capability descriptor added. No hardware enumeration, CPU routing or retail assets added. Compile/test pending; prioritize validation before further expansion.
