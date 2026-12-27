@@ -157,6 +157,24 @@ impl DevicePrototype {
         self.state = next;
         Ok(())
     }
+    /// Return guest enum values, never backend GL constants.
+    pub fn get_render_state(&self,kind:u32) -> Result<u32,String> {
+        let s = self.state;
+        let address = |v:i32| match v { 0x2901=>Ok(1),0x8370=>Ok(2),0x812f=>Ok(3),_=>Err("invalid internal address mode".to_string()) };
+        let filter = |v:i32| match v { 0x2600=>Ok(1),0x2601=>Ok(2),_=>Err("invalid internal filter".to_string()) };
+        let blend = |v:i32| match v { 0=>Ok(1),1=>Ok(2),0x0300..=0x0307=>Ok((v-0x0300+3) as u32),_=>Err("invalid internal blend factor".to_string()) };
+        match kind {
+            1=>Ok(self.bound_texture),
+            3 if s.address_u==s.address_v=>address(s.address_u),
+            7=>Ok(s.depth as u32),14=>Ok(s.depth_write as u32),15=>Ok(s.alpha_test as u32),
+            17=>filter(s.mag_filter),18=>filter(s.min_filter),19=>blend(s.src_blend),20=>blend(s.dst_blend),
+            22=>match s.cull { 0=>Ok(1),0x0404=>Ok(2),0x0405=>Ok(3),_=>Err("invalid internal cull".into()) },
+            23=>Ok((s.depth_func-0x0200+1) as u32),24=>Ok(s.alpha_ref as u32),25=>Ok(s.alpha_func as u32),
+            27=>Ok(s.blend as u32),28=>Ok(s.fog as u32),34=>Ok(s.fog_color),35=>Ok(0),
+            41=>Ok(s.color_key as u32),44=>address(s.address_u),45=>address(s.address_v),
+            _=>Err(format!("unsupported D3D render state {kind}")),
+        }
+    }
     pub fn register_texture(&mut self, crt: &CrtState, surface: u32) -> Result<u32, String> {
         if !crt.ddraw.surfaces.contains_key(&surface) { return Err("unknown texture surface".into()); }
         if let Some((&handle, _)) = self.textures.iter().find(|(_, s)| **s == surface) { return Ok(handle); }
@@ -663,6 +681,12 @@ impl GuestAdapter {
                 let viewport = self.registry.current_viewport(id)?;
                 self.output_existing(io,viewport,args[1])
             }
+            22 if kind == ObjectKind::Device => {
+                if args[2] == 0 { return Ok(AdapterRejection::NullPointer.hresult()); }
+                let value = self.registry.device_mut(id)?.get_render_state(args[1])?;
+                io.write_u32(args[2],value)?;
+                Ok(0)
+            }
             11 if kind == ObjectKind::Device => {
                 #[cfg(feature = "d3d2-gpu-test")]
                 {
@@ -677,7 +701,7 @@ impl GuestAdapter {
                 #[cfg(not(feature = "d3d2-gpu-test"))]
                 { Ok(0x80004001) }
             }
-            _ if kind == ObjectKind::Device => {
+            10 | 23 | 29 | 30 if kind == ObjectKind::Device => {
                 let mut logical = args.to_vec();
                 logical[0] = id;
                 self.registry.invoke_device_input(io,crt,slot,&logical)?;
@@ -1192,6 +1216,17 @@ mod tests {
         fn allocation_size(&self, _: u32) -> Result<u32, String> {
             Err("unused".into())
         }
+    }
+
+    #[test]
+    fn render_state_guest_values_roundtrip() {
+        let mut device = DevicePrototype::default();
+        for (kind,value) in [(3,2),(7,1),(14,0),(15,1),(17,2),(18,1),(19,5),(20,6),(22,3),(23,4),(24,127),(25,7),(27,1),(28,1),(34,0x123456),(35,0),(41,1),(44,1),(45,3)] {
+            device.set_render_state(kind,value).unwrap();
+            assert_eq!(device.get_render_state(kind).unwrap(),value);
+        }
+        assert!(device.get_render_state(3).is_err());
+        assert!(device.get_render_state(999).is_err());
     }
 
     #[test]
