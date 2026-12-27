@@ -468,6 +468,12 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::UserGetSystemMetrics
             | crate::dispatch::InternalProvider::UserLoadCursorA
             | crate::dispatch::InternalProvider::UserLoadIconA
+            | crate::dispatch::InternalProvider::UserGetDC
+            | crate::dispatch::InternalProvider::UserReleaseDC
+            | crate::dispatch::InternalProvider::UserGetSysColor
+            | crate::dispatch::InternalProvider::UserGetSysColorBrush
+            | crate::dispatch::InternalProvider::GdiGetDeviceCaps
+            | crate::dispatch::InternalProvider::GdiGetSystemPaletteEntries
             | crate::dispatch::InternalProvider::KernelLocalAlloc
             | crate::dispatch::InternalProvider::KernelLocalFree
             | crate::dispatch::InternalProvider::KernelLocalLock
@@ -1620,4 +1626,39 @@ fn native_memory_user32_bootstrap(){
     d.memory.write_u32(f+8,32512).unwrap();
     assert_ne!(d.invoke(4,f,0).unwrap(),0);
     assert_ne!(d.invoke(5,f,0).unwrap(),0);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_screen_dc_bootstrap(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_user32(&mut registry).unwrap();
+    register_bootstrap_gdi32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let f=d.memory.allocate(24).unwrap();
+    d.memory.write_u32(f,1).unwrap();
+    for (i,(dll,name)) in [("user32.dll","GetDC"),("user32.dll","ReleaseDC"),("gdi32.dll","GetDeviceCaps"),("user32.dll","GetSysColor"),("user32.dll","GetSysColorBrush"),("gdi32.dll","GetSystemPaletteEntries")].into_iter().enumerate(){
+        d.bind(i as u32+1,ImportIdentity::new(dll,ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    d.memory.write_u32(f+4,0).unwrap();
+    let dc=d.invoke(1,f,0).unwrap();
+    assert_ne!(dc,0);
+    d.memory.write_u32(f+4,dc).unwrap();
+    d.memory.write_u32(f+8,12).unwrap();
+    assert_eq!(d.invoke(3,f,0).unwrap(),32);
+    d.memory.write_u32(f+8,14).unwrap();
+    assert_eq!(d.invoke(3,f,0).unwrap(),1);
+    d.memory.write_u32(f+4,0).unwrap();
+    d.memory.write_u32(f+8,dc).unwrap();
+    assert_eq!(d.invoke(2,f,0).unwrap(),1);
+    d.memory.write_u32(f+4,dc).unwrap();
+    d.memory.write_u32(f+8,12).unwrap();
+    assert_eq!(d.invoke(3,f,0).unwrap(),0);
+    d.memory.write_u32(f+4,5).unwrap();
+    assert_eq!(d.invoke(4,f,0).unwrap(),0xffffff);
+    let brush=d.invoke(5,f,0).unwrap();
+    assert_ne!(brush,0);
+    assert_eq!(d.invoke(5,f,0).unwrap(),brush);
 }
