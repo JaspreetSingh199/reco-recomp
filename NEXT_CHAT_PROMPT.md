@@ -3200,3 +3200,6 @@ User DLL audit passed: direct=281 forwarded=0 missing=0 unsupplied=155. MFC42 ba
 
 
 User verified RECOIL_NATIVE_MULTI_OK images=3, preferred bases game 00400000, MFC 5f400000, CRT 78000000. Native-bind command (09c477d) prebinds direct exports from supplied DLLs using existing loader fixups before protection, zeros pending slots, rejects overlap and duplicate slots; forwards pending. No execution permitted by current map helper. Validate game bound=281 pending=155, MFC bound=88 pending=422 with CRT supplied. Next recursive forwarders, Win32 provider reuse audit and initialization. Local compile pending. Preserve existing renderer/interpreter, legitimate user supplied game/DLLs only, no retail redistribution, upstream licensing. Main untouched, skip CI.
+
+
+User verified native-bind 281/155, 88/422, 0/142 bound/pending. Added native-dependencies to deduplicate external module/symbol identities across supplied local PE files (inventory only, not export validation). Next compare against existing provider registry and evaluate reusable Win32 implementation. Preserve custom launcher, renderer and interpreter fallback; standalone native backend goal. Legitimate user-supplied game/DLLs only, no retail redistribution, respect upstream licensing. Local validation pending; main untouched, skip CI.
