@@ -506,6 +506,27 @@ impl NativeDispatch {
         }
         Ok(frames)
     }
+    fn cpp_exception_types(&self,info:u32)->Result<Vec<String>,String>{
+        let read=|p:u32,o:u32|self.memory.read_u32(p.checked_add(o).ok_or("metadata overflow")?);
+        let array=read(info,12)?;
+        let count=read(array,0)?;
+        if count==0 || count>64{return Err("invalid catchable type count".into());}
+        let mut names=Vec::new();
+        for i in 0..count{
+            let entry=read(array,4+i*4)?;
+            let descriptor=read(entry,4)?;
+            let mut name=Vec::new();
+            for j in 0..256u32{
+                let p=descriptor.checked_add(8+j).ok_or("type name overflow")?;
+                let b=self.memory.read_bytes(p,1)?[0];
+                if b==0{break;}
+                name.push(b);
+            }
+            if name.len()==256{return Err("unterminated type name".into());}
+            names.push(String::from_utf8_lossy(&name).into_owned());
+        }
+        Ok(names)
+    }
     fn exception_record(&self,code:u32,flags:u32,address:u32,count:u32,args:u32)->Result<[u32;20],String>{
         let mut record=[0u32;20];
         record[0]=code;record[1]=flags&1;record[3]=address;record[4]=count.min(15);
@@ -542,6 +563,9 @@ impl NativeDispatch {
         let outcome=if r.implementation==crate::dispatch::InternalProvider::KernelRaiseException {
             let record=self.exception_record(frame.arguments[0],frame.arguments[1],frame.return_address,frame.arguments[2],frame.arguments[3])?;
             eprintln!("NATIVE_EXCEPTION record={:08x?} esp={:08x} ecx={:08x}",record,stack,ecx);
+            if record[0]==0xe06d7363 && record[4]==3 && record[5]==0x19930520{
+                eprintln!("NATIVE_CPP_TYPES {:?}",self.cpp_exception_types(record[7]));
+            }
             if let Some(teb)=self.active_teb{
                 eprintln!("NATIVE_SEH_CHAIN {:?}",self.seh_chain(teb));
             }
@@ -697,6 +721,9 @@ impl NativeDispatch {
         if let Some(teb)=self.active_teb{
             self.memory.write_u32(teb+0x34,self.crt.last_error)?;
             for (i,slot) in self.crt.tls_slots.iter().take(64).enumerate(){self.memory.write_u32(teb+0xe10+i as u32*4,slot.unwrap_or(0))?;}
+        }
+        if std::env::var_os("RECOIL_NATIVE_TRACE").is_some(){
+            eprintln!("NATIVE_API {:?} caller={:08x} args={:08x?} result={:?} last_error={}",r.implementation,frame.return_address,frame.arguments,outcome,self.crt.last_error);
         }
         match outcome{
             Ok(ProviderReturn::U32(v)|ProviderReturn::GuestPointer(v))=>Ok(v),
@@ -1509,4 +1536,43 @@ fn native_memory_seh_record_and_chain(){
     let r=d.exception_record(0xe06d7363,1,0x403000,1,stack+16).unwrap();
     assert_eq!(&r[..6],&[0xe06d7363,1,0,0x403000,1,0x19930520]);
     assert!(d.exception_record(1,0,0,1,0).is_err());
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_cpp_metadata(){
+    use crate::dispatch::*;
+    let mut d=NativeDispatch::new(GuestCallRegistry::new());
+    let p=d.memory.allocate(256).unwrap();
+    d.memory.write_u32(p+12,p+32).unwrap();
+    d.memory.write_u32(p+32,1).unwrap();
+    d.memory.write_u32(p+36,p+64).unwrap();
+    d.memory.write_u32(p+68,p+96).unwrap();
+    d.memory.write_bytes(p+104,b".?AVCMemoryException@@\0").unwrap();
+    assert_eq!(d.cpp_exception_types(p).unwrap(),vec![".?AVCMemoryException@@".to_string()]);
+    d.memory.write_u32(p+32,65).unwrap();
+    assert!(d.cpp_exception_types(p).is_err());
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_fs_chain_survives_dispatch(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let stack=d.memory.allocate(65536).unwrap();
+    let teb=teb::Teb::new(&mut d.memory,stack,65536).unwrap();
+    let base=0x00b00000u32;
+    let mut image=vec![0;8192];
+    // Push sentinel and handler, publish registration, call provider, read FS head, restore.
+    let code=[0x68,0,0,0x40,0,0x6a,0xff,0x64,0x89,0x25,0,0,0,0,0xff,0x15,0,0,0,0,0x64,0xa1,0,0,0,0,0x64,0xc7,0x05,0,0,0,0,0xff,0xff,0xff,0xff,0x83,0xc4,8,0xc3];
+    image[..code.len()].copy_from_slice(&code);
+    image[16..20].copy_from_slice(&(base+4096).to_le_bytes());
+    d.memory.map_image(base,&image,&[5,1]).unwrap();
+    d.install(1,ImportIdentity::new("kernel32.dll",ImportSymbol::Name("GetCurrentProcessId".into())),bridge::address(),base+4096).unwrap();
+    let head=unsafe{bridge::run_with_teb(&mut d,base,stack+65536,&teb)}.unwrap();
+    assert!(head>=stack && head<stack+65536);
+    assert_eq!(d.memory.read_u32(teb.base).unwrap(),u32::MAX);
 }
