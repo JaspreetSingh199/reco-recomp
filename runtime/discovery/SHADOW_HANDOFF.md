@@ -1,5 +1,7 @@
 # Recoil discovery shadow implementation handoff
 
+**Active branch notice:** `work/native-x86`; the final Native x86 continuation section supersedes historical branch/status text below.
+
 Date: 2026-12-25
 Repository: JaspreetSingh199/reco-recomp
 Working branch: work/discovery-shadow
@@ -2663,3 +2665,24 @@ Verified 32 native tests and CRT attach; combined MFC probe resolved msvcrt.dll 
 
 ### Native x86 allocator checkpoint (2026-12-28)
 On `work/native-x86`, commit `e26dd50e007c9e2f8e0c440660908997bb4e4740` accepts LMEM_MOVEABLE for fixed LocalReAlloc, adds an MFC-shaped regression and reports bridge errors before abort. CRT attach returned 1; MFC attach entered and initial LocalAlloc(0,8) appeared successful. Reallocation failure remains a hypothesis pending live validation. General movable local handles and SEH delivery remain unimplemented. PC offline; compile/test/probe deferred. Next: build i686, run native_memory_local_fixed_batch, then native-bind-live --probe-mfc with user-supplied game/MFC/CRT. Preserve unrelated local log changes; never stage them accidentally. Game preservation only; legitimately acquired user-supplied installation, no retail assets/binaries bundled or ownership bypass; respect upstream licensing. Never touch main; commits end [skip ci].
+
+
+## Native x86 continuation — 2026-12-28 (PC offline)
+
+Active branch: `work/native-x86` only. Base confirmed `ad76873760d3becf0e456b15939d6e886449543d`. Source commits pushed:
+- `c6274999dc433177dbd2012b897dfce200f0e751`: separate native local allocation ownership, fixed in-place resizing within existing mapped capacity, movable handles, lock counts, and expanded local allocator regression. Zero-size local requests still normalize to one byte; discard/modify semantics and full Win32 fidelity remain absent.
+- `34c9addeb5b81c0e17a6c727fa8c698cc26c8b20`: native performance counter from monotonic elapsed time (10 MHz), selected existing software GDI/rectangle/class/cursor providers, OLE lifecycle and WINMM queries; explicit DirectSound failure clears the interface output. Added `native_memory_multimedia_and_gdi_bootstrap`. No audio playback or native Direct3D/DirectDraw COM integration yet.
+- `f47d885598c323e557dd1e000499c6d3ccf7300e`: native live loader registers WINMM, DSOUND and OLE32.
+- `5f099fd91be3289b2ce56976ed30e26d5ea0ff24`: native synchronous stdcall window callbacks, executable page validation, release mutable dispatch borrow before guest reentry, WM_NCCREATE/WM_CREATE phases with current WndProc re-read, cleanup on rejection. Added `native_memory_window_creation_reenters_provider` using synthetic executable instructions only.
+- `c0056b7e5fc1596dc8eb296b78fd316723f8e92e`: native posted-message queue, Peek/Get distinction and WM_QUIT, filter and non-removing peek, existing limited TranslateMessage routing, no synthetic interpreter injection, CBT veto handling; added `native_memory_message_queue_without_synthetic_input`.
+
+**Validation:** Source edits and remote commits confirmed; no fresh rustfmt, compiler, tests or retail probe performed. Last actual retail evidence remains CRT attach success then MFC allocator/bootstrap failure; the prior allocator fix and all above changes require local i686 validation. Native callback support is limited to synchronous 3/4-argument stdcall windows/hooks, not arbitrary callbacks, host event loop, native thread creation or SEH. No host keyboard/mouse capture, real window, rendering or audio playback. Existing shared window provider still has a CBT allocation leak when no hook is installed; native destruction/paint/timers and window focus behavior are incomplete. Native GetMessage fails closed if no queued event; no asynchronous source. Neither native entrypoint/gameplay nor MFC attach success may be claimed.
+
+When PC is available, validate serially from the repository root (Fish):
+```fish
+git pull --ff-only origin work/native-x86
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features discovery-dispatch native_memory -- --test-threads=1
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features discovery-dispatch native_image -- --test-threads=1
+cargo build --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features discovery-dispatch
+```
+Only on successful build, repeat existing traced `native-bind-live --probe-mfc "$game" "$mfc" "$crt"`. Capture full NATIVE_API and bridge error output. Next source priorities: COM vtable translation to native RX thunks with object lifetime and QueryInterface tests; mapped provider module/forwarder resolution; SEH context capture and exception dispatch/unwind (do not pretend RaiseException succeeds); timed native messages and real host input; DirectDraw/D3D and audio object integration. Preserve existing interpreter and launcher. Legitimately acquired user-supplied installation only; no retail files/assets bundled, no ownership bypass, respect upstream licensing. Never touch main; all commits end [skip ci].
