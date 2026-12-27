@@ -2983,3 +2983,8 @@ ea69877 and de44f847 extend state 21 and the matching Rust/C GPU ABI and shader 
 ## Material lifetime and clear batch
 
 794ae28 retains materials in device handle tables and viewport backgrounds; 8ecd229 and fea0991 implement full-viewport combined color/depth Clear before geometry, material diffuse RGBA conversion and GPU clear-color ABI. Partial rectangles, independent depth/color clears and mid-scene clears remain unsupported; backend still recreates targets and clears each scene. All changes after 5d14566 remain uncompiled/unvalidated. Expected 704 tests. Software default preserved. No retail assets distributed.
+
+
+## Legacy render-state batch
+
+299876f and 764fbde add neutral legacy states (2,4,5,6,8,11,12,13,16,30,33,39,40), state 26 GPU dither toggle and regression coverage. Restore default texture modulation RGBA (mode 4) to preserve previous shader behavior. Non-neutral unsupported states rejected. Dither effectiveness on RGBA readback to RGB565 not verified. All changes after 5d14566 remain uncompiled; expected 705 tests. Next audit texture publication and retail presentation. Software default unchanged.
