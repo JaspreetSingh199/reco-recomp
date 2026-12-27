@@ -1311,13 +1311,17 @@ impl FpuState {
         self.set(register, f64::from_bits(sign | rounded))
     }
 
-    fn integer_for_store(&mut self, value: f64, width: usize) -> Option<i64> {
-        let rounded = match (self.control_word >> 10) & 3 {
+    fn round_to_integer(&self, value: f64) -> f64 {
+        match (self.control_word >> 10) & 3 {
             0 => value.round_ties_even(),
             1 => value.floor(),
             2 => value.ceil(),
             _ => value.trunc(),
-        };
+        }
+    }
+
+    fn integer_for_store(&mut self, value: f64, width: usize) -> Option<i64> {
+        let rounded = self.round_to_integer(value);
         // The positive limit is exclusive, including for m64int where
         // i64::MAX rounds up to 2^63 when represented as an f64.
         let bound = (1u64 << (width * 8 - 1)) as f64;
@@ -6706,7 +6710,9 @@ impl Cpu {
                             self.fpu.update_top();
                         }
                         0xfa => self.fpu.set_arithmetic_result(0, self.fpu.get(0)?.sqrt())?,
-                        0xfc => self.fpu.set(0, self.fpu.get(0)?.round_ties_even())?,
+                        0xfc => self
+                            .fpu
+                            .set(0, self.fpu.round_to_integer(self.fpu.get(0)?))?,
                         0xf2 | 0xfb | 0xfe | 0xff => {
                             const C2: u16 = 1 << 10;
                             const TRIG_LIMIT: f64 = 9_223_372_036_854_775_808.0; // 2^63
@@ -17173,6 +17179,28 @@ mod tests {
             (1 << 8) | (1 << 10) | (1 << 14)
         );
         assert_eq!(cpu.fpu.top, 0);
+    }
+
+    #[test]
+    fn x87_frndint_obeys_guest_rounding_for_collision_grid_coordinates() {
+        let x = f64::from(2222.1_f32) / 256.0;
+        let z = (4352.0 - f64::from(1294.2_f32)) / 256.0;
+        for (mode, expected) in [
+            (0, [9.0, 12.0, -9.0, 2.0]),
+            (1, [8.0, 11.0, -9.0, 2.0]),
+            (2, [9.0, 12.0, -8.0, 3.0]),
+            (3, [8.0, 11.0, -8.0, 2.0]),
+        ] {
+            for (value, rounded) in [x, z, -x, 2.5].into_iter().zip(expected) {
+                let mut mapped = image(&[0xd9, 0xfc]);
+                let mut cpu = Cpu::new(&mapped, 0x7fff_f000).unwrap();
+                cpu.fpu.control_word = 0x037f | (mode << 10);
+                cpu.fpu.push(value).unwrap();
+                assert_eq!(cpu.run(&mut mapped, 1).unwrap(), StopReason::StepLimit);
+                assert_eq!(cpu.fpu.get(0).unwrap(), rounded);
+                assert_eq!(cpu.fpu.depth, 1);
+            }
+        }
     }
 
     #[test]

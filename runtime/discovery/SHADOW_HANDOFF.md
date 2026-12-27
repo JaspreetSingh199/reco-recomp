@@ -1698,3 +1698,33 @@ emulation discrepancy. No runtime change, new regression test or
 gameplay replay was made. The saved frame retains the pale band at
 (319,175), RGB (173,195,165). Existing DeepSeek code and evidence
 were preserved.
+
+## Collision grid lookup after a84fde9
+
+The existing trace and one baseline replay identify where the sampled
+lookup goes wrong. Retail `0x0042cf90` calls `0x004444b0` to gather
+geometry, then `0x004290f0` selects a contact from each result list.
+The grid routine calls MSVCRT floor before converting each result to
+an integer. The native CRT helper executes FRNDINT at `0x78034b26`.
+The runtime rounded to nearest regardless of guest RC. At the recorded
+position this sent all seven queries in each of two traced updates to
+cell (9,12), which supplied `g326` and `g832`. Their archive bounds
+exclude the queries. Floor yields (8,11). FRNDINT now uses the same
+guest rounding calculation as FIST/FISTP.
+
+Offline face intersection checks on nearby archive meshes found water
+at Y=0 and a surface at Y=−1.8 at positive control points. Six
+reconstructed sample pairs, including the tank center, miss both
+meshes. The old probe logs X one sample ahead of Z. Pairing each
+logged X with the following Z corrects those six pairs. The available
+evidence does not establish a solid support height at the spawn or
+that corrected lookup restores contacts.
+
+All 42 targeted x87 tests passed. Native x86 agreed on the 16 rounding
+cases, including both grid coordinates. The only replay reached the
+configured gameplay boundary before the fix. It logged 105 empty
+contact slots, last sampled tank Y=−5.475 and camera Y=−1.475. The
+saved frame still shows the pale band at (319,175), RGB (173,195,165).
+Temporary probes were removed. Logs and local checks are under
+`/tmp/recoil-ground-audit`. Post-fix contact and frame validation
+was outside the one-replay limit.

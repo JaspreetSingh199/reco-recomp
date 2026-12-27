@@ -2709,3 +2709,14 @@ The tank crosses the local Y≈0 rendered water level. All 77 sampled
 collision record counts are zero. The expected collision surface
 and why the query yields no records remain unverified, so no
 runtime fix or new replay was made. The pale band remains visible.
+
+## Collision grid rounding after a84fde9
+
+The baseline replay sent the tank's contact queries to cell (9,12)
+instead of (8,11). MSVCRT floor uses FRNDINT, and the runtime ignored
+the guest rounding mode there. FRNDINT now respects that mode.
+All 42 targeted x87 tests passed and native x86 agreed on all 16 test
+combinations. No solid height was established at the sampled spawn
+positions. The sole replay was diagnostic and pre-fix. It still
+showed descent, empty contacts and the pale band. Post-fix gameplay
+impact is unverified.
