@@ -384,6 +384,110 @@ impl ObjectRegistry {
     }
 }
 
+/// Detached guest adapter. Provider bases must be supplied by the CPU
+/// dispatcher after checking its reserved address ranges. Not registered yet.
+#[derive(Debug)]
+pub struct GuestAdapter {
+    pub registry: ObjectRegistry,
+    pointers: std::collections::BTreeMap<u32,u32>,
+    reverse: std::collections::BTreeMap<u32,u32>,
+    bases: [u32;4],
+}
+impl ObjectKind {
+    fn ordinal(self) -> usize {
+        match self { Self::Direct3D => 0, Self::Device => 1, Self::Texture => 2, Self::Viewport => 3 }
+    }
+}
+impl GuestAdapter {
+    pub fn new(bases: [u32;4]) -> Result<Self,String> {
+        let kinds = [ObjectKind::Direct3D,ObjectKind::Device,ObjectKind::Texture,ObjectKind::Viewport];
+        for (i,&base) in bases.iter().enumerate() {
+            let end = u64::from(base) + kinds[i].argument_counts().len() as u64 * 4;
+            if base == 0 || base % 4 != 0 || end > u64::from(u32::MAX)+1 {
+                return Err("invalid D3D provider range".into());
+            }
+            for j in 0..i {
+                let other_end = u64::from(bases[j]) + kinds[j].argument_counts().len() as u64 * 4;
+                if u64::from(base) < other_end && u64::from(bases[j]) < end {
+                    return Err("overlapping D3D provider ranges".into());
+                }
+            }
+        }
+        Ok(Self { registry: Default::default(), pointers: Default::default(), reverse: Default::default(), bases })
+    }
+    pub fn decode_provider(&self, address: u32) -> Option<(ObjectKind,usize,u32)> {
+        for kind in [ObjectKind::Direct3D,ObjectKind::Device,ObjectKind::Texture,ObjectKind::Viewport] {
+            if let Some(offset) = address.checked_sub(self.bases[kind.ordinal()]) {
+                if offset % 4 == 0 {
+                    let slot = (offset/4) as usize;
+                    if let Some(bytes) = kind.stack_bytes(slot) { return Some((kind,slot,bytes)); }
+                }
+            }
+        }
+        None
+    }
+    /// Publish one stable guest pointer for an existing logical object.
+    /// Allocation failures may leave unused guest heap blocks; ownership of
+    /// those allocations must be integrated with the runtime allocator.
+    pub fn publish(&mut self, io: &mut dyn GuestIo, id: u32) -> Result<u32,String> {
+        let kind = self.registry.kind(id)?;
+        if let Some(&ptr) = self.reverse.get(&id) { return Ok(ptr); }
+        let count = kind.argument_counts().len();
+        let vtable = io.allocate((count*4) as u32)?;
+        let ptr = io.allocate(4)?;
+        if ptr == 0 || vtable == 0 || self.pointers.contains_key(&ptr) {
+            return Err("invalid guest COM allocation".into());
+        }
+        let base = self.bases[kind.ordinal()];
+        let mut bytes = Vec::with_capacity(count*4);
+        for slot in 0..count { bytes.extend_from_slice(&(base+slot as u32*4).to_le_bytes()); }
+        io.write_bytes(vtable,&bytes)?;
+        io.write_u32(ptr,vtable)?;
+        self.pointers.insert(ptr,id);
+        self.reverse.insert(id,ptr);
+        Ok(ptr)
+    }
+    pub fn resolve(&self, ptr: u32, kind: ObjectKind) -> Result<u32,String> {
+        let id = *self.pointers.get(&ptr).ok_or("unknown guest D3D pointer")?;
+        self.registry.require_kind(id,kind)?;
+        Ok(id)
+    }
+    fn prune(&mut self) {
+        self.pointers.retain(|_,id| self.registry.objects.contains_key(id));
+        self.reverse.retain(|id,_| self.registry.objects.contains_key(id));
+    }
+    /// Detached IUnknown and input-method dispatch. Output writes happen
+    /// before successful QI reference acquisition is committed.
+    pub fn invoke(&mut self, io: &mut dyn GuestIo, crt: &CrtState, address: u32, args: &[u32]) -> Result<u32,String> {
+        let (kind,slot,bytes) = self.decode_provider(address).ok_or("unknown D3D provider")?;
+        if args.len() != (bytes/4) as usize { return Err("wrong D3D argument count".into()); }
+        let id = self.resolve(args[0],kind)?;
+        match slot {
+            0 => {
+                if args[1] == 0 || args[2] == 0 { return Ok(0x80004003); }
+                let iid: [u8;16] = read_guest(io,args[1],1,16)?.try_into().map_err(|_| "short IID")?;
+                io.write_u32(args[2],0)?;
+                if iid != kind.iid() && iid != IID_UNKNOWN { return Ok(0x80004002); }
+                self.registry.add_ref(id)?;
+                if let Err(e) = io.write_u32(args[2],args[0]) {
+                    self.registry.release(id)?;
+                    return Err(e);
+                }
+                Ok(0)
+            }
+            1 => self.registry.add_ref(id),
+            2 => { let refs = self.registry.release(id)?; self.prune(); Ok(refs) }
+            _ if kind == ObjectKind::Device => {
+                let mut logical = args.to_vec();
+                logical[0] = id;
+                self.registry.invoke_device_input(io,crt,slot,&logical)?;
+                Ok(0)
+            }
+            _ => Ok(0x80004001),
+        }
+    }
+}
+
 fn read_guest(
     io: &dyn GuestIo,
     address: u32,
@@ -610,6 +714,17 @@ mod tests {
         fn allocation_size(&self, _: u32) -> Result<u32, String> {
             Err("unused".into())
         }
+    }
+
+    #[test]
+    fn detached_provider_ranges_are_checked() {
+        assert!(GuestAdapter::new([0x1000,0x1004,0x2000,0x3000]).is_err());
+        assert!(GuestAdapter::new([0x1001,0x2000,0x3000,0x4000]).is_err());
+        let adapter = GuestAdapter::new([0x1000,0x2000,0x3000,0x4000]).unwrap();
+        assert_eq!(adapter.decode_provider(0x2000+29*4),Some((ObjectKind::Device,29,24)));
+        assert_eq!(adapter.decode_provider(0x2001),None);
+        assert_eq!(adapter.decode_provider(0x2000+33*4),None);
+        assert!(adapter.resolve(0x1234,ObjectKind::Device).is_err());
     }
 
     #[test]
