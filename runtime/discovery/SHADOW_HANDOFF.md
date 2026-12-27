@@ -2638,3 +2638,6 @@ Native x86: local validation at 975ba5a passed 25 native_memory tests and i686 b
 
 
 Native x86: becd979 validated 26/26 native_memory tests and i686 build; MFC progressed to GlobalAlloc IAT 5f4cf1a4. Commit 2e99ce8324aefae98811297df0ff026083a3b647 adds six Global memory APIs, separate fixed/movable handle tracking, lock counts, resize preservation and regression native_memory_global_batch. Bootstrap limitations: no discard/modify flags, zero-size movable blocks use backing rather than discarded state, fixed resize without move permission fails, locked resize fails, no full Win32 fidelity. Validate 27 tests and fresh MFC probe. Preserve launcher, no main, [skip ci], legitimate user-supplied game only, no retail redistribution, respect licensing.
+
+
+Native x86: 997d323 passed 27/27 native_memory tests and i686 build; MFC next traps at GlobalHandle IAT 5f4cf208, stack argument NULL. b61adb8 registers provider (interpreter fixed allocation fallback); bf1027e implements native reverse lookup of tracked global allocation base to handle, invalid/null returns zero and last error 6, extends global batch regression. Validate 27 tests and fresh MFC probe. MFC attach not complete. Preserve launcher, legitimate user-supplied files only, no redistribution, no main, [skip ci].
