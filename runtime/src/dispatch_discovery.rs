@@ -5617,7 +5617,7 @@ impl Default for GuestCallRegistry {
             imports: BTreeMap::new(),
             targets: BTreeMap::new(),
             data: BTreeMap::new(),
-            next_trap_address: 0x7ffe_1000,
+            next_trap_address: if cfg!(feature = "d3d2-prototype") { 0x7ffe_1500 } else { 0x7ffe_1000 },
         }
     }
 }
@@ -9001,6 +9001,9 @@ impl GuestCallRegistry {
             InternalProvider::D3d2Method => {
                 let mut adapter = crt.d3d2.take().ok_or_else(|| DispatchError::GuestIo("D3D2 adapter not initialized".into()))?;
                 let decoded = adapter.decode_provider(iat_value);
+                if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                    eprintln!("D3D2_ENTER address={iat_value:#010x} method={decoded:?} args={:?}", frame.arguments);
+                }
                 let enumeration = match decoded {
                     Some((crate::d3d2::ObjectKind::Direct3D, 3, _)) => Some(false),
                     Some((crate::d3d2::ObjectKind::Device, 9, _)) => Some(true),
@@ -9034,6 +9037,9 @@ impl GuestCallRegistry {
                     return Ok(ProviderReturn::GuestCallSequence { calls: vec![GuestCall { target: callback, arguments }], final_eax: Some(0) });
                 }
                 let result = adapter.invoke_live(io, crt, iat_value, &frame.arguments);
+                if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                    eprintln!("D3D2_RESULT method={decoded:?} result={result:?}");
+                }
                 crt.d3d2 = Some(adapter);
                 result.map(ProviderReturn::U32).map_err(DispatchError::GuestIo)
             }
@@ -9083,6 +9089,9 @@ impl GuestCallRegistry {
                                 None => crate::d3d2::GuestAdapter::new(D3D2_PROVIDER_BASES).map_err(DispatchError::GuestIo)?,
                             };
                             let result = adapter.root_view(io, owner, output);
+                            if std::env::var_os("RECOIL_DDRAW_TRACE").is_some() {
+                                eprintln!("D3D2_QUERY_INTERFACE owner={owner:#010x} output={output:#010x} result={result:?}");
+                            }
                             crt.d3d2 = Some(adapter);
                             return result.map(ProviderReturn::U32).map_err(DispatchError::GuestIo);
                         }
@@ -13758,7 +13767,7 @@ pub fn register_bootstrap_advapi32(registry: &mut GuestCallRegistry) -> Result<(
 }
 
 #[cfg(feature = "d3d2-prototype")]
-const D3D2_PROVIDER_BASES: [u32; 4] = [0x7ffd_e000, 0x7ffd_e100, 0x7ffd_e200, 0x7ffd_e300];
+const D3D2_PROVIDER_BASES: [u32; 4] = [0x7ffe_1100, 0x7ffe_1200, 0x7ffe_1300, 0x7ffe_1400];
 
 pub fn register_bootstrap_ddraw(registry: &mut GuestCallRegistry) -> Result<(), String> {
     #[cfg(feature = "d3d2-prototype")]
@@ -14884,6 +14893,8 @@ mod tests {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_ddraw(&mut registry).unwrap();
         let adapter = crate::d3d2::GuestAdapter::new(D3D2_PROVIDER_BASES).unwrap();
+        assert!(registry.next_trap_address >= 0x7ffe_1500);
+        assert!(D3D2_PROVIDER_BASES.iter().all(|&base| (0x7ffe_1100..0x7ffe_1500).contains(&base)));
         for (kind,base) in [crate::d3d2::ObjectKind::Direct3D,crate::d3d2::ObjectKind::Device,
             crate::d3d2::ObjectKind::Texture,crate::d3d2::ObjectKind::Viewport].into_iter().zip(D3D2_PROVIDER_BASES) {
             for (slot,&count) in kind.argument_counts().iter().enumerate() {
