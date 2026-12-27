@@ -5569,6 +5569,31 @@ impl Cpu {
         let mut cursor = start;
         let modrm = self.fetch_u8(mapped, cursor)?;
         cursor = self.advance_code_offset(cursor, 1)?;
+        // The common flat 32-bit register and base-only forms consume
+        // exactly one byte. Keep the checked fetch, but avoid the general
+        // cursor and displacement decoder when no additional bytes exist.
+        let code = self.cs.descriptor;
+        if !address_override
+            && self.cr0 & (1 << 31) == 0
+            && self.state.eflags & (1 << 17) == 0
+            && code.default_32_bit()
+            && code.base == 0
+            && start != u32::MAX
+        {
+            let mode = modrm >> 6;
+            let rm = modrm & 7;
+            if mode == 3 || (mode == 0 && rm != 4 && rm != 5) {
+                return Ok(DecodedRm {
+                    reg_field: (modrm >> 3) & 7,
+                    is_reg: mode == 3,
+                    rm_reg: rm,
+                    offset: if mode == 3 { 0 } else { self.read_reg32(rm) },
+                    consumed: 1,
+                    default_ss: false,
+                });
+            }
+        }
+
         let mode = modrm >> 6;
         let reg_field = (modrm >> 3) & 7;
         let rm = modrm & 7;
