@@ -82,6 +82,23 @@ mod tests {
         images:BTreeMap<u32,(usize,Vec<u8>)>,
     }
     impl LiveMemory {
+        pub(crate) fn map_thunks(&mut self,code:&[u8])->Result<u32,String>{
+            if code.is_empty() || code.len()>1024*1024{return Err("invalid thunk arena size".into());}
+            let len=(code.len()+4095)&!4095;
+            let p=unsafe{mmap(std::ptr::null_mut(),len,3,0x22,-1,0)};
+            if p as usize==usize::MAX{return Err("thunk mmap failed".into());}
+            let base=p as u32;
+            if base==0 || base.checked_add(len as u32).is_none(){
+                unsafe{munmap(p,len);}return Err("thunk address overflow".into());
+            }
+            unsafe{std::ptr::write_bytes(p.cast::<u8>(),0xcc,len);
+                std::ptr::copy_nonoverlapping(code.as_ptr(),p.cast::<u8>(),code.len());}
+            if unsafe{mprotect(p,len,5)}!=0{
+                unsafe{munmap(p,len);}return Err("thunk protection failed".into());
+            }
+            self.images.insert(base,(len,vec![5;len/4096]));
+            Ok(base)
+        }
         // Loader-only fixup: temporarily remove execute permission and restore original protection.
         pub(crate) fn patch_iat(&mut self,address:u32,target:u32)->Result<(),String>{
             if address%4!=0 || target==0{return Err("invalid native IAT fixup".into());}
@@ -424,4 +441,30 @@ fn native_memory_iat_fixup(){
     assert!(m.patch_iat(base+1,42).is_err());
     assert!(m.patch_iat(base,0).is_err());
     assert!(m.patch_iat(base+8192,42).is_err());
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_iat_thunk_execution(){
+    use crate::dispatch::CallingConvention;
+    extern "C" fn dispatch(id:u32,frame:*const u32,_ecx:u32)->u32{
+        if id!=7 || frame.is_null(){return 0;}
+        // Trusted synthetic call frame in this test only.
+        unsafe{frame.add(1).read().wrapping_add(frame.add(2).read())}
+    }
+    let mut m=live::LiveMemory::default();
+    let base=0x00600000;
+    let code=emit_provider_thunk(7,dispatch as *const () as u32,CallingConvention::Stdcall{argument_count:2}).unwrap();
+    let thunk=m.map_thunks(&code).unwrap();
+    assert!(m.write_u32(thunk,0).is_err());
+    assert!(m.free(thunk).is_err());
+    let mut image=vec![0;8192];
+    // push 23; push 19; call dword ptr [base+4096]; ret
+    image[..6].copy_from_slice(&[0x6a,23,0x6a,19,0xff,0x15]);
+    image[6..10].copy_from_slice(&(base+4096u32).to_le_bytes());
+    image[10]=0xc3;
+    m.map_image(base,&image,&[5,1]).unwrap();
+    m.patch_iat(base+4096,thunk).unwrap();
+    let call:extern "C" fn()->u32=unsafe{std::mem::transmute(base)};
+    for _ in 0..100{assert_eq!(call(),42);}
 }
