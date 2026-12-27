@@ -288,7 +288,7 @@ pub enum ObjectKind { Direct3D, Device, Texture, Viewport, Material }
 #[derive(Debug)]
 enum ObjectPayload {
     Direct3D,
-    Device { target: u32, device: DevicePrototype, viewports: Vec<u32>, current: Option<u32> },
+    Device { target: u32, device: DevicePrototype, viewports: Vec<u32>, current: Option<u32>, materials: Vec<u32> },
     Texture { surface: u32 },
     Viewport { parameters: Option<ViewportParameters>, background: u32 },
     Material { bytes: [u8;80] },
@@ -343,7 +343,7 @@ impl ObjectRegistry {
             surface.width == 0 || surface.height == 0 || surface.width > 4096 || surface.height > 4096 || surface.pitch < surface.width*2 {
             return Err("unsupported or unavailable render target".into());
         }
-        self.insert(Some(root), ObjectPayload::Device { target, device: DevicePrototype::default(), viewports: Vec::new(), current: None })
+        self.insert(Some(root), ObjectPayload::Device { target, device: DevicePrototype::default(), viewports: Vec::new(), current: None, materials: Vec::new() })
     }
     pub fn create_texture(&mut self, crt: &CrtState, surface: u32) -> Result<u32, String> {
         if !crt.ddraw.surfaces.contains_key(&surface) { return Err("unknown texture surface".into()); }
@@ -364,8 +364,13 @@ impl ObjectRegistry {
         let refs = entry.refs;
         if refs == 0 {
             let entry = self.objects.remove(&id).expect("registered object");
-            if let ObjectPayload::Device { viewports, .. } = entry.payload {
-                for viewport in viewports { self.release(viewport)?; }
+            match entry.payload {
+                ObjectPayload::Device { viewports, materials, .. } => {
+                    for viewport in viewports { self.release(viewport)?; }
+                    for material in materials { self.release(material)?; }
+                }
+                ObjectPayload::Viewport { background, .. } if background != 0 => { self.release(background)?; }
+                _ => {}
             }
             if let Some(parent) = entry.parent { self.release(parent)?; }
         }
@@ -852,10 +857,25 @@ impl GuestAdapter {
                 let device=self.resolve(args[1],ObjectKind::Device)?;
                 if self.registry.objects[&device].parent!=self.registry.objects[&id].parent { return Ok(0x80070057); }
                 io.write_u32(args[2],id)?;
+                let registered=matches!(&self.registry.objects[&device].payload,ObjectPayload::Device { materials,.. } if materials.contains(&id));
+                if !registered {
+                    self.registry.add_ref(id)?;
+                    if let ObjectPayload::Device { materials,.. }=&mut self.registry.objects.get_mut(&device).unwrap().payload { materials.push(id); }
+                }
                 Ok(0)
             }
             8 | 9 if kind == ObjectKind::Viewport => {
-                if slot==8 && args[1]!=0 && self.registry.kind(args[1]).ok()!=Some(ObjectKind::Material) { return Ok(0x80070057); }
+                if slot==8 {
+                    let handle=args[1];
+                    if handle!=0 && (self.registry.kind(handle).ok()!=Some(ObjectKind::Material) || self.registry.objects[&handle].parent!=self.registry.objects[&id].parent) { return Ok(0x80070057); }
+                    let old=match &self.registry.objects[&id].payload { ObjectPayload::Viewport { background,.. }=>*background,_=>unreachable!() };
+                    if old!=handle {
+                        if handle!=0 { self.registry.add_ref(handle)?; }
+                        if let ObjectPayload::Viewport { background,.. }=&mut self.registry.objects.get_mut(&id).unwrap().payload { *background=handle; }
+                        if old!=0 { self.registry.release(old)?; }
+                    }
+                    return Ok(0);
+                }
                 if let ObjectPayload::Viewport { background,.. }=&mut self.registry.objects.get_mut(&id).unwrap().payload {
                     if slot==8 { *background=args[1]; }
                     else {
