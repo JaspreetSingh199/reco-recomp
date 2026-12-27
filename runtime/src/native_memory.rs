@@ -541,6 +541,10 @@ impl NativeDispatch {
         }
         Ok(())
     }
+    pub(crate) fn provider_export_by_module(&mut self,name:&str,key:&str)->Result<u32,String>{
+        let module=self.crt.modules.get(name).copied().unwrap_or(0);
+        self.provider_export(module,key)
+    }
     fn provider_export(&mut self,module:u32,key:&str)->Result<u32,String>{
         use crate::compat::ImportSymbol;
         let Some(name)=self.provider_modules.get(&module) else{return Ok(0);};
@@ -584,7 +588,7 @@ impl NativeDispatch {
     pub(crate) fn approved(&self,identity:&crate::dispatch::ImportIdentity)->bool{
         if self.registry.registration(identity).is_some_and(|r|r.implementation==crate::dispatch::InternalProvider::NativeGuest){
             return NATIVE_GAME_APIS.iter().any(|(dll,name,_)|identity.module==*dll &&
-                matches!(&identity.symbol,crate::compat::ImportSymbol::Name(symbol) if symbol==name));
+                matches!(&identity.symbol,crate::compat::ImportSymbol::Name(symbol) if symbol.as_str()==*name));
         }
         #[cfg(feature="d3d2-prototype")]
         if self.registry.registration(identity).is_some_and(|r|matches!(r.implementation,crate::dispatch::InternalProvider::D3d2Method)){
