@@ -224,14 +224,33 @@ pub(crate) fn dependency_inventory(paths: &[String]) -> Result<(), String> {
             }
         }
     }
+    use crate::dispatch::*;
+    let mut registry = GuestCallRegistry::new();
+    for register in [register_bootstrap_crt, register_bootstrap_kernel32,
+        register_bootstrap_user32, register_bootstrap_gdi32, register_bootstrap_winmm,
+        register_bootstrap_avifil32, register_bootstrap_msvfw32, register_bootstrap_dsound,
+        register_bootstrap_ole32, register_bootstrap_advapi32, register_bootstrap_ddraw,
+        register_bootstrap_msvcp50] {
+        register(&mut registry)?;
+    }
+    let mut candidates = 0;
+    let mut candidate_slots = 0;
     let mut unique = 0;
     let mut slots = 0;
     for ((dll,symbol),count) in required {
         if supplied.contains(&dll) { continue; }
-        println!("NATIVE_EXTERNAL dll={dll} symbol={symbol} slots={count}");
+        let identity = ImportIdentity::new(&dll, if let Some(name) = symbol.strip_prefix("name:") {
+            crate::compat::ImportSymbol::Name(name.into())
+        } else {
+            crate::compat::ImportSymbol::Ordinal(symbol.strip_prefix("ordinal:").ok_or("invalid symbol")?.parse::<u16>().map_err(|e| e.to_string())?)
+        });
+        let candidate = registry.target_address(&identity).is_some();
+        if candidate { candidates += 1; candidate_slots += count; }
+        println!("NATIVE_EXTERNAL dll={dll} symbol={symbol} slots={count} existing_provider={candidate}");
         unique += 1;
         slots += count;
     }
     println!("NATIVE_EXTERNAL_TOTAL unique={unique} slots={slots}");
+    println!("NATIVE_PROVIDER_CANDIDATES unique={candidates} slots={candidate_slots} missing_unique={} missing_slots={}",unique-candidates,slots-candidate_slots);
     Ok(())
 }
