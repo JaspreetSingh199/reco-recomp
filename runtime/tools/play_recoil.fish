@@ -126,6 +126,9 @@ if set -q RECOIL_CAPTURE_DIR
     mkdir -p "$RECOIL_CAPTURE_DIR"; or fail 'Cannot create capture directory'
     set -a renderer_env RECOIL_CAPTURE_DIR=$RECOIL_CAPTURE_DIR RECOIL_COMPOSITION_TRACE=1
 end
+if set -q RECOIL_SDL_RENDERER
+    set -a renderer_env RECOIL_SDL_RENDERER=$RECOIL_SDL_RENDERER
+end
 env $clean_env $renderer_env RECOIL_RUNTIME_FS="$state/guest-fs" RUST_BACKTRACE=1 "$binary" play "$files[1]" $fullscreen \
     --module "mfc42.dll=$files[2]" --module "msvcrt.dll=$files[3]" >>"$logfile" 2>&1
 set -l result $status
