@@ -2505,3 +2505,8 @@ User approved standalone native runtime as ultimate goal; Wine only development 
 ## Native mapping checkpoint
 
 85d93a8 fixes missing d3d2-prototype guard on ABI test. User confirmed native-inspect builds and retail image base 0x00400000 entry 0x004c6140 size 3969024 pages 969; page runs R/RX/R/RW/R, directories 1,2,12 only reported. Unit test result not separately supplied. 2666d29 adds synthetic i386 Linux map_probe.c: MAP_FIXED_NOREPLACE reservation at retail base, RW then RX, execute synthetic return-42 fixture, no retail execution. Build gcc -m32 -fPIE -pie runtime/native32/map_probe.c -o /tmp/recoil-map-probe; run it. Requires multilib. Next actual PE image transfer and import bridge. Preserve existing renderer and interpreter; legitimate game only, no retail redistribution, upstream licensing. Main untouched, skip CI.
+
+
+## Native image transfer
+
+User verified RECOIL_NATIVE_MAP_OK on Linux i386 synthetic mapping. New native-inspect optional output creates local RN32 package (never commit generated retail image); map_image.c validates header/page flags and maps at preferred base with final protections, does not execute entry. Local compile and mapping pending. Next import binding and FS/TEB synthetic fixtures. Preserve existing renderer/interpreter, legitimate game only, no retail redistribution, upstream licensing. Main untouched, skip CI.
