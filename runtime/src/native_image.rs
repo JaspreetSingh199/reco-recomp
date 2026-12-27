@@ -127,8 +127,8 @@ pub(crate) fn audit(game: &str, paths: &[String]) -> Result<(), String> {
             mapped.preferred_base, mapped.bytes().len(), module.imports()?.len());
         for symbol in dll.symbols {
             let entry = match &symbol {
-                crate::pe::ImportSymbol::Name(name) => module.export_named_entry(name),
-                crate::pe::ImportSymbol::Ordinal(n) => module.export_entry(*n),
+                crate::pe::Symbol::Name(name) => module.export_named_entry(name),
+                crate::pe::Symbol::Ordinal(n) => module.export_entry(*n),
             };
             match entry {
                 Ok(e) => match e.resolution {
