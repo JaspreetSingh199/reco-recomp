@@ -2131,3 +2131,8 @@ Added internal canonical surface pins and deferred destruction to discovery Dire
 ## Adapter pin synchronization after df00d96
 
 GuestAdapter owns SurfacePins and exposes explicit reconcile_surface_pins, acquiring missing canonical dependencies before releasing obsolete ones, acknowledging successful operations. Noncanonical dependencies rejected with best-effort rollback. DirectDraw unpin retains pin on interface-count read failure by delaying removal until preflight succeeds. Destruction failure after removal remains an edge case. Not invoked by retail yet: live provider must synchronize before returning to guest and handle failed publication/rollback. Compilation deferred at user request until Codex returns; validate in small batches. No retail assets, CI or hardware activation.
+
+
+## Adapter live invocation and capability output
+
+Added invoke_live synchronization before and after logical dispatch, including error paths, root output publication, and Device2 GetCaps candidate output with both descriptor sizes checked before writes. Software descriptor is size-only; hardware candidate remains unverified and not advertised. Root identity caching and provider registration are not part of this commit. No compilation or tests run; deferred per user request. No retail assets or CI.

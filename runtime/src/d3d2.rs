@@ -725,6 +725,28 @@ impl GuestAdapter {
     }
     /// Detached IUnknown and input-method dispatch. Output writes happen
     /// before successful QI reference acquisition is committed.
+    /// Live dispatch boundary: synchronize backing surfaces even when the
+    /// logical call reports an error after changing registry state.
+    pub fn invoke_live(&mut self,io:&mut dyn GuestIo,crt:&mut CrtState,address:u32,args:&[u32])->Result<u32,String> {
+        self.reconcile_surface_pins(crt,io)?;
+        let result=self.invoke(io,crt,address,args);
+        let sync=self.reconcile_surface_pins(crt,io);
+        match (result,sync) {
+            (Ok(value),Ok(()))=>Ok(value),
+            (Err(error),Ok(()))=>Err(error),
+            (Ok(_),Err(error))=>Err(format!("D3D lifetime synchronization failed: {error}")),
+            (Err(call),Err(sync))=>Err(format!("D3D call failed: {call}; lifetime synchronization failed: {sync}")),
+        }
+    }
+
+    /// Publish a root for a verified DirectDraw QueryInterface route.
+    pub fn create_root_output(&mut self,io:&mut dyn GuestIo,output:u32)->Result<u32,String> {
+        if output==0 { return Ok(AdapterRejection::NullPointer.hresult()); }
+        io.write_u32(output,0)?;
+        let root=self.registry.create_root()?;
+        self.output_new(io,root,output)
+    }
+
     pub fn invoke(&mut self, io: &mut dyn GuestIo, crt: &CrtState, address: u32, args: &[u32]) -> Result<u32,String> {
         let (kind,slot,bytes) = self.decode_provider(address).ok_or("unknown D3D provider")?;
         if args.len() != (bytes/4) as usize { return Err("wrong D3D argument count".into()); }
@@ -787,6 +809,21 @@ impl GuestAdapter {
                     _ => self.registry.set_current_viewport(id,viewport)?,
                 }
                 self.prune(io);
+                Ok(0)
+            }
+            3 if kind == ObjectKind::Device => {
+                if args[1]==0 || args[2]==0 { return Ok(AdapterRejection::NullPointer.hresult()); }
+                let hardware_size=io.read_u32(args[1])?;
+                let software_size=io.read_u32(args[2])?;
+                if !matches!(hardware_size,172|204|252) || !matches!(software_size,172|204|252) {
+                    return Ok(AdapterRejection::InvalidArgument.hresult());
+                }
+                // Candidate only: no hardware enumeration is enabled by this method.
+                let hardware=PrototypeCapabilities::conservative().encode_device_desc(hardware_size)?;
+                let mut software=vec![0u8;software_size as usize];
+                software[..4].copy_from_slice(&software_size.to_le_bytes());
+                io.write_bytes(args[1],&hardware)?;
+                io.write_bytes(args[2],&software)?;
                 Ok(0)
             }
             5 if kind == ObjectKind::Device => {
