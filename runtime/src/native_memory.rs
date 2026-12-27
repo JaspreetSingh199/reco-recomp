@@ -365,6 +365,7 @@ enum NativeBoundaryResult {
     Value(u32),
     Calls(Vec<crate::dispatch::GuestCall>,Option<u32>),
     Window(crate::dispatch::WindowCreation),
+    Exit(u32),
 }
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
@@ -405,6 +406,16 @@ impl NativeDispatch {
         self.probe_dll_sequence(base,path,&[(dll_base,entry)])
     }
     pub(crate) fn probe_dll_sequence(&mut self,base:u32,path:&str,entries:&[(u32,u32)])->Result<(),String>{
+        self.probe_process_sequence(base,path,entries,None).map(|_|())
+    }
+    pub(crate) fn probe_game_entry(&mut self,base:u32,path:&str,entries:&[(u32,u32)],entry:u32)->Result<u32,String>{
+        self.probe_process_sequence(base,path,entries,Some(entry))?.ok_or("game entry result missing".into())
+    }
+    fn probe_process_sequence(&mut self,base:u32,path:&str,entries:&[(u32,u32)],game_entry:Option<u32>)->Result<Option<u32>,String>{
+        if entries.iter().any(|&(_,entry)|!self.memory.is_executable(entry))
+            || game_entry.is_some_and(|entry|!self.memory.is_executable(entry)){
+            return Err("native entry point is not executable".into());
+        }
         let stack=self.memory.allocate(1024*1024)?;
         let teb=teb::Teb::new(&mut self.memory,stack,1024*1024)?;
         let peb=teb.attach_peb(&mut self.memory,base)?;
@@ -425,8 +436,16 @@ impl NativeDispatch {
         println!("NATIVE_ATTACH_RETURN eax={result:08x}");
         if result==0{return Err(format!("DLL process attach returned FALSE: {dll_base:08x}"));}
         }
+        let result=if let Some(entry)=game_entry{
+            println!("NATIVE_GAME_ENTRY_BEGIN base={base:08x} entry={entry:08x}");
+            use std::io::Write;
+            std::io::stdout().flush().map_err(|e|e.to_string())?;
+            let result=unsafe{bridge::run_with_teb(self,entry,stack+1024*1024,&teb)}?;
+            println!("NATIVE_GAME_ENTRY_RETURN eax={result:08x}");
+            Some(result)
+        }else{None};
         drop(teb);
-        Ok(())
+        Ok(result)
     }
     pub(crate) fn prepare_process(&mut self,base:u32,path:&str)->Result<(),String>{
         let stack=self.memory.allocate(1024*1024)?;
@@ -437,6 +456,7 @@ impl NativeDispatch {
         drop(teb);
         Ok(())
     }
+    pub(crate) fn set_asset_root(&mut self,root:std::path::PathBuf){self.crt.asset_root=Some(root);}
     pub(crate) fn register_export(&mut self,base:u32,name:String,address:u32){self.crt.module_exports.entry(base).or_default().insert(name,address);}
     pub(crate) fn register_image(&mut self,name:&str,path:&str,base:u32,main:bool){
         self.crt.modules.insert(name.to_ascii_lowercase(),base);
@@ -471,6 +491,23 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelGetCPInfo
             | crate::dispatch::InternalProvider::KernelGetProcessVersion
             | crate::dispatch::InternalProvider::KernelGetTickCount
+            | crate::dispatch::InternalProvider::KernelExitProcess
+            | crate::dispatch::InternalProvider::KernelSleep
+            | crate::dispatch::InternalProvider::KernelCreateFileA
+            | crate::dispatch::InternalProvider::KernelReadFile
+            | crate::dispatch::InternalProvider::KernelWriteFile
+            | crate::dispatch::InternalProvider::KernelCloseHandle
+            | crate::dispatch::InternalProvider::KernelSetFilePointer
+            | crate::dispatch::InternalProvider::KernelGetFileSize
+            | crate::dispatch::InternalProvider::KernelFindFirstFileA
+            | crate::dispatch::InternalProvider::KernelFindNextFileA
+            | crate::dispatch::InternalProvider::KernelFindClose
+            | crate::dispatch::InternalProvider::KernelGetFileAttributesA
+            | crate::dispatch::InternalProvider::KernelGetCurrentDirectoryA
+            | crate::dispatch::InternalProvider::KernelGetFullPathNameA
+            | crate::dispatch::InternalProvider::KernelGetSystemDirectoryA
+            | crate::dispatch::InternalProvider::KernelGetTempPathA
+            | crate::dispatch::InternalProvider::KernelGetDriveTypeA
             | crate::dispatch::InternalProvider::KernelGetStartupInfoA
             | crate::dispatch::InternalProvider::KernelGetVersionExA
             | crate::dispatch::InternalProvider::KernelMultiByteToWideChar
@@ -985,6 +1022,11 @@ impl NativeDispatch {
             Ok(ProviderReturn::Thread(action))=>{
                 use crate::dispatch::ThreadAction;
                 match action{
+                    ThreadAction::Sleep(ms)=>{
+                        if ms==0{std::thread::yield_now();}
+                        else if ms==u32::MAX{return Err("native infinite Sleep requires a host event source".into());}
+                        else{std::thread::sleep(std::time::Duration::from_millis(ms.into()));}
+                    }
                     ThreadAction::EnterCriticalSection(p)=>{
                         let depth=self.critical_sections.get_mut(&p).ok_or("uninitialized critical section")?;
                         let next=depth.checked_add(1).ok_or("critical section overflow")?;
@@ -1013,6 +1055,7 @@ impl NativeDispatch {
             Ok(ProviderReturn::GuestCallSequence{calls,final_eax}) if callback_provider=>Ok(NativeBoundaryResult::Calls(calls,final_eax)),
             Ok(ProviderReturn::WindowCreation(window))=>Ok(NativeBoundaryResult::Window(window)),
             Ok(_)=>Err("native callback or thread action unsupported".into()),
+            Err(crate::dispatch::DispatchError::GuestProcessExit{exit_code})=>Ok(NativeBoundaryResult::Exit(exit_code)),
             Err(e)=>Err(format!("native provider error: {e:?}")),
         }
     }
@@ -1247,6 +1290,10 @@ mod bridge {
                     Ok(final_eax.unwrap_or(value))
                 }
                 NativeBoundaryResult::Window(window)=>unsafe{finish_window(p,window)},
+                NativeBoundaryResult::Exit(code)=>{
+                    eprintln!("NATIVE_GAME_PROCESS_EXIT code={code}");
+                    std::process::exit(code as i32);
+                }
             }
         }));
         match result {
@@ -2297,4 +2344,51 @@ fn native_memory_d3d2_root_vtable_calls_and_retirement(){
     assert_eq!(method(2),0);
     assert!(d.memory.read_u32(root).is_err());
     assert!(d.memory.read_u32(table).is_err());
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_game_entry_reuses_attach_teb(){
+    use crate::dispatch::GuestCallRegistry;
+    let mut d=NativeDispatch::new(GuestCallRegistry::new());
+    // Synthetic DLL routine sets FS:[34h] and returns TRUE, stdcall with 3 args.
+    let attach=d.memory.map_thunks(&[0x64,0xc7,0x05,0x34,0,0,0,0x78,0x56,0x34,0x12,0xb8,1,0,0,0,0xc2,12,0]).unwrap();
+    let entry=d.memory.map_thunks(&[0x64,0xa1,0x34,0,0,0,0xc3]).unwrap();
+    assert_eq!(d.probe_game_entry(0x400000,"C:\\Recoil.exe",&[(0x500000,attach)],entry).unwrap(),0x12345678);
+    assert!(d.probe_game_entry(0x400000,"C:\\Recoil.exe",&[],0x1234).is_err());
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_reads_user_asset_through_file_provider(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let root=std::env::temp_dir().join(format!("recoil-native-assets-{}",std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("native-asset-fixture.bin"),b"native").unwrap();
+    d.set_asset_root(root.clone());
+    for (i,name) in ["CreateFileA","ReadFile","GetFileSize","SetFilePointer","CloseHandle"].into_iter().enumerate(){
+        d.bind(i as u32+1,ImportIdentity::new("kernel32.dll",ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    let frame=d.memory.allocate(32).unwrap();
+    let path=d.memory.allocate(64).unwrap();
+    let out=d.memory.allocate(16).unwrap();
+    d.memory.write_u32(frame,1).unwrap();
+    d.memory.write_bytes(path,b"C:\\NATIVE-ASSET-FIXTURE.BIN\0").unwrap();
+    fn call(d:&mut NativeDispatch,f:u32,id:u32,args:&[u32])->u32{
+        for (i,&v) in args.iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
+        d.invoke(id,f,0).unwrap()
+    }
+    let file=call(&mut d,frame,1,&[path,0x80000000,1,0,3,0,0]);
+    assert_ne!(file,u32::MAX);
+    assert_eq!(call(&mut d,frame,3,&[file,0]),6);
+    assert_eq!(call(&mut d,frame,4,&[file,2,0,0]),2);
+    assert_eq!(call(&mut d,frame,2,&[file,out,4,out+8,0]),1);
+    assert_eq!(d.memory.read_bytes(out,4).unwrap(),b"tive");
+    assert_eq!(d.memory.read_u32(out+8).unwrap(),4);
+    assert_eq!(call(&mut d,frame,5,&[file]),1);
+    std::fs::remove_dir_all(root).unwrap();
 }
