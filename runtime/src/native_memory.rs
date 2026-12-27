@@ -1562,9 +1562,9 @@ fn native_memory_fs_chain_survives_dispatch(){
     let mut registry=GuestCallRegistry::new();
     register_bootstrap_kernel32(&mut registry).unwrap();
     let mut d=NativeDispatch::new(registry);
-    let stack=d.memory.allocate(65536).unwrap();
-    let teb=teb::Teb::new(&mut d.memory,stack,65536).unwrap();
-    let base=0x00b00000u32;
+    let stack=d.memory.allocate(1024*1024).unwrap();
+    let teb=teb::Teb::new(&mut d.memory,stack,1024*1024).unwrap();
+    let base=0x00e90000u32;
     let mut image=vec![0;8192];
     // Push sentinel and handler, publish registration, call provider, read FS head, restore.
     let code=[0x68,0,0,0x40,0,0x6a,0xff,0x64,0x89,0x25,0,0,0,0,0xff,0x15,0,0,0,0,0x64,0xa1,0,0,0,0,0x64,0xc7,0x05,0,0,0,0,0xff,0xff,0xff,0xff,0x83,0xc4,8,0xc3];
@@ -1572,7 +1572,7 @@ fn native_memory_fs_chain_survives_dispatch(){
     image[16..20].copy_from_slice(&(base+4096).to_le_bytes());
     d.memory.map_image(base,&image,&[5,1]).unwrap();
     d.install(1,ImportIdentity::new("kernel32.dll",ImportSymbol::Name("GetCurrentProcessId".into())),bridge::address(),base+4096).unwrap();
-    let head=unsafe{bridge::run_with_teb(&mut d,base,stack+65536,&teb)}.unwrap();
-    assert!(head>=stack && head<stack+65536);
+    let head=unsafe{bridge::run_with_teb(&mut d,base,stack+1024*1024,&teb)}.unwrap();
+    assert!(head>=stack && head<stack+1024*1024);
     assert_eq!(d.memory.read_u32(teb.base).unwrap(),u32::MAX);
 }
