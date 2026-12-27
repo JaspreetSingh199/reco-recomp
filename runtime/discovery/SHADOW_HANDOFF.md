@@ -2435,3 +2435,8 @@ decoder, paging, x87 and D3D2 tests passed. The software feature
 configuration compiled. Prioritize a narrower entry strategy and
 checked memory/x87 decode reuse based on actual instruction cost.
 Presentation and GPU submission remain secondary to guest execution.
+
+
+## Native rejected-candidate cache checkpoint
+
+Commit `962eb994253bed6028a377fea6cf968d96842508` skips repeated native candidate filtering and full stamp acquisition for previously rejected hot candidates while their executable-page generation remains current. This shortcut only returns to the interpreter; successful translations retain all existing checks. Added regression `native_cache_rejected_candidate_retries_after_code_write` to verify a rejected MOV/NOP sequence becomes eligible after a guest code write. Compilation, tests and gameplay A/B remain pending on the local machine. Fetch-only remains the fastest measured mode (3.127 updates/s); final prior native tier 2.912 updates/s. No performance gain claimed for this patch. Next run focused native tests and compare fetch-only versus native with identical update windows; pursue checked memory/x87 decode reuse next. Preserve software mode, user-supplied legitimate game installation and upstream licensing. Never touch main; every commit ends [skip ci].
