@@ -74,13 +74,47 @@ mod tests {
     unsafe extern "C" {
         fn mmap(addr:*mut c_void,len:usize,prot:i32,flags:i32,fd:i32,offset:i32)->*mut c_void;
         fn munmap(addr:*mut c_void,len:usize)->i32;
+        fn mprotect(addr:*mut c_void,len:usize,prot:i32)->i32;
     }
     #[derive(Default)]
     pub(crate) struct LiveMemory {
         regions:BTreeMap<u32,(usize,u32)>,
+        images:BTreeMap<u32,(usize,Vec<u8>)>,
     }
     impl LiveMemory {
-        fn check(&self,a:u32,n:usize)->Result<(),String>{
+        pub(crate) fn map_image(&mut self,base:u32,bytes:&[u8],pages:&[u8])->Result<(),String>{
+            let len=bytes.len();
+            if base==0 || base%4096!=0 || len==0 || len%4096!=0 || len>512*1024*1024 ||
+                base.checked_add(len as u32).is_none() || pages.len()!=len/4096 ||
+                pages.iter().any(|p|*p>7 || p&6==6) {return Err("invalid native image layout".into());}
+            let p=unsafe{mmap(base as *mut c_void,len,3,0x100022,-1,0)};
+            if p as usize==usize::MAX{return Err("fixed native image mapping failed".into());}
+            if p as u32!=base {unsafe{munmap(p,len);}return Err("unexpected image address".into());}
+            unsafe{std::ptr::copy_nonoverlapping(bytes.as_ptr(),p.cast::<u8>(),len);}
+            let mut first=0;
+            while first<pages.len(){
+                let flags=pages[first];
+                let mut end=first+1;
+                while end<pages.len() && pages[end]==flags{end+=1;}
+                if unsafe{mprotect(p.cast::<u8>().add(first*4096).cast(),(end-first)*4096,flags as i32)}!=0{
+                    unsafe{munmap(p,len);}return Err("image protection failed".into());
+                }
+                first=end;
+            }
+            self.images.insert(base,(len,pages.to_vec()));
+            Ok(())
+        }
+        fn check(&self,a:u32,n:usize,write:bool)->Result<(),String>{
+            if let Some((&b,(len,pages)))=self.images.range(..=a).next_back(){
+                let off=(a-b) as usize;
+                if off<*len {
+                    let end=off.checked_add(n).ok_or("image access overflow")?;
+                    if end>*len{return Err("image access bounds".into());}
+                    let required=if write{2}else{1};
+                    if n!=0 && pages[off/4096..=(end-1)/4096].iter().any(|p|p&required==0){return Err("image permission denied".into());}
+                    return Ok(());
+                }
+            }
             let (&b,&(_,size))=self.regions.range(..=a).next_back().ok_or("unmapped native address")?;
             if ((a-b) as usize).checked_add(n).is_none_or(|end|end>size as usize){
                 return Err("native allocation bounds".into());
@@ -94,13 +128,13 @@ mod tests {
         }
         fn write_u32(&mut self,a:u32,v:u32)->Result<(),String>{self.write_bytes(a,&v.to_le_bytes())}
         fn read_bytes(&self,a:u32,n:usize)->Result<Vec<u8>,String>{
-            self.check(a,n)?;
+            self.check(a,n,false)?;
             let mut out=vec![0;n];
             unsafe {std::ptr::copy_nonoverlapping(a as *const u8,out.as_mut_ptr(),n);}
             Ok(out)
         }
         fn write_bytes(&mut self,a:u32,v:&[u8])->Result<(),String>{
-            self.check(a,v.len())?;
+            self.check(a,v.len(),true)?;
             unsafe {std::ptr::copy_nonoverlapping(v.as_ptr(),a as *mut u8,v.len());}
             Ok(())
         }
@@ -127,7 +161,7 @@ mod tests {
         fn allocation_size(&self,a:u32)->Result<u32,String>{self.regions.get(&a).map(|r|r.1).ok_or("unknown native allocation".into())}
     }
     impl Drop for LiveMemory {
-        fn drop(&mut self){for (&a,&(len,_)) in &self.regions{unsafe{munmap(a as *mut c_void,len);}}}
+        fn drop(&mut self){for (&a,&(len,_)) in &self.regions{unsafe{munmap(a as *mut c_void,len);}} for (&a,(len,_)) in &self.images{unsafe{munmap(a as *mut c_void,*len);}}}
     }
     #[test]
     fn native_memory_live_roundtrip(){
@@ -303,4 +337,22 @@ fn native_memory_generic_dispatch(){
     assert!(d.invoke(1,stack+4,0).is_err());
     assert_eq!(d.invoke(1,stack,0).unwrap(),42);
     assert_eq!(d.memory.read_u32(a).unwrap(),42);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_fixed_image(){
+    let mut m=live::LiveMemory::default();
+    let base=0x00400000;
+    let mut bytes=vec![0;8192];
+    bytes[..6].copy_from_slice(&[0xb8,42,0,0,0,0xc3]);
+    m.map_image(base,&bytes,&[5,3]).unwrap();
+    assert!(m.map_image(base,&bytes,&[5,3]).is_err());
+    assert!(m.write_u32(base,0).is_err());
+    assert!(m.write_u32(base+4094,0).is_err());
+    m.write_u32(base+4096,99).unwrap();
+    assert_eq!(m.read_u32(base+4096).unwrap(),99);
+    assert!(m.free(base).is_err());
+    let f:extern "C" fn()->u32=unsafe{std::mem::transmute(base)};
+    assert_eq!(f(),42);
 }
