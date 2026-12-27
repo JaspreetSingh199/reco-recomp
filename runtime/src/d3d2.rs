@@ -2294,6 +2294,21 @@ mod gpu_test {
             eprintln!("D3D2_RASTER clip={},{},{}x{} depth_clear={} bounds={lo:?}..{hi:?} states={states:?} colored={colored} mode={mode}",rect.x,rect.y,rect.width,rect.height,target.clear_depth);
         }
         super::write_rgb565_region(io,crt,destination,width,height,&pixels,rect)?;
+        // Optional local evidence: capture one GPU frame every 60 scenes.
+        // Never publish these retail-derived pixels to the repository.
+        if let Some(dir) = std::env::var_os("RECOIL_CAPTURE_DIR") {
+            static SEQUENCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n % 60 == 0 {
+                let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
+                for row in pixels.chunks_exact(width as usize * 4).rev() {
+                    for p in row.chunks_exact(4) { ppm.extend_from_slice(&p[..3]); }
+                }
+                let path = std::path::PathBuf::from(dir).join(format!("gpu-{n:06}.ppm"));
+                if let Err(e) = std::fs::write(&path, ppm) { eprintln!("GPU_CAPTURE failed: {e}"); }
+                else { eprintln!("GPU_CAPTURE {}", path.display()); }
+            }
+        }
         if std::env::var_os("RECOIL_PRESENT_TRACE").is_some() {
             let hash = pixels.iter().fold(2166136261u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(16777619));
             eprintln!("D3D2_FRAME target={destination:#010x} primary={:#010x} size={width}x{height} draws={} hash={hash:08x}", crt.ddraw.primary, scene.len());
