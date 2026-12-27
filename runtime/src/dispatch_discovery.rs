@@ -103,6 +103,7 @@ pub enum InternalProvider {
     KernelGlobalLock,
     KernelGlobalUnlock,
     KernelGlobalSize,
+    KernelGlobalHandle,
     KernelHeapCreate,
     KernelHeapDestroy,
     KernelHeapAlloc,
@@ -6854,6 +6855,11 @@ impl GuestCallRegistry {
                 io.allocation_size(frame.arguments[0])
                     .map_err(DispatchError::GuestIo)?;
                 Ok(ProviderReturn::U32(1))
+            }
+            InternalProvider::KernelGlobalHandle => {
+                let p=frame.arguments[0];
+                if p!=0 && io.allocation_size(p).is_ok(){Ok(ProviderReturn::U32(p))}
+                else{crt.last_error=6;Ok(ProviderReturn::U32(0))}
             }
             InternalProvider::KernelGlobalSize => {
                 let size = io
@@ -14294,6 +14300,12 @@ pub fn register_bootstrap_kernel32(registry: &mut GuestCallRegistry) -> Result<(
             0x7ffe_004cu32,
             1usize,
             InternalProvider::KernelGlobalUnlock,
+        ),
+        (
+            "GlobalHandle",
+            0x7ffe_3000u32,
+            1usize,
+            InternalProvider::KernelGlobalHandle,
         ),
         (
             "GlobalSize",
