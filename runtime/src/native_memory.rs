@@ -339,6 +339,15 @@ impl NativeDispatch {
         self.bindings.insert(id,identity);
         Ok(code)
     }
+    pub(crate) fn prepare_process(&mut self,base:u32,path:&str)->Result<(),String>{
+        let stack=self.memory.allocate(1024*1024)?;
+        let teb=teb::Teb::new(&mut self.memory,stack,1024*1024)?;
+        let peb=teb.attach_peb(&mut self.memory,base)?;
+        let params=teb.process_parameters(&mut self.memory,peb,path)?;
+        println!("NATIVE_PROCESS teb={:08x} peb={peb:08x} params={params:08x} stack={stack:08x}",teb.base);
+        drop(teb);
+        Ok(())
+    }
     pub(crate) fn register_image(&mut self,name:&str,path:&str,base:u32,main:bool){
         self.crt.modules.insert(name.to_ascii_lowercase(),base);
         self.crt.module_file_names.insert(base,path.to_owned());
@@ -691,7 +700,7 @@ mod teb {
             Ok(peb)
         }
         pub(crate) fn process_parameters(&self,memory:&mut live::LiveMemory,peb:u32,path:&str)->Result<u32,String>{
-            let command=format!("\\"{}\\"",path);
+            let command=format!("\"{}\"",path);
             let params=memory.allocate_aligned(4096,4096)?;
             memory.write_u32(params,4096)?;
             memory.write_u32(params+4,0x90)?;
