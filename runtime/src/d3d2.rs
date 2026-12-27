@@ -322,6 +322,9 @@ impl ObjectRegistry {
     }
     pub fn set_viewport_parameters(&mut self, id:u32, parameters:ViewportParameters) -> Result<(),String> {
         parameters.validate()?;
+        if self.objects.values().any(|entry| matches!(&entry.payload,ObjectPayload::Device { current:Some(v),device,.. } if *v==id && device.scene.is_some())) {
+            return Err("viewport update during scene unsupported".into());
+        }
         match &mut self.objects.get_mut(&id).ok_or("unknown viewport")?.payload {
             ObjectPayload::Viewport { parameters: stored } => { *stored = Some(parameters); Ok(()) }
             _ => Err("not a viewport".into()),
@@ -332,6 +335,28 @@ impl ObjectRegistry {
             ObjectPayload::Viewport { parameters: Some(v) } => Ok(*v),
             _ => Err("viewport parameters unavailable".into()),
         }
+    }
+    /// Resolve the selected viewport to a transfer rectangle. An absent
+    /// selection uses the full target; a selected but unset viewport fails.
+    pub fn scene_transfer_rect(&self,crt:&CrtState,device:u32) -> Result<TransferRect,String> {
+        let target = self.target(device)?;
+        let surface = crt.ddraw.surfaces.get(&target).ok_or("released render target")?;
+        let current = match &self.objects.get(&device).ok_or("unknown device")?.payload {
+            ObjectPayload::Device { current,.. } => *current,
+            _ => return Err("not a device".into()),
+        };
+        let rect = if let Some(id) = current {
+            let v = self.viewport_parameters(id)?;
+            v.validate_target(surface.width,surface.height)?;
+            if v.min_z != 0.0 || v.max_z != 1.0 {
+                return Err("nondefault viewport depth range unsupported".into());
+            }
+            TransferRect { x:v.x,y:v.y,width:v.width,height:v.height }
+        } else {
+            TransferRect { x:0,y:0,width:surface.width,height:surface.height }
+        };
+        rect.validate(surface.width,surface.height)?;
+        Ok(rect)
     }
     pub fn validate_current_viewport(&self,crt:&CrtState,device:u32) -> Result<(),String> {
         let target = self.target(device)?;
@@ -355,6 +380,7 @@ impl ObjectRegistry {
         Ok(())
     }
     pub fn detach_viewport(&mut self, device: u32, viewport: u32) -> Result<(),String> {
+        if self.device_mut(device)?.scene.is_some() { return Err("viewport detach during scene unsupported".into()); }
         match &mut self.objects.get_mut(&device).ok_or("unknown device")?.payload {
             ObjectPayload::Device { viewports, current, .. } => {
                 let index = viewports.iter().position(|&v| v == viewport).ok_or("viewport not attached")?;
@@ -367,6 +393,7 @@ impl ObjectRegistry {
         Ok(())
     }
     pub fn set_current_viewport(&mut self, device: u32, viewport: u32) -> Result<(),String> {
+        if self.device_mut(device)?.scene.is_some() { return Err("viewport change during scene unsupported".into()); }
         match &mut self.objects.get_mut(&device).ok_or("unknown device")?.payload {
             ObjectPayload::Device { viewports, current, .. } if viewports.contains(&viewport) => {
                 *current = Some(viewport); Ok(())
@@ -631,9 +658,10 @@ impl GuestAdapter {
                 #[cfg(feature = "d3d2-gpu-test")]
                 {
                     let target = self.registry.target(id)?;
+                    let rect = self.registry.scene_transfer_rect(crt,id)?;
                     let device = self.registry.device_mut(id)?;
                     let scene = device.scene.as_ref().ok_or("no active scene")?;
-                    gpu_test::flush_scene(io,crt,target,scene)?;
+                    gpu_test::flush_scene_region(io,crt,target,scene,rect)?;
                     device.end_scene()?;
                     Ok(0)
                 }
@@ -1055,6 +1083,15 @@ pub fn write_rgb565_readback(
     height: u32,
     rgba: &[u8],
 ) -> Result<(), String> {
+    write_rgb565_region(io,crt,handle,width,height,rgba,TransferRect { x:0,y:0,width,height })
+}
+
+/// Explicit region writeback; the caller supplies a full-size GPU readback.
+pub fn write_rgb565_region(
+    io:&mut dyn GuestIo,crt:&CrtState,handle:u32,width:u32,height:u32,
+    rgba:&[u8],rect:TransferRect,
+) -> Result<(),String> {
+    rect.validate(width,height)?;
     let surface = crt.ddraw.surfaces.get(&handle).ok_or("unknown DirectDraw surface")?;
     if surface.lost || surface.locked || surface.dc_count != 0 {
         return Err("DirectDraw surface unavailable for GPU writeback".into());
@@ -1086,7 +1123,7 @@ pub fn write_rgb565_readback(
     // Read the entire destination before mutation; preserve inter-row padding.
     // The GuestIo implementation remains responsible for write permissions.
     let mut output = io.read_bytes(surface.pixels, span)?;
-    merge_rgb565_region(&mut output,pitch,width,height,rgba,TransferRect { x:0,y:0,width,height })?;
+    merge_rgb565_region(&mut output,pitch,width,height,rgba,rect)?;
     io.write_bytes(surface.pixels, &output)
 }
 
@@ -1602,6 +1639,25 @@ mod gpu_test {
         })).collect();
         let draws: Vec<_> = scene.iter().zip(textures.iter()).map(|(s,t)| (&s.draw,t.as_ref(),s.state)).collect();
         render_states(target,&draws)
+    }
+
+    pub(super) fn flush_scene_region(
+        io: &mut dyn super::GuestIo,
+        crt: &super::CrtState,
+        destination: u32,
+        scene: &[SceneDraw],
+        rect: super::TransferRect,
+    ) -> Result<(), String> {
+        let dst = crt.ddraw.surfaces.get(&destination).ok_or("unknown render target")?;
+        if dst.lost || dst.locked || dst.dc_count != 0 { return Err("render target unavailable".into()); }
+        let (width,height) = (dst.width,dst.height);
+        rect.validate(width,height)?;
+        // Rendering is still full-target. Cropping the transfer is only
+        // correct for the current pretransformed vertex subset, not general
+        // viewport transforms or viewport changes between queued draws.
+        let mut target = Target::new(width,height)?;
+        let (pixels,_) = render_queued(&mut target,scene)?;
+        super::write_rgb565_region(io,crt,destination,width,height,&pixels,rect)
     }
 
     pub(super) fn flush_scene(

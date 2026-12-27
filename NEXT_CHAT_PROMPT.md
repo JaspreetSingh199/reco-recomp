@@ -2880,3 +2880,8 @@ Added conservative internal PrototypeCapabilities with host texture-limit narrow
 ## Region-preserving RGB565 transfer after 79bfbcc
 
 Added checked TransferRect and merge_rgb565_region, preserving pixels outside the selected top-down destination rectangle and row padding while converting bottom-up full-size RGBA. Existing full-target writeback now delegates to this helper. Added orientation, padding, overflow and no-mutation regression fixture. Region transfer is not a coverage mask and does not preserve HUD pixels inside the selected rectangle; actual viewport-limited GPU flush, target initialization and coverage/overlay synchronization remain pending. No hardware enumeration or CPU routing enabled. No retail assets added. All connector-authored commits require compilation and validation.
+
+
+## Region-aware detached scene flush after de649a7
+
+Added explicit checked guest RGB565 region writeback and scene_transfer_rect derived from selected viewport or full target. Detached EndScene now crops GPU readback transfer to that region; GPU still renders full target and clears inside region. Nondefault depth ranges rejected. Current viewport selection, parameter updates affecting active scenes and detach rejected during active scenes to avoid applying final viewport to earlier draws. This is pretransformed-vertex prototype behavior, not general viewport clipping/transform or HUD coverage preservation. Existing full-target API remains. No new runtime execution validation; prior region fixture covers merge behavior, integration tests still needed. Hardware enumeration and CPU provider routing disabled; no retail assets added. Next independent ABI audit and compile, GPU scissor/clear semantics, surface ownership and capability wire descriptors.
