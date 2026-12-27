@@ -2691,3 +2691,12 @@ All 14 targeted DirectDraw tests passed. One Mission 1 replay reached
 gameplay update six with the software `texture6.zbd` pack. The inspected
 frame still shows the pale band. No renderer or archive mismatch was
 found and no graphics backend was added.
+
+## Native span visibility audit after e51c854
+
+All 91 isolated native i386 cases matched the runtime. The horizon
+case reproduced the prior trace: the candidate at x=173–469 emitted
+only x=173–353 and kept both nearer residents. Equal-depth, crossing
+depth, split and replacement cases matched native, as did the final
+flat pixel writer. No discrepancy was confirmed. No runtime change
+or gameplay replay was made. The pale band remains unresolved.

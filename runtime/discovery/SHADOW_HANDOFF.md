@@ -1652,3 +1652,28 @@ archive observations and the retail branches above. The inspected
 is still RGB (173,195,165), matching the previous projection replay.
 Evidence is local at `/tmp/recoil-renderer-selection/replay`. No
 incorrect renderer or archive selection was established.
+
+## Native span visibility audit after e51c854
+
+Executed the local retail comparator at `0x004907c0`, flat span
+insertion at `0x00490ae0` and the writer containing `0x00499800`
+on native i386 and the runtime. The isolated fixture used retail
+depth-tolerance initialization at `0x004904d0` with the executable's
+default argument and seeded span records. It compared decision
+values, emitted ranges, row links, stored depth endpoints and
+destination bytes.
+
+All 91 cases matched. There were 39 comparator cases and 42 insertion
+cases under the three x87 precision settings with nearest rounding,
+plus ten writer widths from zero through 31 pixels. The cases covered
+partial and complete occlusion, equal depth, crossing gradients,
+single-pixel overlaps, split spans and resident replacement. The
+prior horizon overlap was reproduced using the recorded bounds and
+approximate depths. Both runtimes emitted x=173–353 and retained the
+nearer residents at x=354–463 and x=464–562. The flat writer at
+`0x00499800` writes the already selected color span.
+
+Local fixture and test log are under `/tmp/recoil-span-diff`.
+The temporary test was removed after it passed. No runtime correction
+or gameplay replay was made. This comparison covers the sampled
+span stage. The pale band remains unresolved.
