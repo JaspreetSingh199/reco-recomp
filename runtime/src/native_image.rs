@@ -300,8 +300,8 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
                 if let Some(target)=target{
                     d.memory.patch_iat(slot,target)?;
                     direct+=1;
-                }else if module.is_none() && dll.name.eq_ignore_ascii_case("kernel32.dll") && matches!(symbol,Symbol::Name(n) if n=="InterlockedIncrement"){
-                    let identity=ImportIdentity::new(&dll.name,crate::compat::ImportSymbol::Name("InterlockedIncrement".into()));
+                }else if module.is_none() && d.approved(&ImportIdentity::new(&dll.name,match symbol{Symbol::Name(n)=>crate::compat::ImportSymbol::Name(n.clone()),Symbol::Ordinal(n)=>crate::compat::ImportSymbol::Ordinal(*n)})){
+                    let identity=ImportIdentity::new(&dll.name,match symbol{Symbol::Name(n)=>crate::compat::ImportSymbol::Name(n.clone()),Symbol::Ordinal(n)=>crate::compat::ImportSymbol::Ordinal(*n)});
                     let thunk=d.install(provider+1,identity,crate::native_memory::bridge_address(),slot)?;
                     println!("NATIVE_LIVE_PROVIDER image={name} slot={slot:08x} thunk={thunk:08x}");
                     provider+=1;
