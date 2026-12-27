@@ -297,7 +297,9 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     register_bootstrap_winmm(&mut registry)?;
     register_bootstrap_dsound(&mut registry)?;
     register_bootstrap_ole32(&mut registry)?;
+    register_bootstrap_ddraw(&mut registry)?;
     let mut d=NativeDispatch::new(registry);
+    d.prepare_com_thunks()?;
     for (name,data) in &sources{
         let pe=Pe::parse(data)?;
         let image=MappedImage::from_pe(&pe)?;
