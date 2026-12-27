@@ -1728,3 +1728,24 @@ saved frame still shows the pale band at (319,175), RGB (173,195,165).
 Temporary probes were removed. Logs and local checks are under
 `/tmp/recoil-ground-audit`. Post-fix contact and frame validation
 was outside the one-replay limit.
+
+## Mission 1 post-fix validation at 9b491fa
+
+Ran the same six-update Mission 1 replay with `RECOIL_CAM_PROBE=1`
+and the same temporary collision lookup trace. The run exited 0 at
+`0x0042f82e`. All 14 traced queries switched from cell (9,12) to
+(8,11). The corrected cell supplied 20 and 22 nodes in the first
+two samples, including `g15` and `g830`. All 105 sampled player
+slots were populated (301 contact records), versus zero before.
+
+After the initial drop, the player tank stabilized near Y=3.210 and
+the chase camera near Y=7.835. The prior replay ended with player
+Y=−5.475 and camera Y=−1.475. The inspected 640×480 frame shows
+roadway and terrain in the former band region. Pixel (319,175)
+changed from RGB (173,195,165) to (57,52,33).
+
+The local frame and comparison are `ground-postfix-frame.png` and
+`ground-postfix-comparison.log` under
+`recoil-boot-logs/mission1-compositor-20261227/`. Raw replay evidence
+is under `/tmp/recoil-ground-postfix/replay`. The temporary trace
+was removed. Validation made no runtime changes.

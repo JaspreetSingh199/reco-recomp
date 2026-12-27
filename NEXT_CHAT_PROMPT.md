@@ -2720,3 +2720,12 @@ combinations. No solid height was established at the sampled spawn
 positions. The sole replay was diagnostic and pre-fix. It still
 showed descent, empty contacts and the pale band. Post-fix gameplay
 impact is unverified.
+
+## Mission 1 post-fix validation at 9b491fa
+
+One replay reached gameplay update six with exit 0. All 14 traced
+queries selected cell (8,11) instead of (9,12). Populated player
+contact slots rose from 0/105 to 105/105. Tank and chase camera Y
+stabilized near 3.210 and 7.835. The saved frame shows the roadway
+and terrain where the pale band had been. No runtime changes were
+made during validation.
