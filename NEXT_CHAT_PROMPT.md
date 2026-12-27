@@ -2968,3 +2968,8 @@ Provider relocation validated locally: 700 tests passed, release build succeeded
 
 
 Material release build succeeded (50 warnings); test result not yet read because tail used recoil-tests.log4. Retail CreateMaterial, SetMaterial, GetHandle and GetCaps succeeded, then SetRenderState(29,0) failed. Commit 376a314 corrects viewport SetBackground/GetBackground slots 8/9 and stack sizes (prior code erroneously wrote through material handle), accepts disabled specular only, and adds regression coverage. Rebuild and replay; GPU background clear and enabled specular remain unsupported. Software default unchanged.
+
+
+## Shade mode checkpoint
+
+5d14566 validated: 701 tests passed, release built, retail SetBackground uses correct two arguments and disabled specular succeeds. Next failure at 0x004aa070 is SetRenderState(9,1). d56a263 implements flat/Gouraud state and expands flat triangle lists/strips/fans with first-vertex colors, preserving winding and UVs, adds regression test. Uncompiled; expansion limited to 65535 vertices and flat fog/specular parity not established. Rebuild and replay with chained commands. Software default unchanged.
