@@ -82,6 +82,23 @@ mod tests {
         images:BTreeMap<u32,(usize,Vec<u8>)>,
     }
     impl LiveMemory {
+        // Loader-only fixup: temporarily remove execute permission and restore original protection.
+        pub(crate) fn patch_iat(&mut self,address:u32,target:u32)->Result<(),String>{
+            if address%4!=0 || target==0{return Err("invalid native IAT fixup".into());}
+            let (&base,(len,pages))=self.images.range(..=address).next_back().ok_or("IAT image missing")?;
+            let off=(address-base) as usize;
+            if off.checked_add(4).is_none_or(|end|end>*len){return Err("IAT slot outside image".into());}
+            let flags=pages[off/4096];
+            if flags&1==0 || flags&4!=0{return Err("IAT must be readable non-code memory".into());}
+            let page=(address & !4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("IAT protection change failed".into());}
+            unsafe{(address as *mut u32).write(target);}
+            if unsafe{mprotect(page,4096,flags as i32)}!=0{
+                // A failed restore must never leave an executable worker running.
+                std::process::abort();
+            }
+            Ok(())
+        }
         pub(crate) fn map_image(&mut self,base:u32,bytes:&[u8],pages:&[u8])->Result<(),String>{
             let len=bytes.len();
             if base==0 || base%4096!=0 || len==0 || len%4096!=0 || len>512*1024*1024 ||
@@ -391,4 +408,20 @@ pub(crate) fn inspect_rn32(paths:&[String])->Result<(),String>{
     }
     println!("NATIVE_RUST_MAP_OK images={} execution=disabled",paths.len());
     Ok(())
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_iat_fixup(){
+    let mut m=live::LiveMemory::default();
+    let base=0x00500000;
+    m.map_image(base,&vec![0;8192],&[1,5]).unwrap();
+    assert!(m.write_u32(base,42).is_err());
+    m.patch_iat(base,0x12345678).unwrap();
+    assert_eq!(m.read_u32(base).unwrap(),0x12345678);
+    assert!(m.write_u32(base,42).is_err());
+    assert!(m.patch_iat(base+4096,42).is_err());
+    assert!(m.patch_iat(base+1,42).is_err());
+    assert!(m.patch_iat(base,0).is_err());
+    assert!(m.patch_iat(base+8192,42).is_err());
 }
