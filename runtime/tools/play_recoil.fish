@@ -9,7 +9,7 @@ set -l target "$runtime/target/play"
 set -l binary "$target/release/recoil-runtime"
 
 function usage
-    echo 'Usage: fish runtime/tools/play_recoil.fish [--windowed|--fullscreen]'
+    echo 'Usage: fish runtime/tools/play_recoil.fish [--windowed|--fullscreen] [--hardware]'
     echo 'Setup: fish runtime/tools/play_recoil.fish --setup GAME_FOLDER MFC42.DLL MSVCRT.DLL'
 end
 
@@ -29,6 +29,13 @@ function find_local
 end
 
 set -l fullscreen
+set -l hardware
+if contains -- --hardware $argv
+    set hardware 1
+    set argv (string match -v -- --hardware $argv)
+    set target "$runtime/target/play-hardware"
+    set binary "$target/release/recoil-runtime"
+end
 switch "$argv[1]"
     case --help -h
         usage
@@ -91,14 +98,22 @@ if not test -x "$binary"; or test -n "$outdated"
         fail 'Install pkg-config and the SDL2 development package to build the runtime.'
     end
     echo 'Building the interactive runtime...'
-    cargo build --locked --manifest-path "$runtime/Cargo.toml" --release --features interactive --target-dir "$target" >>"$logfile" 2>&1
+    set -l features interactive
+    if test -n "$hardware"
+        set features interactive,d3d2-gpu-test
+    end
+    cargo build --locked --manifest-path "$runtime/Cargo.toml" --release --features $features --target-dir "$target" >>"$logfile" 2>&1
     or fail "Build failed. Details: $logfile"
 end
 set -l clean_env
 for name in (set --names --export | string match 'RECOIL_*')
     set -a clean_env -u "$name"
 end
-env $clean_env RECOIL_RUNTIME_FS="$state/guest-fs" RUST_BACKTRACE=1 "$binary" play "$files[1]" $fullscreen \
+set -l renderer_env
+if test -n "$hardware"
+    set renderer_env RECOIL_D3D2=1 RECOIL_DDRAW_TRACE=1
+end
+env $clean_env $renderer_env RECOIL_RUNTIME_FS="$state/guest-fs" RUST_BACKTRACE=1 "$binary" play "$files[1]" $fullscreen \
     --module "mfc42.dll=$files[2]" --module "msvcrt.dll=$files[3]" >>"$logfile" 2>&1
 set -l result $status
 echo "Exit status: $result" >>"$logfile"
