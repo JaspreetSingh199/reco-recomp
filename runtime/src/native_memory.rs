@@ -858,6 +858,7 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::GdiGetTextExtentPoint32A
             | crate::dispatch::InternalProvider::KernelOutputDebugStringA
             | crate::dispatch::InternalProvider::KernelLstrlenA
+            | crate::dispatch::InternalProvider::KernelLstrcpynA
             | crate::dispatch::InternalProvider::KernelFormatMessageA
             | crate::dispatch::InternalProvider::KernelGetLogicalDriveStringsA
             | crate::dispatch::InternalProvider::KernelGetThreadPriority
