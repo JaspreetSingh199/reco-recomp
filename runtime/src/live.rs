@@ -331,6 +331,7 @@ fn frontend_binding(crt:&CrtState, hwnd:u32, root:u32)->Option<Binding> {
 
 pub struct Window {
     refresh: FramePacer,
+    last_primary_present: Option<(u32,u64,Instant)>,
     guest_frames: FramePacer,
     frontend_refresh: FramePacer,
     frontend: Option<Frontend>,
@@ -365,6 +366,7 @@ impl Window {
         let settings=frontend::Settings::from_environment(fps,fullscreen);
         Ok(Self {
             refresh: FramePacer::new(fps),
+            last_primary_present: None,
             guest_frames: FramePacer::new(fps),
             frontend_refresh: FramePacer::new(60),
             frontend: std::env::var_os("RECOIL_FRONTEND").map(|_| Frontend::with_settings(settings)),
@@ -669,6 +671,18 @@ impl Window {
         }
     }
 
+    // Only coalesce uncapped gameplay refreshes. Periodic fallback covers
+    // direct primary writes, palette changes and other non-copy updates.
+    pub(crate) fn primary_refresh_needed(&self, primary:u32,copies:u64,now:Instant)->bool {
+        if self.refresh.period.is_some() || self.frontend_visible() || self.menu!=0
+            || self.loading_until.is_some() || primary==0 {
+            return true;
+        }
+        primary_refresh_needed(self.last_primary_present,primary,copies,now)
+    }
+    pub(crate) fn note_primary_present(&mut self,primary:u32,copies:u64) {
+        self.last_primary_present=Some((primary,copies,Instant::now()));
+    }
     pub fn frame_due(&mut self) -> bool {
         if self.frontend_visible() {self.frontend_refresh.due(Instant::now())}
         else {self.refresh.due(Instant::now())}
@@ -877,4 +891,18 @@ mod tests {
         input.mouse_state(&mut state);
         assert_eq!(state, [0; 16]);
     }
+}
+
+fn primary_refresh_needed(last:Option<(u32,u64,Instant)>,primary:u32,copies:u64,now:Instant)->bool {
+    last.is_none_or(|(p,c,t)| p!=primary || c!=copies || now.saturating_duration_since(t)>=Duration::from_millis(16))
+}
+#[test]
+fn uncapped_refresh_coalesces_only_unchanged_copy_generation() {
+    let now=Instant::now();
+    let last=Some((1,10,now));
+    assert!(!primary_refresh_needed(last,1,10,now+Duration::from_millis(2)));
+    assert!(primary_refresh_needed(last,1,11,now));
+    assert!(primary_refresh_needed(last,2,10,now));
+    assert!(primary_refresh_needed(last,1,10,now+Duration::from_millis(16)));
+    assert!(primary_refresh_needed(None,1,10,now));
 }

@@ -593,7 +593,7 @@ impl NativeDispatch {
         #[cfg(feature="d3d2-gpu-test")]
         let _timing=crate::hw_profile::NativeTimer::new(crate::hw_profile::Phase::NativePump);
         if !window.pump(crt)?{return Ok(false);}
-        if window.frame_due(){
+        if window.frame_due() && window.primary_refresh_needed(crt.ddraw.primary,crt.ddraw.primary_copies,now){
             // A fresh primary copy after the queued load is the presentation
             // signal; retail manager and save-pointer lifetimes are unrelated.
             let ready=window.load_frame_ready(crt.ddraw.primary_copies);
@@ -602,7 +602,10 @@ impl NativeDispatch {
                 window.reveal_load_frame();
             }
             // Keep the previous displayed image during a guest surface lock.
-            if window.frontend_visible() || frame.is_some() || crt.ddraw.primary==0{window.present(crt,frame)?;}
+            if window.frontend_visible() || frame.is_some() || crt.ddraw.primary==0{
+                window.present(crt,frame)?;
+                window.note_primary_present(crt.ddraw.primary,crt.ddraw.primary_copies);
+            }
         }
         Ok(true)
     }
