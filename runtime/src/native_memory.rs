@@ -1,4 +1,7 @@
 //! Checked guest address regions for the native provider boundary.
+#[cfg(all(target_os="linux",target_arch="x86"))]
+#[path="native_config.rs"]
+mod config;
 use crate::dispatch::GuestIo;
 use std::collections::BTreeMap;
 
@@ -532,6 +535,15 @@ impl NativeDispatch {
         Ok(())
     }
     pub(crate) fn set_asset_root(&mut self,root:std::path::PathBuf){self.crt.asset_root=Some(root);}
+    pub(crate) fn import_registry_file(&mut self,path:&std::path::Path)->Result<(),String>{
+        use std::io::Read;
+        let mut bytes=Vec::new();
+        std::fs::File::open(path).map_err(|e|format!("registry import: {e}"))?
+            .take(4*1024*1024+1).read_to_end(&mut bytes).map_err(|e|format!("registry import: {e}"))?;
+        let keys=config::parse_registry(&bytes)?;
+        for (key,values) in keys{self.registry_keys.entry(key).or_default().extend(values);}
+        Ok(())
+    }
     // Runtime-owned modules expose only explicitly approved function thunks.
     // Their handles are opaque tokens, not fabricated PE image headers.
     pub(crate) fn register_provider_modules(&mut self)->Result<(),String>{
