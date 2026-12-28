@@ -3574,3 +3574,7 @@ Latest direction: native launcher integration checkpoint at the top supersedes a
 - 2507262: register successful FORMAT_MESSAGE_ALLOCATE_BUFFER results as fixed local blocks for LocalFree.
 - 835902b: stop native dispatch after three identical automatic message-box responses (all native modes, not only headless); diagnostic guard, not a dialog UI implementation.
 - All changes uncompiled and untested locally. Validate i686 d3d2-prototype tests, then bounded launcher probe; confirm actual file exists in user installation. Media detection and Mission 1 remain unverified. Interpreter remains reference; no ownership bypass or bundled assets.
+
+
+### FormatMessageA repair (2026-12-28)
+Commit `c7d0b78fe187f78b24698fc2f0c6d7e23e3d274c` corrects retail va_list indirection, argument arrays, numbered inserts, numeric formatting and raw ANSI strings. Synthetic template parser regression added; compilation, provider ABI integration tests and gameplay validation pending. Font fallback metrics and Signal Lost input provenance remain separate unresolved tasks. No retail assets bundled. Preserve legitimate user-supplied installation and upstream licensing.
