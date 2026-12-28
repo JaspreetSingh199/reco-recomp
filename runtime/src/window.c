@@ -92,6 +92,20 @@ int recoil_window_fullscreen(void) {
                                           ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
 }
 
+/* Apply only host window geometry. Guest logical surface size is unchanged. */
+int recoil_window_apply_display(int fullscreen, int width, int height) {
+    if (!window || width < 320 || width > 7680 || height < 240 || height > 4320)
+        return SDL_SetError("Invalid host window geometry");
+    const int current = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+    if (!fullscreen || !current) {
+        if (current && SDL_SetWindowFullscreen(window, 0) < 0) return -1;
+        SDL_SetWindowSize(window, width, height);
+    }
+    if (fullscreen && !current)
+        return SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+    return 0;
+}
+
 int recoil_window_poll(int out[5]) {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {

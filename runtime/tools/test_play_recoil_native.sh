@@ -1,6 +1,7 @@
 #!/bin/sh
 # Launcher contract test: synthetic files and mock executables only.
 set -eu
+unset RECOIL_EUROSTILE_FAMILY RECOIL_SYSTEM_FONTS
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 runtime="$tmp/runtime"
@@ -22,6 +23,7 @@ printf 'fps=%s audio=%s\n' "${RECOIL_FPS-}" "${RECOIL_AUDIO-}"
 printf 'frontend=%s\n' "${RECOIL_FRONTEND-}"
 printf 'system_fonts=%s\n' "${RECOIL_SYSTEM_FONTS-}"
 printf 'threads=%s volume=%s size=%sx%s\n' "${RECOIL_NATIVE_COOPERATIVE_THREADS-}" "${RECOIL_AUDIO_VOLUME-}" "${RECOIL_WINDOW_WIDTH-}" "${RECOIL_WINDOW_HEIGHT-}"
+printf 'font=%s family=%s capture=%s settings_path=%s\n' "${RECOIL_FONT_PREFERENCE-}" "${RECOIL_EUROSTILE_FAMILY-}" "${RECOIL_AUTO_CAPTURE-}" "${RECOIL_SETTINGS_PATH-}"
 exit "${MOCK_EXIT:-0}"
 MOCK
     chmod +x "$runtime/target/$sub/recoil-runtime"
@@ -60,17 +62,36 @@ log native | grep -F 'window=1 fullscreen=1 gpu= file_trace=1'
 run hardware --fps 0 --native --hardware --no-audio
 log hardware | grep -Fx 'fps=0 audio='
 log hardware | grep -F 'window=1 fullscreen= gpu=1 file_trace=1'
-run prefs --configure --resolution 1280x960 --volume 35 --fps 45 --fullscreen
+# Migrate a legacy six-line configuration without losing its values.
+printf '%s\n' windowed software 30 1 80 800x600 > "$tmp/config/recoil-runtime/settings"
+run legacy
+log legacy | grep -Fx 'fps=30 audio=1'
+log legacy | grep -Fx 'threads=1 volume=80 size=800x600'
+run prefs --configure --resolution 1280x960 --volume 35 --fps 45 --fullscreen --font liberation-sans --no-auto-capture
 run saved
 log saved | grep -Fx 'fps=45 audio=1'
 log saved | grep -Fx 'threads=1 volume=35 size=1280x960'
 log saved | grep -F 'window=1 fullscreen=1'
+log saved | grep -Fx "font=liberation-sans family=Liberation Sans capture=0 settings_path=$tmp/config/recoil-runtime/settings"
+run font_override --font bitmap --windowed
+log font_override | grep -Fx 'system_fonts=0'
+log font_override | grep -Fx "font=bitmap family= capture=0 settings_path=$tmp/config/recoil-runtime/settings"
+RECOIL_EUROSTILE_FAMILY=Arial run env_font
+log env_font | grep -Fx "font=liberation-sans family=Arial capture=0 settings_path=$tmp/config/recoil-runtime/settings"
+run settings --settings | grep -Fx 'Font: liberation-sans'
+if run invalidfont --font bogus; then exit 1; fi
 run override --fps 60 --windowed --no-audio
 log override | grep -Fx 'fps=60 audio='
 run settings --settings | grep -Fx 'FPS: 45'
 if run invalidvolume --volume 101; then exit 1; fi
 if run invalidresolution --resolution 0x0; then exit 1; fi
-run restore --configure --windowed --fps 60 --volume 100 --resolution 640x480
+# Reset can recover even a malformed settings file.
+printf 'broken\n' > "$tmp/config/recoil-runtime/settings"
+run restore --reset-settings
+run restored
+log restored | grep -Fx 'fps=60 audio=1'
+log restored | grep -Fx 'threads=1 volume=100 size=640x480'
+log restored | grep -Fx "font=auto family= capture=1 settings_path=$tmp/config/recoil-runtime/settings"
 if run invalid --native-probe --hardware; then exit 1; fi
 if run invalidfps --native --fps -1; then exit 1; fi
 if run missingfps --native --fps; then exit 1; fi

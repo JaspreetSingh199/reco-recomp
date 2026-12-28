@@ -17,6 +17,7 @@ function usage
     echo '  --audio / --no-audio: DirectSound PCM output (default on)' 
     echo '  --settings: show preferences; --configure OPTIONS: save preferences without launching' 
     echo '  --volume 0..100: host master volume; --resolution: host window size, not guest resolution'
+    echo '  --font auto|liberation-sans|bitmap; --auto-capture|--no-auto-capture; --reset-settings'
     echo 'Setup: fish runtime/tools/play_recoil.fish --setup GAME_FOLDER MFC42.DLL MSVCRT.DLL'
 end
 
@@ -48,6 +49,14 @@ set -l resolution 640x480
 set -l configure ''
 set -l show_settings ''
 set -l fps_seen ''
+set -l font auto
+set -l auto_capture 1
+set -l reset_settings ''
+if test (count $argv) -eq 1; and test "$argv[1]" = --reset-settings
+    set reset_settings 1
+    set configure 1
+    set -e argv[1]
+end
 
 switch "$argv[1]"
     case --help -h
@@ -80,9 +89,13 @@ switch "$argv[1]"
         exit 0
 end
 
-if test -r "$config/settings"
+if test -z "$reset_settings"; and test -r "$config/settings"
     set -l saved (string split \n < "$config/settings")
-    test (count $saved) -eq 6; or fail 'Invalid settings file; remove it to restore defaults.'
+    contains -- (count $saved) 6 8; or fail 'Invalid settings file; use --reset-settings.'
+    if test (count $saved) -eq 8
+        set font "$saved[7]"
+        set auto_capture "$saved[8]"
+    end
     contains -- "$saved[1]" windowed fullscreen; or fail 'Invalid saved display mode.'
     contains -- "$saved[2]" software hardware; or fail 'Invalid saved renderer.'
     contains -- "$saved[4]" 0 1; or fail 'Invalid saved audio switch.'
@@ -124,7 +137,11 @@ while test (count $argv) -gt 0
             set show_settings 1
         case --configure
             set configure 1
-        case --fps --volume --resolution
+        case --auto-capture
+            set auto_capture 1
+        case --no-auto-capture
+            set auto_capture 0
+        case --fps --volume --resolution --font
             test (count $argv) -gt 0; or fail "$arg requires a value."
             switch "$arg"
                 case --fps
@@ -135,12 +152,16 @@ while test (count $argv) -gt 0
                     set volume "$argv[1]"
                 case --resolution
                     set resolution "$argv[1]"
+                case --font
+                    set font "$argv[1]"
             end
             set -e argv[1]
         case '*'
             fail "Unknown option: $arg"
     end
 end
+contains -- "$font" auto liberation-sans bitmap; or fail 'Invalid font preference.'
+contains -- "$auto_capture" 0 1; or fail 'Invalid auto-capture preference.'
 string match -rq '^(0|[1-9][0-9]{0,2}|1000)$' -- "$fps"; or fail '--fps requires an integer from 0 to 1000.'
 string match -rq '^(0|[1-9][0-9]?|100)$' -- "$volume"; or fail '--volume requires an integer from 0 to 100.'
 string match -rq '^[1-9][0-9]{2,3}x[1-9][0-9]{2,3}$' -- "$resolution"; or fail '--resolution requires WIDTHxHEIGHT.'
@@ -158,13 +179,13 @@ if test -n "$configure"
     umask 077
     mkdir -p "$config"; or fail "Cannot create '$config'."
     set -l temporary (mktemp "$config/settings.XXXXXX"); or fail 'Cannot create settings file.'
-    printf '%s\n' "$display" "$renderer" "$fps" "$audio" "$volume" "$resolution" > "$temporary"
+    printf '%s\n' "$display" "$renderer" "$fps" "$audio" "$volume" "$resolution" "$font" "$auto_capture" > "$temporary"
     and mv -f "$temporary" "$config/settings"
     or fail 'Cannot save settings.'
     set show_settings 1
 end
 if test -n "$show_settings"
-    printf 'Backend: native x86\nDisplay: %s\nRenderer: %s\nFPS: %s\nAudio: %s\nVolume: %s%%\nWindow size: %s\n' "$display" "$renderer" "$fps" "$audio" "$volume" "$resolution"
+    printf 'Backend: native x86\nDisplay: %s\nRenderer: %s\nFPS: %s\nAudio: %s\nVolume: %s%%\nWindow size: %s\nFont: %s\nAuto capture: %s\n' "$display" "$renderer" "$fps" "$audio" "$volume" "$resolution" "$font" "$auto_capture"
     echo 'Use --configure with any setting to save it; omit --configure for a one-launch override.'
     exit 0
 end
@@ -246,14 +267,17 @@ end
 set -l renderer_env RECOIL_FPS=$fps
 # Runtime-only A/B switch; same executable can render with either backend.
 if test -z "$native_probe"
-    if set -q RECOIL_SYSTEM_FONTS; and test "$RECOIL_SYSTEM_FONTS" = 0
-        set -a renderer_env RECOIL_SYSTEM_FONTS=0
-    else
-        set -a renderer_env RECOIL_SYSTEM_FONTS=1
+    set -l system_fonts 1
+    if test "$font" = bitmap
+        set system_fonts 0
     end
+    if set -q RECOIL_SYSTEM_FONTS; and test "$RECOIL_SYSTEM_FONTS" = 0
+        set system_fonts 0
+    end
+    set -a renderer_env RECOIL_SYSTEM_FONTS=$system_fonts
 end
 if test "$audio" = 1; and test -z "$native_probe"
-    set -a renderer_env RECOIL_AUDIO=1 RECOIL_AUDIO_VOLUME=$volume
+    set -a renderer_env RECOIL_AUDIO=1
     if set -q RECOIL_AUDIO_TRACE
         set -a renderer_env RECOIL_AUDIO_TRACE=1
     end
@@ -285,6 +309,8 @@ if set -q RECOIL_DINPUT_TRACE
 end
 if set -q RECOIL_EUROSTILE_FAMILY
     set -a renderer_env "RECOIL_EUROSTILE_FAMILY=$RECOIL_EUROSTILE_FAMILY"
+else if test "$font" = liberation-sans
+    set -a renderer_env "RECOIL_EUROSTILE_FAMILY=Liberation Sans"
 end
 if set -q RECOIL_TEXT_TRACE
     set -a renderer_env RECOIL_TEXT_TRACE=1
@@ -308,7 +334,8 @@ end
 echo 'Launching Recoil (native x86).'
 set -l native_env RECOIL_NATIVE_COOPERATIVE_THREADS=1
 if test -z "$native_probe"
-    set -a native_env RECOIL_NATIVE_WINDOW=1 RECOIL_WINDOW_WIDTH=$dimensions[1] RECOIL_WINDOW_HEIGHT=$dimensions[2]
+    set -a native_env RECOIL_NATIVE_WINDOW=1 RECOIL_WINDOW_WIDTH=$dimensions[1] RECOIL_WINDOW_HEIGHT=$dimensions[2] RECOIL_AUDIO_VOLUME=$volume RECOIL_FONT_PREFERENCE=$font RECOIL_AUTO_CAPTURE=$auto_capture
+    set -a native_env "RECOIL_SETTINGS_PATH=$config/settings"
     if test -n "$frontend"
         set -a native_env RECOIL_FRONTEND=1
     end

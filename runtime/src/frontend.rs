@@ -17,6 +17,8 @@ enum Phase {
     AwaitingMenu,
     Home,
     Settings,
+    DisplaySettings,
+    AudioSettings,
     Controls,
     Saves,
     Loading,
@@ -34,10 +36,7 @@ pub(crate) enum Effect {
     Command { hwnd: u32, id: u32 },
     Launch { hwnd: u32, request: NewGame },
     Load { hwnd: u32, request: LoadGame },
-    SetFps(u32),
-    SetVolume(u32),
-    SetAutoGrab(bool),
-    Fullscreen,
+    ApplySettings(Settings),
     Legacy,
 }
 
@@ -165,13 +164,97 @@ pub(crate) fn new_game_pop_count(active: u32, pending: u32, stack: &[u32]) -> Op
     }
 }
 
+// Same scalar configuration contract as play_recoil.fish. No guest state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FontPreference { Auto, LiberationSans, Bitmap }
+impl FontPreference {
+    fn token(self) -> &'static str { match self { Self::Auto => "auto", Self::LiberationSans => "liberation-sans", Self::Bitmap => "bitmap" } }
+    fn next(self) -> Self { match self { Self::Auto => Self::LiberationSans, Self::LiberationSans => Self::Bitmap, Self::Bitmap => Self::Auto } }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Settings {
+    pub fullscreen: bool,
+    pub hardware: bool,
+    pub fps: u32,
+    pub audio: bool,
+    pub volume: u32,
+    pub width: u32,
+    pub height: u32,
+    pub font: FontPreference,
+    pub auto_grab: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self { fullscreen:false, hardware:false, fps:60, audio:true, volume:100,
+            width:640, height:480, font:FontPreference::Auto, auto_grab:true }
+    }
+}
+impl Settings {
+    pub(crate) fn from_environment(fps: u32, fullscreen: bool) -> Self {
+        fn bounded(key: &str, min: u32, max: u32, default: u32) -> u32 {
+            std::env::var(key).ok().and_then(|v|v.parse().ok()).filter(|&v| (min..=max).contains(&v)).unwrap_or(default)
+        }
+        Self {
+            fullscreen, fps,
+            hardware:std::env::var_os("RECOIL_D3D2").is_some(),
+            audio:std::env::var_os("RECOIL_AUDIO").is_some(),
+            volume:bounded("RECOIL_AUDIO_VOLUME",0,100,100),
+            width:bounded("RECOIL_WINDOW_WIDTH",320,7680,640),
+            height:bounded("RECOIL_WINDOW_HEIGHT",240,4320,480),
+            font:match std::env::var("RECOIL_FONT_PREFERENCE").as_deref() {
+                Ok("liberation-sans")=>FontPreference::LiberationSans,
+                Ok("bitmap")=>FontPreference::Bitmap,
+                _=>FontPreference::Auto,
+            },
+            auto_grab:!matches!(std::env::var("RECOIL_AUTO_CAPTURE").as_deref(),Ok("0")),
+        }
+    }
+    fn encode(self) -> String {
+        format!("{}\n{}\n{}\n{}\n{}\n{}x{}\n{}\n{}\n",
+            if self.fullscreen {"fullscreen"} else {"windowed"},
+            if self.hardware {"hardware"} else {"software"}, self.fps,
+            u8::from(self.audio),self.volume,self.width,self.height,self.font.token(),u8::from(self.auto_grab))
+    }
+    fn valid(self) -> bool {
+        self.fps<=1000 && self.volume<=100 && (320..=7680).contains(&self.width) && (240..=4320).contains(&self.height)
+    }
+    pub(crate) fn save(self, path: &std::path::Path) -> std::io::Result<()> {
+        use std::{fs, io::{self, Write}};
+        if !self.valid() { return Err(io::Error::new(io::ErrorKind::InvalidInput,"invalid settings")); }
+        let parent=path.parent().filter(|p|!p.as_os_str().is_empty())
+            .ok_or_else(||io::Error::new(io::ErrorKind::InvalidInput,"settings path has no parent"))?;
+        fs::create_dir_all(parent)?;
+        // Exclusive creation and same-directory rename preserve the old file on failure.
+        for serial in 0..64 {
+            let tmp=parent.join(format!(".settings-{}-{serial}.tmp",std::process::id()));
+            let mut options=fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+            let mut file=match options.open(&tmp) {
+                Ok(f)=>f, Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>continue, Err(e)=>return Err(e),
+            };
+            let result=file.write_all(self.encode().as_bytes()).and_then(|_|file.sync_all());
+            drop(file);
+            let result=result.and_then(|_|fs::rename(&tmp,path));
+            if result.is_err() { let _=fs::remove_file(&tmp); }
+            return result;
+        }
+        Err(io::Error::new(io::ErrorKind::AlreadyExists,"no free settings temporary file"))
+    }
+    fn cycle_resolution(&mut self) {
+        const SIZES: &[(u32,u32)] = &[(640,480),(800,600),(1024,768),(1280,720),(1280,960),(1920,1080),(2560,1440),(3840,2160)];
+        let index=SIZES.iter().position(|&s|s==(self.width,self.height)).map_or(0,|i|(i+1)%SIZES.len());
+        (self.width,self.height)=SIZES[index];
+    }
+}
+
 pub(crate) struct Frontend {
     phase: Phase,
     binding: Option<Binding>,
     selected: usize,
-    fps: u32,
-    volume: u32,
-    auto_grab: bool,
+    settings: Settings,
+    applied: Settings,
+    settings_status: &'static str,
     saves: Vec<LoadGame>,
     save_index: usize,
     loading_save: bool,
@@ -182,14 +265,25 @@ pub(crate) struct Frontend {
 }
 
 impl Frontend {
-    pub fn new(fps: u32) -> Self {
+    #[cfg(test)]
+    pub fn new(fps: u32) -> Self { Self::with_settings(Settings {fps,..Settings::default()}) }
+    pub(crate) fn with_settings(settings: Settings) -> Self {
         let mut name = [0; NAME_MAX + 1];
         name[..6].copy_from_slice(b"Recoil");
-        Self { phase: Phase::AwaitingMenu, binding: None, selected: 0, fps, volume: std::env::var("RECOIL_AUDIO_VOLUME").ok().and_then(|v|v.parse().ok()).filter(|&v|v<=100).unwrap_or(100), auto_grab:true, saves:vec![], save_index:0, loading_save:false, name, difficulty: Difficulty::Normal,
+        Self { phase: Phase::AwaitingMenu, binding: None, selected: 0, settings, applied:settings, settings_status:"", saves:vec![], save_index:0, loading_save:false, name, difficulty: Difficulty::Normal,
             enter_down: false, mouse_down: None }
     }
+    pub(crate) fn settings_result(&mut self, saved: bool, display_ok: bool) {
+        if saved { self.applied=self.settings; }
+        self.settings_status=if !saved {"SAVE FAILED - SEE LOG"} else if !display_ok {"SAVED - DISPLAY APPLIES ON RESTART"} else {"SAVED - AUDIO / FONT / RENDERER ON RESTART"};
+    }
+    fn leave_settings(&mut self) {
+        self.settings=self.applied;
+        self.settings_status="";
+        self.change_screen(Phase::Home);
+    }
     pub fn visible(&self) -> bool {
-        matches!(self.phase, Phase::Home | Phase::Settings | Phase::Controls | Phase::Saves | Phase::Name | Phase::Difficulty | Phase::LaunchPending | Phase::Loading)
+        matches!(self.phase, Phase::Home | Phase::Settings | Phase::DisplaySettings | Phase::AudioSettings | Phase::Controls | Phase::Saves | Phase::Name | Phase::Difficulty | Phase::LaunchPending | Phase::Loading)
     }
     pub fn observe(&mut self, binding: Option<Binding>) {
         // A disappeared menu is NOT evidence of a loaded mission.
@@ -211,14 +305,14 @@ impl Frontend {
         self.mouse_down = None;
     }
     fn count(&self) -> usize {
-        match self.phase { Phase::Home => 5, Phase::Difficulty | Phase::Saves => 4, Phase::Settings => 5, Phase::Controls => 2, Phase::Name => 3, _ => 0 }
+        match self.phase { Phase::Home => 5, Phase::Difficulty | Phase::Saves => 4, Phase::Settings => 7, Phase::DisplaySettings => 5, Phase::AudioSettings => 3, Phase::Controls => 2, Phase::Name => 3, _ => 0 }
     }
     fn enabled(&self, index: usize) -> bool {
         match (self.phase,index) {
             (Phase::Home,0 | 4) | (Phase::Difficulty,1) => self.binding.is_some_and(|b| b.start),
             (Phase::Name,0) => self.name[0] != 0,
             (Phase::Home,3) => self.binding.is_some_and(|b| b.exit),
-            (Phase::Home,1 | 2) | (Phase::Difficulty,0 | 2 | 3) | (Phase::Name,1 | 2) | (Phase::Settings,0..=4) | (Phase::Controls,0..=1) | (Phase::Saves,2) => true,
+            (Phase::Home,1 | 2) | (Phase::Difficulty,0 | 2 | 3) | (Phase::Name,1 | 2) | (Phase::Settings,0..=6) | (Phase::DisplaySettings,0..=4) | (Phase::AudioSettings,0..=2) | (Phase::Controls,0..=1) | (Phase::Saves,2) => true,
             (Phase::Saves,3) => self.binding.is_some_and(|b|b.start),
             (Phase::Saves,0 | 1) => !self.saves.is_empty() && self.binding.is_some_and(|b|b.start),
             _ => false,
@@ -282,16 +376,24 @@ impl Frontend {
                 self.change_screen(Phase::ExitRequested);
                 Effect::Command {hwnd:b.hwnd,id:EXIT}
             }
-            (Phase::Settings,0) => {
-                self.fps=match self.fps { 0=>30,30=>60,60=>120,120=>144,144=>0,_=>60 };
-                Effect::SetFps(self.fps)
-            }
-            (Phase::Settings,1) => Effect::Fullscreen,
-            (Phase::Settings,2) => {self.volume=if self.volume>=100 {0}else{(self.volume+25).min(100)};Effect::SetVolume(self.volume)}
+            (Phase::Settings,0) => {self.change_screen(Phase::DisplaySettings);Effect::None}
+            (Phase::Settings,1) => {self.change_screen(Phase::AudioSettings);Effect::None}
+            (Phase::Settings,2) => {self.settings.font=self.settings.font.next();self.settings_status="";Effect::None}
             (Phase::Settings,3) => {self.change_screen(Phase::Controls);Effect::None}
-            (Phase::Settings,4) => {self.change_screen(Phase::Home); Effect::None}
-            (Phase::Controls,0) => {self.auto_grab=!self.auto_grab;Effect::SetAutoGrab(self.auto_grab)}
-            (Phase::Controls,1) => {self.change_screen(Phase::Settings);Effect::None}
+            (Phase::Settings,4) => Effect::ApplySettings(self.settings),
+            (Phase::Settings,5) => {self.settings=Settings::default();self.settings_status="DEFAULTS STAGED - APPLY & SAVE";Effect::None}
+            (Phase::Settings,6) => {self.leave_settings();Effect::None}
+            (Phase::DisplaySettings,0) => {self.settings.fullscreen=!self.settings.fullscreen;self.settings_status="";Effect::None}
+            (Phase::DisplaySettings,1) => {self.settings.cycle_resolution();self.settings_status="";Effect::None}
+            (Phase::DisplaySettings,2) => {
+                self.settings.fps=match self.settings.fps {0=>30,30=>60,60=>120,120=>144,144=>0,_=>60};
+                self.settings_status="";Effect::None
+            }
+            (Phase::DisplaySettings,3) => {self.settings.hardware=!self.settings.hardware;self.settings_status="";Effect::None}
+            (Phase::DisplaySettings,4) | (Phase::AudioSettings,2) | (Phase::Controls,1) => {self.change_screen(Phase::Settings);Effect::None}
+            (Phase::AudioSettings,0) => {self.settings.audio=!self.settings.audio;self.settings_status="";Effect::None}
+            (Phase::AudioSettings,1) => {self.settings.volume=if self.settings.volume>=100 {0}else{(self.settings.volume+10).min(100)};self.settings_status="";Effect::None}
+            (Phase::Controls,0) => {self.settings.auto_grab=!self.settings.auto_grab;self.settings_status="";Effect::None}
             _=>Effect::None,
         }
     }
@@ -327,18 +429,22 @@ impl Frontend {
             (40|88,false,_) if self.enter_down=>{
                 self.enter_down=false; return self.activate();
             }
-            (41,true,false) if matches!(self.phase, Phase::Settings | Phase::Name | Phase::Saves)=>self.change_screen(Phase::Home),
-            (41,true,false) if self.phase==Phase::Controls=>self.change_screen(Phase::Settings),
+            (41,true,false) if self.phase==Phase::Settings=>self.leave_settings(),
+            (41,true,false) if matches!(self.phase, Phase::Name | Phase::Saves)=>self.change_screen(Phase::Home),
+            (41,true,false) if matches!(self.phase, Phase::Controls | Phase::DisplaySettings | Phase::AudioSettings)=>self.change_screen(Phase::Settings),
             (41,true,false) if self.phase==Phase::Difficulty=>self.change_screen(Phase::Name),
             _=>{}
         }
         Effect::None
     }
+    fn row_geometry(&self)->(i32,i32,i32) {
+        match self.phase { Phase::Settings => (133,38,34), Phase::Home | Phase::DisplaySettings => (160,48,46), _=>(160,54,46) }
+    }
     fn hit(&self,x:i32,y:i32)->Option<usize> {
-        let step=if matches!(self.phase,Phase::Home | Phase::Settings) {48} else {54};
-        let i=(y-160).div_euclid(step);
+        let (start,step,height)=self.row_geometry();
+        let i=(y-start).div_euclid(step);
         if (54..586).contains(&x) && i>=0 && (i as usize)<self.count() &&
-            (y-160).rem_euclid(step)<46 {Some(i as usize)} else {None}
+            (y-start).rem_euclid(step)<height {Some(i as usize)} else {None}
     }
     pub fn hover(&mut self,x:i32,y:i32) {
         if let Some(i)=self.hit(x,y).filter(|&i|self.enabled(i)) {self.selected=i;}
@@ -363,15 +469,22 @@ impl Frontend {
         fill(&mut frame,0,0,12,480,[174,176,39,255]);
         fill(&mut frame,54,118,532,2,[174,176,39,255]);
         text(&mut frame,54,36,"RECOIL",4,[235,235,235,255]);
-        text(&mut frame,54,84,match self.phase { Phase::Settings => "SESSION SETTINGS", Phase::Controls => "INPUT SETTINGS", Phase::Saves => "LOAD GAME", Phase::Loading => "LOADING SAVE", Phase::Name => "PLAYER NAME", Phase::Difficulty => "DIFFICULTY", Phase::LaunchPending => if self.loading_save {"STARTING LOAD"}else{"STARTING GAME"}, _ => "NATIVE FRONTEND" },2,[178,192,166,255]);
+        text(&mut frame,54,84,match self.phase { Phase::Settings => "NATIVE SETTINGS", Phase::DisplaySettings => "DISPLAY SETTINGS", Phase::AudioSettings => "AUDIO SETTINGS", Phase::Controls => "INPUT SETTINGS", Phase::Saves => "LOAD GAME", Phase::Loading => "LOADING SAVE", Phase::Name => "PLAYER NAME", Phase::Difficulty => "DIFFICULTY", Phase::LaunchPending => if self.loading_save {"STARTING LOAD"}else{"STARTING GAME"}, _ => "NATIVE FRONTEND" },2,[178,192,166,255]);
         let labels=if self.phase==Phase::Settings {
-            vec![format!("FPS LIMIT: {}",if self.fps==0 {"UNCAPPED".into()} else {self.fps.to_string()}),
-                "TOGGLE FULLSCREEN".into(),format!("VOLUME: {}%",self.volume),"CONTROLS".into(),"BACK".into()]
+            vec!["DISPLAY".into(),"AUDIO".into(),format!("FONT: {}",self.settings.font.token().to_ascii_uppercase()),
+                "CONTROLS".into(),"APPLY & SAVE".into(),"RESET DEFAULTS".into(),"BACK (DISCARD UNSAVED)".into()]
+        } else if self.phase==Phase::DisplaySettings {
+            vec![format!("MODE: {}",if self.settings.fullscreen {"FULLSCREEN"}else{"WINDOWED"}),
+                format!("WINDOW: {}x{}",self.settings.width,self.settings.height),
+                format!("FPS LIMIT: {}",if self.settings.fps==0 {"UNCAPPED".into()}else{self.settings.fps.to_string()}),
+                format!("RENDERER: {}",if self.settings.hardware {"HARDWARE"}else{"SOFTWARE"}),"BACK".into()]
+        } else if self.phase==Phase::AudioSettings {
+            vec![format!("AUDIO: {}",if self.settings.audio {"ON"}else{"OFF"}),format!("VOLUME: {}%",self.settings.volume),"BACK".into()]
         } else if self.phase==Phase::Controls {
             text(&mut frame,54,128,"F11 / ALT+ENTER: FULLSCREEN",1,[235,235,235,255]);
             text(&mut frame,54,300,"CLICK GAME WINDOW TO CAPTURE MOUSE",2,[235,235,235,255]);
             text(&mut frame,54,330,"GAME KEY BINDINGS UNCHANGED",2,[235,235,235,255]);
-            vec![format!("AUTO MOUSE CAPTURE: {}",if self.auto_grab {"ON"}else{"OFF"}),"BACK".into()]
+            vec![format!("AUTO MOUSE CAPTURE: {}",if self.settings.auto_grab {"ON"}else{"OFF"}),"BACK".into()]
         } else if self.phase==Phase::Saves {
             let label=self.saves.get(self.save_index).map(|s|format!("{}: {}",self.save_index+1,s.name())).unwrap_or_else(||"NO SAVES IN RUNTIME STORAGE".into());
             text(&mut frame,54,133,&format!("{} SAVE FILE(S) - LEFT/RIGHT TO CYCLE",self.saves.len()),1,[235,235,235,255]);
@@ -392,14 +505,15 @@ impl Frontend {
             vec!["PLAY".into(),"SETTINGS".into(),"ORIGINAL MENU".into(),"EXIT GAME".into(),"LOAD GAME".into()]
         };
         for (i,label) in labels.iter().enumerate() {
-            let y=160+(if matches!(self.phase,Phase::Home | Phase::Settings) {48} else {54})*i as i32;
+            let (start,step,height)=self.row_geometry();
+            let y=start+step*i as i32;
             let enabled=self.enabled(i);
             let selected=enabled && self.selected==i;
-            fill(&mut frame,54,y,532,46,if selected {[80,90,34,255]} else {[42,35,26,255]});
-            if selected {fill(&mut frame,54,y,5,46,[174,176,39,255]);}
-            text(&mut frame,74,y+15,label,2,if enabled {[232,232,232,255]} else {[97,97,97,255]});
+            fill(&mut frame,54,y,532,height,if selected {[80,90,34,255]} else {[42,35,26,255]});
+            if selected {fill(&mut frame,54,y,5,height,[174,176,39,255]);}
+            text(&mut frame,74,y+(height-14)/2,label,2,if enabled {[232,232,232,255]} else {[97,97,97,255]});
         }
-        let footer=match self.phase { Phase::Settings => "CHANGES APPLY TO THIS SESSION", Phase::Name => "TYPE A NAME - BACKSPACE TO EDIT", Phase::Difficulty => "ORIGINAL CAMPAIGN WITH SELECTED DIFFICULTY", Phase::LaunchPending => "ORIGINAL MENUS AVAILABLE IF TRANSITION IS UNSAFE", Phase::Loading => "WAITING FOR GAME PRESENTATION", _ => "PLAY USES ORIGINAL GAME INITIALIZATION" };
+        let footer=match self.phase { Phase::Settings => if self.settings_status.is_empty() {"APPLY & SAVE TO KEEP CHANGES"}else{self.settings_status}, Phase::DisplaySettings => "HOST SIZE ONLY - RENDERER ON RESTART", Phase::AudioSettings => "AUDIO SWITCH ON RESTART - VOLUME LIVE AFTER SAVE", Phase::Name => "TYPE A NAME - BACKSPACE TO EDIT", Phase::Difficulty => "ORIGINAL CAMPAIGN WITH SELECTED DIFFICULTY", Phase::LaunchPending => "ORIGINAL MENUS AVAILABLE IF TRANSITION IS UNSAFE", Phase::Loading => "WAITING FOR GAME PRESENTATION", _ => "PLAY USES ORIGINAL GAME INITIALIZATION" };
         text(&mut frame,54,410,footer,1,[160,170,160,255]);
         text(&mut frame,54,437,"UP/DOWN + ENTER OR MOUSE",1,[160,170,160,255]);
         frame
@@ -520,27 +634,46 @@ mod tests {
         assert!(!f.visible());
     }
     #[test]
-    fn frontend_settings_and_fallback_never_dispatch_guest_commands() {
+    fn frontend_settings_stage_save_reset_and_discard() {
         let mut f=Frontend::new(60);
         f.observe(Some(binding()));
-        f.key(81,true,false);
+        f.selected=1;
         assert_eq!(enter(&mut f),Effect::None);
-        assert_eq!(enter(&mut f),Effect::SetFps(120));
-        f.key(81,true,false);
-        assert_eq!(enter(&mut f),Effect::Fullscreen);
-        f.key(81,true,false);
-        f.volume=100;
-        assert_eq!(enter(&mut f),Effect::SetVolume(0));
-        f.key(81,true,false);
+        assert_eq!(enter(&mut f),Effect::None); // Display page
+        assert_eq!(enter(&mut f),Effect::None); // fullscreen staged
+        f.selected=2;
         assert_eq!(enter(&mut f),Effect::None);
-        assert_eq!(enter(&mut f),Effect::SetAutoGrab(false));
+        assert_eq!(f.settings.fps,120);
         f.key(41,true,false);
+        f.selected=4;
+        let draft=f.settings;
+        assert_eq!(enter(&mut f),Effect::ApplySettings(draft));
+        f.settings_result(false,false);
+        assert_eq!(f.applied,Settings::default());
+        f.settings_result(true,true);
+        assert_eq!(f.applied,draft);
+        f.selected=5;
+        assert_eq!(enter(&mut f),Effect::None);
+        assert_eq!(f.settings,Settings::default());
         f.key(41,true,false);
-        f.key(81,true,false);
-        f.key(81,true,false);
+        assert_eq!(f.settings,draft); // discard reset
+        f.selected=2;
         assert_eq!(enter(&mut f),Effect::Legacy);
-        f.observe(Some(binding()));
-        assert!(!f.visible());
+    }
+    #[test]
+    fn native_settings_atomic_file_contract() {
+        let dir=std::env::temp_dir().join(format!("recoil-settings-test-{}",std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path=dir.join("settings");
+        let settings=Settings{fullscreen:true,hardware:true,fps:45,audio:false,volume:35,width:1280,height:960,font:FontPreference::LiberationSans,auto_grab:false};
+        settings.save(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(),"fullscreen\nhardware\n45\n0\n35\n1280x960\nliberation-sans\n0\n");
+        assert!(Settings{fps:1001,..settings}.save(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(),settings.encode());
+        Settings::default().save(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(),Settings::default().encode());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(),1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn frontend_name_and_difficulty_are_bounded_and_verified() {

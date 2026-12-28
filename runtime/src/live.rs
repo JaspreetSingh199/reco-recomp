@@ -13,6 +13,7 @@ extern "C" {
     fn recoil_window_error() -> *const c_char;
     fn recoil_window_capture(capture: c_int);
     fn recoil_window_fullscreen() -> c_int;
+    fn recoil_window_apply_display(fullscreen: c_int, width: c_int, height: c_int) -> c_int;
     fn recoil_window_poll(event: *mut c_int) -> c_int;
     fn recoil_window_frontend_coords(x: *mut c_int, y: *mut c_int) -> c_int;
 }
@@ -361,17 +362,18 @@ impl Window {
             unsafe { recoil_window_close() };
             return Err(error);
         }
+        let settings=frontend::Settings::from_environment(fps,fullscreen);
         Ok(Self {
             refresh: FramePacer::new(fps),
             guest_frames: FramePacer::new(fps),
             frontend_refresh: FramePacer::new(60),
-            frontend: std::env::var_os("RECOIL_FRONTEND").map(|_| Frontend::new(fps)),
+            frontend: std::env::var_os("RECOIL_FRONTEND").map(|_| Frontend::with_settings(settings)),
             frontend_drawn: false,
             new_game: None,
             load_game: None,
             loading_until: None,
             loading_copy_baseline: None,
-            auto_grab:true,
+            auto_grab:settings.auto_grab,
             focused: true,
             captured: false,
             grabbed: false,
@@ -577,17 +579,25 @@ impl Window {
                 self.frontend_drawn=false;
                 self.opened.clear();
             }
-            Effect::SetVolume(volume)=>{crt.audio.set_host_volume(volume);}
-            Effect::SetAutoGrab(enabled)=>{self.auto_grab=enabled;}
-            Effect::SetFps(fps)=>{
-                self.refresh=FramePacer::new(fps);
-                self.guest_frames=FramePacer::new(fps);
-                eprintln!("FRONTEND session FPS={fps}");
-            }
-            Effect::Fullscreen=>{
-                if unsafe {recoil_window_fullscreen()}<0 {
-                    eprintln!("{}",window_error("Could not toggle fullscreen"));
+            Effect::ApplySettings(settings)=>{
+                // Only the launcher-provided host settings path is writable here.
+                let saved=std::env::var_os("RECOIL_SETTINGS_PATH")
+                    .ok_or_else(||std::io::Error::new(std::io::ErrorKind::NotFound,"launcher settings path unavailable"))
+                    .and_then(|path|settings.save(std::path::Path::new(&path)));
+                let mut display_ok=false;
+                if let Err(error)=&saved {
+                    eprintln!("FRONTEND settings save failed: {error}");
+                } else {
+                    self.refresh=FramePacer::new(settings.fps);
+                    self.guest_frames=FramePacer::new(settings.fps);
+                    crt.audio.set_host_volume(settings.volume);
+                    self.auto_grab=settings.auto_grab;
+                    display_ok=unsafe {recoil_window_apply_display(settings.fullscreen.into(),settings.width as c_int,settings.height as c_int)}>=0;
+                    if !display_ok { eprintln!("{}",window_error("Saved display settings; could not apply live")); }
+                    eprintln!("FRONTEND settings saved; audio enable, font and renderer apply on restart");
                 }
+                if let Some(frontend)=self.frontend.as_mut() {frontend.settings_result(saved.is_ok(),display_ok);}
+                self.frontend_drawn=false;
             }
             Effect::Legacy=>{
                 self.frontend_drawn=false;

@@ -1,4 +1,14 @@
 
+## 2026-12-28: persistent native settings
+
+Branch `work/native-x86` only; baseline `23e9466e1a9d42dd93aa899500f11aadc0e0486e`. User confirmed the reactive green load mask works, direct load succeeds, and Mission 3 Level 1 was playable without an observed crash. Keep retail serialization, native guest transitions, FPS pacing, audio, GDI and input providers intact.
+
+- Settings in the opt-in `--frontend` host menu now stage display mode (windowed/fullscreen desktop), host window size, FPS, renderer, audio enable/volume, font preference and auto mouse capture. Apply & Save writes the existing XDG launcher settings file via exclusive same-directory temporary file and atomic rename; save failure leaves live settings unchanged. Back discards unsaved edits; Reset Defaults stages defaults until Apply & Save. No guest commands emitted by settings. The original menu route remains available.
+- Existing six-line settings remain readable; appended lines are font (auto, liberation-sans, bitmap) and auto-capture (0/1). Default remains auto font, native software, windowed 640x480, 60 FPS, audio on, volume 100%, auto capture on. CLI `--configure --font liberation-sans` persists the previously user-selected Eurostile substitute; explicit RECOIL_EUROSTILE_FAMILY and RECOIL_SYSTEM_FONTS=0 retain their override behavior. `--reset-settings` recovers malformed preference files without modifying installation or saved games. One-launch CLI overrides remain unsaved unless explicitly applied/saved in frontend.
+- Live apply updates both frame pacers, host master volume, auto-capture flag and SDL window mode/size without changing guest resolution; fullscreen uses desktop size, and selected window resolution is used on next windowed application/launch. SDL failure is logged and saved settings remain available for restart. Audio device enable, renderer selection and font resolution/cache changes are restart-only. No forced restart or guest save mutation. No retail controls rebinding; original Controls crash remains a separate issue.
+- Added frontend state/atomic persistence regressions and mock launcher contract coverage for legacy settings, fonts, override precedence and reset. Source inspection only; user must compile and run launcher shell tests and verify live settings, restart persistence and save/load/gameplay locally. Continue to respect legitimate user-supplied installation, no bundled retail assets/binaries or ownership bypass, no Codex, no CI.
+
+
 ## 2026-12-28: native main menu — direct Load Game (source checkpoint)
 
 Branch work/native-x86 only; parent `ffb60ab76bb440a85a00009f1342ea0dd9267534`. User reports retail save/load recovered after temporary-stream repair; no stray temporary files observed. Preserve the retail serializer and existing gameplay. The original launch/menu remains the default until the new opt-in `--frontend` path is locally validated.
