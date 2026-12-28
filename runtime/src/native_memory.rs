@@ -859,6 +859,10 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelOutputDebugStringA
             | crate::dispatch::InternalProvider::KernelLstrlenA
             | crate::dispatch::InternalProvider::KernelLstrcpynA
+            | crate::dispatch::InternalProvider::CrtStrcpy
+            | crate::dispatch::InternalProvider::CrtStrcmp
+            | crate::dispatch::InternalProvider::KernelLstrcatA
+            | crate::dispatch::InternalProvider::KernelLstrcmpiA
             | crate::dispatch::InternalProvider::KernelFindResourceA
             | crate::dispatch::InternalProvider::KernelLoadResource
             | crate::dispatch::InternalProvider::KernelLockResource
