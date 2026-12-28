@@ -147,15 +147,21 @@ recoil_hud_loader_operand:
     je .Lhud_done
     cmp byte ptr [ecx+7], 0
     je .Lhud_done
-    cmp dword ptr [ecx], 0x73706f74
+    // Match retail's case-insensitive archive lookup, but only exact
+    // eight-letter ASCII names (the terminating NUL is checked below).
+    mov eax, [ecx]
+    mov edx, [ecx+4]
+    or eax, 0x20202020
+    or edx, 0x20202020
+    cmp eax, 0x73706f74
     jne .Lhud_icon
-    cmp dword ptr [ecx+4], 0x70697274
+    cmp edx, 0x70697274
     jne .Lhud_done
     jmp .Lhud_name_end
 .Lhud_icon:
-    cmp dword ptr [ecx], 0x6e6f6369
+    cmp eax, 0x6e6f6369
     jne .Lhud_done
-    cmp dword ptr [ecx+4], 0x6b636162
+    cmp edx, 0x6b636162
     jne .Lhud_done
 .Lhud_name_end:
     cmp byte ptr [ecx+8], 0
@@ -182,7 +188,7 @@ recoil_hud_loader_operand:
     .global recoil_hud_width_operand
 recoil_hud_width_operand:
     .long 0x00632200
-    cmp eax, 640
+    cmp eax, 1024
     jbe .Lhud_done
     cmp eax, 4096
     ja .Lhud_done
@@ -350,41 +356,57 @@ recoil_hud_resize_end:
         // Startup-only interception of the verified named-image loader CALL.
         // The supplied guest thunk must implement the original fastcall ABI.
         #[allow(dead_code)]
-        pub(crate) fn install_hud_loader_thunk(&mut self, code: &[u8])->Result<(),String>{
-            let site=0x0046d904u32;
-            let expected=[0xe8,0x27,0x04,0x00,0x00];
-            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("HUD loader image missing")?;
-            let off=(site-base) as usize;
-            if off+5>*len || off%4096>4091 || pages[off/4096]!=5 ||
-                unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
-                return Err("HUD loader call signature mismatch".into());
+        fn install_hud_loader_thunks(&mut self,code:&[u8],loader_offset:usize)->Result<(),String>{
+            // The shared retail loader first tries the archive, then its
+            // other registered source. Preserve the original order and null
+            // result behavior; widen successful owned images on either path.
+            let sites=[(0x0046d904u32,[0xe8,0x27,0x04,0x00,0x00]),
+                (0x0046d911u32,[0xe8,0x2a,0x00,0x00,0x00])];
+            for (site,expected) in sites {
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("HUD loader image missing")?;
+                let off=(site-base) as usize;
+                if off+5>*len || off%4096>4091 || pages[off/4096]!=5 ||
+                    unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
+                    return Err("HUD loader call signature mismatch".into());
+                }
             }
-            let thunk=self.map_thunks(code)?;
-            let mut patch=[0xe8,0,0,0,0];
-            patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
-            let page=(site & !4095) as *mut c_void;
+            let mut fallback=code.to_vec();
+            let operand=fallback.get_mut(loader_offset..loader_offset.checked_add(4).ok_or("HUD operand overflow")?)
+                .ok_or("HUD fallback loader operand bounds")?;
+            if &*operand!=0x0046dd30u32.to_le_bytes().as_slice(){
+                return Err("HUD loader thunk operand mismatch".into());
+            }
+            operand.copy_from_slice(&0x0046d940u32.to_le_bytes());
+            let targets=[self.map_thunks(code)?,self.map_thunks(&fallback)?];
+            // Both checked sites occupy the same retail code page.
+            let page=(sites[0].0 & !4095) as *mut c_void;
             if unsafe{mprotect(page,4096,3)}!=0{return Err("HUD loader protection change failed".into());}
-            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            for ((site,_),thunk) in sites.into_iter().zip(targets) {
+                let mut patch=[0xe8,0,0,0,0];
+                patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            }
             if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
             Ok(())
         }
-        // Guest-only fastcall wrapper: original loader, exact lowercase asset names,
-        // owned packed 8/16-bit pixels, nearest-neighbor rows, guest CRT malloc/free.
-        // EBP locals retain original pointer, dimensions, format and replacement.
-        // The original image is returned unchanged on unsupported layout or OOM.
+        // Guest-only fastcall wrapper: both original loaders, exact
+        // case-insensitive asset names, owned packed 8/16-bit pixels,
+        // nearest-neighbor rows and the same guest CRT allocator.
         #[allow(dead_code)]
         pub(crate) fn install_hud_background_resize(&mut self)->Result<(),String>{
-
             unsafe extern "C" {
                 static recoil_hud_resize_start: u8;
                 static recoil_hud_resize_end: u8;
+                static recoil_hud_loader_operand: u8;
             }
             let start=core::ptr::addr_of!(recoil_hud_resize_start);
             let end=core::ptr::addr_of!(recoil_hud_resize_end);
             let len=(end as usize).checked_sub(start as usize).ok_or("HUD thunk bounds")?;
             if len==0 || len>4096{return Err("HUD thunk size".into());}
+            let operand=(core::ptr::addr_of!(recoil_hud_loader_operand) as usize)
+                .checked_sub(start as usize).ok_or("HUD loader operand bounds")?;
             let code=unsafe{core::slice::from_raw_parts(start,len)};
-            self.install_hud_loader_thunk(code)
+            self.install_hud_loader_thunks(code,operand)
         }
 
         #[cfg(test)]
@@ -641,6 +663,34 @@ recoil_hud_resize_end:
     }
 
     #[test]
+    fn hud_loader_patches_both_paths_only_after_signature_validation() {
+        let mut page=vec![0u8;4096];
+        let primary=[0xe8,0x27,0x04,0,0];
+        let fallback=[0xe8,0x2a,0,0,0];
+        let thunk=[0xb8,0x30,0xdd,0x46,0,0xc3];
+        page[0x904..0x909].copy_from_slice(&primary);
+        {
+            let mut memory=LiveMemory::default();
+            memory.map_image(0x0046d000,&page,&[5]).unwrap();
+            assert!(memory.install_hud_loader_thunks(&thunk,1).is_err());
+            assert_eq!(unsafe{std::slice::from_raw_parts(0x0046d904 as *const u8,5)},&primary);
+        }
+        page[0x911..0x916].copy_from_slice(&fallback);
+        let mut memory=LiveMemory::default();
+        memory.map_image(0x0046d000,&page,&[5]).unwrap();
+        memory.install_hud_loader_thunks(&thunk,1).unwrap();
+        for (site,expected) in [(0x0046d904u32,0x0046dd30u32),(0x0046d911,0x0046d940)] {
+            let bytes=unsafe{std::slice::from_raw_parts(site as *const u8,5)};
+            assert_eq!(bytes[0],0xe8);
+            let target=(site+5).wrapping_add(u32::from_le_bytes(bytes[1..5].try_into().unwrap()));
+            let code=unsafe{std::slice::from_raw_parts(target as *const u8,6)};
+            assert_eq!(code[0],0xb8);
+            assert_eq!(u32::from_le_bytes(code[1..5].try_into().unwrap()),expected);
+            assert_eq!(code[5],0xc3);
+        }
+    }
+
+    #[test]
     fn hud_native_thunk_executes_indexed_copy_and_oom() {
         use std::cell::Cell;
         thread_local! {
@@ -655,8 +705,8 @@ recoil_hud_resize_end:
         let mut memory=LiveMemory::default();
         let mut header=[0u8;56];
         let old=[1u8,2,3,4];
-        let mut new=vec![0u8;1600];
-        let width=800u32;
+        let mut new=vec![0u8;2560];
+        let width=1280u32;
         let malloc=alloc as *const () as u32;
         let free=release as *const () as u32;
         let image=header.as_mut_ptr() as u32;
@@ -679,13 +729,21 @@ recoil_hud_resize_end:
         BUFFER.with(|v|v.set(new_ptr));
         assert_eq!(run(b"other\0".as_ptr() as u32),image);
         assert_eq!(header,original);
-        assert_eq!(run(b"topstrip\0".as_ptr() as u32),image);
-        assert_eq!(SIZE.with(Cell::get),1600);
+        // An original-sized override never widens even if the name matches.
+        let original_width=1024u32;
+        let original_entry=memory.hud_test_thunk([loader as *const () as u32,&original_width as *const u32 as u32,&malloc as *const u32 as u32,&free as *const u32 as u32]).unwrap();
+        let run_original:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(original_entry)};
+        SIZE.with(|v|v.set(0));
+        assert_eq!(run_original(b"TOPSTRIP\0".as_ptr() as u32),image);
+        assert_eq!(header,original);
+        assert_eq!(SIZE.with(Cell::get),0);
+        assert_eq!(run(b"ToPsTrIp\0".as_ptr() as u32),image);
+        assert_eq!(SIZE.with(Cell::get),2560);
         assert_eq!(FREED.with(Cell::get),old_ptr);
-        assert_eq!(&header[4..6],&800u16.to_le_bytes());
+        assert_eq!(&header[4..6],&1280u16.to_le_bytes());
         assert_eq!(&header[16..20],&new_ptr.to_le_bytes());
         for (i,value) in [1u8,2,3,4].into_iter().enumerate(){
-            assert!(new[i*400..(i+1)*400].iter().all(|&p|p==value));
+            assert!(new[i*640..(i+1)*640].iter().all(|&p|p==value));
         }
         // Repeated load at the requested width must not allocate or free.
         SIZE.with(|v|v.set(0));
@@ -698,7 +756,7 @@ recoil_hud_resize_end:
 
         // Direct-color image: two rows of two packed 16-bit pixels.
         let old16=[0x12u8,0x34,0x56,0x78,0x9a,0xbc,0xde,0xf0];
-        let mut new16=vec![0u8;3200];
+        let mut new16=vec![0u8;5120];
         header=original;
         header[9]=0x21;
         let old16_ptr=old16.as_ptr() as u32;
@@ -720,14 +778,14 @@ recoil_hud_resize_end:
         header=valid;
         assert_eq!(run(b"iconback_extra\0".as_ptr() as u32),image);
         assert_eq!(header,valid);
-        assert_eq!(run(b"iconback\0".as_ptr() as u32),image);
-        assert_eq!(SIZE.with(Cell::get),3200);
+        assert_eq!(run(b"ICONBACK\0".as_ptr() as u32),image);
+        assert_eq!(SIZE.with(Cell::get),5120);
         assert_eq!(FREED.with(Cell::get),old16_ptr);
-        assert_eq!(&header[4..6],&800u16.to_le_bytes());
-        assert_eq!(&header[0..4],&1600u32.to_le_bytes());
-        assert_eq!(&header[52..56],&800u32.to_le_bytes());
+        assert_eq!(&header[4..6],&1280u16.to_le_bytes());
+        assert_eq!(&header[0..4],&2560u32.to_le_bytes());
+        assert_eq!(&header[52..56],&1280u32.to_le_bytes());
         for (i,pixel) in old16.chunks_exact(2).enumerate(){
-            assert!(new16[i*800..(i+1)*800].chunks_exact(2).all(|p|p==pixel));
+            assert!(new16[i*1280..(i+1)*1280].chunks_exact(2).all(|p|p==pixel));
         }
 
     }
@@ -4924,7 +4982,7 @@ fn native_memory_copy_rows_preserves_padding_and_preflights_entire_span(){
 
  #[allow(dead_code)]
  fn hud_background_target(name: &[u8], render_width: u32, render_height: u32) -> Option<u16> {
-     if render_width <= 640 || render_width > 4096 || render_height < 480 || render_height > 4096 {
+     if render_width <= 1024 || render_width > 4096 || render_height < 480 || render_height > 4096 {
          return None;
      }
      let name = name.strip_suffix(&[0]).unwrap_or(name);
@@ -4940,6 +4998,8 @@ fn native_memory_copy_rows_preserves_padding_and_preflights_entire_span(){
      assert_eq!(hud_background_target(b"topstrip",1920,1080),Some(1920));
      assert_eq!(hud_background_target(b"ICONBACK\0",2560,1440),Some(2560));
      assert_eq!(hud_background_target(b"topstrip",640,480),None);
+     assert_eq!(hud_background_target(b"topstrip",800,600),None);
+     assert_eq!(hud_background_target(b"iconback",1024,768),None);
      assert_eq!(hud_background_target(b"topstrip_extra",1920,1080),None);
      assert_eq!(hud_background_target(b"mission1",1920,1080),None);
      assert_eq!(hud_background_target(b"iconback",65536,1080),None);
