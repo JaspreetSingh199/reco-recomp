@@ -3658,3 +3658,7 @@ User confirmed direct load works but green appears after first overlay dismissal
 
 ### Experimental sprite offset correction
 Opt-in `RECOIL_SPRITE_OFFSET_FIX=1` installs a startup-only in-memory hook at verified retail call 0x4b9911, clearing EBP+0xa944 and EBP+0xa948 before tail-transferring to 0x4a6840. Inspired by DustTheory/recoil-patch sprite initialization findings; no external DLL or assets. Hash and original call bytes required, RX restored before execution. No resolution, font, save or gameplay changes. Validate at 640x480 first; compilation and gameplay pending. Disable by omitting the flag.
+
+
+### Native hardware profiling
+RECOIL_HW_PROFILE=1 now lazily activates on GPU scene completion and samples scene-followed-by-primary-flip intervals after 12 warmup flips (default 120, configurable 12–120). This measures hardware frame throughput, not interpreter updates or SDL refreshes; guest timing unavailable (NaN), window timings not wired. May include 3D loading scenes; benchmark uninterrupted gameplay. No renderer changes. Local compilation/tests pending. Disable capture and verbose traces when benchmarking.

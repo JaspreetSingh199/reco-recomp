@@ -23,6 +23,8 @@ const FRAMES: usize = 12;
 #[derive(Default)]
 struct Profile {
     enabled: bool,
+    native_mode: bool,
+    native_checked: bool,
     scenes: usize,
     pending_flip: bool,
     copying_flip: bool,
@@ -167,17 +169,31 @@ pub fn copy_done(start: Option<Instant>) {
 }
 
 pub fn scene() {
-    PROFILE.with_borrow_mut(|p| p.pending_flip = p.enabled);
+    PROFILE.with_borrow_mut(|p| {
+        if !p.native_checked {
+            p.native_checked = true;
+            if !p.enabled && std::env::var_os("RECOIL_HW_PROFILE").is_some() {
+                p.enabled = true;
+                p.native_mode = true;
+                p.window_updates = std::env::var("RECOIL_HW_FRAMES").ok()
+                    .and_then(|v| v.parse::<usize>().ok()).unwrap_or(120).clamp(12,120);
+            }
+        }
+        p.pending_flip = p.enabled;
+    });
 }
 
 pub fn finish_flip(primary: bool) {
-    PROFILE.with_borrow_mut(|p| {
+    let native_frame = PROFILE.with_borrow_mut(|p| {
         p.copying_flip = false;
         if primary && p.pending_flip {
             p.pending_flip = false;
             p.scenes += 1;
+            if p.native_mode { p.updates += 1; return true; }
         }
+        false
     });
+    if native_frame { finish_slice(); }
 }
 
 pub fn finish_slice() {
@@ -195,7 +211,8 @@ pub fn finish_slice() {
         let elapsed = started.elapsed().as_secs_f64();
         let ms = p.time.map(|ns| ns as f64 / 1e6 / frames as f64);
         // D3D2 and Flip timings are nested inside the guest dispatch slice.
-        let guest = ms[0] - ms[1..=Phase::Copy as usize].iter().sum::<f64>();
+        let guest = if p.native_mode { f64::NAN } else { ms[0] - ms[1..=Phase::Copy as usize].iter().sum::<f64>() };
+        if p.native_mode { eprintln!("HW_PROFILE_NATIVE unit=scene_followed_by_primary_flip guest_and_window_timing=unavailable"); }
         let blit = ms[Phase::Copy as usize] - ms[Phase::Flip as usize];
         eprintln!("HW_PROFILE frames={frames} scenes={} fps={:.3} frame_ms={:.2} guest_ms={guest:.2} submit_ms={:.2} target_ms={:.2} upload_ms={:.2} draw_ms={:.2} readback_ms={:.2} transfer_ms={:.2} blit_ms={blit:.2} flip_ms={:.2} convert_ms={:.2} present_ms={:.2}",
             p.scenes - start_scene, frames as f64 / elapsed, elapsed * 1000.0 / frames as f64,
@@ -220,4 +237,18 @@ pub fn finish_slice() {
         p.enabled = false;
         p.start = None;
     });
+}
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+    #[test]
+    fn native_profile_counts_only_scene_followed_by_primary_flip() {
+        PROFILE.with_borrow_mut(|p| { *p=Profile::default(); p.enabled=true; p.native_mode=true; p.native_checked=true; p.window_updates=120; });
+        finish_flip(true);
+        scene(); finish_flip(false); finish_flip(true); finish_flip(true);
+        PROFILE.with_borrow(|p| assert_eq!(p.updates,1));
+        for _ in 1..WARMUP { scene(); finish_flip(true); }
+        PROFILE.with_borrow_mut(|p| { assert!(p.start.is_some()); *p=Profile::default(); });
+    }
 }
