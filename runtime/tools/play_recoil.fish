@@ -11,7 +11,7 @@ set -l binary
 function usage
     echo 'Usage: fish runtime/tools/play_recoil.fish [--windowed|--fullscreen] [--software|--hardware] [--fps N] [--audio|--no-audio] [--volume N] [--resolution WIDTHxHEIGHT]'
     echo '  Native x86 launches the original game directly (no interpreter).'
-    echo '  --frontend: experimental host-owned Start menu; original campaign flow remains'
+    echo '  --frontend: experimental native Play/Load/Settings menu; original menu fallback remains'
     echo '  --native-probe: experimental i686 startup without a window; no SDL2 required'
     echo '  --fps N: cap native frame completion and window refresh (default 60; 0 uncapped)'
     echo '  --audio / --no-audio: DirectSound PCM output (default on)' 

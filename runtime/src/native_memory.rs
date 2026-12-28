@@ -566,7 +566,16 @@ impl NativeDispatch {
         *next=now+std::time::Duration::from_millis(2);
         if !window.pump(crt)?{return Ok(false);}
         if window.frame_due(){
-            let frame=if window.frontend_visible(){None}else{Self::primary_frame(crt,memory)?};
+            // Only uncover direct Load after retail game acceptance and the
+            // second restore has released its path, with a nonuniform frame.
+            let ready=window.loading_save() && crt.thread_id==1 &&
+                memory.read_u32(0x004f3ca8+0xc8).ok().filter(|&top|top<16)
+                    .and_then(|top|memory.read_u32(0x004f3ca8+0xd8+4*top).ok())==Some(0x004f3eb0) &&
+                memory.read_u32(0x004f3ec4).ok()==Some(0);
+            let frame=if !window.frontend_visible() || ready {Self::primary_frame(crt,memory)?}else{None};
+            if ready && frame.as_ref().is_some_and(|(_,_,pixels)|crate::frontend::nonuniform_frame(pixels)){
+                window.finish_new_game("retail game frame available; loading overlay closed");
+            }
             // Keep the previous displayed image during a guest surface lock.
             if window.frontend_visible() || frame.is_some() || crt.ddraw.primary==0{window.present(crt,frame)?;}
         }
@@ -1915,7 +1924,7 @@ mod bridge {
     use std::cell::Cell;
     thread_local! {static ACTIVE:Cell<*mut NativeDispatch>=const{Cell::new(std::ptr::null_mut())};}
     #[derive(Clone,Copy)]
-    enum GuestCallAbi { Stdcall, Cdecl0, Thiscall(u32) }
+    enum GuestCallAbi { Stdcall, Cdecl0, Cdecl1, Thiscall(u32) }
     // Call only validated synchronous guest procedures/hooks.
     // No Rust reference to the dispatcher may live across a guest call,
     // because the guest can reenter this bridge via an imported provider.
@@ -1930,6 +1939,10 @@ mod bridge {
             (GuestCallAbi::Cdecl0,[])=>{
                 let f:extern "C" fn()->u32=unsafe{std::mem::transmute(call.target)};
                 f()
+            }
+            (GuestCallAbi::Cdecl1,[a])=>{
+                let f:extern "C" fn(u32)->u32=unsafe{std::mem::transmute(call.target)};
+                f(*a)
             }
             (GuestCallAbi::Thiscall(ecx),[])=>{
                 let f:extern "thiscall" fn(u32)->u32=unsafe{std::mem::transmute(call.target)};
@@ -1970,6 +1983,136 @@ mod bridge {
         let top=memory.read_u32(FRONTEND_MANAGER+0xc8)?;
         if top>=16{return Err("invalid manager stack index".into());}
         (0..=top).map(|i|memory.read_u32(FRONTEND_MANAGER+0xd8+4*i)).collect()
+    }
+
+    // Direct load follows the state-zero retail handler, excluding its dialog
+    // selection/list ownership. The original loader and its second mission
+    // restore remain retail-owned.
+    #[cfg(feature="interactive")]
+    unsafe fn maybe_frontend_load(p:*mut NativeDispatch,id:u32,frame:u32)->Result<(),String>{
+        use crate::dispatch::{GuestCall,InternalProvider};
+        let prepared=(||->Result<Option<_>,String>{
+            let d=unsafe{&mut *p};
+            let Some(request)=d.window.as_ref().and_then(|w|w.pending_load_game()) else{return Ok(None);};
+            if d.crt.thread_id!=1 || d.active_teb.is_none(){return Ok(None);}
+            if !d.frontend_image_verified || d.crt.main_module_base!=0x00400000{return Err("unrecognized retail image".into());}
+            let is_peek=d.bindings.get(&id).and_then(|i|d.registry.registration(i))
+                .is_some_and(|r|r.implementation==InternalProvider::UserPeekMessageA);
+            if !is_peek || d.memory.read_u32(frame)?!=0x00442d4b ||
+                d.memory.read_u32(frame+4)?!=FRONTEND_MANAGER+0x34{return Ok(None);}
+            let m=&d.memory;
+            let stack=frontend_stack(m)?;
+            if crate::frontend::new_game_pop_count(m.read_u32(FRONTEND_MANAGER+0xd0)?,
+                m.read_u32(FRONTEND_MANAGER+0x144)?,&stack)!=Some(1){return Ok(None);}
+            if !crate::frontend::save_still_available(request){return Err("save no longer available".into());}
+            // No running mission, active retail load dialog, pending save path,
+            // or uninitialized serialization manager may be reused.
+            for addr in [0x004f3fc4,0x004f3fc8,0x004f3ea8,0x004f3ec4]{
+                if m.read_u32(addr)?!=0{return Err(format!("non-idle load field {addr:08x}"));}
+            }
+            let serializer=m.read_u32(0x0056bf70)?;
+            if serializer==0{return Err("save serializer not initialized".into());}
+            m.check(serializer,0x34,false)?;
+            for addr in [0x004f3ea8,0x004f3ec4,0x004edc6c] {m.check(addr,4,true)?;}
+            for slot in [0x004e5d60,0x004e5d3c] {m.check(m.read_u32(slot)?,4,true)?;}
+            let strdup=m.read_u32(0x004cc5e4)?;
+            for target in [0x004a5c20,0x004c0050,0x00415630,0x004083c0,0x0042e170,0x00408390,
+                0x00407eb0,0x00407e90,0x00407ef0,0x00407ec0,0x00407e50,0x00407e30,
+                0x00407e80,0x00407e60,0x004434b0,0x00443160,strdup] {
+                if !m.is_executable(target){return Err(format!("load target not executable {target:08x}"));}
+            }
+            for screen in stack.iter().copied().chain([0x004f3e80,0x004f3eb0]){
+                let vt=m.read_u32(screen)?;
+                for offset in [8u32,0xc,0x14,0x18,0x20]{
+                    let target=m.read_u32(vt.checked_add(offset).ok_or("load screen vtable overflow")?)?;
+                    if !m.is_executable(target){return Err("load screen vtable not executable".into());}
+                }
+            }
+            Ok(Some((request,stack,strdup)))
+        })();
+        let (request,stack,strdup)=match prepared {
+            Ok(Some(plan))=>plan,
+            Ok(None)=>return Ok(()),
+            Err(reason)=>{
+                if let Some(w)=unsafe{(&mut *p).window.as_mut()}{w.finish_new_game(&format!("load preflight refused: {reason}; original menu restored"));}
+                return Ok(());
+            }
+        };
+        let bytes=request.guest_path();
+        let scratch=match unsafe{(&mut *p).memory.allocate(bytes.len() as u32)}{
+            Ok(addr)=>addr,
+            Err(reason)=>{unsafe{(&mut *p).window.as_mut().unwrap().finish_new_game(&format!("load allocation refused: {reason}"));}return Ok(());}
+        };
+        if let Err(reason)=unsafe{(&mut *p).memory.write_bytes(scratch,&bytes)}{
+            unsafe{(&mut *p).memory.free(scratch)}?;
+            unsafe{(&mut *p).window.as_mut().unwrap().finish_new_game(&format!("load staging refused: {reason}"));}
+            return Ok(());
+        }
+        // Consume before invoking guest code so imported providers cannot
+        // reenter this transition. The loading overlay cannot cancel a mutation.
+        unsafe{(&mut *p).window.as_mut().unwrap().begin_load_game();}
+        let invoke=|target,abi,args:Vec<u32>|unsafe{call_guest_abi(p,&GuestCall{target,arguments:args},abi)};
+        let result=(||->Result<bool,String>{
+            if invoke(0x004a5c20,GuestCallAbi::Thiscall(scratch),vec![])?==0{return Ok(false);}
+            if invoke(0x004c0050,GuestCallAbi::Thiscall(scratch),vec![])?==0 {
+                return Err("retail save loader returned failure after entry".into());
+            }
+            invoke(0x00415630,GuestCallAbi::Cdecl0,vec![])?;
+            // Reapply the values restored by the initial retail read, exactly
+            // as the state-zero load handler does before queuing the mission.
+            for (getter,transform,setter) in [
+                (0x004083c0,Some(0x0042e170),0x00408390),
+                (0x00407eb0,None,0x00407e90),(0x00407ef0,None,0x00407ec0),
+                (0x00407e50,None,0x00407e30),(0x00407e80,None,0x00407e60)
+            ]{
+                let mut value=invoke(getter,GuestCallAbi::Cdecl0,vec![])?;
+                if let Some(target)=transform {value=invoke(target,GuestCallAbi::Thiscall(value),vec![])?;}
+                invoke(setter,GuestCallAbi::Thiscall(value),vec![])?;
+            }
+            let check_queue=|count:u32,event:Option<[u32;3]>|->Result<(),String>{
+                let m=unsafe{&(*p).memory};
+                if frontend_stack(m)?!=stack || m.read_u32(FRONTEND_MANAGER+0x144)?!=count{
+                    return Err("load manager changed unexpectedly".into());
+                }
+                if let Some(expected)=event{
+                    let tail=m.read_u32(FRONTEND_MANAGER+0x134)?;
+                    let node=m.read_u32(tail.checked_sub(4).ok_or("invalid load queue tail")?)?;
+                    let words=m.read_bytes(node,16)?;
+                    for (word,value) in words[4..].chunks_exact(4).zip(expected){
+                        if u32::from_le_bytes(word.try_into().unwrap())!=value{return Err("load event readback mismatch".into());}
+                    }
+                }
+                Ok(())
+            };
+            check_queue(0,None)?;
+            {
+                let m=unsafe{&(*p).memory};
+                if m.read_u32(0x004f3ec4)?!=0 || m.read_u32(0x004f3fc4)?!=0 || m.read_u32(0x004f3fc8)?!=0 {
+                    return Err("load state changed during initial restore".into());
+                }
+            }
+            // The retail game frees this path after its second load. Use the
+            // same CRT allocator, never an address from the host scratch heap.
+            let path=invoke(strdup,GuestCallAbi::Cdecl1,vec![scratch])?;
+            if path==0{return Err("retail strdup failed".into());}
+            {
+                let m=unsafe{&mut (*p).memory};
+                if m.read_bytes(path,bytes.len())?!=bytes{return Err("load path readback mismatch".into());}
+                m.write_u32(0x004f3ec4,path)?;
+                m.write_u32(0x004f3ea8,1)?;
+            }
+            invoke(0x004434b0,GuestCallAbi::Thiscall(FRONTEND_MANAGER),vec![1])?;
+            check_queue(1,Some([1,0,1]))?;
+            invoke(0x00443160,GuestCallAbi::Thiscall(FRONTEND_MANAGER),vec![0x004f3e80,0])?;
+            check_queue(2,Some([3,0x004f3e80,0]))?;
+            Ok(true)
+        })();
+        unsafe{(&mut *p).memory.free(scratch)}?;
+        match result?{
+            true=>eprintln!("FRONTEND save loaded and campaign queued; waiting for retail game frame"),
+            false=>unsafe{(&mut *p).window.as_mut().unwrap().finish_new_game("retail save access refused; original menu restored")},
+        }
+        Ok(())
     }
 
     // Called only after the real manager's empty PeekMessageA return. Never
@@ -2108,6 +2251,7 @@ mod bridge {
         let one=d.memory.map_thunks(&[0x89,0xc8,0x03,0x44,0x24,0x04,0xc2,0x04,0x00]).unwrap();
         let two=d.memory.map_thunks(&[0x89,0xc8,0x03,0x44,0x24,0x04,0x03,0x44,0x24,0x08,0xc2,0x08,0x00]).unwrap();
         let reset=d.memory.map_thunks(&[0xb8,7,0,0,0,0xc3]).unwrap();
+        let cdecl_one=d.memory.map_thunks(&[0x8b,0x44,0x24,0x04,0xc3]).unwrap();
         let p=&mut d as *mut NativeDispatch;
         for (target,arguments,expected) in [(zero,vec![],10),(one,vec![20],30),(two,vec![20,30],60)]{
             let call=crate::dispatch::GuestCall{target,arguments};
@@ -2115,6 +2259,10 @@ mod bridge {
         }
         let call=crate::dispatch::GuestCall{target:reset,arguments:vec![]};
         assert_eq!(unsafe{call_guest_abi(p,&call,GuestCallAbi::Cdecl0)}.unwrap(),7);
+        for value in [123,456] {
+            let call=crate::dispatch::GuestCall{target:cdecl_one,arguments:vec![value]};
+            assert_eq!(unsafe{call_guest_abi(p,&call,GuestCallAbi::Cdecl1)}.unwrap(),value);
+        }
     }
 
     unsafe fn finish_window(p:*mut NativeDispatch,window:crate::dispatch::WindowCreation)->Result<u32,String>{
@@ -2395,6 +2543,7 @@ mod bridge {
             active.set(p);
             #[cfg(feature="interactive")]
             if matches!(&result,Ok(NativeBoundaryResult::Value(0))){
+                unsafe{maybe_frontend_load(p,id,frame)}?;
                 unsafe{maybe_frontend_launch(p,id,frame)}?;
             }
             match result?{

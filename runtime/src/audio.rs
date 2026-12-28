@@ -336,6 +336,8 @@ impl AudioState{
         mix.into_iter().map(|v|v.clamp(-32768.0,32767.0) as i16).collect()
     }
     #[cfg(feature="interactive")]
+    pub(crate) fn set_host_volume(&mut self,percent:u32){self.host_gain=Some(percent.min(100) as f32/100.0);}
+    #[cfg(feature="interactive")]
     pub(crate) fn pump(&mut self){
         if self.host==0{return;}
         let bytes=(CHUNK*4) as u32;

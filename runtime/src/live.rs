@@ -335,6 +335,9 @@ pub struct Window {
     frontend: Option<Frontend>,
     frontend_drawn: bool,
     new_game: Option<(frontend::NewGame, Instant)>,
+    load_game: Option<(frontend::LoadGame, Instant)>,
+    loading_until: Option<Instant>,
+    auto_grab: bool,
     focused: bool,
     captured: bool,
     grabbed: bool,
@@ -364,6 +367,9 @@ impl Window {
             frontend: std::env::var_os("RECOIL_FRONTEND").map(|_| Frontend::new(fps)),
             frontend_drawn: false,
             new_game: None,
+            load_game: None,
+            loading_until: None,
+            auto_grab:true,
             focused: true,
             captured: false,
             grabbed: false,
@@ -384,8 +390,11 @@ impl Window {
 
     pub fn pump(&mut self, crt: &mut CrtState) -> Result<bool, String> {
         crt.audio.pump();
-        if self.new_game.is_some_and(|(_, deadline)| Instant::now() >= deadline) {
+        if self.new_game.is_some_and(|(_, deadline)| Instant::now() >= deadline) || self.load_game.is_some_and(|(_, deadline)| Instant::now() >= deadline) {
             self.finish_new_game("timeout waiting for verified manager state; original menus restored");
+        }
+        if self.loading_until.is_some_and(|deadline| Instant::now()>=deadline) {
+            self.finish_new_game("loading overlay timeout; revealing retail presentation");
         }
         if crt.message_queue.is_empty() {
             let now = Instant::now();
@@ -408,7 +417,7 @@ impl Window {
                 .unwrap()
                 .release(crt.time_origin.elapsed().as_millis() as u32);
             self.grabbed = false;
-            if menu == 0 && crt.ddraw.primary != 0 {
+            if self.auto_grab && menu == 0 && crt.ddraw.primary != 0 {
                 self.grabbed = true;
             }
         }
@@ -440,7 +449,7 @@ impl Window {
                 3 => self.focused = true,
                 4 if self.focused && self.frontend_visible() => {
                     let [scan,down,repeat,modifiers,_]=event;
-                    if scan==41 && down!=0 && self.new_game.is_some() {
+                    if scan==41 && down!=0 && (self.new_game.is_some() || self.load_game.is_some()) {
                         self.finish_new_game("cancelled; original menus restored");
                         continue;
                     }
@@ -556,6 +565,17 @@ impl Window {
                 self.frontend_drawn=false;
                 self.opened.clear();
             }
+            Effect::Load{hwnd:target,request}=>{
+                if target==hwnd && frontend_binding(crt,hwnd,menu).is_some_and(|b|b.start) && frontend::save_still_available(request) {
+                    self.load_game=Some((request,Instant::now()+Duration::from_secs(20)));
+                    dispatch::push_guest_message(crt,target,0x0111,frontend::START,0);
+                    eprintln!("FRONTEND load requested");
+                } else {self.finish_new_game("save disappeared or Start unavailable; original menu restored");}
+                self.frontend_drawn=false;
+                self.opened.clear();
+            }
+            Effect::SetVolume(volume)=>{crt.audio.set_host_volume(volume);}
+            Effect::SetAutoGrab(enabled)=>{self.auto_grab=enabled;}
             Effect::SetFps(fps)=>{
                 self.refresh=FramePacer::new(fps);
                 self.guest_frames=FramePacer::new(fps);
@@ -577,9 +597,18 @@ impl Window {
     pub(crate) fn pending_new_game(&self)->Option<frontend::NewGame> {
         self.new_game.map(|(request,_)|request)
     }
+    pub(crate) fn pending_load_game(&self)->Option<frontend::LoadGame> { self.load_game.map(|(request,_)|request) }
+    pub(crate) fn begin_load_game(&mut self) {
+        self.load_game=None;
+        self.loading_until=Some(Instant::now()+Duration::from_secs(90));
+        if let Some(frontend)=self.frontend.as_mut(){frontend.begin_loading();}
+    }
+    pub(crate) fn loading_save(&self)->bool {self.loading_until.is_some()}
     pub(crate) fn take_new_game(&mut self) { self.new_game=None; }
     pub(crate) fn finish_new_game(&mut self,reason:&str) {
         self.new_game=None;
+        self.load_game=None;
+        self.loading_until=None;
         if let Some(frontend)=self.frontend.as_mut(){frontend.finish_launch();}
         self.frontend_drawn=false;
         self.opened.clear();
