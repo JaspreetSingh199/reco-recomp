@@ -451,6 +451,15 @@ impl DevicePrototype {
 // to clear depth alone, or the experimental modern render mode is active.
 // "preserve" is the old force-override diagnostic; "clear" compares the old
 // implicit clear path, but never overrides a guest depth-only clear.
+fn modern_composition_resolution(explicit: bool, width: u32, height: u32) -> bool {
+    explicit && (width > 1024 || height > 768)
+}
+
+// A successful viewport depth clear must take precedence over stale CPU
+// bytes in an attached depth surface. Only import the uniform guest depth
+// value when there was no explicit viewport depth clear.
+fn scene_import_guest_depth(flags: u32) -> bool { flags & 2 == 0 }
+
 fn scene_preserve_color(mode: &str, modern_resolution: bool, flags: u32) -> bool {
     if mode == "preserve" { return true; }
     if flags & 1 != 0 { return false; }
@@ -468,6 +477,14 @@ fn composition_color_load_honors_explicit_clear_and_legacy_default() {
     assert!(scene_preserve_color("clear", false, 2));
     assert!(!scene_preserve_color("clear", true, 0));
     assert!(scene_preserve_color("preserve", false, 3));
+    assert!(!modern_composition_resolution(true,640,480));
+    assert!(!modern_composition_resolution(true,1024,768));
+    assert!(modern_composition_resolution(true,1280,720));
+    assert!(modern_composition_resolution(true,1920,1080));
+    assert!(!modern_composition_resolution(false,1920,1080));
+    assert!(scene_import_guest_depth(0));
+    assert!(!scene_import_guest_depth(2));
+    assert!(!scene_import_guest_depth(3));
 }
 
 #[test]
@@ -2765,7 +2782,7 @@ mod gpu_test {
         target.clear_depth=1.0;
         // Retail may clear an attached 16-bit depth surface through DirectDraw.
         // Import a uniform clear value; nonuniform depth contents are not yet shared.
-        for handle in &dst.attached {
+        for handle in dst.attached.iter().filter(|_| super::scene_import_guest_depth(pending_clear_flags)) {
             if let Some(depth) = crt.ddraw.surfaces.get(handle) {
                 if depth.caps & 0x20000 != 0 && depth.bpp == 16 && !depth.lost && !depth.locked && depth.width == width && depth.height == height && depth.pitch >= width*2 {
                     let bytes = io.read_bytes_view(depth.pixels, (depth.pitch as usize).checked_mul(height as usize).ok_or("depth size overflow")?)?;
@@ -2781,7 +2798,8 @@ mod gpu_test {
         }
         let mode = std::env::var("RECOIL_D3D2_DIAGNOSTIC").unwrap_or_default();
         hw_profile::end(Phase::Transfer, transfer_started);
-        let preserve = super::scene_preserve_color(&mode, std::env::var_os("RECOIL_RENDER_RESOLUTION").is_some(), pending_clear_flags);
+        let modern = super::modern_composition_resolution(std::env::var_os("RECOIL_RENDER_RESOLUTION").is_some(), width, height);
+        let preserve = super::scene_preserve_color(&mode, modern, pending_clear_flags);
         if trace {
             eprintln!("COMPOSITION stage=COLOR_LOAD gen={gen} preserve={preserve} explicit_flags={pending_clear_flags:#x} mode={mode}");
         }

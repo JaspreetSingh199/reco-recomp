@@ -3868,3 +3868,13 @@ cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --
 fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60 --resolution 1920x1080
 ```
 Test original render size in a 16:9 window, click native frontend and legacy menus at edges and center, resize, use Alt+Tab while pressing movement or mouse button, then return, verify no stuck controls. Repeat software and explicit 1920x1080 render size. Compare captured steering at different window sizes. Use previous batch's trace command (with scale 100 and 200), and compare 25/60/120 FPS missions by wall-clock travel, weapon/AI rate, objective time. No local compilation or test run; no new dependency, retail assets/binaries, or game architecture change, no CI/Codex, main untouched.
+
+
+### reRECOIL batch 3 — original-mode guard and explicit depth clear priority
+
+Batch 2 pushed and verified as `2c770474684437839f8e7ad002118cf3a4753ed6`. Follow-up source review found two boundary cases in batch 1: an explicit original-size render override (e.g. 1024x768) was classified as modern, and a successful full-viewport depth clear could still be replaced by an old uniform value from the attached guest depth surface.
+
+- [x] Automatic composition now only activates for an explicit render resolution exceeding 1024x768 in either dimension. Original-size overrides retain legacy default; use diagnostic compose to request normal preservation there.
+- [x] Successful explicit viewport depth clear wins over attached-surface import (depth remains 1.0); when no explicit depth clear occurred, keep existing uniform-depth import. This is limited to the existing deferred full-viewport pre-geometry clear model; arbitrary interleaved clears and nonuniform depth contents still unsupported. Expanded pure regression coverage.
+- [ ] Retail historical known-issues follow-up: the published final-retail section specifically identifies Easy/Hard archive-only lookup fallback, effects-volume linear/log gain mismatch, pickup instance exhaustion, old CPU time precision/zero-delta motion, paletted uniform-transparency software errors, and script texture-scroll crashes. These are additional targeted reproduction candidates, not proven compatibility-layer failures. The provided retail executable contains no plain ASCII Signal Lost label; message lookup/resource path must be investigated rather than removing a guessed draw. No fallback behavior or ownership/media changes made.
+- [ ] All pending items in prior checklists continue; no local test or gameplay execution. Use `composition_` test filter and the same Fish commands from batch 1, including explicit 1024x768 both with and without diagnostic compose. Only work/native-x86, no CI/Codex, user-owned installed game required.
