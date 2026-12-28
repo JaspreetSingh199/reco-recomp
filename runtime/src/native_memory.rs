@@ -2064,6 +2064,8 @@ mod bridge {
                 let name=request.name_bytes();
                 if m.read_bytes(buffer,name.len()+1)?.as_slice()!=&request.name[..name.len()+1] ||
                     m.read_u32(difficulty)?!=request.difficulty.value(){return Err("retail selection readback mismatch".into());}
+                let actual = m.read_u32(difficulty)?;
+                eprintln!("RETAIL_DIFFICULTY verified={} value={} stage=selection-readback", match actual { 0 => "Easy", 1 => "Normal", 2 => "Hard", _ => "Unknown" }, actual);
             }
             invoke(0x0042ee40,GuestCallAbi::Thiscall(0x004f3e80),vec![1])?;
             let check_queue=|expected:u32,event:Option<(u32,u32,u32)>|->Result<(),String>{
