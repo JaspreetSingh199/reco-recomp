@@ -472,6 +472,11 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
             }
         }
         let entry=main_pe.image_base.checked_add(main_pe.entry_rva).ok_or("game entry overflow")?;
+        if let Some(paths)=std::env::var_os("RECOIL_NATIVE_REGISTRY"){
+            for path in std::env::split_paths(&paths){
+                d.import_registry_file(&path)?;
+            }
+        }
         if std::env::var_os("RECOIL_NATIVE_WINDOW").is_some(){
             #[cfg(feature="interactive")]
             d.enable_window(std::env::var_os("RECOIL_FULLSCREEN").is_some())?;
