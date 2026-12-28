@@ -333,6 +333,10 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     /* Explicit diagnostic only: isolate fragment rejection without changing defaults. */
     if (diagnostic && (!strcmp(diagnostic,"depth") || !strcmp(diagnostic,"all"))) glDisable(GL_DEPTH_TEST);
     if (diagnostic && (!strcmp(diagnostic,"cull") || !strcmp(diagnostic,"all"))) glDisable(GL_CULL_FACE);
+    if (diagnostic && !strcmp(diagnostic,"alpha")) glUniform1i(t->u_alpha_test,0);
+    if (diagnostic && !strcmp(diagnostic,"blend")) glDisable(GL_BLEND);
+    if (diagnostic && !strcmp(diagnostic,"key")) glUniform1i(t->u_color_key,0);
+    if (diagnostic && !strcmp(diagnostic,"fog")) glUniform1i(t->u_fog,0);
     if (diagnostic && (!strcmp(diagnostic,"all"))) {
         glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND);
         glUniform1i(t->u_alpha_test,0);
