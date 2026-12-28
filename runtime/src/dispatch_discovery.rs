@@ -11812,26 +11812,10 @@ impl GuestCallRegistry {
                                             && rect.2 - rect.0 == src.width as i32
                                             && rect.3 - rect.1 == src.height as i32
                                         {
-                                            // First live experiment scales about the sprite center,
-                                            // not a guessed HUD anchor. Keep original source pixels.
-                                            let ax = rect.0 + (rect.2 - rect.0) / 2;
-                                            let ay = rect.1 + (rect.3 - rect.1) / 2;
-                                            // Keep scaled sprite inside the target when it fits.
-                                            // This does not infer a semantic HUD anchor.
-
-                                            if let (Ok((l,r)), Ok((t,b))) = (
-                                                crate::native_image::ui_scale_axis(rect.0,rect.2,ax,scale),
-                                                crate::native_image::ui_scale_axis(rect.1,rect.3,ay,scale),
+                                            if let Ok(scaled) = crate::native_image::ui_sprite_rect(
+                                                rect, dest.width as i32, dest.height as i32, scale,
                                             ) {
-                                                let fit = |lo: i32, hi: i32, limit: i32| {
-                                                    let span = i64::from(hi) - i64::from(lo);
-                                                    if span > i64::from(limit) { return (lo, hi); }
-                                                    let start = i64::from(lo).clamp(0, i64::from(limit) - span);
-                                                    (start as i32, (start + span) as i32)
-                                                };
-                                                let (l,r) = fit(l,r,dest.width as i32);
-                                                let (t,b) = fit(t,b,dest.height as i32);
-                                                raw_dest = Some((l,t,r,b));
+                                                raw_dest = Some(scaled);
                                                 if std::env::var_os("RECOIL_UI_TRACE").is_some() {
                                                     eprintln!("UI_SCALE_BLT scale={scale} old={rect:?} new={raw_dest:?}");
                                                 }
