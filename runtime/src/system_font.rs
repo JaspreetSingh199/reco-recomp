@@ -159,6 +159,13 @@ pub(crate) fn selected(request: &Request) -> Option<Arc<Font>> {
     if std::env::var_os("RECOIL_SYSTEM_FONTS").as_deref() != Some(std::ffi::OsStr::new("1")) {
         return None;
     }
+    if request.family.eq_ignore_ascii_case("eurostile") {
+        if let Ok(family) = std::env::var("RECOIL_EUROSTILE_FAMILY") {
+            if !family.trim().is_empty() {
+                return cached(&Request { family, ..request.clone() });
+            }
+        }
+    }
     cached(request)
 }
 
