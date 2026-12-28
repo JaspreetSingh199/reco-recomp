@@ -4387,3 +4387,54 @@ fn native_memory_copy_rows_preserves_padding_and_preflights_entire_span(){
      assert!(resize_hud_rows(&[1], 2, 1, 4, 1).is_err());
      assert!(resize_hud_rows(&[], 0, 1, 4, 1).is_err());
  }
+
+
+ // Retail image layout: dimension setter 0x46ec90, byte count 0x46ec40,
+ // destructor 0x46ecf0. Only accept owned, tightly packed, unattached pixels.
+ #[allow(dead_code)]
+ fn hud_image_metadata(header: &[u8; 56], target: u16, new_pixels: u32) -> Result<([u8; 56], usize, usize, usize), String> {
+     let word = |i: usize| u16::from_le_bytes([header[i], header[i+1]]);
+     let dword = |i: usize| u32::from_le_bytes(header[i..i+4].try_into().unwrap());
+     let width = usize::from(word(4));
+     let height = usize::from(word(6));
+     let flags = header[9];
+     let bpp = if word(14) != 0 { 1 } else { 1 + usize::from(flags & 1) };
+     if width == 0 || height == 0 || width > 4096 || height > 4096
+         || target == 0 || target > 4096 || new_pixels == 0
+         || dword(16) == 0 || flags & 0x20 == 0 || flags & 2 != 0
+         || dword(20) != 0 || dword(48) != 0
+         || dword(0) as usize != width * height || dword(52) as usize != width {
+         return Err("unsupported HUD image layout".into());
+     }
+     let mut next = *header;
+     next[0..4].copy_from_slice(&(u32::from(target) * height as u32).to_le_bytes());
+     next[4..6].copy_from_slice(&target.to_le_bytes());
+     next[16..20].copy_from_slice(&new_pixels.to_le_bytes());
+     next[52..56].copy_from_slice(&u32::from(target).to_le_bytes());
+     Ok((next, width, height, bpp))
+ }
+
+ #[test]
+ fn hud_metadata_preserves_palette_and_rejects_auxiliary_buffers() {
+     let mut h = [0u8; 56];
+     h[0..4].copy_from_slice(&6u32.to_le_bytes());
+     h[4..6].copy_from_slice(&3u16.to_le_bytes());
+     h[6..8].copy_from_slice(&2u16.to_le_bytes());
+     h[9] = 0xa1;
+     h[14..16].copy_from_slice(&256u16.to_le_bytes());
+     h[16..20].copy_from_slice(&0x1000u32.to_le_bytes());
+     h[24..28].copy_from_slice(&0x2000u32.to_le_bytes());
+     h[52..56].copy_from_slice(&3u32.to_le_bytes());
+     let (next,w,height,bpp) = hud_image_metadata(&h, 9, 0x3000).unwrap();
+     assert_eq!((w,height,bpp),(3,2,1));
+     assert_eq!(&next[0..4], &18u32.to_le_bytes());
+     assert_eq!(&next[4..6], &9u16.to_le_bytes());
+     assert_eq!(&next[16..20], &0x3000u32.to_le_bytes());
+     assert_eq!(&next[52..56], &9u32.to_le_bytes());
+     assert_eq!(&next[20..52], &h[20..52]);
+     assert_eq!(&next[6..16], &h[6..16]);
+     h[14..16].fill(0);
+     assert_eq!(hud_image_metadata(&h,9,0x3000).unwrap().3,2);
+     h[20] = 1;
+     assert!(hud_image_metadata(&h,9,0x3000).is_err());
+ }
