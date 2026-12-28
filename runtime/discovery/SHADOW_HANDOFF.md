@@ -3012,3 +3012,6 @@ Performance checkpoint: a97617f measured 59.294 FPS at 60 cap and 80.584 FPS at 
 
 
 GPU cache follow-up: f0cd576 measured 81.478 FPS at 120 cap (12.27 ms). Replace 128 direct-mapped entries with 512 entries, eight-way set associative LRU and 64 MiB estimated RGBA payload budget per EGL target. Oversized or zero-ID textures remain transient; existing snapshot identity and sampler updates retained. HW_TEXTURE_CACHE reports interval hits/uploads/evictions and resident estimated bytes every 120 scenes when profiling; intervals need not align with warmup. Budget excludes driver overhead. Local build, visual/GPU regression and benchmark pending.
+
+
+Texture identity follow-up: de1ed3f measured 78.517 FPS, zero GPU evictions over 6480 scenes, resident ~7 MiB despite repeated uploads. Rust fallback and oversized packed snapshots previously used ID zero. Cache exact decoded RGBA snapshots by surface/keyed flag, dimensions and byte equality, shared global unique IDs with packed path. Bound fallback cache to 32 entries of <=1 MiB each, clear on capacity; larger textures remain transient. Queued Arc snapshots immutable. GPU counters now distinguish transient uploads. Decoding still occurs before comparison; performance gain not guaranteed. Regression covers equality, mutation, key separation and size bound. Local build/tests pending.

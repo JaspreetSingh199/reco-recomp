@@ -128,22 +128,48 @@ impl PackedTexture {
 
 #[derive(Debug, Default)]
 struct TextureCache {
+    decoded: std::collections::BTreeMap<(u32,bool), std::sync::Arc<OwnedTexture>>,
     snapshots: std::collections::BTreeMap<(u32, bool), (PackedTexture, std::sync::Arc<OwnedTexture>)>,
 }
 
+fn next_texture_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
 impl TextureCache {
+    // Compare exact decoded pixels, never just a surface address or hash.
+    // Bound retained fallback payloads to 32 MiB (queued draws own their Arcs).
+    fn decoded_snapshot(&mut self, key:(u32,bool), width:u32,height:u32,rgba:Vec<u8>)
+        -> std::sync::Arc<OwnedTexture>
+    {
+        use std::sync::Arc;
+        if rgba.len()>1024*1024 {
+            return Arc::new(OwnedTexture{id:0,width,height,rgba});
+        }
+        if let Some(old)=self.decoded.get(&key) {
+            if old.width==width && old.height==height && old.rgba==rgba {
+                return Arc::clone(old);
+            }
+        }
+        if !self.decoded.contains_key(&key) && self.decoded.len()>=32 {
+            self.decoded.clear();
+        }
+        let texture=Arc::new(OwnedTexture{id:next_texture_id(),width,height,rgba});
+        self.decoded.insert(key,Arc::clone(&texture));
+        texture
+    }
     fn snapshot(&mut self, io: &dyn GuestIo, crt: &CrtState, surface: u32, keyed: bool)
         -> Result<std::sync::Arc<OwnedTexture>, String>
     {
-        use std::sync::{atomic::{AtomicU64, Ordering}, Arc};
-        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        use std::sync::Arc;
         let Some(packed) = common_packed_texture(io, crt, surface, keyed)? else {
             let (width, height, rgba) = surface_rgba_texture_with_key(io, crt, surface, keyed)?;
-            return Ok(Arc::new(OwnedTexture { id: 0, width, height, rgba }));
+            return Ok(self.decoded_snapshot((surface,keyed),width,height,rgba));
         };
         let cacheable = packed.width <= 256 && packed.height <= 256 && packed.raw.len() <= 128 * 1024;
         if !cacheable {
-            return Ok(Arc::new(OwnedTexture { id: 0, width: packed.width, height: packed.height, rgba: packed.decode()? }));
+            return Ok(self.decoded_snapshot((surface,keyed),packed.width,packed.height,packed.decode()?));
         }
         let key = (surface, keyed);
         if let Some((previous, texture)) = self.snapshots.get(&key) {
@@ -156,7 +182,7 @@ impl TextureCache {
         // Retain immutable pixels for queued draws even if this surface is
         // subsequently modified or reused by the guest.
         let texture = Arc::new(OwnedTexture {
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            id: next_texture_id(),
             width: packed.width,
             height: packed.height,
             rgba: packed.decode()?,
@@ -2766,4 +2792,17 @@ fn lifetime_neutral_dispatch_is_restricted_to_device_inputs() {
             assert_eq!(lifetime_neutral_input(kind,slot),kind==ObjectKind::Device && [23,29,30].contains(&slot));
         }
     }
+}
+
+#[test]
+fn decoded_texture_snapshots_reuse_only_identical_pixels() {
+    let mut cache=TextureCache::default();
+    let a=cache.decoded_snapshot((1,false),1,1,vec![1,2,3,4]);
+    let b=cache.decoded_snapshot((1,false),1,1,vec![1,2,3,4]);
+    assert!(std::sync::Arc::ptr_eq(&a,&b));
+    let c=cache.decoded_snapshot((1,false),1,1,vec![1,2,3,5]);
+    assert_ne!(a.id,c.id);
+    assert_eq!(a.rgba,vec![1,2,3,4]);
+    assert_ne!(c.id,cache.decoded_snapshot((1,true),1,1,vec![1,2,3,5]).id);
+    assert_eq!(cache.decoded_snapshot((2,false),1024,1024,vec![0;4*1024*1024]).id,0);
 }

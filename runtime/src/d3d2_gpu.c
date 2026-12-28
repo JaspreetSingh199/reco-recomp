@@ -38,7 +38,7 @@ struct gpu_target {
     GLint u_size, u_color_key, u_texture_blend, u_alpha_test, u_alpha_func, u_alpha_ref, u_fog, u_fog_color, u_textured, u_tex;
     int width, height;
     struct cached_texture textures[TEXTURE_CACHE_SLOTS];
-    uint64_t clock, hits, uploads, evictions, scenes;
+    uint64_t clock, hits, uploads, transient_uploads, evictions, scenes;
     size_t texture_bytes;
 };
 /* SDL may leave a context current on the same host thread. Preserve its
@@ -265,6 +265,7 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
         int upload = !entry || entry->id != id || !entry->name;
         if (upload) {
             t->uploads++;
+            if(!entry)t->transient_uploads++;
             if(entry){
                 evict_texture(t,entry);
                 while(t->texture_bytes>TEXTURE_CACHE_BUDGET-bytes){
@@ -324,10 +325,10 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     if (texture && transient_texture) glDeleteTextures(1,&texture);
     }
     if (++t->scenes % 120 == 0 && getenv("RECOIL_HW_PROFILE")) {
-        fprintf(stderr,"HW_TEXTURE_CACHE scenes=%llu hits=%llu uploads=%llu evictions=%llu bytes=%zu\n",
+        fprintf(stderr,"HW_TEXTURE_CACHE scenes=%llu hits=%llu uploads=%llu transient=%llu evictions=%llu bytes=%zu\n",
             (unsigned long long)t->scenes,(unsigned long long)t->hits,
-            (unsigned long long)t->uploads,(unsigned long long)t->evictions,t->texture_bytes);
-        t->hits=t->uploads=t->evictions=0;
+            (unsigned long long)t->uploads,(unsigned long long)t->transient_uploads,(unsigned long long)t->evictions,t->texture_bytes);
+        t->hits=t->uploads=t->transient_uploads=t->evictions=0;
     }
     glDisable(GL_SCISSOR_TEST);
     uint64_t readback_start = timings ? monotonic_ns() : 0;
