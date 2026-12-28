@@ -11791,7 +11791,7 @@ impl GuestCallRegistry {
                             None
                         };
                         if std::env::var_os("RECOIL_HUD_TRACE").is_some()
-                            && (src.width <= 256 && src.height <= 64 || source_key.is_some())
+                            && (frame.return_address == 0x004a_6b0d || src.width <= 256 && src.height <= 64 || source_key.is_some() || (src.width >= 320 && src.height <= 160))
                         {
                             eprintln!("HUD_BLT return={:#x} src={src_handle:#x} src_pixels={:#x} src_pitch={} dest={base:#x} dest_pixels={:#x} dest_pitch={} flags={flags:#x} key={source_key:x?} src_rect={src_rect:?} dest_rect={dest_rect:?}", frame.return_address, src.pixels, src.pitch, dest.pixels, dest.pitch);
                         }
@@ -11855,6 +11855,11 @@ impl GuestCallRegistry {
                             let Some(key)=src.src_color_key else {return Ok(ProviderReturn::U32(DDERR_NOCOLORKEY));};
                             Some(key)
                         } else {None};
+                        if std::env::var_os("RECOIL_HUD_TRACE").is_some()
+                            && (frame.return_address == 0x004a_6b0d || source_key.is_some() || src.height <= 160)
+                        {
+                            eprintln!("HUD_BLTFAST caller={:#x} src_size={}x{} dst_size={}x{} src_rect={src_rect:?} dest_rect={dest_rect:?} key={source_key:x?}", frame.return_address, src.width, src.height, dest.width, dest.height);
+                        }
                         let gen = crt.ddraw.primary_copies;
                         let trace = composition_trace_screen(&dest) && composition_trace_sample(gen, false);
                         if trace {
