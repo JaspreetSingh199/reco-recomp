@@ -7,6 +7,14 @@ static SDL_Texture *texture;
 static int frame_width, frame_height;
 static int direct_surface;
 
+static SDL_Rect aspect_fit(int dw, int dh, int sw, int sh) {
+    if (dw<=0 || dh<=0 || sw<=0 || sh<=0) return (SDL_Rect){0,0,0,0};
+    int w=dw,h=dh;
+    if ((long long)w*sh>(long long)h*sw) w=(int)((long long)h*sw/sh);
+    else h=(int)((long long)w*sh/sw);
+    return (SDL_Rect){(dw-w)/2,(dh-h)/2,w,h};
+}
+
 void recoil_window_close(void) {
     SDL_DestroyTexture(texture);
     SDL_DestroyRenderer(renderer);
@@ -14,6 +22,7 @@ void recoil_window_close(void) {
     texture = NULL;
     renderer = NULL;
     window = NULL;
+    frame_width=frame_height=0;
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 
@@ -53,10 +62,8 @@ int recoil_window_present(const void *pixels, int width, int height) {
         SDL_Surface *src = SDL_CreateRGBSurfaceWithFormatFrom((void *)pixels,width,height,32,width*4,SDL_PIXELFORMAT_BGRA32);
         if (!src) return -1;
         SDL_SetSurfaceBlendMode(src,SDL_BLENDMODE_NONE);
-        int w=dst->w,h=dst->h;
-        if ((long long)w*height>(long long)h*width) w=h*width/height;
-        else h=w*height/width;
-        SDL_Rect rect={(dst->w-w)/2,(dst->h-h)/2,w,h};
+        SDL_Rect rect=aspect_fit(dst->w,dst->h,width,height);
+        int w=rect.w,h=rect.h;
         int rc = 0;
         if (w != dst->w || h != dst->h)
             rc = SDL_FillRect(dst, NULL, 0);
@@ -64,7 +71,9 @@ int recoil_window_present(const void *pixels, int width, int height) {
             rc = w == width && h == height ? SDL_BlitSurface(src, NULL, dst, &rect)
                                          : SDL_BlitScaled(src, NULL, dst, &rect);
         SDL_FreeSurface(src);
-        return rc<0 ? rc : SDL_UpdateWindowSurface(window);
+        if (rc>=0) rc=SDL_UpdateWindowSurface(window);
+        if (rc>=0) { frame_width=width; frame_height=height; }
+        return rc;
     }
     if (!texture || width != frame_width || height != frame_height) {
         SDL_DestroyTexture(texture);
@@ -147,21 +156,21 @@ int recoil_window_poll(int out[5]) {
     return 0;
 }
 
-/* SDL software renderer events already use the logical frame coordinates.
- * The direct-surface backend needs the same aspect-fit conversion explicitly. */
-int recoil_window_frontend_coords(int *x, int *y) {
+/* SDL renderer events already use logical coordinates. Direct-surface
+ * events use window coordinates: map to the actual aspect-fit frame, not
+ * a fixed 640x480 canvas. Relative motion is never transformed here. */
+int recoil_window_frame_coords(int *x, int *y) {
+    if (frame_width<=0 || frame_height<=0) return 0;
     if (direct_surface) {
         int width, height;
         SDL_GetWindowSize(window, &width, &height);
-        int w=width,h=height;
-        if ((long long)w*480>(long long)h*640) w=h*640/480;
-        else h=w*480/640;
-        int ox=(width-w)/2,oy=(height-h)/2;
-        if (w<=0 || h<=0 || *x<ox || *y<oy || *x>=ox+w || *y>=oy+h) return 0;
-        *x=(int)((long long)(*x-ox)*640/w);
-        *y=(int)((long long)(*y-oy)*480/h);
+        SDL_Rect rect=aspect_fit(width,height,frame_width,frame_height);
+        if (rect.w<=0 || rect.h<=0 || *x<rect.x || *y<rect.y ||
+            *x>=rect.x+rect.w || *y>=rect.y+rect.h) return 0;
+        *x=(int)((long long)(*x-rect.x)*frame_width/rect.w);
+        *y=(int)((long long)(*y-rect.y)*frame_height/rect.h);
     }
-    return *x>=0 && *x<640 && *y>=0 && *y<480;
+    return *x>=0 && *x<frame_width && *y>=0 && *y<frame_height;
 }
 
 /* Queue-only audio: SDL copies PCM and its callback never enters guest/Rust code. */

@@ -10,6 +10,7 @@ mod dispatch;
 mod iat;
 mod image;
 mod native_image;
+mod native_resolution;
 #[cfg(feature = "discovery-dispatch")]
 mod native_memory;
 #[cfg(feature = "interactive")]

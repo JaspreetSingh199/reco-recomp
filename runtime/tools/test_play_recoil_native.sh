@@ -21,6 +21,7 @@ printf 'arg=%s\n' "$@"
 printf 'window=%s fullscreen=%s gpu=%s file_trace=%s runtime_fs=%s\n' "${RECOIL_NATIVE_WINDOW-}" "${RECOIL_FULLSCREEN-}" "${RECOIL_D3D2-}" "${RECOIL_FILE_TRACE-}" "${RECOIL_RUNTIME_FS-}"
 printf 'fps=%s audio=%s\n' "${RECOIL_FPS-}" "${RECOIL_AUDIO-}"
 printf 'frontend=%s\n' "${RECOIL_FRONTEND-}"
+printf 'internal=%s\n' "${RECOIL_INTERNAL_RESOLUTION-}"
 printf 'system_fonts=%s\n' "${RECOIL_SYSTEM_FONTS-}"
 printf 'threads=%s volume=%s size=%sx%s\n' "${RECOIL_NATIVE_COOPERATIVE_THREADS-}" "${RECOIL_AUDIO_VOLUME-}" "${RECOIL_WINDOW_WIDTH-}" "${RECOIL_WINDOW_HEIGHT-}"
 printf 'font=%s family=%s capture=%s settings_path=%s\n' "${RECOIL_FONT_PREFERENCE-}" "${RECOIL_EUROSTILE_FAMILY-}" "${RECOIL_AUTO_CAPTURE-}" "${RECOIL_SETTINGS_PATH-}"
@@ -83,6 +84,19 @@ if run invalidfont --font bogus; then exit 1; fi
 run override --fps 60 --windowed --no-audio
 log override | grep -Fx 'fps=60 audio='
 run settings --settings | grep -Fx 'FPS: 45'
+# Existing 8-line settings migrate; explicit internal size is independent of window size.
+printf '%s\n' windowed software 60 1 100 640x480 auto 1 > "$tmp/config/recoil-runtime/settings"
+run migrate8
+log migrate8 | grep -Fx 'internal=retail'
+run wide --configure --hardware --resolution 1920x1080 --internal-resolution 1280x720
+run widesaved
+log widesaved | grep -Fx 'internal=1280x720'
+log widesaved | grep -Fx 'threads=1 volume=100 size=1920x1080'
+run softwarefallback --software
+log softwarefallback | grep -Fx 'internal=retail'
+run settings --settings | grep -Fx 'Internal resolution: 1280x720'
+if run invalidwide --software --internal-resolution 1920x1080; then exit 1; fi
+if run boguswide --hardware --internal-resolution 2000x1000; then exit 1; fi
 if run invalidvolume --volume 101; then exit 1; fi
 if run invalidresolution --resolution 0x0; then exit 1; fi
 # Reset can recover even a malformed settings file.

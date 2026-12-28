@@ -15,7 +15,7 @@ extern "C" {
     fn recoil_window_fullscreen() -> c_int;
     fn recoil_window_apply_display(fullscreen: c_int, width: c_int, height: c_int) -> c_int;
     fn recoil_window_poll(event: *mut c_int) -> c_int;
-    fn recoil_window_frontend_coords(x: *mut c_int, y: *mut c_int) -> c_int;
+    fn recoil_window_frame_coords(x: *mut c_int, y: *mut c_int) -> c_int;
 }
 
 fn window_error(action: &str) -> String {
@@ -464,7 +464,7 @@ impl Window {
                 5 | 6 if self.focused && self.frontend_visible() => {
                     let [mut x,mut y,button,down,_]=event;
                     if !self.frontend_drawn {continue;}
-                    if unsafe {recoil_window_frontend_coords(&mut x,&mut y)}==0 {x=-1;y=-1;}
+                    if unsafe {recoil_window_frame_coords(&mut x,&mut y)}==0 {x=-1;y=-1;}
                     let front=self.frontend.as_mut().unwrap();
                     if kind==5 {front.hover(x,y);}
                     else if button==1 {
@@ -499,7 +499,7 @@ impl Window {
                     }
                 }
                 5 if self.focused => {
-                    self.pointer = (event[0], event[1]);
+                    let (mut x,mut y)=(event[0],event[1]);
                     if menu == 0 && self.grabbed {
                         for (value, delta) in crt
                             .live
@@ -512,12 +512,17 @@ impl Window {
                             *value = value.saturating_add(delta);
                         }
                     } else {
+                        if unsafe {recoil_window_frame_coords(&mut x,&mut y)}==0 {x=-1;y=-1;}
+                        self.pointer=(x,y);
                         crt.cursor_position = self.pointer;
                     }
                 }
                 6 if self.focused => {
-                    let [x, y, button, down, _] = event;
-                    self.pointer = (x, y);
+                    let [mut x, mut y, button, down, _] = event;
+                    if menu != 0 || !self.grabbed {
+                        if unsafe {recoil_window_frame_coords(&mut x,&mut y)}==0 {continue;}
+                        self.pointer=(x,y);
+                    }
                     if menu != 0 {
                         if button == 1 && down != 0 {
                             self.menu_click(crt, hwnd, x, y);
@@ -704,6 +709,9 @@ impl Window {
         }
         let (width, height, mut pixels) =
             frame.unwrap_or_else(|| (640, 480, vec![0; 640 * 480 * 4]));
+        if (self.width,self.height)!=(width,height) && crate::native_resolution::RenderResolution::from_env().ok().is_some_and(|r|r.dimensions().is_some()) {
+            eprintln!("NATIVE_INTERNAL_PRESENT size={width}x{height}");
+        }
         self.width = width;
         self.height = height;
         if self.menu != 0 {
