@@ -3003,3 +3003,6 @@ Native provider hotspot profiling: HW_PROVIDER lists top 20 binding IDs by inclu
 
 
 Native performance: profile measured 9.475 FPS, Device slots 29/23 cost 68.727/27.880 ms per frame inclusive. First optimization batches inline TEB TLS mirroring into one checked read and one checked write per boundary, retaining allocated-slot and per-thread semantics and last-error handling. No provider bypass or rendering changes. Assumes contiguous mapped inline TEB (existing native allocation). Benchmark and existing TLS regressions locally; improvement not yet measured.
+
+
+Hardware optimization follow-up: TLS batching benchmark 9.011 FPS versus 9.475 previously; no demonstrated gain. Device slots 23/29/30 now bypass redundant full registry pruning and surface pin reconciliation, retaining existing invoke argument/object validation and draw snapshots. required_surfaces depends on target and registered texture map, not bound texture or queued draws. All other methods retain lifetime synchronization. Slot 29 is DrawPrimitive; 30 is DrawIndexedPrimitive. Assumes ownership changes use existing synchronized live paths. Classification regression added; local compilation, lifetime tests and benchmark pending. No HUD or widescreen changes.

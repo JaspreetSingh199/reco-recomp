@@ -844,6 +844,12 @@ impl GuestAdapter {
     /// Live dispatch boundary: synchronize backing surfaces even when the
     /// logical call reports an error after changing registry state.
     pub fn invoke_live(&mut self,io:&mut dyn GuestIo,crt:&mut CrtState,address:u32,args:&[u32])->Result<u32,String> {
+        // These inputs only mutate render state or append owned draw snapshots.
+        // Neither changes the registry's target/texture dependencies or COM refs.
+        // Keep full lifetime reconciliation on all other methods.
+        if self.decode_provider(address).is_some_and(|(kind,slot,_)| lifetime_neutral_input(kind,slot)) {
+            return self.invoke(io,crt,address,args);
+        }
         self.reconcile_surface_pins(crt,io)?;
         let result=(|| {
             if self.decode_provider(address).map(|(kind,slot,_)|(kind,slot)) == Some((ObjectKind::Direct3D,8)) && args.len()==4 {
@@ -2747,4 +2753,17 @@ fn neutral_legacy_states_and_dither_roundtrip() {
 fn flat_points_preserve_single_vertex() {
     let draw=TriangleDraw {topology:TriangleTopology::Points,vertices:vec![TlVertex {position:[1.,2.,0.5],rhw:1.,diffuse:0xff123456,specular:0,uv:[0.,0.]}],indices:None};
     let out=flat_shaded(draw).unwrap();assert_eq!(out.vertices.len(),1);assert_eq!(out.vertices[0].diffuse,0xff123456);
+}
+
+fn lifetime_neutral_input(kind:ObjectKind,slot:usize)->bool {
+    kind == ObjectKind::Device && matches!(slot,23|29|30)
+}
+
+#[test]
+fn lifetime_neutral_dispatch_is_restricted_to_device_inputs() {
+    for kind in [ObjectKind::Direct3D,ObjectKind::Device,ObjectKind::Texture,ObjectKind::Viewport,ObjectKind::Material] {
+        for slot in 0..40 {
+            assert_eq!(lifetime_neutral_input(kind,slot),kind==ObjectKind::Device && [23,29,30].contains(&slot));
+        }
+    }
 }
