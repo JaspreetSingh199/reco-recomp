@@ -1,5 +1,10 @@
 # Recoil Runtime — Current Handoff
 
+## CURRENT AUTHORITATIVE DIRECTION — 2026-12-28
+
+User directed a hard pivot back to **work/discovery-shadow** and our existing custom launcher and compatibility runtime. Read [the consolidated knowledge base](docs/knowledge/README.md) before continuing. Retain the working interpreter, software renderer, hardware D3D2 path, input and shared asset/provider infrastructure. The separate direct native i686 executable startup experiment on work/native-x86 is preserved as research only; do not resume its media/CRT/MFC startup loop or merge it wholesale. Accelerate execution inside the existing runtime only with evidence and user approval. First re-establish recorded normal X11 Mission 1 gameplay, then resolve rendering fidelity and measure CPU improvements. Audio/video, Android and launcher expansion deferred. See knowledge validation ledger for exact historical vs unvalidated findings. Documentation-only consolidation; no source edits, tests or game execution. Never touch main; every commit ends [skip ci]; legitimate user-supplied installation only, no ownership bypass or bundled proprietary assets. This direction supersedes older next-task recommendations in the historical handoff.
+
+
 Date: 2026-12-25
 Repository: `JaspreetSingh199/reco-recomp`
 Branch: `work/discovery-shadow` (isolated discovery branch; based on `runtime/v0-bootstrap`)
@@ -3148,3 +3153,6 @@ ce084b6 batches up to 32 consecutive recognized heap MOV instructions within sam
 ## Canonical RAM MOV and mixed chaining
 
 User confirmed 9 passed, 1 ignored at 9bc43e1. DeepSeek unavailable; resumed remote source work. 6f02c08 switches MOV backing to GuestMemory backed_slice/write_slice, preserving low/stack/TEB/CRT/heap precedence, rejects cross-page and paged accesses, allows cached MOV blocks on chained edges, synchronizes fetch page hint. Added stack differential and cross-page fallback regression; updated unmapped fixtures. Local compile/test and equivalent gameplay A/B pending. No measured speedup. Mixed chaining is not fused native code. Audit remaining instrumentation and x87 before expansion. Preservation, legitimate user-supplied installation, no retail assets, respect licensing; main untouched, skip CI.
+
+
+Latest continuation: the 2026-12-28 knowledge base and pivot at the top supersede earlier next-task recommendations.
