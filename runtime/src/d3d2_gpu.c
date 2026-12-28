@@ -25,7 +25,7 @@ struct gpu_draw { const struct gpu_vertex *vertices; size_t count; const uint16_
 
 /* Cache upload objects belonging to immutable Rust texture snapshots. */
 #define TEXTURE_CACHE_SLOTS 128
-struct cached_texture { uint64_t id; GLuint name; };
+struct cached_texture { uint64_t id; GLuint name; int min_filter, mag_filter, address_u, address_v; };
 
 
 struct gpu_target {
@@ -33,6 +33,7 @@ struct gpu_target {
     EGLContext context;
     EGLSurface surface;
     GLuint program;
+    GLint u_size, u_color_key, u_texture_blend, u_alpha_test, u_alpha_func, u_alpha_ref, u_fog, u_fog_color, u_textured, u_tex;
     int width, height;
     struct cached_texture textures[TEXTURE_CACHE_SLOTS];
 };
@@ -138,6 +139,16 @@ struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error,
     glDeleteShader(vertex_shader); glDeleteShader(fragment_shader);
     t->display=display; t->context=context; t->surface=surface; t->program=program;
     t->width=width; t->height=height;
+    t->u_size=glGetUniformLocation(program,"size");
+    t->u_color_key=glGetUniformLocation(program,"color_key");
+    t->u_texture_blend=glGetUniformLocation(program,"texture_blend");
+    t->u_alpha_test=glGetUniformLocation(program,"alpha_test");
+    t->u_alpha_func=glGetUniformLocation(program,"alpha_func");
+    t->u_alpha_ref=glGetUniformLocation(program,"alpha_ref");
+    t->u_fog=glGetUniformLocation(program,"fog");
+    t->u_fog_color=glGetUniformLocation(program,"fog_color");
+    t->u_textured=glGetUniformLocation(program,"textured");
+    t->u_tex=glGetUniformLocation(program,"tex");
     if (!restore_binding(previous)) {
         snprintf(error, error_size, "EGL restore presenter binding failed (%#x)", eglGetError());
         goto done;
@@ -178,12 +189,14 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
         return 0;
     }
     GLuint program=t->program;
-    glUseProgram(program); glUniform2f(glGetUniformLocation(program,"size"),(float)width,(float)height);
+    glUseProgram(program); glUniform2f(t->u_size,(float)width,(float)height);
     glViewport(0,0,width,height); glDepthMask(GL_TRUE); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
     glDisable(GL_SCISSOR_TEST);
     glClearColor(((clear_color>>16)&255)/255.0f,((clear_color>>8)&255)/255.0f,(clear_color&255)/255.0f,((clear_color>>24)&255)/255.0f); glClearDepthf(clear_depth); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glEnable(GL_SCISSOR_TEST);
     glScissor(clip_x,height-clip_y-clip_height,clip_width,clip_height);
+    glActiveTexture(GL_TEXTURE0);
+    glUniform1i(t->u_tex,0);
     const char *diagnostic = getenv("RECOIL_D3D2_DIAGNOSTIC");
     for (size_t i = 0; i < draw_count; ++i) {
     const struct gpu_vertex *vertices = draws[i].vertices;
@@ -209,18 +222,17 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glEnableVertexAttribArray(2);
     glVertexAttribPointer(3,1,GL_FLOAT,GL_FALSE,sizeof(*vertices),(const char *)vertices+offsetof(struct gpu_vertex,fog_factor));
     glEnableVertexAttribArray(3);
-    glUniform1i(glGetUniformLocation(program,"color_key"),s->color_key);
-    glUniform1i(glGetUniformLocation(program,"texture_blend"),s->texture_blend);
-    glUniform1i(glGetUniformLocation(program,"alpha_test"),s->alpha_test);
-    glUniform1i(glGetUniformLocation(program,"alpha_func"),s->alpha_func);
-    glUniform1f(glGetUniformLocation(program,"alpha_ref"),(float)s->alpha_ref);
-    glUniform1i(glGetUniformLocation(program,"fog"),s->fog);
-    glUniform3f(glGetUniformLocation(program,"fog_color"),((s->fog_color>>16)&255)/255.0f,((s->fog_color>>8)&255)/255.0f,(s->fog_color&255)/255.0f);
+    glUniform1i(t->u_color_key,s->color_key);
+    glUniform1i(t->u_texture_blend,s->texture_blend);
+    glUniform1i(t->u_alpha_test,s->alpha_test);
+    glUniform1i(t->u_alpha_func,s->alpha_func);
+    glUniform1f(t->u_alpha_ref,(float)s->alpha_ref);
+    glUniform1i(t->u_fog,s->fog);
+    glUniform3f(t->u_fog_color,((s->fog_color>>16)&255)/255.0f,((s->fog_color>>8)&255)/255.0f,(s->fog_color&255)/255.0f);
     GLuint texture=0;
-    glUniform1i(glGetUniformLocation(program,"textured"),draws[i].texture != NULL);
+    glUniform1i(t->u_textured,draws[i].texture != NULL);
     if (draws[i].texture) {
         uint64_t upload_start = timings ? monotonic_ns() : 0;
-        glActiveTexture(GL_TEXTURE0);
         uint64_t id = draws[i].texture_id;
         struct cached_texture *entry = &t->textures[id % TEXTURE_CACHE_SLOTS];
         int upload = !id || entry->id != id;
@@ -228,17 +240,28 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
             if (id && entry->name)
                 glDeleteTextures(1, &entry->name);
             glGenTextures(1, &texture);
-            if (id) *entry = (struct cached_texture){id, texture};
+            if (id) *entry = (struct cached_texture){.id=id, .name=texture};
         } else {
             texture = entry->name;
         }
         glBindTexture(GL_TEXTURE_2D, texture);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,s->min_filter);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,s->mag_filter);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,s->address_u);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,s->address_v);
+        if (upload || entry->min_filter != s->min_filter) {
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,s->min_filter);
+            if (id) entry->min_filter=s->min_filter;
+        }
+        if (upload || entry->mag_filter != s->mag_filter) {
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,s->mag_filter);
+            if (id) entry->mag_filter=s->mag_filter;
+        }
+        if (upload || entry->address_u != s->address_u) {
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,s->address_u);
+            if (id) entry->address_u=s->address_u;
+        }
+        if (upload || entry->address_v != s->address_v) {
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,s->address_v);
+            if (id) entry->address_v=s->address_v;
+        }
         if (upload) glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,draws[i].tex_width,draws[i].tex_height,0,GL_RGBA,GL_UNSIGNED_BYTE,draws[i].texture);
-        glUniform1i(glGetUniformLocation(program,"tex"),0);
         if (timings) timings[0] += monotonic_ns() - upload_start;
     }
     /* Explicit diagnostic only: isolate fragment rejection without changing defaults. */
@@ -246,10 +269,10 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     if (diagnostic && (!strcmp(diagnostic,"cull") || !strcmp(diagnostic,"all"))) glDisable(GL_CULL_FACE);
     if (diagnostic && (!strcmp(diagnostic,"all"))) {
         glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND);
-        glUniform1i(glGetUniformLocation(program,"alpha_test"),0);
-        glUniform1i(glGetUniformLocation(program,"color_key"),0);
-        glUniform1i(glGetUniformLocation(program,"fog"),0);
-        glUniform1i(glGetUniformLocation(program,"textured"),0);
+        glUniform1i(t->u_alpha_test,0);
+        glUniform1i(t->u_color_key,0);
+        glUniform1i(t->u_fog,0);
+        glUniform1i(t->u_textured,0);
         glDisableVertexAttribArray(1); glVertexAttrib4f(1,1,0,1,1);
     }
     if (indices) glDrawElements((GLenum)topology,(GLsizei)index_count,GL_UNSIGNED_SHORT,indices);
