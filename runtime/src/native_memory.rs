@@ -85,106 +85,7 @@ mod tests {
         images:BTreeMap<u32,(usize,Vec<u8>)>,
         provider_pointers:BTreeMap<u32,u32>,
     }
-    impl LiveMemory {
-        // Resize a live allocation without changing its address, within reserved pages.
-        pub(crate) fn register_provider_pointer(&mut self, provider:u32, address:u32)->Result<(),String>{
-            if !self.is_executable(address) || self.provider_pointers.contains_key(&provider){
-                return Err("invalid or duplicate native provider pointer".into());
-            }
-            self.provider_pointers.insert(provider,address);
-            Ok(())
-        }
-        pub(crate) fn is_executable(&self, address: u32) -> bool {
-            self.images.range(..=address).next_back().is_some_and(|(&base,(len,pages))|{
-                let offset=(address-base) as usize;
-                offset<*len && pages[offset/4096]&4!=0
-            })
-        }
-        pub(crate) fn resize_in_place(&mut self, address: u32, size: u32) -> bool {
-            let Some((capacity, old_size)) = self.regions.get_mut(&address) else {
-                return false;
-            };
-            if size == 0 || size as usize > *capacity || address.checked_add(size).is_none() {
-                return false;
-            }
-            if size > *old_size {
-                // Previously truncated bytes must not become visible again.
-                unsafe {
-                    std::ptr::write_bytes((address + *old_size) as *mut u8, 0, (size - *old_size) as usize);
-                }
-            }
-            *old_size = size;
-            true
-        }
-        pub(crate) fn map_thunks(&mut self,code:&[u8])->Result<u32,String>{
-            if code.is_empty() || code.len()>1024*1024{return Err("invalid thunk arena size".into());}
-            let len=(code.len()+4095)&!4095;
-            let p=unsafe{mmap(std::ptr::null_mut(),len,3,0x22,-1,0)};
-            if p as usize==usize::MAX{return Err("thunk mmap failed".into());}
-            let base=p as u32;
-            if base==0 || base.checked_add(len as u32).is_none(){
-                unsafe{munmap(p,len);}return Err("thunk address overflow".into());
-            }
-            unsafe{std::ptr::write_bytes(p.cast::<u8>(),0xcc,len);
-                std::ptr::copy_nonoverlapping(code.as_ptr(),p.cast::<u8>(),code.len());}
-            if unsafe{mprotect(p,len,5)}!=0{
-                unsafe{munmap(p,len);}return Err("thunk protection failed".into());
-            }
-            self.images.insert(base,(len,vec![5;len/4096]));
-            Ok(base)
-        }
-        // Startup-only code fixup, before any guest thread executes.
-        pub(crate) fn install_sprite_offset_fix(&mut self)->Result<(),String>{
-            let site=0x004b9911u32;
-            let expected=[0xe8,0x2a,0xcf,0xfe,0xff];
-            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("sprite image missing")?;
-            let off=(site-base) as usize;
-            if off+5>*len || off%4096>4091 || pages[off/4096]!=5 ||
-                unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
-                return Err("sprite call signature mismatch".into());
-            }
-            // MOV preserves flags and registers. Tail transfer preserves the
-            // original CALL return address and the callee's stack layout.
-            let code=[0xc7,0x85,0x44,0xa9,0,0,0,0,0,0,
-                      0xc7,0x85,0x48,0xa9,0,0,0,0,0,0,
-                      0x68,0x40,0x68,0x4a,0,0xc3];
-            let thunk=self.map_thunks(&code)?;
-            let mut patch=[0xe8,0,0,0,0];
-            patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
-            let page=(site & !4095) as *mut c_void;
-            if unsafe{mprotect(page,4096,3)}!=0{return Err("sprite code protection change failed".into());}
-            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
-            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
-            Ok(())
-        }
-        // Startup-only interception of the verified named-image loader CALL.
-        // The supplied guest thunk must implement the original fastcall ABI.
-        #[allow(dead_code)]
-        pub(crate) fn install_hud_loader_thunk(&mut self, code: &[u8])->Result<(),String>{
-            let site=0x0046d904u32;
-            let expected=[0xe8,0x27,0x04,0x00,0x00];
-            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("HUD loader image missing")?;
-            let off=(site-base) as usize;
-            if off+5>*len || off%4096>4091 || pages[off/4096]!=5 ||
-                unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
-                return Err("HUD loader call signature mismatch".into());
-            }
-            let thunk=self.map_thunks(code)?;
-            let mut patch=[0xe8,0,0,0,0];
-            patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
-            let page=(site & !4095) as *mut c_void;
-            if unsafe{mprotect(page,4096,3)}!=0{return Err("HUD loader protection change failed".into());}
-            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
-            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
-            Ok(())
-        }
-        // Guest-only fastcall wrapper: original loader, exact lowercase asset names,
-        // owned packed 8/16-bit pixels, nearest-neighbor rows, guest CRT malloc/free.
-        // EBP locals retain original pointer, dimensions, format and replacement.
-        // The original image is returned unchanged on unsupported layout or OOM.
-        #[allow(dead_code)]
-        pub(crate) fn install_hud_background_resize(&mut self)->Result<(),String>{
-            core::arch::global_asm!(r#"
+core::arch::global_asm!(r#"
     .pushsection .text.recoil_hud_resize,"ax",@progbits
     .global recoil_hud_resize_start
     .global recoil_hud_resize_end
@@ -323,6 +224,106 @@ recoil_hud_resize_start:
 recoil_hud_resize_end:
     .popsection
 "#);
+    impl LiveMemory {
+        // Resize a live allocation without changing its address, within reserved pages.
+        pub(crate) fn register_provider_pointer(&mut self, provider:u32, address:u32)->Result<(),String>{
+            if !self.is_executable(address) || self.provider_pointers.contains_key(&provider){
+                return Err("invalid or duplicate native provider pointer".into());
+            }
+            self.provider_pointers.insert(provider,address);
+            Ok(())
+        }
+        pub(crate) fn is_executable(&self, address: u32) -> bool {
+            self.images.range(..=address).next_back().is_some_and(|(&base,(len,pages))|{
+                let offset=(address-base) as usize;
+                offset<*len && pages[offset/4096]&4!=0
+            })
+        }
+        pub(crate) fn resize_in_place(&mut self, address: u32, size: u32) -> bool {
+            let Some((capacity, old_size)) = self.regions.get_mut(&address) else {
+                return false;
+            };
+            if size == 0 || size as usize > *capacity || address.checked_add(size).is_none() {
+                return false;
+            }
+            if size > *old_size {
+                // Previously truncated bytes must not become visible again.
+                unsafe {
+                    std::ptr::write_bytes((address + *old_size) as *mut u8, 0, (size - *old_size) as usize);
+                }
+            }
+            *old_size = size;
+            true
+        }
+        pub(crate) fn map_thunks(&mut self,code:&[u8])->Result<u32,String>{
+            if code.is_empty() || code.len()>1024*1024{return Err("invalid thunk arena size".into());}
+            let len=(code.len()+4095)&!4095;
+            let p=unsafe{mmap(std::ptr::null_mut(),len,3,0x22,-1,0)};
+            if p as usize==usize::MAX{return Err("thunk mmap failed".into());}
+            let base=p as u32;
+            if base==0 || base.checked_add(len as u32).is_none(){
+                unsafe{munmap(p,len);}return Err("thunk address overflow".into());
+            }
+            unsafe{std::ptr::write_bytes(p.cast::<u8>(),0xcc,len);
+                std::ptr::copy_nonoverlapping(code.as_ptr(),p.cast::<u8>(),code.len());}
+            if unsafe{mprotect(p,len,5)}!=0{
+                unsafe{munmap(p,len);}return Err("thunk protection failed".into());
+            }
+            self.images.insert(base,(len,vec![5;len/4096]));
+            Ok(base)
+        }
+        // Startup-only code fixup, before any guest thread executes.
+        pub(crate) fn install_sprite_offset_fix(&mut self)->Result<(),String>{
+            let site=0x004b9911u32;
+            let expected=[0xe8,0x2a,0xcf,0xfe,0xff];
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("sprite image missing")?;
+            let off=(site-base) as usize;
+            if off+5>*len || off%4096>4091 || pages[off/4096]!=5 ||
+                unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
+                return Err("sprite call signature mismatch".into());
+            }
+            // MOV preserves flags and registers. Tail transfer preserves the
+            // original CALL return address and the callee's stack layout.
+            let code=[0xc7,0x85,0x44,0xa9,0,0,0,0,0,0,
+                      0xc7,0x85,0x48,0xa9,0,0,0,0,0,0,
+                      0x68,0x40,0x68,0x4a,0,0xc3];
+            let thunk=self.map_thunks(&code)?;
+            let mut patch=[0xe8,0,0,0,0];
+            patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+            let page=(site & !4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("sprite code protection change failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
+        // Startup-only interception of the verified named-image loader CALL.
+        // The supplied guest thunk must implement the original fastcall ABI.
+        #[allow(dead_code)]
+        pub(crate) fn install_hud_loader_thunk(&mut self, code: &[u8])->Result<(),String>{
+            let site=0x0046d904u32;
+            let expected=[0xe8,0x27,0x04,0x00,0x00];
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("HUD loader image missing")?;
+            let off=(site-base) as usize;
+            if off+5>*len || off%4096>4091 || pages[off/4096]!=5 ||
+                unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
+                return Err("HUD loader call signature mismatch".into());
+            }
+            let thunk=self.map_thunks(code)?;
+            let mut patch=[0xe8,0,0,0,0];
+            patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+            let page=(site & !4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("HUD loader protection change failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
+        // Guest-only fastcall wrapper: original loader, exact lowercase asset names,
+        // owned packed 8/16-bit pixels, nearest-neighbor rows, guest CRT malloc/free.
+        // EBP locals retain original pointer, dimensions, format and replacement.
+        // The original image is returned unchanged on unsupported layout or OOM.
+        #[allow(dead_code)]
+        pub(crate) fn install_hud_background_resize(&mut self)->Result<(),String>{
+
             unsafe extern "C" {
                 static recoil_hud_resize_start: u8;
                 static recoil_hud_resize_end: u8;
