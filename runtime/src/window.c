@@ -14,7 +14,7 @@ void recoil_window_close(void) {
     texture = NULL;
     renderer = NULL;
     window = NULL;
-    SDL_Quit();
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 
 int recoil_window_open(int fullscreen) {
@@ -125,4 +125,35 @@ int recoil_window_poll(int out[5]) {
         }
     }
     return 0;
+}
+
+/* Queue-only audio: SDL copies PCM and its callback never enters guest/Rust code. */
+Uint32 recoil_audio_open(void) {
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
+        SDL_Log("Recoil audio init failed: %s", SDL_GetError());
+        return 0;
+    }
+    SDL_AudioSpec want;
+    SDL_zero(want);
+    want.freq = 48000;
+    want.format = AUDIO_S16SYS;
+    want.channels = 2;
+    want.samples = 512;
+    SDL_AudioDeviceID device = SDL_OpenAudioDevice(NULL, 0, &want, NULL, 0);
+    if (!device) {
+        SDL_Log("Recoil audio device failed: %s", SDL_GetError());
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        return 0;
+    }
+    SDL_PauseAudioDevice(device, 0);
+    SDL_Log("Recoil PCM output opened (48 kHz stereo)");
+    return device;
+}
+void recoil_audio_close(Uint32 device) {
+    SDL_CloseAudioDevice(device);
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
+}
+Uint32 recoil_audio_queued(Uint32 device) { return SDL_GetQueuedAudioSize(device); }
+int recoil_audio_queue(Uint32 device, const Sint16 *samples, Uint32 bytes) {
+    return SDL_QueueAudio(device, samples, bytes);
 }

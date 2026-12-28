@@ -877,6 +877,8 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::WinmmMciSendCommandA
             | crate::dispatch::InternalProvider::WinmmMciGetErrorStringA
             | crate::dispatch::InternalProvider::DsoundCreate
+            | crate::dispatch::InternalProvider::DsoundMethod(_)
+            | crate::dispatch::InternalProvider::DsoundBufferMethod(_)
             | crate::dispatch::InternalProvider::UserCreateWindowExA
             | crate::dispatch::InternalProvider::UserDefWindowProcA
             | crate::dispatch::InternalProvider::UserCallWindowProcA
@@ -993,6 +995,11 @@ impl NativeDispatch {
         let mut providers=Vec::new();
         for (count,address) in families{
             providers.extend((0..count).map(address));
+        }
+        // Older synthetic fixtures may omit the audio registry entirely.
+        if self.registry.resolve_by_target(GuestFunctionAddress(dsound_method_provider_address(0))).is_ok(){
+            providers.extend((0..DSOUND_METHOD_COUNT).map(dsound_method_provider_address));
+            providers.extend((0..DSBUFFER_METHOD_COUNT).map(dsbuffer_method_provider_address));
         }
         #[cfg(feature="d3d2-prototype")]
         for kind in [crate::d3d2::ObjectKind::Direct3D,crate::d3d2::ObjectKind::Device,
@@ -1635,15 +1642,7 @@ impl NativeDispatch {
                 self.memory.write_bytes(output,&ticks.to_le_bytes())?;
                 Ok(ProviderReturn::U32(1))
             }
-        }else if r.implementation==crate::dispatch::InternalProvider::DsoundCreate{
-            // Explicitly unavailable until native COM/audio objects are implemented.
-            let output=frame.arguments[1];
-            if output==0{Ok(ProviderReturn::U32(0x80004003))}
-            else{
-                self.memory.write_u32(output,0)?;
-                Ok(ProviderReturn::U32(0x80004005))
-            }
-        }else if r.implementation==crate::dispatch::InternalProvider::KernelVirtualAlloc && frame.arguments[3]!=4{
+         }else if r.implementation==crate::dispatch::InternalProvider::KernelVirtualAlloc && frame.arguments[3]!=4{
             self.crt.last_error=87;
             Ok(ProviderReturn::U32(0))
         }else{
@@ -3233,8 +3232,19 @@ fn native_memory_com_vtables_are_executable_and_dispatch(){
     let mut registry=GuestCallRegistry::new();
     register_bootstrap_ddraw(&mut registry).unwrap();
     register_bootstrap_user32(&mut registry).unwrap();
+    register_bootstrap_dsound(&mut registry).unwrap();
     let mut d=NativeDispatch::new(registry);
     d.prepare_com_thunks().unwrap();
+    let audio_table=d.memory.allocate((DSOUND_METHOD_COUNT+DSBUFFER_METHOD_COUNT) as u32*4).unwrap();
+    for (slot,provider) in (0..DSOUND_METHOD_COUNT).map(dsound_method_provider_address)
+        .chain((0..DSBUFFER_METHOD_COUNT).map(dsbuffer_method_provider_address)).enumerate(){
+        let address=audio_table+slot as u32*4;
+        d.memory.write_provider_pointer(address,provider).unwrap();
+        let thunk=d.memory.read_u32(address).unwrap();
+        assert_ne!(thunk,provider);
+        assert!(d.memory.is_executable(thunk));
+    }
+
     d.bind(1,ImportIdentity::new("ddraw.dll",ImportSymbol::Name("DirectDrawCreate".into())),bridge_address()).unwrap();
     d.bind(2,ImportIdentity::new("dinput.dll",ImportSymbol::Name("DirectInputCreateA".into())),bridge_address()).unwrap();
     let out=d.memory.allocate(4).unwrap();

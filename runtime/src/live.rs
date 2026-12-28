@@ -333,6 +333,7 @@ impl Window {
     }
 
     pub fn pump(&mut self, crt: &mut CrtState) -> Result<bool, String> {
+        crt.audio.pump();
         if crt.message_queue.is_empty() {
             let now = Instant::now();
             let live = crt.live.as_mut().unwrap();

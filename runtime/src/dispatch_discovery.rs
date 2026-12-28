@@ -10,6 +10,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::compat::ImportSymbol;
+#[path = "audio.rs"]
+mod audio;
+pub use audio::{dsound_method_provider_address,dsbuffer_method_provider_address,DSOUND_METHOD_COUNT,DSBUFFER_METHOD_COUNT};
 
 const MMSYSERR_BADDEVICEID: u32 = 2;
 const MCIERR_INVALID_DEVICE_ID: u32 = 257;
@@ -240,6 +243,8 @@ pub enum InternalProvider {
     DinputInterfaceMethod(u8),
     DinputDeviceMethod(u8),
     DsoundCreate,
+    DsoundMethod(u8),
+    DsoundBufferMethod(u8),
     WinmmTimeGetTime,
     WinmmAuxGetDevCapsA,
     WinmmAuxGetNumDevs,
@@ -640,6 +645,7 @@ pub struct VirtualRegion {
 }
 
 pub struct CrtState {
+    pub audio: audio::AudioState,
     #[cfg(feature = "d3d2-prototype")]
     pub d3d2: Option<crate::d3d2::GuestAdapter>,
     /// Main-thread COM apartment initialization reference count.
@@ -803,6 +809,7 @@ pub struct ResourceHandle {
 impl Default for CrtState {
     fn default() -> Self {
         Self {
+            audio: audio::AudioState::default(),
             #[cfg(feature = "d3d2-prototype")]
             d3d2: None,
             com_init_count: 0,
@@ -11953,7 +11960,15 @@ impl GuestCallRegistry {
                     .map_err(DispatchError::GuestIo)?;
                 Ok(ProviderReturn::Void)
             }
-            InternalProvider::DsoundCreate => Ok(ProviderReturn::U32(0x8000_4005)),
+            InternalProvider::DsoundCreate => {
+                #[cfg(feature="interactive")]
+                let enabled=crt.live.is_some() && std::env::var_os("RECOIL_AUDIO").is_some();
+                #[cfg(not(feature="interactive"))]
+                let enabled=false;
+                audio::result(crt.audio.create(io,&frame.arguments,enabled))
+            }
+            InternalProvider::DsoundMethod(index) => audio::result(crt.audio.device(io,index,&frame.arguments)),
+            InternalProvider::DsoundBufferMethod(index) => audio::result(crt.audio.buffer(io,index,&frame.arguments)),
             InternalProvider::WinmmTimeGetTime | InternalProvider::KernelGetTickCount => Ok(
                 ProviderReturn::U32(crt.time_origin.elapsed().as_millis() as u32),
             ),
@@ -13854,14 +13869,24 @@ pub fn register_bootstrap_msvfw32(registry: &mut GuestCallRegistry) -> Result<()
 }
 
 pub fn register_bootstrap_dsound(registry: &mut GuestCallRegistry) -> Result<(), String> {
-    registry.register_internal(
-        ImportIdentity::new("DSOUND.dll", ImportSymbol::Ordinal(1)),
-        ProviderRegistration {
-            address: GuestFunctionAddress(0x7ffe_0800),
-            convention: CallingConvention::Stdcall { argument_count: 3 },
-            implementation: InternalProvider::DsoundCreate,
-        },
-    )
+    for (symbol,address) in [(ImportSymbol::Ordinal(1),0x7ffe_0800),
+        (ImportSymbol::Name("DirectSoundCreate".into()),0x7ffe_0804)]{
+        registry.register_internal(ImportIdentity::new("DSOUND.dll",symbol),ProviderRegistration{
+            address:GuestFunctionAddress(address),convention:CallingConvention::Stdcall{argument_count:3},
+            implementation:InternalProvider::DsoundCreate,
+        })?;
+    }
+    for (index,&count) in audio::DSOUND_ARGS.iter().enumerate(){
+        registry.register_internal(ImportIdentity::new("DSOUND.dll",ImportSymbol::Name(format!("__com_IDirectSound_{index}"))),
+            ProviderRegistration{address:GuestFunctionAddress(dsound_method_provider_address(index)),
+                convention:CallingConvention::Stdcall{argument_count:count},implementation:InternalProvider::DsoundMethod(index as u8)})?;
+    }
+    for (index,&count) in audio::DSBUFFER_ARGS.iter().enumerate(){
+        registry.register_internal(ImportIdentity::new("DSOUND.dll",ImportSymbol::Name(format!("__com_IDirectSoundBuffer_{index}"))),
+            ProviderRegistration{address:GuestFunctionAddress(dsbuffer_method_provider_address(index)),
+                convention:CallingConvention::Stdcall{argument_count:count},implementation:InternalProvider::DsoundBufferMethod(index as u8)})?;
+    }
+    Ok(())
 }
 
 /// Minimal OLE32 apartment lifecycle plus an explicit fail-closed
