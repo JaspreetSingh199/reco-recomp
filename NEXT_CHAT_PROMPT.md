@@ -3662,3 +3662,6 @@ Opt-in `RECOIL_SPRITE_OFFSET_FIX=1` installs a startup-only in-memory hook at ve
 
 ### Native hardware profiling
 RECOIL_HW_PROFILE=1 now lazily activates on GPU scene completion and samples scene-followed-by-primary-flip intervals after 12 warmup flips (default 120, configurable 12–120). This measures hardware frame throughput, not interpreter updates or SDL refreshes; guest timing unavailable (NaN), window timings not wired. May include 3D loading scenes; benchmark uninterrupted gameplay. No renderer changes. Local compilation/tests pending. Disable capture and verbose traces when benchmarking.
+
+
+Native profiling follow-up: HW_NATIVE_TIMING reports actual cooperative scheduler idle sleeps, inclusive synchronous provider dispatch and window pump, pixel conversion and SDL presentation. Inclusive phases overlap existing GPU timings; do not sum them. Guest execution remains residual, not directly measured; worker execution and requested wait durations not separately attributed. No behavior changes. Local build/test pending.

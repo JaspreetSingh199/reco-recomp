@@ -774,6 +774,8 @@ impl Window {
                 if let Err(e) = std::fs::write(path, ppm) { eprintln!("WINDOW_CAPTURE failed: {e}"); }
             }
         }
+        #[cfg(feature="d3d2-gpu-test")]
+        let _timing=crate::hw_profile::NativeTimer::new(crate::hw_profile::Phase::Present);
         if unsafe {
             recoil_window_present(
                 pixels.as_ptr().cast(),

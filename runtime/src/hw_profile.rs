@@ -2,6 +2,7 @@
 use std::cell::RefCell;
 use std::time::Instant;
 
+#[derive(Clone, Copy)]
 #[repr(usize)]
 pub enum Phase {
     Guest,
@@ -15,8 +16,11 @@ pub enum Phase {
     Flip,
     Convert,
     Present,
+    NativeIdle,
+    NativeProvider,
+    NativePump,
 }
-const N: usize = Phase::Present as usize + 1;
+const N: usize = Phase::NativePump as usize + 1;
 const WARMUP: usize = 12;
 const FRAMES: usize = 12;
 
@@ -217,6 +221,9 @@ pub fn finish_slice() {
         eprintln!("HW_PROFILE frames={frames} scenes={} fps={:.3} frame_ms={:.2} guest_ms={guest:.2} submit_ms={:.2} target_ms={:.2} upload_ms={:.2} draw_ms={:.2} readback_ms={:.2} transfer_ms={:.2} blit_ms={blit:.2} flip_ms={:.2} convert_ms={:.2} present_ms={:.2}",
             p.scenes - start_scene, frames as f64 / elapsed, elapsed * 1000.0 / frames as f64,
             ms[1], ms[2], ms[3], ms[4], ms[5], ms[6], ms[8], ms[9], ms[10]);
+        if p.native_mode {
+            eprintln!("HW_NATIVE_TIMING idle_ms={:.2} provider_inclusive_ms={:.2} pump_inclusive_ms={:.2} convert_ms={:.2} present_ms={:.2}", ms[Phase::NativeIdle as usize], ms[Phase::NativeProvider as usize], ms[Phase::NativePump as usize], ms[Phase::Convert as usize], ms[Phase::Present as usize]);
+        }
         if !p.update_ms.is_empty() {
             let elapsed_ms = p.update_ms.iter().sum::<f64>();
             let updates = p.update_ms.len();
@@ -251,4 +258,16 @@ mod native_tests {
         for _ in 1..WARMUP { scene(); finish_flip(true); }
         PROFILE.with_borrow_mut(|p| { assert!(p.start.is_some()); *p=Profile::default(); });
     }
+}
+
+// Native timings are inclusive; do not sum nested provider/pump phases.
+pub struct NativeTimer { phase: Phase, started: Option<Instant> }
+impl NativeTimer {
+    pub fn new(phase: Phase) -> Self { Self { phase, started: start() } }
+}
+impl Drop for NativeTimer {
+    fn drop(&mut self) { if let Some(t)=self.started { add_phase(&self.phase,t.elapsed().as_nanos() as u64); } }
+}
+fn add_phase(phase: &Phase, ns:u64) {
+    PROFILE.with_borrow_mut(|p| { if p.start.is_some() { p.time[*phase as usize]+=ns; } });
 }

@@ -578,6 +578,8 @@ impl NativeDispatch {
         let Some(surface)=crt.ddraw.surfaces.get(&crt.ddraw.primary) else{return Ok(None);};
         if surface.lost || surface.locked || surface.dc_count!=0{return Ok(None);}
         let palette=crt.ddraw.palettes.get(&surface.palette);
+        #[cfg(feature="d3d2-gpu-test")]
+        let _timing=crate::hw_profile::NativeTimer::new(crate::hw_profile::Phase::Convert);
         let pixels=crate::dispatch::ddraw_surface_to_bgra(memory,surface,palette).map_err(|e|format!("native frame conversion: {e:?}"))?;
         Ok(Some((surface.width,surface.height,pixels)))
     }
@@ -588,6 +590,8 @@ impl NativeDispatch {
         let now=std::time::Instant::now();
         if now<*next{return Ok(true);}
         *next=now+std::time::Duration::from_millis(2);
+        #[cfg(feature="d3d2-gpu-test")]
+        let _timing=crate::hw_profile::NativeTimer::new(crate::hw_profile::Phase::NativePump);
         if !window.pump(crt)?{return Ok(false);}
         if window.frame_due(){
             // A fresh primary copy after the queued load is the presentation
@@ -2550,6 +2554,8 @@ mod bridge {
             if !(condition.timer() || pending || (host_events && matches!(condition,NativeWait::Message))){
                 return Err("native scheduler deadlock: no runnable worker or pending timer/event source".into());
             }
+            #[cfg(feature="d3d2-gpu-test")]
+            let _idle=crate::hw_profile::NativeTimer::new(crate::hw_profile::Phase::NativeIdle);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
@@ -2567,6 +2573,8 @@ mod bridge {
                     for (i,chunk) in bytes.chunks_exact(4).enumerate(){words[i]=u32::from_le_bytes(chunk.try_into().unwrap());}
                     Some(words)
                 }else{None};
+                #[cfg(feature="d3d2-gpu-test")]
+                let _provider=crate::hw_profile::NativeTimer::new(crate::hw_profile::Phase::NativeProvider);
                 d.invoke_boundary_captured(id,frame,ecx,saved)
             };
             active.set(p);
