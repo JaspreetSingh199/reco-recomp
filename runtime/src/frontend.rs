@@ -127,6 +127,33 @@ pub(crate) fn nonuniform_frame(pixels:&[u8])->bool {
     chunks.any(|p|p[..3]!=first[..3])
 }
 
+// BGRA primary surface: only near-uniform green clears qualify, not terrain.
+pub(crate) fn green_loading_frame(pixels:&[u8])->bool {
+    let count=pixels.len()/4;
+    if count==0{return false;}
+    let mut samples=0usize;
+    let mut green=0usize;
+    let first=&pixels[..3];
+    for p in pixels.chunks_exact(4).step_by((count/2048).max(1)){
+        samples+=1;
+        if p[1]>=64 && p[1].saturating_sub(p[0])>=32 &&
+            p[1].saturating_sub(p[2])>=32 &&
+            (0..3).all(|i|p[i].abs_diff(first[i])<=8){green+=1;}
+    }
+    green*100>=samples*99
+}
+
+#[cfg(test)]
+#[test]
+fn green_loading_frame_rejects_scene_and_black(){
+    let green=[0,128,0,255].repeat(4096);
+    assert!(green_loading_frame(&green));
+    assert!(!green_loading_frame(&[0,0,0,255].repeat(4096)));
+    let mut scene=green;
+    for p in scene.chunks_exact_mut(4).take(512){p.copy_from_slice(&[80,90,100,255]);}
+    assert!(!green_loading_frame(&scene));
+}
+
 // Pinned retail manager: only the natural shell -> main -> optional selection
 // stack is eligible. A pending queue or an unknown screen is not permission.
 pub(crate) fn new_game_pop_count(active: u32, pending: u32, stack: &[u32]) -> Option<usize> {
