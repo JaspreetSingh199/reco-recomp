@@ -5372,38 +5372,59 @@ fn gdi_raster_system_line(pixels: &mut [u8], width: usize, clip: (i32,i32,i32,i3
 struct GdiTextLine {
     bytes: Vec<u8>,
     width: i32,
+    prefixes: Vec<usize>,
 }
 
 fn gdi_layout_text(raw: &[u8], flags: u32, available: i32,
     advance: impl Fn(u8) -> i32) -> Vec<GdiTextLine> {
     const DT_WORDBREAK: u32 = 0x10;
     const DT_SINGLELINE: u32 = 0x20;
+    const DT_NOPREFIX: u32 = 0x800;
+    const DT_HIDEPREFIX: u32 = 0x0010_0000;
     let measure = |bytes: &[u8]| bytes.iter().fold(0i32, |sum, &b|
         sum.saturating_add(advance(b).max(0)));
     let mut lines = Vec::new();
-    let mut emit = |bytes: &[u8]| lines.push(GdiTextLine {
-        bytes: bytes.to_vec(), width: measure(bytes),
-    });
     if raw.is_empty() { return lines; }
     // Treat CRLF as one break and lone CR/LF as breaks too.
     let mut normalized = Vec::with_capacity(raw.len());
+    let mut prefixes=Vec::new();
     let mut at = 0;
     while at < raw.len() {
-        let b = raw[at];
+        let mut b = raw[at];
         at += 1;
+        if b==b'&' && flags&DT_NOPREFIX==0 {
+            let Some(&next)=raw.get(at) else {break;};
+            if next==b'&' {at+=1;}
+            else if next==b'\r' || next==b'\n' {continue;}
+            else {
+                if flags&DT_HIDEPREFIX==0 {prefixes.push(normalized.len());}
+                b=next;
+                at+=1;
+            }
+        }
         if b == b'\r' && raw.get(at) == Some(&b'\n') { at += 1; }
         normalized.push(if b == b'\r' || b == b'\n' { b'\n' } else { b });
     }
     if flags & DT_SINGLELINE != 0 {
         for b in &mut normalized { if *b == b'\n' { *b = b' '; } }
-        emit(&normalized);
+    }
+    let mut emit=|start:usize,end:usize| {
+        let bytes=&normalized[start..end];
+        lines.push(GdiTextLine{bytes:bytes.to_vec(),width:measure(bytes),
+            prefixes:prefixes[prefixes.partition_point(|&i|i<start)..prefixes.partition_point(|&i|i<end)].iter().map(|&i|i-start).collect()});
+    };
+    if flags & DT_SINGLELINE != 0 {
+        emit(0,normalized.len());
         return lines;
     }
     let limit = available.max(0);
     let separator = |b: u8| b == b' ' || b == b'\t';
+    let mut offset=0;
     for paragraph in normalized.split(|&b| b == b'\n') {
+        let base=offset;
+        offset+=paragraph.len()+1;
         if flags & DT_WORDBREAK == 0 {
-            emit(paragraph);
+            emit(base,base+paragraph.len());
             continue;
         }
         // Keep a long word intact (CALCRECT can grow to its width); discard
@@ -5421,7 +5442,7 @@ fn gdi_layout_text(raw: &[u8], flags: u32, available: i32,
             if word_start == cursor { break; } // trailing whitespace
             let added = measure(&paragraph[gap..cursor]);
             if has_word && line_width.saturating_add(added) > limit {
-                emit(&paragraph[start..end]);
+                emit(base+start,base+end);
                 start = word_start;
                 line_width = measure(&paragraph[word_start..cursor]);
             } else {
@@ -5432,9 +5453,29 @@ fn gdi_layout_text(raw: &[u8], flags: u32, available: i32,
         }
         // Trailing separators must not inflate an otherwise fitting wrapped line.
         let tail_end = if has_word && line_width.saturating_add(measure(&paragraph[end..])) > limit { end } else { paragraph.len() };
-        emit(&paragraph[start..tail_end]);
+        emit(base+start,base+tail_end);
     }
     lines
+}
+
+// Draw the accelerator at the measured character cell, clipped exactly
+// like the text itself. Use the actual font advances rather than byte count.
+fn gdi_raster_prefixes(pixels:&mut [u8], width:usize, clip:(i32,i32,i32,i32),
+    x:i32, y:i32, line:&GdiTextLine, advance:impl Fn(u8)->i32, color:[u8;4]) {
+    if line.prefixes.is_empty() || y<clip.1 || y>=clip.3 || y<0 {return;}
+    let mut pen=x;
+    for (index,&byte) in line.bytes.iter().enumerate() {
+        let end=pen.saturating_add(advance(byte).max(0));
+        if line.prefixes.binary_search(&index).is_ok() {
+            for px in pen.max(clip.0).max(0)..end.min(clip.2) {
+                let at=(y as usize).checked_mul(width).and_then(|v|v.checked_add(px as usize)).and_then(|v|v.checked_mul(4));
+                if let Some(at)=at {
+                    if let Some(dst)=pixels.get_mut(at..at.saturating_add(4)){dst.copy_from_slice(&color);}
+                }
+            }
+        }
+        pen=end;
+    }
 }
 
 fn gdi_layout_height(lines: usize, cell_height: i32, external_leading: i32, flags: u32) -> i32 {
@@ -5619,6 +5660,9 @@ fn gdi_draw_text(
         if let Some(f) = system_font.as_ref() {
             gdi_raster_system_line(&mut pixels, target_width, (clip_left,clip_top,clip_right,clip_bottom),
                 line_x, y, line, f, text_color, opaque.then_some(background_color));
+            let underline=y.saturating_add(f.metrics.ascent.max(0).min((font_height-1).max(0)));
+            gdi_raster_prefixes(&mut pixels,target_width,(clip_left,clip_top,clip_right,clip_bottom),
+                line_x,underline,layout_line,|b|f.advance(b),text_color);
             continue;
         }
         let y0 = y.max(clip_top).max(0);
@@ -5679,6 +5723,9 @@ fn gdi_draw_text(
                 x = cell_right;
             }
         }
+        gdi_raster_prefixes(&mut pixels,target_width,(clip_left,clip_top,clip_right,clip_bottom),
+            line_x,y.saturating_add((font_height-1).max(0)),layout_line,
+            |b|gdi_character_width(b,nominal_width),text_color);
     }
 
     if let Some(pixel_address) = bitmap_pixels {
@@ -21580,6 +21627,44 @@ mod injected_command_tests {
         assert_eq!(gdi_layout_height(3, 10, 2, 0),30);
         assert_eq!(gdi_layout_height(3, 10, 2, 0x200),36);
         assert_eq!(gdi_layout_height(0, 10, 2, 0),0);
+    }
+
+    #[test]
+    fn draw_text_a_accelerators_measure_wrap_and_render_consistently() {
+        let lines=gdi_layout_text(b"&One && &Two",0x10,5,|_|1);
+        assert_eq!(lines.iter().map(|l|l.bytes.as_slice()).collect::<Vec<_>>(),vec![&b"One &"[..],&b"Two"[..]]);
+        assert_eq!(lines[0].prefixes,vec![0]);
+        assert_eq!(lines[1].prefixes,vec![0]);
+        let literal=gdi_layout_text(b"&A && B",0x800,100,|_|1);
+        assert_eq!(literal[0].bytes,b"&A && B");
+        assert!(literal[0].prefixes.is_empty());
+        let hidden=gdi_layout_text(b"&A && B",0x0010_0000,100,|_|1);
+        assert_eq!(hidden[0].bytes,b"A & B");
+        assert!(hidden[0].prefixes.is_empty());
+
+        let mut crt=CrtState::default();
+        let mut io=DdrawTestIo::new(0x4000);
+        let hdc=0x7400;
+        let bitmap=0x7410;
+        let pixels=0x1000;
+        crt.gdi_objects.insert(bitmap,GdiObject::Bitmap(GdiBitmap{width:32,height:20,bpp:32,pixels}));
+        crt.gdi_objects.insert(hdc,GdiObject::Dc(GdiDc{
+            bitmap,hwnd:0,is_window_dc:false,font:0,text_color:0x0000_ff00,
+            bk_color:0,bk_mode:1,
+        }));
+        let rect=(1,1,31,19);
+        assert_eq!(gdi_draw_text(&mut io,&crt,hdc,b"&A",rect,0x180,0x400).unwrap(),16);
+        assert_eq!(io.read_u32(0x188).unwrap(),9);
+        assert_eq!(gdi_draw_text(&mut io,&crt,hdc,b"&A",rect,0x180,0xc00).unwrap(),16);
+        assert_eq!(io.read_u32(0x188).unwrap(),17);
+        let initial=vec![0;32*20*4];
+        let point=pixels+(16*32+8)*4;
+        io.write_bytes(pixels,&initial).unwrap();
+        gdi_draw_text(&mut io,&crt,hdc,b"&A",rect,0x180,0).unwrap();
+        assert_eq!(io.read_bytes(point,4).unwrap(),[0,255,0,255]);
+        io.write_bytes(pixels,&initial).unwrap();
+        gdi_draw_text(&mut io,&crt,hdc,b"&A",rect,0x180,0x0010_0000).unwrap();
+        assert_eq!(io.read_bytes(point,4).unwrap(),[0,0,0,0]);
     }
 
     #[test]
