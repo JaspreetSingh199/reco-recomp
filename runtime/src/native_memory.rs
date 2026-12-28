@@ -1080,13 +1080,13 @@ impl NativeDispatch {
         if ptr==0{return Ok(None);}
         let raw=self.bounded_native_string(ptr)?;
         let normalized=crate::dispatch::full_guest_path(raw.as_bytes(),&self.guest_cwd);
-        let allowed=normalized.as_ref().is_some_and(|path|path.starts_with(b"C:\\"));
+        let allowed=normalized.as_ref().is_some_and(|path|path.starts_with(b"C:\\") || path.starts_with(b"D:\\"));
         if std::env::var_os("RECOIL_FILE_TRACE").is_some(){
             eprintln!("NATIVE_FILE_PATH input={raw:?} normalized={:?} allowed={allowed}",
                 normalized.as_ref().map(|path|String::from_utf8_lossy(path)));
         }
-        // Only the current installation namespace is authorized for host I/O.
-        // A syntactically valid drive or UNC path does not authorize access.
+        // C and D are the existing guest installation/media namespaces.
+        // Shared providers resolve actual files under configured storage roots.
         Ok(normalized.filter(|_|allowed))
     }
     fn native_directory(&mut self,name:&str,args:&[u32])->Result<u32,String>{
@@ -3336,6 +3336,9 @@ fn native_full_path_syntax_does_not_authorize_storage(){
     assert_eq!(d.memory.read_bytes(out,len as usize+1).unwrap(),b"Q:\\folder\\fixture.bin\0".to_vec());
     assert_eq!(d.memory.read_u32(part).unwrap(),out+10);
     assert!(d.native_path(path).unwrap().is_none());
+    d.memory.write_bytes(path,b"D:\\video\\intro_01.avi\0").unwrap();
+    assert_eq!(d.native_path(path).unwrap().unwrap(),b"D:\\video\\intro_01.avi".to_vec());
+    d.memory.write_bytes(path,b"Q:\\folder\\fixture.bin\0").unwrap();
     assert_eq!(d.native_directory("SetCurrentDirectoryA",&[path]).unwrap(),0);
     assert_eq!(d.crt.last_error,123);
     assert_eq!(d.native_directory("GetFullPathNameA",&[0,64,out,part]).unwrap(),0);
