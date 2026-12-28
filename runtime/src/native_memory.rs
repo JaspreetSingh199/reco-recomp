@@ -1324,9 +1324,12 @@ impl NativeDispatch {
         Ok(())
     }
     fn mirror_tls_from_teb(&mut self,teb:u32)->Result<(),String>{
-        for (i,slot) in self.crt.tls_slots.iter_mut().take(64).enumerate(){
+        let count=self.crt.tls_slots.len().min(64);
+        if count==0{return Ok(());}
+        let bytes=self.memory.read_bytes(teb+0xe10,count*4)?;
+        for (i,slot) in self.crt.tls_slots.iter_mut().take(count).enumerate(){
             if slot.is_some(){
-                let value=self.memory.read_u32(teb+0xe10+i as u32*4)?;
+                let value=u32::from_le_bytes(bytes[i*4..i*4+4].try_into().unwrap());
                 if self.crt.thread_id==1{*slot=Some(value);}
                 else{self.crt.thread_tls.insert((self.crt.thread_id,i),value);}
             }
@@ -1334,13 +1337,16 @@ impl NativeDispatch {
         Ok(())
     }
     fn mirror_tls_to_teb(&mut self,teb:u32)->Result<(),String>{
-        for (i,slot) in self.crt.tls_slots.iter().take(64).enumerate(){
+        let count=self.crt.tls_slots.len().min(64);
+        if count==0{return Ok(());}
+        let mut bytes=[0u8;256];
+        for (i,slot) in self.crt.tls_slots.iter().take(count).enumerate(){
             let value=if self.crt.thread_id==1{slot.unwrap_or(0)}
                 else if slot.is_some(){self.crt.thread_tls.get(&(self.crt.thread_id,i)).copied().unwrap_or(0)}
                 else{0};
-            self.memory.write_u32(teb+0xe10+i as u32*4,value)?;
+            bytes[i*4..i*4+4].copy_from_slice(&value.to_le_bytes());
         }
-        Ok(())
+        self.memory.write_bytes(teb+0xe10,&bytes[..count*4])
     }
     pub(crate) fn invoke(&mut self,id:u32,stack:u32,ecx:u32)->Result<u32,String>{
         match self.invoke_boundary(id,stack,ecx)?{

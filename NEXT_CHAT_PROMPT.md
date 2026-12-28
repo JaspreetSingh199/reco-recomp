@@ -3668,3 +3668,6 @@ Native profiling follow-up: HW_NATIVE_TIMING reports actual cooperative schedule
 
 
 Native provider hotspot profiling: HW_PROVIDER lists top 20 binding IDs by inclusive synchronous boundary time, API identity (including registered COM symbol), calls, per-frame cost, mean and max. Window pumping is included; deferred waits/callbacks are excluded. Final flip crossing measurement boundary may be omitted. Local compilation/test pending; benchmark with RECOIL_HW_PROFILE=1 and no verbose traces. No behavior changes.
+
+
+Native performance: profile measured 9.475 FPS, Device slots 29/23 cost 68.727/27.880 ms per frame inclusive. First optimization batches inline TEB TLS mirroring into one checked read and one checked write per boundary, retaining allocated-slot and per-thread semantics and last-error handling. No provider bypass or rendering changes. Assumes contiguous mapped inline TEB (existing native allocation). Benchmark and existing TLS regressions locally; improvement not yet measured.
