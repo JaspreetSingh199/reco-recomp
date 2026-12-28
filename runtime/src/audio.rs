@@ -301,7 +301,10 @@ impl AudioState{
         data[..second.len()].copy_from_slice(&second);
         self.buffers.get_mut(&p).unwrap().lock=None;Ok(OK)
     }
-    fn mix(&mut self,frames:usize)->Vec<i16>{
+
+    #[cfg(test)]
+    fn mix(&mut self,frames:usize)->Vec<i16>{self.mix_with_gain(frames,1.0)}
+    fn mix_with_gain(&mut self,frames:usize,host_gain:f32)->Vec<i16>{
         let mut mix=vec![0.0f32;frames*2];
         let data=&self.data;
         let master:BTreeMap<_,_>=self.buffers.values().filter(|b|b.flags&PRIMARY!=0).map(|b|(b.owner,b.volume)).collect();
@@ -333,7 +336,10 @@ impl AudioState{
                 if b.looping{b.cursor%=count as f64;}else{b.playing=false;b.cursor=0.0;}
             }
         }
-        mix.into_iter().map(|v|v.clamp(-32768.0,32767.0) as i16).collect()
+
+        // Apply the output gain to the floating-point bus before quantizing.
+        // Reducing a clipped i16 bus cannot undo the lost dynamic range.
+        mix.into_iter().map(|v|(v*host_gain).clamp(-32768.0,32767.0) as i16).collect()
     }
     #[cfg(feature="interactive")]
     pub(crate) fn set_host_volume(&mut self,percent:u32){self.host_gain=Some(percent.min(100) as f32/100.0);}
@@ -344,14 +350,13 @@ impl AudioState{
         // SDL owns copied samples, never the guest's memory or Rust state.
         for _ in 0..3{
             if unsafe{recoil_audio_queued(self.host)}>=2*bytes{break;}
-            let mut pcm=self.mix(CHUNK);
             let gain=*self.host_gain.get_or_insert_with(|| {
                 std::env::var("RECOIL_AUDIO_VOLUME").ok()
                     .and_then(|value| value.parse::<u32>().ok())
                     .filter(|&value| value <= 100)
                     .unwrap_or(100) as f32 / 100.0
             });
-            for sample in &mut pcm { *sample = (f32::from(*sample)*gain) as i16; }
+            let pcm=self.mix_with_gain(CHUNK,gain);
             if unsafe{recoil_audio_queue(self.host,pcm.as_ptr(),bytes)}<0{
                 eprintln!("DSOUND_OUTPUT queue failed; audio disabled");
                 unsafe{recoil_audio_close(self.host)};self.host=0;
@@ -426,6 +431,20 @@ mod tests{
         assert_eq!(a.device(&mut m,2,&[dev]).unwrap(),0);
         assert_eq!(a.buffer(&mut m,2,&[duplicate]).unwrap(),0);
         assert!(m.alloc.is_empty());
+    }
+    #[test]
+    fn directsound_host_gain_precedes_mix_saturation(){
+        let mut a=AudioState::default();
+        let f=Format{channels:1,rate:48000,bits:16};
+        let bytes=[30000i16.to_le_bytes(),(-30000i16).to_le_bytes()].concat();
+        a.data.insert(1,Data{bytes,refs:2});
+        for handle in [2,3] {
+            a.buffers.insert(handle,Buffer{refs:1,owner:0,flags:0,format:f,storage:1,frequency:48000,
+                volume:0,pan:0,cursor:0.0,playing:true,looping:true,lock:None});
+        }
+        assert_eq!(a.mix_with_gain(2,0.5),vec![30000,30000,-30000,-30000]);
+        assert_eq!(a.mix(2),vec![32767,32767,-32768,-32768]);
+        assert_eq!(a.mix_with_gain(2,0.0),vec![0,0,0,0]);
     }
     #[test]
     fn directsound_pcm_8bit_stereo_and_format_validation(){

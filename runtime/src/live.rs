@@ -283,6 +283,16 @@ fn text_width(item: &MenuItem) -> i32 {
     item.text.bytes().filter(|&byte| byte != b'&').count() as i32 * 8
 }
 
+// WM_TIMER is coalesced, not a queue of elapsed ticks. Maintain the
+// original interval phase when the message pump runs late, without a burst
+// of stale messages or cumulative drift from scheduling jitter.
+fn next_timer_deadline(due: Instant, interval: Duration, now: Instant) -> Instant {
+    if interval.is_zero() || due > now { return due; }
+    let remainder=now.duration_since(due).as_nanos()%interval.as_nanos();
+    let remainder=Duration::new((remainder/1_000_000_000) as u64,(remainder%1_000_000_000) as u32);
+    now+(interval-remainder)
+}
+
 // Independent deadlines for host refresh and guest frame completion.
 struct FramePacer {
     period: Option<Duration>,
@@ -423,9 +433,10 @@ impl Window {
             let now = Instant::now();
             let live = crt.live.as_mut().unwrap();
             if let Some((&(hwnd, id), (due, interval))) =
-                live.timers.iter_mut().find(|(_, (due, _))| *due <= now)
+                live.timers.iter_mut().filter(|(_, (due, _))| *due <= now)
+                    .min_by_key(|(_, (due, _))| *due)
             {
-                *due = now + *interval;
+                *due = next_timer_deadline(*due, *interval, now);
                 crt.timer_message_count = crt.timer_message_count.wrapping_add(1);
                 dispatch::push_guest_message(crt, hwnd, 0x0113, id, 0);
             }
@@ -871,6 +882,18 @@ mod tests {
         crt.window_enabled.insert(hwnd,true);
         crt.window_menu.remove(&hwnd);
         assert_eq!(frontend_binding(&crt,hwnd,root),None);
+    }
+
+    #[test]
+    fn live_timer_coalesces_missed_ticks_without_deadline_drift() {
+        let start=Instant::now();
+        let period=Duration::from_millis(10);
+        let due=start+period;
+        assert_eq!(next_timer_deadline(due,period,start),due);
+        assert_eq!(next_timer_deadline(due,period,due),start+period*2);
+        assert_eq!(next_timer_deadline(due,period,start+Duration::from_millis(13)),start+period*2);
+        assert_eq!(next_timer_deadline(due,period,start+Duration::from_millis(99)),start+period*10);
+        assert_eq!(next_timer_deadline(due,period,start+Duration::from_secs(100)),start+Duration::from_secs(100)+period);
     }
 
     #[test]
