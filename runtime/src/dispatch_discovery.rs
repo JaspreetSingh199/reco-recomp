@@ -1398,6 +1398,86 @@ fn read_guest_string_raw(io: &dyn GuestIo, address: u32) -> Result<String, Dispa
     Ok(String::from_utf8_lossy(&read_guest_c_string_bytes(io, address)?).into_owned())
 }
 
+fn format_message_inserts(
+    text: &[u8], flags: u32,
+    mut insert: impl FnMut(u32, &[u8]) -> Result<Vec<u8>, DispatchError>,
+) -> Result<Vec<u8>, DispatchError> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        if text[i] != b'%' || i + 1 == text.len() {
+            out.push(text[i]); i += 1; continue;
+        }
+        let start = i;
+        i += 1;
+        match text[i] {
+            b'%' => { out.push(b'%'); i += 1; }
+            b'n' => { out.extend_from_slice(b"\r\n"); i += 1; }
+            b'r' => { out.push(b'\r'); i += 1; }
+            b't' => { out.push(b'\t'); i += 1; }
+            b'0' => break,
+            b'1'..=b'9' => {
+                let mut index = u32::from(text[i] - b'0');
+                i += 1;
+                if i < text.len() && text[i].is_ascii_digit() {
+                    index = index * 10 + u32::from(text[i] - b'0'); i += 1;
+                }
+                let mut spec = &text[0..0];
+                if i < text.len() && text[i] == b'!' {
+                    let begin = i + 1;
+                    let Some(end) = text[begin..].iter().position(|&b| b == b'!') else {
+                        return Err(DispatchError::GuestIo("unterminated FormatMessage insert".into()));
+                    };
+                    spec = &text[begin..begin + end]; i = begin + end + 1;
+                }
+                if flags & 0x200 != 0 { out.extend_from_slice(&text[start..i]); }
+                else { out.extend(insert(index, spec)?); }
+            }
+            _ => { out.push(text[i]); i += 1; }
+        }
+    }
+    Ok(out)
+}
+
+fn format_message_number(value: u32, spec: &[u8]) -> Result<Vec<u8>, DispatchError> {
+    let Some((&kind, prefix)) = spec.split_last() else { return Ok(Vec::new()); };
+    let left = prefix.contains(&b'-');
+    let zero = prefix.first() == Some(&b'0') && !left;
+    let width = prefix.iter().filter(|b| b.is_ascii_digit()).fold(0usize, |n, b| (n * 10 + usize::from(*b - b'0')).min(1024));
+    let mut result = match kind {
+        b'd' | b'i' => (value as i32).to_string(),
+        b'u' => value.to_string(),
+        b'x' => format!("{value:x}"),
+        b'X' => format!("{value:X}"),
+        b'o' => format!("{value:o}"),
+        b'c' => return Ok(vec![value as u8]),
+        _ => return Err(DispatchError::GuestIo("unsupported FormatMessage insert format".into())),
+    };
+    if matches!(kind, b'd' | b'i') && value as i32 >= 0 {
+        if prefix.contains(&b'+') { result.insert(0, '+'); }
+        else if prefix.contains(&b' ') { result.insert(0, ' '); }
+    }
+    let pad = width.saturating_sub(result.len());
+    if left { result.push_str(&" ".repeat(pad)); }
+    else if zero && (result.starts_with('-') || result.starts_with('+') || result.starts_with(' ')) {
+        result.insert_str(1, &"0".repeat(pad));
+    } else { result.insert_str(0, &if zero { "0".repeat(pad) } else { " ".repeat(pad) }); }
+    Ok(result.into_bytes())
+}
+
+#[test]
+fn format_message_retail_insert_templates() {
+    let render = |text: &[u8]| format_message_inserts(text, 0x900, |index, spec| {
+        if spec.is_empty() { Ok(b"Shells".to_vec()) }
+        else { format_message_number(if index == 1 { 30 } else { 2 }, spec) }
+    }).unwrap();
+    assert_eq!(render(b"1 Round Of %1\r\n"), b"1 Round Of Shells\r\n");
+    assert_eq!(render(b"%1!d! Rounds Of %2\r\n"), b"30 Rounds Of Shells\r\n");
+    assert_eq!(render(b"MISSION %1!d!"), b"MISSION 30");
+    assert_eq!(render(b"%2!02d!%n%%%0ignored"), b"02\r\n%");
+    assert_eq!(format_message_inserts(b"%1!d!", 0x200, |_, _| panic!("ignored insert")).unwrap(), b"%1!d!");
+}
+
 fn read_guest_c_string_bytes(io: &dyn GuestIo, address: u32) -> Result<Vec<u8>, DispatchError> {
     let mut bytes = Vec::new();
     let mut cursor = address;
@@ -11132,60 +11212,30 @@ impl GuestCallRegistry {
                                     .read_bytes(cursor + 4, length - 4)
                                     .map_err(DispatchError::GuestIo)?;
                                 let text = if entry_flags & 1 != 0 {
-                                    let mut out = String::new();
-                                    for pair in text_bytes.chunks_exact(2) {
-                                        let unit = u16::from_le_bytes([pair[0], pair[1]]);
-                                        if unit == 0 {
-                                            break;
-                                        }
-                                        if unit <= 0x7f {
-                                            out.push(unit as u8 as char);
-                                        } else {
-                                            out.push('?');
-                                        }
-                                    }
-                                    out
+                                    text_bytes.chunks_exact(2)
+                                        .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                                        .take_while(|&u| u != 0)
+                                        .map(|u| if u <= 0x7f { u as u8 } else { b'?' })
+                                        .collect::<Vec<_>>()
                                 } else {
-                                    let text = String::from_utf8_lossy(&text_bytes).into_owned();
-                                    text.trim_end_matches('\0').to_owned()
+                                    text_bytes.into_iter().take_while(|&b| b != 0).collect()
                                 };
-                                let _ = entry_va;
-                                // Basic %1..%9 insert substitution from lpArguments.
-                                let mut formatted = String::new();
-                                let chars: Vec<char> = text.chars().collect();
-                                let mut pos = 0usize;
-                                while pos < chars.len() {
-                                    if chars[pos] == '%' && pos + 1 < chars.len() {
-                                        if chars[pos + 1] == '%' {
-                                            formatted.push('%');
-                                            pos += 2;
-                                            continue;
-                                        }
-                                        if let Some(digit) = chars[pos + 1].to_digit(10) {
-                                            if digit >= 1 && digit <= 9 && arguments != 0 {
-                                                let slot = arguments
-                                                    .checked_add((digit - 1) * 4)
-                                                    .ok_or_else(|| {
-                                                    DispatchError::GuestIo(
-                                                        "FormatMessage argument overflow".into(),
-                                                    )
-                                                })?;
-                                                let string_pointer = io_u32(io, slot)?;
-                                                if string_pointer != 0 {
-                                                    formatted.push_str(&read_guest_string_raw(
-                                                        io,
-                                                        string_pointer,
-                                                    )?);
-                                                }
-                                                pos += 2;
-                                                continue;
-                                            }
-                                        }
+                                let bytes = format_message_inserts(&text, flags, |index, spec| {
+                                    if arguments == 0 {
+                                        return Err(DispatchError::GuestIo("missing FormatMessage arguments".into()));
                                     }
-                                    formatted.push(chars[pos]);
-                                    pos += 1;
-                                }
-                                let bytes = formatted.as_bytes();
+                                    let base = if flags & 0x2000 != 0 { arguments } else { io_u32(io, arguments)? };
+                                    let slot = base.checked_add((index - 1) * 4)
+                                        .ok_or_else(|| DispatchError::GuestIo("FormatMessage argument overflow".into()))?;
+                                    let value = io_u32(io, slot)?;
+                                    if spec.is_empty() || spec == b"s" {
+                                        if value == 0 { Ok(b"(null)".to_vec()) }
+                                        else { read_guest_c_string_bytes(io, value) }
+                                    } else {
+                                        format_message_number(value, spec)
+                                    }
+                                })?;
+                                let bytes = bytes.as_slice();
                                 if flags & 0x100 != 0 {
                                     let allocated = io
                                         .allocate((bytes.len() + 1) as u32)
