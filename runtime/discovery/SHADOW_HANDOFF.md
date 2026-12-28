@@ -1,3 +1,20 @@
+# Native frontend replacement — first slice, 2026-12-28
+
+Active branch work/native-x86 only; rollback reference `64927f51b96824dd81d3b6e2b46931389a5d3270` (native-only launch); user-confirmed gameplay/FPS at `026ed71da0583b37cff7e0de53fd5f8a2e5acbc3`. See [native frontend evidence and validation](../docs/NATIVE_FRONTEND_REPLACEMENT.md) (repo-relative). Read consolidated knowledge at `78ba94308cefd283c46eb8eaeb819db61d326901` and the retail startup/menu documentation. The observed Start command 0x68 maps to 0x430740 and normal engine initialization; 0x9c55 replay after Start previously caused duplicate video init. Mission/screen/save/teardown candidates are not independent callable APIs.
+
+Implemented opt-in `--frontend`: Rust host lifecycle/navigation, new SDL pixel layout in place of the initial Win32 menu (only when attached live HWND and enabled Start leaf are observed), keyboard/mouse, session FPS/fullscreen settings and explicit Original Menu fallback. Start/Exit post existing real WM_COMMAND only after checking current live menu. No synthetic mission events, direct retail calls or forced guest state. Start is one-shot; guest-owned is not gameplay. Existing graphics/input/audio/scheduler/ownership paths unchanged; regular launch untouched. Original graphical campaign/difficulty/pause/save/load/mission-completion screens and internal mission state still retail-owned pending verified ABI and state transitions. This is a first replacement slice, not completion of the full menu rewrite.
+
+Regression tests added: host navigation/one-shot/stale menu/input/render tests; live binding checks and launcher mock option routing. No compilation or gameplay validation performed; run local:
+```fish
+git pull --ff-only origin work/native-x86
+sh runtime/tools/test_play_recoil_native.sh
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-prototype frontend_
+fish runtime/tools/play_recoil.fish --frontend
+```
+Observe actual start/mission progression, compare original launch, and verify keyboard/mouse and settings. The GDB transition observer documents the route toward a safe engine adapter; verify exact PE hash first. No Codex/CI, never main or shadow, no assets or ownership bypass. Prior audio/HUD/stability validation remains pending.
+
+---
+
 # Native-only launcher and text update — 2026-12-28
 
 Active branch: `work/native-x86` only. Base `4fd9035bcdd5842968b87655fb682d902289d4b7` (DirectSound PCM implementation, not yet validated). Native gameplay and 60 FPS pacing were user-confirmed at `026ed71da0583b37cff7e0de53fd5f8a2e5acbc3`. The interpreter/reference history remains on untouched `work/discovery-shadow` (knowledge checkpoint `78ba94308cefd283c46eb8eaeb819db61d326901`).

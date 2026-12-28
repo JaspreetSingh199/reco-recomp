@@ -19,6 +19,7 @@ for sub in play-native/i686-unknown-linux-gnu/release play-native-probe/i686-unk
 printf 'arg=%s\n' "$@"
 printf 'window=%s fullscreen=%s gpu=%s file_trace=%s runtime_fs=%s\n' "${RECOIL_NATIVE_WINDOW-}" "${RECOIL_FULLSCREEN-}" "${RECOIL_D3D2-}" "${RECOIL_FILE_TRACE-}" "${RECOIL_RUNTIME_FS-}"
 printf 'fps=%s audio=%s\n' "${RECOIL_FPS-}" "${RECOIL_AUDIO-}"
+printf 'frontend=%s\n' "${RECOIL_FRONTEND-}"
 printf 'threads=%s volume=%s size=%sx%s\n' "${RECOIL_NATIVE_COOPERATIVE_THREADS-}" "${RECOIL_AUDIO_VOLUME-}" "${RECOIL_WINDOW_WIDTH-}" "${RECOIL_WINDOW_HEIGHT-}"
 exit "${MOCK_EXIT:-0}"
 MOCK
@@ -33,6 +34,12 @@ run() {
 log() { cat "$tmp/$1/recoil-runtime/logs/"*; }
 run default
 log default | grep -Fx 'fps=60 audio=1'
+log default | grep -Fx 'frontend='
+run frontend --frontend
+log frontend | grep -Fx 'frontend=1'
+log frontend | grep -Fx 'arg=native-bind-live'
+log frontend | grep -Fx 'fps=60 audio=1'
+if run invalidfrontend --frontend --native-probe; then exit 1; fi
 log default | grep -Fx 'arg=native-bind-live'
 log default | grep -Fx 'arg=--probe-game'
 log default | grep -F 'window=1 fullscreen= gpu= file_trace=1'

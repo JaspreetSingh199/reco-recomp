@@ -1,4 +1,5 @@
 mod compat;
+mod frontend;
 #[cfg(feature = "d3d2-prototype")]
 mod d3d2;
 #[cfg(feature = "d3d2-gpu-test")]

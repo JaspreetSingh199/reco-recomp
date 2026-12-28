@@ -11,6 +11,7 @@ set -l binary
 function usage
     echo 'Usage: fish runtime/tools/play_recoil.fish [--windowed|--fullscreen] [--software|--hardware] [--fps N] [--audio|--no-audio] [--volume N] [--resolution WIDTHxHEIGHT]'
     echo '  Native x86 launches the original game directly (no interpreter).'
+    echo '  --frontend: experimental host-owned Start menu; original campaign flow remains'
     echo '  --native-probe: experimental i686 startup without a window; no SDL2 required'
     echo '  --fps N: cap native frame completion and window refresh (default 60; 0 uncapped)'
     echo '  --audio / --no-audio: DirectSound PCM output (default on)' 
@@ -38,6 +39,7 @@ end
 set -l fullscreen ''
 set -l hardware ''
 set -l native_probe ''
+set -l frontend ''
 set -l native_target i686-unknown-linux-gnu
 set -l audio 1
 set -l fps 60
@@ -104,6 +106,8 @@ while test (count $argv) -gt 0
             true
         case --native-probe
             set native_probe 1
+        case --frontend
+            set frontend 1
         case --fullscreen
             set fullscreen --fullscreen
         case --windowed
@@ -143,7 +147,7 @@ string match -rq '^[1-9][0-9]{2,3}x[1-9][0-9]{2,3}$' -- "$resolution"; or fail '
 set -l dimensions (string split x -- "$resolution")
 test "$dimensions[1]" -ge 320; and test "$dimensions[1]" -le 7680; and test "$dimensions[2]" -ge 240; and test "$dimensions[2]" -le 4320; or fail 'Window size must be 320x240 through 7680x4320.'
 if test -n "$native_probe"
-    test -z "$configure$show_settings$fullscreen$hardware"; or fail '--native-probe cannot be combined with settings, fullscreen or hardware.'
+    test -z "$configure$show_settings$fullscreen$hardware$frontend"; or fail '--native-probe cannot be combined with settings, fullscreen, hardware or frontend.'
     set audio 0
 end
 set -l display windowed
@@ -280,6 +284,9 @@ echo 'Launching Recoil (native x86).'
 set -l native_env RECOIL_NATIVE_COOPERATIVE_THREADS=1
 if test -z "$native_probe"
     set -a native_env RECOIL_NATIVE_WINDOW=1 RECOIL_WINDOW_WIDTH=$dimensions[1] RECOIL_WINDOW_HEIGHT=$dimensions[2]
+    if test -n "$frontend"
+        set -a native_env RECOIL_FRONTEND=1
+    end
     if test -n "$fullscreen"
         set -a native_env RECOIL_FULLSCREEN=1
     end

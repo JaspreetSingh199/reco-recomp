@@ -558,9 +558,9 @@ impl NativeDispatch {
         *next=now+std::time::Duration::from_millis(2);
         if !window.pump(crt)?{return Ok(false);}
         if window.frame_due(){
-            let frame=Self::primary_frame(crt,memory)?;
+            let frame=if window.frontend_visible(){None}else{Self::primary_frame(crt,memory)?};
             // Keep the previous displayed image during a guest surface lock.
-            if frame.is_some() || crt.ddraw.primary==0{window.present(crt,frame)?;}
+            if window.frontend_visible() || frame.is_some() || crt.ddraw.primary==0{window.present(crt,frame)?;}
         }
         Ok(true)
     }

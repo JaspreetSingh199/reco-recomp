@@ -1,4 +1,5 @@
 use crate::dispatch::{self, CrtState, MenuItem};
+use crate::frontend::{self, Binding, Effect, Frontend};
 use std::{
     collections::{BTreeMap, VecDeque},
     ffi::{c_char, c_int, c_void, CStr},
@@ -13,6 +14,7 @@ extern "C" {
     fn recoil_window_capture(capture: c_int);
     fn recoil_window_fullscreen() -> c_int;
     fn recoil_window_poll(event: *mut c_int) -> c_int;
+    fn recoil_window_frontend_coords(x: *mut c_int, y: *mut c_int) -> c_int;
 }
 
 fn window_error(action: &str) -> String {
@@ -286,9 +288,45 @@ impl FramePacer {
         true
     }
 }
+// Only the actual, enabled leaf in the attached guest menu may authorize a
+// command. The names/IDs come from the documented MYMENU/AFX message map.
+fn frontend_command(crt: &CrtState, root:u32, id:u32, name:&str)->bool {
+    let mut pending=vec![root];
+    let mut seen=std::collections::BTreeSet::new();
+    while let Some(handle)=pending.pop() {
+        if seen.len()>=64 {return false;}
+        if !seen.insert(handle) {continue;}
+        if let Some(menu)=crt.menus.get(&handle) {
+            for item in &menu.items {
+                if item.flags & 0x803 != 0 {continue;}
+                if let Some(child)=item.submenu {
+                    pending.push(child);
+                } else if item.id==id && item.text.replace('&',"").trim().eq_ignore_ascii_case(name) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn frontend_binding(crt:&CrtState, hwnd:u32, root:u32)->Option<Binding> {
+    if hwnd==0 || root==0 || crt.window_menu.get(&hwnd).copied()!=Some(root)
+        || !crt.window_proc.contains_key(&hwnd)
+        || !crt.window_visible.get(&hwnd).copied().unwrap_or(false)
+        || !crt.window_enabled.get(&hwnd).copied().unwrap_or(true) {return None;}
+    let start=frontend_command(crt,root,frontend::START,"Start");
+    let exit=frontend_command(crt,root,frontend::EXIT,"Exit");
+    // Do not take over an unrelated dialog or a menu lacking the verified Start.
+    start.then_some(Binding{hwnd,root,start,exit})
+}
+
 pub struct Window {
     refresh: FramePacer,
     guest_frames: FramePacer,
+    frontend_refresh: FramePacer,
+    frontend: Option<Frontend>,
+    frontend_drawn: bool,
     focused: bool,
     captured: bool,
     grabbed: bool,
@@ -314,6 +352,9 @@ impl Window {
         Ok(Self {
             refresh: FramePacer::new(fps),
             guest_frames: FramePacer::new(fps),
+            frontend_refresh: FramePacer::new(60),
+            frontend: std::env::var_os("RECOIL_FRONTEND").map(|_| Frontend::new(fps)),
+            frontend_drawn: false,
             focused: true,
             captured: false,
             grabbed: false,
@@ -359,7 +400,16 @@ impl Window {
                 self.grabbed = true;
             }
         }
-        self.capture(self.focused && self.grabbed && menu == 0);
+        if let Some(frontend)=self.frontend.as_mut() {
+            let was=frontend.visible();
+            frontend.observe(frontend_binding(crt,hwnd,menu));
+            if was!=frontend.visible() {
+                self.frontend_drawn=false;
+                crt.live.as_mut().unwrap().release(crt.time_origin.elapsed().as_millis() as u32);
+                eprintln!("FRONTEND visible={} hwnd={hwnd:08x} menu={menu:08x}",frontend.visible());
+            }
+        }
+        self.capture(self.focused && self.grabbed && menu == 0 && !self.frontend_visible());
         let mut event = [0; 5];
         loop {
             let kind = unsafe { recoil_window_poll(event.as_mut_ptr()) };
@@ -372,9 +422,27 @@ impl Window {
                     self.capture(false);
                     self.grabbed = false;
                     self.opened.clear();
+                    if let Some(frontend)=self.frontend.as_mut(){frontend.cancel_input();}
                     crt.live.as_mut().unwrap().release(time);
                 }
                 3 => self.focused = true,
+                4 if self.focused && self.frontend_visible() => {
+                    let [scan,down,repeat,_,_]=event;
+                    let effect=self.frontend.as_mut().unwrap().key(scan,down!=0,repeat!=0);
+                    self.frontend_effect(crt,hwnd,menu,effect);
+                }
+                5 | 6 if self.focused && self.frontend_visible() => {
+                    let [mut x,mut y,button,down,_]=event;
+                    if !self.frontend_drawn {continue;}
+                    if unsafe {recoil_window_frontend_coords(&mut x,&mut y)}==0 {x=-1;y=-1;}
+                    let front=self.frontend.as_mut().unwrap();
+                    if kind==5 {front.hover(x,y);}
+                    else if button==1 {
+                        let effect=front.click(x,y,down!=0);
+                        self.frontend_effect(crt,hwnd,menu,effect);
+                    }
+                }
+                7 if self.frontend_visible() => {}
                 4 if self.focused => {
                     let [scan, down, repeat, modifiers, _] = event;
                     if scan == 68 || scan == 40 && modifiers & 0x0300 != 0 {
@@ -444,6 +512,45 @@ impl Window {
         }
     }
 
+    fn frontend_effect(&mut self,crt:&mut CrtState,hwnd:u32,menu:u32,effect:Effect) {
+        match effect {
+            Effect::None=>{}
+            Effect::Command{hwnd:target,id}=>{
+                let valid=target==hwnd && frontend_binding(crt,hwnd,menu).is_some_and(|b|
+                    match id {frontend::START=>b.start,frontend::EXIT=>b.exit,_=>false});
+                if valid {
+                    // Same real WM_COMMAND delivery as the existing Win32 menu.
+                    // No direct call to a retail method or forced screen/mission.
+                    dispatch::push_guest_message(crt,target,0x0111,id,0);
+                    eprintln!("FRONTEND command hwnd={target:08x} id={id:04x}");
+                } else {
+                    eprintln!("FRONTEND command refused: stale or disabled menu");
+                }
+                self.frontend_drawn=false;
+                self.opened.clear();
+            }
+            Effect::SetFps(fps)=>{
+                self.refresh=FramePacer::new(fps);
+                self.guest_frames=FramePacer::new(fps);
+                eprintln!("FRONTEND session FPS={fps}");
+            }
+            Effect::Fullscreen=>{
+                if unsafe {recoil_window_fullscreen()}<0 {
+                    eprintln!("{}",window_error("Could not toggle fullscreen"));
+                }
+            }
+            Effect::Legacy=>{
+                self.frontend_drawn=false;
+                self.opened.clear();
+                eprintln!("FRONTEND legacy menu selected");
+            }
+        }
+    }
+
+    pub(crate) fn frontend_visible(&self)->bool {
+        self.frontend.as_ref().is_some_and(Frontend::visible)
+    }
+
     fn menu_click(&mut self, crt: &mut CrtState, hwnd: u32, x: i32, y: i32) {
         let rows = menu_rows(crt, self.menu, &self.opened, self.width as i32);
         let Some(row) = rows.iter().rev().find(|row| row.rect.contains(x, y)) else {
@@ -470,7 +577,8 @@ impl Window {
     }
 
     pub fn frame_due(&mut self) -> bool {
-        self.refresh.due(Instant::now())
+        if self.frontend_visible() {self.frontend_refresh.due(Instant::now())}
+        else {self.refresh.due(Instant::now())}
     }
 
     // Wait outside the provider borrow so workers and input can progress.
@@ -483,6 +591,16 @@ impl Window {
         crt: &CrtState,
         frame: Option<(u32, u32, Vec<u8>)>,
     ) -> Result<(), String> {
+        if self.frontend_visible() {
+            let pixels=self.frontend.as_ref().unwrap().render();
+            self.width=frontend::WIDTH;
+            self.height=frontend::HEIGHT;
+            if unsafe {recoil_window_present(pixels.as_ptr().cast(),self.width as i32,self.height as i32)}<0 {
+                return Err(window_error("Could not present native frontend"));
+            }
+            self.frontend_drawn=true;
+            return Ok(());
+        }
         let (width, height, mut pixels) =
             frame.unwrap_or_else(|| (640, 480, vec![0; 640 * 480 * 4]));
         self.width = width;
@@ -578,6 +696,36 @@ impl Drop for Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frontend_binding_checks_live_window_and_enabled_ancestors() {
+        use crate::dispatch::Menu;
+        let mut crt=CrtState::default();
+        let hwnd=10;
+        let root=20;
+        let popup=30;
+        crt.window_proc.insert(hwnd,0x401000);
+        crt.window_visible.insert(hwnd,true);
+        crt.window_menu.insert(hwnd,root);
+        crt.menus.insert(root,Menu{items:vec![MenuItem{id:u32::MAX,flags:0x10,submenu:Some(popup),text:"&Game".into()}]});
+        crt.menus.insert(popup,Menu{items:vec![
+            MenuItem{id:frontend::START,flags:0,submenu:None,text:"&Start".into()},
+            MenuItem{id:frontend::EXIT,flags:0,submenu:None,text:"E&xit".into()},
+        ]});
+        assert_eq!(frontend_binding(&crt,hwnd,root),Some(Binding{hwnd,root,start:true,exit:true}));
+        assert_eq!(frontend_binding(&crt,hwnd+1,root),None);
+        crt.menus.get_mut(&popup).unwrap().items[0].flags=1;
+        assert_eq!(frontend_binding(&crt,hwnd,root),None);
+        crt.menus.get_mut(&popup).unwrap().items[0].flags=0;
+        crt.menus.get_mut(&root).unwrap().items[0].flags|=2;
+        assert_eq!(frontend_binding(&crt,hwnd,root),None);
+        crt.menus.get_mut(&root).unwrap().items[0].flags=0x10;
+        crt.window_enabled.insert(hwnd,false);
+        assert_eq!(frontend_binding(&crt,hwnd,root),None);
+        crt.window_enabled.insert(hwnd,true);
+        crt.window_menu.remove(&hwnd);
+        assert_eq!(frontend_binding(&crt,hwnd,root),None);
+    }
 
     #[test]
     fn live_fps_pacer_caps_and_recovers_without_catchup() {

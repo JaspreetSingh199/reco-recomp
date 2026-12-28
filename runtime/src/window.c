@@ -133,6 +133,23 @@ int recoil_window_poll(int out[5]) {
     return 0;
 }
 
+/* SDL software renderer events already use the logical frame coordinates.
+ * The direct-surface backend needs the same aspect-fit conversion explicitly. */
+int recoil_window_frontend_coords(int *x, int *y) {
+    if (direct_surface) {
+        int width, height;
+        SDL_GetWindowSize(window, &width, &height);
+        int w=width,h=height;
+        if ((long long)w*480>(long long)h*640) w=h*640/480;
+        else h=w*480/640;
+        int ox=(width-w)/2,oy=(height-h)/2;
+        if (w<=0 || h<=0 || *x<ox || *y<oy || *x>=ox+w || *y>=oy+h) return 0;
+        *x=(int)((long long)(*x-ox)*640/w);
+        *y=(int)((long long)(*y-oy)*480/h);
+    }
+    return *x>=0 && *x<640 && *y>=0 && *y<480;
+}
+
 /* Queue-only audio: SDL copies PCM and its callback never enters guest/Rust code. */
 Uint32 recoil_audio_open(void) {
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
