@@ -12496,8 +12496,26 @@ impl GuestCallRegistry {
                     return Ok(ProviderReturn::U32(u32::MAX));
                 }
                 let path = read_guest_string_raw(io, path_pointer)?;
-                match open_create_file(&path, desired, disposition, crt.asset_root.as_deref())? {
+                // The retail CRT uses CREATE_NEW with DELETE access for tmpfile().
+                // Keep temporary files in the writable overlay and never unlink retail assets.
+                let delete_on_close = frame.arguments[5] & 0x0400_0000 != 0;
+                let root = std::env::var("RECOIL_RUNTIME_FS")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|_| PathBuf::from("/tmp/recoil-runtime-fs"));
+                if delete_on_close && (disposition != 1 || desired & 0x0001_0000 == 0) {
+                    crt.last_error = 5;
+                    return Ok(ProviderReturn::U32(u32::MAX));
+                }
+                match open_create_file_in_root(&path, desired, disposition, crt.asset_root.as_deref(), &root)? {
                     Some(file) => {
+                        // POSIX unlink keeps the open descriptor usable and also cleans up on abort.
+                        if delete_on_close {
+                            if std::fs::remove_file(&file.path).is_err() {
+                                crt.last_error = 5;
+                                return Ok(ProviderReturn::U32(u32::MAX));
+                            }
+                        }
+                        crt.last_error = 0;
                         if std::env::var_os("RECOIL_FILE_TRACE").is_some() {
                             eprintln!(
                                 "KERNEL_CREATE_FILE path={path:?} desired={desired:#010x} disposition={disposition} resolved={}",
@@ -12510,6 +12528,11 @@ impl GuestCallRegistry {
                         Ok(ProviderReturn::U32(handle))
                     }
                     None => {
+                        let collision = disposition == 1 && guest_relative_path(&path).is_some_and(|relative| {
+                            resolve_case_insensitive_path(&root, &relative).exists()
+                                || crt.asset_root.as_deref().is_some_and(|asset| resolve_case_insensitive_path(asset, &relative).exists())
+                        });
+                        crt.last_error = if collision { 80 } else { 2 };
                         if std::env::var_os("RECOIL_FILE_TRACE").is_some() {
                             eprintln!(
                                 "KERNEL_CREATE_FILE_MISSING path={path:?} desired={desired:#010x} disposition={disposition}"
