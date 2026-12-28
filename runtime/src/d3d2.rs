@@ -367,7 +367,16 @@ impl DevicePrototype {
         // Capture screen-space geometry before attempting any UI-only transform.
         if std::env::var_os("RECOIL_UI_TRACE").is_some() {
             static UI_COUNT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
-            if UI_COUNT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)<4096 {
+            // Keep the budget for screen-aligned, constant-depth candidates.
+            // This is a diagnostic filter, not proof of HUD identity.
+            let candidate = draw.vertices.first().is_some_and(|first| {
+                draw.vertices.len() >= 4 && draw.vertices.iter().all(|v|
+                    (v.position[2]-first.position[2]).abs() <= 1e-6 &&
+                    (v.rhw-first.rhw).abs() <= 1e-6 &&
+                    (v.position[0]-v.position[0].round()).abs() <= 0.01 &&
+                    (v.position[1]-v.position[1].round()).abs() <= 0.01)
+            });
+            if candidate && UI_COUNT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)<4096 {
                 let bounds=draw.vertices.iter().fold([f32::INFINITY,f32::INFINITY,f32::NEG_INFINITY,f32::NEG_INFINITY],|mut b,v|{
                     b[0]=b[0].min(v.position[0]); b[1]=b[1].min(v.position[1]);
                     b[2]=b[2].max(v.position[0]); b[3]=b[3].max(v.position[1]); b
