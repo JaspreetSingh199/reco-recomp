@@ -3602,3 +3602,7 @@ User confirmed FormatMessageA ammunition fix in gameplay. Commits 4cb4d65, eb9d7
 
 ### Retail save/load retention
 User chose to retain retail save/load UI and serialization; no save states. `66621a6` adds native Home Load Game (Retail Menu), dispatching verified START without a NewGame request and handing off to the original graphical menu. User must choose Load there; direct dialog entry is not verified. `c3caff1` logs actual difficulty at selection readback, not mission initialization. Both changes await local compilation and gameplay validation. No Codex; preserve retail assets policy and branch isolation.
+
+
+### Direct retail load investigation
+User now requires fully native main menu and save selection, retaining retail serialization. Temporary retail redirect is not final. Live trace: handler 0x435a70 calls 0x4c0050 with ECX pointing to SavedGames\\as; first call succeeds, post-load 0x415630, state-zero branch stores persistent path at 0x4f3ec4 and sets 0x4f3ea8=1, pop(1), campaign 0x4f3e80 then game 0x4f3eb0. Second 0x4c0050 caller 0x42f081 fails native provider 237 GuestIo unmapped address. Commit 9baf44d logs provider identity/frame and memory bounds details; local rebuild and reproduction pending. Fix retail load before direct adapter. No Codex, no CI.
