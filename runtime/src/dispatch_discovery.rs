@@ -11793,7 +11793,7 @@ impl GuestCallRegistry {
                         if std::env::var_os("RECOIL_HUD_TRACE").is_some()
                             && (frame.return_address == 0x004a_6b0d || src.width <= 256 && src.height <= 64 || source_key.is_some() || (src.width >= 320 && src.height <= 160))
                         {
-                            eprintln!("HUD_BLT return={:#x} src={src_handle:#x} src_pixels={:#x} src_pitch={} dest={base:#x} dest_pixels={:#x} dest_pitch={} flags={flags:#x} key={source_key:x?} src_rect={src_rect:?} dest_rect={dest_rect:?}", frame.return_address, src.pixels, src.pitch, dest.pixels, dest.pitch);
+                            eprintln!("HUD_BLT gen={} return={:#x} src={src_handle:#x} src_size={}x{} src_pixels={:#x} src_pitch={} dest={base:#x} dst_size={}x{} dest_pixels={:#x} dest_pitch={} flags={flags:#x} key={source_key:x?} src_rect={src_rect:?} dest_rect={dest_rect:?}", crt.ddraw.primary_copies, frame.return_address, src.width, src.height, src.pixels, src.pitch, dest.width, dest.height, dest.pixels, dest.pitch);
                         }
                         let gen = crt.ddraw.primary_copies;
                         let trace = composition_trace_screen(&dest) && composition_trace_sample(gen, false);
