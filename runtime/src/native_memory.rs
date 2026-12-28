@@ -335,7 +335,7 @@ fn native_memory_thunk_provider_roundtrip() {
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
 pub(crate) fn emit_provider_thunk(id:u32, dispatcher:u32, convention:crate::dispatch::CallingConvention)->Result<Vec<u8>,String>{
-    if dispatcher==0{return Err("null native dispatcher".into());}
+    if dispatcher==0 || id==0{return Err("null native dispatcher or binding".into());}
     let bytes=convention.argument_count().checked_mul(4).ok_or("argument size overflow")?;
     let pop=u16::try_from(bytes).map_err(|_|"native argument frame too large")?;
     let mut code=vec![0x55,0x89,0xe5,0x83,0xe4,0xf0,0x83,0xec,0x04,0x51,0x8d,0x45,0x04,0x50,0x68];
@@ -372,6 +372,7 @@ const NATIVE_GAME_APIS:&[(&str,&str,usize)]=&[
     ("advapi32.dll","RegCreateKeyExA",9),
     ("advapi32.dll","RegQueryValueExA",6),
     ("advapi32.dll","RegSetValueExA",6),
+    ("kernel32.dll","SetCurrentDirectoryA",1),
 ];
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
@@ -414,6 +415,7 @@ pub(crate) struct NativeDispatch {
     registry_keys:BTreeMap<(u32,String),BTreeMap<String,(u32,Vec<u8>)>>,
     registry_handles:BTreeMap<u32,(u32,String)>,
     events:BTreeMap<u32,(bool,bool)>,
+    guest_cwd:Vec<u8>,
     #[cfg(feature="interactive")]
     window:Option<crate::live::Window>,
     #[cfg(feature="interactive")]
@@ -424,7 +426,7 @@ impl NativeDispatch {
     pub(crate) fn new(registry:crate::dispatch::GuestCallRegistry)->Self{
         Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None,critical_sections:BTreeMap::new(),command_lines:[0;2],global_blocks:BTreeMap::new(),local_blocks:BTreeMap::new(),
             provider_modules:BTreeMap::new(),provider_exports:BTreeMap::new(),next_dynamic_id:0x4000_0000,
-            registry_keys:BTreeMap::new(),registry_handles:BTreeMap::new(),events:BTreeMap::new(),
+            registry_keys:BTreeMap::new(),registry_handles:BTreeMap::new(),events:BTreeMap::new(),guest_cwd:b"C:\\".to_vec(),
             #[cfg(feature="interactive")] window:None,
             #[cfg(feature="interactive")] next_window_pump:std::time::Instant::now(),
         }
@@ -1000,6 +1002,50 @@ impl NativeDispatch {
             _=>Err("unknown native registry API".into()),
         }
     }
+    fn native_path(&self,ptr:u32)->Result<Option<Vec<u8>>,String>{
+        if ptr==0{return Ok(None);}
+        let raw=self.bounded_native_string(ptr)?;
+        Ok(crate::dispatch::full_guest_path(raw.as_bytes(),&self.guest_cwd)
+            .filter(|path|path.starts_with(b"C:\\")))
+    }
+    fn native_directory(&mut self,name:&str,args:&[u32])->Result<u32,String>{
+        match name{
+            "SetCurrentDirectoryA"=>{
+                let Some(path)=self.native_path(args[0])? else{self.crt.last_error=123;return Ok(0);};
+                let path_text=String::from_utf8_lossy(&path);
+                let attrs=crate::dispatch::guest_file_attributes(&path_text,self.crt.asset_root.as_deref());
+                if attrs==u32::MAX || attrs&0x10==0{
+                    self.crt.last_error=3;return Ok(0);
+                }
+                self.guest_cwd=path;
+                Ok(1)
+            }
+            "GetCurrentDirectoryA"=>{
+                let capacity=args[0] as usize;
+                let mut bytes=self.guest_cwd.clone();
+                let len=bytes.len();
+                if capacity<=len{return Ok(len as u32+1);}
+                if args[1]==0{self.crt.last_error=87;return Ok(0);}
+                bytes.push(0);
+                self.memory.write_bytes(args[1],&bytes)?;
+                Ok(len as u32)
+            }
+            "GetFullPathNameA"=>{
+                let Some(mut path)=self.native_path(args[0])? else{self.crt.last_error=123;return Ok(0);};
+                let len=path.len() as u32;
+                if args[1]<=len{return Ok(len+1);}
+                if args[2]==0{self.crt.last_error=87;return Ok(0);}
+                let file_part=if path.ends_with(b"\\"){0}else{
+                    args[2].checked_add(path.iter().rposition(|&b|b==b'\\').unwrap() as u32+1).ok_or("file part overflow")?
+                };
+                path.push(0);
+                self.memory.write_bytes(args[2],&path)?;
+                if args[3]!=0{self.memory.write_u32(args[3],file_part)?;}
+                Ok(len)
+            }
+            _=>Err("unknown native directory API".into()),
+        }
+    }
     fn native_sync(&mut self,name:&str,args:&[u32])->Result<u32,String>{
         match name{
             "CreateEventA"=>{
@@ -1090,8 +1136,28 @@ impl NativeDispatch {
             crate::dispatch::InternalProvider::AdvapiRegOpenKeyExA | crate::dispatch::InternalProvider::AdvapiRegCloseKey){
             let crate::compat::ImportSymbol::Name(name)=&identity.symbol else{return Err("native game API requires named import".into());};
             let value=if identity.module=="advapi32.dll"{self.native_registry(name,&frame.arguments)?}
+                else if name=="SetCurrentDirectoryA"{self.native_directory(name,&frame.arguments)?}
                 else{self.native_sync(name,&frame.arguments)?};
             Ok(ProviderReturn::U32(value))
+        }else if matches!(r.implementation,crate::dispatch::InternalProvider::KernelGetCurrentDirectoryA | crate::dispatch::InternalProvider::KernelGetFullPathNameA){
+            let crate::compat::ImportSymbol::Name(name)=&identity.symbol else{return Err("directory API requires named import".into());};
+            Ok(ProviderReturn::U32(self.native_directory(name,&frame.arguments)?))
+        }else if matches!(r.implementation,crate::dispatch::InternalProvider::KernelCreateFileA | crate::dispatch::InternalProvider::KernelFindFirstFileA | crate::dispatch::InternalProvider::KernelGetFileAttributesA | crate::dispatch::InternalProvider::KernelCreateDirectoryA){
+            // The shared provider accepts absolute guest paths; resolve relative
+            // paths against native process CWD without changing interpreter behavior.
+            if let Some(mut path)=self.native_path(frame.arguments[0])?{
+                path.push(0);
+                let ptr=self.memory.allocate(path.len() as u32)?;
+                self.memory.write_bytes(ptr,&path)?;
+                let mut resolved=GuestCallFrame{return_address:frame.return_address,ecx:frame.ecx,argument_base:frame.argument_base,arguments:frame.arguments.clone()};
+                resolved.arguments[0]=ptr;
+                let result=self.registry.invoke_with_io(&identity,target,&resolved,&mut self.crt,&mut self.memory);
+                self.memory.free(ptr)?;
+                result
+            }else{
+                self.crt.last_error=123;
+                Ok(ProviderReturn::U32(if r.implementation==crate::dispatch::InternalProvider::KernelCreateDirectoryA{0}else{u32::MAX}))
+            }
         }else if r.implementation==crate::dispatch::InternalProvider::KernelCloseHandle && self.events.remove(&frame.arguments[0]).is_some(){
             Ok(ProviderReturn::U32(1))
         }else if r.implementation==crate::dispatch::InternalProvider::KernelRaiseException {
@@ -2849,4 +2915,47 @@ fn native_memory_game_registry_and_event_state(){
     assert_eq!(call(&mut d,8,&[manual,0]),258);
     assert_eq!(call(&mut d,10,&[auto]),1);
     assert_eq!(call(&mut d,8,&[auto,0]),u32::MAX);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_current_directory_controls_game_file_reads(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    register_native_game_providers(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    let root=std::env::temp_dir().join(format!("recoil-native-cwd-{}",std::process::id()));
+    std::fs::create_dir_all(root.join("Data")).unwrap();
+    std::fs::write(root.join("Data").join("cwd-fixture.bin"),b"ok").unwrap();
+    d.set_asset_root(root.clone());
+    for (i,name) in ["SetCurrentDirectoryA","GetCurrentDirectoryA","GetFullPathNameA","CreateFileA","ReadFile","CloseHandle"].into_iter().enumerate(){
+        d.bind(i as u32+1,ImportIdentity::new("kernel32.dll",ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    let f=d.memory.allocate(32).unwrap();
+    let path=d.memory.allocate(64).unwrap();
+    let out=d.memory.allocate(64).unwrap();
+    d.memory.write_u32(f,1).unwrap();
+    let call=|d:&mut NativeDispatch,id:u32,args:&[u32]|{
+        for (i,&v) in args.iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
+        d.invoke(id,f,0).unwrap()
+    };
+    d.memory.write_bytes(path,b"data\0").unwrap();
+    assert_eq!(call(&mut d,1,&[path]),1);
+    assert_eq!(call(&mut d,2,&[0,0]),8);
+    assert_eq!(call(&mut d,2,&[64,out]),7);
+    assert_eq!(d.memory.read_bytes(out,8).unwrap(),b"C:\\data\0".to_vec());
+    d.memory.write_bytes(path,b"cwd-fixture.bin\0").unwrap();
+    assert_eq!(call(&mut d,3,&[path,64,out,out+48]),23);
+    assert_eq!(d.memory.read_u32(out+48).unwrap(),out+8);
+    let file=call(&mut d,4,&[path,0x80000000,1,0,3,0,0]);
+    assert_ne!(file,u32::MAX);
+    assert_eq!(call(&mut d,5,&[file,out,2,out+8,0]),1);
+    assert_eq!(d.memory.read_bytes(out,2).unwrap(),b"ok".to_vec());
+    assert_eq!(call(&mut d,6,&[file]),1);
+    d.memory.write_bytes(path,b"..\0").unwrap();
+    assert_eq!(call(&mut d,1,&[path]),1);
+    assert_eq!(call(&mut d,2,&[64,out]),3);
+    std::fs::remove_dir_all(root).unwrap();
 }
