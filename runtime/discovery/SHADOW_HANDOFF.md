@@ -2790,3 +2790,10 @@ Retail milestone: 4aad295 built successfully on i686 with d3d2-prototype. CRT an
 
 
 Latest direction: native launcher integration checkpoint at the top supersedes archived priorities.
+
+
+## Native launcher follow-up (2026-12-28)
+- 5c138a8: route C: and D: guest paths through existing shared filesystem roots; other drives remain rejected. Regression extends native_full_path_syntax_does_not_authorize_storage with D:\\video\\intro_01.avi. No new host drive mapping or fabricated file results.
+- 2507262: register successful FORMAT_MESSAGE_ALLOCATE_BUFFER results as fixed local blocks for LocalFree.
+- 835902b: stop native dispatch after three identical automatic message-box responses (all native modes, not only headless); diagnostic guard, not a dialog UI implementation.
+- All changes uncompiled and untested locally. Validate i686 d3d2-prototype tests, then bounded launcher probe; confirm actual file exists in user installation. Media detection and Mission 1 remain unverified. Interpreter remains reference; no ownership bypass or bundled assets.
