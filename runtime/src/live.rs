@@ -207,80 +207,56 @@ struct Rect {
 
 impl Rect {
     fn contains(self, x: i32, y: i32) -> bool {
-        (self.x..self.x + self.w).contains(&x) && (self.y..self.y + self.h).contains(&y)
+        (self.x..self.x.saturating_add(self.w)).contains(&x) && (self.y..self.y.saturating_add(self.h)).contains(&y)
     }
 }
 
 struct MenuRow<'a> {
     item: &'a MenuItem,
     rect: Rect,
-    top: bool,
+    depth: usize,
 }
 
-fn menu_rows<'a>(crt: &'a CrtState, menu: u32, opened: &[u32], width: i32) -> Vec<MenuRow<'a>> {
+fn menu_rows<'a>(crt: &'a CrtState, menu: u32, opened: &[u32], width: i32,height:i32) -> Vec<MenuRow<'a>> {
+    if width<=0 || height<=0 {return Vec::new();}
+    let scale=dispatch::legacy_menu_scale(crt,width as u32,height as u32);
+    let px=|v|dispatch::legacy_menu_px(v,scale);
     let mut output = Vec::new();
-    let mut origin = (8, 0);
-    for (depth, handle) in std::iter::once(menu)
-        .chain(opened.iter().copied())
-        .enumerate()
-    {
-        let Some(items) = crt.menus.get(&handle).map(|menu| &menu.items) else {
-            break;
-        };
+    let mut parent:Option<Rect>=None;
+    let bar=px(24);
+    for (depth, handle) in std::iter::once(menu).chain(opened.iter().copied()).enumerate() {
+        let Some(items) = crt.menus.get(&handle).map(|menu| &menu.items) else {break;};
         let top = depth == 0;
-        let popup_width = items
-            .iter()
-            .map(|item| text_width(item) + 28)
-            .max()
-            .unwrap_or(0)
-            .max(100);
-        if !top {
-            origin.0 = origin.0.min((width - popup_width).max(0));
-        }
-        let mut row_origin = origin;
-        let mut next = None;
+        let popup_width=items.iter().map(|item|dispatch::legacy_menu_label_width(&item.text,scale).saturating_add(px(28)))
+            .max().unwrap_or(0).max(px(100)).min(width);
+        let row_height=|item:&MenuItem|if top {bar} else if item.flags&0x800!=0 {px(8)} else {px(20)};
+        let popup_height=items.iter().fold(0i32,|sum,item|sum.saturating_add(row_height(item)));
+        let (mut x,mut y)=if let Some(p)=parent {
+            let left=if depth==1 {p.x} else if p.x.saturating_add(p.w).saturating_add(popup_width)<=width {
+                p.x.saturating_add(p.w)
+            }else{p.x.saturating_sub(popup_width)};
+            let top_y=if depth==1 {bar} else {p.y};
+            (left.clamp(0,(width-popup_width).max(0)),top_y.min((height-popup_height).max(bar)).max(bar))
+        }else{(px(8),0)};
+        let mut next=None;
         for item in items {
-            let rect = Rect {
-                x: row_origin.0,
-                y: row_origin.1,
-                w: if top {
-                    text_width(item) + 20
-                } else {
-                    popup_width
-                },
-                h: if top {
-                    24
-                } else if item.flags & 0x800 != 0 {
-                    8
-                } else {
-                    20
-                },
-            };
-            if opened
-                .get(depth)
-                .is_some_and(|selected| item.submenu == Some(*selected))
-            {
-                next = Some(if top {
-                    (rect.x, rect.y + rect.h)
-                } else {
-                    (rect.x + rect.w, rect.y)
-                });
-            }
-            output.push(MenuRow { item, rect, top });
-            if top {
-                row_origin.0 += rect.w;
-            } else {
-                row_origin.1 += rect.h;
-            }
+            let w=if top {dispatch::legacy_menu_label_width(&item.text,scale).saturating_add(px(20))} else {popup_width};
+            let rect=Rect{x,y,w,h:row_height(item)};
+            if opened.get(depth).is_some_and(|selected| item.submenu==Some(*selected)) {next=Some(rect);}
+            output.push(MenuRow{item,rect,depth});
+            if top {x=x.saturating_add(w);}else{y=y.saturating_add(rect.h);}
         }
-        let Some(next) = next else { break };
-        origin = next;
+        let Some(next)=next else {break;};
+        parent=Some(next);
     }
     output
 }
 
-fn text_width(item: &MenuItem) -> i32 {
-    item.text.bytes().filter(|&byte| byte != b'&').count() as i32 * 8
+// Selecting a sibling must replace the submenu path at that depth, not
+// append an unrelated popup to the previous branch.
+fn select_menu_path(opened:&mut Vec<u32>,depth:usize,submenu:u32) {
+    if opened.get(depth)==Some(&submenu) {opened.truncate(depth);}
+    else {opened.truncate(depth);opened.push(submenu);}
 }
 
 // WM_TIMER is coalesced, not a queue of elapsed ticks. Maintain the
@@ -687,7 +663,7 @@ impl Window {
     }
 
     fn menu_click(&mut self, crt: &mut CrtState, hwnd: u32, x: i32, y: i32) {
-        let rows = menu_rows(crt, self.menu, &self.opened, self.width as i32);
+        let rows = menu_rows(crt, self.menu, &self.opened, self.width as i32,self.height as i32);
         let Some(row) = rows.iter().rev().find(|row| row.rect.contains(x, y)) else {
             self.opened.clear();
             return;
@@ -696,14 +672,7 @@ impl Window {
             return;
         }
         if let Some(submenu) = row.item.submenu {
-            if row.top {
-                self.opened.clear();
-            }
-            if let Some(index) = self.opened.iter().position(|&item| item == submenu) {
-                self.opened.truncate(index + 1);
-            } else {
-                self.opened.push(submenu);
-            }
+            select_menu_path(&mut self.opened,row.depth,submenu);
         } else {
             let id = row.item.id;
             self.opened.clear();
@@ -761,9 +730,11 @@ impl Window {
         self.width = width;
         self.height = height;
         if self.menu != 0 {
+            let scale=dispatch::legacy_menu_scale(crt,width,height);
+            let px=|v|dispatch::legacy_menu_px(v,scale);
             let mut fill = |rect: Rect, shade: u8| {
-                for y in rect.y.max(0)..(rect.y + rect.h).min(height as i32) {
-                    for x in rect.x.max(0)..(rect.x + rect.w).min(width as i32) {
+                for y in rect.y.max(0)..(rect.y.saturating_add(rect.h)).min(height as i32) {
+                    for x in rect.x.max(0)..(rect.x.saturating_add(rect.w)).min(width as i32) {
                         let at = (y as usize * width as usize + x as usize) * 4;
                         pixels[at..at + 4].copy_from_slice(&[shade, shade, shade, 255]);
                     }
@@ -774,11 +745,11 @@ impl Window {
                     x: 0,
                     y: 0,
                     w: width as i32,
-                    h: 24,
+                    h: px(24),
                 },
                 212,
             );
-            for row in menu_rows(crt, self.menu, &self.opened, width as i32) {
+            for row in menu_rows(crt, self.menu, &self.opened, width as i32,height as i32) {
                 let disabled = row.item.flags & 3 != 0;
                 let shade = if !disabled && row.rect.contains(self.pointer.0, self.pointer.1) {
                     245
@@ -789,31 +760,29 @@ impl Window {
                 if row.item.flags & 0x800 != 0 {
                     fill(
                         Rect {
-                            x: row.rect.x + 4,
-                            y: row.rect.y + 3,
-                            w: row.rect.w - 8,
-                            h: 1,
+                            x: row.rect.x.saturating_add(px(4)),
+                            y: row.rect.y.saturating_add(px(3)),
+                            w: row.rect.w.saturating_sub(px(8)),
+                            h: px(1),
                         },
                         120,
                     );
                     continue;
                 }
-                let text = row.item.text.bytes().filter(|&byte| byte != b'&');
-                for (index, byte) in text.enumerate() {
-                    for (y, bits) in dispatch::gdi_glyph_rows(byte).into_iter().enumerate() {
+                let (text,prefixes)=dispatch::legacy_menu_label(&row.item.text);
+                let shade=if disabled {120} else {0};
+                for (index,byte) in text.into_iter().enumerate() {
+                    let cell=row.rect.x.saturating_add(px(8)).saturating_add(px((index as i32).saturating_mul(8)));
+                    for (y,bits) in dispatch::gdi_glyph_rows(byte).into_iter().enumerate() {
                         for x in 0..5 {
-                            if bits & (1 << (4 - x)) != 0 {
-                                fill(
-                                    Rect {
-                                        x: row.rect.x + 8 + index as i32 * 8 + x,
-                                        y: row.rect.y + 5 + y as i32,
-                                        w: 1,
-                                        h: 1,
-                                    },
-                                    if disabled { 120 } else { 0 },
-                                );
+                            if bits&(1<<(4-x))!=0 {
+                                fill(Rect{x:cell.saturating_add(px(x)),y:row.rect.y.saturating_add(px(5+y as i32)),
+                                    w:px(x+1)-px(x),h:px(6+y as i32)-px(5+y as i32)},shade);
                             }
                         }
+                    }
+                    if prefixes.binary_search(&index).is_ok() {
+                        fill(Rect{x:cell,y:row.rect.y.saturating_add(px(13)),w:px(5),h:px(14)-px(13)},shade);
                     }
                 }
             }
@@ -853,6 +822,39 @@ impl Drop for Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_menu_dpi_rows_match_hitboxes_and_replace_sibling_path() {
+        let mut crt=CrtState::default();
+        let item=|id,submenu,text:&str|MenuItem{id,flags:0,submenu,text:text.into()};
+        crt.menus.insert(1,dispatch::Menu{items:vec![item(0,Some(2),"&Game"),item(0,Some(3),"A&&B")]});
+        crt.menus.insert(2,dispatch::Menu{items:vec![item(0,Some(4),"&Options"),item(0,Some(5),"&Other")]});
+        crt.menus.insert(4,dispatch::Menu{items:vec![item(100,None,"&Start")]});
+        crt.menus.insert(5,dispatch::Menu{items:vec![item(101,None,"&Quit")]});
+        crt.retail_ui_scale=200;
+        let rows=menu_rows(&crt,1,&[2,4],1920,1080);
+        assert_eq!(rows.len(),5);
+        assert_eq!((rows[0].rect.x,rows[0].rect.y,rows[0].rect.w,rows[0].rect.h),(16,0,104,48));
+        assert_eq!(rows[1].rect.x,120);
+        assert_eq!(rows[1].rect.w,88); // literal escaped ampersand occupies a cell
+        assert!(rows[0].rect.contains(119,47));
+        assert!(!rows[0].rect.contains(120,47));
+        assert_eq!(rows[2].rect.y,48);
+        assert_eq!(rows[4].depth,2);
+        assert_eq!(rows[4].rect.y,48);
+        assert!(rows[4].rect.x>=rows[2].rect.x+rows[2].rect.w);
+        let original=menu_rows(&crt,1,&[2],1024,768);
+        assert_eq!((original[0].rect.x,original[0].rect.w,original[0].rect.h),(8,52,24));
+        let mut path=vec![2,4];
+        select_menu_path(&mut path,1,5);
+        assert_eq!(path,vec![2,5]);
+        select_menu_path(&mut path,1,5);
+        assert_eq!(path,vec![2]);
+        select_menu_path(&mut path,0,3);
+        assert_eq!(path,vec![3]);
+        select_menu_path(&mut path,0,3);
+        assert!(path.is_empty());
+    }
 
     #[test]
     fn frontend_binding_checks_live_window_and_enabled_ancestors() {

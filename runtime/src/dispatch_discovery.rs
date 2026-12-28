@@ -5247,7 +5247,25 @@ fn gdi_color_bgra(color: u32) -> [u8; 4] {
     ]
 }
 
-fn draw_menu_bar_surface(
+// Legacy Win32 menus use the same fixed-cell geometry for the framebuffer
+// fallback and the host overlay. Only verified native UI scale is published
+// in CrtState; original/small render modes retain 100 percent.
+pub(crate) fn legacy_menu_scale(crt:&CrtState,width:u32,height:u32)->u32 {
+    crate::native_image::ui_scale_percent(width,height,crt.retail_ui_scale).unwrap_or(100)
+}
+pub(crate) fn legacy_menu_px(value:i32,scale:u32)->i32 {
+    ((i64::from(value)*i64::from(scale)+50)/100).clamp(0,i64::from(i32::MAX)) as i32
+}
+pub(crate) fn legacy_menu_label(text:&str)->(Vec<u8>,Vec<usize>) {
+    let mut lines=gdi_layout_text(text.as_bytes(),0x20,i32::MAX,|_|8);
+    lines.pop().map(|line|(line.bytes,line.prefixes)).unwrap_or_default()
+}
+pub(crate) fn legacy_menu_label_width(text:&str,scale:u32)->i32 {
+    let (bytes,_)=legacy_menu_label(text);
+    legacy_menu_px((bytes.len().min((i32::MAX/8) as usize) as i32)*8,scale)
+}
+
+fn draw_menu_bar_surface_original(
     io: &mut dyn GuestIo,
     crt: &mut CrtState,
     hwnd: u32,
@@ -5323,6 +5341,68 @@ fn draw_menu_bar_surface(
             "MENU_DRAW hwnd={hwnd:#010x} menu={menu_handle:#010x} captions={} width={width} height={height}",
             menu.items.iter().filter(|item| item.submenu.is_some()).count()
         );
+    }
+    Ok(true)
+}
+
+fn draw_menu_bar_surface(
+    io: &mut dyn GuestIo,
+    crt: &mut CrtState,
+    hwnd: u32,
+) -> Result<bool, DispatchError> {
+    let menu_handle = crt.window_menu.get(&hwnd).copied().unwrap_or(0);
+    let Some(menu) = crt.menus.get(&menu_handle).cloned() else {
+        return Ok(menu_handle == 0);
+    };
+    let Some(surface) = crt.ddraw.surfaces.get(&crt.ddraw.primary).cloned() else {
+        return Ok(true);
+    };
+    if surface.width == 0 || surface.height == 0 || surface.pixels == 0 {
+        return Ok(true);
+    }
+    let scale=legacy_menu_scale(crt,surface.width,surface.height);
+    if scale==100 {return draw_menu_bar_surface_original(io,crt,hwnd);}
+    let px=|v|legacy_menu_px(v,scale);
+    let width=surface.width as i32;
+    let height=(surface.height as i32).min(px(24));
+    let palette=crt.ddraw.palettes.get(&surface.palette).cloned();
+    let mut pixels=ddraw_surface_to_bgra(io,&surface,palette.as_ref())?;
+    // Paint only the menu bar, never the rest of the frame. The shared
+    // overlay uses these exact same cell advances and scaled bar height.
+    let mut fill=|l:i32,t:i32,r:i32,b:i32,shade:u8| {
+        for y in t.max(0)..b.min(height) {
+            for x in l.max(0)..r.min(width) {
+                let at=(y as usize*width as usize+x as usize)*4;
+                pixels[at..at+4].copy_from_slice(&[shade,shade,shade,255]);
+            }
+        }
+    };
+    fill(0,0,width,height,192);
+    let mut x=px(8);
+    for item in &menu.items {
+        let (bytes,prefixes)=legacy_menu_label(&item.text);
+        let shade=if item.flags&3!=0 {120} else {0};
+        if item.flags&0x800==0 {
+            for (index,byte) in bytes.iter().copied().enumerate() {
+                let cell=x.saturating_add(px(8)).saturating_add(px((index as i32).saturating_mul(8)));
+                for (row,bits) in gdi_glyph_rows(byte).into_iter().enumerate() {
+                    for col in 0..5 {
+                        if bits&(1<<(4-col))!=0 {
+                            fill(cell.saturating_add(px(col)),px(5+row as i32),cell.saturating_add(px(col+1)),px(6+row as i32),shade);
+                        }
+                    }
+                }
+                if prefixes.binary_search(&index).is_ok() {
+                    fill(cell,px(13),cell.saturating_add(px(5)),px(14),shade);
+                }
+            }
+        }
+        x=x.saturating_add(legacy_menu_label_width(&item.text,scale)).saturating_add(px(20));
+        if x>=width {break;}
+    }
+    ddraw_bgra_to_surface(io,&surface,&pixels,palette.as_ref())?;
+    if menu_trace_enabled() {
+        eprintln!("MENU_DRAW hwnd={hwnd:#010x} menu={menu_handle:#010x} width={width} height={height} scale={scale}");
     }
     Ok(true)
 }
