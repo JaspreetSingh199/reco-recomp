@@ -1377,15 +1377,23 @@ pub fn decode_packed_texture(
 /// Stage all source rows before changing destination storage, including
 /// when the underlying allocations overlap. Preserve destination padding.
 // Contiguous, disjoint packed RGB channels, optionally with alpha.
-fn packed_masks_valid(m:[u32;4])->bool {
+fn packed_masks_valid(m:[u32;4])->bool {rgb_masks_fit(m,0xffff)}
+fn rgb_masks_fit(m:[u32;4],max_word:u32)->bool {
     let mut used=0;
     for (i,mask) in m.into_iter().enumerate() {
         if mask==0 { if i<3 {return false;} continue; }
         let shifted=mask>>mask.trailing_zeros();
-        if mask>0xffff || shifted & shifted.wrapping_add(1)!=0 || used&mask!=0 {return false;}
+        if mask>max_word || shifted & shifted.wrapping_add(1)!=0 || used&mask!=0 {return false;}
         used|=mask;
     }
     true
+}
+fn unpack_wide_rgb(word:u32,m:[u32;4])->[u8;4] {
+    m.map(|mask| if mask==0 {255} else {
+        let shift=mask.trailing_zeros();
+        let max=u64::from(mask>>shift);
+        ((u64::from((word&mask)>>shift)*255+max/2)/max) as u8
+    })
 }
 fn unpack_rgb_word(word:u16,m:[u32;4])->[u8;4] {
     m.map(|mask| if mask==0 {255} else {
@@ -1773,6 +1781,44 @@ fn surface_rgba_texture_with_key(io:&dyn GuestIo,crt:&CrtState,handle:u32,keyed:
             pixels.extend_from_slice(&rgba);
         }}
         return Ok((surface.width,surface.height,pixels));
+    }
+    // GDI staging deliberately returns opaque pixels, but texture sampling
+    // must retain declared alpha and honor channel masks. Keep the common
+    // RGB565/ARGB1555 upload fast path above untouched.
+    if matches!(surface.bpp,24|32) && fmt.bit_count==surface.bpp && fmt.flags&0x40!=0 {
+        let bytes_per_pixel=(surface.bpp/8) as usize;
+        let max_word=if surface.bpp==24 {0x00ff_ffff} else {u32::MAX};
+        if !rgb_masks_fit(channels,max_word) {
+            return Err("invalid wide texture channel masks".into());
+        }
+        if surface.lost || surface.locked || surface.pixels==0 ||
+            u64::from(surface.pitch)<u64::from(surface.width)*bytes_per_pixel as u64 {
+            return Err("wide texture unavailable".into());
+        }
+        let span=u64::from(surface.height-1)*u64::from(surface.pitch)+u64::from(surface.width)*bytes_per_pixel as u64;
+        if span>128*1024*1024 || u64::from(surface.pixels)+span>u64::from(u32::MAX)+1 {
+            return Err("invalid wide texture range".into());
+        }
+        let key=if keyed {
+            if channels[3]!=0 {return Err("keyed alpha textures unsupported".into());}
+            let key=surface.src_color_key.ok_or("missing source color key")?;
+            if key>max_word {return Err("color key exceeds wide pixel".into());}
+            Some(key)
+        } else {None};
+        let raw=io.read_bytes_view(surface.pixels,span as usize)?;
+        let row_bytes=surface.width as usize*bytes_per_pixel;
+        let mut rgba=Vec::with_capacity(surface.width as usize*surface.height as usize*4);
+        for y in 0..surface.height as usize {
+            for pixel in raw[y*surface.pitch as usize..y*surface.pitch as usize+row_bytes].chunks_exact(bytes_per_pixel) {
+                let mut packed=[0u8;4];
+                packed[..bytes_per_pixel].copy_from_slice(pixel);
+                let word=u32::from_le_bytes(packed);
+                let mut color=unpack_wide_rgb(word,channels);
+                if key==Some(word) {color[3]=0;}
+                rgba.extend_from_slice(&color);
+            }
+        }
+        return Ok((surface.width,surface.height,rgba));
     }
     // Indexed texture keys refer to the original palette index, not the
     // expanded RGB color. Distinct indices may intentionally share an RGB
@@ -2337,6 +2383,39 @@ mod tests {
         assert!(read_triangle_draw(&io, 4, 3, 16, 3, Some((160, 3))).is_err());
         assert!(read_triangle_draw(&io, 4, 3, u32::MAX - 4, 3, None).is_err());
         assert!(read_triangle_draw(&io, 4, 1, 16, 3, None).is_err());
+    }
+
+    #[test]
+    fn wide_texture_snapshot_respects_alpha_masks_and_source_keys() {
+        let io=Memory(RefCell::new(vec![0,0,0x11,0x22,0x33,0x44,0x66,0x55,0x44,0x80,
+            0xEE,0xEE,0xEE,0xEE,0x99,0x88,0x77,0x00,0x33,0x22,0x11,0xFF]));
+        let mut crt=CrtState::default();
+        crt.ddraw.surfaces.insert(1,DdrawSurface {
+            width:2,height:2,pitch:12,pixels:2,bpp:32,
+            pixel_format:DdrawPixelFormat {flags:0x41,bit_count:32,red_mask:0x00ff0000,
+                green_mask:0x0000ff00,blue_mask:0x000000ff,alpha_mask:0xff000000},
+            caps:0,caps2:0,locked:false,lost:false,attached:vec![],palette:0,
+            src_color_key:Some(0x44332211),dest_color_key:None,is_primary:false,dc_count:0,
+        });
+        let mut cache=TextureCache::default();
+        assert_eq!(cache.snapshot(&io,&crt,1,false).unwrap().rgba,
+            [0x33,0x22,0x11,0x44,0x44,0x55,0x66,0x80,0x77,0x88,0x99,0,0x11,0x22,0x33,0xff]);
+        assert!(cache.snapshot(&io,&crt,1,true).is_err()); // coverage and native alpha differ
+        let surface=crt.ddraw.surfaces.get_mut(&1).unwrap();
+        surface.pixel_format.alpha_mask=0;
+        surface.pixel_format.flags=0x40;
+        assert_eq!(cache.snapshot(&io,&crt,1,true).unwrap().rgba,
+            [0x33,0x22,0x11,0,0x44,0x55,0x66,255,0x77,0x88,0x99,255,0x11,0x22,0x33,255]);
+        assert_eq!(cache.snapshot(&io,&crt,1,false).unwrap().rgba[3],255);
+        let surface=crt.ddraw.surfaces.get_mut(&1).unwrap();
+        surface.bpp=24;
+        surface.pixel_format.bit_count=24;
+        surface.src_color_key=Some(0x332211);
+        assert_eq!(cache.snapshot(&io,&crt,1,true).unwrap().rgba,
+            [0x33,0x22,0x11,0,0x55,0x66,0x44,255,0x77,0x88,0x99,255,0x22,0x33,0,255]);
+        assert!(rgb_masks_fit([0xff,0xff00,0xff0000,0],0xffffff));
+        assert!(!rgb_masks_fit([0xff,0xff00,0xff000000,0],0xffffff));
+        assert_eq!(unpack_wide_rgb(0x3ff0_0000,[0x3ff0_0000,0x000f_fc00,0x0000_03ff,0xc000_0000]),[255,0,0,0]);
     }
 
     #[test]

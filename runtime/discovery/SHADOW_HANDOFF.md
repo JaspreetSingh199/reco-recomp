@@ -3232,3 +3232,15 @@ Batch 4 pushed as `0f83a5d04a0242cfc0379336f2cb4eeb072724ba`. Two independently 
 - [ ] Retail-specific simulation timing, physics, weapons, projectile, AI, turret, camera, weather, particles, animation and zero-delta fixes remain unverified; changing QPC, timeGetTime or global frame rate is not an evidence-backed replacement. Movie skipping/sound effects gain and the remaining P0/P2 checklist items still need mapped call sites and test evidence. No replacement assets, no ownership/media modifications, no CI/Codex or local test execution.
 
 Fish filters: `live_timer_coalesces_missed_ticks_without_deadline_drift`, `directsound_host_gain_precedes_mix_saturation`. Run with the existing i686 interactive,d3d2-gpu-test features. Compare RECOIL_AUDIO_VOLUME=50 vs 100 and muted audio with simultaneous effects; no gameplay claims before validation.
+
+
+### reRECOIL batch 6 — true-color texture alpha and mask semantics
+
+Batch 5 pushed as `2aeb451a57790bed7200e920bb54fb92f756f6aa`. The DirectDraw GDI staging converter intentionally returns opaque BGRA; the hardware texture fallback previously reused it for 24/32-bit surfaces, discarding a declared alpha channel and ignoring nonstandard RGB masks. This is a runtime defect for those accepted surface descriptors; the original retail gameplay path is primarily 16-bit.
+
+- [x] Hardware texture snapshots of RGB 24/32-bit surfaces now decode declared disjoint contiguous color masks, preserve alpha when declared, and support a packed source key on non-alpha surfaces. Validate backing span and key width, skip pitch padding, reject ambiguous combined native alpha + coverage key as with 16-bit. Independent implementation; no retail data or new capabilities advertised, no change to the common packed 16-bit upload/renderer or GDI window staging.
+- [x] Regression tests include partial/zero/full alpha, keyed/unkeyed snapshots, padded rows, 24-bit keys and invalid mask layouts. Source reviewed only; user compilation and GPU validation pending.
+- [ ] Comparative timer inspection: retail imports timeGetTime and QPC; the supplied reference additionally imports multimedia timer period APIs and uses different timing routines. Our provider already exposes process-relative monotonic time, which avoids wall-clock/Windows uptime dependence but does not repair guest float accumulation, zero-delta movement or simulation formulas. Do not patch generic time APIs or copy reference binary code. Existing MCI/AVI providers intentionally return unavailable/unsupported and the original fallback is preserved; actual playback requires design approval/new backend and user-owned media, not an invented success. No claim that movie skipping or pure retail physics fixes have landed.
+- [ ] Remaining P0 HUD/weapon/rear-view/menu/briefing/CPU font scaling and semantic hitboxes, Signal Lost, full-screen background and occlusion need updated caller evidence at valid mode 7. Remaining P1/P2 checklist unchanged. No local compilation, no CI/Codex, no main changes.
+
+Fish filter: `wide_texture_snapshot_respects_alpha_masks_and_source_keys`; run full i686 test suite and normal 16-bit software/hardware comparisons first.
