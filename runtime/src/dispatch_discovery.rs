@@ -4390,6 +4390,15 @@ fn dinput_device_method(
                             frame.arguments[4] & 1 != 0,
                         );
                         count = bytes.len() as u32 / object_size;
+                        if count != 0 && std::env::var_os("RECOIL_DINPUT_TRACE").is_some() {
+                            use std::sync::atomic::{AtomicUsize, Ordering};
+                            static EVENTS: AtomicUsize = AtomicUsize::new(0);
+                            for event in bytes.chunks_exact(object_size as usize) {
+                                if EVENTS.fetch_add(1, Ordering::Relaxed) >= 1024 { break; }
+                                let field = |offset: usize| u32::from_le_bytes(event[offset..offset+4].try_into().unwrap());
+                                eprintln!("DINPUT_KEY caller={:#x} device={this:#x} peek={} code={:#x} value={:#x} time={} seq={}", frame.return_address, frame.arguments[4] & 1 != 0, field(0), field(4), field(8), field(12));
+                            }
+                        }
                         let output = frame.arguments[2];
                         if output != 0 && count != 0 {
                             io.write_bytes(output, &bytes)
