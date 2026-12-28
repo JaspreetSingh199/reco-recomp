@@ -5,6 +5,18 @@ mod config;
 use crate::dispatch::GuestIo;
 use std::collections::BTreeMap;
 
+// Explicit extended modes keep the retail high-resolution layout selector.
+// The actual render extent is independent of this legacy enumeration.
+#[cfg(any(test, all(target_os="linux",target_arch="x86")))]
+fn render_mode_plan(width:u32,height:u32)->Option<(u32,bool)> {
+    match (width,height) {
+        (800,600)=>Some((6,false)),
+        (1024,768)=>Some((7,false)),
+        (1280,720)|(1280,800)|(1600,900)|(1920,1080)|(2560,1440)|(3840,2160)=>Some((7,true)),
+        _=>None,
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct NativeMemory {
     regions: BTreeMap<u32, (Vec<u8>, bool)>,
@@ -52,6 +64,16 @@ impl GuestIo for NativeMemory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extended_render_modes_keep_a_valid_retail_selector() {
+        assert_eq!(render_mode_plan(800,600),Some((6,false)));
+        assert_eq!(render_mode_plan(1024,768),Some((7,false)));
+        for (w,h) in [(1280,720),(1280,800),(1600,900),(1920,1080),(2560,1440),(3840,2160)] {
+            assert_eq!(render_mode_plan(w,h),Some((7,true)));
+        }
+        assert_eq!(render_mode_plan(640,480),None);
+        assert_eq!(render_mode_plan(0,0),None);
+    }
     #[test]
     fn native_memory_checks_permissions_and_bounds() {
         let mut m=NativeMemory::default();
@@ -387,11 +409,23 @@ recoil_hud_resize_end:
         }
         // Verified retail image only; replace video parameter initialization.
         pub(crate) fn install_render_resolution(&mut self,width:u32,height:u32)->Result<(),String>{
-            let site=0x004a7990u32;
-            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("video image missing")?;
-            let off=(site-base) as usize;
-            if off+5>*len || off%4096>4091 || pages[off/4096]!=5 {
-                return Err("video hook outside executable image".into());
+            let (mode,extended)=render_mode_plan(width,height).ok_or("unsupported video mode")?;
+            // Both retail setters dispatch only IDs 2..7. A synthetic ID
+            // falls through the layout setter and clears the selection.
+            // Intercept the second setter as well for extended modes, or
+            // retail's valid mode-7 path would restore its 1024x768 geometry.
+            let sites:&[u32]=if extended {&[0x004a7990,0x00408720]} else {&[0x004a7990]};
+            let (&base,_)=self.images.range(..=sites[0]).next_back().ok_or("video image missing")?;
+            for &site in sites {
+                let (&b,(len,pages))=self.images.range(..=site).next_back().ok_or("video image missing")?;
+                let off=(site-b) as usize;
+                if b!=base || off+6>*len || off%4096>4090 || pages[off/4096]!=5 {
+                    return Err("video hook outside executable image".into());
+                }
+                let signature=unsafe{std::slice::from_raw_parts(site as *const u8,6)};
+                if signature!=[0x8d,0x41,0xfe,0x83,0xf8,0x05] {
+                    return Err(format!("unexpected retail video setter at {site:#x}"));
+                }
             }
             let values=[(0x00632200u32,width),(0x00632204,height),
                 (0x00632220,width),(0x00632224,height),(0x00632240,width),
@@ -409,12 +443,6 @@ recoil_hud_resize_end:
             }
             // The retail mode identifier is a pointer to the selected option.
             // Preserve EAX and flags; update the selection when initialized.
-            let mode=match (width,height){
-                (800,600)=>6u32,(1024,768)=>7,(1280,720)=>8,
-                (1280,800)=>9,(1600,900)=>10,(1920,1080)=>11,
-                (2560,1440)=>12,(3840,2160)=>13,
-                _=>return Err("unsupported video mode".into()),
-            };
             code.extend_from_slice(&[0x9c,0x50,0xa1,0x30,0x5d,0x4e,0x00,
                 0x85,0xc0,0x74,0x06,0xc7,0x00]);
             code.extend_from_slice(&mode.to_le_bytes());
@@ -437,12 +465,14 @@ recoil_hud_resize_end:
             }
             code.extend_from_slice(&[0x61,0x9d,0xc3]);
             let thunk=self.map_thunks(&code)?;
-            let mut patch=[0xe9,0,0,0,0];
-            patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
-            let page=(site & !4095) as *mut c_void;
-            if unsafe{mprotect(page,4096,3)}!=0{return Err("video code protection change failed".into());}
-            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
-            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            for &site in sites {
+                let mut patch=[0xe9,0,0,0,0];
+                patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+                let page=(site & !4095) as *mut c_void;
+                if unsafe{mprotect(page,4096,3)}!=0{return Err("video code protection change failed".into());}
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+                if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            }
             Ok(())
         }
         // Loader-only fixup: temporarily remove execute permission and restore original protection.

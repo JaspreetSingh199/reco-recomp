@@ -1774,6 +1774,32 @@ fn surface_rgba_texture_with_key(io:&dyn GuestIo,crt:&CrtState,handle:u32,keyed:
         }}
         return Ok((surface.width,surface.height,pixels));
     }
+    // Indexed texture keys refer to the original palette index, not the
+    // expanded RGB color. Distinct indices may intentionally share an RGB
+    // entry while only one is transparent.
+    if keyed && surface.bpp==8 && fmt.bit_count==8 && fmt.flags&0x20!=0 {
+        if surface.lost || surface.locked || surface.pixels==0 || surface.pitch<surface.width {
+            return Err("indexed texture unavailable".into());
+        }
+        let key=u8::try_from(surface.src_color_key.ok_or("missing source color key")?)
+            .map_err(|_| "color key exceeds palette index")?;
+        let span=u64::from(surface.height-1)*u64::from(surface.pitch)+u64::from(surface.width);
+        if span>128*1024*1024 || u64::from(surface.pixels)+span>u64::from(u32::MAX)+1 {
+            return Err("invalid indexed texture range".into());
+        }
+        let raw=io.read_bytes_view(surface.pixels,span as usize)?;
+        let palette=crt.ddraw.palettes.get(&surface.palette);
+        let mut rgba=Vec::with_capacity(surface.width as usize*surface.height as usize*4);
+        for y in 0..surface.height as usize {
+            for &index in &raw[y*surface.pitch as usize..y*surface.pitch as usize+surface.width as usize] {
+                let entry=palette.and_then(|p|p.entries.get(index as usize)).copied()
+                    .unwrap_or_else(||u32::from(index)*0x010101);
+                rgba.extend_from_slice(&[entry as u8,(entry>>8) as u8,(entry>>16) as u8,
+                    if index==key {0} else {255}]);
+            }
+        }
+        return Ok((surface.width,surface.height,rgba));
+    }
     if keyed { return Err("unsupported keyed texture format".into()); }
     let (width, height, mut pixels) = surface_bgra(io, crt, handle)?;
     if pixels.len() != width as usize * height as usize * 4 {
@@ -2311,6 +2337,35 @@ mod tests {
         assert!(read_triangle_draw(&io, 4, 3, 16, 3, Some((160, 3))).is_err());
         assert!(read_triangle_draw(&io, 4, 3, u32::MAX - 4, 3, None).is_err());
         assert!(read_triangle_draw(&io, 4, 1, 16, 3, None).is_err());
+    }
+
+    #[test]
+    fn indexed_texture_key_uses_index_and_preserves_palette_changes() {
+        let mut io=Memory(RefCell::new(vec![0,0,1,2,1,0xee,2,1,2,0xee]));
+        let mut crt=CrtState::default();
+        crt.ddraw.palettes.insert(9,crate::dispatch::DdrawPalette {
+            entries:vec![0,0x00332211,0x00332211],flags:0,
+        });
+        crt.ddraw.surfaces.insert(1,DdrawSurface {
+            width:3,height:2,pitch:4,pixels:2,bpp:8,
+            pixel_format:DdrawPixelFormat {flags:0x20,bit_count:8,red_mask:0,green_mask:0,blue_mask:0,alpha_mask:0},
+            caps:0,caps2:0,locked:false,lost:false,attached:vec![],palette:9,
+            src_color_key:Some(1),dest_color_key:None,is_primary:false,dc_count:0,
+        });
+        let mut cache=TextureCache::default();
+        let first=cache.snapshot(&io,&crt,1,true).unwrap();
+        assert_eq!(first.rgba,[17,34,51,0,17,34,51,255,17,34,51,0,
+            17,34,51,255,17,34,51,0,17,34,51,255]);
+        assert_eq!(cache.snapshot(&io,&crt,1,false).unwrap().rgba[3],255);
+        crt.ddraw.palettes.get_mut(&9).unwrap().entries[2]=0x00665544;
+        let second=cache.snapshot(&io,&crt,1,true).unwrap();
+        assert_ne!(first.id,second.id);
+        assert_eq!(&second.rgba[4..8],&[68,85,102,255]);
+        assert_eq!(&first.rgba[4..8],&[17,34,51,255]);
+        io.write_bytes(2,&[2]).unwrap();
+        assert_eq!(cache.snapshot(&io,&crt,1,true).unwrap().rgba[3],255);
+        crt.ddraw.surfaces.get_mut(&1).unwrap().src_color_key=Some(256);
+        assert!(cache.snapshot(&io,&crt,1,true).is_err());
     }
 
     #[test]
