@@ -281,6 +281,154 @@ recoil_hud_free_operand:
 recoil_hud_resize_end:
     .popsection
 "#);
+    // Independent nearest-neighbor resize for the single verified bitmap
+    // font loader call. Run before the guest scans glyph delimiters, so the
+    // original parser supplies consistent drawing and measurement metrics.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_font_atlas_resize,"ax",@progbits
+    .global recoil_font_atlas_start
+    .global recoil_font_atlas_end
+recoil_font_atlas_start:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    sub esp, 32
+    .byte 0xb8
+    .global recoil_font_atlas_loader
+recoil_font_atlas_loader:
+    .long 0x0046d900
+    call eax
+    mov esi, eax
+    test esi, esi
+    jz .Lfont_done
+    // Match only an owned, packed, uncompressed 16-bit image. The font
+    // parser expects 16-bit columns and will apply its own key flag later.
+    mov al, [esi+9]
+    and al, 0x23
+    cmp al, 0x21
+    jne .Lfont_done
+    cmp word ptr [esi+14], 0
+    jne .Lfont_done
+    cmp dword ptr [esi+20], 0
+    jne .Lfont_done
+    cmp dword ptr [esi+48], 0
+    jne .Lfont_done
+    mov eax, [esi+16]
+    test eax, eax
+    jz .Lfont_done
+    mov [ebp-32], eax
+    movzx eax, word ptr [esi+4]
+    test eax, eax
+    jz .Lfont_done
+    cmp eax, 4096
+    ja .Lfont_done
+    cmp [esi+52], eax
+    jne .Lfont_done
+    mov [ebp-16], eax
+    movzx ecx, word ptr [esi+6]
+    test ecx, ecx
+    jz .Lfont_done
+    cmp ecx, 4096
+    ja .Lfont_done
+    mov [ebp-20], ecx
+    imul eax, ecx
+    cmp [esi], eax
+    jne .Lfont_done
+    .byte 0xbb
+    .global recoil_font_atlas_scale
+recoil_font_atlas_scale:
+    .long 100
+    cmp ebx, 100
+    jbe .Lfont_done
+    cmp ebx, 300
+    ja .Lfont_done
+    mov eax, [ebp-16]
+    imul eax, ebx
+    add eax, 50
+    xor edx, edx
+    mov ecx, 100
+    div ecx
+    cmp eax, 4096
+    ja .Lfont_done
+    mov [ebp-24], eax
+    mov eax, [ebp-20]
+    imul eax, ebx
+    add eax, 50
+    xor edx, edx
+    div ecx
+    cmp eax, 4096
+    ja .Lfont_done
+    mov [ebp-28], eax
+    imul eax, [ebp-24]
+    shl eax, 1
+    push eax
+    .byte 0xff,0x15
+    .global recoil_font_atlas_malloc
+recoil_font_atlas_malloc:
+    .long 0x004cc5dc
+    add esp, 4
+    test eax, eax
+    jz .Lfont_done
+    cmp eax, [ebp-32]
+    je .Lfont_done
+    mov [ebp-36], eax
+    mov edi, eax
+    mov dword ptr [ebp-40], 0
+.Lfont_row:
+    mov eax, [ebp-40]
+    imul eax, [ebp-20]
+    xor edx, edx
+    div dword ptr [ebp-28]
+    imul eax, [ebp-16]
+    shl eax, 1
+    add eax, [ebp-32]
+    mov [ebp-44], eax
+    xor ebx, ebx
+.Lfont_column:
+    mov eax, ebx
+    imul eax, [ebp-16]
+    xor edx, edx
+    div dword ptr [ebp-24]
+    mov ecx, [ebp-44]
+    mov dx, [ecx+eax*2]
+    mov [edi], dx
+    add edi, 2
+    inc ebx
+    cmp ebx, [ebp-24]
+    jb .Lfont_column
+    inc dword ptr [ebp-40]
+    mov eax, [ebp-40]
+    cmp eax, [ebp-28]
+    jb .Lfont_row
+    // Publish only after the whole replacement has been initialized.
+    mov eax, [ebp-24]
+    mov [esi+4], ax
+    mov [esi+52], eax
+    mov ecx, [ebp-28]
+    mov [esi+6], cx
+    imul eax, ecx
+    mov [esi], eax
+    mov eax, [ebp-36]
+    mov [esi+16], eax
+    push dword ptr [ebp-32]
+    .byte 0xff,0x15
+    .global recoil_font_atlas_free
+recoil_font_atlas_free:
+    .long 0x004cc5b4
+    add esp, 4
+.Lfont_done:
+    mov eax, esi
+    add esp, 32
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret
+recoil_font_atlas_end:
+    .popsection
+"#);
     impl LiveMemory {
         // Resize a live allocation without changing its address, within reserved pages.
         pub(crate) fn register_provider_pointer(&mut self, provider:u32, address:u32)->Result<(),String>{
@@ -353,6 +501,56 @@ recoil_hud_resize_end:
             if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
             Ok(())
         }
+        fn font_atlas_code(scale:u32,overrides:Option<[u32;3]>)->Result<Vec<u8>,String>{
+            unsafe extern "C" {
+                static recoil_font_atlas_start:u8;
+                static recoil_font_atlas_end:u8;
+                static recoil_font_atlas_scale:u8;
+                static recoil_font_atlas_loader:u8;
+                static recoil_font_atlas_malloc:u8;
+                static recoil_font_atlas_free:u8;
+            }
+            if !(100..=300).contains(&scale){return Err("font atlas scale out of range".into());}
+            let start=core::ptr::addr_of!(recoil_font_atlas_start) as usize;
+            let end=core::ptr::addr_of!(recoil_font_atlas_end) as usize;
+            let len=end.checked_sub(start).ok_or("font atlas thunk bounds")?;
+            if len==0 || len>4096{return Err("font atlas thunk size".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            let mut patch=|symbol:*const u8,value:u32|->Result<(),String>{
+                let off=(symbol as usize).checked_sub(start).ok_or("font atlas operand bounds")?;
+                code.get_mut(off..off.checked_add(4).ok_or("font atlas operand overflow")?)
+                    .ok_or("font atlas operand outside thunk")?.copy_from_slice(&value.to_le_bytes());
+                Ok(())
+            };
+            patch(core::ptr::addr_of!(recoil_font_atlas_scale),scale)?;
+            if let Some([loader,malloc,release])=overrides {
+                patch(core::ptr::addr_of!(recoil_font_atlas_loader),loader)?;
+                patch(core::ptr::addr_of!(recoil_font_atlas_malloc),malloc)?;
+                patch(core::ptr::addr_of!(recoil_font_atlas_free),release)?;
+            }
+            Ok(code)
+        }
+
+        pub(crate) fn install_font_atlas_scale(&mut self,scale:u32)->Result<(),String>{
+            if scale==100{return Ok(());}
+            let site=0x0046f0abu32;
+            let expected=[0xe8,0x50,0xe8,0xff,0xff];
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("font atlas image missing")?;
+            let off=(site-base) as usize;
+            if off+5>*len || off%4096>4091 || pages[off/4096]!=5 ||
+                unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
+                return Err("font atlas loader call signature mismatch".into());
+            }
+            let thunk=self.map_thunks(&Self::font_atlas_code(scale,None)?)?;
+            let mut patch=[0xe8,0,0,0,0];
+            patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+            let page=(site&!4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("font atlas loader protection failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
+
         // Startup-only interception of the verified named-image loader CALL.
         // The supplied guest thunk must implement the original fastcall ABI.
         #[allow(dead_code)]
@@ -688,6 +886,66 @@ recoil_hud_resize_end:
             assert_eq!(u32::from_le_bytes(code[1..5].try_into().unwrap()),expected);
             assert_eq!(code[5],0xc3);
         }
+    }
+
+    #[test]
+    fn font_atlas_native_thunk_scales_both_axes_and_preserves_failed_load() {
+        use std::cell::Cell;
+        thread_local! {
+            static IMAGE:Cell<u32>=const{Cell::new(0)};
+            static BUFFER:Cell<u32>=const{Cell::new(0)};
+            static SIZE:Cell<u32>=const{Cell::new(0)};
+            static FREED:Cell<u32>=const{Cell::new(0)};
+        }
+        extern "fastcall" fn loader(_:u32)->u32{IMAGE.with(Cell::get)}
+        extern "C" fn alloc(n:u32)->u32{SIZE.with(|v|v.set(n));BUFFER.with(Cell::get)}
+        extern "C" fn release(p:u32){FREED.with(|v|v.set(p))}
+        let mut memory=LiveMemory::default();
+        let mut header=[0u8;56];
+        // Two rows, including an all-key column that the retail parser can
+        // still detect after scaling. No retail data is used in the fixture.
+        let old=[1u16,0,2,3,0,4];
+        let mut output=[0u16;15];
+        let old_ptr=old.as_ptr() as u32;
+        let image=header.as_mut_ptr() as u32;
+        let malloc=alloc as *const () as u32;
+        let free=release as *const () as u32;
+        let stubs=[loader as *const () as u32,&malloc as *const u32 as u32,&free as *const u32 as u32];
+        header[0..4].copy_from_slice(&6u32.to_le_bytes());
+        header[4..6].copy_from_slice(&3u16.to_le_bytes());
+        header[6..8].copy_from_slice(&2u16.to_le_bytes());
+        header[9]=0x21;
+        header[16..20].copy_from_slice(&old_ptr.to_le_bytes());
+        header[52..56].copy_from_slice(&3u32.to_le_bytes());
+        IMAGE.with(|v|v.set(image));
+        let unchanged=header;
+        let entry=memory.map_thunks(&LiveMemory::font_atlas_code(150,Some(stubs)).unwrap()).unwrap();
+        let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(entry)};
+        BUFFER.with(|v|v.set(0));
+        assert_eq!(run(0),image);
+        assert_eq!(header,unchanged);
+        assert_eq!(FREED.with(Cell::get),0);
+        assert_eq!(SIZE.with(Cell::get),30);
+        SIZE.with(|v|v.set(0));
+        BUFFER.with(|v|v.set(output.as_mut_ptr() as u32));
+        let original=memory.map_thunks(&LiveMemory::font_atlas_code(100,Some(stubs)).unwrap()).unwrap();
+        let run_original:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(original)};
+        assert_eq!(run_original(0),image);
+        assert_eq!(header,unchanged);
+        assert_eq!(SIZE.with(Cell::get),0);
+        header[9]=0x23; // unsupported auxiliary/keyed form before parsing
+        assert_eq!(run(0),image);
+        assert_eq!(SIZE.with(Cell::get),0);
+        header[9]=0x21;
+        assert_eq!(run(0),image);
+        assert_eq!(u32::from_le_bytes(header[0..4].try_into().unwrap()),15);
+        assert_eq!(u16::from_le_bytes(header[4..6].try_into().unwrap()),5);
+        assert_eq!(u16::from_le_bytes(header[6..8].try_into().unwrap()),3);
+        assert_eq!(u32::from_le_bytes(header[52..56].try_into().unwrap()),5);
+        assert_eq!(FREED.with(Cell::get),old_ptr);
+        assert_eq!(output,[1,1,0,0,2,1,1,0,0,2,3,3,0,0,4]);
+        IMAGE.with(|v|v.set(0));
+        assert_eq!(run(0),0);
     }
 
     #[test]

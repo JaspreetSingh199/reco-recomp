@@ -477,6 +477,12 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
         d.memory.install_render_resolution(width,height)?;
         if let Some(requested) = ui_requested {
             let effective = ui_scale_percent(width, height, requested)?;
+            // This call site is the atlas loader immediately before the
+            // retail bitmap-font parser; unchanged at original/UI 100 modes.
+            if effective>100 {
+                d.memory.install_font_atlas_scale(effective)?;
+                eprintln!("NATIVE_BITMAP_FONT_SCALE installed scale={effective}");
+            }
             d.set_retail_ui_scale(effective);
             eprintln!("NATIVE_UI_SCALE requested={requested} effective={effective} render={width}x{height} retail_text_fonts=true");
         }
