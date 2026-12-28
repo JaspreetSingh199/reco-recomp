@@ -11877,6 +11877,14 @@ impl GuestCallRegistry {
                             return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
                         };
                         let dest_rect=(x,y,right,bottom);
+                        if std::env::var_os("RECOIL_UI_TRACE").is_some()
+                            && composition_trace_screen(&dest) && base != src_handle
+                        {
+                            static UI_FAST_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                            if UI_FAST_COUNT.fetch_add(1,std::sync::atomic::Ordering::Relaxed) < 1024 {
+                                eprintln!("UI_FAST_CANDIDATE gen={} caller={:#x} src_size={}x{} dst_size={}x{} src={src_rect:?} dst={dest_rect:?}",crt.ddraw.primary_copies,frame.return_address,src.width,src.height,dest.width,dest.height);
+                            }
+                        }
                         let clipped=ddraw_clamp_rect(dest_rect,&dest);
                         let clipped_src=ddraw_clamp_rect(src_rect,&src);
                         if clipped.2<=clipped.0 || clipped.3<=clipped.1 || clipped_src.2<=clipped_src.0 || clipped_src.3<=clipped_src.1 {
