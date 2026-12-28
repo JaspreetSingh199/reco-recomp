@@ -657,6 +657,49 @@ recoil_hud_resize_end:
         for (i,value) in [1u8,2,3,4].into_iter().enumerate(){
             assert!(new[i*400..(i+1)*400].iter().all(|&p|p==value));
         }
+        // Repeated load at the requested width must not allocate or free.
+        SIZE.with(|v|v.set(0));
+        FREED.with(|v|v.set(0));
+        let widened=header;
+        assert_eq!(run(b"topstrip\0".as_ptr() as u32),image);
+        assert_eq!(header,widened);
+        assert_eq!(SIZE.with(Cell::get),0);
+        assert_eq!(FREED.with(Cell::get),0);
+
+        // Direct-color image: two rows of two packed 16-bit pixels.
+        let old16=[0x12u8,0x34,0x56,0x78,0x9a,0xbc,0xde,0xf0];
+        let mut new16=vec![0u8;3200];
+        header=original;
+        header[9]=0x21;
+        let old16_ptr=old16.as_ptr() as u32;
+        header[16..20].copy_from_slice(&old16_ptr.to_le_bytes());
+        BUFFER.with(|v|v.set(new16.as_mut_ptr() as u32));
+        let valid=header;
+        // Reject inconsistent pixel counts and auxiliary ownership.
+        header[0..4].copy_from_slice(&3u32.to_le_bytes());
+        let malformed=header;
+        assert_eq!(run(b"iconback\0".as_ptr() as u32),image);
+        assert_eq!(header,malformed);
+        header=valid;
+        header[20..24].copy_from_slice(&1u32.to_le_bytes());
+        let auxiliary=header;
+        assert_eq!(run(b"iconback\0".as_ptr() as u32),image);
+        assert_eq!(header,auxiliary);
+        assert_eq!(SIZE.with(Cell::get),0);
+        assert_eq!(FREED.with(Cell::get),0);
+        header=valid;
+        assert_eq!(run(b"iconback_extra\0".as_ptr() as u32),image);
+        assert_eq!(header,valid);
+        assert_eq!(run(b"iconback\0".as_ptr() as u32),image);
+        assert_eq!(SIZE.with(Cell::get),3200);
+        assert_eq!(FREED.with(Cell::get),old16_ptr);
+        assert_eq!(&header[4..6],&800u16.to_le_bytes());
+        assert_eq!(&header[0..4],&1600u32.to_le_bytes());
+        assert_eq!(&header[52..56],&800u32.to_le_bytes());
+        for (i,pixel) in old16.chunks_exact(2).enumerate(){
+            assert!(new16[i*800..(i+1)*800].chunks_exact(2).all(|p|p==pixel));
+        }
+
     }
     #[test]
     fn native_memory_live_roundtrip(){
