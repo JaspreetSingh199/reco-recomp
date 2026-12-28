@@ -257,8 +257,38 @@ fn text_width(item: &MenuItem) -> i32 {
     item.text.bytes().filter(|&byte| byte != b'&').count() as i32 * 8
 }
 
+// Independent deadlines for host refresh and guest frame completion.
+struct FramePacer {
+    period: Option<Duration>,
+    next: Option<Instant>,
+}
+fn parse_fps(value: &str) -> Result<u32, String> {
+    value.parse::<u32>().ok().filter(|&fps| fps <= 1000)
+        .ok_or_else(|| "RECOIL_FPS must be an integer from 0 to 1000 (0 = uncapped)".into())
+}
+impl FramePacer {
+    fn new(fps: u32) -> Self {
+        let period = (fps != 0).then(|| Duration::from_nanos(1_000_000_000u64.div_ceil(u64::from(fps))));
+        Self { period, next: None }
+    }
+    fn reserve(&mut self, now: Instant) -> Option<Instant> {
+        let period = self.period?;
+        let slot = self.next.map_or(now, |next| next.max(now));
+        // Restart from now after a long stall; no catch-up bursts.
+        self.next = Some(slot + period);
+        (slot > now).then_some(slot)
+    }
+    fn due(&mut self, now: Instant) -> bool {
+        if self.next.is_some_and(|deadline| now < deadline) {
+            return false;
+        }
+        self.reserve(now);
+        true
+    }
+}
 pub struct Window {
-    next_frame: Instant,
+    refresh: FramePacer,
+    guest_frames: FramePacer,
     focused: bool,
     captured: bool,
     grabbed: bool,
@@ -271,13 +301,19 @@ pub struct Window {
 
 impl Window {
     pub fn open(fullscreen: bool) -> Result<Self, String> {
+        let fps = match std::env::var("RECOIL_FPS") {
+            Ok(value) => parse_fps(&value)?,
+            Err(std::env::VarError::NotPresent) => 60,
+            Err(_) => return Err("RECOIL_FPS is not valid UTF-8".into()),
+        };
         if unsafe { recoil_window_open(fullscreen.into()) } < 0 {
             let error = window_error("Could not open Recoil's SDL2 window");
             unsafe { recoil_window_close() };
             return Err(error);
         }
         Ok(Self {
-            next_frame: Instant::now(),
+            refresh: FramePacer::new(fps),
+            guest_frames: FramePacer::new(fps),
             focused: true,
             captured: false,
             grabbed: false,
@@ -433,12 +469,12 @@ impl Window {
     }
 
     pub fn frame_due(&mut self) -> bool {
-        let now = Instant::now();
-        if now < self.next_frame {
-            return false;
-        }
-        self.next_frame = now + Duration::from_millis(16);
-        true
+        self.refresh.due(Instant::now())
+    }
+
+    // Wait outside the provider borrow so workers and input can progress.
+    pub(crate) fn primary_copy_deadline(&mut self) -> Option<Instant> {
+        self.guest_frames.reserve(Instant::now())
     }
 
     pub fn present(
@@ -541,6 +577,29 @@ impl Drop for Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_fps_pacer_caps_and_recovers_without_catchup() {
+        let now = Instant::now();
+        let period = Duration::from_nanos(16_666_667);
+        let mut pace = FramePacer::new(60);
+        assert_eq!(pace.reserve(now), None);
+        assert_eq!(pace.reserve(now), Some(now + period));
+        assert_eq!(pace.reserve(now + period), Some(now + period * 2));
+        let late = now + Duration::from_secs(10);
+        assert_eq!(pace.reserve(late), None);
+        assert_eq!(pace.reserve(late), Some(late + period));
+        let mut refresh = FramePacer::new(30);
+        assert!(refresh.due(now));
+        assert!(!refresh.due(now + Duration::from_millis(33)));
+        assert!(refresh.due(now + Duration::from_nanos(33_333_334)));
+        let mut uncapped = FramePacer::new(0);
+        assert_eq!(uncapped.reserve(now), None);
+        assert!(uncapped.due(now));
+        assert!(uncapped.due(now));
+        for valid in ["0", "30", "60", "1000"] { assert!(parse_fps(valid).is_ok()); }
+        for invalid in ["", "-1", "1.5", "1001", "fast"] { assert!(parse_fps(invalid).is_err()); }
+    }
 
     #[test]
     fn live_input_buffers_keys_and_preserves_fast_mouse_clicks() {

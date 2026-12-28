@@ -18,6 +18,7 @@ for sub in play/release play-native/i686-unknown-linux-gnu/release play-native-p
 #!/bin/sh
 printf 'arg=%s\n' "$@"
 printf 'window=%s fullscreen=%s gpu=%s file_trace=%s runtime_fs=%s\n' "${RECOIL_NATIVE_WINDOW-}" "${RECOIL_FULLSCREEN-}" "${RECOIL_D3D2-}" "${RECOIL_FILE_TRACE-}" "${RECOIL_RUNTIME_FS-}"
+printf 'fps=%s\n' "${RECOIL_FPS-}"
 exit "${MOCK_EXIT:-0}"
 MOCK
     chmod +x "$runtime/target/$sub/recoil-runtime"
@@ -30,6 +31,7 @@ run() {
 }
 log() { cat "$tmp/$1/recoil-runtime/logs/"*; }
 run interpreter
+log interpreter | grep -Fx 'fps=60'
 log interpreter | grep -Fx 'arg=play'
 log interpreter | grep -Fx "arg=--module"
 log interpreter | grep -F 'window= fullscreen= gpu= file_trace='
@@ -38,10 +40,16 @@ log probe | grep -Fx 'arg=native-bind-live'
 log probe | grep -Fx 'arg=--probe-game'
 log probe | grep -Fx "arg=$game"
 log probe | grep -F 'window= fullscreen= gpu= file_trace=1'
-run native --native --fullscreen
+run native --native --fullscreen --fps 30
+log native | grep -Fx 'fps=30'
 log native | grep -F 'window=1 fullscreen=1 gpu= file_trace=1'
-run hardware --native --hardware
+run hardware --fps 0 --native --hardware
+log hardware | grep -Fx 'fps=0'
 log hardware | grep -F 'window=1 fullscreen= gpu=1 file_trace=1'
 if run invalid --native-probe --hardware; then exit 1; fi
+if run invalidfps --native --fps -1; then exit 1; fi
+if run missingfps --native --fps; then exit 1; fi
+if run duplicatefps --fps 30 --native --fps 60; then exit 1; fi
+if run highfps --native --fps 1001; then exit 1; fi
 if MOCK_EXIT=7 run failed --native-probe; then exit 1; else test "$?" -eq 7; fi
 echo 'launcher backend routing passed'

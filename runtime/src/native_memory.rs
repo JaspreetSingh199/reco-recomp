@@ -422,6 +422,8 @@ pub(crate) fn register_native_game_providers(registry:&mut crate::dispatch::Gues
 #[cfg(all(target_os="linux",target_arch="x86"))]
 enum NativeBoundaryResult {
     Value(u32),
+    #[cfg(feature="interactive")]
+    FramePace(u32,std::time::Instant),
     Calls(Vec<crate::dispatch::GuestCall>,Option<u32>),
     Window(crate::dispatch::WindowCreation),
     Exit(u32),
@@ -1328,6 +1330,8 @@ impl NativeDispatch {
         }
         // Bootstrap only: existing virtual-region bookkeeping uses RW backing.
         // Reject unsupported page protections rather than pretending to enforce them.
+        #[cfg(feature="interactive")]
+        let primary_copies_before=self.crt.ddraw.primary_copies;
         let outcome=if r.implementation==crate::dispatch::InternalProvider::NativeGuest || matches!(r.implementation,
             crate::dispatch::InternalProvider::AdvapiRegOpenKeyExA | crate::dispatch::InternalProvider::AdvapiRegCloseKey){
             let crate::compat::ImportSymbol::Name(name)=&identity.symbol else{return Err("native game API requires named import".into());};
@@ -1664,6 +1668,14 @@ impl NativeDispatch {
         }
         if std::env::var_os("RECOIL_NATIVE_TRACE").is_some(){
             eprintln!("NATIVE_API {:?} caller={:08x} args={:08x?} result={:?} last_error={}",r.implementation,frame.return_address,frame.arguments,outcome,self.crt.last_error);
+        }
+        #[cfg(feature="interactive")]
+        if self.crt.ddraw.primary_copies!=primary_copies_before && !self.seh_search_active{
+            if let Ok(ProviderReturn::U32(value))=&outcome{
+                if let Some(deadline)=self.window.as_mut().and_then(|window|window.primary_copy_deadline()){
+                    return Ok(NativeBoundaryResult::FramePace(*value,deadline));
+                }
+            }
         }
         let callback_provider=matches!(r.implementation,
             crate::dispatch::InternalProvider::UserSendMessageA | crate::dispatch::InternalProvider::UserDispatchMessageA | crate::dispatch::InternalProvider::DdrawEnumerateA | crate::dispatch::InternalProvider::UserCallWindowProcA);
@@ -2201,6 +2213,11 @@ mod bridge {
             active.set(p);
             match result?{
                 NativeBoundaryResult::Value(value)=>Ok(value),
+                #[cfg(feature="interactive")]
+                NativeBoundaryResult::FramePace(value,deadline)=>{
+                    unsafe{wait(p,NativeWait::Sleep(deadline),false)}?;
+                    Ok(value)
+                }
                 NativeBoundaryResult::Calls(calls,final_eax)=>{
                     let mut value=0;
                     for call in &calls{value=unsafe{call_guest(p,call)}?;}

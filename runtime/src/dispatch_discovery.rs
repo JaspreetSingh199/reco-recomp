@@ -527,6 +527,8 @@ pub struct DdrawState {
     pub clippers: BTreeMap<u32, DdrawClipper>,
     pub next_palette_handle: u32,
     pub primary: u32,
+    // Completed non-self copies to the primary surface, not offscreen draws.
+    pub primary_copies: u64,
     pub views: BTreeMap<u32, u32>,
     surface_interfaces: BTreeMap<u32, DdrawSurfaceInterface>,
     surface_owners: BTreeMap<u32, u32>,
@@ -551,6 +553,7 @@ impl Default for DdrawState {
             clippers: BTreeMap::new(),
             next_palette_handle: 0x7300_0000,
             primary: 0,
+            primary_copies: 0,
             views: BTreeMap::new(),
             surface_interfaces: BTreeMap::new(),
             surface_owners: BTreeMap::new(),
@@ -11228,6 +11231,9 @@ impl GuestCallRegistry {
                             eprintln!("PRIMARY_COPY method=Blt src={src_handle:#010x} dst={base:#010x} src_rect={src_rect:?} dst_rect={dest_rect:?} caller={:#010x}",frame.return_address);
                         }
                         ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect, source_key)?;
+                        if base == crt.ddraw.primary && base != src_handle {
+                            crt.ddraw.primary_copies = crt.ddraw.primary_copies.wrapping_add(1);
+                        }
                         Ok(ProviderReturn::U32(DD_OK))
                     }
                     7 => {
@@ -11280,6 +11286,9 @@ impl GuestCallRegistry {
                             eprintln!("PRIMARY_COPY method=BltFast src={src_handle:#010x} dst={base:#010x} src_rect={src_rect:?} dst_rect={dest_rect:?} caller={:#010x}",frame.return_address);
                         }
                         ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect, None)?;
+                        if base == crt.ddraw.primary && base != src_handle {
+                            crt.ddraw.primary_copies = crt.ddraw.primary_copies.wrapping_add(1);
+                        }
                         Ok(ProviderReturn::U32(DD_OK))
                     }
                     11 => {
@@ -11312,6 +11321,9 @@ impl GuestCallRegistry {
                         #[cfg(feature = "d3d2-gpu-test")]
                         crate::hw_profile::begin_flip();
                         ddraw_copy_rect(io, &dest, dest_rect, &source, src_rect, None)?;
+                        if base == crt.ddraw.primary && base != source_handle {
+                            crt.ddraw.primary_copies = crt.ddraw.primary_copies.wrapping_add(1);
+                        }
                         #[cfg(feature = "d3d2-gpu-test")]
                         crate::hw_profile::finish_flip(base == crt.ddraw.primary);
                         Ok(ProviderReturn::U32(DD_OK))
@@ -20252,6 +20264,13 @@ mod injected_command_tests {
             io.read_bytes(destination_pixels, 4).unwrap(),
             [0, 0xf8, 0xe0, 7]
         );
+        assert_eq!(crt.ddraw.primary_copies, 0); // offscreen
+        crt.ddraw.primary = destination;
+        assert_eq!(registry.invoke_with_io(&identity, target, &frame, &mut crt, &mut io).unwrap(), ProviderReturn::U32(DD_OK));
+        assert_eq!(crt.ddraw.primary_copies, 1);
+        frame.arguments[2] = source; // no source key: rejected
+        assert_eq!(registry.invoke_with_io(&identity, target, &frame, &mut crt, &mut io).unwrap(), ProviderReturn::U32(DDERR_NOCOLORKEY));
+        assert_eq!(crt.ddraw.primary_copies, 1);
     }
 
     #[test]

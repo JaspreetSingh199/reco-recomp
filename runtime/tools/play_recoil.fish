@@ -9,9 +9,10 @@ set -l target "$runtime/target/play"
 set -l binary "$target/release/recoil-runtime"
 
 function usage
-    echo 'Usage: fish runtime/tools/play_recoil.fish [--windowed|--fullscreen] [--hardware] [--native|--native-probe]'
+    echo 'Usage: fish runtime/tools/play_recoil.fish [--windowed|--fullscreen] [--hardware] [--native|--native-probe] [--fps N]'
     echo '  --native: experimental i686 execution using the existing window/input providers'
     echo '  --native-probe: experimental i686 startup without a window; no SDL2 required'
+    echo '  --fps N: cap native frame completion and window refresh (default 60; 0 uncapped)'
     echo 'Setup: fish runtime/tools/play_recoil.fish --setup GAME_FOLDER MFC42.DLL MSVCRT.DLL'
 end
 
@@ -35,6 +36,17 @@ set -l hardware
 set -l native
 set -l native_probe
 set -l native_target
+set -l fps 60
+set -l fps_seen
+while contains -- --fps $argv
+    test -z "$fps_seen"; or fail 'Specify --fps at most once.'
+    set fps_seen 1
+    set -l index (contains -i -- --fps $argv)
+    set -e argv[$index]
+    set fps "$argv[$index]"
+    string match -rq '^(0|[1-9][0-9]{0,2}|1000)$' -- "$fps"; or fail '--fps requires an integer from 0 to 1000.'
+    set -e argv[$index]
+end
 if contains -- --native $argv
     set native 1
     set argv (string match -v -- --native $argv)
@@ -163,9 +175,10 @@ set -l clean_env
 for name in (set --names --export | string match 'RECOIL_*')
     set -a clean_env -u "$name"
 end
-set -l renderer_env
+set -l renderer_env RECOIL_FPS=$fps
+echo "Frame cap: $fps (0 = uncapped)" >>"$logfile"
 if test -n "$hardware"
-    set renderer_env RECOIL_D3D2=1
+    set -a renderer_env RECOIL_D3D2=1
     if set -q RECOIL_PRESENT_TRACE
         set -a renderer_env RECOIL_PRESENT_TRACE=1
     end
