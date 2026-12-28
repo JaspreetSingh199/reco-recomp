@@ -3632,3 +3632,6 @@ Provider 237 identified as kernel32.dll!EnterCriticalSection, MSVCRT caller 0x78
 
 ### Save/load temporary stream repair (2026-12-28)
 Retail tmpfile calls CreateFileA with CREATE_NEW and access 0xc0010000. Stale t1.* files caused NULL FILE* and fwrite -> EnterCriticalSection(0x20). Moving stale files aside restored loading locally. Commit b3c91d1 reports collisions as ERROR_FILE_EXISTS and unlinks newly created delete-on-close files while keeping their descriptors open. This is a narrow POSIX approximation, not general Windows delete-pending semantics; compilation and repeated load tests pending. Do not change CRT or graphics architecture. Green loading background and Controls crash remain open. Next: validate repeated save/load, then direct native Load Game, pause menu and settings/recovery restart. Preserve legitimate user-supplied installation, no retail assets/binaries bundled, respect upstream licensing.
+
+### Native load startup timing
+Commit `0e03e218`: defer load preflight for retail empty-stack sentinel 0xffffffff and null serializer, retaining existing timeout and invalid-index guard. User GDB idle menu confirmed top=1, active=1, pending=0, stack [0x4f3e70,0x4edc58], serializer non-null. Local compile and direct load validation pending. Preserve retail serialization and gameplay.
