@@ -456,6 +456,7 @@ pub(crate) struct NativeDispatch {
     events:BTreeMap<u32,(bool,bool)>,
     guest_cwd:Vec<u8>,
     seh_search_active:bool,
+    dialog_counts:BTreeMap<(String,String,u32),u32>,
     cooperative_threads:bool,
     threads:BTreeMap<u32,NativeThread>,
     next_thread_id:u32,
@@ -469,7 +470,7 @@ impl NativeDispatch {
     pub(crate) fn new(registry:crate::dispatch::GuestCallRegistry)->Self{
         Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None,critical_sections:BTreeMap::new(),command_lines:[0;2],global_blocks:BTreeMap::new(),local_blocks:BTreeMap::new(),
             provider_modules:BTreeMap::new(),provider_exports:BTreeMap::new(),next_dynamic_id:0x4000_0000,
-            registry_keys:BTreeMap::new(),registry_handles:BTreeMap::new(),events:BTreeMap::new(),guest_cwd:b"C:\\".to_vec(),seh_search_active:false,cooperative_threads:std::env::var_os("RECOIL_NATIVE_COOPERATIVE_THREADS").is_some(),threads:BTreeMap::new(),next_thread_id:2,
+            registry_keys:BTreeMap::new(),registry_handles:BTreeMap::new(),events:BTreeMap::new(),guest_cwd:b"C:\\".to_vec(),seh_search_active:false,dialog_counts:BTreeMap::new(),cooperative_threads:std::env::var_os("RECOIL_NATIVE_COOPERATIVE_THREADS").is_some(),threads:BTreeMap::new(),next_thread_id:2,
             #[cfg(feature="interactive")] window:None,
             #[cfg(feature="interactive")] next_window_pump:std::time::Instant::now(),
         }
@@ -1260,6 +1261,13 @@ impl NativeDispatch {
             }
         }else if r.implementation==crate::dispatch::InternalProvider::KernelCloseHandle && self.events.remove(&frame.arguments[0]).is_some(){
             Ok(ProviderReturn::U32(1))
+        }else if matches!(r.implementation,crate::dispatch::InternalProvider::UserMessageBoxA | crate::dispatch::InternalProvider::UserMessageBoxExA){
+            let text=if frame.arguments[1]==0{String::new()}else{self.bounded_native_string(frame.arguments[1])?};
+            let title=if frame.arguments[2]==0{String::new()}else{self.bounded_native_string(frame.arguments[2])?};
+            let count=self.dialog_counts.entry((title,text,frame.arguments[3])).or_default();
+            *count=count.saturating_add(1);
+            if *count>3{return Err("native repeated dialog: stopping automatic retries".into());}
+            self.registry.invoke_with_io(&identity,target,&frame,&mut self.crt,&mut self.memory)
         }else if r.implementation==crate::dispatch::InternalProvider::KernelFormatMessageA{
             let result=self.registry.invoke_with_io(&identity,target,&frame,&mut self.crt,&mut self.memory);
             if let Ok(ProviderReturn::U32(count))=&result{
