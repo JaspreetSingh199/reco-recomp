@@ -530,6 +530,7 @@ pub struct DdrawState {
     pub views: BTreeMap<u32, u32>,
     surface_interfaces: BTreeMap<u32, DdrawSurfaceInterface>,
     surface_owners: BTreeMap<u32, u32>,
+    surface_allocations: BTreeMap<u32, (u32, u32)>,
     surface_clippers: BTreeMap<u32, u32>,
     overlay_positions: BTreeMap<u32, (i32, i32)>,
     surface_dcs: BTreeMap<u32, DdrawSurfaceDc>,
@@ -553,6 +554,7 @@ impl Default for DdrawState {
             views: BTreeMap::new(),
             surface_interfaces: BTreeMap::new(),
             surface_owners: BTreeMap::new(),
+            surface_allocations: BTreeMap::new(),
             surface_clippers: BTreeMap::new(),
             overlay_positions: BTreeMap::new(),
             surface_dcs: BTreeMap::new(),
@@ -3096,10 +3098,10 @@ fn ddraw_destroy_surface_object(
         .filter_map(|(handle, interface)| (interface.base == base).then_some(*handle))
         .collect();
     let had_base_interface = crt.ddraw.surface_interfaces.contains_key(&base);
-    // The base and its interface views share one vtable; capture it before
-    // retiring any interface. D3D-pinned surfaces never reach this path.
-    let vtable = io.read_u32(base).ok();
-    let pixels = crt.ddraw.surfaces.remove(&base).map(|surface|surface.pixels);
+    // Only reclaim allocations recorded by successful creation, never a
+    // guest-modifiable vtable pointer or externally supplied test backing.
+    let owned=crt.ddraw.surface_allocations.remove(&base);
+    crt.ddraw.surfaces.remove(&base);
     crt.ddraw.surface_owners.remove(&base);
     if let Some(clipper) = crt.ddraw.surface_clippers.remove(&base) {
         ddraw_clipper_release(crt, io, clipper)?;
@@ -3119,8 +3121,8 @@ fn ddraw_destroy_surface_object(
     }
     // Fixtures may use externally provided backing memory. Reclaim only
     // allocations owned by GuestIo, and only after the final backing release.
-    for address in [pixels,vtable].into_iter().flatten().collect::<BTreeSet<_>>() {
-        if address!=0 && io.allocation_size(address).is_ok(){
+    if let Some((pixels,vtable))=owned{
+        for address in [pixels,vtable]{
             io.free(address).map_err(DispatchError::GuestIo)?;
         }
     }
@@ -9336,12 +9338,14 @@ impl GuestCallRegistry {
                                     caps2,
                                     false,
                                 )?;
+                                crt.ddraw.surface_allocations.insert(back_object,(back_surface.pixels,io.read_u32(back_object).map_err(DispatchError::GuestIo)?));
                                 ddraw_register_surface_interface(crt, back_object);
                                 crt.ddraw.surfaces.insert(back_object, back_surface);
                                 crt.ddraw.surface_owners.insert(back_object, owner);
                                 surface.attached.push(back_object);
                             }
                         }
+                        crt.ddraw.surface_allocations.insert(object,(surface.pixels,io.read_u32(object).map_err(DispatchError::GuestIo)?));
                         ddraw_register_surface_interface(crt, object);
                         crt.ddraw.surfaces.insert(object, surface);
                         crt.ddraw.surface_owners.insert(object, owner);
