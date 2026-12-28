@@ -9,6 +9,7 @@ license = "MIT"
 default = ["discovery-dispatch"]
 discovery-dispatch = []
 interactive = ["discovery-dispatch"]
+system-fonts = []
 d3d2-prototype = ["discovery-dispatch"]
 d3d2-gpu-test = ["d3d2-prototype"]
 

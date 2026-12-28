@@ -3,6 +3,10 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=src/window.c");
     println!("cargo:rerun-if-changed=src/d3d2_gpu.c");
+    println!("cargo:rerun-if-changed=src/system_font.c");
+    if env::var_os("CARGO_FEATURE_SYSTEM_FONTS").is_some() {
+        build_library("system_font", "src/system_font.c", &["fontconfig", "freetype2"]);
+    }
     if env::var_os("CARGO_FEATURE_D3D2_GPU_TEST").is_some() {
         build_library("d3d2_gpu", "src/d3d2_gpu.c", &["egl", "glesv2"]);
     }
@@ -16,10 +20,10 @@ fn build_library(name: &str, source: &str, packages: &[&str]) {
         .args(["--cflags", "--libs"])
         .args(packages)
         .output()
-        .expect("interactive builds require pkg-config and SDL2 development files");
+        .expect("native C providers require pkg-config and their development files");
     assert!(
         config.status.success(),
-        "SDL2 development files not found: {}",
+        "native C provider {name} development files not found: {}",
         String::from_utf8_lossy(&config.stderr)
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -47,7 +51,7 @@ fn build_library(name: &str, source: &str, packages: &[&str]) {
             .args(["-O2", "-c", source, "-o"])
             .arg(&object)
             .status()
-            .expect("interactive builds require a C compiler")
+            .expect("native C providers require a C compiler")
             .success()
     );
     assert!(
@@ -56,7 +60,7 @@ fn build_library(name: &str, source: &str, packages: &[&str]) {
             .arg(&archive)
             .arg(&object)
             .status()
-            .expect("interactive builds require ar")
+            .expect("native C providers require ar")
             .success()
     );
     println!("cargo:rustc-link-search=native={}", out.display());

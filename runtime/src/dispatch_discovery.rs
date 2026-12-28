@@ -619,6 +619,7 @@ pub struct GdiFont {
     pub width: i32,
     pub weight: i32,
     pub italic: bool,
+    pub charset: u8,
     pub facename: String,
 }
 
@@ -4621,6 +4622,22 @@ fn gdi_font_metrics(crt: &CrtState, dc: u32) -> (i32, i32) {
     (16, 8)
 }
 
+// Bound diagnostics independently of the broad native API trace.
+fn gdi_font_trace() -> bool {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    std::env::var_os("RECOIL_HUD_TRACE").is_some() && COUNT.fetch_add(1, Ordering::Relaxed) < 512
+}
+
+fn gdi_system_font(crt: &CrtState, hdc: u32) -> Option<std::sync::Arc<crate::system_font::Font>> {
+    let GdiObject::Dc(dc) = crt.gdi_objects.get(&hdc)? else { return None; };
+    let GdiObject::Font(font) = crt.gdi_objects.get(&dc.font)? else { return None; };
+    crate::system_font::selected(&crate::system_font::Request {
+        family:font.facename.clone(), height:font.height, width:font.width,
+        weight:font.weight, italic:font.italic, charset:font.charset,
+    })
+}
+
 fn gdi_text_metrics(crt: &CrtState, hdc: u32) -> Option<[u8; 56]> {
     let GdiObject::Dc(dc) = crt.gdi_objects.get(&hdc)? else {
         return None;
@@ -4630,10 +4647,11 @@ fn gdi_text_metrics(crt: &CrtState, hdc: u32) -> Option<[u8; 56]> {
         Some(GdiObject::Font(font)) => Some(font),
         _ => None,
     };
+    let system = gdi_system_font(crt, hdc);
     let weight = font.map(|font| font.weight).unwrap_or(400);
     let italic = font.is_some_and(|font| font.italic);
     let mut raw = [0u8; 56];
-    let fields: [(usize, i32); 8] = [
+    let mut fields: [(usize, i32); 8] = [
         (0, height),
         (4, height - (height / 4).max(1)),
         (8, (height / 4).max(1)),
@@ -4643,6 +4661,11 @@ fn gdi_text_metrics(crt: &CrtState, hdc: u32) -> Option<[u8; 56]> {
         (24, width),
         (28, weight),
     ];
+    if let Some(f) = system {
+        let m = f.metrics;
+        fields = [(0,m.height),(4,m.ascent),(8,m.descent),(12,m.internal_leading),
+            (16,m.external_leading),(20,m.average),(24,m.max_advance),(28,weight)];
+    }
     for (offset, value) in fields {
         raw[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
@@ -4651,6 +4674,7 @@ fn gdi_text_metrics(crt: &CrtState, hdc: u32) -> Option<[u8; 56]> {
     raw[46] = b'?';
     raw[47] = b' ';
     raw[48] = u8::from(italic);
+    raw[52] = font.map_or(0, |f| f.charset);
     Some(raw)
 }
 
@@ -4925,6 +4949,45 @@ fn draw_menu_bar_surface(
     Ok(true)
 }
 
+/// Rasterize monochrome host glyphs into the existing BGRA staging surface.
+fn gdi_raster_system_line(pixels: &mut [u8], width: usize, clip: (i32,i32,i32,i32),
+    x: i32, y: i32, bytes: &[u8], font: &crate::system_font::Font,
+    color: [u8;4], background: Option<[u8;4]>) {
+    let (left, top, right, bottom) = clip;
+    let mut put = |px: i32, py: i32, c: [u8;4]| {
+        if px >= left && px < right && py >= top && py < bottom && px >= 0 && py >= 0 {
+            let at = (py as usize).checked_mul(width).and_then(|v| v.checked_add(px as usize))
+                .and_then(|v| v.checked_mul(4));
+            if let Some(at) = at {
+                if let Some(dst) = pixels.get_mut(at..at.saturating_add(4)) { dst.copy_from_slice(&c); }
+            }
+        }
+    };
+    if let Some(bg) = background {
+        let end = x.saturating_add(font.measure(bytes));
+        for py in y.max(top)..y.saturating_add(font.metrics.height).min(bottom) {
+            for px in x.max(left)..end.min(right) { put(px,py,bg); }
+        }
+    }
+    let baseline = y.saturating_add(font.metrics.ascent);
+    let mut pen = x;
+    for &byte in bytes {
+        if let Some(g) = font.glyph(byte) {
+            let gx = pen.saturating_add(g.left);
+            let gy = baseline.saturating_sub(g.top);
+            for row in 0..g.rows {
+                for col in 0..g.width {
+                    if g.pixels[row*g.width+col] != 0 {
+                        put(gx.saturating_add(col as i32),gy.saturating_add(row as i32),color);
+                    }
+                }
+            }
+        }
+        pen = pen.saturating_add(font.advance(byte));
+        if pen > right.saturating_add(256) { break; }
+    }
+}
+
 fn gdi_draw_text(
     io: &mut dyn GuestIo,
     crt: &CrtState,
@@ -4945,8 +5008,16 @@ fn gdi_draw_text(
     let Some(GdiObject::Dc(dc)) = crt.gdi_objects.get(&hdc) else {
         return Ok(0);
     };
-    let (font_height, nominal_width) = gdi_font_metrics(crt, hdc);
-    let line_height = font_height.saturating_add(2).max(1);
+    let (fallback_height, nominal_width) = gdi_font_metrics(crt, hdc);
+    let system_font = gdi_system_font(crt, hdc);
+    let font_height = system_font.as_ref().map_or(fallback_height, |f| f.metrics.height);
+    let line_height = system_font.as_ref().map_or(font_height.saturating_add(2), |f|
+        font_height.saturating_add(f.metrics.external_leading)).max(1);
+    if gdi_font_trace() {
+        eprintln!("HUD_FONT_DRAW hdc={hdc:#x} font={:#x} backend={} text={:?} height={font_height} line_height={line_height} missing={:?}",
+            dc.font, system_font.as_ref().map_or("bitmap", |f| f.resolved.as_str()),
+            &raw[..raw.len().min(64)], system_font.as_ref().map(|f| f.missing(raw)));
+    }
     let single_line = flags & DT_SINGLELINE != 0;
     let mut lines: Vec<Vec<u8>> = if single_line {
         vec![raw
@@ -4975,8 +5046,7 @@ fn gdi_draw_text(
         .iter()
         .map(|line| {
             line.iter()
-                .map(|byte| gdi_character_width(*byte, nominal_width))
-                .sum()
+                .fold(0i32, |sum, byte| sum.saturating_add(system_font.as_ref().map_or_else(|| gdi_character_width(*byte, nominal_width), |f| f.advance(*byte))))
         })
         .collect();
     let max_width = line_widths.iter().copied().max().unwrap_or(0);
@@ -5084,7 +5154,12 @@ fn gdi_draw_text(
         } else {
             bounds.0
         };
-        let y = start_y.saturating_add(line_index as i32 * line_height);
+        let y = start_y.saturating_add((line_index as i32).saturating_mul(line_height));
+        if let Some(f) = system_font.as_ref() {
+            gdi_raster_system_line(&mut pixels, target_width, (clip_left,clip_top,clip_right,clip_bottom),
+                line_x, y, line, f, text_color, opaque.then_some(background_color));
+            continue;
+        }
         let y0 = y.max(clip_top).max(0);
         let y1 = y
             .saturating_add(font_height)
@@ -7317,6 +7392,7 @@ impl GuestCallRegistry {
                             width: 0,
                             weight: 400,
                             italic: false,
+                            charset: 0,
                             facename: "Terminal".into(),
                         }), // OEM_FIXED_FONT
                         11 | 16 => GdiObject::Font(GdiFont {
@@ -7324,6 +7400,7 @@ impl GuestCallRegistry {
                             width: 0,
                             weight: 400,
                             italic: false,
+                            charset: 0,
                             facename: "Courier New".into(),
                         }), // ANSI_FIXED_FONT / SYSTEM_FIXED_FONT
                         12 | 13 | 14 | 17 => GdiObject::Font(GdiFont {
@@ -7331,6 +7408,7 @@ impl GuestCallRegistry {
                             width: 0,
                             weight: 400,
                             italic: false,
+                            charset: 0,
                             facename: "MS Sans Serif".into(),
                         }), // ANSI_VAR_FONT / SYSTEM_FONT / DEVICE_DEFAULT_FONT / DEFAULT_GUI_FONT
                         _ => GdiObject::Other,
@@ -8226,7 +8304,7 @@ impl GuestCallRegistry {
             }
             InternalProvider::GdiCreateFont => {
                 let is_indirect = frame.arguments.len() == 1;
-                let (mut height, width, mut weight, italic, face) = if is_indirect {
+                let (mut height, width, mut weight, italic, charset, face) = if is_indirect {
                     let pointer = frame.arguments[0];
                     if pointer == 0 {
                         return Ok(ProviderReturn::U32(0));
@@ -8238,7 +8316,7 @@ impl GuestCallRegistry {
                     let italic = raw[20] != 0;
                     let end = raw[28..60].iter().position(|b| *b == 0).unwrap_or(32);
                     let face = String::from_utf8_lossy(&raw[28..28 + end]).into_owned();
-                    (height, width, weight, italic, face)
+                    (height, width, weight, italic, raw[23], face)
                 } else {
                     let face_pointer = frame.arguments[13];
                     let face = if face_pointer != 0 {
@@ -8251,6 +8329,7 @@ impl GuestCallRegistry {
                         frame.arguments[1] as i32,
                         frame.arguments[4] as i32,
                         frame.arguments[5] != 0,
+                        frame.arguments[8] as u8,
                         face,
                     )
                 };
@@ -8261,6 +8340,9 @@ impl GuestCallRegistry {
                     weight = 400;
                 }
                 let handle = gdi_next_handle(crt);
+                if gdi_font_trace() {
+                    eprintln!("HUD_FONT_CREATE caller={:#x} font={handle:#x} face={face:?} height={height} width={width} weight={weight} italic={italic} charset={charset}",frame.return_address);
+                }
                 crt.gdi_objects.insert(
                     handle,
                     GdiObject::Font(GdiFont {
@@ -8268,6 +8350,7 @@ impl GuestCallRegistry {
                         width,
                         weight,
                         italic,
+                        charset,
                         facename: face,
                     }),
                 );
@@ -8300,6 +8383,7 @@ impl GuestCallRegistry {
                         raw[4..8].copy_from_slice(&font.width.to_le_bytes());
                         raw[16..20].copy_from_slice(&font.weight.to_le_bytes());
                         raw[20] = u8::from(font.italic);
+                        raw[23] = font.charset;
                         let bytes = font.facename.as_bytes();
                         let count = bytes.len().min(31);
                         raw[28..28 + count].copy_from_slice(&bytes[..count]);
@@ -8331,6 +8415,9 @@ impl GuestCallRegistry {
                     Some(GdiObject::Font(_)) => {
                         let previous = updated.font;
                         updated.font = object;
+                        if gdi_font_trace() {
+                            eprintln!("HUD_FONT_SELECT caller={:#x} hdc={hdc:#x} font={object:#x}",frame.return_address);
+                        }
                         previous
                     }
                     Some(GdiObject::Brush(_)) => {
@@ -8478,8 +8565,11 @@ impl GuestCallRegistry {
                 let raw = io
                     .read_bytes(text, count as usize)
                     .map_err(DispatchError::GuestIo)?;
-                let (height, nominal_width) = gdi_font_metrics(crt, hdc);
-                let total_width = gdi_measure_text(&raw, nominal_width);
+                let (mut height, nominal_width) = gdi_font_metrics(crt, hdc);
+                let total_width = if let Some(f) = gdi_system_font(crt, hdc) {
+                    height = f.metrics.height;
+                    f.measure(&raw)
+                } else { gdi_measure_text(&raw, nominal_width) };
                 io.write_u32(size_pointer, total_width as u32)
                     .map_err(DispatchError::GuestIo)?;
                 io.write_u32(size_pointer + 4, height as u32)
@@ -20575,6 +20665,27 @@ mod injected_command_tests {
         assert_eq!(io.read_bytes(0x1100, 2).unwrap(), (0xfc00u16).to_le_bytes());
     }
 
+    #[cfg(feature = "system-fonts")]
+    #[test]
+    fn system_font_gdi_raster_preserves_key_and_clip() {
+        let font = crate::system_font::cached(&crate::system_font::Request {
+            family:"Arial".into(), height:-10, width:6, weight:600, italic:false, charset:0,
+        }).expect("local sans-serif font required");
+        let key = [0,0,0,255];
+        let ink = [0,255,0,255];
+        let mut frame = key.repeat(40*20);
+        gdi_raster_system_line(&mut frame,40,(2,1,38,19),2,1,b"Rounds",&font,ink,None);
+        assert!(frame.chunks_exact(4).any(|p| p==ink));
+        assert!(frame.chunks_exact(4).all(|p| p==key || p==ink));
+        for y in 0..20 {
+            for x in 0..40 {
+                if x<2 || x>=38 || y<1 || y>=19 {
+                    assert_eq!(&frame[(y*40+x)*4..(y*40+x+1)*4], &key);
+                }
+            }
+        }
+    }
+
     #[test]
     fn draw_text_a_rasterizes_glyphs_into_selected_bitmap() {
         let mut crt = CrtState::default();
@@ -20597,6 +20708,7 @@ mod injected_command_tests {
                 width: 0,
                 weight: 400,
                 italic: false,
+                charset: 0,
                 facename: "Arial".into(),
             }),
         );
@@ -20948,6 +21060,7 @@ mod injected_command_tests {
                 width: 11,
                 weight: 700,
                 italic: true,
+                charset: 2,
                 facename: "Arial".into(),
             }),
         );
@@ -20969,6 +21082,7 @@ mod injected_command_tests {
         assert_eq!(gdi_measure_text(b"AB", 11), 22);
         assert_eq!(i32::from_le_bytes(metrics[28..32].try_into().unwrap()), 700);
         assert_eq!(metrics[48], 1);
+        assert_eq!(metrics[52], 2);
         assert!(gdi_text_metrics(&crt, 0xdead).is_none());
     }
     #[test]

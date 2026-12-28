@@ -1,5 +1,6 @@
 mod compat;
 mod frontend;
+mod system_font;
 #[cfg(feature = "d3d2-prototype")]
 mod d3d2;
 #[cfg(feature = "d3d2-gpu-test")]

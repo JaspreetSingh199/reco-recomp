@@ -212,7 +212,7 @@ if not test -x "$binary"; or test -n "$outdated"
     else if test -n "$hardware"
         set features interactive,d3d2-gpu-test
     end
-    # Never resolve 64-bit SDL/EGL/GLES libraries for an i686 build.
+    # Never resolve 64-bit SDL/EGL/GLES/font libraries for an i686 build.
     if test -z "$native_probe"; and test (uname -m) = x86_64; and not set -q PKG_CONFIG_LIBDIR
         if test -d /usr/lib32/pkgconfig
             set -gx PKG_CONFIG_LIBDIR /usr/lib32/pkgconfig:/usr/share/pkgconfig
@@ -230,6 +230,11 @@ if not test -x "$binary"; or test -n "$outdated"
             fail 'Install EGL and GLES2 development files for the selected architecture.'
         end
     end
+    if test -z "$native_probe"; and pkg-config --exists fontconfig freetype2
+        set features "$features,system-fonts"
+    else if test -z "$native_probe"
+        echo 'System font development files unavailable; using bitmap fallback.' >>"$logfile"
+    end
     echo 'Building the selected runtime...'
     cargo build --locked --manifest-path "$runtime/Cargo.toml" --release --features $features --target-dir "$target" $target_args >>"$logfile" 2>&1
     or fail "Build failed. Details: $logfile"
@@ -239,6 +244,14 @@ for name in (set --names --export | string match 'RECOIL_*')
     set -a clean_env -u "$name"
 end
 set -l renderer_env RECOIL_FPS=$fps
+# Runtime-only A/B switch; same executable can render with either backend.
+if test -z "$native_probe"
+    if set -q RECOIL_SYSTEM_FONTS; and test "$RECOIL_SYSTEM_FONTS" = 0
+        set -a renderer_env RECOIL_SYSTEM_FONTS=0
+    else
+        set -a renderer_env RECOIL_SYSTEM_FONTS=1
+    end
+end
 if test "$audio" = 1; and test -z "$native_probe"
     set -a renderer_env RECOIL_AUDIO=1 RECOIL_AUDIO_VOLUME=$volume
     if set -q RECOIL_AUDIO_TRACE

@@ -20,6 +20,7 @@ printf 'arg=%s\n' "$@"
 printf 'window=%s fullscreen=%s gpu=%s file_trace=%s runtime_fs=%s\n' "${RECOIL_NATIVE_WINDOW-}" "${RECOIL_FULLSCREEN-}" "${RECOIL_D3D2-}" "${RECOIL_FILE_TRACE-}" "${RECOIL_RUNTIME_FS-}"
 printf 'fps=%s audio=%s\n' "${RECOIL_FPS-}" "${RECOIL_AUDIO-}"
 printf 'frontend=%s\n' "${RECOIL_FRONTEND-}"
+printf 'system_fonts=%s\n' "${RECOIL_SYSTEM_FONTS-}"
 printf 'threads=%s volume=%s size=%sx%s\n' "${RECOIL_NATIVE_COOPERATIVE_THREADS-}" "${RECOIL_AUDIO_VOLUME-}" "${RECOIL_WINDOW_WIDTH-}" "${RECOIL_WINDOW_HEIGHT-}"
 exit "${MOCK_EXIT:-0}"
 MOCK
@@ -35,6 +36,9 @@ log() { cat "$tmp/$1/recoil-runtime/logs/"*; }
 run default
 log default | grep -Fx 'fps=60 audio=1'
 log default | grep -Fx 'frontend='
+log default | grep -Fx 'system_fonts=1'
+RECOIL_SYSTEM_FONTS=0 run bitmap
+log bitmap | grep -Fx 'system_fonts=0'
 run frontend --frontend
 log frontend | grep -Fx 'frontend=1'
 log frontend | grep -Fx 'arg=native-bind-live'
@@ -47,6 +51,7 @@ log default | grep -Fx 'threads=1 volume=100 size=640x480'
 run probe --native-probe
 log probe | grep -Fx 'arg=native-bind-live'
 log probe | grep -Fx 'arg=--probe-game'
+log probe | grep -Fx 'system_fonts='
 log probe | grep -Fx "arg=$game"
 log probe | grep -F 'window= fullscreen= gpu= file_trace=1'
 run native --native --fullscreen --fps 30 --audio
