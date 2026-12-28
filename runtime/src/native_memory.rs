@@ -190,7 +190,24 @@ mod tests {
             code.extend_from_slice(&[0x9c,0x50,0xa1,0x30,0x5d,0x4e,0x00,
                 0x85,0xc0,0x74,0x06,0xc7,0x00]);
             code.extend_from_slice(&mode.to_le_bytes());
-            code.extend_from_slice(&[0x58,0x9d,0xc3]);
+            code.extend_from_slice(&[0x58,0x9d]);
+            // Retail fastcall setters maintain derived dimensions and origins.
+            // Save caller registers and flags around the complete sequence.
+            code.extend_from_slice(&[0x9c,0x60]);
+            for (target,x,y) in [(0x00408530u32,0u32,0u32),
+                (0x00408500,width,height),(0x00408700,0,0),
+                (0x004086e0,width,height),(0x004085e0,0,0),
+                (0x00408620,width,height),(0x00408680,16,0),
+                (0x00408300,0,0)] {
+                code.push(0xb9);
+                code.extend_from_slice(&x.to_le_bytes());
+                code.push(0xba);
+                code.extend_from_slice(&y.to_le_bytes());
+                code.push(0xb8);
+                code.extend_from_slice(&target.to_le_bytes());
+                code.extend_from_slice(&[0xff,0xd0]);
+            }
+            code.extend_from_slice(&[0x61,0x9d,0xc3]);
             let thunk=self.map_thunks(&code)?;
             let mut patch=[0xe9,0,0,0,0];
             patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
