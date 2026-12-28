@@ -11795,6 +11795,42 @@ impl GuestCallRegistry {
                         {
                             eprintln!("HUD_BLT gen={} return={:#x} src={src_handle:#x} src_size={}x{} src_pixels={:#x} src_pitch={} dest={base:#x} dst_size={}x{} dest_pixels={:#x} dest_pitch={} flags={flags:#x} key={source_key:x?} src_rect={src_rect:?} dest_rect={dest_rect:?}", crt.ddraw.primary_copies, frame.return_address, src.width, src.height, src.pixels, src.pitch, dest.width, dest.height, dest.pixels, dest.pitch);
                         }
+                        // Experimental sprite-only scaling: never scale fills, world vertices,
+                        // offscreen targets or already-clipped source rectangles.
+                        let mut raw_dest = raw_dest;
+                        if frame.return_address == 0x004a_6b0d
+                            && composition_trace_screen(&dest)
+                            && base != src_handle
+                            && src.width <= 256 && src.height <= 64
+                            && raw_src == Some((0, 0, src.width as i32, src.height as i32))
+                        {
+                            if let (Ok(value), Some(rect)) = (std::env::var("RECOIL_UI_SCALE"), raw_dest) {
+                                if let Ok(requested) = value.parse::<u32>() {
+                                    if let Ok(scale) = crate::native_image::ui_scale_percent(dest.width as u32, dest.height as u32, requested) {
+                                        if scale > 100 && rect.0 >= 0 && rect.1 >= 0
+                                            && rect.2 <= dest.width as i32 && rect.3 <= dest.height as i32
+                                            && rect.2 - rect.0 == src.width as i32
+                                            && rect.3 - rect.1 == src.height as i32
+                                        {
+                                            // First live experiment scales about the sprite center,
+                                            // not a guessed HUD anchor. Keep original source pixels.
+                                            let ax = rect.0 + (rect.2 - rect.0) / 2;
+                                            let ay = rect.1 + (rect.3 - rect.1) / 2;
+                                            if let (Ok((l,r)), Ok((t,b))) = (
+                                                crate::native_image::ui_scale_axis(rect.0,rect.2,ax,scale),
+                                                crate::native_image::ui_scale_axis(rect.1,rect.3,ay,scale),
+                                            ) {
+                                                raw_dest = Some((l,t,r,b));
+                                                if std::env::var_os("RECOIL_UI_TRACE").is_some() {
+                                                    eprintln!("UI_SCALE_BLT scale={scale} old={rect:?} new={raw_dest:?}");
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let dest_rect = ddraw_clamp_rect(raw_dest.unwrap_or((0,0,dest.width as i32,dest.height as i32)), &dest);
                         let gen = crt.ddraw.primary_copies;
                         let trace = composition_trace_screen(&dest) && composition_trace_sample(gen, false);
                         if trace {
