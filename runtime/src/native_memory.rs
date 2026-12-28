@@ -157,6 +157,38 @@ mod tests {
             if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
             Ok(())
         }
+        // Verified retail image only; replace video parameter initialization.
+        pub(crate) fn install_render_resolution(&mut self,width:u32,height:u32)->Result<(),String>{
+            let site=0x004a7990u32;
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("video image missing")?;
+            let off=(site-base) as usize;
+            if off+5>*len || off%4096>4091 || pages[off/4096]!=5 {
+                return Err("video hook outside executable image".into());
+            }
+            let values=[(0x00632200u32,width),(0x00632204,height),
+                (0x00632220,width),(0x00632224,height),(0x00632240,width),
+                (0x00632244,height),(0x00632128,0),(0x00632150,16)];
+            let mut code=Vec::new();
+            for (address,value) in values {
+                let (&b,(n,p))=self.images.range(..=address).next_back().ok_or("video global missing")?;
+                let o=(address-b) as usize;
+                if b!=base || o+4>*n || p[o/4096]&2==0 {
+                    return Err("video global not writable".into());
+                }
+                code.extend_from_slice(&[0xc7,0x05]);
+                code.extend_from_slice(&address.to_le_bytes());
+                code.extend_from_slice(&value.to_le_bytes());
+            }
+            code.push(0xc3);
+            let thunk=self.map_thunks(&code)?;
+            let mut patch=[0xe9,0,0,0,0];
+            patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+            let page=(site & !4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("video code protection change failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
         // Loader-only fixup: temporarily remove execute permission and restore original protection.
         pub(crate) fn patch_iat(&mut self,address:u32,target:u32)->Result<(),String>{
             if address%4!=0 || target==0{return Err("invalid native IAT fixup".into());}
