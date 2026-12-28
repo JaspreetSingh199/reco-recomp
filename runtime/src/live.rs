@@ -396,7 +396,8 @@ impl Window {
             self.finish_new_game("timeout waiting for verified manager state; original menus restored");
         }
         if self.loading_until.is_some_and(|deadline| Instant::now()>=deadline) {
-            self.finish_new_game("loading overlay timeout; revealing retail presentation");
+            if self.frontend_visible(){self.finish_new_game("loading overlay timeout; revealing retail presentation");}
+            else {self.loading_until=None;self.loading_copy_baseline=None;}
         }
         if crt.message_queue.is_empty() {
             let now = Instant::now();
@@ -610,6 +611,14 @@ impl Window {
     pub(crate) fn load_frame_ready(&self,copies:u64)->bool {
         self.loading_until.is_some() && self.loading_copy_baseline.is_some_and(|baseline|copies!=baseline)
     }
+    pub(crate) fn reveal_load_frame(&mut self) {
+        if self.frontend_visible(){
+            if let Some(frontend)=self.frontend.as_mut(){frontend.finish_launch();}
+            self.frontend_drawn=false;
+            self.opened.clear();
+            eprintln!("FRONTEND retail frame revealed; green masking remains armed");
+        }
+    }
     pub(crate) fn take_new_game(&mut self) { self.new_game=None; }
     pub(crate) fn finish_new_game(&mut self,reason:&str) {
         self.new_game=None;
@@ -665,8 +674,16 @@ impl Window {
         crt: &CrtState,
         frame: Option<(u32, u32, Vec<u8>)>,
     ) -> Result<(), String> {
-        if self.frontend_visible() {
-            let pixels=self.frontend.as_ref().unwrap().render();
+        let mask_green=self.loading_until.is_some() && frame.as_ref()
+            .is_some_and(|(_,_,pixels)|frontend::green_loading_frame(pixels));
+        if self.frontend_visible() || mask_green {
+            let frontend=self.frontend.as_mut().unwrap();
+            let pixels=if mask_green && !frontend.visible(){
+                frontend.begin_loading();
+                let pixels=frontend.render();
+                frontend.finish_launch();
+                pixels
+            }else{frontend.render()};
             self.width=frontend::WIDTH;
             self.height=frontend::HEIGHT;
             if unsafe {recoil_window_present(pixels.as_ptr().cast(),self.width as i32,self.height as i32)}<0 {
