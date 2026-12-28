@@ -201,6 +201,9 @@ end
 if test -n "$native"
     echo 'Experimental native execution; interpreter remains available by omitting --native.'
     set -l native_env
+    if set -q RECOIL_NATIVE_COOPERATIVE_THREADS
+        set -a native_env RECOIL_NATIVE_COOPERATIVE_THREADS=1
+    end
     if test -z "$native_probe"
         set -a native_env RECOIL_NATIVE_WINDOW=1
         if test -n "$fullscreen"
