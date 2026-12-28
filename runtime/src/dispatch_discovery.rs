@@ -1290,6 +1290,19 @@ pub trait GuestIo {
     }
     fn write_bytes(&mut self, address: u32, bytes: &[u8]) -> Result<(), String>;
     fn read_bytes(&self, address: u32, length: usize) -> Result<Vec<u8>, String>;
+    /// Synchronous read view; adapters without stable contiguous mappings retain
+    /// the checked owned-copy implementation. Never retain across guest execution.
+    fn read_bytes_view(&self, address: u32, length: usize) -> Result<std::borrow::Cow<'_, [u8]>, String> {
+        self.read_bytes(address, length).map(std::borrow::Cow::Owned)
+    }
+    /// Checked read/modify/write for a synchronous, non-reentrant operation.
+    /// The operation must validate its layout before changing any byte.
+    fn update_bytes(&mut self, address: u32, length: usize,
+        update: &mut dyn FnMut(&mut [u8]) -> Result<(), String>) -> Result<(), String> {
+        let mut bytes = self.read_bytes(address, length)?;
+        update(&mut bytes)?;
+        self.write_bytes(address, &bytes)
+    }
     fn allocate(&mut self, size: u32) -> Result<u32, String>;
     fn allocate_aligned(&mut self, size: u32, alignment: u32) -> Result<u32, String>;
     fn free(&mut self, address: u32) -> Result<(), String>;
@@ -2959,7 +2972,7 @@ pub(crate) fn ddraw_surface_to_bgra(
         .checked_mul(surface.height as usize)
         .ok_or_else(|| DispatchError::GuestIo("surface buffer size overflow".into()))?;
     let raw = io
-        .read_bytes(surface.pixels, raw_len)
+        .read_bytes_view(surface.pixels, raw_len)
         .map_err(DispatchError::GuestIo)?;
     let output_len = (surface.width as usize)
         .checked_mul(surface.height as usize)

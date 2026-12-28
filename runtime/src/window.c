@@ -50,6 +50,17 @@ int recoil_window_present(const void *pixels, int width, int height) {
     if (direct_surface) {
         SDL_Surface *dst = SDL_GetWindowSurface(window);
         if (!dst) return -1;
+        /* Exact-format, unscaled frames need no transient SDL surface or
+         * blitter. Respect the real SDL pitch and lock requirements. */
+        if (dst->w == width && dst->h == height &&
+            dst->format->format == SDL_PIXELFORMAT_BGRA32 && dst->pitch >= width*4) {
+            if (SDL_LockSurface(dst) < 0) return -1;
+            for (int y=0;y<height;y++)
+                SDL_memcpy((Uint8 *)dst->pixels+(size_t)y*dst->pitch,
+                           (const Uint8 *)pixels+(size_t)y*width*4,(size_t)width*4);
+            SDL_UnlockSurface(dst);
+            return SDL_UpdateWindowSurface(window);
+        }
         SDL_Surface *src = SDL_CreateRGBSurfaceWithFormatFrom((void *)pixels,width,height,32,width*4,SDL_PIXELFORMAT_BGRA32);
         if (!src) return -1;
         SDL_SetSurfaceBlendMode(src,SDL_BLENDMODE_NONE);

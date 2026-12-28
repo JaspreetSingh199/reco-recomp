@@ -111,25 +111,34 @@ pub struct SceneDraw {
 const TEXTURE_CACHE_SLOTS: usize = 128;
 
 #[derive(Debug, PartialEq, Eq)]
-struct PackedTexture {
+struct PackedTexture<'a> {
     width: u32,
     height: u32,
     pitch: u32,
     alpha: bool,
     key: Option<(u16, u16)>,
-    raw: Vec<u8>,
+    raw: std::borrow::Cow<'a,[u8]>,
 }
 
-impl PackedTexture {
+impl PackedTexture<'_> {
     fn decode(&self) -> Result<Vec<u8>, String> {
         decode_packed_texture(&self.raw, self.width, self.height, self.pitch, self.alpha, self.key)
+    }
+    fn same_pixels(&self, other:&PackedTexture<'_>)->bool {
+        self.width==other.width && self.height==other.height && self.pitch==other.pitch &&
+            self.alpha==other.alpha && self.key==other.key && self.raw.as_ref()==other.raw.as_ref()
+    }
+    fn into_owned(self)->PackedTexture<'static> {
+        PackedTexture {width:self.width,height:self.height,pitch:self.pitch,alpha:self.alpha,
+            key:self.key,raw:std::borrow::Cow::Owned(self.raw.into_owned())}
     }
 }
 
 #[derive(Debug, Default)]
 struct TextureCache {
     decoded: std::collections::BTreeMap<(u32,bool), std::sync::Arc<OwnedTexture>>,
-    snapshots: std::collections::BTreeMap<(u32, bool), (PackedTexture, std::sync::Arc<OwnedTexture>)>,
+    snapshots: std::collections::BTreeMap<(u32, bool), (PackedTexture<'static>, std::sync::Arc<OwnedTexture>)>,
+    packed_bytes: usize,
 }
 
 fn next_texture_id() -> u64 {
@@ -167,17 +176,25 @@ impl TextureCache {
             let (width, height, rgba) = surface_rgba_texture_with_key(io, crt, surface, keyed)?;
             return Ok(self.decoded_snapshot((surface,keyed),width,height,rgba));
         };
-        let cacheable = packed.width <= 256 && packed.height <= 256 && packed.raw.len() <= 128 * 1024;
+        // Larger packed HUD/atlas snapshots can also be compared before decoding.
+        // Limit both individual payload and total retained packed+RGBA storage.
+        let decoded_bytes=packed.width as usize*packed.height as usize*4;
+        let cacheable = decoded_bytes <= 1024*1024 && packed.raw.len() <= 512*1024;
         if !cacheable {
             return Ok(self.decoded_snapshot((surface,keyed),packed.width,packed.height,packed.decode()?));
         }
         let key = (surface, keyed);
         if let Some((previous, texture)) = self.snapshots.get(&key) {
-            if *previous == packed {
+            if previous.same_pixels(&packed) {
                 return Ok(Arc::clone(texture));
             }
-        } else if self.snapshots.len() == TEXTURE_CACHE_SLOTS {
+        }
+        let bytes=packed.raw.len()+decoded_bytes;
+        let previous_bytes=self.snapshots.get(&key).map_or(0,|(p,t)|p.raw.len()+t.rgba.len());
+        if (previous_bytes==0 && self.snapshots.len()>=TEXTURE_CACHE_SLOTS) ||
+            self.packed_bytes-previous_bytes+bytes>32*1024*1024 {
             self.snapshots.clear();
+            self.packed_bytes=0;
         }
         // Retain immutable pixels for queued draws even if this surface is
         // subsequently modified or reused by the guest.
@@ -187,7 +204,10 @@ impl TextureCache {
             height: packed.height,
             rgba: packed.decode()?,
         });
-        self.snapshots.insert(key, (packed, Arc::clone(&texture)));
+        if let Some((old,previous))=self.snapshots.insert(key, (packed.into_owned(), Arc::clone(&texture))) {
+            self.packed_bytes-=old.raw.len()+previous.rgba.len();
+        }
+        self.packed_bytes+=bytes;
         Ok(texture)
     }
 }
@@ -1580,7 +1600,7 @@ pub fn surface_rgba_texture(
     surface_rgba_texture_with_key(io,crt,handle,false)
 }
 
-fn common_packed_texture(io: &dyn GuestIo, crt: &CrtState, handle: u32, keyed: bool) -> Result<Option<PackedTexture>, String> {
+fn common_packed_texture<'a>(io: &'a dyn GuestIo, crt: &CrtState, handle: u32, keyed: bool) -> Result<Option<PackedTexture<'a>>, String> {
     let surface = crt.ddraw.surfaces.get(&handle).ok_or("unknown DirectDraw surface")?;
     if surface.dc_count != 0 || surface.width == 0 || surface.height == 0
         || surface.width > 4096 || surface.height > 4096
@@ -1598,7 +1618,7 @@ fn common_packed_texture(io: &dyn GuestIo, crt: &CrtState, handle: u32, keyed: b
         if span > 128*1024*1024 || surface.pixels == 0 || u64::from(surface.pixels)+span > u64::from(u32::MAX)+1 {
             return Err("invalid packed texture range".into());
         }
-        let raw = io.read_bytes(surface.pixels,span as usize)?;
+        let raw = io.read_bytes_view(surface.pixels,span as usize)?;
         // RGB565 has no native alpha, so zero alpha uniquely marks a key.
         // ARGB1555 requires a separate coverage mask and is rejected here.
         let key = if keyed {
@@ -1676,12 +1696,17 @@ pub fn merge_rgb565_region(output:&mut [u8],pitch:usize,width:u32,height:u32,rgb
     if pitch<row || output.len()<span || rgba.len()!=width as usize*height as usize*4 {
         return Err("invalid transfer storage".into());
     }
+    let x=rect.x as usize;
+    let count=rect.width as usize;
     for y in rect.y as usize..(rect.y+rect.height) as usize {
-        for x in rect.x as usize..(rect.x+rect.width) as usize {
-            let i = ((height as usize-1-y)*width as usize+x)*4;
-            let value = (u16::from(rgba[i]>>3)<<11)|(u16::from(rgba[i+1]>>2)<<5)|u16::from(rgba[i+2]>>3);
-            let dst = y*pitch+x*2;
-            output[dst..dst+2].copy_from_slice(&value.to_le_bytes());
+        let src=((height as usize-1-y)*width as usize+x)*4;
+        let dst=y*pitch+x*2;
+        // Slice each row once, allowing the optimized compiler to vectorize
+        // the exact same truncated RGB565 quantization without per-pixel bounds checks.
+        for (pixel,word) in rgba[src..src+count*4].chunks_exact(4)
+            .zip(output[dst..dst+count*2].chunks_exact_mut(2)) {
+            let value=(u16::from(pixel[0]>>3)<<11)|(u16::from(pixel[1]>>2)<<5)|u16::from(pixel[2]>>3);
+            word.copy_from_slice(&value.to_le_bytes());
         }
     }
     Ok(())
@@ -1735,11 +1760,10 @@ pub fn write_rgb565_region(
     {
         return Err("invalid GPU destination range".into());
     }
-    // Read the entire destination before mutation; preserve inter-row padding.
-    // The GuestIo implementation remains responsible for write permissions.
-    let mut output = io.read_bytes(surface.pixels, span)?;
-    merge_rgb565_region(&mut output,pitch,width,height,rgba,rect)?;
-    io.write_bytes(surface.pixels, &output)
+    // Keep guest visibility and padding; native checked mappings can merge
+    // directly, while other adapters retain their owned read/modify/write.
+    io.update_bytes(surface.pixels,span,&mut |output|
+        merge_rgb565_region(output,pitch,width,height,rgba,rect))
 }
 
 #[cfg(test)]
@@ -2127,6 +2151,29 @@ mod tests {
         assert!(cache.snapshot(&io, &crt, 1, false).is_err());
     }
 
+    #[test]
+    fn large_packed_atlas_reuses_exact_snapshot_without_decoding_again() {
+        let mut io=Memory(RefCell::new(vec![0;2+512*128*2]));
+        let mut crt=CrtState::default();
+        crt.ddraw.surfaces.insert(1,DdrawSurface{
+            width:512,height:128,pitch:1024,pixels:2,bpp:16,
+            pixel_format:DdrawPixelFormat{flags:0x40,bit_count:16,red_mask:0xf800,green_mask:0x07e0,blue_mask:0x001f,alpha_mask:0},
+            caps:0,caps2:0,locked:false,lost:false,attached:vec![],palette:0,
+            src_color_key:None,dest_color_key:None,is_primary:false,dc_count:0,
+        });
+        let mut cache=TextureCache::default();
+        let old=cache.snapshot(&io,&crt,1,false).unwrap();
+        assert_eq!(cache.packed_bytes,512*128*6);
+        assert!(cache.decoded.is_empty());
+        assert!(std::sync::Arc::ptr_eq(&old,&cache.snapshot(&io,&crt,1,false).unwrap()));
+        io.write_bytes(2,&[0,0xf8]).unwrap();
+        let new=cache.snapshot(&io,&crt,1,false).unwrap();
+        assert_ne!(old.id,new.id);
+        assert_eq!(&old.rgba[..4],&[0,0,0,255]);
+        assert_eq!(&new.rgba[..4],&[255,0,0,255]);
+        assert_eq!(cache.packed_bytes,512*128*6);
+    }
+
     #[cfg(feature = "d3d2-gpu-test")]
     #[test]
     fn texture_surface_gpu_render_target_roundtrip() {
@@ -2282,6 +2329,7 @@ mod gpu_test {
         clip: super::TransferRect,
         clear_color: u32,
         clear_depth: f32,
+        readback: Vec<u8>,
     }
     impl Drop for Target {
         fn drop(&mut self) { unsafe { recoil_d3d2_target_destroy(self.raw.as_ptr()) } }
@@ -2292,7 +2340,7 @@ mod gpu_test {
             let mut error = [0i8; 256];
             let raw = unsafe { recoil_d3d2_target_create(width as i32, height as i32, error.as_mut_ptr(), error.len()) };
             let raw = std::ptr::NonNull::new(raw).ok_or_else(|| unsafe { CStr::from_ptr(error.as_ptr()) }.to_string_lossy().into_owned())?;
-            Ok(Self { raw, width, height, clear_color:0xff000000, clear_depth:1.0, clip: super::TransferRect { x:0,y:0,width,height } })
+            Ok(Self { raw, width, height, clear_color:0xff000000, clear_depth:1.0, clip: super::TransferRect { x:0,y:0,width,height },readback:Vec::new() })
         }
     }
     // One context, clear and readback per synthetic scene, not per primitive.
@@ -2377,7 +2425,8 @@ mod gpu_test {
         commands.push(Draw { vertices: vertices.as_ptr(), count: vertices.len(), indices, index_count: count, topology, texture, tex_width, tex_height, texture_id, state });
         storage.push(vertices);
         }
-        let mut pixels = vec![0; width as usize * height as usize * 4];
+        let mut pixels = std::mem::take(&mut target.readback);
+        pixels.resize(width as usize * height as usize * 4,0);
         let mut error = [0i8; 256];
         hw_profile::end(Phase::Submit, prepare_started);
         let mut timings = [0; 3];
@@ -2405,6 +2454,8 @@ mod gpu_test {
             .to_string_lossy()
             .into_owned();
         if result == 0 {
+            // Never expose partial readback on failure.
+            target.readback=pixels;
             return Err(message);
         }
         Ok((pixels, message))
@@ -2449,7 +2500,7 @@ mod gpu_test {
         for handle in &dst.attached {
             if let Some(depth) = crt.ddraw.surfaces.get(handle) {
                 if depth.caps & 0x20000 != 0 && depth.bpp == 16 && !depth.lost && !depth.locked && depth.width == width && depth.height == height && depth.pitch >= width*2 {
-                    let bytes = io.read_bytes(depth.pixels, (depth.pitch as usize).checked_mul(height as usize).ok_or("depth size overflow")?)?;
+                    let bytes = io.read_bytes_view(depth.pixels, (depth.pitch as usize).checked_mul(height as usize).ok_or("depth size overflow")?)?;
                     if bytes.len() >= 2 {
                         let word = [bytes[0],bytes[1]];
                         if bytes.chunks_exact(depth.pitch as usize).all(|row| row[..width as usize*2].chunks_exact(2).all(|p| p == word.as_slice())) {
@@ -2493,6 +2544,7 @@ mod gpu_test {
             let hash = pixels.iter().fold(2166136261u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(16777619));
             eprintln!("D3D2_FRAME target={destination:#010x} primary={:#010x} size={width}x{height} draws={} hash={hash:08x}", crt.ddraw.primary, scene.len());
         }
+        target.readback=pixels;
         Ok(())
     }
 
@@ -2593,6 +2645,27 @@ mod gpu_test {
         }
         let (pixels, _) = render(&mut target, &[&near, &far], false).unwrap();
         assert_eq!(&pixels[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn gpu_cached_state_and_reused_readback_preserve_scene_pixels() {
+        use super::TlVertex;
+        let triangle=|diffuse| TriangleDraw {topology:TriangleTopology::List,
+            vertices:[(8.0,8.0),(56.0,8.0),(32.0,56.0)].into_iter()
+                .map(|(x,y)| TlVertex{position:[x,y,0.5],rhw:1.0,diffuse,specular:0,uv:[0.0,0.0]}).collect(),indices:None};
+        let red=triangle(0xffff0000);
+        let green=triangle(0xff00ff00);
+        let mut target=Target::new(64,64).unwrap();
+        let opaque=RenderState::opaque(false);
+        let (first,_)=render_states(&mut target,&[(&red,None,opaque),(&red,None,opaque)]).unwrap();
+        let center=(32*64+32)*4;
+        assert_eq!(&first[center..center+4],&[255,0,0,255]);
+        let ptr=first.as_ptr();
+        target.readback=first;
+        let (second,_)=render_states(&mut target,&[(&red,None,opaque),(&green,None,opaque)]).unwrap();
+        assert_eq!(second.as_ptr(),ptr);
+        assert_eq!(&second[center..center+4],&[0,255,0,255]);
+        assert_eq!(&second[..4],&[0,0,0,255]);
     }
 
     #[test]
@@ -2805,4 +2878,17 @@ fn decoded_texture_snapshots_reuse_only_identical_pixels() {
     assert_eq!(a.rgba,vec![1,2,3,4]);
     assert_ne!(c.id,cache.decoded_snapshot((1,true),1,1,vec![1,2,3,5]).id);
     assert_eq!(cache.decoded_snapshot((2,false),1024,1024,vec![0;4*1024*1024]).id,0);
+}
+
+#[test]
+fn packed_texture_view_compares_metadata_and_owns_queued_bytes() {
+    use std::borrow::Cow;
+    let mut raw=vec![0u8;8];
+    let old=PackedTexture{width:2,height:2,pitch:4,alpha:false,key:None,raw:Cow::Borrowed(&raw)}.into_owned();
+    assert!(old.same_pixels(&PackedTexture{width:2,height:2,pitch:4,alpha:false,key:None,raw:Cow::Borrowed(&raw)}));
+    raw[0]=1;
+    assert!(!old.same_pixels(&PackedTexture{width:2,height:2,pitch:4,alpha:false,key:None,raw:Cow::Borrowed(&raw)}));
+    raw[0]=0;
+    assert!(!old.same_pixels(&PackedTexture{width:2,height:2,pitch:4,alpha:false,key:Some((0,0)),raw:Cow::Borrowed(&raw)}));
+    assert_eq!(old.raw.as_ref(),&[0u8;8]);
 }

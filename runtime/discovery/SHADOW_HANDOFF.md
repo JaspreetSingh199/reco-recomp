@@ -3018,3 +3018,24 @@ Texture identity follow-up: de1ed3f measured 78.517 FPS, zero GPU evictions over
 
 
 Presentation follow-up: 5d80e3c measured 110.539 FPS at 120 cap, upload 0.02 ms, zero transient uploads. Uncapped measured 49.818 FPS with conversion 8.67 ms and presentation 3.20 ms. Native service polls every 2 ms and uncapped refresh was always due. Coalesce uncapped gameplay refresh by primary identity/copy generation, with 16 ms periodic fallback for direct writes/palette changes; preserve frontend/menu/loading and capped behavior, input/audio pumping unchanged. Regression for generation and fallback. Direct writes may be displayed at fallback cadence; local visual/build/benchmark validation pending. No claim of 120 FPS yet.
+
+
+## 2026-12-28: native hardware hot-path optimization pass
+
+Baseline HEAD `2e2eb23a09b9b84c0035cc26a197a5d36a924401`; user confirmed uncapped hardware throughput 114.965 FPS / 8.70 ms (120 scenes/flips, provider 8.21 ms inclusive, pump 1.78 ms inclusive, readback 1.39 ms, transfer 0.98 ms, conversion 1.08 ms, present 0.56 ms, draw 0.41 ms, submit 1.80 ms). Target >=125 FPS / <=8.00 ms; inclusive phases overlap. No new performance measurement yet.
+
+- Shared GuestIo defaults retain owned read and read/modify/write semantics. Native checked synchronous views avoid temporary copies for primary conversion, packed texture comparison, depth-clear scan, TLS import and argument decode; checked native u32 reads avoid heap allocation. Native RGB565 GPU writeback merges in place only after full read/write permission and span checks; row-sliced conversion preserves old truncation, vertical orientation, untouched pixels and padding. No guest reentry while a native view is held.
+- Packed snapshots compare exact bytes, dimensions, pitch, alpha and key before decoding; cached payload becomes owned on a miss. Larger packed atlases up to 1 MiB decoded/512 KiB packed use the same cache, with 32 MiB aggregate packed+decoded cache budget and 128 entry limit (queued Arcs may independently retain snapshots). Oversized and non-packed formats retain existing fallback.
+- GPU target reuses the RGBA readback allocation after successful scene transfer/capture. GLES state/uniform calls are coalesced only within ordinary scenes; first draw resets all state, diagnostic routes do not coalesce state, vertex pointers still set on every draw. Cached texture binding skips identical hits, but uploads and transient deletion invalidate/rebind as needed.
+- SDL direct-surface exact BGRA32 unscaled path copies directly into locked pitch-aware window storage; existing SDL blit/scaling and software renderer remain fallback. No event-pump cadence, audio, input, scene/flip, pacing, or guest simulation changes. The interpreter reference remains on untouched work/discovery-shadow.
+- Full synchronous GPU readback and guest RGB565 coherence remain required. Direct GPU presentation or deferred readback would need a separate verified synchronization contract covering CPU locks, GDI, blits, HUD and capture; not implemented. Guest timing remains unavailable. Existing HUD/loading issues not addressed. No retail content, ownership/media change, or new dependencies.
+
+Regression additions: native_memory_checked_views_and_updates_preserve_bounds, packed_texture_view_compares_metadata_and_owns_queued_bytes, large_packed_atlas_reuses_exact_snapshot_without_decoding_again, gpu_cached_state_and_reused_readback_preserve_scene_pixels; retain existing readback/padding, texture mutation, depth/blend, native TLS and lifetime tests. Source-only review; no local compilation or retail test run. Validate on user PC with established i686 library environment:
+```fish
+git pull --ff-only origin work/native-x86
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test -- --test-threads=1
+env RECOIL_HW_PROFILE=1 RECOIL_HW_FRAMES=120 fish runtime/tools/play_recoil.fish --frontend --hardware --fps 0
+set log (/usr/bin/ls -t "$HOME/.local/state/recoil-runtime/logs/"play-* | head -n 1)
+rg 'Frame cap|HW_PROFILE|HW_NATIVE_TIMING|HW_PROVIDER|HW_TEXTURE_CACHE' "$log"
+```
+Compare same mission/view/resolution, repeat runs, verify HUD, textures, loading/menu, save/load, audio/input and software path. No CI/Codex, only work/native-x86, commit [skip ci]; lawful user-supplied installation, no bundled retail assets or ownership bypass, upstream licensing respected.

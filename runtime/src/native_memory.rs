@@ -221,7 +221,8 @@ mod tests {
     }
     impl GuestIo for LiveMemory {
         fn read_u32(&self,a:u32)->Result<u32,String>{
-            Ok(u32::from_le_bytes(self.read_bytes(a,4)?.try_into().unwrap()))
+            self.check(a,4,false)?;
+            Ok(u32::from_le(unsafe { std::ptr::read_unaligned(a as *const u32) }))
         }
         fn write_u32(&mut self,a:u32,v:u32)->Result<(),String>{self.write_bytes(a,&v.to_le_bytes())}
         fn write_provider_pointer(&mut self,a:u32,provider:u32)->Result<(),String>{
@@ -233,6 +234,23 @@ mod tests {
             let mut out=vec![0;n];
             unsafe {std::ptr::copy_nonoverlapping(a as *const u8,out.as_mut_ptr(),n);}
             Ok(out)
+        }
+        fn read_bytes_view(&self,a:u32,n:usize)->Result<std::borrow::Cow<'_,[u8]>,String>{
+            self.check(a,n,false)?;
+            if n==0 {return Ok(std::borrow::Cow::Borrowed(&[]));}
+            // Native guest workers are cooperative on this same host thread.
+            // No guest code executes while a synchronous provider holds this view.
+            if n>isize::MAX as usize{return self.read_bytes(a,n).map(std::borrow::Cow::Owned);}
+            Ok(std::borrow::Cow::Borrowed(unsafe{std::slice::from_raw_parts(a as *const u8,n)}))
+        }
+        fn update_bytes(&mut self,a:u32,n:usize,update:&mut dyn FnMut(&mut [u8])->Result<(),String>)->Result<(),String>{
+            self.check(a,n,false)?;
+            self.check(a,n,true)?;
+            if n==0{return update(&mut []);}
+            if n>isize::MAX as usize{return Err("native update span too large".into());}
+            // All bounds and permissions are checked before mutation. Callers must
+            // not reenter guest code and must validate before modifying the span.
+            update(unsafe{std::slice::from_raw_parts_mut(a as *mut u8,n)})
         }
         fn write_bytes(&mut self,a:u32,v:&[u8])->Result<(),String>{
             self.check(a,v.len(),true)?;
@@ -1329,7 +1347,7 @@ impl NativeDispatch {
     fn mirror_tls_from_teb(&mut self,teb:u32)->Result<(),String>{
         let count=self.crt.tls_slots.len().min(64);
         if count==0{return Ok(());}
-        let bytes=self.memory.read_bytes(teb+0xe10,count*4)?;
+        let bytes=self.memory.read_bytes_view(teb+0xe10,count*4)?;
         for (i,slot) in self.crt.tls_slots.iter_mut().take(count).enumerate(){
             if slot.is_some(){
                 let value=u32::from_le_bytes(bytes[i*4..i*4+4].try_into().unwrap());
@@ -1372,10 +1390,11 @@ impl NativeDispatch {
         let target=r.address.0;
         let count=r.convention.argument_count();
         let size=count.checked_add(1).and_then(|n|n.checked_mul(4)).ok_or("native frame overflow")?;
-        let bytes=self.memory.read_bytes(stack,size)?;
+        let bytes=self.memory.read_bytes_view(stack,size)?;
         let mut words=bytes.chunks_exact(4).map(|b|u32::from_le_bytes(b.try_into().unwrap()));
         let frame=GuestCallFrame{return_address:words.next().ok_or("empty frame")?,ecx,
             argument_base:stack.checked_add(4).ok_or("argument base overflow")?,arguments:words.collect()};
+        drop(bytes);
         if let Some(teb)=self.active_teb{
             self.crt.last_error=self.memory.read_u32(teb+0x34)?;
         }
@@ -4208,4 +4227,22 @@ fn native_full_path_syntax_does_not_authorize_storage(){
     assert_eq!(d.crt.last_error,123);
     assert_eq!(d.native_directory("GetFullPathNameA",&[0,64,out,part]).unwrap(),0);
     assert_eq!(d.crt.last_error,87);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_checked_views_and_updates_preserve_bounds(){
+    use std::borrow::Cow;
+    let mut memory=live::LiveMemory::default();
+    let base=memory.allocate(8).unwrap();
+    memory.write_bytes(base,&[1,2,3,4,5,6,7,8]).unwrap();
+    assert_eq!(memory.read_u32(base+1).unwrap(),0x05040302);
+    assert!(matches!(memory.read_bytes_view(base,8).unwrap(),Cow::Borrowed(_)));
+    assert!(memory.read_bytes_view(base+7,2).is_err());
+    memory.update_bytes(base+2,3,&mut |bytes|{bytes.copy_from_slice(&[9,10,11]);Ok(())}).unwrap();
+    assert!(memory.update_bytes(base+7,2,&mut |_|panic!("invalid range reached update")).is_err());
+    assert_eq!(memory.read_bytes(base,8).unwrap(),[1,2,9,10,11,6,7,8]);
+    let code=memory.map_thunks(&[0xc3]).unwrap();
+    assert!(memory.update_bytes(code,1,&mut |_|panic!("RX reached update")).is_err());
+    assert_eq!(memory.read_bytes(code,1).unwrap(),[0xc3]);
 }

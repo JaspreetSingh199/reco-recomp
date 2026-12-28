@@ -219,40 +219,58 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     glActiveTexture(GL_TEXTURE0);
     glUniform1i(t->u_tex,0);
     const char *diagnostic = getenv("RECOIL_D3D2_DIAGNOSTIC");
+    /* State is local to this scene: clear/setup and diagnostic overrides may
+     * change GL state, so never trust cached values across scenes or diagnostics. */
+    const struct gpu_state *prior = NULL;
+    int prior_textured = -1;
+    GLuint bound_texture = 0;
     for (size_t i = 0; i < draw_count; ++i) {
     const struct gpu_vertex *vertices = draws[i].vertices;
     size_t count = draws[i].count, index_count = draws[i].index_count;
     const uint16_t *indices = draws[i].indices;
     int topology = draws[i].topology;
     const struct gpu_state *s = &draws[i].state;
-    if (s->dither) glEnable(GL_DITHER); else glDisable(GL_DITHER);
-    if (s->depth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
-    glDepthMask(s->depth_write ? GL_TRUE : GL_FALSE);
-    glDepthFunc((GLenum)s->depth_func);
-    if (s->blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
-    glBlendEquation(GL_FUNC_ADD);
-    glBlendFunc((GLenum)s->src_blend,(GLenum)s->dst_blend);
-    if (s->cull) {
-        glEnable(GL_CULL_FACE);
-        glFrontFace(GL_CCW);
-        glCullFace((GLenum)s->cull);
-    } else glDisable(GL_CULL_FACE);
+    if (!prior || prior->dither != s->dither) {
+        if (s->dither) glEnable(GL_DITHER); else glDisable(GL_DITHER);
+    }
+    if (!prior || prior->depth != s->depth) {
+        if (s->depth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+    }
+    if (!prior || prior->depth_write != s->depth_write) glDepthMask(s->depth_write ? GL_TRUE : GL_FALSE);
+    if (!prior || prior->depth_func != s->depth_func) glDepthFunc((GLenum)s->depth_func);
+    if (!prior || prior->blend != s->blend) {
+        if (s->blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+    }
+    if (!prior) glBlendEquation(GL_FUNC_ADD);
+    if (!prior || prior->src_blend != s->src_blend || prior->dst_blend != s->dst_blend)
+        glBlendFunc((GLenum)s->src_blend,(GLenum)s->dst_blend);
+    if (!prior || prior->cull != s->cull) {
+        if (s->cull) {
+            glEnable(GL_CULL_FACE);
+            glFrontFace(GL_CCW);
+            glCullFace((GLenum)s->cull);
+        } else glDisable(GL_CULL_FACE);
+    }
     glVertexAttribPointer(0,4,GL_FLOAT,GL_FALSE,sizeof(*vertices),vertices);
     glVertexAttribPointer(1,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(*vertices),(const char *)vertices+offsetof(struct gpu_vertex,r));
     glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,sizeof(*vertices),(const char *)vertices+offsetof(struct gpu_vertex,u));
-    glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glEnableVertexAttribArray(2);
     glVertexAttribPointer(3,1,GL_FLOAT,GL_FALSE,sizeof(*vertices),(const char *)vertices+offsetof(struct gpu_vertex,fog_factor));
-    glEnableVertexAttribArray(3);
-    glUniform1i(t->u_color_key,s->color_key);
-    glUniform1i(t->u_texture_blend,s->texture_blend);
-    glUniform1i(t->u_alpha_test,s->alpha_test);
-    glUniform1i(t->u_alpha_func,s->alpha_func);
-    glUniform1f(t->u_alpha_ref,(float)s->alpha_ref);
-    glUniform1i(t->u_fog,s->fog);
-    glUniform3f(t->u_fog_color,((s->fog_color>>16)&255)/255.0f,((s->fog_color>>8)&255)/255.0f,(s->fog_color&255)/255.0f);
+    if (!prior) {
+        glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
+        glEnableVertexAttribArray(2); glEnableVertexAttribArray(3);
+    }
+    if (!prior || prior->color_key != s->color_key) glUniform1i(t->u_color_key,s->color_key);
+    if (!prior || prior->texture_blend != s->texture_blend) glUniform1i(t->u_texture_blend,s->texture_blend);
+    if (!prior || prior->alpha_test != s->alpha_test) glUniform1i(t->u_alpha_test,s->alpha_test);
+    if (!prior || prior->alpha_func != s->alpha_func) glUniform1i(t->u_alpha_func,s->alpha_func);
+    if (!prior || prior->alpha_ref != s->alpha_ref) glUniform1f(t->u_alpha_ref,(float)s->alpha_ref);
+    if (!prior || prior->fog != s->fog) glUniform1i(t->u_fog,s->fog);
+    if (!prior || prior->fog_color != s->fog_color)
+        glUniform3f(t->u_fog_color,((s->fog_color>>16)&255)/255.0f,((s->fog_color>>8)&255)/255.0f,(s->fog_color&255)/255.0f);
     GLuint texture=0;
     int transient_texture=0;
-    glUniform1i(t->u_textured,draws[i].texture != NULL);
+    int textured=draws[i].texture != NULL;
+    if (!prior || prior_textured != textured) glUniform1i(t->u_textured,textured);
     if (draws[i].texture) {
         uint64_t upload_start = timings ? monotonic_ns() : 0;
         uint64_t id = draws[i].texture_id;
@@ -289,7 +307,10 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
         }
         if(entry)entry->used=++t->clock;
         transient_texture=!entry;
-        glBindTexture(GL_TEXTURE_2D, texture);
+        /* An upload can evict/reuse a previously bound GL name. Always bind
+         * those; hits can reuse a known binding within this scene. */
+        if (upload || bound_texture != texture) glBindTexture(GL_TEXTURE_2D, texture);
+        bound_texture=texture;
         if (upload || entry->min_filter != s->min_filter) {
             glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,s->min_filter);
             if (id) entry->min_filter=s->min_filter;
@@ -322,7 +343,12 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     }
     if (indices) glDrawElements((GLenum)topology,(GLsizei)index_count,GL_UNSIGNED_SHORT,indices);
     else glDrawArrays((GLenum)topology,0,(GLsizei)count);
-    if (texture && transient_texture) glDeleteTextures(1,&texture);
+    if (texture && transient_texture) {
+        glDeleteTextures(1,&texture);
+        bound_texture=0;
+    }
+    prior=diagnostic ? NULL : s;
+    prior_textured=textured;
     }
     if (++t->scenes % 120 == 0 && getenv("RECOIL_HW_PROFILE")) {
         fprintf(stderr,"HW_TEXTURE_CACHE scenes=%llu hits=%llu uploads=%llu transient=%llu evictions=%llu bytes=%zu\n",
