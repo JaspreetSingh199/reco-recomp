@@ -3084,3 +3084,7 @@ cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --
 fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60
 ```
 Compare Mission 1 HUD and world against the working software path. If still absent, try existing isolated `RECOIL_D3D2_DIAGNOSTIC=depth` and `cull` independently; do not interpret those debug overrides as fixes. If neither changes HUD, investigate pre-scene color and exact geometry/viewport coverage next. No local build or gameplay run, no CI/Codex, no main/reference branch edits. Require user-owned installed retail game; no retail assets/binaries or ownership bypass; respect upstream licensing.
+
+
+### HUD fragment isolation (353c5e49)
+Hardware HUD remains black with depth and cull diagnostics; depth override restores the pale band. Added independent RECOIL_D3D2_DIAGNOSTIC modes alpha, blend, key, fog in d3d2_gpu.c. Test individually, starting with alpha. Default rendering unchanged; local compilation, gameplay and performance validation pending.
