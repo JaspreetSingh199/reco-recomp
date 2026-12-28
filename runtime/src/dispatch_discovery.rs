@@ -9609,6 +9609,8 @@ impl GuestCallRegistry {
                     .insert(hwnd, (x, y, x.wrapping_add(width), y.wrapping_add(height)));
                 let style = frame.arguments[3];
                 crt.window_style.insert(hwnd, style);
+                crt.window_long.insert((hwnd, -20), frame.arguments[0]);
+                crt.window_long.insert((hwnd, -6), frame.arguments[10]);
                 let parent = frame.arguments[8];
                 if parent != 0 {
                     crt.window_parent.insert(hwnd, parent);
@@ -9678,11 +9680,15 @@ impl GuestCallRegistry {
                 let value = frame.arguments[2];
                 let old = if index == -4 {
                     crt.window_proc.get(&hwnd).copied().unwrap_or(0)
+                } else if index == -16 {
+                    crt.window_style.get(&hwnd).copied().unwrap_or(0)
                 } else {
                     crt.window_long.get(&(hwnd, index)).copied().unwrap_or(0)
                 };
                 if index == -4 {
                     crt.window_proc.insert(hwnd, value);
+                } else if index == -16 {
+                    crt.window_style.insert(hwnd, value);
                 } else {
                     crt.window_long.insert((hwnd, index), value);
                 }
@@ -9693,6 +9699,8 @@ impl GuestCallRegistry {
                 let index = frame.arguments[1] as i32;
                 let value = if index == -4 {
                     crt.window_proc.get(&hwnd).copied().unwrap_or(0)
+                } else if index == -16 {
+                    crt.window_style.get(&hwnd).copied().unwrap_or(0)
                 } else {
                     crt.window_long.get(&(hwnd, index)).copied().unwrap_or(0)
                 };
