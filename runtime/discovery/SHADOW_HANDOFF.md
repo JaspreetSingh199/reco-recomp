@@ -3096,3 +3096,50 @@ User visually confirmed HUD restored with RECOIL_D3D2_DIAGNOSTIC=preserve (922b0
 
 ### Experimental HUD widening (2026-12-29)
 Native branch through 389422f0 adds an opt-in named-image loader call-site patch at 0x46d904, enabled by RECOIL_HUD_WIDEN=1 with explicit render resolution and verified retail hash. Raw x86 thunk is NOT independently validated; do not enable until branch targets, name matching, pixel loops and CRT ABI are verified. Rust resize/metadata/adapter tests are separate from the executable thunk and do not prove its correctness. Keep RECOIL_D3D2_DIAGNOSTIC=preserve for HUD persistence. Default path unchanged. Full UI scaling and Signal Lost remain open. User runs local compilation and gameplay; no Codex, no CI, never main. Use legitimately acquired installed game only; no retail assets bundled or ownership bypass.
+
+
+## Initial modern-resolution milestone — implementation checklist
+
+Scope: original retail assets only; native backend remains an acceleration of the existing compatibility runtime. reRECOIL is a research reference, not a dependency. No replacement executable/assets, ownership bypass, new media requirements, or dgVoodoo dependency.
+
+### P0 — DPI-based HUD scaling
+- [x] Bounded percentage policy and unit-test source (4dfb693).
+- [x] Runtime configuration and launcher forwarding (01b9431, 1436242).
+- [x] Checked anchor-relative coordinate helper and test source (e75b9fd).
+- [ ] Compile and run new policy/coordinate tests on i686; not yet validated.
+- [ ] Verify scale caps per supported mode against reference; 900p threshold provisional.
+- [ ] Map retail HUD-specific callers of sprite dispatcher and both rendering paths; verify addresses and ABI against retail hash.
+- [ ] Connect effective scale to HUD-only layout, before clipping; preserve source rectangles and 3D geometry.
+- [ ] Scale left/right/center and top/bottom anchored elements, fonts, rear-view display and reticle as appropriate.
+- [ ] Verify 100% identity and configurable 100–300% with mode caps.
+
+### P0 — Widescreen HUD composition
+- [x] Native render-resolution initialization works in gameplay at 1024x768 and 1920x1080.
+- [x] Framebuffer preservation restores HUD with RECOIL_D3D2_DIAGNOSTIC=preserve.
+- [x] Experimental named-image widening thunk passed 10 HUD tests on i686 (f4b22a5); live 1080p widening did NOT fix green gaps.
+- [ ] Trace actual named-image loader calls and rejection reasons; inspect direct locked-surface CPU drawing as well as Blt/D3D paths.
+- [ ] Determine actual background layout and independently implement full-width composition using original assets; avoid stretching decorative end caps where possible.
+- [ ] Make correct framebuffer persistence normal behavior after validation; preserve explicit clears and depth semantics.
+- [ ] Retire or retain failed widening experiment only as an explicitly diagnostic option.
+- [ ] Validate HUD across missions, weapon changes, damage, rear view, menus and transitions.
+
+### P0 — Menu and briefing scaling
+- [ ] Map menu, dialog, briefing, font and image layout routines.
+- [ ] Apply consistent scale and anchoring, preserving original alignment.
+- [ ] Transform input/hitboxes inversely where necessary; verify keyboard and mouse.
+- [ ] Investigate recurring Signal Lost and missing briefing preview independently; cause not established.
+
+### P1 — Widescreen projection
+- [ ] Map retail camera projection/FOV and viewport setup.
+- [ ] Correct aspect-dependent projection without changing simulation or original 4:3 behavior.
+- [ ] Verify crosshair, rear-view projection, clipping and scripted cameras.
+
+### Validation and release gates
+- [ ] Run local i686 compilation and regression suite; user performs local commands, no Codex.
+- [ ] Compare 640x480 and 1024x768 against retail/interpreter baseline.
+- [ ] Validate 1920x1080, 2560x1440, 3840x2160; also 720p/800p/900p supported modes.
+- [ ] Record screenshots, logs, actual gameplay performance and remaining defects.
+- [ ] Preserve software renderer and default behavior when experiments disabled.
+- [ ] Update both handoffs after each substantial batch; never touch main; every commit ends [skip ci]; no CI until 2027-01-01.
+
+Deferred: replacement textures, HD HUD assets, custom archives and 32-bit replacement texture support belong to future mod support. Audio, timing and other rendering improvements are outside this initial milestone unless required to resolve a listed blocker.
