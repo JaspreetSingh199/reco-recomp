@@ -805,6 +805,7 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::DsoundCreate
             | crate::dispatch::InternalProvider::UserCreateWindowExA
             | crate::dispatch::InternalProvider::UserDefWindowProcA
+            | crate::dispatch::InternalProvider::UserCallWindowProcA
             | crate::dispatch::InternalProvider::UserSetWindowLongA
             | crate::dispatch::InternalProvider::UserGetWindowLongA
             | crate::dispatch::InternalProvider::UserGetParent
@@ -1508,7 +1509,7 @@ impl NativeDispatch {
             eprintln!("NATIVE_API {:?} caller={:08x} args={:08x?} result={:?} last_error={}",r.implementation,frame.return_address,frame.arguments,outcome,self.crt.last_error);
         }
         let callback_provider=matches!(r.implementation,
-            crate::dispatch::InternalProvider::UserSendMessageA | crate::dispatch::InternalProvider::UserDispatchMessageA | crate::dispatch::InternalProvider::DdrawEnumerateA);
+            crate::dispatch::InternalProvider::UserSendMessageA | crate::dispatch::InternalProvider::UserDispatchMessageA | crate::dispatch::InternalProvider::DdrawEnumerateA | crate::dispatch::InternalProvider::UserCallWindowProcA);
         #[cfg(feature="d3d2-prototype")]
         let callback_provider=callback_provider || matches!(r.implementation,crate::dispatch::InternalProvider::D3d2Method);
         match outcome{
