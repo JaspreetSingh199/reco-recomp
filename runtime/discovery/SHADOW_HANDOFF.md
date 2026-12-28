@@ -3088,3 +3088,7 @@ Compare Mission 1 HUD and world against the working software path. If still abse
 
 ### HUD fragment isolation (353c5e49)
 Hardware HUD remains black with depth and cull diagnostics; depth override restores the pale band. Added independent RECOIL_D3D2_DIAGNOSTIC modes alpha, blend, key, fog in d3d2_gpu.c. Test individually, starting with alpha. Default rendering unchanged; local compilation, gameplay and performance validation pending.
+
+
+### Experimental native resolution
+User visually confirmed HUD restored with RECOIL_D3D2_DIAGNOSTIC=preserve (922b0e14). acaca3dc/b69c6acf/f0b6c080 add hash-guarded startup video initialization hook at 0x004a7990 and one-shot --render-resolution option, based on DustTheory/recoil-patch address research. Test 1024x768 then 1920x1080 with preserve. No HUD asset adaptation, mode ID/menu changes or camera projection correction yet; no compile/test or performance validation. Original game files untouched, no bundled assets or ownership bypass. Main untouched, no Codex, [skip ci].
