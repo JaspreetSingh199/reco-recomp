@@ -409,6 +409,19 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     let main_name=main_path.file_name().and_then(|n|n.to_str()).ok_or("invalid game filename")?.to_owned();
     let sprite_fix=attach==3 && std::env::var("RECOIL_SPRITE_OFFSET_FIX").as_deref()==Ok("1");
     let render_resolution=if attach==3 {std::env::var("RECOIL_RENDER_RESOLUTION").ok()} else {None};
+    let ui_requested = if attach == 3 {
+        match std::env::var("RECOIL_UI_SCALE") {
+            Ok(value) => Some(value.parse::<u32>().map_err(|_| "invalid UI scale percentage")?),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(_) => return Err("invalid UI scale environment".into()),
+        }
+    } else { None };
+    if let Some(requested) = ui_requested {
+        ui_scale_percent(640, 480, requested)?;
+        if render_resolution.is_none() {
+            return Err("UI scale requires explicit render resolution".into());
+        }
+    }
     let hud_widen=attach==3 && std::env::var("RECOIL_HUD_WIDEN").as_deref()==Ok("1");
     if hud_widen && render_resolution.is_none(){return Err("HUD widening requires explicit render resolution".into());}
     let mut sprite_verified=false;
@@ -461,6 +474,10 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
             "2560x1440"=>(2560,1440),"3840x2160"=>(3840,2160),
             _=>return Err("unsupported render resolution".into()),
         };
+        if let Some(requested) = ui_requested {
+            let effective = ui_scale_percent(width, height, requested)?;
+            eprintln!("NATIVE_UI_SCALE requested={requested} effective={effective} render={width}x{height} policy_only=true");
+        }
         d.memory.install_render_resolution(width,height)?;
         eprintln!("NATIVE_RENDER_RESOLUTION {width}x{height}");
     }
