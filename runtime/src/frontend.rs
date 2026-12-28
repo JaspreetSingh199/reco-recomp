@@ -18,6 +18,7 @@ enum Phase {
     AwaitingMenu,
     Home,
     Settings,
+    Campaign,
     StartRequested,
     GuestOwned,
     Legacy,
@@ -33,22 +34,31 @@ pub(crate) enum Effect {
     Legacy,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Difficulty { Easy, Normal, Hard }
+impl Difficulty {
+    fn next(self) -> Self { match self { Self::Easy => Self::Normal, Self::Normal => Self::Hard, Self::Hard => Self::Easy } }
+    fn label(self) -> &'static str { match self { Self::Easy => "EASY", Self::Normal => "NORMAL", Self::Hard => "HARD" } }
+}
+
 pub(crate) struct Frontend {
     phase: Phase,
     binding: Option<Binding>,
     selected: usize,
     fps: u32,
+    campaign: u8,
+    difficulty: Difficulty,
     enter_down: bool,
     mouse_down: Option<usize>,
 }
 
 impl Frontend {
     pub fn new(fps: u32) -> Self {
-        Self { phase: Phase::AwaitingMenu, binding: None, selected: 0, fps,
+        Self { phase: Phase::AwaitingMenu, binding: None, selected: 0, fps, campaign: 1, difficulty: Difficulty::Normal,
             enter_down: false, mouse_down: None }
     }
     pub fn visible(&self) -> bool {
-        matches!(self.phase, Phase::Home | Phase::Settings)
+        matches!(self.phase, Phase::Home | Phase::Settings | Phase::Campaign)
     }
     pub fn observe(&mut self, binding: Option<Binding>) {
         // A disappeared menu is NOT evidence of a loaded mission.
@@ -70,13 +80,13 @@ impl Frontend {
         self.mouse_down = None;
     }
     fn count(&self) -> usize {
-        match self.phase { Phase::Home => 4, Phase::Settings => 3, _ => 0 }
+        match self.phase { Phase::Home | Phase::Campaign => 4, Phase::Settings => 3, _ => 0 }
     }
     fn enabled(&self, index: usize) -> bool {
         match (self.phase,index) {
-            (Phase::Home,0) => self.binding.is_some_and(|b| b.start),
+            (Phase::Home,0) | (Phase::Campaign,2) => self.binding.is_some_and(|b| b.start),
             (Phase::Home,3) => self.binding.is_some_and(|b| b.exit),
-            (Phase::Home,1 | 2) | (Phase::Settings,0..=2) => true,
+            (Phase::Home,1 | 2) | (Phase::Campaign,0 | 1 | 3) | (Phase::Settings,0..=2) => true,
             _ => false,
         }
     }
@@ -96,7 +106,14 @@ impl Frontend {
     fn activate(&mut self) -> Effect {
         if !self.enabled(self.selected) {return Effect::None;}
         match (self.phase,self.selected) {
-            (Phase::Home,0) => {
+            (Phase::Home,0) => { self.change_screen(Phase::Campaign); Effect::None }
+            (Phase::Campaign,0) => { self.campaign = self.campaign % 6 + 1; Effect::None }
+            (Phase::Campaign,1) => { self.difficulty = self.difficulty.next(); Effect::None }
+            (Phase::Campaign,3) => { self.change_screen(Phase::Home); Effect::None }
+            (Phase::Campaign,2) => {
+                // Selection remains host-side until a verified graphical transition exists.
+                // Only the existing Start command is legal here.
+                eprintln!("FRONTEND campaign_draft={} difficulty_draft={} applied=false", self.campaign, self.difficulty.label());
                 let b=self.binding.unwrap();
                 self.change_screen(Phase::StartRequested);
                 Effect::Command {hwnd:b.hwnd,id:START}
@@ -126,7 +143,7 @@ impl Frontend {
             (40|88,false,_) if self.enter_down=>{
                 self.enter_down=false; return self.activate();
             }
-            (41,true,false) if self.phase==Phase::Settings=>self.change_screen(Phase::Home),
+            (41,true,false) if matches!(self.phase, Phase::Settings | Phase::Campaign)=>self.change_screen(Phase::Home),
             _=>{}
         }
         Effect::None
@@ -159,10 +176,12 @@ impl Frontend {
         fill(&mut frame,0,0,12,480,[174,176,39,255]);
         fill(&mut frame,54,118,532,2,[174,176,39,255]);
         text(&mut frame,54,36,"RECOIL",4,[235,235,235,255]);
-        text(&mut frame,54,84,if self.phase==Phase::Settings {"SESSION SETTINGS"} else {"NATIVE FRONTEND"},2,[178,192,166,255]);
+        text(&mut frame,54,84,match self.phase { Phase::Settings => "SESSION SETTINGS", Phase::Campaign => "CAMPAIGN SETUP (DRAFT)", _ => "NATIVE FRONTEND" },2,[178,192,166,255]);
         let labels=if self.phase==Phase::Settings {
             vec![format!("FPS LIMIT: {}",if self.fps==0 {"UNCAPPED".into()} else {self.fps.to_string()}),
                 "TOGGLE FULLSCREEN".into(),"BACK".into()]
+        } else if self.phase==Phase::Campaign {
+            vec![format!("CAMPAIGN: {}",self.campaign),format!("DIFFICULTY: {}",self.difficulty.label()),"CONTINUE ORIGINAL FLOW".into(),"BACK".into()]
         } else {
             vec!["START GAME".into(),"SETTINGS".into(),"ORIGINAL MENU".into(),"EXIT GAME".into()]
         };
@@ -174,7 +193,7 @@ impl Frontend {
             if selected {fill(&mut frame,54,y,5,46,[174,176,39,255]);}
             text(&mut frame,74,y+15,label,2,if enabled {[232,232,232,255]} else {[97,97,97,255]});
         }
-        let footer=if self.phase==Phase::Settings {"CHANGES APPLY TO THIS SESSION"} else {"START USES ORIGINAL CAMPAIGN FLOW"};
+        let footer=match self.phase { Phase::Settings => "CHANGES APPLY TO THIS SESSION", Phase::Campaign => "DRAFT ONLY - CHOOSE AGAIN IN GAME", _ => "START USES ORIGINAL CAMPAIGN FLOW" };
         text(&mut frame,54,410,footer,1,[160,170,160,255]);
         text(&mut frame,54,437,"UP/DOWN + ENTER OR MOUSE",1,[160,170,160,255]);
         frame
@@ -213,6 +232,9 @@ mod tests {
         f.observe(Some(binding()));
         assert!(f.visible());
         assert_eq!(f.key(40,false,false),Effect::None);
+        assert_eq!(enter(&mut f),Effect::None);
+        assert_eq!(f.phase,Phase::Campaign);
+        f.key(81,true,false); f.key(81,true,false);
         assert_eq!(enter(&mut f),Effect::Command{hwnd:4,id:START});
         assert!(!f.visible());
         f.observe(Some(binding()));
@@ -248,6 +270,23 @@ mod tests {
         assert!(!f.visible());
     }
     #[test]
+    fn frontend_campaign_draft_never_dispatches_unverified_commands() {
+        let mut f=Frontend::new(60);
+        f.observe(Some(binding()));
+        assert_eq!(enter(&mut f),Effect::None);
+        for _ in 0..6 { assert_eq!(enter(&mut f),Effect::None); }
+        assert_eq!(f.campaign,1);
+        f.key(81,true,false);
+        assert_eq!(enter(&mut f),Effect::None);
+        assert_eq!(f.difficulty,Difficulty::Hard);
+        f.key(81,true,false);
+        f.observe(Some(Binding{start:false,..binding()}));
+        assert_eq!(enter(&mut f),Effect::None);
+        f.key(41,true,false);
+        assert_eq!(f.phase,Phase::Home);
+        assert_eq!(f.difficulty,Difficulty::Hard);
+    }
+    #[test]
     fn frontend_mouse_requires_matched_press_and_release_and_renders_opaque() {
         let mut f=Frontend::new(60);
         f.observe(Some(binding()));
@@ -258,6 +297,9 @@ mod tests {
         assert_eq!(pixels.len(),640*480*4);
         assert!(pixels.chunks_exact(4).all(|p|p[3]==255));
         f.click(80,170,true);
-        assert_eq!(f.click(80,170,false),Effect::Command{hwnd:4,id:START});
+        assert_eq!(f.click(80,170,false),Effect::None);
+        assert_eq!(f.phase,Phase::Campaign);
+        f.click(80,275,true);
+        assert_eq!(f.click(80,275,false),Effect::Command{hwnd:4,id:START});
     }
 }

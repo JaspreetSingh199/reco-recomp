@@ -331,7 +331,24 @@ impl DevicePrototype {
                 return Err("filtered color-key textures unsupported".into());
             }
             draw_state.color_key = i32::from(keyed);
-            Some(self.texture_cache.snapshot(io, crt, surface, keyed)?)
+            let snapshot=self.texture_cache.snapshot(io, crt, surface, keyed)?;
+            // Bounded diagnostic for atlas-like textures and explicit keyed draws.
+            // Do not dump the retail texture bytes or alter render state.
+            if std::env::var_os("RECOIL_HUD_TRACE").is_some() &&
+                (keyed || (desc.width<=256 && desc.height<=64)) {
+                static COUNT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+                if COUNT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)<256 {
+                    let bounds=draw.vertices.iter().fold([f32::INFINITY,f32::INFINITY,f32::NEG_INFINITY,f32::NEG_INFINITY],|mut b,v|{
+                        b[0]=b[0].min(v.uv[0]); b[1]=b[1].min(v.uv[1]);
+                        b[2]=b[2].max(v.uv[0]); b[3]=b[3].max(v.uv[1]); b
+                    });
+                    let zero=snapshot.rgba.chunks_exact(4).filter(|p|p[3]==0).count();
+                    eprintln!("HUD_D3D surface={surface:#x} size={}x{} pitch={} format={:?} key={:?} keyed={keyed} zero_alpha={zero} uv={bounds:?} alpha_test={} alpha_ref={} alpha_func={} min={} mag={} blend={}",
+                        desc.width,desc.height,desc.pitch,desc.pixel_format,desc.src_color_key,
+                        draw_state.alpha_test,draw_state.alpha_ref,draw_state.alpha_func,draw_state.min_filter,draw_state.mag_filter,draw_state.texture_blend);
+                }
+            }
+            Some(snapshot)
         };
         if bytes > MAX_SCENE_BYTES - self.scene_bytes { return Err("scene byte limit".into()); }
         scene.push(SceneDraw { draw, state: draw_state, texture });

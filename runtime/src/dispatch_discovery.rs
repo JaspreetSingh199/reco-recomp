@@ -2932,7 +2932,10 @@ fn ddraw_bgra_to_surface(
     let output_len = pitch
         .checked_mul(surface.height as usize)
         .ok_or_else(|| DispatchError::GuestIo("surface buffer size overflow".into()))?;
-    let mut output = vec![0u8; output_len];
+    // GDI staging exposes color, not raw palette indices/unused bits. Preserve
+    // the original packed bytes for any unchanged pixel and all row padding.
+    let original_bgra = ddraw_surface_to_bgra(io, surface, palette)?;
+    let mut output = io.read_bytes(surface.pixels, output_len).map_err(DispatchError::GuestIo)?;
     for y in 0..surface.height as usize {
         for x in 0..surface.width as usize {
             let src = (y * surface.width as usize + x) * 4;
@@ -2940,6 +2943,7 @@ fn ddraw_bgra_to_surface(
             let g = bgra[src + 1];
             let r = bgra[src + 2];
             let dst = y * pitch + x * bytes_per_pixel;
+            if bgra[src..src + 4] == original_bgra[src..src + 4] { continue; }
             match surface.bpp {
                 8 => {
                     let index = if let Some(palette) = palette {
@@ -3600,65 +3604,100 @@ fn ddraw_copy_rect(
             src.bpp, dest.bpp
         )));
     }
-    let bytes_per_pixel = ddraw_bpp_bytes(dest.bpp)?;
-    let copy_width = (dest_rect.2 - dest_rect.0)
-        .min(src_rect.2 - src_rect.0)
-        .max(0) as u32;
-    let copy_height = (dest_rect.3 - dest_rect.1)
-        .min(src_rect.3 - src_rect.1)
-        .max(0) as u32;
-    if copy_width == 0 || copy_height == 0 {
-        return Ok(());
+    let pixel = ddraw_bpp_bytes(dest.bpp)? as usize;
+    let dw = i64::from(dest_rect.2)-i64::from(dest_rect.0);
+    let dh = i64::from(dest_rect.3)-i64::from(dest_rect.1);
+    let sw = i64::from(src_rect.2)-i64::from(src_rect.0);
+    let sh = i64::from(src_rect.3)-i64::from(src_rect.1);
+    if dw<=0 || dh<=0 || sw<=0 || sh<=0 {return Ok(());}
+    let (dx0,dy0,dx1,dy1)=ddraw_clamp_rect(dest_rect,dest);
+    if dx1<=dx0 || dy1<=dy0 {return Ok(());}
+    let (sx0,sy0,sx1,sy1)=ddraw_clamp_rect(src_rect,src);
+    if sx1<=sx0 || sy1<=sy0 {return Ok(());}
+    let address = |surface:&DdrawSurface,x:i32,y:i32| -> Result<u32,DispatchError> {
+        let offset=(y as u32).checked_mul(surface.pitch)
+            .and_then(|v|v.checked_add((x as u32).checked_mul(pixel as u32)?))
+            .ok_or_else(||DispatchError::GuestIo("blit offset overflow".into()))?;
+        surface.pixels.checked_add(offset)
+            .ok_or_else(||DispatchError::GuestIo("blit address overflow".into()))
+    };
+    if u64::from(src.pitch)<u64::from(src.width)*pixel as u64
+        || u64::from(dest.pitch)<u64::from(dest.width)*pixel as u64 {
+        return Err(DispatchError::GuestIo("blit pitch smaller than row".into()));
     }
-    let row_bytes = copy_width
-        .checked_mul(bytes_per_pixel)
-        .ok_or_else(|| DispatchError::GuestIo("blit row size overflow".into()))?
-        as usize;
+    let span=|s:&DdrawSurface|u64::from(s.pitch)*u64::from(s.height);
+    let overlap=u64::from(src.pixels)<u64::from(dest.pixels)+span(dest)
+        && u64::from(dest.pixels)<u64::from(src.pixels)+span(src);
     #[cfg(feature = "d3d2-gpu-test")]
     let copy_started = crate::hw_profile::start();
-    for row in 0..copy_height {
-        let src_row = (src_rect.1 as u32)
-            .checked_add(row)
-            .ok_or_else(|| DispatchError::GuestIo("blit source row overflow".into()))?;
-        let dst_row = (dest_rect.1 as u32)
-            .checked_add(row)
-            .ok_or_else(|| DispatchError::GuestIo("blit destination row overflow".into()))?;
-        let src_offset = src_row
-            .checked_mul(src.pitch)
-            .and_then(|value| value.checked_add((src_rect.0 as u32).checked_mul(bytes_per_pixel)?))
-            .ok_or_else(|| DispatchError::GuestIo("blit source offset overflow".into()))?;
-        let dst_offset = dst_row
-            .checked_mul(dest.pitch)
-            .and_then(|value| value.checked_add((dest_rect.0 as u32).checked_mul(bytes_per_pixel)?))
-            .ok_or_else(|| DispatchError::GuestIo("blit destination offset overflow".into()))?;
-        let src_address = src
-            .pixels
-            .checked_add(src_offset)
-            .ok_or_else(|| DispatchError::GuestIo("blit source address overflow".into()))?;
-        let dst_address = dest
-            .pixels
-            .checked_add(dst_offset)
-            .ok_or_else(|| DispatchError::GuestIo("blit destination address overflow".into()))?;
-        let mut row_data = io
-            .read_bytes(src_address, row_bytes)
-            .map_err(DispatchError::GuestIo)?;
-        if let Some(key) = source_key {
-            let key = key.to_le_bytes();
-            let pixel_size = bytes_per_pixel as usize;
-            let previous = io
-                .read_bytes(dst_address, row_bytes)
-                .map_err(DispatchError::GuestIo)?;
-            for (pixel, old) in row_data
-                .chunks_exact_mut(pixel_size)
-                .zip(previous.chunks_exact(pixel_size))
-            {
-                if pixel == &key[..pixel_size] {
-                    pixel.copy_from_slice(old);
+    let key=source_key.map(u32::to_le_bytes);
+    let map=|p:i32,d0:i32,s0:i32,ds:i64,ss:i64| -> i64 {
+        i64::from(s0)+(((i128::from(p)-i128::from(d0))*i128::from(ss))/i128::from(ds)) as i64
+    };
+    // Freeze source pixels for overlapping blits, including vertical scrolls.
+    let source_row_bytes=(sx1-sx0) as usize*pixel;
+    let snapshot=if overlap {
+        let mut bytes=Vec::new();
+        for y in sy0..sy1 {
+            bytes.extend_from_slice(&io.read_bytes(address(src,sx0,y)?,source_row_bytes).map_err(DispatchError::GuestIo)?);
+        }
+        Some(bytes)
+    } else {None};
+    // Same-size blits dominate gameplay. Clip paired coordinates and copy
+    // contiguous rows without resampling or reading unrelated atlas pixels.
+    if dw==sw && dh==sh {
+        let left=i64::from(dx0).max(i64::from(dest_rect.0)+i64::from(sx0)-i64::from(src_rect.0));
+        let right=i64::from(dx1).min(i64::from(dest_rect.0)+i64::from(sx1)-i64::from(src_rect.0));
+        let top=i64::from(dy0).max(i64::from(dest_rect.1)+i64::from(sy0)-i64::from(src_rect.1));
+        let bottom=i64::from(dy1).min(i64::from(dest_rect.1)+i64::from(sy1)-i64::from(src_rect.1));
+        if left<right && top<bottom {
+            let row_bytes=(right-left) as usize*pixel;
+            let x=(left-i64::from(dest_rect.0)+i64::from(src_rect.0)) as i32;
+            for y in top..bottom {
+                let sy=(y-i64::from(dest_rect.1)+i64::from(src_rect.1)) as i32;
+                let mut row=if let Some(bytes)=&snapshot {
+                    let start=(sy-sy0) as usize*source_row_bytes+(x-sx0) as usize*pixel;
+                    bytes[start..start+row_bytes].to_vec()
+                } else {io.read_bytes(address(src,x,sy)?,row_bytes).map_err(DispatchError::GuestIo)?};
+                let out=address(dest,left as i32,y as i32)?;
+                if let Some(key)=key {
+                    let before=io.read_bytes(out,row_bytes).map_err(DispatchError::GuestIo)?;
+                    for (p,old) in row.chunks_exact_mut(pixel).zip(before.chunks_exact(pixel)) {
+                        if p==&key[..pixel] {p.copy_from_slice(old);}
+                    }
                 }
+                io.write_bytes(out,&row).map_err(DispatchError::GuestIo)?;
             }
         }
-        io.write_bytes(dst_address, &row_data)
-            .map_err(DispatchError::GuestIo)?;
+    } else {
+        // Preserve the original mapping when clipping either rectangle; never
+        // stretch the truncated rectangle or sample pitch padding.
+        let row_bytes=(dx1-dx0) as usize*pixel;
+        let columns:Vec<_>=(dx0..dx1).map(|x|map(x,dest_rect.0,src_rect.0,dw,sw)).collect();
+        let mut cached:Option<(i32,Vec<u8>)>=None;
+        for y in dy0..dy1 {
+            let sy=map(y,dest_rect.1,src_rect.1,dh,sh);
+            if sy<i64::from(sy0) || sy>=i64::from(sy1) {continue;}
+            let sy=sy as i32;
+            if cached.as_ref().map(|(v,_)|*v)!=Some(sy) {
+                let bytes=if let Some(all)=&snapshot {
+                    let start=(sy-sy0) as usize*source_row_bytes;
+                    all[start..start+source_row_bytes].to_vec()
+                } else {io.read_bytes(address(src,sx0,sy)?,source_row_bytes).map_err(DispatchError::GuestIo)?};
+                cached=Some((sy,bytes));
+            }
+            let source=&cached.as_ref().unwrap().1;
+            let out=address(dest,dx0,y)?;
+            let mut row=io.read_bytes(out,row_bytes).map_err(DispatchError::GuestIo)?;
+            for (p,&sx) in row.chunks_exact_mut(pixel).zip(&columns) {
+                if sx<i64::from(sx0) || sx>=i64::from(sx1) {continue;}
+                let at=(sx-i64::from(sx0)) as usize*pixel;
+                let sample=&source[at..at+pixel];
+                if key.is_some_and(|k|sample==&k[..pixel]) {continue;}
+                p.copy_from_slice(sample);
+            }
+            io.write_bytes(out,&row).map_err(DispatchError::GuestIo)?;
+        }
     }
     #[cfg(feature = "d3d2-gpu-test")]
     crate::hw_profile::copy_done(copy_started);
@@ -5085,11 +5124,16 @@ fn gdi_draw_text(
                         if glyph[glyph_row] & (1 << (4 - glyph_col)) == 0 {
                             continue;
                         }
-                        let glyph_left = cell_left + (glyph_col as i32 * char_width) / 5;
-                        let glyph_right = cell_left + ((glyph_col as i32 + 1) * char_width) / 5;
+                        // The measured advance includes a bearing. Drawing ink
+                        // across all six columns joins adjacent small HUD glyphs.
+                        let ink_width = if char_width >= 6 { char_width - 1 } else { char_width };
+                        let glyph_left = cell_left + (glyph_col as i32 * ink_width) / 5;
+                        let glyph_right = cell_left + ((glyph_col as i32 + 1) * ink_width) / 5;
+                        if glyph_right <= glyph_left { continue; }
                         let pixel_left = glyph_left.max(clip_left);
-                        let pixel_right = (glyph_right + if bold { 1 } else { 0 })
-                            .min(cell_right).min(clip_right);
+                        // At small sizes synthetic bold closes one-pixel counters.
+                        let pixel_right = (glyph_right + if bold && ink_width >= 8 { 1 } else { 0 })
+                            .min(cell_left + ink_width).min(clip_right);
                         for px in pixel_left..pixel_right {
                             let offset = row_start + (px as usize) * 4;
                             pixels[offset..offset + 4].copy_from_slice(&text_color);
@@ -11264,7 +11308,9 @@ impl GuestCallRegistry {
                         if base == crt.ddraw.primary && std::env::var_os("RECOIL_COMPOSITION_TRACE").is_some() {
                             eprintln!("PRIMARY_COPY method=Blt src={src_handle:#010x} dst={base:#010x} src_rect={src_rect:?} dst_rect={dest_rect:?} caller={:#010x}",frame.return_address);
                         }
-                        ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect, source_key)?;
+                        ddraw_copy_rect(io, &dest,
+                            raw_dest.unwrap_or((0,0,dest.width as i32,dest.height as i32)),
+                            &src,raw_src.unwrap_or((0,0,src.width as i32,src.height as i32)),source_key)?;
                         if base == crt.ddraw.primary && base != src_handle {
                             crt.ddraw.primary_copies = crt.ddraw.primary_copies.wrapping_add(1);
                         }
@@ -11280,12 +11326,10 @@ impl GuestCallRegistry {
                         let Some(dest) = crt.ddraw.surfaces.get(&base).cloned() else {
                             return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
                         };
-                        if flags & (DDBLTFAST_SRCCOLORKEY | DDBLTFAST_DESTCOLORKEY) != 0 {
-                            return Err(DispatchError::GuestIo(
-                                "BltFast color-key blits are not implemented".into(),
-                            ));
+                        if flags & DDBLTFAST_DESTCOLORKEY != 0 {
+                            return Err(DispatchError::GuestIo("BltFast destination keys unsupported".into()));
                         }
-                        if flags & !(DDBLTFAST_WAIT | DDBLTFAST_DONOTWAIT) != 0 {
+                        if flags & !(DDBLTFAST_WAIT | DDBLTFAST_DONOTWAIT | DDBLTFAST_SRCCOLORKEY) != 0 {
                             return Err(DispatchError::GuestIo(format!(
                                 "unimplemented BltFast flags {flags:#010x}"
                             )));
@@ -11297,29 +11341,27 @@ impl GuestCallRegistry {
                             return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
                         };
                         let raw_src = ddraw_rect_bounds(io, src_rect_pointer)?;
-                        let mut src_rect = ddraw_clamp_rect(
-                            raw_src.unwrap_or((0, 0, src.width as i32, src.height as i32)),
-                            &src,
-                        );
-                        if src_rect.2 <= src_rect.0 || src_rect.3 <= src_rect.1 {
+                        let src_rect=raw_src.unwrap_or((0,0,src.width as i32,src.height as i32));
+                        let width=i64::from(src_rect.2)-i64::from(src_rect.0);
+                        let height=i64::from(src_rect.3)-i64::from(src_rect.1);
+                        if width<=0 || height<=0 {return Ok(ProviderReturn::U32(DD_OK));}
+                        let (Ok(right),Ok(bottom))=(i32::try_from(i64::from(x)+width),i32::try_from(i64::from(y)+height)) else {
+                            return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                        };
+                        let dest_rect=(x,y,right,bottom);
+                        let clipped=ddraw_clamp_rect(dest_rect,&dest);
+                        let clipped_src=ddraw_clamp_rect(src_rect,&src);
+                        if clipped.2<=clipped.0 || clipped.3<=clipped.1 || clipped_src.2<=clipped_src.0 || clipped_src.3<=clipped_src.1 {
                             return Ok(ProviderReturn::U32(DD_OK));
                         }
-                        let width = src_rect.2 - src_rect.0;
-                        let height = src_rect.3 - src_rect.1;
-                        let dest_rect = ddraw_clamp_rect((x, y, x + width, y + height), &dest);
-                        if dest_rect.2 <= dest_rect.0 || dest_rect.3 <= dest_rect.1 {
-                            return Ok(ProviderReturn::U32(DD_OK));
-                        }
-                        if dest_rect.0 > x {
-                            src_rect.0 += dest_rect.0 - x;
-                        }
-                        if dest_rect.1 > y {
-                            src_rect.1 += dest_rect.1 - y;
-                        }
+                        let source_key=if flags&DDBLTFAST_SRCCOLORKEY!=0 {
+                            let Some(key)=src.src_color_key else {return Ok(ProviderReturn::U32(DDERR_NOCOLORKEY));};
+                            Some(key)
+                        } else {None};
                         if base == crt.ddraw.primary && std::env::var_os("RECOIL_COMPOSITION_TRACE").is_some() {
                             eprintln!("PRIMARY_COPY method=BltFast src={src_handle:#010x} dst={base:#010x} src_rect={src_rect:?} dst_rect={dest_rect:?} caller={:#010x}",frame.return_address);
                         }
-                        ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect, None)?;
+                        ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect, source_key)?;
                         if base == crt.ddraw.primary && base != src_handle {
                             crt.ddraw.primary_copies = crt.ddraw.primary_copies.wrapping_add(1);
                         }
@@ -20231,6 +20273,42 @@ mod injected_command_tests {
     }
 
     #[test]
+    fn directdraw_hud_blit_clips_paired_coordinates_and_stretches_keyed_pixels() {
+        let mut io=DdrawTestIo::new(0x2000);
+        let fmt=ddraw_default_pixel_format(16);
+        let (_,src)=ddraw_create_surface_object(&mut io,3,1,fmt,0,0,false).unwrap();
+        let (_,dst)=ddraw_create_surface_object(&mut io,5,1,fmt,0,0,false).unwrap();
+        io.write_bytes(src.pixels,&[1,0,2,0,3,0,0xee,0xee]).unwrap();
+        io.write_bytes(dst.pixels,&[9,0,9,0,9,0,9,0,9,0,0xaa,0xaa]).unwrap();
+        ddraw_copy_rect(&mut io,&dst,(-1,0,2,1),&src,(0,0,3,1),Some(2)).unwrap();
+        assert_eq!(io.read_bytes(dst.pixels,12).unwrap(),[9,0,3,0,9,0,9,0,9,0,0xaa,0xaa]);
+        ddraw_copy_rect(&mut io,&dst,(0,0,4,1),&src,(0,0,2,1),Some(2)).unwrap();
+        assert_eq!(io.read_bytes(dst.pixels,12).unwrap(),[1,0,1,0,9,0,9,0,9,0,0xaa,0xaa]);
+    }
+
+    #[test]
+    fn directdraw_hud_self_blit_snapshots_vertical_overlap() {
+        let mut io=DdrawTestIo::new(0x2000);
+        let (_,s)=ddraw_create_surface_object(&mut io,1,3,ddraw_default_pixel_format(16),0,0,false).unwrap();
+        io.write_bytes(s.pixels,&[1,0,0,0,2,0,0,0,3,0,0,0]).unwrap();
+        ddraw_copy_rect(&mut io,&s,(0,1,1,3),&s,(0,0,1,2),None).unwrap();
+        assert_eq!(io.read_bytes(s.pixels,12).unwrap(),[1,0,0,0,1,0,0,0,2,0,0,0]);
+    }
+
+    #[test]
+    fn directdraw_hud_dc_preserves_untouched_alpha_word_and_padding() {
+        let mut io=DdrawTestIo::new(0x2000);
+        let mut fmt=ddraw_default_pixel_format(16);
+        fmt.red_mask=0x7c00; fmt.green_mask=0x03e0; fmt.blue_mask=0x001f; fmt.alpha_mask=0x8000;
+        let (_,s)=ddraw_create_surface_object(&mut io,3,1,fmt,0,0,false).unwrap();
+        io.write_bytes(s.pixels,&[0,0,0,0,0,0,0xab,0xcd]).unwrap();
+        let mut bgra=ddraw_surface_to_bgra(&io,&s,None).unwrap();
+        bgra[4..8].copy_from_slice(&[0,255,0,255]);
+        ddraw_bgra_to_surface(&mut io,&s,&bgra,None).unwrap();
+        assert_eq!(io.read_bytes(s.pixels,8).unwrap(),[0,0,0xe0,0x83,0,0,0xab,0xcd]);
+    }
+
+    #[test]
     fn directdraw_blt_source_key_preserves_matching_destination_pixels() {
         let mut registry = GuestCallRegistry::new();
         register_bootstrap_ddraw(&mut registry).unwrap();
@@ -20544,6 +20622,15 @@ mod injected_command_tests {
         assert_eq!(io.read_bytes(0x1000, 4).unwrap(), [0, 0, 0, 0]);
         // The next scanline starts at the same x and draws the left stroke.
         assert_eq!(io.read_bytes(0x1000 + 16 * 4, 4).unwrap(), [0, 0, 255, 255]);
+        if let Some(GdiObject::Font(f))=crt.gdi_objects.get_mut(&font) {
+            f.width=6; f.weight=700;
+        }
+        io.write_bytes(0x1000,&vec![0;16*10*4]).unwrap();
+        gdi_draw_text(&mut io,&crt,hdc,b"HH",(0,0,16,10),0x180,0).unwrap();
+        // The horizontal bar may be solid but the measured bearing separates letters.
+        let row=io.read_bytes(0x1000+5*16*4,16*4).unwrap();
+        assert_eq!(&row[5*4..6*4],&[0,0,0,0]);
+        assert_eq!(&row[11*4..12*4],&[0,0,0,0]);
     }
 
     #[test]

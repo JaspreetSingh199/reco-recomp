@@ -101,3 +101,27 @@ transition; then introduce an explicit verified engine adapter for
 New Game/difficulty, save/load, pause/resume, restart and mission completion.
 Do not hide the retail graphical menu until an equivalent verified transition
 exists. Keep the unchanged launch available until native frontend validation.
+
+## Second slice: campaign draft and HUD (2026-12-28)
+
+Parent `f88c33f8936ac35697222d233637abd636a1fdf2`. Both playable checkpoints above remain in history. The graphical screen itself is **not removed** yet: historical evidence in [SHADOW_HANDOFF](../discovery/SHADOW_HANDOFF.md), "New Game and first Mission 1 asset open", proves the screen identities 0x004edc58 (main), 0x004f32c8 (name/difficulty), and 0x004f3eb0 (campaign map); the natural input routes reached an actual open of zbd\\m1\\zrdr.zbd. Screen identity is not a callable method or a difficulty encoding. The earlier 0x9c55 command caused duplicate initialization. Do not use replayed mouse clicks, fixed state writes, or a second initializer.
+
+The opt-in host frontend adds a campaign (draft indices 1–6 based on the distinct static command handlers, not verified campaign availability) and difficulty (draft Easy/Normal/Hard, not verified guest values) selection screen. It clearly labels choices as draft-only and continues using the existing verified Start WM_COMMAND once, or Back. The original graphical flow still requires real choices; choices are logged as applied=false. The default launch remains unchanged. Tests cover cycling, stale binding, one-shot command and mouse release. This is infrastructure, not a completed second-menu replacement.
+
+Read-only follow-up: run the documented GDB command above with `runtime/tools/frontend-graphical-transitions.gdb` instead of the first script. It observes the documented manager queue entry 0x443160, accepted branch 0x442e85 (EAX), stored screen stack 0x442e95, and first gameplay update 0x42f82e. Record the natural transitions with different difficulties and campaign choices; identify the actual event producer, its caller, full argument contract, name/difficulty storage and prerequisites. The addresses are pinned to the same verified executable hash above. No forced transitions; do not treat a queue insertion or first asset open as proof of gameplay.
+
+### HUD audit and changes
+
+The screenshot shows glyph corruption; it does not identify the render path. The DirectDraw GetDC/ReleaseDC BGRA staging conversion previously repacked all pixels and zeroed row padding, potentially changing transparent packed alpha/duplicate palette indices/color-key identity even when the host did not draw there. Preserve unchanged packed pixels and padding. The GDI 5x7 approximation now reserves a bearing at advances >=6 and avoids synthetic thickening of tiny glyphs; measured advances are unchanged. DirectDraw source and destination clipping now preserves paired original coordinates, nearest-neighbor stretch, pitch, exact packed source keys and overlap snapshots instead of silently shifting clipped glyphs. BltFast supports source key; destination key still unsupported. Fast equal-size row copies remain. Tests cover packed ARGB1555, row padding, paired clipping, keyed stretch, overlap and glyph bearing.
+
+D3D texture decoding already honors packed pitch and formats, rejects filtered color-key textures and unsupported alpha/key combinations; existing GPU shader handles alpha test/zero-alpha key rejection. No speculative UV shift, alpha-test override or texture filtering change: `HUD_D3D` optionally samples UV bounds, pitch, masks/key, alpha and filter state for small/keyed draws (max 256 records). `RECOIL_HUD_TRACE` is now passed through the launcher environment. Software traces already include HUD_GETDC/HUD_DRAWTEXT/HUD_RELEASEDC/HUD_BLT. Attribution of the reported corruption and performance impact remain unvalidated.
+
+```fish
+git pull --ff-only origin work/native-x86
+cargo test --manifest-path runtime/Cargo.toml --features d3d2-prototype directdraw_hud_
+cargo test --manifest-path runtime/Cargo.toml --features d3d2-prototype draw_text_a_rasterizes
+cargo test --manifest-path runtime/Cargo.toml --features d3d2-prototype frontend_
+env RECOIL_HUD_TRACE=1 fish runtime/tools/play_recoil.fish --frontend
+```
+
+Repeat the affected HUD scene using regular launch too and report the actual renderer mode, screenshot, and `rg 'HUD_(GETDC|DRAWTEXT|RELEASEDC|BLT|D3D)' "$log"` (use the printed log path). No local compilation, regression execution, or gameplay validation performed here. No retail data, ownership bypass, or modifications to main/work/discovery-shadow.
