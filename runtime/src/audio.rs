@@ -73,6 +73,8 @@ pub struct AudioState{
     data:BTreeMap<u32,Data>,
     #[cfg(feature="interactive")]
     host:u32,
+    #[cfg(feature="interactive")]
+    host_gain:Option<f32>,
 }
 #[cfg(feature="interactive")]
 extern "C"{
@@ -340,7 +342,14 @@ impl AudioState{
         // SDL owns copied samples, never the guest's memory or Rust state.
         for _ in 0..3{
             if unsafe{recoil_audio_queued(self.host)}>=2*bytes{break;}
-            let pcm=self.mix(CHUNK);
+            let mut pcm=self.mix(CHUNK);
+            let gain=*self.host_gain.get_or_insert_with(|| {
+                std::env::var("RECOIL_AUDIO_VOLUME").ok()
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .filter(|&value| value <= 100)
+                    .unwrap_or(100) as f32 / 100.0
+            });
+            for sample in &mut pcm { *sample = (f32::from(*sample)*gain) as i16; }
             if unsafe{recoil_audio_queue(self.host,pcm.as_ptr(),bytes)}<0{
                 eprintln!("DSOUND_OUTPUT queue failed; audio disabled");
                 unsafe{recoil_audio_close(self.host)};self.host=0;

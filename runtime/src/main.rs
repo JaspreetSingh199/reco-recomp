@@ -1,12 +1,8 @@
 mod compat;
-mod cpu;
 #[cfg(feature = "d3d2-prototype")]
 mod d3d2;
 #[cfg(feature = "d3d2-gpu-test")]
 mod hw_profile;
-#[cfg(not(feature = "discovery-dispatch"))]
-mod dispatch;
-#[cfg(feature = "discovery-dispatch")]
 #[path = "dispatch_discovery.rs"]
 mod dispatch;
 mod iat;
@@ -16,17 +12,8 @@ mod native_image;
 mod native_memory;
 #[cfg(feature = "interactive")]
 mod live;
-mod paging;
 mod pe;
-mod task;
 
-// Compile the isolated provider experiment only in test builds. The retail
-// executable never links or executes this shadow module.
-#[cfg(all(test, not(feature = "discovery-dispatch")))]
-#[path = "dispatch_discovery.rs"]
-mod dispatch_discovery;
-#[cfg(all(test, feature = "discovery-dispatch"))]
-use crate::dispatch as dispatch_discovery;
 
 use compat::{ExportBinding, ImportRegistry, ImportSymbol, ProviderKind, ResolveError};
 use image::MappedImage;
@@ -153,7 +140,7 @@ fn audited_symbol_json(
 fn main() -> Result<(), String> {
     let mut a = env::args().skip(1);
     let first = a.next().ok_or(
-        "usage: recoil-runtime <analyze|map-pe|plan-iat|bind-iat|boot-probe|play|diff-run> <exe>",
+        "usage: recoil-runtime <analyze|map-pe|plan-iat|bind-iat|native-bind-live> <exe>",
     )?;
     #[cfg(all(target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
     if first == "native-map" {
@@ -185,74 +172,8 @@ fn main() -> Result<(), String> {
         if a.next().is_some() { return Err("unexpected native-inspect argument".into()); }
         return native_image::inspect(&path, output.as_deref());
     }
-    let path = if matches!(first.as_str(), "boot-probe" | "play") {
-        let play = first == "play";
-        if play && !cfg!(feature = "interactive") {
-            return Err("play requires the runtime interactive feature".into());
-        }
-        let pe_path = a.next().ok_or(
-            "usage: recoil-runtime boot-probe <exe> [--max-steps N] [--guest-path WINDOWS_PATH]",
-        )?;
-        let mut max_steps = if play { usize::MAX } else { 64 };
-        let mut fullscreen = false;
-        let mut guest_module_path: Option<String> = None;
-        let mut native_modules = Vec::new();
-        while let Some(arg) = a.next() {
-            match arg.as_str() {
-                "--fullscreen" if play => fullscreen = true,
-                "--max-steps" if !play => {
-                    max_steps = a
-                        .next()
-                        .ok_or("--max-steps requires a number")?
-                        .parse()
-                        .map_err(|_| "--max-steps must be a positive integer")?;
-                    if max_steps == 0 {
-                        return Err("--max-steps must be greater than zero".into());
-                    }
-                }
-                "--guest-path" => {
-                    let value = a.next().ok_or("--guest-path requires a Windows path")?;
-                    if value.is_empty() {
-                        return Err("--guest-path must not be empty".into());
-                    }
-                    guest_module_path = Some(value);
-                }
-                "--module" => {
-                    let value = a.next().ok_or("--module requires DLL=path")?;
-                    let (name, path) =
-                        value.split_once('=').ok_or("--module syntax is DLL=path")?;
-                    if name.is_empty() || path.is_empty() {
-                        return Err("--module requires non-empty DLL and path".into());
-                    }
-                    native_modules.push((name.to_owned(), path.to_owned()));
-                }
-                _ => return Err(format!("unknown boot-probe argument: {arg}")),
-            }
-        }
-        cpu::probe_file(
-            &pe_path,
-            max_steps,
-            &native_modules,
-            guest_module_path.as_deref(),
-            play.then_some(fullscreen),
-        )?;
-        return Ok(());
-    } else if first == "diff-run" {
-        let vector_path = a
-            .next()
-            .ok_or("usage: recoil-runtime diff-run <reference-vectors.tsv>")?;
-        if a.next().is_some() {
-            return Err("usage: recoil-runtime diff-run <reference-vectors.tsv>".into());
-        }
-        let (passed, failed) = cpu::run_differential_vectors(&vector_path)?;
-        println!("RECOIL CPU REFERENCE VECTORS");
-        println!("Vector file: {}", Path::new(&vector_path).display());
-        println!("Passed: {passed}");
-        println!("Failed: {failed}");
-        if failed != 0 {
-            return Err("one or more pinned CPU reference vectors failed".into());
-        }
-        return Ok(());
+    let path = if matches!(first.as_str(), "boot-probe" | "play" | "diff-run") {
+        return Err("Interpreter retired on work/native-x86; use runtime/tools/play_recoil.fish or work/discovery-shadow for interpreter research".into());
     } else if first == "plan-iat" {
         let pe_path = a.next().ok_or("usage: recoil-runtime plan-iat <exe>")?;
         if a.next().is_some() {

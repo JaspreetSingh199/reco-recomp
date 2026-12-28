@@ -301,8 +301,6 @@ mod tests {
             entrypoint_va: 0x0040_1000,
             headers_size: 0x400,
             modules: Vec::new(),
-            #[cfg(feature = "native-block-poc")]
-            code_pages: Default::default(),
             bytes: vec![0; 0x3000],
             sections: vec![
                 MappedSection {

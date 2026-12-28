@@ -616,6 +616,7 @@ pub struct GdiBitmap {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GdiFont {
     pub height: i32,
+    pub width: i32,
     pub weight: i32,
     pub italic: bool,
     pub facename: String,
@@ -4567,14 +4568,18 @@ fn gdi_delete_dc(crt: &mut CrtState, handle: u32) -> bool {
 }
 
 fn gdi_font_metrics(crt: &CrtState, dc: u32) -> (i32, i32) {
-    let font_height = match crt.gdi_objects.get(&dc) {
-        Some(GdiObject::Dc(state)) => match crt.gdi_objects.get(&state.font) {
-            Some(GdiObject::Font(font)) => font.height.abs().max(8),
-            _ => 16,
-        },
-        _ => 16,
-    };
-    (font_height, (font_height / 2).max(4))
+    if let Some(GdiObject::Dc(state)) = crt.gdi_objects.get(&dc) {
+        if let Some(GdiObject::Font(font)) = crt.gdi_objects.get(&state.font) {
+            let height = font.height.saturating_abs().clamp(8, 4096);
+            let width = if font.width == 0 {
+                (height / 2).max(4)
+            } else {
+                font.width.saturating_abs().clamp(1, 4096)
+            };
+            return (height, width);
+        }
+    }
+    (16, 8)
 }
 
 fn gdi_text_metrics(crt: &CrtState, hdc: u32) -> Option<[u8; 56]> {
@@ -4611,8 +4616,34 @@ fn gdi_text_metrics(crt: &CrtState, hdc: u32) -> Option<[u8; 56]> {
 }
 
 pub(crate) fn gdi_glyph_rows(byte: u8) -> [u8; 7] {
-    let character = (byte as char).to_ascii_uppercase();
+    let character = byte as char;
     match character {
+        'a' => [0,0,14,1,15,17,15],
+        'b' => [16,16,22,25,17,17,30],
+        'c' => [0,0,14,16,16,17,14],
+        'd' => [1,1,13,19,17,17,15],
+        'e' => [0,0,14,17,31,16,14],
+        'f' => [6,9,8,28,8,8,8],
+        'g' => [0,0,15,17,15,1,14],
+        'h' => [16,16,22,25,17,17,17],
+        'i' => [4,0,12,4,4,4,14],
+        'j' => [2,0,6,2,2,18,12],
+        'k' => [16,16,18,20,24,20,18],
+        'l' => [12,4,4,4,4,4,14],
+        'm' => [0,0,26,21,21,21,21],
+        'n' => [0,0,22,25,17,17,17],
+        'o' => [0,0,14,17,17,17,14],
+        'p' => [0,0,30,17,30,16,16],
+        'q' => [0,0,15,17,15,1,1],
+        'r' => [0,0,22,25,16,16,16],
+        's' => [0,0,15,16,14,1,30],
+        't' => [8,8,28,8,8,9,6],
+        'u' => [0,0,17,17,17,19,13],
+        'v' => [0,0,17,17,17,10,4],
+        'w' => [0,0,17,17,21,21,10],
+        'x' => [0,0,17,10,4,10,17],
+        'y' => [0,0,17,17,15,1,14],
+        'z' => [0,0,31,2,4,8,31],
         'A' => [
             0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
         ],
@@ -5057,7 +5088,8 @@ fn gdi_draw_text(
                         let glyph_left = cell_left + (glyph_col as i32 * char_width) / 5;
                         let glyph_right = cell_left + ((glyph_col as i32 + 1) * char_width) / 5;
                         let pixel_left = glyph_left.max(clip_left);
-                        let pixel_right = (glyph_right + if bold { 1 } else { 0 }).min(clip_right);
+                        let pixel_right = (glyph_right + if bold { 1 } else { 0 })
+                            .min(cell_right).min(clip_right);
                         for px in pixel_left..pixel_right {
                             let offset = row_start + (px as usize) * 4;
                             pixels[offset..offset + 4].copy_from_slice(&text_color);
@@ -7238,18 +7270,21 @@ impl GuestCallRegistry {
                         5 => GdiObject::Brush(u32::MAX),    // NULL_BRUSH / HOLLOW_BRUSH
                         10 => GdiObject::Font(GdiFont {
                             height: 16,
+                            width: 0,
                             weight: 400,
                             italic: false,
                             facename: "Terminal".into(),
                         }), // OEM_FIXED_FONT
                         11 | 16 => GdiObject::Font(GdiFont {
                             height: 16,
+                            width: 0,
                             weight: 400,
                             italic: false,
                             facename: "Courier New".into(),
                         }), // ANSI_FIXED_FONT / SYSTEM_FIXED_FONT
                         12 | 13 | 14 | 17 => GdiObject::Font(GdiFont {
                             height: 16,
+                            width: 0,
                             weight: 400,
                             italic: false,
                             facename: "MS Sans Serif".into(),
@@ -8107,18 +8142,6 @@ impl GuestCallRegistry {
                 let handle = frame.arguments[0];
                 Ok(ProviderReturn::U32(u32::from(gdi_delete_dc(crt, handle))))
             }
-            InternalProvider::GdiGetObjectA => {
-                let object = frame.arguments[0];
-                let size = frame.arguments[1] as usize;
-                let buffer = frame.arguments[2];
-                if object == 0 || buffer == 0 || size == 0 {
-                    return Ok(ProviderReturn::U32(0));
-                }
-                let capped = size.min(1024);
-                io.write_bytes(buffer, &vec![0u8; capped])
-                    .map_err(DispatchError::GuestIo)?;
-                Ok(ProviderReturn::U32(capped as u32))
-            }
             InternalProvider::GdiCreateCompatibleDC => {
                 let handle = gdi_next_handle(crt);
                 crt.gdi_objects.insert(
@@ -8159,18 +8182,19 @@ impl GuestCallRegistry {
             }
             InternalProvider::GdiCreateFont => {
                 let is_indirect = frame.arguments.len() == 1;
-                let (mut height, mut weight, italic, face) = if is_indirect {
+                let (mut height, width, mut weight, italic, face) = if is_indirect {
                     let pointer = frame.arguments[0];
                     if pointer == 0 {
                         return Ok(ProviderReturn::U32(0));
                     }
                     let raw = io.read_bytes(pointer, 60).map_err(DispatchError::GuestIo)?;
                     let height = i32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+                    let width = i32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
                     let weight = i32::from_le_bytes([raw[16], raw[17], raw[18], raw[19]]);
                     let italic = raw[20] != 0;
                     let end = raw[28..60].iter().position(|b| *b == 0).unwrap_or(32);
                     let face = String::from_utf8_lossy(&raw[28..28 + end]).into_owned();
-                    (height, weight, italic, face)
+                    (height, width, weight, italic, face)
                 } else {
                     let face_pointer = frame.arguments[13];
                     let face = if face_pointer != 0 {
@@ -8180,6 +8204,7 @@ impl GuestCallRegistry {
                     };
                     (
                         frame.arguments[0] as i32,
+                        frame.arguments[1] as i32,
                         frame.arguments[4] as i32,
                         frame.arguments[5] != 0,
                         face,
@@ -8196,6 +8221,7 @@ impl GuestCallRegistry {
                     handle,
                     GdiObject::Font(GdiFont {
                         height,
+                        width,
                         weight,
                         italic,
                         facename: face,
@@ -8203,7 +8229,7 @@ impl GuestCallRegistry {
                 );
                 Ok(ProviderReturn::U32(handle))
             }
-            InternalProvider::GdiGetObject => {
+            InternalProvider::GdiGetObject | InternalProvider::GdiGetObjectA => {
                 let object = frame.arguments[0];
                 let size = frame.arguments[1] as usize;
                 let buffer = frame.arguments[2];
@@ -8227,6 +8253,7 @@ impl GuestCallRegistry {
                     Some(GdiObject::Font(font)) => {
                         let mut raw = vec![0u8; 60];
                         raw[0..4].copy_from_slice(&font.height.to_le_bytes());
+                        raw[4..8].copy_from_slice(&font.width.to_le_bytes());
                         raw[16..20].copy_from_slice(&font.weight.to_le_bytes());
                         raw[20] = u8::from(font.italic);
                         let bytes = font.facename.as_bytes();
@@ -20489,6 +20516,7 @@ mod injected_command_tests {
             font,
             GdiObject::Font(GdiFont {
                 height: 10,
+                width: 0,
                 weight: 400,
                 italic: false,
                 facename: "Arial".into(),
@@ -20815,6 +20843,13 @@ mod injected_command_tests {
     }
 
     #[test]
+    fn gdi_fallback_preserves_lowercase_shapes() {
+        assert_ne!(gdi_glyph_rows(b'a'), gdi_glyph_rows(b'A'));
+        assert_ne!(gdi_glyph_rows(b'g'), gdi_glyph_rows(b'G'));
+        assert_eq!(gdi_glyph_rows(b' '), [0; 7]);
+    }
+
+    #[test]
     fn gdi_text_metrics_reflect_selected_font_weight_and_italic_state() {
         let mut crt = CrtState::default();
         let hdc = 0x7900;
@@ -20823,6 +20858,7 @@ mod injected_command_tests {
             font,
             GdiObject::Font(GdiFont {
                 height: 18,
+                width: 11,
                 weight: 700,
                 italic: true,
                 facename: "Arial".into(),
@@ -20842,6 +20878,8 @@ mod injected_command_tests {
         );
         let metrics = gdi_text_metrics(&crt, hdc).unwrap();
         assert_eq!(i32::from_le_bytes(metrics[0..4].try_into().unwrap()), 18);
+        assert_eq!(gdi_font_metrics(&crt, hdc), (18, 11));
+        assert_eq!(gdi_measure_text(b"AB", 11), 22);
         assert_eq!(i32::from_le_bytes(metrics[28..32].try_into().unwrap()), 700);
         assert_eq!(metrics[48], 1);
         assert!(gdi_text_metrics(&crt, 0xdead).is_none());

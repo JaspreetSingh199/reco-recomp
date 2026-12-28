@@ -12,13 +12,14 @@ mfc="$tmp/game dir/mfc42.dll"
 crt="$tmp/game dir/msvcrt.dll"
 touch "$game" "$mfc" "$crt"
 printf '%s\n' "$game" "$mfc" "$crt" > "$tmp/config/recoil-runtime/install"
-for sub in play/release play-native/i686-unknown-linux-gnu/release play-native-probe/i686-unknown-linux-gnu/release play-native-hardware/i686-unknown-linux-gnu/release; do
+for sub in play-native/i686-unknown-linux-gnu/release play-native-probe/i686-unknown-linux-gnu/release play-native-hardware/i686-unknown-linux-gnu/release; do
     mkdir -p "$runtime/target/$sub"
     cat > "$runtime/target/$sub/recoil-runtime" <<'MOCK'
 #!/bin/sh
 printf 'arg=%s\n' "$@"
 printf 'window=%s fullscreen=%s gpu=%s file_trace=%s runtime_fs=%s\n' "${RECOIL_NATIVE_WINDOW-}" "${RECOIL_FULLSCREEN-}" "${RECOIL_D3D2-}" "${RECOIL_FILE_TRACE-}" "${RECOIL_RUNTIME_FS-}"
 printf 'fps=%s audio=%s\n' "${RECOIL_FPS-}" "${RECOIL_AUDIO-}"
+printf 'threads=%s volume=%s size=%sx%s\n' "${RECOIL_NATIVE_COOPERATIVE_THREADS-}" "${RECOIL_AUDIO_VOLUME-}" "${RECOIL_WINDOW_WIDTH-}" "${RECOIL_WINDOW_HEIGHT-}"
 exit "${MOCK_EXIT:-0}"
 MOCK
     chmod +x "$runtime/target/$sub/recoil-runtime"
@@ -30,11 +31,12 @@ run() {
         fish "$runtime/tools/play_recoil.fish" "$@"
 }
 log() { cat "$tmp/$1/recoil-runtime/logs/"*; }
-run interpreter
-log interpreter | grep -Fx 'fps=60 audio='
-log interpreter | grep -Fx 'arg=play'
-log interpreter | grep -Fx "arg=--module"
-log interpreter | grep -F 'window= fullscreen= gpu= file_trace='
+run default
+log default | grep -Fx 'fps=60 audio=1'
+log default | grep -Fx 'arg=native-bind-live'
+log default | grep -Fx 'arg=--probe-game'
+log default | grep -F 'window=1 fullscreen= gpu= file_trace=1'
+log default | grep -Fx 'threads=1 volume=100 size=640x480'
 run probe --native-probe
 log probe | grep -Fx 'arg=native-bind-live'
 log probe | grep -Fx 'arg=--probe-game'
@@ -43,9 +45,20 @@ log probe | grep -F 'window= fullscreen= gpu= file_trace=1'
 run native --native --fullscreen --fps 30 --audio
 log native | grep -Fx 'fps=30 audio=1'
 log native | grep -F 'window=1 fullscreen=1 gpu= file_trace=1'
-run hardware --fps 0 --native --hardware
+run hardware --fps 0 --native --hardware --no-audio
 log hardware | grep -Fx 'fps=0 audio='
 log hardware | grep -F 'window=1 fullscreen= gpu=1 file_trace=1'
+run prefs --configure --resolution 1280x960 --volume 35 --fps 45 --fullscreen
+run saved
+log saved | grep -Fx 'fps=45 audio=1'
+log saved | grep -Fx 'threads=1 volume=35 size=1280x960'
+log saved | grep -F 'window=1 fullscreen=1'
+run override --fps 60 --windowed --no-audio
+log override | grep -Fx 'fps=60 audio='
+run settings --settings | grep -Fx 'FPS: 45'
+if run invalidvolume --volume 101; then exit 1; fi
+if run invalidresolution --resolution 0x0; then exit 1; fi
+run restore --configure --windowed --fps 60 --volume 100 --resolution 640x480
 if run invalid --native-probe --hardware; then exit 1; fi
 if run invalidfps --native --fps -1; then exit 1; fi
 if run missingfps --native --fps; then exit 1; fi

@@ -8,13 +8,13 @@
 - Reuse established reverse-engineering findings. Prioritize implementation over lengthy explanations.
 - Batch related fixes before compiling; run targeted regression tests before expensive full-suite validation.
 - Iterate locally through compile, execute, diagnose and repair. Stop on genuine blockers requiring user input; do not retry indefinitely without new evidence.
-- Use runtime/tools/recoil_launch.fish for fast experimental probes when appropriate; it builds current source but intentionally skips tests.
+- Use runtime/tools/play_recoil.fish for native gameplay and --native-probe for headless diagnostics; no Codex.
 - Update both handoff documents after meaningful work. Record exact evidence, changes, validation and remaining blockers concisely.
 - Never fabricate successful execution, validation, guest return values or progress. Do not hide failures by altering guest state.
 
 ## Repository safeguards
 
-- Work exclusively on work/discovery-shadow. Verify the branch before edits.
+- Work exclusively on work/native-x86. Preserve work/discovery-shadow as the interpreter research branch. Verify the branch before edits.
 - Never touch main. Preserve existing changes and untracked evidence.
 - No reset, rebase, force push or destructive cleanup.
 - No CI before 2027-01-01. Append [skip ci] to every commit message.
@@ -22,4 +22,4 @@
 
 ## Current objective
 
-Boot retail Recoil through the experimental runtime and reach genuine Mission 1 gameplay. Resolve blockers using evidence and correct runtime semantics, not fabricated success responses. Follow the latest handoff for the current technical checkpoint.
+Maintain native i686 gameplay via the custom launcher, shared Windows/graphics/input/audio providers, and cooperative scheduler. The interpreter is retired from this branch. Resolve blockers using evidence and correct runtime semantics; do not bypass ownership or bundle retail files. Follow the latest handoff.

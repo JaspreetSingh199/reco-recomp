@@ -25,8 +25,14 @@ int recoil_window_open(int fullscreen) {
      * That binding prevents the offscreen EGL renderer from becoming current. */
     if (hardware && SDL_strcmp(SDL_GetCurrentVideoDriver(), "x11") == 0)
         SDL_SetHintWithPriority(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0", SDL_HINT_OVERRIDE);
+    const char *width_env = SDL_getenv("RECOIL_WINDOW_WIDTH");
+    const char *height_env = SDL_getenv("RECOIL_WINDOW_HEIGHT");
+    int width = width_env ? SDL_atoi(width_env) : 640;
+    int height = height_env ? SDL_atoi(height_env) : 480;
+    if (width < 320 || width > 7680) width = 640;
+    if (height < 240 || height > 4320) height = 480;
     window = SDL_CreateWindow("Recoil", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                              640, 480, SDL_WINDOW_RESIZABLE |
+                              width, height, SDL_WINDOW_RESIZABLE |
                               (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
     if (!window)
         return -1;

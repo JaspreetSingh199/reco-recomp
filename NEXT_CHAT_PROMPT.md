@@ -1,3 +1,25 @@
+# Native-only launcher and text update — 2026-12-28
+
+Active branch: `work/native-x86` only. Base `4fd9035bcdd5842968b87655fb682d902289d4b7` (DirectSound PCM implementation, not yet validated). Native gameplay and 60 FPS pacing were user-confirmed at `026ed71da0583b37cff7e0de53fd5f8a2e5acbc3`. The interpreter/reference history remains on untouched `work/discovery-shadow` (knowledge checkpoint `78ba94308cefd283c46eb8eaeb819db61d326901`).
+
+- The default Fish launcher runs native i686 directly into the original game's flow, with the existing installation, filesystem, input and rendering providers, cooperative worker execution, 60 FPS, and DirectSound audio enabled. No separate interpreter menu or execution mode. Headless `--native-probe` stays silent, preserving diagnostics.
+- Settings: `--settings` displays current preferences; `--configure --fps 60 --audio --volume 80 --windowed --resolution 1280x960` persists validated scalar preferences in the user's config directory. One-shot overrides omit `--configure`. Renderer selection `--software|--hardware`; `--fps 0` uncapped; `--no-audio` silent; width/height are host window dimensions only, not internal game resolution. This is a CLI settings interface, not a new graphical menu. Existing setup is unchanged; local i686 SDL prefix is recognized if explicit environment settings are absent.
+- Retired interpreter modules, experimental guarded native-block interpreter backend and interpreter launch/probe wrappers; removed CPU vector command and image code-cache tracking. Shared discovery dispatcher, PE inspector/loader, native execution, SEH, thread scheduling, input, audio and DirectDraw/D3D2 remain. Research notes and reference vectors remain as historical evidence; run old interpreter work on its separate branch.
+- GDI fixes: preserve CreateFontA/CreateFontIndirectA width (retail trace requested height -10, width 6), return LOGFONT width through GetObject, use selected width consistently for text measurement/rasterization, constrain bold glyph pixels to their measured cell, and preserve lowercase shapes in the generic fallback rasterizer. Existing DirectDraw color-key behavior stays intact. This is a concrete provider correction, not verified pixel-perfect retail HUD repair; actual font assets are neither shipped nor substituted.
+- Added synthetic launcher assertions for native default, cap, audio, scheduler, settings persistence/overrides and invalid values; GDI assertions for selected width and lowercase. Compilation, tests and retail visual/audio validation explicitly deferred to user. Existing intermittent SIGSEGV/SIGFPE and music/dialogue limitations remain open; do not claim they were resolved.
+
+Local Fish validation:
+```fish
+git pull --ff-only origin work/native-x86
+sh runtime/tools/test_play_recoil_native.sh
+cargo test --manifest-path runtime/Cargo.toml --features d3d2-prototype gdi_
+fish runtime/tools/play_recoil.fish --settings
+fish runtime/tools/play_recoil.fish
+```
+If audio or HUD still misbehaves, capture the new log and screenshot; compare against the prior checkpoint. No CI, no Codex, never touch main or shadow. Legitimate local game installation only; no bundled retail binaries/assets or ownership bypass.
+
+---
+
 # Recoil Runtime — Current Handoff
 
 ## Experimental DirectSound PCM output — 2026-12-28

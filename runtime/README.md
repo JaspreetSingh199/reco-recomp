@@ -1,3 +1,15 @@
+## Active native launcher (work/native-x86)
+
+The custom launcher starts the original game directly through the native i686 runtime. Native execution, cooperative workers, audio and a 60 FPS limit are default. Use your own legitimate installed game and local 32-bit MFC/CRT files.
+
+```fish
+fish runtime/tools/play_recoil.fish
+fish runtime/tools/play_recoil.fish --settings
+fish runtime/tools/play_recoil.fish --configure --fullscreen --fps 60 --audio --volume 80 --resolution 1280x960
+```
+
+Use `--no-audio`, `--fps 0`, `--windowed`, `--software` or `--hardware` for one-shot overrides. `--native-probe` is headless. The window resolution only changes host presentation dimensions. The interpreter and its execution tools are retired here; historical instructions below refer to the preserved research branch `work/discovery-shadow`. See NEXT_CHAT_PROMPT.md and runtime/discovery/SHADOW_HANDOFF.md for current validation status.
+
 # Recoil Runtime
 
 A from-scratch Rust PE32/i386 guest runtime for the 1999 retail Recoil executable. The goal is to execute the original game code inside a controlled guest environment, then incrementally reproduce the Win32/DirectDraw/GDI services it actually uses.

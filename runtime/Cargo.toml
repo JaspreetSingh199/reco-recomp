@@ -6,12 +6,11 @@ description = "From-scratch Rust bootstrap and PE32 inspector for Recoil"
 license = "MIT"
 
 [features]
-default = []
+default = ["discovery-dispatch"]
 discovery-dispatch = []
 interactive = ["discovery-dispatch"]
 d3d2-prototype = ["discovery-dispatch"]
 d3d2-gpu-test = ["d3d2-prototype"]
-native-block-poc = []
 
 [dependencies]
 iced-x86 = "1.17.0"
