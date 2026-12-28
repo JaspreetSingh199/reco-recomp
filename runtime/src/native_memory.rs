@@ -1285,6 +1285,7 @@ impl NativeDispatch {
             else if ptr==0{0}
             else{
                 let raw=self.bounded_native_string(ptr)?.to_ascii_lowercase();
+                if !lookup && std::env::var_os("RECOIL_NATIVE_TRACE").is_some(){eprintln!("NATIVE_LOAD_LIBRARY name={raw:?}");}
                 let name=raw.rsplit(['/', '\\']).next().unwrap_or("");
                 self.crt.modules.get(name).or_else(||self.crt.modules.get(&format!("{name}.dll"))).or_else(||self.crt.modules.get(&format!("{name}.exe"))).copied().unwrap_or(0)
             };
