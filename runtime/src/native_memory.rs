@@ -1260,6 +1260,16 @@ impl NativeDispatch {
             }
         }else if r.implementation==crate::dispatch::InternalProvider::KernelCloseHandle && self.events.remove(&frame.arguments[0]).is_some(){
             Ok(ProviderReturn::U32(1))
+        }else if r.implementation==crate::dispatch::InternalProvider::KernelFormatMessageA{
+            let result=self.registry.invoke_with_io(&identity,target,&frame,&mut self.crt,&mut self.memory);
+            if let Ok(ProviderReturn::U32(count))=&result{
+                if *count!=0 && frame.arguments[0]&0x100!=0{
+                    let ptr=self.memory.read_u32(frame.arguments[4])?;
+                    let size=self.memory.allocation_size(ptr)?;
+                    self.local_blocks.insert(ptr,(ptr,size,0,false));
+                }
+            }
+            result
         }else if r.implementation==crate::dispatch::InternalProvider::KernelRaiseException {
             let record=self.exception_record(frame.arguments[0],frame.arguments[1],frame.return_address,frame.arguments[2],frame.arguments[3])?;
             eprintln!("NATIVE_EXCEPTION record={:08x?} esp={:08x} ecx={:08x}",record,stack,ecx);
