@@ -8438,7 +8438,31 @@ impl GuestCallRegistry {
                 let height = gdi_draw_text(io, crt, hdc, &raw, bounds, rect_pointer, flags)?;
                 Ok(ProviderReturn::U32(height))
             }
-            InternalProvider::UserGetClassInfoA => Ok(ProviderReturn::U32(0)),
+            InternalProvider::UserGetClassInfoA => {
+                let instance = frame.arguments[0];
+                let selector = frame.arguments[1];
+                let out = frame.arguments[2];
+                if selector == 0 || out == 0 {
+                    return Ok(ProviderReturn::U32(0));
+                }
+                let requested = if selector > 0xffff { Some(read_guest_ascii(io, selector)?) } else { None };
+                let Some(class) = crt.window_classes.iter().find_map(|(name, class)| {
+                    let matches = requested.as_ref().map_or(class.atom == selector, |value| name.eq_ignore_ascii_case(value));
+                    (matches && (instance == class.instance || (instance == 0 && class.style & 0x4000 != 0))).then_some(class)
+                }) else {
+                    crt.last_error = 1411;
+                    return Ok(ProviderReturn::U32(0));
+                };
+                let is_ex = identity.symbol == ImportSymbol::Name("GetClassInfoExA".into());
+                let mut words = vec![class.style, class.wnd_proc, 0, 0, class.instance, class.icon, class.cursor, class.background, 0, selector];
+                if is_ex {
+                    words.insert(0, 48);
+                    words.push(class.icon);
+                }
+                let bytes: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+                io.write_bytes(out, &bytes).map_err(DispatchError::GuestIo)?;
+                Ok(ProviderReturn::U32(1))
+            },
             InternalProvider::UserRegisterClassA => {
                 let pointer = frame.arguments[0];
                 if pointer == 0 {
@@ -8446,7 +8470,7 @@ impl GuestCallRegistry {
                 }
                 let is_ex = identity.symbol == ImportSymbol::Name("RegisterClassExA".into());
                 let base = if is_ex { 4 } else { 0 };
-                let style = io_u32(io, pointer)?;
+                let style = io_u32(io, pointer.checked_add(base).unwrap())?;
                 let wnd_proc = io_u32(io, pointer.checked_add(base + 4).unwrap())?;
                 let instance = io_u32(io, pointer.checked_add(base + 16).unwrap())?;
                 let icon = io_u32(io, pointer.checked_add(base + 20).unwrap())?;
