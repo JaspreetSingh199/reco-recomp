@@ -712,3 +712,38 @@ fn ui_scale_axis_preserves_anchors_and_signed_clipping() {
     assert!(ui_scale_axis(10,0,0,200).is_err());
     assert!(ui_scale_axis(i32::MAX,i32::MAX,0,300).is_err());
 }
+
+
+// Provisional spatial anchors for screen-space sprites. Semantic caller
+// identification must supersede this heuristic before enabling by default.
+pub(crate) fn ui_sprite_rect(rect: (i32,i32,i32,i32), width: i32, height: i32, scale: u32)
+    -> Result<(i32,i32,i32,i32), String>
+{
+    let (l,t,r,b) = rect;
+    if width <= 0 || height <= 0 || l < 0 || t < 0 || r > width || b > height || l > r || t > b {
+        return Err("invalid UI sprite bounds".into());
+    }
+    let cx = i64::from(l) + i64::from(r);
+    let cy = i64::from(t) + i64::from(b);
+    let ax = if cx < i64::from(width)/2 { 0 } else if cx > i64::from(width)*3/2 { width } else { width/2 };
+    let ay = if cy < i64::from(height)/2 { 0 } else if cy > i64::from(height)*3/2 { height } else { height/2 };
+    let (l,r) = ui_scale_axis(l,r,ax,scale)?;
+    let (t,b) = ui_scale_axis(t,b,ay,scale)?;
+    let fit = |lo:i32, hi:i32, limit:i32| {
+        let span = i64::from(hi)-i64::from(lo);
+        if span > i64::from(limit) { return (lo,hi); }
+        let start = i64::from(lo).clamp(0,i64::from(limit)-span);
+        (start as i32,(start+span) as i32)
+    };
+    let (l,r)=fit(l,r,width);
+    let (t,b)=fit(t,b,height);
+    Ok((l,t,r,b))
+}
+
+#[test]
+fn ui_sprite_rect_anchors_and_identity() {
+    assert_eq!(ui_sprite_rect((10,970,110,1070),1920,1080,200).unwrap(),(20,860,220,1060));
+    assert_eq!(ui_sprite_rect((1810,970,1910,1070),1920,1080,200).unwrap(),(1700,860,1900,1060));
+    assert_eq!(ui_sprite_rect((910,10,1010,30),1920,1080,200).unwrap(),(860,20,1060,60));
+    assert_eq!(ui_sprite_rect((17,29,100,80),1920,1080,100).unwrap(),(17,29,100,80));
+}
