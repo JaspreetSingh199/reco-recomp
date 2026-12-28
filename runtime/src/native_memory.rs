@@ -1023,6 +1023,7 @@ impl NativeDispatch {
     }
     #[cfg(feature="interactive")]
     pub(crate) fn set_frontend_image_verified(&mut self,verified:bool){self.frontend_image_verified=verified;}
+    pub(crate) fn set_retail_ui_scale(&mut self,scale:u32){self.crt.retail_ui_scale=scale; }
     #[cfg(feature="interactive")]
     pub(crate) fn enable_window(&mut self,fullscreen:bool)->Result<(),String>{
         self.window=Some(crate::live::Window::open(fullscreen)?);

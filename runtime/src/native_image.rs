@@ -474,11 +474,12 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
             "2560x1440"=>(2560,1440),"3840x2160"=>(3840,2160),
             _=>return Err("unsupported render resolution".into()),
         };
+        d.memory.install_render_resolution(width,height)?;
         if let Some(requested) = ui_requested {
             let effective = ui_scale_percent(width, height, requested)?;
-            eprintln!("NATIVE_UI_SCALE requested={requested} effective={effective} render={width}x{height} policy_only=true");
+            d.set_retail_ui_scale(effective);
+            eprintln!("NATIVE_UI_SCALE requested={requested} effective={effective} render={width}x{height} retail_text_fonts=true");
         }
-        d.memory.install_render_resolution(width,height)?;
         eprintln!("NATIVE_RENDER_RESOLUTION {width}x{height}");
     }
     if sprite_fix {

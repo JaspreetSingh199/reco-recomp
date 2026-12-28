@@ -719,6 +719,8 @@ pub struct CrtState {
     pub cursor_show_count: i32,
     pub paint_contexts: BTreeMap<u32, u32>,
     pub gdi_objects: BTreeMap<u32, GdiObject>,
+    // Set only after the native launcher's retail hash and explicit mode checks.
+    pub(crate) retail_ui_scale: u32,
     /// Currently selected brush handles, keyed by HDC.
     pub gdi_dc_brushes: BTreeMap<u32, u32>,
     pub defer_positions: BTreeMap<u32, Vec<(u32, i32, i32, i32, i32, u32)>>,
@@ -870,6 +872,7 @@ impl Default for CrtState {
             cursor_show_count: 0,
             paint_contexts: BTreeMap::new(),
             gdi_objects: BTreeMap::new(),
+            retail_ui_scale: 100,
             gdi_dc_brushes: BTreeMap::new(),
             defer_positions: BTreeMap::new(),
             menus: BTreeMap::new(),
@@ -3906,6 +3909,25 @@ fn composition_signature_ignores_padding_and_counts_pixels() {
     assert!(composition_signature(&pitched, 6, 2, 2, 16, (-1, 0, 2, 2)).is_none());
 }
 
+// Recover only an audited direct call above the retail generic sprite
+// wrapper. Unknown or indirect return addresses remain unclassified.
+fn retail_sprite_origin(io:&dyn GuestIo, frame:&GuestCallFrame)->(Option<u32>,Option<u32>) {
+    let parent=frame.argument_base.checked_add(0x44).and_then(|a|io.read_u32(a).ok());
+    let origin=if parent==Some(0x0048_f538) {
+        frame.argument_base.checked_add(0x5c).and_then(|a|io.read_u32(a).ok())
+            .filter(|&ret| {
+                let Some(call)=ret.checked_sub(5) else {return false;};
+                let Ok(bytes)=io.read_bytes(call,5) else {return false;};
+                bytes.len()==5 && bytes[0]==0xe8 &&
+                    ret.wrapping_add(u32::from_le_bytes(bytes[1..5].try_into().unwrap()))==0x0048_f500
+            })
+    } else {None};
+    (parent,origin)
+}
+fn retail_text_sprite_origin(origin:Option<u32>)->bool {
+    matches!(origin,Some(0x004b_b4fe|0x004b_b527))
+}
+
 fn ddraw_copy_rect(
     io: &mut dyn GuestIo,
     dest: &DdrawSurface,
@@ -4935,6 +4957,26 @@ fn gdi_delete_dc(crt: &mut CrtState, handle: u32) -> bool {
             true
         }
         _ => false,
+    }
+}
+
+// The verified retail text object creates a fresh LOGFONT at this return
+// site. Its two CreateFontIndirectA sites copy an existing LOGFONT via
+// GetObjectA, so multiplying those would scale the same font twice.
+fn retail_text_font_dimensions(caller:u32, indirect:bool, scale:u32, height:i32, width:i32)->(i32,i32) {
+    if caller!=0x004b_abf9 || indirect || !(101..=300).contains(&scale) {
+        return (height,width);
+    }
+    let scaled=|value:i32| {
+        let n=i64::from(value)*i64::from(scale);
+        let rounded=if n<0 {(n-50)/100} else {(n+50)/100};
+        i32::try_from(rounded).ok()
+    };
+    // Bound the opt-in path to the existing system-font backend's size
+    // limit, leave an unusually large guest font unchanged.
+    match (scaled(height),scaled(width)) {
+        (Some(h),Some(w)) if h.unsigned_abs()<=128 && w.unsigned_abs()<=128 => (h,w),
+        _=>(height,width),
     }
 }
 
@@ -8721,7 +8763,7 @@ impl GuestCallRegistry {
             }
             InternalProvider::GdiCreateFont => {
                 let is_indirect = frame.arguments.len() == 1;
-                let (mut height, width, mut weight, italic, charset, face) = if is_indirect {
+                let (mut height, mut width, mut weight, italic, charset, face) = if is_indirect {
                     let pointer = frame.arguments[0];
                     if pointer == 0 {
                         return Ok(ProviderReturn::U32(0));
@@ -8755,6 +8797,11 @@ impl GuestCallRegistry {
                 }
                 if weight == 0 {
                     weight = 400;
+                }
+                let original=(height,width);
+                (height,width)=retail_text_font_dimensions(frame.return_address,is_indirect,crt.retail_ui_scale,height,width);
+                if original!=(height,width) && gdi_font_trace() {
+                    eprintln!("UI_FONT_SCALE caller={:#x} scale={} original={original:?} effective=({height},{width})",frame.return_address,crt.retail_ui_scale);
                 }
                 let handle = gdi_next_handle(crt);
                 if gdi_font_trace() {
@@ -11795,25 +11842,19 @@ impl GuestCallRegistry {
                         {
                             eprintln!("HUD_BLT gen={} return={:#x} src={src_handle:#x} src_size={}x{} src_pixels={:#x} src_pitch={} dest={base:#x} dst_size={}x{} dest_pixels={:#x} dest_pitch={} flags={flags:#x} key={source_key:x?} src_rect={src_rect:?} dest_rect={dest_rect:?}", crt.ddraw.primary_copies, frame.return_address, src.width, src.height, src.pixels, src.pitch, dest.width, dest.height, dest.pixels, dest.pitch);
                         }
-                        // The generic Blt return address alone does not identify the
-                        // layout owner. For the audited retail sprite wrapper, recover
-                        // the call above it from the real x86 stack, only for tracing.
-                        if frame.return_address == 0x004a_6b0d
-                            && std::env::var_os("RECOIL_UI_TRACE").is_some()
-                            && composition_trace_screen(&dest)
+                        // Reuse the verified wrapper owner for text-sprite
+                        // exclusion and diagnostics, without stack reads at
+                        // retail/default scale on the normal hot path.
+                        let trace_ui=frame.return_address==0x004a_6b0d && composition_trace_screen(&dest)
+                            && std::env::var_os("RECOIL_UI_TRACE").is_some();
+                        let (parent,origin)=if frame.return_address==0x004a_6b0d
+                            && composition_trace_screen(&dest) && (trace_ui || crt.retail_ui_scale>100)
                         {
+                            retail_sprite_origin(io,frame)
+                        } else {(None,None)};
+                        if frame.return_address==0x004a_6b0d && trace_ui && composition_trace_screen(&dest) {
                             static UI_ORIGIN_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                            if UI_ORIGIN_COUNT.fetch_add(1,std::sync::atomic::Ordering::Relaxed) < 512 {
-                                let parent = frame.argument_base.checked_add(0x44).and_then(|a| io.read_u32(a).ok());
-                                let origin = if parent == Some(0x0048_f538) {
-                                    frame.argument_base.checked_add(0x5c).and_then(|a| io.read_u32(a).ok())
-                                        .filter(|&ret| {
-                                            let Some(call) = ret.checked_sub(5) else { return false; };
-                                            let Ok(bytes) = io.read_bytes(call,5) else { return false; };
-                                            bytes.len() == 5 && bytes[0] == 0xe8 &&
-                                                ret.wrapping_add(u32::from_le_bytes(bytes[1..5].try_into().unwrap())) == 0x0048_f500
-                                        })
-                                } else { None };
+                            if UI_ORIGIN_COUNT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)<512 {
                                 eprintln!("UI_SPRITE_ORIGIN gen={} parent={parent:x?} origin={origin:x?} src_size={}x{} src={src_rect:?} dst={raw_dest:?}",crt.ddraw.primary_copies,src.width,src.height);
                             }
                         }
@@ -11822,6 +11863,10 @@ impl GuestCallRegistry {
                         let mut raw_dest = raw_dest;
                         if frame.return_address == 0x004a_6b0d
                             && composition_trace_screen(&dest)
+                            // This text object's raster and measured bounds
+                            // already use the newly scaled font. Do not
+                            // stretch its finished bitmap a second time.
+                            && !(crt.retail_ui_scale>100 && retail_text_sprite_origin(origin))
                             && base != src_handle
                             && src.width <= 256 && src.height <= 64
                             && raw_src == Some((0, 0, src.width as i32, src.height as i32))
@@ -21537,6 +21582,47 @@ mod injected_command_tests {
             io.read_bytes(0x100, 16).unwrap(),
             [0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0, 0, 16, 0, 0, 0]
         );
+    }
+
+    #[test]
+    fn retail_text_font_scale_keeps_measurement_and_font_copy_consistent() {
+        let mut crt=CrtState::default();
+        crt.retail_ui_scale=200;
+        let mut io=DdrawTestIo::new(0x2000);
+        let mut registry=GuestCallRegistry::new();
+        register_bootstrap_gdi32(&mut registry).unwrap();
+        let invoke=|registry:&GuestCallRegistry,crt:&mut CrtState,io:&mut DdrawTestIo,name:&str,caller:u32,arguments:Vec<u32>| {
+            let identity=ImportIdentity::new("GDI32.dll",ImportSymbol::Name(name.into()));
+            registry.invoke_with_io(&identity,registry.target_address(&identity).unwrap(),
+                &GuestCallFrame{return_address:caller,ecx:0,argument_base:0,arguments},crt,io).unwrap()
+        };
+        let args=vec![(-12i32) as u32,6,0,0,400,0,0,0,2,0,0,0,0,0];
+        let ProviderReturn::U32(font)=invoke(&registry,&mut crt,&mut io,"CreateFontA",0x004b_abf9,args.clone()) else {panic!("font handle");};
+        let GdiObject::Font(f)=&crt.gdi_objects[&font] else {panic!("font object");};
+        assert_eq!((f.height,f.width),(-24,12));
+        let unrelated=invoke(&registry,&mut crt,&mut io,"CreateFontA",0x123456,args);
+        let ProviderReturn::U32(unrelated)=unrelated else {panic!("font handle");};
+        let GdiObject::Font(f)=&crt.gdi_objects[&unrelated] else {panic!("font object");};
+        assert_eq!((f.height,f.width),(-12,6));
+        assert_eq!(invoke(&registry,&mut crt,&mut io,"GetObjectA",0x004b_a8b8,vec![font,60,0x100]),ProviderReturn::U32(60));
+        let ProviderReturn::U32(copy)=invoke(&registry,&mut crt,&mut io,"CreateFontIndirectA",0x004b_a8c7,vec![0x100]) else {panic!("font copy");};
+        assert_eq!(crt.gdi_objects[&font],crt.gdi_objects[&copy]);
+        let dc=0x7500;
+        crt.gdi_objects.insert(dc,GdiObject::Dc(GdiDc {bitmap:0,hwnd:0,is_window_dc:true,font:copy,
+            text_color:0,bk_color:0xffffff,bk_mode:2}));
+        io.write_bytes(0x200,b"AB").unwrap();
+        assert_eq!(invoke(&registry,&mut crt,&mut io,"GetTextExtentPoint32A",0x004b_b31c,vec![dc,0x200,2,0x220]),ProviderReturn::U32(1));
+        assert_eq!(io.read_u32(0x220).unwrap(),24);
+        assert_eq!(io.read_u32(0x224).unwrap(),24);
+        assert_eq!(gdi_draw_text(&mut io,&crt,dc,b"AB",(0,0,100,100),0x240,0x400).unwrap(),24);
+        assert_eq!(io.read_u32(0x248).unwrap(),24);
+        assert_eq!(io.read_u32(0x24c).unwrap(),24);
+        assert_eq!(retail_text_font_dimensions(0x004b_abf9,false,100,-12,0),(-12,0));
+        assert_eq!(retail_text_font_dimensions(0x004b_abf9,false,150,-11,0),(-17,0));
+        assert_eq!(retail_text_font_dimensions(0x004b_abf9,false,300,-100,0),(-100,0));
+        assert!(retail_text_sprite_origin(Some(0x004b_b4fe)));
+        assert!(retail_text_sprite_origin(Some(0x004b_b527)));
+        assert!(!retail_text_sprite_origin(None));
     }
 
     #[test]
