@@ -2001,6 +2001,9 @@ mod bridge {
             if !is_peek || d.memory.read_u32(frame)?!=0x00442d4b ||
                 d.memory.read_u32(frame+4)?!=FRONTEND_MANAGER+0x34{return Ok(None);}
             let m=&d.memory;
+            // The manager pumps messages before its first queued screen is accepted.
+            // -1 is the retail constructor's empty-stack sentinel, not corruption.
+            if m.read_u32(FRONTEND_MANAGER+0xc8)?==u32::MAX{return Ok(None);}
             let stack=frontend_stack(m)?;
             if crate::frontend::new_game_pop_count(m.read_u32(FRONTEND_MANAGER+0xd0)?,
                 m.read_u32(FRONTEND_MANAGER+0x144)?,&stack)!=Some(1){return Ok(None);}
@@ -2011,7 +2014,7 @@ mod bridge {
                 if m.read_u32(addr)?!=0{return Err(format!("non-idle load field {addr:08x}"));}
             }
             let serializer=m.read_u32(0x0056bf70)?;
-            if serializer==0{return Err("save serializer not initialized".into());}
+            if serializer==0{return Ok(None);}
             m.check(serializer,0x34,false)?;
             for addr in [0x004f3ea8,0x004f3ec4,0x004edc6c] {m.check(addr,4,true)?;}
             for slot in [0x004e5d60,0x004e5d3c] {m.check(m.read_u32(slot)?,4,true)?;}
