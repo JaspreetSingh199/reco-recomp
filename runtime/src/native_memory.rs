@@ -426,12 +426,64 @@ enum NativeBoundaryResult {
     Window(crate::dispatch::WindowCreation),
     Exit(u32),
     Exception{record:[u32;20],context:Vec<u8>,chain:Vec<(u32,u32)>},
-    RunThread(u32),
+    Sleep(u32),
+    Join(u32,u32),
+    Acquire(u32),
+    ThreadExit(u32),
+    WaitMessage,
+    WaitEvents(Vec<u32>,bool,u32),
 }
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
-#[derive(Clone,Copy)]
-enum NativeThreadState{Suspended,Ready,Running,Finished(u32)}
+#[derive(Clone,Copy,Debug)]
+enum NativeThreadState{Suspended,Ready,Running,Waiting(NativeWait),Finished(u32)}
+ 
+#[cfg(all(target_os="linux",target_arch="x86"))]
+#[derive(Clone,Copy,Debug)]
+enum NativeWait {
+    Sleep(std::time::Instant),
+    Join(u32,Option<std::time::Instant>),
+    Critical(u32),
+    Message,
+}
+#[cfg(all(target_os="linux",target_arch="x86"))]
+impl NativeWait {
+    fn ready(self,d:&NativeDispatch,now:std::time::Instant)->bool{
+        match self{
+            Self::Sleep(deadline)=>now>=deadline,
+            Self::Join(id,deadline)=>matches!(d.threads.get(&id).map(|t|t.state),Some(NativeThreadState::Finished(_)))
+                || deadline.is_some_and(|deadline|now>=deadline),
+            Self::Critical(ptr)=>d.critical_sections.get(&ptr).is_none_or(|&(_,depth)|depth==0),
+            Self::Message=>!d.crt.message_queue.is_empty(),
+        }
+    }
+    fn timer(self)->bool{
+        matches!(self,Self::Sleep(_)|Self::Join(_,Some(_)))
+    }
+}
+
+#[cfg(all(target_os="linux",target_arch="x86"))]
+#[repr(C,align(16))]
+struct NativeFiberContext {
+    // FXSAVE requires a 16-byte aligned 512-byte area. ESP is at byte 512.
+    fx:[u8;512],
+    esp:u32,
+}
+#[cfg(all(target_os="linux",target_arch="x86"))]
+impl NativeFiberContext {
+    fn new()->Self{
+        let mut fx=[0;512];
+        fx[..2].copy_from_slice(&0x037fu16.to_le_bytes());
+        fx[24..28].copy_from_slice(&0x1f80u32.to_le_bytes());
+        Self{fx,esp:0}
+    }
+}
+#[cfg(all(target_os="linux",target_arch="x86"))]
+struct NativeFiber {
+    context:NativeFiberContext,
+    stack:u32,
+    teb:u32,
+}
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
 #[derive(Clone,Copy)]
@@ -444,7 +496,7 @@ pub(crate) struct NativeDispatch {
     pub(crate) memory:live::LiveMemory,
     bindings: BTreeMap<u32,crate::dispatch::ImportIdentity>,
     active_teb:Option<u32>,
-    critical_sections:BTreeMap<u32,u32>,
+    critical_sections:BTreeMap<u32,(u32,u32)>,
     command_lines:[u32;2],
     global_blocks:BTreeMap<u32,(u32,u32,u32,bool)>,
     local_blocks:BTreeMap<u32,(u32,u32,u32,bool)>,
@@ -460,6 +512,11 @@ pub(crate) struct NativeDispatch {
     cooperative_threads:bool,
     threads:BTreeMap<u32,NativeThread>,
     next_thread_id:u32,
+    fibers:BTreeMap<u32,Box<NativeFiber>>,
+    main_context:*mut NativeFiberContext,
+    main_teb:Option<u32>,
+    active_selector:Option<u16>,
+    last_worker:u32,
     #[cfg(feature="interactive")]
     window:Option<crate::live::Window>,
     #[cfg(feature="interactive")]
@@ -471,6 +528,7 @@ impl NativeDispatch {
         Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None,critical_sections:BTreeMap::new(),command_lines:[0;2],global_blocks:BTreeMap::new(),local_blocks:BTreeMap::new(),
             provider_modules:BTreeMap::new(),provider_exports:BTreeMap::new(),next_dynamic_id:0x4000_0000,
             registry_keys:BTreeMap::new(),registry_handles:BTreeMap::new(),events:BTreeMap::new(),guest_cwd:b"C:\\".to_vec(),seh_search_active:false,dialog_counts:BTreeMap::new(),cooperative_threads:std::env::var_os("RECOIL_NATIVE_COOPERATIVE_THREADS").is_some(),threads:BTreeMap::new(),next_thread_id:2,
+            fibers:BTreeMap::new(),main_context:std::ptr::null_mut(),main_teb:None,active_selector:None,last_worker:0,
             #[cfg(feature="interactive")] window:None,
             #[cfg(feature="interactive")] next_window_pump:std::time::Instant::now(),
         }
@@ -1144,29 +1202,9 @@ impl NativeDispatch {
                 else{self.crt.last_error=6;Ok(0)}
             }
             "WaitForSingleObject" | "WaitForMultipleObjects"=>{
-                let (handles,all,ms)=if name=="WaitForSingleObject"{(vec![args[0]],false,args[1])}
-                else{
-                    if args[0]==0 || args[0]>64 || args[1]==0{self.crt.last_error=87;return Ok(u32::MAX);}
-                    let bytes=self.memory.read_bytes(args[1],args[0] as usize*4)?;
-                    (bytes.chunks_exact(4).map(|b|u32::from_le_bytes(b.try_into().unwrap())).collect(),args[2]!=0,args[3])
-                };
-                if handles.iter().any(|h|!self.events.contains_key(h)){
-                    self.crt.last_error=6;return Ok(u32::MAX);
-                }
-                if all && handles.iter().collect::<std::collections::BTreeSet<_>>().len()!=handles.len(){
-                    self.crt.last_error=87;return Ok(u32::MAX);
-                }
-                if all && handles.iter().all(|h|self.events[h].1){
-                    for handle in handles{let event=self.events.get_mut(&handle).unwrap();if !event.0{event.1=false;}}
-                    return Ok(0);
-                }
-                if !all{
-                    if let Some(i)=handles.iter().position(|h|self.events[h].1){
-                        let event=self.events.get_mut(&handles[i]).unwrap();
-                        if !event.0{event.1=false;}
-                        return Ok(i as u32);
-                    }
-                }
+                let Some((handles,all,ms))=self.event_wait_args(name,args)? else{return Ok(u32::MAX);};
+                let value=self.poll_events(&handles,all)?;
+                if value!=258{return Ok(value);}
                 if ms==u32::MAX{return Err("native infinite event wait requires worker thread scheduling".into());}
                 if ms!=0{std::thread::sleep(std::time::Duration::from_millis(ms.into()));}
                 Ok(258)
@@ -1188,6 +1226,70 @@ impl NativeDispatch {
             "GetSystemDefaultLangID"=>Ok(0x0409),
             _=>Err("unknown native synchronization API".into()),
         }
+    }
+    fn event_wait_args(&mut self,name:&str,args:&[u32])->Result<Option<(Vec<u32>,bool,u32)>,String>{
+        let (handles,all,ms)=if name=="WaitForSingleObject"{(vec![args[0]],false,args[1])}
+            else{
+                if args[0]==0 || args[0]>64 || args[1]==0{self.crt.last_error=87;return Ok(None);}
+                let bytes=self.memory.read_bytes(args[1],args[0] as usize*4)?;
+                (bytes.chunks_exact(4).map(|b|u32::from_le_bytes(b.try_into().unwrap())).collect(),args[2]!=0,args[3])
+            };
+        if handles.iter().any(|h|!self.events.contains_key(h)){
+            self.crt.last_error=6;return Ok(None);
+        }
+        if all && handles.iter().collect::<std::collections::BTreeSet<_>>().len()!=handles.len(){
+            self.crt.last_error=87;return Ok(None);
+        }
+        Ok(Some((handles,all,ms)))
+    }
+    // Shared by the synchronous probe and cooperative bridge. Consume auto
+    // reset events only when the full wait condition really succeeds.
+    fn poll_events(&mut self,handles:&[u32],all:bool)->Result<u32,String>{
+        if handles.iter().any(|h|!self.events.contains_key(h)){
+            self.crt.last_error=6;
+            if let Some(teb)=self.active_teb{self.memory.write_u32(teb+0x34,6)?;}
+            return Ok(u32::MAX);
+        }
+        if all && handles.iter().all(|h|self.events[h].1){
+            for handle in handles{let event=self.events.get_mut(handle).unwrap();if !event.0{event.1=false;}}
+            return Ok(0);
+        }
+        if !all{
+            if let Some(i)=handles.iter().position(|h|self.events[h].1){
+                let event=self.events.get_mut(&handles[i]).unwrap();if !event.0{event.1=false;}
+                return Ok(i as u32);
+            }
+        }
+        Ok(258)
+    }
+    fn acquire_critical(&mut self,p:u32)->Result<(),String>{
+        let (owner,depth)=*self.critical_sections.get(&p).ok_or("uninitialized critical section")?;
+        if depth!=0 && owner!=self.crt.thread_id{return Err("critical section owned by another thread".into());}
+        let next=depth.checked_add(1).ok_or("critical section overflow")?;
+        self.memory.write_u32(p+4,next-1)?;
+        self.memory.write_u32(p+8,next)?;
+        self.memory.write_u32(p+12,self.crt.thread_id)?;
+        self.critical_sections.insert(p,(self.crt.thread_id,next));
+        Ok(())
+    }
+    fn mirror_tls_from_teb(&mut self,teb:u32)->Result<(),String>{
+        for (i,slot) in self.crt.tls_slots.iter_mut().take(64).enumerate(){
+            if slot.is_some(){
+                let value=self.memory.read_u32(teb+0xe10+i as u32*4)?;
+                if self.crt.thread_id==1{*slot=Some(value);}
+                else{self.crt.thread_tls.insert((self.crt.thread_id,i),value);}
+            }
+        }
+        Ok(())
+    }
+    fn mirror_tls_to_teb(&mut self,teb:u32)->Result<(),String>{
+        for (i,slot) in self.crt.tls_slots.iter().take(64).enumerate(){
+            let value=if self.crt.thread_id==1{slot.unwrap_or(0)}
+                else if slot.is_some(){self.crt.thread_tls.get(&(self.crt.thread_id,i)).copied().unwrap_or(0)}
+                else{0};
+            self.memory.write_u32(teb+0xe10+i as u32*4,value)?;
+        }
+        Ok(())
     }
     pub(crate) fn invoke(&mut self,id:u32,stack:u32,ecx:u32)->Result<u32,String>{
         match self.invoke_boundary(id,stack,ecx)?{
@@ -1219,9 +1321,7 @@ impl NativeDispatch {
         }
         // Mirror the 64 inline Win32 TLS slots before and after each call.
         if let Some(teb)=self.active_teb{
-            for (i,slot) in self.crt.tls_slots.iter_mut().take(64).enumerate(){
-                if slot.is_some(){*slot=Some(self.memory.read_u32(teb+0xe10+i as u32*4)?);}
-            }
+            self.mirror_tls_from_teb(teb)?;
         }
         if r.implementation==crate::dispatch::InternalProvider::KernelTlsAlloc && self.crt.tls_slots.iter().take(64).all(Option::is_some) && self.crt.tls_slots.len()>=64{
             return Ok(NativeBoundaryResult::Value(u32::MAX));
@@ -1236,12 +1336,19 @@ impl NativeDispatch {
                     let thread=self.threads.get(&id).ok_or("native thread handle has no state")?;
                     return match thread.state{
                         NativeThreadState::Finished(_)=>Ok(NativeBoundaryResult::Value(0)),
-                        NativeThreadState::Ready if frame.arguments[1]!=0 && self.cooperative_threads
-                            && self.crt.thread_id==1 && frame.arguments[1]==u32::MAX=>Ok(NativeBoundaryResult::RunThread(id)),
-                        NativeThreadState::Ready|NativeThreadState::Suspended|NativeThreadState::Running if frame.arguments[1]==0=>Ok(NativeBoundaryResult::Value(258)),
-                        _=>Err("native thread wait requires supported cooperative infinite join".into()),
+                        _ if frame.arguments[1]==0=>Ok(NativeBoundaryResult::Value(258)),
+                        _ if self.cooperative_threads && self.active_teb.is_some()=>Ok(NativeBoundaryResult::Join(id,frame.arguments[1])),
+                        _=>Err("native thread wait requires an active cooperative bridge".into()),
                     };
                 }
+            }
+            if self.cooperative_threads && self.active_selector.is_some() &&
+                matches!(name.as_str(),"WaitForSingleObject"|"WaitForMultipleObjects"){
+                let Some((handles,all,ms))=self.event_wait_args(name,&frame.arguments)? else{
+                    if let Some(teb)=self.active_teb{self.memory.write_u32(teb+0x34,self.crt.last_error)?;}
+                    return Ok(NativeBoundaryResult::Value(u32::MAX));
+                };
+                return Ok(NativeBoundaryResult::WaitEvents(handles,all,ms));
             }
             let value=if identity.module=="advapi32.dll"{self.native_registry(name,&frame.arguments)?}
                 else if name=="SetCurrentDirectoryA"{self.native_directory(name,&frame.arguments)?}
@@ -1497,6 +1604,9 @@ impl NativeDispatch {
                 else{return Err("native GetMessageA would block: no asynchronous host event source".into());}
             }
         }else if r.implementation==crate::dispatch::InternalProvider::UserWaitMessage{
+            if self.cooperative_threads && self.active_selector.is_some() && self.crt.message_queue.is_empty(){
+                return Ok(NativeBoundaryResult::WaitMessage);
+            }
             loop{
                 if !self.crt.message_queue.is_empty(){break Ok(ProviderReturn::U32(1));}
                 #[cfg(feature="interactive")]
@@ -1537,7 +1647,20 @@ impl NativeDispatch {
         };
         if let Some(teb)=self.active_teb{
             self.memory.write_u32(teb+0x34,self.crt.last_error)?;
-            for (i,slot) in self.crt.tls_slots.iter().take(64).enumerate(){self.memory.write_u32(teb+0xe10+i as u32*4,slot.unwrap_or(0))?;}
+            // TLS indices are process-wide. Clear reused/freed index storage in
+            // every TEB (not just the one which called TlsAlloc/TlsFree).
+            let reset=match (&r.implementation,&outcome){
+                (crate::dispatch::InternalProvider::KernelTlsAlloc,Ok(ProviderReturn::U32(index))) if *index<64=>Some(*index),
+                (crate::dispatch::InternalProvider::KernelTlsFree,Ok(ProviderReturn::U32(1))) if frame.arguments[0]<64=>Some(frame.arguments[0]),
+                _=>None,
+            };
+            if let Some(index)=reset{
+                self.crt.thread_tls.retain(|&(_,slot),_|slot!=index as usize);
+                for base in self.main_teb.into_iter().chain(self.fibers.values().map(|f|f.teb)){
+                    self.memory.write_u32(base+0xe10+index*4,0)?;
+                }
+            }
+            self.mirror_tls_to_teb(teb)?;
         }
         if std::env::var_os("RECOIL_NATIVE_TRACE").is_some(){
             eprintln!("NATIVE_API {:?} caller={:08x} args={:08x?} result={:?} last_error={}",r.implementation,frame.return_address,frame.arguments,outcome,self.crt.last_error);
@@ -1550,7 +1673,7 @@ impl NativeDispatch {
             Ok(ProviderReturn::U32(v)|ProviderReturn::GuestPointer(v))=>Ok(NativeBoundaryResult::Value(v)),
             Ok(ProviderReturn::Void)=>{
                 if r.implementation==crate::dispatch::InternalProvider::KernelInitializeCriticalSection{
-                    self.critical_sections.insert(frame.arguments[0],0);
+                    self.critical_sections.insert(frame.arguments[0],(0,0));
                 }
                 Ok(NativeBoundaryResult::Value(0))
             },
@@ -1579,30 +1702,36 @@ impl NativeDispatch {
                         if was_suspended{thread.state=NativeThreadState::Ready;}
                         return Ok(NativeBoundaryResult::Value(u32::from(was_suspended)));
                     }
-                    ThreadAction::Exit(_)=>return Err("native ExitThread needs nonlocal transfer; worker must return normally".into()),
+                    ThreadAction::Exit(code)=>{
+                        if self.crt.thread_id==1{return Err("native main ExitThread unsupported".into());}
+                        return Ok(NativeBoundaryResult::ThreadExit(code));
+                    }
                     ThreadAction::Sleep(ms)=>{
+                        if ms==u32::MAX{return Err("native infinite Sleep requires a host event source".into());}
+                        if self.cooperative_threads && self.active_selector.is_some(){
+                            return Ok(NativeBoundaryResult::Sleep(ms));
+                        }
                         if ms==0{std::thread::yield_now();}
-                        else if ms==u32::MAX{return Err("native infinite Sleep requires a host event source".into());}
                         else{std::thread::sleep(std::time::Duration::from_millis(ms.into()));}
                     }
                     ThreadAction::EnterCriticalSection(p)=>{
-                        let depth=self.critical_sections.get_mut(&p).ok_or("uninitialized critical section")?;
-                        let next=depth.checked_add(1).ok_or("critical section overflow")?;
-                        self.memory.write_u32(p+4,next-1)?;
-                        self.memory.write_u32(p+8,next)?;
-                        self.memory.write_u32(p+12,1)?;
-                        *depth=next;
+                        let (owner,depth)=*self.critical_sections.get(&p).ok_or("uninitialized critical section")?;
+                        if depth!=0 && owner!=self.crt.thread_id{
+                            return Ok(NativeBoundaryResult::Acquire(p));
+                        }
+                        self.acquire_critical(p)?;
                     }
                     ThreadAction::LeaveCriticalSection(p)=>{
-                        let depth=self.critical_sections.get_mut(&p).ok_or("uninitialized critical section")?;
+                        let (owner,depth)=*self.critical_sections.get(&p).ok_or("uninitialized critical section")?;
+                        if owner!=self.crt.thread_id{return Err("critical section leave by non-owner".into());}
                         let next=depth.checked_sub(1).ok_or("unowned critical section")?;
                         self.memory.write_u32(p+4,next.wrapping_sub(1))?;
                         self.memory.write_u32(p+8,next)?;
-                        self.memory.write_u32(p+12,if next==0{0}else{1})?;
-                        *depth=next;
+                        self.memory.write_u32(p+12,if next==0{0}else{owner})?;
+                        self.critical_sections.insert(p,(if next==0{0}else{owner},next));
                     }
                     ThreadAction::DeleteCriticalSection(p)=>{
-                        if self.critical_sections.get(&p)!=Some(&0){return Err("invalid critical section deletion".into());}
+                        if self.critical_sections.get(&p)!=Some(&(0,0)){return Err("invalid critical section deletion".into());}
                         self.memory.write_bytes(p,&[0;24])?;
                         self.critical_sections.remove(&p);
                     }
@@ -1874,57 +2003,184 @@ mod bridge {
         for ptr in [record_ptr,context_ptr,dispatcher_ptr]{d.memory.free(ptr)?;}
         result
     }
-    // Opt-in, run-to-completion join on the same host thread, not parallel Win32
-    // scheduling. A finite guest worker has a separate stack and TEB, shared PEB
-    // and provider state; restore the main guest thread's TLS values on return.
-    unsafe fn run_worker(p:*mut NativeDispatch,id:u32)->Result<u32,String>{
-        let (stack,teb,entry,main_teb,main_id,main_tls)={
+    // Stackful, single-host-thread cooperative fibers. An ordinary i386 C ABI
+    // call saves the nonvolatile integer registers; the suspended guest and host
+    // frames remain on that fiber's own stack. Preserve x87/SSE state as well.
+    // No Rust borrow of NativeDispatch may span this transfer.
+    std::arch::global_asm!(
+        ".text",
+        ".globl recoil_native_fiber_switch",
+        ".type recoil_native_fiber_switch,@function",
+        "recoil_native_fiber_switch:",
+        "mov eax, [esp+4]",
+        "mov edx, [esp+8]",
+        "push ebp",
+        "push ebx",
+        "push esi",
+        "push edi",
+        "mov [eax+512], esp",
+        "fxsave [eax]",
+        "fxrstor [edx]",
+        "mov esp, [edx+512]",
+        "pop edi",
+        "pop esi",
+        "pop ebx",
+        "pop ebp",
+        "ret",
+        ".size recoil_native_fiber_switch, .-recoil_native_fiber_switch",
+    );
+    unsafe extern "C" {
+        fn recoil_native_fiber_switch(from:*mut NativeFiberContext,to:*const NativeFiberContext);
+    }
+    fn init_fiber(d:&mut NativeDispatch,id:u32)->Result<(),String>{
+        if d.fibers.contains_key(&id){return Ok(());}
+        let thread=d.threads[&id];
+        let main=d.main_teb.ok_or("native worker requires active main TEB")?;
+        let peb=d.memory.read_u32(main+0x30)?;
+        let stack=d.memory.allocate(thread.stack_size)?;
+        // i386 Linux has very few TLS descriptors. All fibers share the main
+        // guest FS selector, rebased to their own TEB at each context switch.
+        let teb=super::teb::allocate(&mut d.memory,stack,thread.stack_size)?;
+        d.memory.write_u32(teb+0x30,peb)?;
+        d.memory.write_u32(teb+0x20,1)?;
+        d.memory.write_u32(teb+0x24,id)?;
+        let top=stack+thread.stack_size;
+        let mut fiber=Box::new(NativeFiber{context:NativeFiberContext::new(),stack,teb});
+        // Four saved registers, return address to trampoline, and a dummy
+        // return address. On entry ESP is 12 mod 16, as required by i386 SysV.
+        fiber.context.esp=top-24;
+        d.memory.write_bytes(top-24,&[0;24])?;
+        d.memory.write_u32(top-8,worker_entry as *const () as u32)?;
+        d.fibers.insert(id,fiber);
+        Ok(())
+    }
+    fn select_thread(d:&mut NativeDispatch,id:u32)->Result<(),String>{
+        let old=d.active_teb.ok_or("native scheduler requires active TEB")?;
+        d.mirror_tls_from_teb(old)?;
+        let base=if id==1{d.main_teb.ok_or("missing main TEB")?}
+            else{d.fibers.get(&id).ok_or("missing fiber TEB")?.teb};
+        let selector=d.active_selector.ok_or("native scheduler requires FS selector")?;
+        super::teb::rebase(selector,base)?;
+        d.active_teb=Some(base);
+        d.crt.thread_id=id;
+        d.crt.last_error=d.memory.read_u32(base+0x34)?;
+        Ok(())
+    }
+    unsafe fn suspend_worker(p:*mut NativeDispatch,state:NativeThreadState)->Result<(),String>{
+        let (from,to)={
             let d=unsafe{&mut *p};
-            let thread=*d.threads.get(&id).ok_or("unknown native worker")?;
-            if !matches!(thread.state,NativeThreadState::Ready) || d.crt.thread_id!=1{
-                return Err("nested or non-ready native worker".into());
+            let id=d.crt.thread_id;
+            if id==1 || d.main_context.is_null(){return Err("native worker has no scheduler".into());}
+            if d.seh_search_active{return Err("yield during native SEH search unsupported".into());}
+            d.threads.get_mut(&id).ok_or("missing native thread")?.state=state;
+            if std::env::var_os("RECOIL_NATIVE_TRACE").is_some(){
+                eprintln!("NATIVE_THREAD_YIELD id={id} state={state:?}");
             }
-            let main_teb=d.active_teb.ok_or("native worker requires active main TEB")?;
-            let peb=d.memory.read_u32(main_teb+0x30)?;
-            let stack=d.memory.allocate(thread.stack_size)?;
-            let teb=super::teb::Teb::new(&mut d.memory,stack,thread.stack_size)?;
-            d.memory.write_u32(teb.base+0x30,peb)?;
-            d.memory.write_u32(teb.base+0x20,1)?;
-            d.memory.write_u32(teb.base+0x24,id)?;
-            let mut code=vec![0x68];
-            code.extend_from_slice(&thread.parameter.to_le_bytes());
-            code.push(0xb8);code.extend_from_slice(&thread.entry.to_le_bytes());
-            code.extend_from_slice(&[0xff,0xd0,0xc3]);
-            let entry=d.memory.map_thunks(&code)?;
-            let main_id=d.crt.thread_id;
-            let main_tls=d.crt.tls_slots.clone();
-            for slot in &mut d.crt.tls_slots{if slot.is_some(){*slot=Some(0);}}
-            d.active_teb=Some(teb.base);
-            d.crt.thread_id=id;
-            d.threads.get_mut(&id).unwrap().state=NativeThreadState::Running;
-            (stack+thread.stack_size,teb,entry,main_teb,main_id,main_tls)
+            let to=d.main_context;
+            select_thread(d,1)?;
+            let from=std::ptr::addr_of_mut!(d.fibers.get_mut(&id).ok_or("missing native fiber")?.context);
+            (from,to)
         };
-        let result:u32;
-        unsafe{std::arch::asm!(
-            "push fs","push ebx","mov ebx, esp","mov fs, cx","mov esp, edx","call eax",
-            "mov esp, ebx","pop ebx","pop fs",
-            inlateout("eax") entry=>result,inlateout("edx") stack=>_,
-            inlateout("ecx") teb.selector() as u32=>_,clobber_abi("C"),
-        );}
-        let d=unsafe{&mut *p};
-        d.active_teb=Some(main_teb);
-        d.crt.thread_id=main_id;
-        for (i,slot) in d.crt.tls_slots.iter_mut().enumerate(){
-            if slot.is_some(){*slot=Some(main_tls.get(i).copied().flatten().unwrap_or(0));}
+        unsafe{recoil_native_fiber_switch(from,to);}
+        Ok(())
+    }
+    unsafe fn finish_worker(p:*mut NativeDispatch,code:u32)->!{
+        let id=unsafe{(*p).crt.thread_id};
+        if std::env::var_os("RECOIL_NATIVE_TRACE").is_some(){
+            eprintln!("NATIVE_THREAD_EXIT id={id} code={code:#010x}");
         }
-        d.crt.last_error=d.memory.read_u32(main_teb+0x34)?;
-        let size=d.threads[&id].stack_size;
-        d.threads.get_mut(&id).unwrap().state=NativeThreadState::Finished(result);
-        let base=teb.base;
-        drop(teb);
-        d.memory.free(base)?;
-        d.memory.free(stack-size)?;
-        Ok(result)
+        let result=unsafe{suspend_worker(p,NativeThreadState::Finished(code))};
+        eprintln!("NATIVE_THREAD_EXIT_TRANSFER_FAILED id={id} result={result:?}");
+        std::process::abort()
+    }
+    extern "C" fn worker_entry()->!{
+        ACTIVE.with(|active|{
+            let p=active.get();
+            if p.is_null(){std::process::abort();}
+            let (entry,parameter)=unsafe{
+                let d=&*p;
+                let thread=d.threads[&d.crt.thread_id];
+                (thread.entry,thread.parameter)
+            };
+            let f:extern "stdcall" fn(u32)->u32=unsafe{std::mem::transmute(entry)};
+            let code=f(parameter);
+            unsafe{finish_worker(p,code)}
+        })
+    }
+    unsafe fn run_one(p:*mut NativeDispatch)->Result<bool,String>{
+        let mut main=NativeFiberContext::new();
+        let (id,to)={
+            let d=unsafe{&mut *p};
+            if d.crt.thread_id!=1 || !d.main_context.is_null(){return Err("nested native scheduler".into());}
+            let now=std::time::Instant::now();
+            let ready=|t:&NativeThread|match t.state{
+                NativeThreadState::Ready=>true,
+                NativeThreadState::Waiting(wait)=>wait.ready(d,now),
+                _=>false,
+            };
+            // Round-robin by guest ID; sleeping/suspended workers are skipped.
+            let id=d.threads.range((std::ops::Bound::Excluded(d.last_worker),std::ops::Bound::Unbounded))
+                .chain(d.threads.range(..=d.last_worker)).find(|(_,t)|ready(t)).map(|(&id,_)|id);
+            let Some(id)=id else{return Ok(false);};
+            let first=!d.fibers.contains_key(&id);
+            init_fiber(d,id)?;
+            select_thread(d,id)?;
+            d.last_worker=id;
+            d.threads.get_mut(&id).unwrap().state=NativeThreadState::Running;
+            d.main_context=std::ptr::addr_of_mut!(main);
+            let to=std::ptr::addr_of!(d.fibers[&id].context);
+            if std::env::var_os("RECOIL_NATIVE_TRACE").is_some(){
+                if first{eprintln!("NATIVE_THREAD_START id={id} teb={:08x}",d.active_teb.unwrap());}
+                else{eprintln!("NATIVE_THREAD_RESUME id={id}");}
+            }
+            (id,to)
+        };
+        unsafe{recoil_native_fiber_switch(std::ptr::addr_of_mut!(main),to);}
+        let d=unsafe{&mut *p};
+        d.main_context=std::ptr::null_mut();
+        if d.crt.thread_id!=1{return Err("native worker returned without restoring main thread".into());}
+        if matches!(d.threads[&id].state,NativeThreadState::Finished(_)){
+            // Completed fiber will never be resumed. Do not unmap the active stack.
+            let fiber=d.fibers.remove(&id).ok_or("missing completed native fiber")?;
+            d.crt.thread_tls.retain(|&(owner,_),_|owner!=id);
+            d.memory.free(fiber.teb)?;
+            d.memory.free(fiber.stack)?;
+        }
+        Ok(true)
+    }
+    unsafe fn wait(p:*mut NativeDispatch,condition:NativeWait,force_slice:bool)->Result<(),String>{
+        {
+            let d=unsafe{&*p};
+            if d.seh_search_active{return Err("wait during native SEH search unsupported".into());}
+            if let NativeWait::Join(id,_)=condition{
+                if id==d.crt.thread_id{return Err("native thread cannot join itself".into());}
+            }
+            if d.crt.thread_id!=1{
+                if !force_slice && condition.ready(d,std::time::Instant::now()){return Ok(());}
+                return unsafe{suspend_worker(p,NativeThreadState::Waiting(condition))};
+            }
+        }
+        let mut force=force_slice;
+        loop{
+            if !force && condition.ready(unsafe{&*p},std::time::Instant::now()){return Ok(());}
+            force=false;
+            if unsafe{run_one(p)}?{continue;}
+            let d=unsafe{&mut *p};
+            if condition.ready(d,std::time::Instant::now()){return Ok(());}
+            #[cfg(feature="interactive")]
+            if !NativeDispatch::service_window(&mut d.window,&mut d.crt,&d.memory,&mut d.next_window_pump)?{
+                std::process::exit(0);
+            }
+            #[cfg(feature="interactive")]
+            let host_events=d.window.is_some();
+            #[cfg(not(feature="interactive"))]
+            let host_events=false;
+            let pending=d.threads.values().any(|t|matches!(t.state,NativeThreadState::Waiting(w) if w.timer() || (host_events && matches!(w,NativeWait::Message))));
+            if !(condition.timer() || pending || (host_events && matches!(condition,NativeWait::Message))){
+                return Err("native scheduler deadlock: no runnable worker or pending timer/event source".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
     }
     extern "C" fn callback(id:u32,frame:u32,ecx:u32)->u32{callback_impl(id,frame,ecx,None)}
     extern "C" fn exception_callback(id:u32,frame:u32,ecx:u32,saved:u32)->u32{callback_impl(id,frame,ecx,Some(saved))}
@@ -1952,7 +2208,36 @@ mod bridge {
                 }
                 NativeBoundaryResult::Window(window)=>unsafe{finish_window(p,window)},
                 NativeBoundaryResult::Exception{record,context,chain}=>unsafe{search_exception(p,record,context,chain)},
-                NativeBoundaryResult::RunThread(id)=>unsafe{run_worker(p,id)}.map(|_|0),
+                NativeBoundaryResult::Sleep(ms)=>{
+                    unsafe{wait(p,NativeWait::Sleep(std::time::Instant::now()+std::time::Duration::from_millis(ms.into())),true)}?;
+                    Ok(0)
+                }
+                NativeBoundaryResult::Join(id,ms)=>{
+                    let deadline=(ms!=u32::MAX).then(||std::time::Instant::now()+std::time::Duration::from_millis(ms.into()));
+                    unsafe{wait(p,NativeWait::Join(id,deadline),false)}?;
+                    Ok(if matches!(unsafe{(&*p).threads[&id].state},NativeThreadState::Finished(_)){0}else{258})
+                }
+                NativeBoundaryResult::Acquire(ptr)=>{
+                    unsafe{wait(p,NativeWait::Critical(ptr),false)}?;
+                    unsafe{(&mut *p).acquire_critical(ptr)}?;
+                    Ok(0)
+                }
+                NativeBoundaryResult::ThreadExit(code)=>unsafe{finish_worker(p,code)},
+                NativeBoundaryResult::WaitMessage=>{
+                    unsafe{wait(p,NativeWait::Message,false)}?;
+                    Ok(1)
+                },
+                NativeBoundaryResult::WaitEvents(handles,all,ms)=>{
+                    let deadline=(ms!=u32::MAX).then(||std::time::Instant::now()+std::time::Duration::from_millis(ms.into()));
+                    loop{
+                        let value=unsafe{(&mut *p).poll_events(&handles,all)}?;
+                        if value!=258 || deadline.is_some_and(|end|std::time::Instant::now()>=end){break Ok(value);}
+                        // The handle list is snapshotted on entry. A blocked
+                        // event waiter yields rather than putting all fibers to sleep.
+                        let next=std::time::Instant::now()+std::time::Duration::from_millis(2);
+                        unsafe{wait(p,NativeWait::Sleep(deadline.map_or(next,|end|end.min(next))),true)}?;
+                    }
+                },
                 NativeBoundaryResult::Exit(code)=>{
                     eprintln!("NATIVE_GAME_PROCESS_EXIT code={code}");
                     std::process::exit(code as i32);
@@ -1972,6 +2257,10 @@ mod bridge {
         ACTIVE.with(|active|{
             if !active.get().is_null(){return Err("native dispatcher already active".into());}
             d.active_teb=Some(teb.base);
+            d.main_teb=Some(teb.base);
+            d.active_selector=Some(teb.selector());
+            d.memory.write_u32(teb.base+0x20,1)?;
+            d.memory.write_u32(teb.base+0x24,1)?;
             active.set(d as *mut _);
             let result:u32;
             unsafe{std::arch::asm!(
@@ -1991,6 +2280,8 @@ mod bridge {
             );}
             active.set(std::ptr::null_mut());
             d.active_teb=None;
+            d.active_selector=None;
+            d.main_teb=None;
             Ok(result)
         })
     }
@@ -2050,15 +2341,25 @@ mod teb {
     struct UserDesc { entry:u32, base:u32, limit:u32, flags:u32 }
     unsafe extern "C" {fn syscall(number:i32,...)->i32;}
     pub(crate) struct Teb {pub base:u32, entry:u32}
+    pub(super) fn allocate(memory:&mut live::LiveMemory,stack:u32,size:u32)->Result<u32,String>{
+        let top=stack.checked_add(size).ok_or("stack overflow")?;
+        if size==0 || memory.allocation_size(stack)?!=size{return Err("invalid TEB stack".into());}
+        let base=memory.allocate_aligned(4096,4096)?;
+        memory.write_u32(base,u32::MAX)?;
+        memory.write_u32(base+4,top)?;
+        memory.write_u32(base+8,stack)?;
+        memory.write_u32(base+0x18,base)?;
+        Ok(base)
+    }
+    pub(super) fn rebase(selector:u16,base:u32)->Result<(),String>{
+        let mut desc=UserDesc{entry:u32::from(selector>>3),base,limit:4095,flags:0x41};
+        if unsafe{syscall(243,&mut desc as *mut UserDesc)}!=0{return Err("native FS rebase failed".into());}
+        unsafe{std::arch::asm!("mov fs, {sel:x}",sel=in(reg) u32::from(selector),options(nostack,preserves_flags));}
+        Ok(())
+    }
     impl Teb {
         pub(crate) fn new(memory:&mut live::LiveMemory,stack:u32,size:u32)->Result<Self,String>{
-            let top=stack.checked_add(size).ok_or("stack overflow")?;
-            if size==0 || memory.allocation_size(stack)?!=size{return Err("invalid TEB stack".into());}
-            let base=memory.allocate_aligned(4096,4096)?;
-            memory.write_u32(base,u32::MAX)?;
-            memory.write_u32(base+4,top)?;
-            memory.write_u32(base+8,stack)?;
-            memory.write_u32(base+0x18,base)?;
+            let base=allocate(memory,stack,size)?;
             let mut desc=UserDesc{entry:u32::MAX,base,limit:4095,flags:0x41};
             if unsafe{syscall(243,&mut desc as *mut UserDesc)}!=0{
                 memory.free(base)?;
@@ -3278,6 +3579,131 @@ fn native_memory_cooperative_worker_has_separate_teb_and_exit_code(){
     assert_eq!(call(&mut d,3,&[handle,out+4]),1);
     assert_eq!(d.memory.read_u32(out+4).unwrap(),id);
     assert_eq!(d.crt.thread_id,1);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_cooperative_sleep_resumes_workers_with_private_teb_tls_and_stack(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    fn call(code:&mut Vec<u8>,target:u32,args:&[u32]){
+        for &arg in args.iter().rev(){code.push(0x68);code.extend_from_slice(&arg.to_le_bytes());}
+        code.push(0xb8);code.extend_from_slice(&target.to_le_bytes());
+        code.extend_from_slice(&[0xff,0xd0]);
+    }
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    register_native_game_providers(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    d.cooperative_threads=true;
+    let mut thunks=BTreeMap::new();
+    for (i,name) in ["CreateThread","ResumeThread","GetExitCodeThread","Sleep","TlsAlloc",
+        "TlsSetValue","TlsGetValue","SetLastError","GetLastError","ExitThread","WaitForSingleObject"].into_iter().enumerate(){
+        let thunk=d.bind(i as u32+1,ImportIdentity::new("kernel32.dll",ImportSymbol::Name(name.into())),bridge_address()).unwrap();
+        thunks.insert(name,d.memory.map_thunks(&thunk).unwrap());
+    }
+    let f=d.memory.allocate(32).unwrap();
+    d.memory.write_u32(f,1).unwrap();
+    let invoke=|d:&mut NativeDispatch,id:u32,args:&[u32]|{
+        for (i,&v) in args.iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
+        d.invoke(id,f,0).unwrap()
+    };
+    assert_eq!(invoke(&mut d,5,&[]),0);
+    let a=d.memory.allocate(64).unwrap();
+    let b=d.memory.allocate(64).unwrap();
+    let stack=d.memory.allocate(1024*1024).unwrap();
+    let teb=teb::Teb::new(&mut d.memory,stack,1024*1024).unwrap();
+    let peb=teb.attach_peb(&mut d.memory,0x400000).unwrap();
+    d.memory.write_u32(teb.base+0xe10,0xfeed).unwrap();
+    d.memory.write_u32(teb.base+0x34,123).unwrap();
+
+    // EBX is a nonvolatile parameter pointer, with a stack canary and custom
+    // FPU control word. Two live workers share the one guest FS selector.
+    let make_worker=|d:&mut NativeDispatch,token:u32,exit:bool,sleep_ms:u32|{
+        let mut code=vec![0x53,0x8b,0x5c,0x24,0x08,0x68,0x78,0x56,0x34,0x12,
+            0xc7,0x03,1,0,0,0,0x64,0xa1,0x18,0,0,0,0x89,0x43,4,
+            0x64,0xa1,0x30,0,0,0,0x89,0x43,8];
+        call(&mut code,thunks["TlsSetValue"],&[0,token]);
+        call(&mut code,thunks["SetLastError"],&[token+1]);
+        code.extend_from_slice(&[0xd9,0x6b,0x20]); // fldcw [ebx+32]
+        call(&mut code,thunks["Sleep"],&[sleep_ms]);
+        code.extend_from_slice(&[0x64,0xa1,0x18,0,0,0,0x89,0x43,12,
+            0xd9,0x7b,0x24]); // fnstcw [ebx+36]
+        call(&mut code,thunks["GetLastError"],&[]);
+        code.extend_from_slice(&[0x89,0x43,16]);
+        call(&mut code,thunks["TlsGetValue"],&[0]);
+        code.extend_from_slice(&[0x89,0x43,20,0x58,0x89,0x43,24,0xc7,0x03,2,0,0,0]);
+        if exit{
+            call(&mut code,thunks["ExitThread"],&[token]);
+            code.extend_from_slice(&[0x0f,0x0b]); // ExitThread must not return.
+        }else{
+            code.extend_from_slice(&[0x5b,0xb8]);code.extend_from_slice(&token.to_le_bytes());
+            code.extend_from_slice(&[0xc2,4,0]);
+        }
+        d.memory.map_thunks(&code).unwrap()
+    };
+    d.memory.write_u32(a+32,0x077f).unwrap();
+    d.memory.write_u32(b+32,0x0b7f).unwrap();
+    let wa=make_worker(&mut d,41,false,0);
+    let wb=make_worker(&mut d,82,true,0);
+    let ha=invoke(&mut d,1,&[0,0,wa,a,4,a+28]);
+    let hb=invoke(&mut d,1,&[0,0,wb,b,4,b+28]);
+    let mut code=Vec::new();
+    call(&mut code,thunks["Sleep"],&[0]);
+    code.extend_from_slice(&[0x64,0xa1,0x18,0,0,0,0xc3]);
+    let entry=d.memory.map_thunks(&code).unwrap();
+    let pulse=|d:&mut NativeDispatch|{
+        assert_eq!(unsafe{bridge::run_with_teb(d,entry,stack+1024*1024,&teb)}.unwrap(),teb.base);
+        assert_eq!(d.crt.thread_id,1);
+        assert_eq!(d.memory.read_u32(teb.base+0xe10).unwrap(),0xfeed);
+        assert_eq!(d.memory.read_u32(teb.base+0x34).unwrap(),123);
+    };
+    pulse(&mut d); // suspended workers do not start
+    assert_eq!(d.memory.read_u32(a).unwrap(),0);
+    assert_eq!(invoke(&mut d,2,&[ha]),1);
+    assert_eq!(invoke(&mut d,2,&[hb]),1);
+    pulse(&mut d); // A starts and yields
+    assert_eq!((d.memory.read_u32(a).unwrap(),d.memory.read_u32(b).unwrap()),(1,0));
+    pulse(&mut d); // B starts and yields
+    assert_eq!((d.memory.read_u32(a).unwrap(),d.memory.read_u32(b).unwrap()),(1,1));
+    assert_ne!(d.memory.read_u32(a+4).unwrap(),d.memory.read_u32(b+4).unwrap());
+    assert_eq!(invoke(&mut d,3,&[ha,a+40]),1);
+    assert_eq!(d.memory.read_u32(a+40).unwrap(),259);
+    pulse(&mut d); // A resumes and returns normally
+    pulse(&mut d); // B resumes and explicitly exits
+    for (ptr,handle,token,cw) in [(a,ha,41,0x077f),(b,hb,82,0x0b7f)]{
+        assert_eq!(d.memory.read_u32(ptr).unwrap(),2);
+        assert_eq!(d.memory.read_u32(ptr+4).unwrap(),d.memory.read_u32(ptr+12).unwrap());
+        assert_eq!(d.memory.read_u32(ptr+8).unwrap(),peb);
+        assert_eq!(d.memory.read_u32(ptr+16).unwrap(),token+1);
+        assert_eq!(d.memory.read_u32(ptr+20).unwrap(),token);
+        assert_eq!(d.memory.read_u32(ptr+24).unwrap(),0x12345678);
+        assert_eq!(d.memory.read_u32(ptr+36).unwrap()&0xffff,cw);
+        assert_eq!(invoke(&mut d,3,&[handle,ptr+40]),1);
+        assert_eq!(d.memory.read_u32(ptr+40).unwrap(),token);
+    }
+    assert!(d.fibers.is_empty());
+    assert!(d.crt.thread_tls.is_empty());
+
+    // Reproduce the loading loop's main Sleep(100), not just Sleep(0).
+    let c=d.memory.allocate(64).unwrap();
+    d.memory.write_u32(c+32,0x037f).unwrap();
+    let wc=make_worker(&mut d,99,false,20);
+    let hc=invoke(&mut d,1,&[0,0,wc,c,0,c+28]);
+    pulse(&mut d);
+    assert_eq!(d.memory.read_u32(c).unwrap(),1);
+    assert!(matches!(d.threads[&d.crt.thread_handles[&hc]].state,NativeThreadState::Waiting(NativeWait::Sleep(_))));
+    let mut loading=Vec::new();
+    call(&mut loading,thunks["Sleep"],&[100]);
+    loading.push(0xc3);
+    let loading=d.memory.map_thunks(&loading).unwrap();
+    let before=std::time::Instant::now();
+    assert_eq!(unsafe{bridge::run_with_teb(&mut d,loading,stack+1024*1024,&teb)}.unwrap(),0);
+    assert!(before.elapsed()>=std::time::Duration::from_millis(100));
+    assert_eq!(d.memory.read_u32(c).unwrap(),2);
+    assert_eq!(invoke(&mut d,3,&[hc,c+40]),1);
+    assert_eq!(d.memory.read_u32(c+40).unwrap(),99);
+    assert!(d.fibers.is_empty());
 }
 
 #[cfg(all(test,target_os="linux",target_arch="x86",feature="d3d2-prototype"))]

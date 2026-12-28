@@ -1,5 +1,23 @@
 # Recoil discovery shadow implementation handoff
 
+## Native resumable worker checkpoint — 2026-12-28 (latest; supersedes older startup status)
+
+Branch `work/native-x86`, parent `c9f59092a9eab501db42a9dde8a5cdf46178435c`. User's interactive launcher run reached start menu → New Game → difficulty → Island Storm loading screen, stayed at 0% for ~43–47 seconds. Trace `play-20261228-130608-U05eeK`: successful DirectDraw calls, suspended CRT worker CreateThread (entry 780177ab), ResumeThread, 436 main Sleep(100) calls from 0040425d; no subsequent infinite thread join. Log ended at process exit 0; this is NOT confirmed mission entry. Old native bridge marked worker Ready at ResumeThread, but ran it only on an infinite join and to completion. Main Sleep blocked the only host thread. This is a concrete scheduling divergence from `runtime/src/guest_threads.rs` (interpreter snapshots CPU/segments/FPU, queues workers, sleeps until ready, tracks critical section ownership).
+
+Implemented in `runtime/src/native_memory.rs` only: opt-in single-host-thread stackful cooperative fibers, switch at Sleep (including 0 and 100 ms), thread joins, critical-section contention, blocking event waits and WaitMessage; round-robin ready worker selection, persistent stack and TEB, shared PEB/compatibility providers, i386 C ABI nonvolatile register + stack preservation and FXSAVE/FXRSTOR, per-worker last error/inline TLS and shared index allocation, FS descriptor rebasing rather than consuming a descriptor per worker, normal return/worker ExitThread completion and bounded thread join timeouts. Main sleeps keep servicing the existing window. Event waits poll real provider state with auto-reset semantics; no fabricated events or media. Trace markers NATIVE_THREAD_START/YIELD/RESUME/EXIT. Interpreter, launcher, input, asset and rendering code unchanged.
+
+Regression: existing separate TEB/exit-code test retained; new `native_memory_cooperative_sleep_resumes_workers_with_private_teb_tls_and_stack` covers suspended workers, round-robin, multiple TEBs sharing one FS selector, shared PEB, private TLS/last error, stack canary, FPU control word, normal return and explicit ExitThread, main Sleep(100) resuming a timed worker. Existing event tests retained. Native switch assembly independently assembled/linked as a standalone ELF i386 smoke harness and disassembled successfully; environment refused execution (Exec format error). Rust/Cargo and runnable i686 execution unavailable here: Rust tests, compilation and retail verification **not run**. No CI.
+
+Remaining limits: cooperative only (no preemption of CPU-bound workers without a yield), no DLL_THREAD_ATTACH/DETACH or arbitrary SEH unwind, yielding during native SEH search rejected, main ExitThread/infinite Sleep unsupported, multi-object event wait supports events only, no true parallel worker execution. Explicit worker ExitThread abandons active guest frames; no Windows unwind/cleanup equivalence claimed. Do not remove the interpreter until native Mission 1 gameplay is verified. Validate locally first:
+
+```fish
+git pull --ff-only origin work/native-x86
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --bin recoil-runtime native_memory_cooperative
+env PKG_CONFIG_PATH="$HOME/.local/recoil-deps32/lib/pkgconfig" PKG_CONFIG_LIBDIR=/usr/lib32/pkgconfig LD_LIBRARY_PATH="$HOME/.local/recoil-deps32/lib:/usr/lib32" RECOIL_NATIVE_COOPERATIVE_THREADS=1 RECOIL_NATIVE_TRACE=1 RECOIL_FILE_TRACE=1 timeout 120s fish runtime/tools/play_recoil.fish --native
+```
+
+Select New Game/difficulty, report loading progress, new thread markers and last provider/error, or coredump if signal. Compare against working interpreter Mission 1 baseline. Only legitimately acquired user-supplied installation; no ownership bypass or bundled retail assets/binaries, upstream licensing respected. No main or shadow changes; all commits [skip ci]. Audio, video, Android deferred.
+
 ## Native launcher integration checkpoint — 2026-12-28
 
 User explicitly reauthorized native execution *inside the existing custom launcher*. Read the [consolidated reference](https://github.com/JaspreetSingh199/reco-recomp/tree/78ba94308cefd283c46eb8eaeb819db61d326901/docs/knowledge); the stable shadow branch is read-only and retains the interpreter gameplay baseline. Initial parent: 9c7438b351be09498e1276c4690732c9fa1b3e89. No wholesale merge.
