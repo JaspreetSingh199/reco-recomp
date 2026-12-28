@@ -407,14 +407,12 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     let main_path=std::fs::canonicalize(&paths[0]).map_err(|e|e.to_string())?;
     d.set_asset_root(main_path.parent().ok_or("game installation directory missing")?.to_path_buf());
     let main_name=main_path.file_name().and_then(|n|n.to_str()).ok_or("invalid game filename")?.to_owned();
-    let resolution=crate::native_resolution::RenderResolution::from_env()?;
-    resolution.validate_backend(cfg!(feature="d3d2-gpu-test") && std::env::var_os("RECOIL_D3D2").is_some() && attach==3 && std::env::var_os("RECOIL_NATIVE_WINDOW").is_some())?;
-    let mut verified=false;
-    if attach==3 && (resolution.dimensions().is_some() || std::env::var_os("RECOIL_FRONTEND").is_some()) {
+    #[cfg(feature="interactive")]
+    if attach==3 && std::env::var_os("RECOIL_FRONTEND").is_some() {
         // Hash the already-read image bytes, not a second open of the path.
         // Missing sha256sum or a different build leaves normal Start available.
         use std::io::Write;
-        verified=(||->Option<bool>{
+        let verified=(||->Option<bool>{
             let key=std::path::Path::new(&paths[0]).file_name()?.to_str()?.to_ascii_lowercase();
             let bytes=sources.get(&key)?;
             let mut child=std::process::Command::new("sha256sum")
@@ -425,26 +423,15 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
             Some(written && output.status.success() && output.stdout.starts_with(
                 b"22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0 "))
         })().unwrap_or(false);
-        #[cfg(feature="interactive")]
-        if std::env::var_os("RECOIL_FRONTEND").is_some() {
-            d.set_frontend_image_verified(verified);
-            eprintln!("FRONTEND retail image verified={verified}");
-        }
+        d.set_frontend_image_verified(verified);
+        eprintln!("FRONTEND retail image verified={verified}");
     }
-    if resolution.dimensions().is_some() && !verified {return Err("internal resolution requires the verified retail image; use --internal-resolution retail".into());}
     let guest_main=format!("C:\\{main_name}");
     d.prepare_com_thunks()?;
     for (name,data) in &sources{
         let pe=Pe::parse(data)?;
         let image=MappedImage::from_pe(&pe)?;
-        if name==&main_name.to_ascii_lowercase() && resolution.dimensions().is_some() {
-            let mut bytes=image.bytes().to_vec();
-            crate::native_resolution::apply(&mut bytes,image.preferred_base,verified,resolution)?;
-            d.memory.map_image(image.preferred_base,&bytes,&plan(&image)?)?;
-            eprintln!("NATIVE_INTERNAL_RESOLUTION mode=5 size={} image_verified=true",resolution.token());
-        }else{
-            d.memory.map_image(image.preferred_base,image.bytes(),&plan(&image)?)?;
-        }
+        d.memory.map_image(image.preferred_base,image.bytes(),&plan(&image)?)?;
         let path=paths.iter().find(|p|std::path::Path::new(p).file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case(name))).ok_or("missing module path")?;
         let guest_path=if path==&paths[0]{guest_main.clone()}else{format!("C:\\{name}")};
         d.register_image(name,if attach==3{&guest_path}else{path},image.preferred_base,path==&paths[0]);

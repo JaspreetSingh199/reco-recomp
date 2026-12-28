@@ -933,11 +933,7 @@ impl GuestAdapter {
             17 if kind == ObjectKind::Viewport => {
                 if args[1] == 0 { return Ok(0x80004003); }
                 let parameters = ViewportParameters::read(io,args[1])?;
-                let changed=self.registry.viewport_parameters(id).ok()!=Some(parameters);
                 self.registry.set_viewport_parameters(id,parameters)?;
-                if changed && crate::native_resolution::RenderResolution::from_env().ok().is_some_and(|r|r.dimensions().is_some()) {
-                    eprintln!("NATIVE_INTERNAL_VIEWPORT origin={},{} size={}x{} clip={:?}",parameters.x,parameters.y,parameters.width,parameters.height,parameters.clip);
-                }
                 Ok(0)
             }
             5 if kind == ObjectKind::Direct3D => {
@@ -1943,16 +1939,6 @@ mod tests {
         assert!(v.validate_target(640,480).is_err());
         assert!(ViewportParameters { min_z:f32::NAN,..v }.encode().is_err());
         assert!(ViewportParameters { x:u32::MAX,..v }.encode().is_err());
-    }
-
-    #[test]
-    fn widescreen_viewport_wire_geometry_matches_actual_target() {
-        for (width,height) in [(640,480),(1280,720),(1920,1080)] {
-            let v=ViewportParameters {x:0,y:0,width,height,clip:[-1.0,1.0,2.0,2.0],min_z:0.0,max_z:1.0};
-            assert_eq!(ViewportParameters::decode(&v.encode().unwrap()).unwrap(),v);
-            assert!(v.validate_target(width,height).is_ok());
-            assert!(v.validate_target(width-1,height).is_err());
-        }
     }
 
     #[test]
