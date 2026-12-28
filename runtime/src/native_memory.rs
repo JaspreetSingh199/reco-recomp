@@ -351,6 +351,31 @@ pub(crate) fn emit_provider_thunk(id:u32, dispatcher:u32, convention:crate::disp
     }else{code.push(0xc3);}
     Ok(code)
 }
+// RaiseException needs the guest register image before the normal thunk
+// changes EBP, EAX and ESP. PUSHFD/PUSHAD save the entry state on guest stack.
+#[cfg(all(target_os="linux",target_arch="x86"))]
+fn emit_exception_thunk(id:u32,dispatcher:u32)->Result<Vec<u8>,String>{
+    if id==0 || dispatcher==0{return Err("invalid exception thunk".into());}
+    let mut code=vec![0x9c,0x60,0x89,0xe5,0x83,0xe4,0xf0,0x55,0xff,0x75,0x18,0x8d,0x45,0x24,0x50,0x68];
+    code.extend_from_slice(&id.to_le_bytes());
+    code.push(0xb8);code.extend_from_slice(&dispatcher.to_le_bytes());
+    // Restore the saved register image and return from the four-argument stdcall.
+    code.extend_from_slice(&[0xff,0xd0,0x89,0xec,0x61,0x9d,0xc2,0x10,0]);
+    Ok(code)
+}
+
+#[cfg(all(target_os="linux",target_arch="x86"))]
+fn native_exception_context(saved:[u32;9],return_address:u32,frame:u32,cs:u16,ss:u16)->Result<Vec<u8>,String>{
+    let mut context=vec![0u8;716];
+    let esp=frame.checked_add(20).ok_or("exception resume ESP overflow")?;
+    for (offset,value) in [(0,0x10003),(156,saved[0]),(160,saved[1]),(164,saved[4]),
+        (168,saved[5]),(172,saved[6]),(176,saved[7]),(180,saved[2]),(184,return_address),
+        (188,u32::from(cs)),(192,saved[8]),(196,esp),(200,u32::from(ss))]{
+        context[offset..offset+4].copy_from_slice(&value.to_le_bytes());
+    }
+    Ok(context)
+}
+
 #[cfg(all(test,target_os="linux",target_arch="x86"))]
 #[test]
 fn native_memory_thunk_metadata(){
@@ -399,6 +424,7 @@ enum NativeBoundaryResult {
     Calls(Vec<crate::dispatch::GuestCall>,Option<u32>),
     Window(crate::dispatch::WindowCreation),
     Exit(u32),
+    Exception{record:[u32;20],context:Vec<u8>,chain:Vec<(u32,u32)>},
 }
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
@@ -419,6 +445,7 @@ pub(crate) struct NativeDispatch {
     registry_handles:BTreeMap<u32,(u32,String)>,
     events:BTreeMap<u32,(bool,bool)>,
     guest_cwd:Vec<u8>,
+    seh_search_active:bool,
     #[cfg(feature="interactive")]
     window:Option<crate::live::Window>,
     #[cfg(feature="interactive")]
@@ -429,7 +456,7 @@ impl NativeDispatch {
     pub(crate) fn new(registry:crate::dispatch::GuestCallRegistry)->Self{
         Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None,critical_sections:BTreeMap::new(),command_lines:[0;2],global_blocks:BTreeMap::new(),local_blocks:BTreeMap::new(),
             provider_modules:BTreeMap::new(),provider_exports:BTreeMap::new(),next_dynamic_id:0x4000_0000,
-            registry_keys:BTreeMap::new(),registry_handles:BTreeMap::new(),events:BTreeMap::new(),guest_cwd:b"C:\\".to_vec(),
+            registry_keys:BTreeMap::new(),registry_handles:BTreeMap::new(),events:BTreeMap::new(),guest_cwd:b"C:\\".to_vec(),seh_search_active:false,
             #[cfg(feature="interactive")] window:None,
             #[cfg(feature="interactive")] next_window_pump:std::time::Instant::now(),
         }
@@ -470,7 +497,9 @@ impl NativeDispatch {
         if !self.approved(&identity) {
             return Err("provider not yet approved for native dispatch".into());
         }
-        let code=emit_provider_thunk(id,dispatcher,r.convention)?;
+        let code=if r.implementation==crate::dispatch::InternalProvider::KernelRaiseException && dispatcher==bridge_address(){
+            emit_exception_thunk(id,bridge::exception_address())?
+        }else{emit_provider_thunk(id,dispatcher,r.convention)?};
         self.bindings.insert(id,identity);
         Ok(code)
     }
@@ -1115,6 +1144,9 @@ impl NativeDispatch {
         }
     }
     fn invoke_boundary(&mut self,id:u32,stack:u32,ecx:u32)->Result<NativeBoundaryResult,String>{
+        self.invoke_boundary_captured(id,stack,ecx,None)
+    }
+    fn invoke_boundary_captured(&mut self,id:u32,stack:u32,ecx:u32,saved:Option<[u32;9]>)->Result<NativeBoundaryResult,String>{
         use crate::dispatch::{GuestCallFrame,ProviderReturn};
         #[cfg(feature="interactive")]
         if !Self::service_window(&mut self.window,&mut self.crt,&self.memory,&mut self.next_window_pump)?{
@@ -1178,10 +1210,20 @@ impl NativeDispatch {
             if record[0]==0xe06d7363 && record[4]==3 && record[5]==0x19930520{
                 eprintln!("NATIVE_CPP_TYPES {:?}",self.cpp_exception_types(record[7]));
             }
-            if let Some(teb)=self.active_teb{
-                eprintln!("NATIVE_SEH_CHAIN {:?}",self.seh_chain(teb));
+            let chain=self.active_teb.map(|teb|self.seh_chain(teb)).transpose()?.unwrap_or_default();
+            eprintln!("NATIVE_SEH_CHAIN {chain:08x?}");
+            if let Some(saved)=saved{
+                let (cs,ss):(u16,u16);
+                unsafe{std::arch::asm!("mov {cs:x}, cs","mov {ss:x}, ss",cs=out(reg) cs,ss=out(reg) ss,options(nomem,nostack,preserves_flags));}
+                let context=native_exception_context(saved,frame.return_address,stack,cs,ss)?;
+                eprintln!("NATIVE_SEH_CONTEXT saved={saved:08x?} resume={:08x}",frame.return_address);
+                // Opt-in only until tested against actual MFC. No unwind or
+                // arbitrary context transfer; search can resume unchanged context.
+                if std::env::var_os("RECOIL_NATIVE_SEH_SEARCH").is_some() && !self.seh_search_active{
+                    return Ok(NativeBoundaryResult::Exception{record,context,chain});
+                }
             }
-            return Err("native exception delivery and unwind not implemented".into());
+            return Err("native exception unwind not implemented (search is opt-in)".into());
         }else if matches!(r.implementation,crate::dispatch::InternalProvider::KernelLoadLibraryA | crate::dispatch::InternalProvider::KernelGetModuleHandleA){
             let ptr=frame.arguments[0];
             let lookup=r.implementation==crate::dispatch::InternalProvider::KernelGetModuleHandleA;
@@ -1687,11 +1729,62 @@ mod bridge {
         }
         Ok(if accepted{hwnd}else{0})
     }
-    extern "C" fn callback(id:u32,frame:u32,ecx:u32)->u32 {
+    // x86 registration handlers are cdecl, not the stdcall window callback ABI.
+    // Only a continuable exception with an unmodified context can return here.
+    unsafe fn search_exception(p:*mut NativeDispatch,record:[u32;20],context:Vec<u8>,chain:Vec<(u32,u32)>)->Result<u32,String>{
+        let (record_ptr,context_ptr,dispatcher_ptr)={
+            let d=unsafe{&mut *p};
+            if d.seh_search_active{return Err("nested native SEH search unsupported".into());}
+            d.seh_search_active=true;
+            let r=d.memory.allocate(80)?;
+            let c=d.memory.allocate(context.len() as u32)?;
+            let dc=d.memory.allocate(4)?;
+            let raw:Vec<u8>=record.into_iter().flat_map(u32::to_le_bytes).collect();
+            d.memory.write_bytes(r,&raw)?;
+            d.memory.write_bytes(c,&context)?;
+            (r,c,dc)
+        };
+        let result=(||{
+            for (frame,handler) in chain{
+                if !unsafe{(&*p).memory.is_executable(handler)}{return Err("native SEH handler is not executable".into());}
+                let f:extern "C" fn(u32,u32,u32,u32)->u32=unsafe{std::mem::transmute(handler)};
+                let disposition=f(record_ptr,frame,context_ptr,dispatcher_ptr);
+                eprintln!("NATIVE_SEH_DISPOSITION handler={handler:08x} frame={frame:08x} disposition={disposition}");
+                match disposition{
+                    0=>{
+                        if record[1]&1!=0{return Err("noncontinuable exception cannot resume".into());}
+                        if unsafe{(&*p).memory.read_bytes(context_ptr,context.len())?}!=context{
+                            return Err("native modified-context transfer not implemented".into());
+                        }
+                        return Ok(0);
+                    }
+                    1=>{},
+                    _=>return Err("native nested/collided unwind not implemented".into()),
+                }
+            }
+            Err("native exception unhandled".into())
+        })();
+        let d=unsafe{&mut *p};
+        d.seh_search_active=false;
+        for ptr in [record_ptr,context_ptr,dispatcher_ptr]{d.memory.free(ptr)?;}
+        result
+    }
+    extern "C" fn callback(id:u32,frame:u32,ecx:u32)->u32{callback_impl(id,frame,ecx,None)}
+    extern "C" fn exception_callback(id:u32,frame:u32,ecx:u32,saved:u32)->u32{callback_impl(id,frame,ecx,Some(saved))}
+    fn callback_impl(id:u32,frame:u32,ecx:u32,capture:Option<u32>)->u32{
         let result=std::panic::catch_unwind(||ACTIVE.with(|active|{
             let p=active.replace(std::ptr::null_mut());
             if p.is_null(){return Err("inactive or reentrant native dispatcher".to_string());}
-            let result=unsafe{(&mut *p).invoke_boundary(id,frame,ecx)};
+            let result=unsafe{
+                let d=&mut *p;
+                let saved=if let Some(ptr)=capture{
+                    let bytes=d.memory.read_bytes(ptr,36)?;
+                    let mut words=[0u32;9];
+                    for (i,chunk) in bytes.chunks_exact(4).enumerate(){words[i]=u32::from_le_bytes(chunk.try_into().unwrap());}
+                    Some(words)
+                }else{None};
+                d.invoke_boundary_captured(id,frame,ecx,saved)
+            };
             active.set(p);
             match result?{
                 NativeBoundaryResult::Value(value)=>Ok(value),
@@ -1701,6 +1794,7 @@ mod bridge {
                     Ok(final_eax.unwrap_or(value))
                 }
                 NativeBoundaryResult::Window(window)=>unsafe{finish_window(p,window)},
+                NativeBoundaryResult::Exception{record,context,chain}=>unsafe{search_exception(p,record,context,chain)},
                 NativeBoundaryResult::Exit(code)=>{
                     eprintln!("NATIVE_GAME_PROCESS_EXIT code={code}");
                     std::process::exit(code as i32);
@@ -1714,6 +1808,7 @@ mod bridge {
         }
     }
     pub(crate) fn address()->u32{callback as *const () as u32}
+    pub(crate) fn exception_address()->u32{exception_callback as *const () as u32}
     pub(crate) unsafe fn run_with_teb(d:&mut NativeDispatch,entry:u32,stack_top:u32,teb:&super::teb::Teb)->Result<u32,String>{
         if entry==0 || stack_top%16!=0 || stack_top<4096{return Err("invalid native entry or stack".into());}
         ACTIVE.with(|active|{
@@ -2970,4 +3065,19 @@ fn native_memory_current_directory_controls_game_file_reads(){
     assert_eq!(call(&mut d,1,&[path]),1);
     assert_eq!(call(&mut d,2,&[64,out]),3);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_exception_integer_context_layout(){
+    let saved=[1,2,3,4,5,6,7,8,0x202];
+    let context=native_exception_context(saved,0x401234,0x1000,0x23,0x2b).unwrap();
+    let word=|off:usize|u32::from_le_bytes(context[off..off+4].try_into().unwrap());
+    assert_eq!(context.len(),716);
+    assert_eq!(word(0),0x10003);
+    assert_eq!((word(156),word(160),word(164),word(168),word(172),word(176),word(180)),(1,2,5,6,7,8,3));
+    assert_eq!((word(184),word(188),word(192),word(196),word(200)),(0x401234,0x23,0x202,0x1014,0x2b));
+    let code=emit_exception_thunk(1,2).unwrap();
+    assert_eq!(&code[..2],&[0x9c,0x60]);
+    assert_eq!(&code[code.len()-5..],&[0x61,0x9d,0xc2,0x10,0]);
 }
