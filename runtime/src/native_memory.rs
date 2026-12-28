@@ -4505,3 +4505,67 @@ fn native_memory_copy_rows_preserves_padding_and_preflights_entire_span(){
      assert_eq!(bad.events,vec!["alloc","write","free"]);
      assert_eq!(bad.freed,vec![0x3000]);
  }
+
+
+ // Allocation callbacks are deliberately separate from GuestIo::allocate:
+ // the retail CRT must own the replacement buffer and its heap bookkeeping.
+ #[allow(dead_code)]
+ struct HudImageAdapter<'a, M, A, F> {
+     memory: &'a mut M,
+     allocate: A,
+     release: F,
+ }
+ impl<M, A, F> HudGuestImageIo for HudImageAdapter<'_, M, A, F>
+ where
+     M: GuestIo,
+     A: FnMut(&mut M, u32) -> Result<u32, String>,
+     F: FnMut(&mut M, u32) -> Result<(), String>,
+ {
+     fn read_pixels(&mut self, address: u32, len: usize) -> Result<Vec<u8>, String> {
+         self.memory.read_bytes(address, len)
+     }
+     fn allocate_pixels(&mut self, len: usize) -> Result<u32, String> {
+         let len = u32::try_from(len).map_err(|_| "HUD allocation size overflow")?;
+         (self.allocate)(self.memory, len)
+     }
+     fn write_pixels(&mut self, address: u32, pixels: &[u8]) -> Result<(), String> {
+         self.memory.write_bytes(address, pixels)
+     }
+     fn publish_header(&mut self, address: u32, header: &[u8; 56]) -> Result<(), String> {
+         // LiveMemory::write_bytes validates the entire destination before copying.
+         self.memory.write_bytes(address, header)
+     }
+     fn free_pixels(&mut self, address: u32) {
+         if let Err(error) = (self.release)(self.memory, address) {
+             eprintln!("HUD_IMAGE release failed address={address:#x}: {error}");
+         }
+     }
+ }
+
+ #[test]
+ fn hud_adapter_uses_explicit_allocator_and_checked_header_publication() {
+     let mut memory = NativeMemory::default();
+     memory.insert(0x1000, vec![1,2,3,4], true).unwrap();
+     memory.insert(0x2000, vec![0;56], true).unwrap();
+     memory.insert(0x3000, vec![0;8], true).unwrap();
+     let mut freed = Vec::new();
+     let mut h = [0u8;56];
+     h[0..4].copy_from_slice(&4u32.to_le_bytes());
+     h[4..6].copy_from_slice(&2u16.to_le_bytes());
+     h[6..8].copy_from_slice(&2u16.to_le_bytes());
+     h[9]=0x20;
+     h[16..20].copy_from_slice(&0x1000u32.to_le_bytes());
+     h[52..56].copy_from_slice(&2u32.to_le_bytes());
+     memory.write_bytes(0x2000,&h).unwrap();
+     {
+         let mut adapter = HudImageAdapter {
+             memory: &mut memory,
+             allocate: |_: &mut NativeMemory, len| { assert_eq!(len,8); Ok(0x3000) },
+             release: |_: &mut NativeMemory, address| { freed.push(address); Ok(()) },
+         };
+         assert!(replace_hud_image(&mut adapter,0x2000,&h,4).unwrap());
+     }
+     assert_eq!(freed,vec![0x1000]);
+     assert_eq!(memory.read_bytes(0x3000,8).unwrap(),vec![1,1,2,2,3,3,4,4]);
+     assert_eq!(memory.read_u32(0x2010).unwrap(),0x3000);
+ }
