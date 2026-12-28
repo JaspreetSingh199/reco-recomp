@@ -9,7 +9,7 @@ set -l target
 set -l binary
 
 function usage
-    echo 'Usage: fish runtime/tools/play_recoil.fish [--windowed|--fullscreen] [--software|--hardware] [--fps N] [--audio|--no-audio] [--volume N] [--resolution WIDTHxHEIGHT]'
+    echo 'Usage: fish runtime/tools/play_recoil.fish [--windowed|--fullscreen] [--software|--hardware] [--fps N] [--audio|--no-audio] [--volume N] [--resolution WIDTHxHEIGHT] [--render-resolution WIDTHxHEIGHT]'
     echo '  Native x86 launches the original game directly (no interpreter).'
     echo '  --frontend: experimental native Play/Load/Settings menu; original menu fallback remains'
     echo '  --native-probe: experimental i686 startup without a window; no SDL2 required'
@@ -46,6 +46,7 @@ set -l audio 1
 set -l fps 60
 set -l volume 100
 set -l resolution 640x480
+set -l render_resolution ""
 set -l configure ''
 set -l show_settings ''
 set -l fps_seen ''
@@ -141,7 +142,7 @@ while test (count $argv) -gt 0
             set auto_capture 1
         case --no-auto-capture
             set auto_capture 0
-        case --fps --volume --resolution --font
+        case --fps --volume --resolution --render-resolution --font
             test (count $argv) -gt 0; or fail "$arg requires a value."
             switch "$arg"
                 case --fps
@@ -152,6 +153,8 @@ while test (count $argv) -gt 0
                     set volume "$argv[1]"
                 case --resolution
                     set resolution "$argv[1]"
+                case --render-resolution
+                    set render_resolution "$argv[1]"
                 case --font
                     set font "$argv[1]"
             end
@@ -334,6 +337,11 @@ if set -q RECOIL_CAPTURE_DIR
 end
 if set -q RECOIL_SDL_RENDERER
     set -a renderer_env RECOIL_SDL_RENDERER=$RECOIL_SDL_RENDERER
+end
+if test -n "$render_resolution"
+    contains -- "$render_resolution" 800x600 1024x768 1280x720 1280x800 1600x900 1920x1080 2560x1440 3840x2160; or fail 'Unsupported render resolution.'
+    test -z "$native_probe"; or fail 'Render resolution requires gameplay launch.'
+    set -a renderer_env RECOIL_RENDER_RESOLUTION=$render_resolution
 end
 echo 'Launching Recoil (native x86).'
 set -l native_env RECOIL_NATIVE_COOPERATIVE_THREADS=1
