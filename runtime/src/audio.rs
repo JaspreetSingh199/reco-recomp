@@ -290,11 +290,14 @@ impl AudioState{
     fn unlock_buffer(&mut self,io:&mut dyn GuestIo,p:u32,a:&[u32])->Result<u32,String>{
         let b=&self.buffers[&p];
         let Some(parts)=b.lock else{return Ok(INVALID_CALL);};
-        if a[1..5]!=parts{return Ok(INVALID);}
+        // Unlock reports the bytes actually written, which may be less
+        // than the bytes reserved by Lock. Pointers must still identify
+        // the two original regions, even for a zero-byte commit.
+        if a[1]!=parts[0] || a[3]!=parts[2] || a[2]>parts[1] || a[4]>parts[3] {return Ok(INVALID);}
         let base=b.storage;
-        // Read both ranges before changing the mixer's snapshot.
-        let first=io.read_bytes(parts[0],parts[1] as usize)?;
-        let second=if parts[3]!=0{io.read_bytes(parts[2],parts[3] as usize)?}else{Vec::new()};
+        // Read both reported ranges before changing the shared PCM snapshot.
+        let first=if a[2]!=0 {io.read_bytes(parts[0],a[2] as usize)?}else{Vec::new()};
+        let second=if a[4]!=0{io.read_bytes(parts[2],a[4] as usize)?}else{Vec::new()};
         let data=&mut self.data.get_mut(&base).unwrap().bytes;
         let off=(parts[0]-base) as usize;
         data[off..off+first.len()].copy_from_slice(&first);
@@ -432,6 +435,41 @@ mod tests{
         assert_eq!(a.buffer(&mut m,2,&[duplicate]).unwrap(),0);
         assert!(m.alloc.is_empty());
     }
+    #[test]
+    fn directsound_unlock_commits_only_written_bytes_in_both_wrapped_regions(){
+        let mut m=Mem::new();let mut a=AudioState::default();
+        assert_eq!(a.create_device(&mut m,64).unwrap(),OK);
+        let dev=m.read_u32(64).unwrap();
+        let f=Format{channels:1,rate:48000,bits:16};
+        m.write_bytes(100,&f.bytes()).unwrap();
+        words(&mut m,128,&[20,CTRL_VOLUME,12,0,100]).unwrap();
+        assert_eq!(a.device(&mut m,3,&[dev,128,68,0]).unwrap(),OK);
+        let b=m.read_u32(68).unwrap();
+        let storage=a.buffers[&b].storage;
+        assert_eq!(a.device(&mut m,5,&[dev,b,72]).unwrap(),OK);
+        let duplicate=m.read_u32(72).unwrap();
+        assert_eq!(a.buffer(&mut m,11,&[b,8,8,200,204,208,212,0]).unwrap(),OK);
+        let parts=[200,204,208,212].map(|p|m.read_u32(p).unwrap());
+        assert_eq!(parts,[storage+8,4,storage,4]);
+        m.write_bytes(parts[0],&[0x11,0x22,0x33,0x44]).unwrap();
+        m.write_bytes(parts[2],&[0x55,0x66,0x77,0x88]).unwrap();
+        assert_eq!(a.buffer(&mut m,19,&[b,parts[0],5,parts[2],2]).unwrap(),INVALID);
+        assert_eq!(a.buffer(&mut m,19,&[b,parts[0],2,parts[2]+1,2]).unwrap(),INVALID);
+        assert_eq!(a.data[&storage].bytes,vec![0;12]);
+        assert!(a.buffers[&b].lock.is_some());
+        assert_eq!(a.buffer(&mut m,11,&[duplicate,0,2,200,204,208,212,0]).unwrap(),INVALID_CALL);
+        assert_eq!(a.buffer(&mut m,19,&[b,parts[0],2,parts[2],2]).unwrap(),OK);
+        assert_eq!(a.data[&storage].bytes,[0x55,0x66,0,0,0,0,0,0,0x11,0x22,0,0]);
+        assert_eq!(a.buffer(&mut m,12,&[duplicate,0,0,0]).unwrap(),OK);
+        let sample=i16::from_le_bytes([0x55,0x66]);
+        assert_eq!(a.mix(1),vec![sample,sample]);
+        assert_eq!(a.buffer(&mut m,11,&[duplicate,0,4,200,204,0,0,0]).unwrap(),OK);
+        let ptr=m.read_u32(200).unwrap();
+        assert_eq!(a.buffer(&mut m,19,&[duplicate,ptr,0,0,0]).unwrap(),OK);
+        assert!(a.buffers[&duplicate].lock.is_none());
+        assert_eq!(a.data[&storage].bytes,[0x55,0x66,0,0,0,0,0,0,0x11,0x22,0,0]);
+    }
+
     #[test]
     fn directsound_host_gain_precedes_mix_saturation(){
         let mut a=AudioState::default();
