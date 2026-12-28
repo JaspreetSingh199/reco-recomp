@@ -11795,6 +11795,28 @@ impl GuestCallRegistry {
                         {
                             eprintln!("HUD_BLT gen={} return={:#x} src={src_handle:#x} src_size={}x{} src_pixels={:#x} src_pitch={} dest={base:#x} dst_size={}x{} dest_pixels={:#x} dest_pitch={} flags={flags:#x} key={source_key:x?} src_rect={src_rect:?} dest_rect={dest_rect:?}", crt.ddraw.primary_copies, frame.return_address, src.width, src.height, src.pixels, src.pitch, dest.width, dest.height, dest.pixels, dest.pitch);
                         }
+                        // The generic Blt return address alone does not identify the
+                        // layout owner. For the audited retail sprite wrapper, recover
+                        // the call above it from the real x86 stack, only for tracing.
+                        if frame.return_address == 0x004a_6b0d
+                            && std::env::var_os("RECOIL_UI_TRACE").is_some()
+                            && composition_trace_screen(&dest)
+                        {
+                            static UI_ORIGIN_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                            if UI_ORIGIN_COUNT.fetch_add(1,std::sync::atomic::Ordering::Relaxed) < 512 {
+                                let parent = frame.argument_base.checked_add(0x44).and_then(|a| io.read_u32(a).ok());
+                                let origin = if parent == Some(0x0048_f538) {
+                                    frame.argument_base.checked_add(0x5c).and_then(|a| io.read_u32(a).ok())
+                                        .filter(|&ret| {
+                                            let Some(call) = ret.checked_sub(5) else { return false; };
+                                            let Ok(bytes) = io.read_bytes(call,5) else { return false; };
+                                            bytes.len() == 5 && bytes[0] == 0xe8 &&
+                                                ret.wrapping_add(u32::from_le_bytes(bytes[1..5].try_into().unwrap())) == 0x0048_f500
+                                        })
+                                } else { None };
+                                eprintln!("UI_SPRITE_ORIGIN gen={} parent={parent:x?} origin={origin:x?} src_size={}x{} src={src_rect:?} dst={raw_dest:?}",crt.ddraw.primary_copies,src.width,src.height);
+                            }
+                        }
                         // Experimental sprite-only scaling: never scale fills, world vertices,
                         // offscreen targets or already-clipped source rectangles.
                         let mut raw_dest = raw_dest;
@@ -12234,7 +12256,10 @@ impl GuestCallRegistry {
                             static UI_LOCK_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
                             if UI_LOCK_COUNT.fetch_add(1,std::sync::atomic::Ordering::Relaxed) < 512 {
                                 let gen = crt.ddraw.primary_copies;
-                                eprintln!("UI_SURFACE_LOCK gen={gen} caller={:#x} surface={base:#x} size={}x{} pitch={} pixels={:#x}",frame.return_address,surface.width,surface.height,surface.pitch,surface.pixels);
+                                let parent = if frame.return_address == 0x4a8085 {
+                                    frame.argument_base.checked_add(0x20).and_then(|a| io.read_u32(a).ok())
+                                } else { None };
+                                eprintln!("UI_SURFACE_LOCK gen={gen} caller={:#x} parent={parent:x?} surface={base:#x} size={}x{} pitch={} pixels={:#x}",frame.return_address,surface.width,surface.height,surface.pitch,surface.pixels);
                                 composition_trace_surface(io,"UI_LOCK",gen,base,&surface,None);
                             }
                         }
@@ -12347,7 +12372,10 @@ impl GuestCallRegistry {
                             static UI_LOCK_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
                             if UI_LOCK_COUNT.fetch_add(1,std::sync::atomic::Ordering::Relaxed) < 512 {
                                 let gen = crt.ddraw.primary_copies;
-                                eprintln!("UI_SURFACE_UNLOCK gen={gen} caller={:#x} surface={base:#x} size={}x{} pitch={} pixels={:#x}",frame.return_address,surface.width,surface.height,surface.pitch,surface.pixels);
+                                let parent = if frame.return_address == 0x4a80ce {
+                                    frame.argument_base.checked_add(0xc).and_then(|a| io.read_u32(a).ok())
+                                } else { None };
+                                eprintln!("UI_SURFACE_UNLOCK gen={gen} caller={:#x} parent={parent:x?} surface={base:#x} size={}x{} pitch={} pixels={:#x}",frame.return_address,surface.width,surface.height,surface.pitch,surface.pixels);
                                 composition_trace_surface(io,"UI_UNLOCK",gen,base,&surface,None);
                             }
                         }

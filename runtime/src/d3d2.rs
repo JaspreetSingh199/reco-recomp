@@ -220,6 +220,7 @@ pub struct DevicePrototype {
     bound_texture: u32,
     shade_mode: u32,
     clear_color: u32,
+    pending_clear_flags: u32,
     textures: std::collections::BTreeMap<u32, u32>,
     next_handle: u32,
     texture_cache: TextureCache,
@@ -261,7 +262,7 @@ impl SubmissionStats {
 }
 impl Default for DevicePrototype {
     fn default() -> Self {
-        Self { state: RenderState::opaque(false), bound_texture: 0, shade_mode: 2, clear_color: 0xff000000,
+        Self { state: RenderState::opaque(false), bound_texture: 0, shade_mode: 2, clear_color: 0xff000000, pending_clear_flags: 0,
             textures: Default::default(), next_handle: 1, texture_cache: Default::default(), scene: None, scene_bytes: 0, completed: SubmissionStats::default() }
     }
 }
@@ -434,13 +435,53 @@ impl DevicePrototype {
         let scene = self.scene.take().ok_or("no active scene")?;
         self.scene_bytes = 0;
         self.completed.record(&scene);
+        self.pending_clear_flags = 0;
         Ok(scene)
     }
     pub fn submission_stats(&self) -> SubmissionStats { self.completed }
     pub fn abort_scene(&mut self) {
         self.scene = None;
         self.scene_bytes = 0;
+        self.pending_clear_flags = 0;
     }
+}
+
+// An explicit color clear wins over normal composition. Keep the proven
+// retail-resolution fast path unless composition is requested, the guest asks
+// to clear depth alone, or the experimental modern render mode is active.
+// "preserve" is the old force-override diagnostic; "clear" compares the old
+// implicit clear path, but never overrides a guest depth-only clear.
+fn scene_preserve_color(mode: &str, modern_resolution: bool, flags: u32) -> bool {
+    if mode == "preserve" { return true; }
+    if flags & 1 != 0 { return false; }
+    if flags & 2 != 0 { return true; }
+    mode == "compose" || (modern_resolution && mode.is_empty())
+}
+
+#[test]
+fn composition_color_load_honors_explicit_clear_and_legacy_default() {
+    assert!(!scene_preserve_color("", false, 0));
+    assert!(scene_preserve_color("", true, 0));
+    assert!(scene_preserve_color("compose", false, 0));
+    assert!(!scene_preserve_color("compose", true, 3));
+    assert!(!scene_preserve_color("", true, 3));
+    assert!(scene_preserve_color("clear", false, 2));
+    assert!(!scene_preserve_color("clear", true, 0));
+    assert!(scene_preserve_color("preserve", false, 3));
+}
+
+#[test]
+fn composition_clear_request_survives_begin_and_is_consumed_once() {
+    let mut d = DevicePrototype::default();
+    d.pending_clear_flags = 3;
+    d.begin_scene().unwrap();
+    assert_eq!(d.pending_clear_flags,3);
+    d.end_scene().unwrap();
+    assert_eq!(d.pending_clear_flags,0);
+    d.pending_clear_flags = 2;
+    d.begin_scene().unwrap();
+    d.abort_scene();
+    assert_eq!(d.pending_clear_flags,0);
 }
 
 /// Internal object registry for the future guest COM adapter. IDs here are
@@ -1053,6 +1094,9 @@ impl GuestAdapter {
                     eprintln!("COMPOSITION stage=VIEWPORT_CLEAR gen={} viewport={id:#010x} flags={flags:#x} count={} rect_ptr={:#010x}", crt.ddraw.primary_copies, args[1], args[2]);
                 }
                 if flags==0 || flags & !3 !=0 { return Ok(0x80070057); }
+                // Color-only clears would require importing nonuniform live depth.
+                // Do not silently accept them while depth persistence is incomplete.
+                if flags==1 { return Ok(0x80004001); }
                 let v=self.registry.viewport_parameters(id)?;
                 let rect=TransferRect {x:v.x,y:v.y,width:v.width,height:v.height};
                 // Only full viewport clears before geometry are supported.
@@ -1063,7 +1107,7 @@ impl GuestAdapter {
                     if [word(0),word(1),word(2),word(3)] != [rect.x,rect.y,rect.x+rect.width,rect.y+rect.height] { return Ok(0x80004001); }
                 }
                 let handle=match &self.registry.objects[&id].payload { ObjectPayload::Viewport {background,..}=>*background,_=>unreachable!() };
-                let color=if handle==0 {0xff000000} else {
+                let color=if flags&1==0 || handle==0 {0xff000000} else {
                     match &self.registry.objects.get(&handle).ok_or("missing background material")?.payload {
                         ObjectPayload::Material {bytes}=>material_clear_color(bytes)?,
                         _=>return Err("invalid background material".into()),
@@ -1072,10 +1116,11 @@ impl GuestAdapter {
                 let devices:Vec<u32>=self.registry.objects.iter().filter_map(|(&key,e)|match &e.payload {
                     ObjectPayload::Device {current:Some(v),..} if *v==id=>Some(key),_=>None
                 }).collect();
-                if devices.len()!=1 || flags!=3 { return Ok(0x80004001); }
+                if devices.len()!=1 { return Ok(0x80004001); }
                 let device=self.registry.device_mut(devices[0])?;
                 if device.scene.as_ref().is_some_and(|s|!s.is_empty()) { return Ok(0x80004001); }
-                device.clear_color=color;
+                if flags&1!=0 { device.clear_color=color; }
+                device.pending_clear_flags |= flags;
                 Ok(0)
             }
             8 | 9 if kind == ObjectKind::Viewport => {
@@ -1191,7 +1236,7 @@ impl GuestAdapter {
                     let rect = self.registry.scene_transfer_rect(crt,id)?;
                     let device = self.registry.device_mut(id)?;
                     let scene = device.scene.as_ref().ok_or("no active scene")?;
-                    gpu_test::flush_scene_region(&mut self.gpu_target,io,crt,target,scene,rect,device.clear_color)?;
+                    gpu_test::flush_scene_region(&mut self.gpu_target,io,crt,target,scene,rect,device.clear_color,device.pending_clear_flags)?;
                     device.end_scene()?;
                     Ok(0)
                 }
@@ -2641,6 +2686,49 @@ mod gpu_test {
         render_states(target,&draws)
     }
 
+    // The seed is a transient texture (id 0) so queued texture caching never
+    // suppresses uploads after CPU writes. It cannot write depth or blend.
+    fn render_seeded(target: &mut Target, scene: &[SceneDraw], rgba: &[u8]) -> Result<(Vec<u8>, String), String> {
+        let (width,height) = (target.width,target.height);
+        let seed_texture = Texture { id: 0, width, height, rgba };
+        let vertex = |x, y, u, v| super::TlVertex {
+            position: [x,y,0.0], rhw: 1.0, diffuse: 0xffffffff,
+            specular: 0, uv: [u,v],
+        };
+        let seed = super::TriangleDraw {
+            topology: super::TriangleTopology::Strip,
+            vertices: vec![vertex(0.0,0.0,0.0,0.0), vertex(width as f32,0.0,1.0,0.0),
+                vertex(0.0,height as f32,0.0,1.0), vertex(width as f32,height as f32,1.0,1.0)],
+            indices: None,
+        };
+        let textures: Vec<_> = scene.iter().map(|s| s.texture.as_ref().map(|t| Texture {
+            id:t.id, width:t.width, height:t.height, rgba:&t.rgba
+        })).collect();
+        let mut draws = Vec::with_capacity(scene.len()+1);
+        draws.push((&seed, Some(&seed_texture), RenderState {
+            depth_write:0, texture_blend:1, ..RenderState::opaque(false)
+        }));
+        draws.extend(scene.iter().zip(textures.iter()).map(|(s,t)| (&s.draw,t.as_ref(),s.state)));
+        render_states(target,&draws)
+    }
+
+    #[test]
+    fn composition_seed_preserves_top_down_pixels_and_clip() {
+        let mut target = Target::new(8,8).unwrap();
+        let mut rgba = vec![0u8;8*8*4];
+        for (i,p) in rgba.chunks_exact_mut(4).enumerate() {
+            p.copy_from_slice(if i<32 { &[255,0,0,255] } else { &[0,0,255,255] });
+        }
+        target.clip = super::TransferRect {x:1,y:1,width:6,height:6};
+        let (pixels,_) = render_seeded(&mut target,&[],&rgba).unwrap();
+        let pixel = |x:usize,y:usize| &pixels[((7-y)*8+x)*4..((7-y)*8+x)*4+4];
+        assert_eq!(pixel(2,2), &[255,0,0,255]);
+        assert_eq!(pixel(2,5), &[0,0,255,255]);
+        assert_eq!(pixel(0,0), &[0,0,0,255]);
+        let (cleared,_) = render_queued(&mut target,&[]).unwrap();
+        assert_eq!(&cleared[((7-2)*8+2)*4..((7-2)*8+2)*4+4], &[0,0,0,255]);
+    }
+
     pub(super) fn flush_scene_region(
         retained: &mut Option<Target>,
         io: &mut dyn super::GuestIo,
@@ -2649,6 +2737,7 @@ mod gpu_test {
         scene: &[SceneDraw],
         rect: super::TransferRect,
         clear_color:u32,
+        pending_clear_flags:u32,
     ) -> Result<(), String> {
         let dst = crt.ddraw.surfaces.get(&destination).ok_or("unknown render target")?;
         if dst.lost || dst.locked || dst.dc_count != 0 { return Err("render target unavailable".into()); }
@@ -2692,30 +2781,15 @@ mod gpu_test {
         }
         let mode = std::env::var("RECOIL_D3D2_DIAGNOSTIC").unwrap_or_default();
         hw_profile::end(Phase::Transfer, transfer_started);
-        let (pixels,_) = if mode == "preserve" {
+        let preserve = super::scene_preserve_color(&mode, std::env::var_os("RECOIL_RENDER_RESOLUTION").is_some(), pending_clear_flags);
+        if trace {
+            eprintln!("COMPOSITION stage=COLOR_LOAD gen={gen} preserve={preserve} explicit_flags={pending_clear_flags:#x} mode={mode}");
+        }
+        let (pixels,_) = if preserve {
             // Seed the GPU with the current guest color surface. Depth is
             // still cleared independently; the seed never writes depth.
             let (_, _, rgba) = super::surface_rgba_texture(io, crt, destination)?;
-            let seed_texture = Texture { id: 0, width, height, rgba: &rgba };
-            let vertex = |x, y, u, v| super::TlVertex {
-                position: [x,y,0.0], rhw: 1.0, diffuse: 0xffffffff,
-                specular: 0, uv: [u,v],
-            };
-            let seed = super::TriangleDraw {
-                topology: super::TriangleTopology::Strip,
-                vertices: vec![vertex(0.0,0.0,0.0,0.0), vertex(width as f32,0.0,1.0,0.0),
-                    vertex(0.0,height as f32,0.0,1.0), vertex(width as f32,height as f32,1.0,1.0)],
-                indices: None,
-            };
-            let textures: Vec<_> = scene.iter().map(|s| s.texture.as_ref().map(|t| Texture {
-                id:t.id, width:t.width, height:t.height, rgba:&t.rgba
-            })).collect();
-            let mut draws = Vec::with_capacity(scene.len()+1);
-            draws.push((&seed, Some(&seed_texture), RenderState {
-                depth_write:0, texture_blend:1, ..RenderState::opaque(false)
-            }));
-            draws.extend(scene.iter().zip(textures.iter()).map(|(s,t)| (&s.draw,t.as_ref(),s.state)));
-            render_states(target,&draws)?
+            render_seeded(target,scene,&rgba)?
         } else {
             render_queued(target,scene)?
         };
