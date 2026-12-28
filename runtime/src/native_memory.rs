@@ -701,6 +701,10 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelGetTimeZoneInformation
             | crate::dispatch::InternalProvider::KernelGetLocalTime
             | crate::dispatch::InternalProvider::KernelGetSystemTime
+            | crate::dispatch::InternalProvider::KernelFileTimeToSystemTime
+            | crate::dispatch::InternalProvider::KernelFileTimeToLocalFileTime
+            | crate::dispatch::InternalProvider::KernelLocalFileTimeToFileTime
+            | crate::dispatch::InternalProvider::KernelSystemTimeToFileTime
             | crate::dispatch::InternalProvider::KernelInitializeCriticalSection
             | crate::dispatch::InternalProvider::KernelEnterCriticalSection
             | crate::dispatch::InternalProvider::KernelLeaveCriticalSection
