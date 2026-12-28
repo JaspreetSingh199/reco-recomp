@@ -344,6 +344,42 @@ end
 if set -q RECOIL_SDL_RENDERER
     set -a renderer_env RECOIL_SDL_RENDERER=$RECOIL_SDL_RENDERER
 end
+if set -q RECOIL_UI_SCALE
+    string match -qr '^(100|[12][0-9][0-9]|300)
+    contains -- "$render_resolution" 800x600 1024x768 1280x720 1280x800 1600x900 1920x1080 2560x1440 3840x2160; or fail 'Unsupported render resolution.'
+    test -z "$native_probe"; or fail 'Render resolution requires gameplay launch.'
+    set -a renderer_env RECOIL_RENDER_RESOLUTION=$render_resolution
+end
+echo 'Launching Recoil (native x86).'
+set -l native_env RECOIL_NATIVE_COOPERATIVE_THREADS=1
+if test -z "$native_probe"
+    set -a native_env RECOIL_NATIVE_WINDOW=1 RECOIL_WINDOW_WIDTH=$dimensions[1] RECOIL_WINDOW_HEIGHT=$dimensions[2] RECOIL_AUDIO_VOLUME=$volume RECOIL_FONT_PREFERENCE=$font RECOIL_AUTO_CAPTURE=$auto_capture
+    set -a native_env "RECOIL_SETTINGS_PATH=$config/settings"
+    if test -n "$frontend"
+        set -a native_env RECOIL_FRONTEND=1
+    end
+    if test -n "$fullscreen"
+        set -a native_env RECOIL_FULLSCREEN=1
+    end
+end
+if set -q RECOIL_NATIVE_TRACE
+    set -a native_env RECOIL_NATIVE_TRACE=1
+end
+if set -q RECOIL_FILE_TRACE
+    set -a native_env RECOIL_FILE_TRACE=1
+end
+env $clean_env $renderer_env $native_env RECOIL_RUNTIME_FS="$state/guest-fs" RUST_BACKTRACE=1 "$binary" native-bind-live --probe-game "$files[1]" "$files[2]" "$files[3]" >>"$logfile" 2>&1
+set -l result $status
+echo "Exit status: $result" >>"$logfile"
+if test $result -ne 0
+    tail -n 8 "$logfile" >&2
+    echo "Recoil exited with status $result. Full log: $logfile" >&2
+end
+exit $result
+ -- "$RECOIL_UI_SCALE"; or fail 'UI scale must be an integer percentage from 100 to 300.'
+    test -n "$render_resolution"; or fail 'UI scale requires --render-resolution.'
+    set -a renderer_env RECOIL_UI_SCALE=$RECOIL_UI_SCALE
+end
 if test -n "$render_resolution"
     contains -- "$render_resolution" 800x600 1024x768 1280x720 1280x800 1600x900 1920x1080 2560x1440 3840x2160; or fail 'Unsupported render resolution.'
     test -z "$native_probe"; or fail 'Render resolution requires gameplay launch.'
