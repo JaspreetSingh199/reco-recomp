@@ -2952,6 +2952,30 @@ fn ddraw_pack_channel(value: u8, mask: u32) -> u32 {
     ((component as u32) << shift) & mask
 }
 
+// Accepted wide RGB surface descriptors need not use byte-ordered BGR.
+fn ddraw_wide_rgb_masks(format:DdrawPixelFormat,bpp:u32)->Result<[u32;4],DispatchError> {
+    let masks=[format.red_mask,format.green_mask,format.blue_mask,format.alpha_mask];
+    let limit=if bpp==24 {0x00ff_ffff} else {u32::MAX};
+    let mut used=0;
+    for (index,mask) in masks.into_iter().enumerate() {
+        if mask==0 {
+            if index<3 {return Err(DispatchError::GuestIo("missing RGB channel mask".into()));}
+            continue;
+        }
+        let bits=mask>>mask.trailing_zeros();
+        if mask&!limit!=0 || mask&used!=0 || bits&(bits.wrapping_add(1))!=0 {
+            return Err(DispatchError::GuestIo("invalid wide RGB channel masks".into()));
+        }
+        used|=mask;
+    }
+    Ok(masks)
+}
+fn ddraw_read_packed_pixel(pixel:&[u8])->u32 {
+    let mut bytes=[0;4];
+    bytes[..pixel.len()].copy_from_slice(pixel);
+    u32::from_le_bytes(bytes)
+}
+
 fn rgb565_bgra_scalar(source:&[u8],row:&mut [u8]) {
     for (packed,bgra) in source.chunks_exact(2).zip(row.chunks_exact_mut(4)) {
         let word=u32::from(u16::from_le_bytes([packed[0],packed[1]]));
@@ -3063,6 +3087,7 @@ pub(crate) fn ddraw_surface_to_bgra(
         .ok_or_else(|| DispatchError::GuestIo("GDI staging buffer size overflow".into()))?;
     let mut output = vec![0u8; output_len];
     let format = &surface.pixel_format;
+    let wide_masks=if matches!(surface.bpp,24|32) {Some(ddraw_wide_rgb_masks(*format,surface.bpp)?)}else{None};
     if surface.bpp == 16 && (format.red_mask, format.green_mask, format.blue_mask) == (0xf800, 0x07e0, 0x001f) {
         rgb565_to_bgra(&raw, pitch, surface.width as usize, &mut output);
         return Ok(output);
@@ -3094,7 +3119,14 @@ pub(crate) fn ddraw_surface_to_bgra(
                         ddraw_unpack_channel(value, surface.pixel_format.red_mask),
                     )
                 }
-                24 | 32 => (raw[src], raw[src + 1], raw[src + 2]),
+                24 | 32 => {
+                    let [r,g,b,_]=wide_masks.unwrap();
+                    if [r,g,b]==[0x00ff0000,0x0000ff00,0x000000ff] {(raw[src],raw[src+1],raw[src+2])}
+                    else {
+                        let word=ddraw_read_packed_pixel(&raw[src..src+bytes_per_pixel]);
+                        (ddraw_unpack_channel(word,b),ddraw_unpack_channel(word,g),ddraw_unpack_channel(word,r))
+                    }
+                },
                 other => {
                     return Err(DispatchError::GuestIo(format!(
                         "unsupported DirectDraw GetDC depth {other}"
@@ -3142,6 +3174,7 @@ fn ddraw_bgra_to_surface(
         .ok_or_else(|| DispatchError::GuestIo("surface buffer size overflow".into()))?;
     // GDI staging exposes color, not raw palette indices/unused bits. Preserve
     // the original packed bytes for any unchanged pixel and all row padding.
+    let wide_masks=if matches!(surface.bpp,24|32) {Some(ddraw_wide_rgb_masks(surface.pixel_format,surface.bpp)?)}else{None};
     let original_bgra = ddraw_surface_to_bgra(io, surface, palette)?;
     let mut output = io.read_bytes(surface.pixels, output_len).map_err(DispatchError::GuestIo)?;
     for y in 0..surface.height as usize {
@@ -3182,8 +3215,16 @@ fn ddraw_bgra_to_surface(
                         | ddraw_pack_channel(bgra[src + 3], surface.pixel_format.alpha_mask);
                     output[dst..dst + 2].copy_from_slice(&(value as u16).to_le_bytes());
                 }
-                24 => output[dst..dst + 3].copy_from_slice(&[b, g, r]),
-                32 => output[dst..dst + 4].copy_from_slice(&[b, g, r, bgra[src + 3]]),
+                24 | 32 => {
+                    let [rm,gm,bm,am]=wide_masks.unwrap();
+                    // GDI draws opaque color, not a raw four-byte assignment.
+                    // Preserve bits not described by any channel mask.
+                    let old=ddraw_read_packed_pixel(&output[dst..dst+bytes_per_pixel]);
+                    let value=(old&!(rm|gm|bm|am))|ddraw_pack_channel(r,rm)
+                        |ddraw_pack_channel(g,gm)|ddraw_pack_channel(b,bm)
+                        |ddraw_pack_channel(bgra[src+3],am);
+                    output[dst..dst+bytes_per_pixel].copy_from_slice(&value.to_le_bytes()[..bytes_per_pixel]);
+                },
                 other => {
                     return Err(DispatchError::GuestIo(format!(
                         "unsupported DirectDraw ReleaseDC depth {other}"
@@ -21151,6 +21192,45 @@ mod injected_command_tests {
         io.write_bytes(s.pixels,&[1,0,0,0,2,0,0,0,3,0,0,0]).unwrap();
         ddraw_copy_rect(&mut io,&s,(0,1,1,3),&s,(0,0,1,2),None,None).unwrap();
         assert_eq!(io.read_bytes(s.pixels,12).unwrap(),[1,0,0,0,1,0,0,0,2,0,0,0]);
+    }
+
+    #[test]
+    fn directdraw_wide_dc_honors_masks_and_preserves_padding_and_unused_bits() {
+        let mut io=DdrawTestIo::new(0x2000);
+        for bpp in [24,32] {
+            let mut fmt=ddraw_default_pixel_format(bpp);
+            // In this valid RGB ordering the red byte is lowest, not highest.
+            fmt.red_mask=0x000000ff;
+            fmt.blue_mask=0x00ff0000;
+            let (_,surface)=ddraw_create_surface_object(&mut io,2,1,fmt,0,0,false).unwrap();
+            let before=if bpp==24 {vec![0x11,0x22,0x33,0x44,0x55,0x66,0xab,0xcd]}
+                else {vec![0x11,0x22,0x33,0x7a,0x44,0x55,0x66,0x8b]};
+            io.write_bytes(surface.pixels,&before).unwrap();
+            let mut bgra=ddraw_surface_to_bgra(&io,&surface,None).unwrap();
+            assert_eq!(bgra,[0x33,0x22,0x11,255,0x66,0x55,0x44,255]);
+            bgra[4..8].copy_from_slice(&[0xdd,0xcc,0xbb,255]);
+            ddraw_bgra_to_surface(&mut io,&surface,&bgra,None).unwrap();
+            let mut expected=before.clone();
+            let at=if bpp==24 {3}else{4};
+            expected[at..at+3].copy_from_slice(&[0xbb,0xcc,0xdd]);
+            assert_eq!(io.read_bytes(surface.pixels,8).unwrap(),expected);
+        }
+        let mut fmt=ddraw_default_pixel_format(32);
+        fmt.red_mask=0x3ff0_0000;fmt.green_mask=0x000f_fc00;fmt.blue_mask=0x0000_03ff;fmt.alpha_mask=0xc000_0000;
+        let (_,surface)=ddraw_create_surface_object(&mut io,2,1,fmt,0,0,false).unwrap();
+        let before=[0x3ff0_0000u32,0x8000_03ffu32];
+        let bytes=before.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+        io.write_bytes(surface.pixels,&bytes).unwrap();
+        let mut bgra=ddraw_surface_to_bgra(&io,&surface,None).unwrap();
+        assert_eq!(bgra,[0,0,255,255,255,0,0,255]);
+        bgra[4..8].copy_from_slice(&[0,255,0,255]);
+        ddraw_bgra_to_surface(&mut io,&surface,&bgra,None).unwrap();
+        assert_eq!(io.read_u32(surface.pixels).unwrap(),before[0]); // unchanged native alpha
+        assert_eq!(io.read_u32(surface.pixels+4).unwrap(),0xc00f_fc00);
+        fmt.blue_mask=fmt.red_mask;
+        assert!(ddraw_wide_rgb_masks(fmt,32).is_err());
+        fmt.blue_mask=0x8000_0001;
+        assert!(ddraw_wide_rgb_masks(fmt,32).is_err());
     }
 
     #[test]
