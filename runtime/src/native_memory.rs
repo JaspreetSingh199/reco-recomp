@@ -4438,3 +4438,70 @@ fn native_memory_copy_rows_preserves_padding_and_preflights_entire_span(){
      h[20] = 1;
      assert!(hud_image_metadata(&h,9,0x3000).is_err());
  }
+
+
+ // The adapter must use the same guest allocator as the retail image destructor.
+ // Header publication must be atomic on failure; no guest pointer may refer to host Vec storage.
+ #[allow(dead_code)]
+ trait HudGuestImageIo {
+     fn read_pixels(&mut self, address: u32, len: usize) -> Result<Vec<u8>, String>;
+     fn allocate_pixels(&mut self, len: usize) -> Result<u32, String>;
+     fn write_pixels(&mut self, address: u32, pixels: &[u8]) -> Result<(), String>;
+     fn publish_header(&mut self, address: u32, header: &[u8; 56]) -> Result<(), String>;
+     fn free_pixels(&mut self, address: u32);
+ }
+
+ #[allow(dead_code)]
+ fn replace_hud_image(io: &mut impl HudGuestImageIo, image: u32, header: &[u8; 56], target: u16) -> Result<bool, String> {
+     let old = u32::from_le_bytes(header[16..20].try_into().unwrap());
+     let (_, width, height, bpp) = hud_image_metadata(header, target, old)?;
+     if width == usize::from(target) { return Ok(false); }
+     let pixels = io.read_pixels(old, width * height * bpp)?;
+     let resized = resize_hud_rows(&pixels, width, height, usize::from(target), bpp)?;
+     let new = io.allocate_pixels(resized.len())?;
+     if new == 0 || new == old { return Err("invalid replacement allocation".into()); }
+     let result = (|| {
+         let (next, _, _, _) = hud_image_metadata(header, target, new)?;
+         io.write_pixels(new, &resized)?;
+         io.publish_header(image, &next)
+     })();
+     if let Err(error) = result {
+         io.free_pixels(new);
+         return Err(error);
+     }
+     io.free_pixels(old);
+     Ok(true)
+ }
+
+ #[test]
+ fn hud_replacement_publishes_before_free_and_rolls_back_failed_write() {
+     #[derive(Default)]
+     struct Mock { events: Vec<&'static str>, freed: Vec<u32>, fail: bool }
+     impl HudGuestImageIo for Mock {
+         fn read_pixels(&mut self, _: u32, len: usize) -> Result<Vec<u8>, String> { Ok(vec![7; len]) }
+         fn allocate_pixels(&mut self, len: usize) -> Result<u32, String> { assert_eq!(len, 8); self.events.push("alloc"); Ok(0x3000) }
+         fn write_pixels(&mut self, _: u32, p: &[u8]) -> Result<(), String> {
+             assert_eq!(p, &[7;8]); self.events.push("write");
+             if self.fail { Err("write failure".into()) } else { Ok(()) }
+         }
+         fn publish_header(&mut self, _: u32, h: &[u8;56]) -> Result<(), String> {
+             assert_eq!(&h[16..20], &0x3000u32.to_le_bytes()); self.events.push("publish"); Ok(())
+         }
+         fn free_pixels(&mut self, a: u32) { self.events.push("free"); self.freed.push(a); }
+     }
+     let mut h = [0u8;56];
+     h[0..4].copy_from_slice(&4u32.to_le_bytes());
+     h[4..6].copy_from_slice(&2u16.to_le_bytes());
+     h[6..8].copy_from_slice(&2u16.to_le_bytes());
+     h[9]=0x20;
+     h[16..20].copy_from_slice(&0x1000u32.to_le_bytes());
+     h[52..56].copy_from_slice(&2u32.to_le_bytes());
+     let mut ok=Mock::default();
+     assert!(replace_hud_image(&mut ok,0x2000,&h,4).unwrap());
+     assert_eq!(ok.events,vec!["alloc","write","publish","free"]);
+     assert_eq!(ok.freed,vec![0x1000]);
+     let mut bad=Mock{fail:true,..Mock::default()};
+     assert!(replace_hud_image(&mut bad,0x2000,&h,4).is_err());
+     assert_eq!(bad.events,vec!["alloc","write","free"]);
+     assert_eq!(bad.freed,vec![0x3000]);
+ }
