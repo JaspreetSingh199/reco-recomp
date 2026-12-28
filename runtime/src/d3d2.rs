@@ -13,6 +13,8 @@ const D3DPT_TRIANGLESTRIP: u32 = 5;
 const D3DPT_TRIANGLEFAN: u32 = 6;
 const TL_VERTEX_SIZE: usize = 32;
 const MAX_VERTICES: u32 = 65_535;
+// Internal shader selector, never a guest-visible D3DTEXTUREBLEND value.
+const MODULATE_TEXTURE_ALPHA: i32 = 9;
 
 #[derive(Debug, PartialEq)]
 pub struct TlVertex {
@@ -373,10 +375,16 @@ impl DevicePrototype {
             bytes += size as usize * 4;
             if bytes > MAX_SCENE_BYTES - self.scene_bytes { return Err("scene byte limit".into()); }
             let keyed = self.state.color_key != 0 && desc.src_color_key.is_some();
-            if keyed && (self.state.min_filter != 0x2600 || self.state.mag_filter != 0x2600) {
-                return Err("filtered color-key textures unsupported".into());
-            }
+            // RGB color keys are encoded into alpha before sampling. The GPU
+            // can filter that coverage along with the color, then discard zero
+            // coverage, rather than reject the entire primitive.
             draw_state.color_key = i32::from(keyed);
+            // Legacy MODULATE selects texture alpha for genuine alpha formats
+            // and diffuse alpha for RGB formats. Keep the guest state at 2;
+            // only the immutable draw's shader selector changes.
+            if draw_state.texture_blend == 2 && desc.pixel_format.alpha_mask != 0 {
+                draw_state.texture_blend = MODULATE_TEXTURE_ALPHA;
+            }
             let snapshot=self.texture_cache.snapshot(io, crt, surface, keyed)?;
             // Bounded diagnostic for atlas-like textures and explicit keyed draws.
             // Do not dump the retail texture bytes or alter render state.
@@ -389,9 +397,9 @@ impl DevicePrototype {
                         b[2]=b[2].max(v.uv[0]); b[3]=b[3].max(v.uv[1]); b
                     });
                     let zero=snapshot.rgba.chunks_exact(4).filter(|p|p[3]==0).count();
-                    eprintln!("HUD_D3D surface={surface:#x} size={}x{} pitch={} format={:?} key={:?} keyed={keyed} zero_alpha={zero} uv={bounds:?} alpha_test={} alpha_ref={} alpha_func={} min={} mag={} blend={}",
+                    eprintln!("HUD_D3D surface={surface:#x} size={}x{} pitch={} format={:?} key={:?} keyed={keyed} zero_alpha={zero} uv={bounds:?} alpha_test={} alpha_ref={} alpha_func={} min={} mag={} blend={} shader_blend={}",
                         desc.width,desc.height,desc.pitch,desc.pixel_format,desc.src_color_key,
-                        draw_state.alpha_test,draw_state.alpha_ref,draw_state.alpha_func,draw_state.min_filter,draw_state.mag_filter,draw_state.texture_blend);
+                        draw_state.alpha_test,draw_state.alpha_ref,draw_state.alpha_func,draw_state.min_filter,draw_state.mag_filter,self.state.texture_blend,draw_state.texture_blend);
                 }
             }
             Some(snapshot)
@@ -2245,6 +2253,53 @@ mod tests {
     }
 
     #[test]
+    fn hud_texture_state_preserves_modulate_alpha_and_filtered_rgb_keys() {
+        let io = Memory(RefCell::new(vec![0, 0, 0x00, 0x4f, 0, 0, 0, 0xf8, 0, 0]));
+        let mut crt = CrtState::default();
+        let rgb = DdrawSurface {
+            width: 2, height: 1, pitch: 4, bpp: 16, pixels: 6,
+            pixel_format: DdrawPixelFormat { flags: 0x40, bit_count: 16, red_mask: 0xf800,
+                green_mask: 0x07e0, blue_mask: 0x001f, alpha_mask: 0 },
+            caps: 0, caps2: 0, locked: false, lost: false, attached: vec![], palette: 0,
+            src_color_key: Some(0), dest_color_key: None, is_primary: false, dc_count: 0,
+        };
+        let mut argb = rgb.clone();
+        argb.pixels = 2;
+        argb.width = 1;
+        argb.pitch = 2;
+        argb.src_color_key = None;
+        argb.pixel_format = DdrawPixelFormat { flags: 0x41, bit_count: 16, red_mask: 0x0f00,
+            green_mask: 0x00f0, blue_mask: 0x000f, alpha_mask: 0xf000 };
+        crt.ddraw.surfaces.insert(1, argb);
+        crt.ddraw.surfaces.insert(2, rgb);
+        let mut device = DevicePrototype::default();
+        let alpha = device.register_texture(&crt, 1).unwrap();
+        let opaque = device.register_texture(&crt, 2).unwrap();
+        device.set_render_state(21, 2).unwrap();
+        device.set_render_state(17, 2).unwrap();
+        device.set_render_state(18, 2).unwrap();
+        device.set_render_state(41, 1).unwrap();
+        let triangle = || TriangleDraw { topology: TriangleTopology::List, indices: None,
+            vertices: [(0.0,0.0),(1.0,0.0),(0.0,1.0)].into_iter().map(|(x,y)| TlVertex {
+                position: [x,y,0.5], rhw:1.0, diffuse:0xffffffff, specular:0, uv:[0.5,0.5]
+            }).collect() };
+        device.begin_scene().unwrap();
+        device.set_render_state(1, alpha).unwrap();
+        device.submit(&io, &crt, triangle()).unwrap();
+        assert_eq!(device.get_render_state(21).unwrap(), 2);
+        device.set_render_state(1, opaque).unwrap();
+        device.submit(&io, &crt, triangle()).unwrap();
+        let scene = device.end_scene().unwrap();
+        assert_eq!(scene[0].state.texture_blend, MODULATE_TEXTURE_ALPHA);
+        assert_eq!(scene[0].texture.as_ref().unwrap().rgba[3], 68);
+        assert_eq!(scene[1].state.texture_blend, 2);
+        assert_eq!(scene[1].state.color_key, 1);
+        assert_eq!(scene[1].state.min_filter, 0x2601);
+        assert_eq!(scene[1].state.mag_filter, 0x2601);
+        assert_eq!(scene[1].texture.as_ref().unwrap().rgba, [255,0,0,255,0,0,0,0]);
+    }
+
+    #[test]
     fn large_packed_atlas_reuses_exact_snapshot_without_decoding_again() {
         let mut io=Memory(RefCell::new(vec![0;2+512*128*2]));
         let mut crt=CrtState::default();
@@ -2848,6 +2903,42 @@ mod gpu_test {
         assert_eq!(&pixels[center..center+4], &[0,0,255,255]);
         let (pixels,_) = render_states(&mut target, &[(&red,None,RenderState::opaque(true)),(&blue,None,RenderState::opaque(true))]).unwrap();
         assert_eq!(&pixels[center..center+4], &[255,0,0,255]);
+    }
+
+    #[test]
+    fn hud_texture_modulate_alpha_and_filtered_key_reach_gpu() {
+        use super::TlVertex;
+        let triangle = |uv| TriangleDraw { topology: TriangleTopology::List, indices: None,
+            vertices: [(8.0,8.0),(56.0,8.0),(32.0,56.0)].into_iter().map(|(x,y)| TlVertex {
+                position:[x,y,0.5], rhw:1.0, diffuse:0xffff_ffff, specular:0, uv
+            }).collect() };
+        let texture = Texture { id:0, width:1, height:1, rgba:&[255,0,0,64] };
+        let draw = triangle([0.5,0.5]);
+        let mut target = Target::new(64,64).unwrap();
+        let center = (32*64+32)*4;
+        let state = RenderState { texture_blend:super::MODULATE_TEXTURE_ALPHA,
+            alpha_test:1, alpha_ref:128, alpha_func:5, ..RenderState::opaque(false) };
+        let (pixels,_) = render_states(&mut target,&[(&draw,Some(&texture),state)]).unwrap();
+        assert_eq!(&pixels[center..center+4], &[0,0,0,255]);
+        let diffuse_alpha = RenderState { texture_blend:2, ..state };
+        let (pixels,_) = render_states(&mut target,&[(&draw,Some(&texture),diffuse_alpha)]).unwrap();
+        assert_eq!(&pixels[center..center+4], &[255,0,0,255]);
+        let no_test = RenderState { alpha_test:0, ..state };
+        let (pixels,_) = render_states(&mut target,&[(&draw,Some(&texture),no_test)]).unwrap();
+        assert_eq!(&pixels[center..center+4], &[255,0,0,64]);
+
+        // RGB color key expanded before bilinear sampling. A fully keyed
+        // texel is discarded; a mixed footprint retains fractional alpha.
+        let keyed = Texture { id:0, width:2, height:1, rgba:&[0,255,0,0,255,0,0,255] };
+        let key_state = RenderState { color_key:1, min_filter:0x2601, mag_filter:0x2601,
+            ..RenderState::opaque(false) };
+        let masked = triangle([0.25,0.5]);
+        let (pixels,_) = render_states(&mut target,&[(&masked,Some(&keyed),key_state)]).unwrap();
+        assert_eq!(&pixels[center..center+4], &[0,0,0,255]);
+        let (pixels,_) = render_states(&mut target,&[(&draw,Some(&keyed),key_state)]).unwrap();
+        assert!((126..=129).contains(&pixels[center]));
+        assert!((126..=129).contains(&pixels[center+1]));
+        assert!((126..=129).contains(&pixels[center+3]));
     }
 
     #[test]
