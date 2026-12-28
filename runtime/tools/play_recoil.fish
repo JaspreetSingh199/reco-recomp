@@ -304,6 +304,10 @@ end
 if set -q RECOIL_HUD_TRACE
     set -a renderer_env RECOIL_HUD_TRACE=1
 end
+if set -q RECOIL_COMPOSITION_TRACE; and test "$RECOIL_COMPOSITION_TRACE" != 0
+    set -a renderer_env RECOIL_COMPOSITION_TRACE=1
+    echo "COMPOSITION trace enabled (sampled primary-copy generations)" >>"$logfile"
+end
 if set -q RECOIL_DINPUT_TRACE
     set -a renderer_env RECOIL_DINPUT_TRACE=1
 end

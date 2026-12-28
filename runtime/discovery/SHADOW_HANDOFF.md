@@ -3049,3 +3049,20 @@ First hot-path batch pushed as `dfe12545e4a062ac32997001daf8ddd80d73dd90`. Add r
 ### Native flip and geometry submission follow-up
 
 SIMD batch pushed as `801805d8eb8c6763ce7a05cdbe87e1d289c8a476`. For same-size, paired-clipped, unkeyed non-overlapping DirectDraw copies, use a shared checked row-copy operation. Native preflights both complete spans and copies tight surfaces once, pitched surfaces row-by-row without per-row allocation or registry lookups. Reject invalid/overlapping native spans; other adapters retain the old checked per-row copies, and keyed, stretched and overlapping blits retain their existing snapshot/resampling paths. Successful flip/copy counters and pacing unchanged. D3D2 vertex/index reads now use checked views before constructing owned immutable submission data; fixed ABI reads maintain owned results. Added `native_memory_copy_rows_preserves_padding_and_preflights_entire_span`, with existing clipping, source-key, overlap and geometry regressions retained. No compiler or gameplay run; compare flip/submit and provider costs locally. No CI, no Codex, no other branch or asset changes.
+
+
+## 2026-12-28: sampled HUD composition diagnostics (native x86)
+
+Starting HEAD `6d1122b1fe3131e033d50567715e2a1593f5552d`. User reports 166.545 FPS uncapped after the optimization batches (previous 114.965 FPS baseline); performance work is parked. Software HUD is correct, hardware HUD background/panels missing; source color key is present (including explicit zero), and sprite-offset experiment did not resolve it. Prior composition grep was empty: the launcher forwarded RECOIL_COMPOSITION_TRACE only with RECOIL_CAPTURE_DIR. The independent flag now works with software and hardware, and the launcher writes an enable marker.
+
+Diagnostic-only instrumentation: successful BeginScene, EndScene before GPU render, quantized top-down RGB565 GPU readback, guest after writeback, screen-sized DirectDraw color fills/Blt/BltFast before/after with source and rectangles/flags/key/caller, and Flip source/destination before/after. COMPOSITION lines carry primary-copy generation, surface handle, size, pitch, bpp, top quarter/middle half/bottom quarter and selected-rect signatures as FNV-1a packed-byte hash (hex)/nonzero pixel count (decimal), excluding padding. The GPU selected rectangle should match guest after writeback; outside-viewport bands may differ legitimately. Blit rectangles are individually clamped for observation, not a claim of exact paired clipping/resampling or that nonzero pixels equal HUD coverage. Sampling is generations modulo 120 = 0 or 1; per-thread per-generation cap of 128 blit/fill and 32 scene/flip operations prevents startup floods. Tracing off by default; no extra GPU sync, changes to rendering semantics, conversion, readback, interpreter fallback, ownership checks or retail assets. Trace mode adds CPU reads/hashing and is not for benchmarks. Software has no D3D scene/readback markers.
+
+Added synthetic `composition_signature_ignores_padding_and_counts_pixels` and `composition_readback_quantization_matches_top_down_guest_words`. No local compilation/testing (user runs tests). Validate from branch in Fish:
+```fish
+git pull --ff-only origin work/native-x86
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test composition_ -- --test-threads=1
+env RECOIL_COMPOSITION_TRACE=1 fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60
+set log (/usr/bin/ls -t "$HOME/.local/state/recoil-runtime/logs/"play-* | head -n 1)
+rg 'COMPOSITION' "$log" | tail -n 160
+```
+Reach Mission 1 gameplay, keep HUD visible at least a few seconds, exit, then capture. Repeat software (omit --hardware) with a separate log if useful. Compare BLT_AFTER against BEGINSCENE/ENDSCENE_BEFORE on the same handle, GPU selected vs ENDSCENE_AFTER_WRITEBACK, then FLIP_SOURCE vs FLIP_AFTER for same-sized full copies. This identifies a stage of loss, not a confirmed cause or a HUD fix. Never upload retail pixel captures. No Codex, no CI, no main or reference-branch changes; user-provided lawful installation required.

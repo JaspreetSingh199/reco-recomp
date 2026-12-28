@@ -3793,6 +3793,119 @@ fn ddraw_clamp_rect(rect: (i32, i32, i32, i32), surface: &DdrawSurface) -> (i32,
     )
 }
 
+
+/* Optional, read-only composition diagnostics. A primary-copy generation
+ * groups the scene, overlay blits and flip; sample two generations per 120.
+ * Cap operations per generation even if the guest never reaches a flip. */
+pub(crate) fn composition_trace_sample(generation: u64, boundary: bool) -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ENABLED.get_or_init(|| std::env::var_os("RECOIL_COMPOSITION_TRACE")
+        .is_some_and(|value| value != "0")) || generation % 120 >= 2 {
+        return false;
+    }
+    thread_local! {
+        static BUDGET: std::cell::Cell<(u64, u32, u32)> = const { std::cell::Cell::new((u64::MAX, 0, 0)) };
+    }
+    BUDGET.with(|budget| {
+        let (last, blits, boundaries) = budget.get();
+        let (blits, boundaries) = if last == generation { (blits, boundaries) } else { (0, 0) };
+        if boundary {
+            if boundaries >= 32 { return false; }
+            budget.set((generation, blits, boundaries + 1));
+        } else {
+            if blits >= 128 { return false; }
+            budget.set((generation, blits + 1, boundaries));
+        }
+        true
+    })
+}
+
+pub(crate) type CompositionRect = (i32, i32, i32, i32);
+
+/// FNV-1a over packed pixel bytes, excluding pitch padding. Nonzero counts
+/// pixels, not bytes. Coordinates are top-down, including GPU readback.
+fn composition_signature(bytes: &[u8], pitch: usize, width: u32, height: u32,
+    bpp: u32, rect: CompositionRect) -> Option<(u32, usize)> {
+    let pixel = ddraw_bpp_bytes(bpp).ok()? as usize;
+    let (x0, y0, x1, y1) = rect;
+    if x0 < 0 || y0 < 0 || x1 <= x0 || y1 <= y0
+        || x1 as u32 > width || y1 as u32 > height
+        || pitch < (width as usize).checked_mul(pixel)? {
+        return None;
+    }
+    let mut hash = 2166136261u32;
+    let mut nonzero = 0;
+    for y in y0 as usize..y1 as usize {
+        let row = y.checked_mul(pitch)?;
+        let start = row.checked_add((x0 as usize).checked_mul(pixel)?)?;
+        let end = row.checked_add((x1 as usize).checked_mul(pixel)?)?;
+        for p in bytes.get(start..end)?.chunks_exact(pixel) {
+            if p.iter().any(|&b| b != 0) { nonzero += 1; }
+            for &b in p { hash = (hash ^ u32::from(b)).wrapping_mul(16777619); }
+        }
+    }
+    Some((hash, nonzero))
+}
+
+pub(crate) fn composition_trace_pixels(stage: &str, generation: u64, handle: u32,
+    bytes: &[u8], pitch: usize, width: u32, height: u32, bpp: u32,
+    region: Option<CompositionRect>) {
+    let w = width as i32;
+    let h = height as i32;
+    let band = (h / 4).max(1);
+    let sig = |rect| composition_signature(bytes, pitch, width, height, bpp, rect);
+    let fmt = |signature: Option<(u32, usize)>| match signature {
+        Some((hash, count)) => format!("{hash:08x}/{count}"),
+        None => "unavailable".to_string(),
+    };
+    let top = fmt(sig((0, 0, w, band)));
+    let middle = fmt(sig((0, band, w, h - band)));
+    let bottom = fmt(sig((0, h - band, w, h)));
+    let selected = fmt(region.and_then(sig));
+    eprintln!("COMPOSITION stage={stage} gen={generation} surface={handle:#010x} size={width}x{height} bpp={bpp} pitch={pitch} top={top} middle={middle} bottom={bottom} rect={region:?} selected={selected}");
+}
+
+pub(crate) fn composition_trace_surface(io: &dyn GuestIo, stage: &str, generation: u64,
+    handle: u32, surface: &DdrawSurface, region: Option<CompositionRect>) {
+    let result = (|| {
+        if surface.lost || surface.pixels == 0 || surface.width == 0
+            || surface.height == 0 || surface.width > 4096 || surface.height > 4096 {
+            return None;
+        }
+        let pitch = surface.pitch as usize;
+        let row = (surface.width as usize).checked_mul(ddraw_bpp_bytes(surface.bpp).ok()? as usize)?;
+        if pitch < row { return None; }
+        let span = pitch.checked_mul(surface.height as usize - 1)?.checked_add(row)?;
+        if span > 128 * 1024 * 1024 { return None; }
+        io.read_bytes_view(surface.pixels, span).ok()
+    })();
+    if let Some(bytes) = result {
+        composition_trace_pixels(stage, generation, handle, &bytes, surface.pitch as usize,
+            surface.width, surface.height, surface.bpp, region);
+    } else {
+        eprintln!("COMPOSITION stage={stage} gen={generation} surface={handle:#010x} unavailable");
+    }
+}
+
+fn composition_trace_screen(surface: &DdrawSurface) -> bool {
+    surface.caps & DDSCAPS_ZBUFFER == 0 && surface.width >= 320 && surface.height >= 200
+}
+
+#[test]
+fn composition_signature_ignores_padding_and_counts_pixels() {
+    let pitched = [0, 0, 1, 2, 99, 99, 3, 0, 0, 0, 88, 88];
+    let tight = [0, 0, 1, 2, 3, 0, 0, 0];
+    let rect = (0, 0, 2, 2);
+    let signature = composition_signature(&pitched, 6, 2, 2, 16, rect).unwrap();
+    assert_eq!(signature.1, 2);
+    assert_eq!(Some(signature), composition_signature(&tight, 4, 2, 2, 16, rect));
+    assert_ne!(Some(signature), composition_signature(&pitched, 6, 2, 2, 16, (0, 0, 1, 2)));
+    assert_eq!(composition_signature(&pitched, 6, 2, 2, 16, (1, 0, 2, 2)).unwrap().1, 1);
+    assert!(composition_signature(&pitched[..9], 6, 2, 2, 16, rect).is_none());
+    assert!(composition_signature(&pitched, 3, 2, 2, 16, rect).is_none());
+    assert!(composition_signature(&pitched, 6, 2, 2, 16, (-1, 0, 2, 2)).is_none());
+}
+
 fn ddraw_copy_rect(
     io: &mut dyn GuestIo,
     dest: &DdrawSurface,
@@ -11643,7 +11756,16 @@ impl GuestCallRegistry {
                             let color = io
                                 .read_u32(fx_pointer + 48)
                                 .map_err(DispatchError::GuestIo)?;
+                            let gen = crt.ddraw.primary_copies;
+                            let trace = composition_trace_screen(&dest) && composition_trace_sample(gen, false);
+                            if trace {
+                                eprintln!("COMPOSITION stage=COLORFILL gen={gen} color={color:#x} caller={:#010x}", frame.return_address);
+                                composition_trace_surface(io, "COLORFILL_BEFORE", gen, base, &dest, Some(dest_rect));
+                            }
                             ddraw_fill_rect(io, &dest, dest_rect, color)?;
+                            if trace {
+                                composition_trace_surface(io, "COLORFILL_AFTER", gen, base, &dest, Some(dest_rect));
+                            }
                             return Ok(ProviderReturn::U32(DD_OK));
                         }
                         if src_handle == 0 {
@@ -11673,12 +11795,19 @@ impl GuestCallRegistry {
                         {
                             eprintln!("HUD_BLT return={:#x} src={src_handle:#x} src_pixels={:#x} src_pitch={} dest={base:#x} dest_pixels={:#x} dest_pitch={} flags={flags:#x} key={source_key:x?} src_rect={src_rect:?} dest_rect={dest_rect:?}", frame.return_address, src.pixels, src.pitch, dest.pixels, dest.pitch);
                         }
-                        if base == crt.ddraw.primary && std::env::var_os("RECOIL_COMPOSITION_TRACE").is_some() {
-                            eprintln!("PRIMARY_COPY method=Blt src={src_handle:#010x} dst={base:#010x} src_rect={src_rect:?} dst_rect={dest_rect:?} caller={:#010x}",frame.return_address);
+                        let gen = crt.ddraw.primary_copies;
+                        let trace = composition_trace_screen(&dest) && composition_trace_sample(gen, false);
+                        if trace {
+                            eprintln!("COMPOSITION stage=BLT gen={gen} src={src_handle:#010x} dst={base:#010x} flags={flags:#x} key={source_key:x?} caller={:#010x}", frame.return_address);
+                            composition_trace_surface(io, "BLT_SOURCE", gen, src_handle, &src, Some(src_rect));
+                            composition_trace_surface(io, "BLT_BEFORE", gen, base, &dest, Some(dest_rect));
                         }
                         ddraw_copy_rect(io, &dest,
                             raw_dest.unwrap_or((0,0,dest.width as i32,dest.height as i32)),
                             &src,raw_src.unwrap_or((0,0,src.width as i32,src.height as i32)),source_key)?;
+                        if trace {
+                            composition_trace_surface(io, "BLT_AFTER", gen, base, &dest, Some(dest_rect));
+                        }
                         if base == crt.ddraw.primary && base != src_handle {
                             crt.ddraw.primary_copies = crt.ddraw.primary_copies.wrapping_add(1);
                         }
@@ -11726,10 +11855,17 @@ impl GuestCallRegistry {
                             let Some(key)=src.src_color_key else {return Ok(ProviderReturn::U32(DDERR_NOCOLORKEY));};
                             Some(key)
                         } else {None};
-                        if base == crt.ddraw.primary && std::env::var_os("RECOIL_COMPOSITION_TRACE").is_some() {
-                            eprintln!("PRIMARY_COPY method=BltFast src={src_handle:#010x} dst={base:#010x} src_rect={src_rect:?} dst_rect={dest_rect:?} caller={:#010x}",frame.return_address);
+                        let gen = crt.ddraw.primary_copies;
+                        let trace = composition_trace_screen(&dest) && composition_trace_sample(gen, false);
+                        if trace {
+                            eprintln!("COMPOSITION stage=BLTFAST gen={gen} src={src_handle:#010x} dst={base:#010x} flags={flags:#x} key={source_key:x?} caller={:#010x}", frame.return_address);
+                            composition_trace_surface(io, "BLTFAST_SOURCE", gen, src_handle, &src, Some(clipped_src));
+                            composition_trace_surface(io, "BLTFAST_BEFORE", gen, base, &dest, Some(clipped));
                         }
                         ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect, source_key)?;
+                        if trace {
+                            composition_trace_surface(io, "BLTFAST_AFTER", gen, base, &dest, Some(clipped));
+                        }
                         if base == crt.ddraw.primary && base != src_handle {
                             crt.ddraw.primary_copies = crt.ddraw.primary_copies.wrapping_add(1);
                         }
@@ -11759,8 +11895,12 @@ impl GuestCallRegistry {
                         };
                         let dest_rect = (0, 0, dest.width as i32, dest.height as i32);
                         let src_rect = (0, 0, source.width as i32, source.height as i32);
-                        if base == crt.ddraw.primary && std::env::var_os("RECOIL_COMPOSITION_TRACE").is_some() {
-                            eprintln!("PRIMARY_COPY method=Flip src={source_handle:#010x} dst={base:#010x} src_rect={src_rect:?} dst_rect={dest_rect:?} caller={:#010x}",frame.return_address);
+                        let gen = crt.ddraw.primary_copies;
+                        let trace = composition_trace_sample(gen, true);
+                        if trace {
+                            eprintln!("COMPOSITION stage=FLIP gen={gen} src={source_handle:#010x} dst={base:#010x} caller={:#010x}", frame.return_address);
+                            composition_trace_surface(io, "FLIP_SOURCE", gen, source_handle, &source, Some(src_rect));
+                            composition_trace_surface(io, "FLIP_BEFORE", gen, base, &dest, Some(dest_rect));
                         }
                         #[cfg(feature = "d3d2-gpu-test")]
                         crate::hw_profile::begin_flip();
@@ -11770,6 +11910,9 @@ impl GuestCallRegistry {
                         }
                         #[cfg(feature = "d3d2-gpu-test")]
                         crate::hw_profile::finish_flip(base == crt.ddraw.primary);
+                        if trace {
+                            composition_trace_surface(io, "FLIP_AFTER", gen, base, &dest, Some(dest_rect));
+                        }
                         Ok(ProviderReturn::U32(DD_OK))
                     }
                     12 => {

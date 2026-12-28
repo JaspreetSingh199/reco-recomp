@@ -1174,6 +1174,18 @@ impl GuestAdapter {
                 self.registry.invoke_device_input(io,crt,slot,&logical)?;
                 #[cfg(feature = "d3d2-gpu-test")]
                 crate::hw_profile::end(crate::hw_profile::Phase::Submit, submit_started);
+                if slot == 10 {
+                    let gen = crt.ddraw.primary_copies;
+                    if crate::dispatch::composition_trace_sample(gen, true) {
+                        if let Ok(target) = self.registry.target(id) {
+                            if let Some(surface) = crt.ddraw.surfaces.get(&target) {
+                                let rect = self.registry.scene_transfer_rect(crt, id).ok()
+                                    .map(|r| (r.x as i32, r.y as i32, (r.x + r.width) as i32, (r.y + r.height) as i32));
+                                crate::dispatch::composition_trace_surface(io, "BEGINSCENE", gen, target, surface, rect);
+                            }
+                        }
+                    }
+                }
                 Ok(0)
             }
             _ => Ok(0x80004001),
@@ -1751,6 +1763,16 @@ fn rgba_to_rgb565_simd_matches_scalar_with_tails_and_padding() {
     }
     merge_rgb565_region(&mut actual,pitch,width,height,&rgba,rect).unwrap();
     assert_eq!(actual,expected);
+}
+
+#[test]
+fn composition_readback_quantization_matches_top_down_guest_words() {
+    // glReadPixels is bottom-up. Alpha is not part of guest RGB565.
+    let rgba = [0, 0, 255, 255, 0, 0, 0, 255, 255, 0, 0, 0, 0, 255, 0, 128];
+    let mut packed = [0u8; 8];
+    merge_rgb565_region(&mut packed, 4, 2, 2, &rgba,
+        TransferRect { x: 0, y: 0, width: 2, height: 2 }).unwrap();
+    assert_eq!(packed, [0x00, 0xf8, 0xe0, 0x07, 0x1f, 0x00, 0x00, 0x00]);
 }
 
 /// Merge a region of a full-size readback into pitched RGB565 storage.
@@ -2553,6 +2575,13 @@ mod gpu_test {
         if dst.lost || dst.locked || dst.dc_count != 0 { return Err("render target unavailable".into()); }
         let (width,height) = (dst.width,dst.height);
         rect.validate(width,height)?;
+        let gen = crt.ddraw.primary_copies;
+        let trace = crate::dispatch::composition_trace_sample(gen, true);
+        let region = (rect.x as i32, rect.y as i32, (rect.x + rect.width) as i32, (rect.y + rect.height) as i32);
+        if trace {
+            eprintln!("COMPOSITION stage=ENDSCENE gen={gen} target={destination:#010x} primary={:#010x} draws={} clear={clear_color:#x} clip={region:?}", crt.ddraw.primary, scene.len());
+            crate::dispatch::composition_trace_surface(io, "ENDSCENE_BEFORE", gen, destination, dst, Some(region));
+        }
         // Screen-space TL vertices retain full-target coordinates. The
         // selected viewport restricts rasterization and destination transfer.
         use crate::hw_profile::{self, Phase};
@@ -2585,6 +2614,20 @@ mod gpu_test {
         let mode = std::env::var("RECOIL_D3D2_DIAGNOSTIC").unwrap_or_default();
         hw_profile::end(Phase::Transfer, transfer_started);
         let (pixels,_) = render_queued(target,scene)?;
+        if trace {
+            // Quantize into the same top-down RGB565 representation as the
+            // guest destination, so selected-region signatures compare exactly.
+            // This is a diagnostic-only buffer; normal writeback stays unchanged.
+            if width <= 4096 && height <= 4096 {
+                let mut packed = vec![0; width as usize * height as usize * 2];
+                let full = super::TransferRect { x:0, y:0, width, height };
+                match super::merge_rgb565_region(&mut packed, width as usize * 2, width, height, &pixels, full) {
+                    Ok(()) => crate::dispatch::composition_trace_pixels("GPU_READBACK_RGB565", gen, destination,
+                        &packed, width as usize * 2, width, height, 16, Some(region)),
+                    Err(e) => eprintln!("COMPOSITION stage=GPU_READBACK_RGB565 gen={gen} unavailable={e}"),
+                }
+            }
+        }
         if std::env::var_os("RECOIL_PRESENT_TRACE").is_some() {
             let mut lo = [f32::INFINITY;3]; let mut hi = [f32::NEG_INFINITY;3];
             for v in scene.iter().flat_map(|s| s.draw.vertices.iter()) { for i in 0..3 { lo[i]=lo[i].min(v.position[i]); hi[i]=hi[i].max(v.position[i]); } }
@@ -2596,6 +2639,9 @@ mod gpu_test {
         super::write_rgb565_region(io,crt,destination,width,height,&pixels,rect)?;
         hw_profile::end(Phase::Transfer, transfer_started);
         hw_profile::scene();
+        if trace {
+            crate::dispatch::composition_trace_surface(io, "ENDSCENE_AFTER_WRITEBACK", gen, destination, dst, Some(region));
+        }
         // Optional local evidence: capture one GPU frame every 60 scenes.
         // Never publish these retail-derived pixels to the repository.
         if let Some(dir) = std::env::var_os("RECOIL_CAPTURE_DIR") {
