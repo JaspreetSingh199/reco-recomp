@@ -2671,7 +2671,33 @@ mod gpu_test {
         }
         let mode = std::env::var("RECOIL_D3D2_DIAGNOSTIC").unwrap_or_default();
         hw_profile::end(Phase::Transfer, transfer_started);
-        let (pixels,_) = render_queued(target,scene)?;
+        let (pixels,_) = if mode == "preserve" {
+            // Seed the GPU with the current guest color surface. Depth is
+            // still cleared independently; the seed never writes depth.
+            let (_, _, rgba) = super::surface_rgba_texture(io, crt, destination)?;
+            let seed_texture = Texture { id: 0, width, height, rgba: &rgba };
+            let vertex = |x, y, u, v| super::TlVertex {
+                position: [x,y,0.0], rhw: 1.0, diffuse: 0xffffffff,
+                specular: 0, uv: [u,v],
+            };
+            let seed = super::TriangleDraw {
+                topology: super::TriangleTopology::Strip,
+                vertices: vec![vertex(0.0,0.0,0.0,0.0), vertex(width as f32,0.0,1.0,0.0),
+                    vertex(0.0,height as f32,0.0,1.0), vertex(width as f32,height as f32,1.0,1.0)],
+                indices: None,
+            };
+            let textures: Vec<_> = scene.iter().map(|s| s.texture.as_ref().map(|t| Texture {
+                id:t.id, width:t.width, height:t.height, rgba:&t.rgba
+            })).collect();
+            let mut draws = Vec::with_capacity(scene.len()+1);
+            draws.push((&seed, Some(&seed_texture), RenderState {
+                depth_write:0, texture_blend:1, ..RenderState::opaque(false)
+            }));
+            draws.extend(scene.iter().zip(textures.iter()).map(|(s,t)| (&s.draw,t.as_ref(),s.state)));
+            render_states(target,&draws)?
+        } else {
+            render_queued(target,scene)?
+        };
         if trace {
             // Quantize into the same top-down RGB565 representation as the
             // guest destination, so selected-region signatures compare exactly.
