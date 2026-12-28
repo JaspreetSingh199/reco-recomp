@@ -2967,3 +2967,6 @@ Retail tmpfile calls CreateFileA with CREATE_NEW and access 0xc0010000. Stale t1
 
 ### Native load startup timing
 Commit `0e03e218`: defer load preflight for retail empty-stack sentinel 0xffffffff and null serializer, retaining existing timeout and invalid-index guard. User GDB idle menu confirmed top=1, active=1, pending=0, stack [0x4f3e70,0x4edc58], serializer non-null. Local compile and direct load validation pending. Preserve retail serialization and gameplay.
+
+### Native load presentation
+User confirmed save enumeration and `FRONTEND save loaded and campaign queued; waiting for retail game frame`, with audio playing but overlay remaining. Commit `f07c88d5` decouples overlay dismissal from saved path lifetime and cooperative thread identity, accepts gameplay state anywhere on bounded manager stack, retains nonuniform primary frame and existing timeout. Retail loader unchanged. Local compile and restored gameplay validation pending.
