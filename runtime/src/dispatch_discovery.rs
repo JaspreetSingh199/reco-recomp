@@ -2792,6 +2792,7 @@ const DDSD_PITCH: u32 = 0x0000_0008;
 const DDSD_BACKBUFFERCOUNT: u32 = 0x0000_0020;
 const DDSD_LPSURFACE: u32 = 0x0000_0800;
 const DDSD_PIXELFORMAT: u32 = 0x0000_1000;
+const DDSD_CKDESTBLT: u32 = 0x0000_4000;
 const DDSD_CKSRCBLT: u32 = 0x0001_0000;
 
 const DDSCAPS_BACKBUFFER: u32 = 0x0000_0004;
@@ -2808,6 +2809,7 @@ const DDCKEY_SRCOVERLAY: u32 = 0x0000_0010;
 
 const DDBLT_ASYNC: u32 = 0x0000_0200;
 const DDBLT_COLORFILL: u32 = 0x0000_0400;
+const DDBLT_KEYDEST: u32 = 0x0000_2000;
 const DDBLT_KEYSRC: u32 = 0x0000_8000;
 const DDERR_NOCOLORKEY: u32 = 0x8876_00d7;
 const DDBLT_WAIT: u32 = 0x0100_0000;
@@ -3935,6 +3937,7 @@ fn ddraw_copy_rect(
     src: &DdrawSurface,
     src_rect: (i32, i32, i32, i32),
     source_key: Option<u32>,
+    dest_key: Option<u32>,
 ) -> Result<(), DispatchError> {
     if dest.bpp != src.bpp {
         return Err(DispatchError::GuestIo(format!(
@@ -3969,6 +3972,7 @@ fn ddraw_copy_rect(
     #[cfg(feature = "d3d2-gpu-test")]
     let copy_started = crate::hw_profile::start();
     let key=source_key.map(u32::to_le_bytes);
+    let dest_key=dest_key.map(u32::to_le_bytes);
     let map=|p:i32,d0:i32,s0:i32,ds:i64,ss:i64| -> i64 {
         i64::from(s0)+(((i128::from(p)-i128::from(d0))*i128::from(ss))/i128::from(ds)) as i64
     };
@@ -3991,7 +3995,7 @@ fn ddraw_copy_rect(
         if left<right && top<bottom {
             let row_bytes=(right-left) as usize*pixel;
             let x=(left-i64::from(dest_rect.0)+i64::from(src_rect.0)) as i32;
-            if key.is_none() && !overlap {
+            if key.is_none() && dest_key.is_none() && !overlap {
                 let sy=(top-i64::from(dest_rect.1)+i64::from(src_rect.1)) as i32;
                 io.copy_rows(address(src,x,sy)?,address(dest,left as i32,top as i32)?,
                     src.pitch as usize,dest.pitch as usize,row_bytes,(bottom-top) as usize)
@@ -4004,10 +4008,11 @@ fn ddraw_copy_rect(
                     bytes[start..start+row_bytes].to_vec()
                 } else {io.read_bytes(address(src,x,sy)?,row_bytes).map_err(DispatchError::GuestIo)?};
                 let out=address(dest,left as i32,y as i32)?;
-                if let Some(key)=key {
+                if key.is_some() || dest_key.is_some() {
                     let before=io.read_bytes(out,row_bytes).map_err(DispatchError::GuestIo)?;
                     for (p,old) in row.chunks_exact_mut(pixel).zip(before.chunks_exact(pixel)) {
-                        if p==&key[..pixel] {p.copy_from_slice(old);}
+                        if key.is_some_and(|k| &*p==&k[..pixel])
+                            || dest_key.is_some_and(|k| old!=&k[..pixel]) {p.copy_from_slice(old);}
                     }
                 }
                 io.write_bytes(out,&row).map_err(DispatchError::GuestIo)?;
@@ -4038,7 +4043,7 @@ fn ddraw_copy_rect(
                 if sx<i64::from(sx0) || sx>=i64::from(sx1) {continue;}
                 let at=(sx-i64::from(sx0)) as usize*pixel;
                 let sample=&source[at..at+pixel];
-                if key.is_some_and(|k|sample==&k[..pixel]) {continue;}
+                if key.is_some_and(|k|sample==&k[..pixel]) || dest_key.is_some_and(|k| &*p!=&k[..pixel]) {continue;}
                 p.copy_from_slice(sample);
             }
             io.write_bytes(out,&row).map_err(DispatchError::GuestIo)?;
@@ -9982,6 +9987,9 @@ impl GuestCallRegistry {
                         } else {
                             None
                         };
+                        let dest_key=if flags&DDSD_CKDESTBLT!=0 {
+                            Some(ddraw_read_single_color_key(io,description+48)?)
+                        } else {None};
                         let is_primary = caps & DDSCAPS_PRIMARYSURFACE != 0;
                         if is_primary && crt.ddraw.primary != 0 {
                             return Ok(ProviderReturn::U32(DDERR_PRIMARYSURFACEALREADYEXISTS));
@@ -10000,6 +10008,7 @@ impl GuestCallRegistry {
                             is_primary,
                         )?;
                         surface.src_color_key = source_key;
+                        surface.dest_color_key = dest_key;
                         if is_primary && back_buffer_count > 0 {
                             let back_caps = DDSCAPS_BACKBUFFER | DDSCAPS_FLIP | DDSCAPS_COMPLEX;
                             for _ in 0..back_buffer_count {
@@ -11767,7 +11776,7 @@ impl GuestCallRegistry {
                             | DDBLT_ASYNC
                             | DDBLT_COLORFILL
                             | DDBLT_DEPTHFILL
-                            | DDBLT_KEYSRC;
+                            | DDBLT_KEYSRC | DDBLT_KEYDEST;
                         if flags & !allowed_flags != 0 {
                             return Err(DispatchError::GuestIo(format!(
                                 "unimplemented DDBLT flags {flags:#010x}"
@@ -11782,7 +11791,7 @@ impl GuestCallRegistry {
                             return Ok(ProviderReturn::U32(DD_OK));
                         }
                         if flags & DDBLT_DEPTHFILL != 0 {
-                            if fx_pointer == 0 || src_handle != 0 || flags & (DDBLT_COLORFILL | DDBLT_KEYSRC) != 0 || dest.caps & DDSCAPS_ZBUFFER == 0 {
+                            if fx_pointer == 0 || src_handle != 0 || flags & (DDBLT_COLORFILL | DDBLT_KEYSRC | DDBLT_KEYDEST) != 0 || dest.caps & DDSCAPS_ZBUFFER == 0 {
                                 return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
                             }
                             let size=io.read_u32(fx_pointer).map_err(DispatchError::GuestIo)?;
@@ -11792,7 +11801,7 @@ impl GuestCallRegistry {
                             return Ok(ProviderReturn::U32(DD_OK));
                         }
                         if flags & DDBLT_COLORFILL != 0 {
-                            if fx_pointer == 0 || flags & DDBLT_KEYSRC != 0 {
+                            if fx_pointer == 0 || flags & (DDBLT_KEYSRC | DDBLT_KEYDEST) != 0 {
                                 return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
                             }
                             let fx_size =
@@ -11837,6 +11846,10 @@ impl GuestCallRegistry {
                         } else {
                             None
                         };
+                        let dest_key=if flags&DDBLT_KEYDEST!=0 {
+                            let Some(key)=dest.dest_color_key else {return Ok(ProviderReturn::U32(DDERR_NOCOLORKEY));};
+                            Some(key)
+                        } else {None};
                         if std::env::var_os("RECOIL_HUD_TRACE").is_some()
                             && (frame.return_address == 0x004a_6b0d || src.width <= 256 && src.height <= 64 || source_key.is_some() || (src.width >= 320 && src.height <= 160))
                         {
@@ -11902,7 +11915,7 @@ impl GuestCallRegistry {
                         }
                         ddraw_copy_rect(io, &dest,
                             raw_dest.unwrap_or((0,0,dest.width as i32,dest.height as i32)),
-                            &src,raw_src.unwrap_or((0,0,src.width as i32,src.height as i32)),source_key)?;
+                            &src,raw_src.unwrap_or((0,0,src.width as i32,src.height as i32)),source_key,dest_key)?;
                         if trace {
                             composition_trace_surface(io, "BLT_AFTER", gen, base, &dest, Some(dest_rect));
                         }
@@ -11921,10 +11934,7 @@ impl GuestCallRegistry {
                         let Some(dest) = crt.ddraw.surfaces.get(&base).cloned() else {
                             return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
                         };
-                        if flags & DDBLTFAST_DESTCOLORKEY != 0 {
-                            return Err(DispatchError::GuestIo("BltFast destination keys unsupported".into()));
-                        }
-                        if flags & !(DDBLTFAST_WAIT | DDBLTFAST_DONOTWAIT | DDBLTFAST_SRCCOLORKEY) != 0 {
+                        if flags & !(DDBLTFAST_WAIT | DDBLTFAST_DONOTWAIT | DDBLTFAST_SRCCOLORKEY | DDBLTFAST_DESTCOLORKEY) != 0 {
                             return Err(DispatchError::GuestIo(format!(
                                 "unimplemented BltFast flags {flags:#010x}"
                             )));
@@ -11961,6 +11971,10 @@ impl GuestCallRegistry {
                             let Some(key)=src.src_color_key else {return Ok(ProviderReturn::U32(DDERR_NOCOLORKEY));};
                             Some(key)
                         } else {None};
+                        let dest_key=if flags&DDBLTFAST_DESTCOLORKEY!=0 {
+                            let Some(key)=dest.dest_color_key else {return Ok(ProviderReturn::U32(DDERR_NOCOLORKEY));};
+                            Some(key)
+                        } else {None};
                         if std::env::var_os("RECOIL_HUD_TRACE").is_some()
                             && (frame.return_address == 0x004a_6b0d || source_key.is_some() || src.height <= 160)
                         {
@@ -11973,7 +11987,7 @@ impl GuestCallRegistry {
                             composition_trace_surface(io, "BLTFAST_SOURCE", gen, src_handle, &src, Some(clipped_src));
                             composition_trace_surface(io, "BLTFAST_BEFORE", gen, base, &dest, Some(clipped));
                         }
-                        ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect, source_key)?;
+                        ddraw_copy_rect(io, &dest, dest_rect, &src, src_rect, source_key,dest_key)?;
                         if trace {
                             composition_trace_surface(io, "BLTFAST_AFTER", gen, base, &dest, Some(clipped));
                         }
@@ -12015,7 +12029,7 @@ impl GuestCallRegistry {
                         }
                         #[cfg(feature = "d3d2-gpu-test")]
                         crate::hw_profile::begin_flip();
-                        ddraw_copy_rect(io, &dest, dest_rect, &source, src_rect, None)?;
+                        ddraw_copy_rect(io, &dest, dest_rect, &source, src_rect, None,None)?;
                         if base == crt.ddraw.primary && base != source_handle {
                             crt.ddraw.primary_copies = crt.ddraw.primary_copies.wrapping_add(1);
                         }
@@ -12223,7 +12237,9 @@ impl GuestCallRegistry {
                             io,
                             description,
                             size,
-                            DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PITCH | DDSD_PIXELFORMAT,
+                            DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PITCH | DDSD_PIXELFORMAT
+                                | if surface.src_color_key.is_some() {DDSD_CKSRCBLT} else {0}
+                                | if surface.dest_color_key.is_some() {DDSD_CKDESTBLT} else {0},
                             surface.height,
                             surface.width,
                             surface.pitch,
@@ -12232,6 +12248,12 @@ impl GuestCallRegistry {
                             surface.caps,
                             surface.caps2,
                         )?;
+                        for (offset,key) in [(48,surface.dest_color_key),(64,surface.src_color_key)] {
+                            if let Some(key)=key {
+                                io.write_u32(description+offset,key).map_err(DispatchError::GuestIo)?;
+                                io.write_u32(description+offset+4,key).map_err(DispatchError::GuestIo)?;
+                            }
+                        }
                         Ok(ProviderReturn::U32(DD_OK))
                     }
                     24 => match crt.ddraw.surfaces.get(&base) {
@@ -20947,10 +20969,52 @@ mod injected_command_tests {
         let (_,dst)=ddraw_create_surface_object(&mut io,5,1,fmt,0,0,false).unwrap();
         io.write_bytes(src.pixels,&[1,0,2,0,3,0,0xee,0xee]).unwrap();
         io.write_bytes(dst.pixels,&[9,0,9,0,9,0,9,0,9,0,0xaa,0xaa]).unwrap();
-        ddraw_copy_rect(&mut io,&dst,(-1,0,2,1),&src,(0,0,3,1),Some(2)).unwrap();
+        ddraw_copy_rect(&mut io,&dst,(-1,0,2,1),&src,(0,0,3,1),Some(2),None).unwrap();
         assert_eq!(io.read_bytes(dst.pixels,12).unwrap(),[9,0,3,0,9,0,9,0,9,0,0xaa,0xaa]);
-        ddraw_copy_rect(&mut io,&dst,(0,0,4,1),&src,(0,0,2,1),Some(2)).unwrap();
+        ddraw_copy_rect(&mut io,&dst,(0,0,4,1),&src,(0,0,2,1),Some(2),None).unwrap();
         assert_eq!(io.read_bytes(dst.pixels,12).unwrap(),[1,0,1,0,9,0,9,0,9,0,0xaa,0xaa]);
+    }
+
+    #[test]
+    fn directdraw_destination_keyed_blits_preserve_occluding_pixels() {
+        let mut registry=GuestCallRegistry::new();
+        register_bootstrap_ddraw(&mut registry).unwrap();
+        let mut io=DdrawTestIo::new(0x2000);
+        let mut crt=CrtState::default();
+        let fmt=ddraw_default_pixel_format(16);
+        let (src_handle,mut src)=ddraw_create_surface_object(&mut io,3,1,fmt,0,0,false).unwrap();
+        let (dst_handle,dst)=ddraw_create_surface_object(&mut io,3,1,fmt,0,0,false).unwrap();
+        let src_pixels=src.pixels;
+        let dst_pixels=dst.pixels;
+        src.src_color_key=Some(2);
+        let before=[9,0,9,0,8,0,0xaa,0xaa];
+        io.write_bytes(src_pixels,&[1,0,2,0,3,0,0xbb,0xbb]).unwrap();
+        io.write_bytes(dst_pixels,&before).unwrap();
+        crt.ddraw.surfaces.insert(src_handle,src);
+        crt.ddraw.surfaces.insert(dst_handle,dst);
+        let blt=ImportIdentity::new("DDRAW.dll",ImportSymbol::Name("__com_IDirectDrawSurface_5".into()));
+        let fast=ImportIdentity::new("DDRAW.dll",ImportSymbol::Name("__com_IDirectDrawSurface_7".into()));
+        for (identity,args) in [
+            (blt,vec![dst_handle,0,src_handle,0,DDBLT_KEYSRC|DDBLT_KEYDEST,0]),
+            (fast,vec![dst_handle,0,0,src_handle,0,DDBLTFAST_SRCCOLORKEY|DDBLTFAST_DESTCOLORKEY]),
+        ] {
+            let target=registry.target_address(&identity).unwrap();
+            let frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:args};
+            crt.ddraw.surfaces.get_mut(&dst_handle).unwrap().dest_color_key=None;
+            io.write_bytes(dst_pixels,&before).unwrap();
+            assert_eq!(registry.invoke_with_io(&identity,target,&frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(DDERR_NOCOLORKEY));
+            assert_eq!(io.read_bytes(dst_pixels,8).unwrap(),before);
+            crt.ddraw.surfaces.get_mut(&dst_handle).unwrap().dest_color_key=Some(9);
+            assert_eq!(registry.invoke_with_io(&identity,target,&frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(DD_OK));
+            assert_eq!(io.read_bytes(dst_pixels,8).unwrap(),[1,0,9,0,8,0,0xaa,0xaa]);
+        }
+        let src=&crt.ddraw.surfaces[&src_handle];
+        let dst=&crt.ddraw.surfaces[&dst_handle];
+        // Clipping preserves the original stretch mapping: the first
+        // destination pixel samples opaque source, the next two sample key 2.
+        io.write_bytes(dst_pixels,&[9,0,8,0,9,0,0xaa,0xaa]).unwrap();
+        ddraw_copy_rect(&mut io,dst,(-1,0,5,1),src,(0,0,3,1),Some(2),Some(9)).unwrap();
+        assert_eq!(io.read_bytes(dst_pixels,8).unwrap(),[1,0,8,0,9,0,0xaa,0xaa]);
     }
 
     #[test]
@@ -20958,7 +21022,7 @@ mod injected_command_tests {
         let mut io=DdrawTestIo::new(0x2000);
         let (_,s)=ddraw_create_surface_object(&mut io,1,3,ddraw_default_pixel_format(16),0,0,false).unwrap();
         io.write_bytes(s.pixels,&[1,0,0,0,2,0,0,0,3,0,0,0]).unwrap();
-        ddraw_copy_rect(&mut io,&s,(0,1,1,3),&s,(0,0,1,2),None).unwrap();
+        ddraw_copy_rect(&mut io,&s,(0,1,1,3),&s,(0,0,1,2),None,None).unwrap();
         assert_eq!(io.read_bytes(s.pixels,12).unwrap(),[1,0,0,0,1,0,0,0,2,0,0,0]);
     }
 
@@ -21020,9 +21084,11 @@ mod injected_command_tests {
         io.write_u32(desc, 108).unwrap();
         io.write_u32(
             desc + 4,
-            DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_CKSRCBLT,
+            DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_CKSRCBLT | DDSD_CKDESTBLT,
         )
         .unwrap();
+        io.write_u32(desc+48,0xf800).unwrap();
+        io.write_u32(desc+52,0xf800).unwrap();
         io.write_u32(desc + 8, 1).unwrap();
         io.write_u32(desc + 12, 2).unwrap();
         io.write_u32(desc + 104, DDSCAPS_SYSTEMMEMORY).unwrap();
@@ -21048,7 +21114,19 @@ mod injected_command_tests {
         let keyed_source = io.read_u32(0x200).unwrap();
         let keyed = &crt.ddraw.surfaces[&keyed_source];
         assert_eq!(keyed.src_color_key, Some(0));
+        assert_eq!(keyed.dest_color_key, Some(0xf800));
         io.write_bytes(keyed.pixels, &[0, 0, 0xe0, 7]).unwrap();
+        let get_desc=ImportIdentity::new("DDRAW.dll",ImportSymbol::Name("__com_IDirectDrawSurface_22".into()));
+        let output=0x300;
+        io.write_u32(output,108).unwrap();
+        assert_eq!(registry.invoke_with_io(&get_desc,registry.target_address(&get_desc).unwrap(),
+            &GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:vec![keyed_source,output]},
+            &mut crt,&mut io).unwrap(),ProviderReturn::U32(DD_OK));
+        assert_eq!(io.read_u32(output+4).unwrap()&(DDSD_CKDESTBLT|DDSD_CKSRCBLT),DDSD_CKDESTBLT|DDSD_CKSRCBLT);
+        assert_eq!(io.read_u32(output+48).unwrap(),0xf800);
+        assert_eq!(io.read_u32(output+52).unwrap(),0xf800);
+        assert_eq!(io.read_u32(output+64).unwrap(),0);
+        assert_eq!(io.read_u32(output+68).unwrap(),0);
         let mut frame = frame;
         frame.arguments[2] = keyed_source;
         assert_eq!(
