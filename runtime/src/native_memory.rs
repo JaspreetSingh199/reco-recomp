@@ -803,6 +803,7 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::UserSetWindowPos
             | crate::dispatch::InternalProvider::UserGetTopWindow
             | crate::dispatch::InternalProvider::UserGetDlgItem
+            | crate::dispatch::InternalProvider::UserWsprintfA
             | crate::dispatch::InternalProvider::UserGetDlgCtrlID
             | crate::dispatch::InternalProvider::UserGetWindow
             | crate::dispatch::InternalProvider::OleCoInitialize
