@@ -401,6 +401,7 @@ const NATIVE_GAME_APIS:&[(&str,&str,usize)]=&[
     ("advapi32.dll","RegQueryValueExA",6),
     ("advapi32.dll","RegSetValueExA",6),
     ("kernel32.dll","SetCurrentDirectoryA",1),
+    ("kernel32.dll","GetExitCodeThread",2),
 ];
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
@@ -425,7 +426,16 @@ enum NativeBoundaryResult {
     Window(crate::dispatch::WindowCreation),
     Exit(u32),
     Exception{record:[u32;20],context:Vec<u8>,chain:Vec<(u32,u32)>},
+    RunThread(u32),
 }
+
+#[cfg(all(target_os="linux",target_arch="x86"))]
+#[derive(Clone,Copy)]
+enum NativeThreadState{Suspended,Ready,Running,Finished(u32)}
+
+#[cfg(all(target_os="linux",target_arch="x86"))]
+#[derive(Clone,Copy)]
+struct NativeThread{entry:u32,parameter:u32,stack_size:u32,state:NativeThreadState}
 
 #[cfg(all(target_os="linux",target_arch="x86"))]
 pub(crate) struct NativeDispatch {
@@ -446,6 +456,9 @@ pub(crate) struct NativeDispatch {
     events:BTreeMap<u32,(bool,bool)>,
     guest_cwd:Vec<u8>,
     seh_search_active:bool,
+    cooperative_threads:bool,
+    threads:BTreeMap<u32,NativeThread>,
+    next_thread_id:u32,
     #[cfg(feature="interactive")]
     window:Option<crate::live::Window>,
     #[cfg(feature="interactive")]
@@ -456,7 +469,7 @@ impl NativeDispatch {
     pub(crate) fn new(registry:crate::dispatch::GuestCallRegistry)->Self{
         Self{registry,crt:Default::default(),memory:Default::default(),bindings:BTreeMap::new(),active_teb:None,critical_sections:BTreeMap::new(),command_lines:[0;2],global_blocks:BTreeMap::new(),local_blocks:BTreeMap::new(),
             provider_modules:BTreeMap::new(),provider_exports:BTreeMap::new(),next_dynamic_id:0x4000_0000,
-            registry_keys:BTreeMap::new(),registry_handles:BTreeMap::new(),events:BTreeMap::new(),guest_cwd:b"C:\\".to_vec(),seh_search_active:false,
+            registry_keys:BTreeMap::new(),registry_handles:BTreeMap::new(),events:BTreeMap::new(),guest_cwd:b"C:\\".to_vec(),seh_search_active:false,cooperative_threads:std::env::var_os("RECOIL_NATIVE_COOPERATIVE_THREADS").is_some(),threads:BTreeMap::new(),next_thread_id:2,
             #[cfg(feature="interactive")] window:None,
             #[cfg(feature="interactive")] next_window_pump:std::time::Instant::now(),
         }
@@ -662,6 +675,9 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelGetTickCount
             | crate::dispatch::InternalProvider::KernelExitProcess
             | crate::dispatch::InternalProvider::KernelSleep
+            | crate::dispatch::InternalProvider::KernelCreateThread
+            | crate::dispatch::InternalProvider::KernelResumeThread
+            | crate::dispatch::InternalProvider::KernelExitThread
             | crate::dispatch::InternalProvider::KernelCreateFileA
             | crate::dispatch::InternalProvider::KernelReadFile
             | crate::dispatch::InternalProvider::KernelWriteFile
@@ -1128,6 +1144,15 @@ impl NativeDispatch {
                 if ms!=0{std::thread::sleep(std::time::Duration::from_millis(ms.into()));}
                 Ok(258)
             }
+            "GetExitCodeThread"=>{
+                let Some(thread)=self.crt.thread_handles.get(&args[0]).and_then(|id|self.threads.get(id))else{
+                    self.crt.last_error=6;return Ok(0);
+                };
+                if args[1]==0{self.crt.last_error=87;return Ok(0);}
+                let code=match thread.state{NativeThreadState::Finished(code)=>code,_=>259};
+                self.memory.write_u32(args[1],code)?;
+                Ok(1)
+            }
             "CompareFileTime"=>{
                 let a=u64::from_le_bytes(self.memory.read_bytes(args[0],8)?.try_into().unwrap());
                 let b=u64::from_le_bytes(self.memory.read_bytes(args[1],8)?.try_into().unwrap());
@@ -1179,6 +1204,18 @@ impl NativeDispatch {
         let outcome=if r.implementation==crate::dispatch::InternalProvider::NativeGuest || matches!(r.implementation,
             crate::dispatch::InternalProvider::AdvapiRegOpenKeyExA | crate::dispatch::InternalProvider::AdvapiRegCloseKey){
             let crate::compat::ImportSymbol::Name(name)=&identity.symbol else{return Err("native game API requires named import".into());};
+            if name=="WaitForSingleObject"{
+                if let Some(&id)=self.crt.thread_handles.get(&frame.arguments[0]){
+                    let thread=self.threads.get(&id).ok_or("native thread handle has no state")?;
+                    return match thread.state{
+                        NativeThreadState::Finished(_)=>Ok(NativeBoundaryResult::Value(0)),
+                        NativeThreadState::Ready if frame.arguments[1]!=0 && self.cooperative_threads
+                            && self.crt.thread_id==1 && frame.arguments[1]==u32::MAX=>Ok(NativeBoundaryResult::RunThread(id)),
+                        NativeThreadState::Ready|NativeThreadState::Suspended|NativeThreadState::Running if frame.arguments[1]==0=>Ok(NativeBoundaryResult::Value(258)),
+                        _=>Err("native thread wait requires supported cooperative infinite join".into()),
+                    };
+                }
+            }
             let value=if identity.module=="advapi32.dll"{self.native_registry(name,&frame.arguments)?}
                 else if name=="SetCurrentDirectoryA"{self.native_directory(name,&frame.arguments)?}
                 else{self.native_sync(name,&frame.arguments)?};
@@ -1475,6 +1512,29 @@ impl NativeDispatch {
             Ok(ProviderReturn::Thread(action))=>{
                 use crate::dispatch::ThreadAction;
                 match action{
+                    ThreadAction::Create{stack_size,entry,parameter,suspended,id_out}=>{
+                        if !self.cooperative_threads{return Err("native worker execution is opt-in (RECOIL_NATIVE_COOPERATIVE_THREADS)".into());}
+                        if !self.memory.is_executable(entry){return Err("native worker entry not executable".into());}
+                        let size=stack_size.max(1024*1024).checked_add(4095).ok_or("worker stack overflow")? & !4095;
+                        if size>16*1024*1024{return Err("native worker stack exceeds 16 MiB".into());}
+                        let id=self.next_thread_id;
+                        self.next_thread_id=id.checked_add(1).ok_or("native thread ID overflow")?;
+                        let handle=self.next_object_handle()?;
+                        if id_out!=0{self.memory.write_u32(id_out,id)?;}
+                        self.threads.insert(id,NativeThread{entry,parameter,stack_size:size,
+                            state:if suspended{NativeThreadState::Suspended}else{NativeThreadState::Ready}});
+                        self.crt.thread_handles.insert(handle,id);
+                        return Ok(NativeBoundaryResult::Value(handle));
+                    }
+                    ThreadAction::Resume(handle)=>{
+                        let Some(thread)=self.crt.thread_handles.get(&handle).and_then(|id|self.threads.get_mut(id))else{
+                            return Err("invalid native thread handle".into());
+                        };
+                        let was_suspended=matches!(thread.state,NativeThreadState::Suspended);
+                        if was_suspended{thread.state=NativeThreadState::Ready;}
+                        return Ok(NativeBoundaryResult::Value(u32::from(was_suspended)));
+                    }
+                    ThreadAction::Exit(_)=>return Err("native ExitThread needs nonlocal transfer; worker must return normally".into()),
                     ThreadAction::Sleep(ms)=>{
                         if ms==0{std::thread::yield_now();}
                         else if ms==u32::MAX{return Err("native infinite Sleep requires a host event source".into());}
@@ -1769,6 +1829,58 @@ mod bridge {
         for ptr in [record_ptr,context_ptr,dispatcher_ptr]{d.memory.free(ptr)?;}
         result
     }
+    // Opt-in, run-to-completion join on the same host thread, not parallel Win32
+    // scheduling. A finite guest worker has a separate stack and TEB, shared PEB
+    // and provider state; restore the main guest thread's TLS values on return.
+    unsafe fn run_worker(p:*mut NativeDispatch,id:u32)->Result<u32,String>{
+        let (stack,teb,entry,main_teb,main_id,main_tls)={
+            let d=unsafe{&mut *p};
+            let thread=*d.threads.get(&id).ok_or("unknown native worker")?;
+            if !matches!(thread.state,NativeThreadState::Ready) || d.crt.thread_id!=1{
+                return Err("nested or non-ready native worker".into());
+            }
+            let main_teb=d.active_teb.ok_or("native worker requires active main TEB")?;
+            let peb=d.memory.read_u32(main_teb+0x30)?;
+            let stack=d.memory.allocate(thread.stack_size)?;
+            let teb=super::teb::Teb::new(&mut d.memory,stack,thread.stack_size)?;
+            d.memory.write_u32(teb.base+0x30,peb)?;
+            d.memory.write_u32(teb.base+0x20,1)?;
+            d.memory.write_u32(teb.base+0x24,id)?;
+            let mut code=vec![0x68];
+            code.extend_from_slice(&thread.parameter.to_le_bytes());
+            code.push(0xb8);code.extend_from_slice(&thread.entry.to_le_bytes());
+            code.extend_from_slice(&[0xff,0xd0,0xc3]);
+            let entry=d.memory.map_thunks(&code)?;
+            let main_id=d.crt.thread_id;
+            let main_tls=d.crt.tls_slots.clone();
+            for slot in &mut d.crt.tls_slots{if slot.is_some(){*slot=Some(0);}}
+            d.active_teb=Some(teb.base);
+            d.crt.thread_id=id;
+            d.threads.get_mut(&id).unwrap().state=NativeThreadState::Running;
+            (stack+thread.stack_size,teb,entry,main_teb,main_id,main_tls)
+        };
+        let result:u32;
+        unsafe{std::arch::asm!(
+            "push fs","push ebx","mov ebx, esp","mov fs, cx","mov esp, edx","call eax",
+            "mov esp, ebx","pop ebx","pop fs",
+            inlateout("eax") entry=>result,inlateout("edx") stack=>_,
+            inlateout("ecx") teb.selector() as u32=>_,clobber_abi("C"),
+        );}
+        let d=unsafe{&mut *p};
+        d.active_teb=Some(main_teb);
+        d.crt.thread_id=main_id;
+        for (i,slot) in d.crt.tls_slots.iter_mut().enumerate(){
+            if slot.is_some(){*slot=Some(main_tls.get(i).copied().flatten().unwrap_or(0));}
+        }
+        d.crt.last_error=d.memory.read_u32(main_teb+0x34)?;
+        let size=d.threads[&id].stack_size;
+        d.threads.get_mut(&id).unwrap().state=NativeThreadState::Finished(result);
+        let base=teb.base;
+        drop(teb);
+        d.memory.free(base)?;
+        d.memory.free(stack-size)?;
+        Ok(result)
+    }
     extern "C" fn callback(id:u32,frame:u32,ecx:u32)->u32{callback_impl(id,frame,ecx,None)}
     extern "C" fn exception_callback(id:u32,frame:u32,ecx:u32,saved:u32)->u32{callback_impl(id,frame,ecx,Some(saved))}
     fn callback_impl(id:u32,frame:u32,ecx:u32,capture:Option<u32>)->u32{
@@ -1795,6 +1907,7 @@ mod bridge {
                 }
                 NativeBoundaryResult::Window(window)=>unsafe{finish_window(p,window)},
                 NativeBoundaryResult::Exception{record,context,chain}=>unsafe{search_exception(p,record,context,chain)},
+                NativeBoundaryResult::RunThread(id)=>unsafe{run_worker(p,id)}.map(|_|0),
                 NativeBoundaryResult::Exit(code)=>{
                     eprintln!("NATIVE_GAME_PROCESS_EXIT code={code}");
                     std::process::exit(code as i32);
@@ -3080,4 +3193,44 @@ fn native_memory_exception_integer_context_layout(){
     let code=emit_exception_thunk(1,2).unwrap();
     assert_eq!(&code[..2],&[0x9c,0x60]);
     assert_eq!(&code[code.len()-5..],&[0x61,0x9d,0xc2,0x10,0]);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_cooperative_worker_has_separate_teb_and_exit_code(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_kernel32(&mut registry).unwrap();
+    register_native_game_providers(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    d.cooperative_threads=true;
+    let worker=d.memory.map_thunks(&[0x64,0xa1,0x24,0,0,0,0xc2,4,0]).unwrap();
+    let f=d.memory.allocate(32).unwrap();
+    let out=d.memory.allocate(8).unwrap();
+    d.memory.write_u32(f,1).unwrap();
+    for (i,name) in ["CreateThread","ResumeThread","GetExitCodeThread"].into_iter().enumerate(){
+        d.bind(i as u32+1,ImportIdentity::new("kernel32.dll",ImportSymbol::Name(name.into())),1).unwrap();
+    }
+    let call=|d:&mut NativeDispatch,id:u32,args:&[u32]|{
+        for (i,&v) in args.iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,v).unwrap();}
+        d.invoke(id,f,0).unwrap()
+    };
+    let handle=call(&mut d,1,&[0,0,worker,0,4,out]);
+    let id=d.memory.read_u32(out).unwrap();
+    assert_eq!(call(&mut d,2,&[handle]),1);
+    assert_eq!(call(&mut d,3,&[handle,out+4]),1);
+    assert_eq!(d.memory.read_u32(out+4).unwrap(),259);
+    let wait=d.bind(4,ImportIdentity::new("kernel32.dll",ImportSymbol::Name("WaitForSingleObject".into())),bridge_address()).unwrap();
+    let wait=d.memory.map_thunks(&wait).unwrap();
+    let mut code=vec![0x6a,0xff,0x68];code.extend_from_slice(&handle.to_le_bytes());
+    code.push(0xb8);code.extend_from_slice(&wait.to_le_bytes());code.extend_from_slice(&[0xff,0xd0,0xc3]);
+    let entry=d.memory.map_thunks(&code).unwrap();
+    let stack=d.memory.allocate(1024*1024).unwrap();
+    let teb=teb::Teb::new(&mut d.memory,stack,1024*1024).unwrap();
+    teb.attach_peb(&mut d.memory,0x400000).unwrap();
+    assert_eq!(unsafe{bridge::run_with_teb(&mut d,entry,stack+1024*1024,&teb)}.unwrap(),0);
+    assert_eq!(call(&mut d,3,&[handle,out+4]),1);
+    assert_eq!(d.memory.read_u32(out+4).unwrap(),id);
+    assert_eq!(d.crt.thread_id,1);
 }
