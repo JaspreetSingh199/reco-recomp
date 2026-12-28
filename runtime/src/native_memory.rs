@@ -4354,3 +4354,36 @@ fn native_memory_copy_rows_preserves_padding_and_preflights_entire_span(){
     memory.copy_rows(src,dst,4,4,4,3).unwrap();
     assert_eq!(memory.read_bytes(dst,12).unwrap(),memory.read_bytes(src,12).unwrap());
 }
+
+
+ // Resize tightly packed HUD rows without changing their height or pixel format.
+ // The caller retains ownership of both the source and the returned host buffer.
+ #[allow(dead_code)]
+ fn resize_hud_rows(src: &[u8], width: usize, height: usize, target: usize, bpp: usize) -> Result<Vec<u8>, String> {
+     if width == 0 || height == 0 || target == 0 || !matches!(bpp, 1 | 2 | 4)
+         || width > 4096 || target > 4096 || height > 4096 {
+         return Err("invalid HUD image dimensions or format".into());
+     }
+     let input_len = width * height * bpp;
+     if src.len() != input_len { return Err("invalid HUD source length".into()); }
+     let mut out = vec![0; target * height * bpp];
+     for y in 0..height {
+         for x in 0..target {
+             let from = (y * width + x * width / target) * bpp;
+             let to = (y * target + x) * bpp;
+             out[to..to+bpp].copy_from_slice(&src[from..from+bpp]);
+         }
+     }
+     Ok(out)
+ }
+
+ #[test]
+ fn hud_resize_preserves_indexed_rows_and_direct_color_words() {
+     assert_eq!(resize_hud_rows(&[0, 7, 9, 2], 2, 2, 4, 1).unwrap(),
+         vec![0, 0, 7, 7, 9, 9, 2, 2]);
+     assert_eq!(resize_hud_rows(&[0x34, 0x12, 0, 0], 2, 1, 4, 2).unwrap(),
+         vec![0x34, 0x12, 0x34, 0x12, 0, 0, 0, 0]);
+     assert_eq!(resize_hud_rows(&[1, 2, 3], 3, 1, 3, 1).unwrap(), vec![1, 2, 3]);
+     assert!(resize_hud_rows(&[1], 2, 1, 4, 1).is_err());
+     assert!(resize_hud_rows(&[], 0, 1, 4, 1).is_err());
+ }
