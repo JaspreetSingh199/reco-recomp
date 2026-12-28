@@ -653,7 +653,7 @@ fn native_optional_module_discovery_uses_only_local_files(){
 // UI scale policy, independent of host window size and 3D projection.
 // Percentage is explicit; original video modes retain retail layout.
 #[allow(dead_code)]
-fn ui_scale_percent(width: u32, height: u32, requested: u32) -> Result<u32, String> {
+pub(crate) fn ui_scale_percent(width: u32, height: u32, requested: u32) -> Result<u32, String> {
     if !(100..=300).contains(&requested) {
         return Err("UI scale must be between 100 and 300 percent".into());
     }
@@ -688,7 +688,7 @@ fn ui_scale_policy_preserves_retail_and_caps_high_resolution() {
 // Scale both rectangle endpoints about an explicit layout anchor.
 // Signed coordinates are retained until the existing clipping stage.
 #[allow(dead_code)]
-fn ui_scale_axis(start: i32, end: i32, anchor: i32, percent: u32) -> Result<(i32, i32), String> {
+pub(crate) fn ui_scale_axis(start: i32, end: i32, anchor: i32, percent: u32) -> Result<(i32, i32), String> {
     if start > end || !(100..=300).contains(&percent) {
         return Err("invalid UI scale rectangle".into());
     }
