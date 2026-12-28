@@ -683,3 +683,32 @@ fn ui_scale_policy_preserves_retail_and_caps_high_resolution() {
     assert!(ui_scale_percent(1920,1080,99).is_err());
     assert!(ui_scale_percent(1920,1080,301).is_err());
 }
+
+
+// Scale both rectangle endpoints about an explicit layout anchor.
+// Signed coordinates are retained until the existing clipping stage.
+#[allow(dead_code)]
+fn ui_scale_axis(start: i32, end: i32, anchor: i32, percent: u32) -> Result<(i32, i32), String> {
+    if start > end || !(100..=300).contains(&percent) {
+        return Err("invalid UI scale rectangle".into());
+    }
+    let transform = |value: i32| -> Result<i32, String> {
+        let delta = (i64::from(value) - i64::from(anchor)) * i64::from(percent);
+        let rounded = if delta < 0 { (delta - 50) / 100 } else { (delta + 50) / 100 };
+        i32::try_from(i64::from(anchor) + rounded).map_err(|_| "UI coordinate overflow".into())
+    };
+    Ok((transform(start)?, transform(end)?))
+}
+
+#[test]
+fn ui_scale_axis_preserves_anchors_and_signed_clipping() {
+    assert_eq!(ui_scale_axis(10,110,0,200).unwrap(), (20,220));
+    assert_eq!(ui_scale_axis(1810,1910,1920,200).unwrap(), (1700,1900));
+    assert_eq!(ui_scale_axis(910,1010,960,200).unwrap(), (860,1060));
+    assert_eq!(ui_scale_axis(970,1070,1080,200).unwrap(), (860,1060));
+    assert_eq!(ui_scale_axis(-10,10,0,150).unwrap(), (-15,15));
+    assert_eq!(ui_scale_axis(-1,1,0,150).unwrap(), (-2,2));
+    assert_eq!(ui_scale_axis(17,29,960,100).unwrap(), (17,29));
+    assert!(ui_scale_axis(10,0,0,200).is_err());
+    assert!(ui_scale_axis(i32::MAX,i32::MAX,0,300).is_err());
+}
