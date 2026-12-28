@@ -3677,3 +3677,6 @@ Hardware optimization follow-up: TLS batching benchmark 9.011 FPS versus 9.475 p
 
 
 Performance checkpoint: a97617f measured 59.294 FPS at 60 cap and 80.584 FPS at 120 cap (12.41 ms). GPU texture cache already persists immutable snapshot IDs across frames. Next optimization caches linked shader uniform locations per EGL target and sampler parameters per cached texture, still applying all parameters on new uploads and changes, including uncached ID zero. Sampler uniform and active texture unit set once per scene. No cache identity, invalidation, draw order, or pixel semantics changes. Upload timing includes sampler setup, not just actual uploads. Local build, GPU regressions and benchmark pending; 120 FPS target not guaranteed.
+
+
+GPU cache follow-up: f0cd576 measured 81.478 FPS at 120 cap (12.27 ms). Replace 128 direct-mapped entries with 512 entries, eight-way set associative LRU and 64 MiB estimated RGBA payload budget per EGL target. Oversized or zero-ID textures remain transient; existing snapshot identity and sampler updates retained. HW_TEXTURE_CACHE reports interval hits/uploads/evictions and resident estimated bytes every 120 scenes when profiling; intervals need not align with warmup. Budget excludes driver overhead. Local build, visual/GPU regression and benchmark pending.

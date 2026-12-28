@@ -24,8 +24,10 @@ struct gpu_state { int depth, depth_write, depth_func, blend, src_blend, dst_ble
 struct gpu_draw { const struct gpu_vertex *vertices; size_t count; const uint16_t *indices; size_t index_count; int topology; const uint8_t *texture; int tex_width, tex_height; uint64_t texture_id; struct gpu_state state; };
 
 /* Cache upload objects belonging to immutable Rust texture snapshots. */
-#define TEXTURE_CACHE_SLOTS 128
-struct cached_texture { uint64_t id; GLuint name; int min_filter, mag_filter, address_u, address_v; };
+#define TEXTURE_CACHE_SLOTS 512
+#define TEXTURE_CACHE_WAYS 8
+#define TEXTURE_CACHE_BUDGET (64u * 1024u * 1024u)
+struct cached_texture { uint64_t id, used; size_t bytes; GLuint name; int min_filter, mag_filter, address_u, address_v; };
 
 
 struct gpu_target {
@@ -36,6 +38,8 @@ struct gpu_target {
     GLint u_size, u_color_key, u_texture_blend, u_alpha_test, u_alpha_func, u_alpha_ref, u_fog, u_fog_color, u_textured, u_tex;
     int width, height;
     struct cached_texture textures[TEXTURE_CACHE_SLOTS];
+    uint64_t clock, hits, uploads, evictions, scenes;
+    size_t texture_bytes;
 };
 /* SDL may leave a context current on the same host thread. Preserve its
  * binding across offscreen rendering, including when the client APIs differ. */
@@ -160,6 +164,23 @@ done:
     destroy_target(t);
     return NULL;
 }
+static void evict_texture(struct gpu_target *t, struct cached_texture *e) {
+    if (!e->name) return;
+    glDeleteTextures(1,&e->name);
+    t->texture_bytes -= e->bytes;
+    t->evictions++;
+    memset(e,0,sizeof(*e));
+}
+static struct cached_texture *texture_slot(struct gpu_target *t,uint64_t id) {
+    size_t base=(id % (TEXTURE_CACHE_SLOTS/TEXTURE_CACHE_WAYS))*TEXTURE_CACHE_WAYS;
+    struct cached_texture *victim=&t->textures[base];
+    for(size_t i=0;i<TEXTURE_CACHE_WAYS;i++){
+        struct cached_texture *e=&t->textures[base+i];
+        if(e->id==id && e->name)return e;
+        if(e->used<victim->used)victim=e;
+    }
+    return victim;
+}
 static uint64_t monotonic_ns(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -230,20 +251,43 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     glUniform1i(t->u_fog,s->fog);
     glUniform3f(t->u_fog_color,((s->fog_color>>16)&255)/255.0f,((s->fog_color>>8)&255)/255.0f,(s->fog_color&255)/255.0f);
     GLuint texture=0;
+    int transient_texture=0;
     glUniform1i(t->u_textured,draws[i].texture != NULL);
     if (draws[i].texture) {
         uint64_t upload_start = timings ? monotonic_ns() : 0;
         uint64_t id = draws[i].texture_id;
-        struct cached_texture *entry = &t->textures[id % TEXTURE_CACHE_SLOTS];
-        int upload = !id || entry->id != id;
+        int tw=draws[i].tex_width, th=draws[i].tex_height;
+        size_t bytes=0;
+        if(tw>0 && th>0 && (size_t)tw<=TEXTURE_CACHE_BUDGET/4/(size_t)th)
+            bytes=(size_t)tw*(size_t)th*4;
+        if(!bytes)id=0;
+        struct cached_texture *entry = id ? texture_slot(t,id) : NULL;
+        int upload = !entry || entry->id != id || !entry->name;
         if (upload) {
-            if (id && entry->name)
-                glDeleteTextures(1, &entry->name);
+            t->uploads++;
+            if(entry){
+                evict_texture(t,entry);
+                while(t->texture_bytes>TEXTURE_CACHE_BUDGET-bytes){
+                    struct cached_texture *old=NULL;
+                    for(size_t j=0;j<TEXTURE_CACHE_SLOTS;j++){
+                        struct cached_texture *e=&t->textures[j];
+                        if(e->name && (!old || e->used<old->used))old=e;
+                    }
+                    if(!old)break;
+                    evict_texture(t,old);
+                }
+            }
             glGenTextures(1, &texture);
-            if (id) *entry = (struct cached_texture){.id=id, .name=texture};
+            if (entry) {
+                *entry = (struct cached_texture){.id=id, .name=texture,.bytes=bytes};
+                t->texture_bytes+=bytes;
+            }
         } else {
+            t->hits++;
             texture = entry->name;
         }
+        if(entry)entry->used=++t->clock;
+        transient_texture=!entry;
         glBindTexture(GL_TEXTURE_2D, texture);
         if (upload || entry->min_filter != s->min_filter) {
             glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,s->min_filter);
@@ -277,7 +321,13 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     }
     if (indices) glDrawElements((GLenum)topology,(GLsizei)index_count,GL_UNSIGNED_SHORT,indices);
     else glDrawArrays((GLenum)topology,0,(GLsizei)count);
-    if (texture && !draws[i].texture_id) glDeleteTextures(1,&texture);
+    if (texture && transient_texture) glDeleteTextures(1,&texture);
+    }
+    if (++t->scenes % 120 == 0 && getenv("RECOIL_HW_PROFILE")) {
+        fprintf(stderr,"HW_TEXTURE_CACHE scenes=%llu hits=%llu uploads=%llu evictions=%llu bytes=%zu\n",
+            (unsigned long long)t->scenes,(unsigned long long)t->hits,
+            (unsigned long long)t->uploads,(unsigned long long)t->evictions,t->texture_bytes);
+        t->hits=t->uploads=t->evictions=0;
     }
     glDisable(GL_SCISSOR_TEST);
     uint64_t readback_start = timings ? monotonic_ns() : 0;
