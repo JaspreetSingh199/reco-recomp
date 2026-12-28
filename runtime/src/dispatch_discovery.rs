@@ -10760,6 +10760,35 @@ impl GuestCallRegistry {
                 let buffer_out = frame.arguments[4];
                 let buffer_size = frame.arguments[5] as usize;
                 let arguments = frame.arguments[6];
+                if flags & 0x1000 != 0 && source == 0 {
+                    let message = match message_id {
+                        2 => "The system cannot find the file specified.",
+                        5 => "Access is denied.",
+                        87 => "The parameter is incorrect.",
+                        126 => "The specified module could not be found.",
+                        127 => "The specified procedure could not be found.",
+                        _ => {
+                            crt.last_error = 317;
+                            return Ok(ProviderReturn::U32(0));
+                        }
+                    };
+                    let bytes = message.as_bytes();
+                    if buffer_out == 0 { return Ok(ProviderReturn::U32(0)); }
+                    let mut terminated = bytes.to_vec();
+                    terminated.push(0);
+                    if flags & 0x100 != 0 {
+                        let allocated = io.allocate((terminated.len().max(buffer_size)) as u32).map_err(DispatchError::GuestIo)?;
+                        io.write_bytes(allocated, &terminated).map_err(DispatchError::GuestIo)?;
+                        io.write_u32(buffer_out, allocated).map_err(DispatchError::GuestIo)?;
+                    } else {
+                        if buffer_size < terminated.len() {
+                            crt.last_error = 122;
+                            return Ok(ProviderReturn::U32(0));
+                        }
+                        io.write_bytes(buffer_out, &terminated).map_err(DispatchError::GuestIo)?;
+                    }
+                    return Ok(ProviderReturn::U32(bytes.len() as u32));
+                }
                 if flags & 0x800 == 0 || source == 0 {
                     return Err(DispatchError::GuestIo(format!(
                         "FormatMessageA flags {flags:#x} source {source:#x} unsupported"
