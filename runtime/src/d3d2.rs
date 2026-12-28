@@ -1685,6 +1685,65 @@ impl TransferRect {
         Ok(())
     }
 }
+fn rgba_rgb565_scalar(rgba:&[u8],output:&mut [u8]) {
+    for (pixel,word) in rgba.chunks_exact(4).zip(output.chunks_exact_mut(2)) {
+        let value=(u16::from(pixel[0]>>3)<<11)|(u16::from(pixel[1]>>2)<<5)|u16::from(pixel[2]>>3);
+        word.copy_from_slice(&value.to_le_bytes());
+    }
+}
+
+#[cfg(any(target_arch="x86",target_arch="x86_64"))]
+#[target_feature(enable="sse2")]
+unsafe fn rgba_rgb565_sse2(rgba:&[u8],output:&mut [u8]) {
+    #[cfg(target_arch="x86")]
+    use std::arch::x86::*;
+    #[cfg(target_arch="x86_64")]
+    use std::arch::x86_64::*;
+    debug_assert_eq!(rgba.len()/2,output.len());
+    let count=rgba.len()/32;
+    let rmask=_mm_set1_epi32(0xf800);
+    let gmask=_mm_set1_epi32(0x07e0);
+    let bmask=_mm_set1_epi32(0x001f);
+    let bias=_mm_set1_epi32(0x8000);
+    let sign=_mm_set1_epi16(i16::MIN);
+    for i in 0..count {
+        unsafe {
+            let a=_mm_loadu_si128(rgba.as_ptr().add(i*32).cast());
+            let b=_mm_loadu_si128(rgba.as_ptr().add(i*32+16).cast());
+            let ar=_mm_and_si128(_mm_slli_epi32::<8>(a),rmask);
+            let ag=_mm_and_si128(_mm_srli_epi32::<5>(a),gmask);
+            let ab=_mm_and_si128(_mm_srli_epi32::<19>(a),bmask);
+            let br=_mm_and_si128(_mm_slli_epi32::<8>(b),rmask);
+            let bg=_mm_and_si128(_mm_srli_epi32::<5>(b),gmask);
+            let bb=_mm_and_si128(_mm_srli_epi32::<19>(b),bmask);
+            // SSE2 has signed 32-to-16 packing only; bias to its signed range,
+            // pack without saturation, then undo the bias on the 16-bit words.
+            let av=_mm_sub_epi32(_mm_or_si128(ar,_mm_or_si128(ag,ab)),bias);
+            let bv=_mm_sub_epi32(_mm_or_si128(br,_mm_or_si128(bg,bb)),bias);
+            _mm_storeu_si128(output.as_mut_ptr().add(i*16).cast(),_mm_xor_si128(_mm_packs_epi32(av,bv),sign));
+        }
+    }
+    rgba_rgb565_scalar(&rgba[count*32..],&mut output[count*16..]);
+}
+
+#[test]
+fn rgba_to_rgb565_simd_matches_scalar_with_tails_and_padding() {
+    let width=19u32;
+    let height=17u32;
+    let pitch=width as usize*2+6;
+    let rgba:Vec<u8>=(0..width*height*4).map(|i|i.wrapping_mul(73).wrapping_add(i/7) as u8).collect();
+    let rect=TransferRect{x:1,y:2,width:17,height:13};
+    let mut actual=vec![0xa5;pitch*height as usize];
+    let mut expected=actual.clone();
+    for y in rect.y as usize..(rect.y+rect.height) as usize {
+        let src=((height as usize-1-y)*width as usize+rect.x as usize)*4;
+        let dst=y*pitch+rect.x as usize*2;
+        rgba_rgb565_scalar(&rgba[src..src+rect.width as usize*4],&mut expected[dst..dst+rect.width as usize*2]);
+    }
+    merge_rgb565_region(&mut actual,pitch,width,height,&rgba,rect).unwrap();
+    assert_eq!(actual,expected);
+}
+
 /// Merge a region of a full-size readback into pitched RGB565 storage.
 /// Pixels outside the rectangle and all row padding remain untouched.
 /// This is not coverage masking: black pixels inside the region are copied.
@@ -1698,16 +1757,19 @@ pub fn merge_rgb565_region(output:&mut [u8],pitch:usize,width:u32,height:u32,rgb
     }
     let x=rect.x as usize;
     let count=rect.width as usize;
+    #[cfg(any(target_arch="x86",target_arch="x86_64"))]
+    let simd=std::is_x86_feature_detected!("sse2");
     for y in rect.y as usize..(rect.y+rect.height) as usize {
         let src=((height as usize-1-y)*width as usize+x)*4;
         let dst=y*pitch+x*2;
-        // Slice each row once, allowing the optimized compiler to vectorize
-        // the exact same truncated RGB565 quantization without per-pixel bounds checks.
-        for (pixel,word) in rgba[src..src+count*4].chunks_exact(4)
-            .zip(output[dst..dst+count*2].chunks_exact_mut(2)) {
-            let value=(u16::from(pixel[0]>>3)<<11)|(u16::from(pixel[1]>>2)<<5)|u16::from(pixel[2]>>3);
-            word.copy_from_slice(&value.to_le_bytes());
+        let source=&rgba[src..src+count*4];
+        let destination=&mut output[dst..dst+count*2];
+        #[cfg(any(target_arch="x86",target_arch="x86_64"))]
+        if simd {
+            unsafe {rgba_rgb565_sse2(source,destination);}
+            continue;
         }
+        rgba_rgb565_scalar(source,destination);
     }
     Ok(())
 }

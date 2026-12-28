@@ -2936,17 +2936,84 @@ fn ddraw_pack_channel(value: u8, mask: u32) -> u32 {
     ((component as u32) << shift) & mask
 }
 
-fn rgb565_to_bgra(raw: &[u8], pitch: usize, width: usize, output: &mut [u8]) {
-    if width == 0 { return; }
-    for (source, row) in raw.chunks_exact(pitch).zip(output.chunks_exact_mut(width * 4)) {
-        for (packed, bgra) in source[..width * 2].chunks_exact(2).zip(row.chunks_exact_mut(4)) {
-            let word = u32::from(u16::from_le_bytes([packed[0], packed[1]]));
-            let blue = ((word & 31) * 255 + 15) / 31;
-            let green = (((word >> 5) & 63) * 255 + 31) / 63;
-            let red = ((word >> 11) * 255 + 15) / 31;
-            bgra.copy_from_slice(&[blue as u8, green as u8, red as u8, 255]);
+fn rgb565_bgra_scalar(source:&[u8],row:&mut [u8]) {
+    for (packed,bgra) in source.chunks_exact(2).zip(row.chunks_exact_mut(4)) {
+        let word=u32::from(u16::from_le_bytes([packed[0],packed[1]]));
+        let blue=((word&31)*255+15)/31;
+        let green=(((word>>5)&63)*255+31)/63;
+        let red=((word>>11)*255+15)/31;
+        bgra.copy_from_slice(&[blue as u8,green as u8,red as u8,255]);
+    }
+}
+
+#[cfg(any(target_arch="x86",target_arch="x86_64"))]
+#[target_feature(enable="sse2")]
+unsafe fn rgb565_bgra_sse2(source:&[u8],row:&mut [u8]) {
+    #[cfg(target_arch="x86")]
+    use std::arch::x86::*;
+    #[cfg(target_arch="x86_64")]
+    use std::arch::x86_64::*;
+    let count=source.len()/16;
+    debug_assert_eq!(source.len()*2,row.len());
+    // These multiply/shift expansions are exactly round(n*255/31 or /63)
+    // over their respective channel domains (not bit replication).
+    let mask5=_mm_set1_epi16(31);
+    let mask6=_mm_set1_epi16(63);
+    let m5=_mm_set1_epi16(527);
+    let m6=_mm_set1_epi16(259);
+    let b5=_mm_set1_epi16(23);
+    let b6=_mm_set1_epi16(33);
+    let zero=_mm_setzero_si128();
+    let alpha=_mm_set1_epi8(-1);
+    for i in 0..count {
+        // Each unaligned load covers 8 packed pixels; each store covers 4.
+        unsafe {
+            let words=_mm_loadu_si128(source.as_ptr().add(i*16).cast());
+            let blue=_mm_srli_epi16::<6>(_mm_add_epi16(_mm_mullo_epi16(_mm_and_si128(words,mask5),m5),b5));
+            let green=_mm_srli_epi16::<6>(_mm_add_epi16(_mm_mullo_epi16(_mm_and_si128(_mm_srli_epi16::<5>(words),mask6),m6),b6));
+            let red=_mm_srli_epi16::<6>(_mm_add_epi16(_mm_mullo_epi16(_mm_srli_epi16::<11>(words),m5),b5));
+            let bg=_mm_unpacklo_epi8(_mm_packus_epi16(blue,zero),_mm_packus_epi16(green,zero));
+            let ra=_mm_unpacklo_epi8(_mm_packus_epi16(red,zero),alpha);
+            _mm_storeu_si128(row.as_mut_ptr().add(i*32).cast(),_mm_unpacklo_epi16(bg,ra));
+            _mm_storeu_si128(row.as_mut_ptr().add(i*32+16).cast(),_mm_unpackhi_epi16(bg,ra));
         }
     }
+    rgb565_bgra_scalar(&source[count*16..],&mut row[count*32..]);
+}
+
+fn rgb565_to_bgra(raw: &[u8], pitch: usize, width: usize, output: &mut [u8]) {
+    if width == 0 { return; }
+    #[cfg(any(target_arch="x86",target_arch="x86_64"))]
+    let simd=std::is_x86_feature_detected!("sse2");
+    for (source,row) in raw.chunks_exact(pitch).zip(output.chunks_exact_mut(width*4)) {
+        let source=&source[..width*2];
+        #[cfg(any(target_arch="x86",target_arch="x86_64"))]
+        if simd {
+            // Runtime feature detection and row slicing establish the prerequisites.
+            unsafe {rgb565_bgra_sse2(source,row);}
+            continue;
+        }
+        rgb565_bgra_scalar(source,row);
+    }
+}
+
+#[test]
+fn rgb565_bgra_simd_matches_scalar_for_every_word_and_pitched_tail() {
+    let raw:Vec<u8>=(0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
+    let mut expected=vec![0;raw.len()*2];
+    let mut actual=expected.clone();
+    rgb565_bgra_scalar(&raw,&mut expected);
+    rgb565_to_bgra(&raw,raw.len(),raw.len()/2,&mut actual);
+    assert_eq!(actual,expected);
+    let width=19;
+    let pitch=width*2+6;
+    let mut actual=vec![0;2*width*4];
+    let mut expected=actual.clone();
+    for y in 0..2 {
+        rgb565_bgra_scalar(&raw[y*pitch..y*pitch+width*2],&mut expected[y*width*4..(y+1)*width*4]);
+    }
+    rgb565_to_bgra(&raw[..2*pitch],pitch,width,&mut actual);
+    assert_eq!(actual,expected);
 }
 
 pub(crate) fn ddraw_surface_to_bgra(

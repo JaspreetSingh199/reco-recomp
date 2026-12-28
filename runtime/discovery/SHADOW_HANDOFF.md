@@ -3039,3 +3039,8 @@ set log (/usr/bin/ls -t "$HOME/.local/state/recoil-runtime/logs/"play-* | head -
 rg 'Frame cap|HW_PROFILE|HW_NATIVE_TIMING|HW_PROVIDER|HW_TEXTURE_CACHE' "$log"
 ```
 Compare same mission/view/resolution, repeat runs, verify HUD, textures, loading/menu, save/load, audio/input and software path. No CI/Codex, only work/native-x86, commit [skip ci]; lawful user-supplied installation, no bundled retail assets or ownership bypass, upstream licensing respected.
+
+
+### Exact SIMD conversion follow-up
+
+First hot-path batch pushed as `dfe12545e4a062ac32997001daf8ddd80d73dd90`. Add runtime SSE2-detected x86/x86_64 row conversion in both directions: RGB565 -> BGRA uses exact rounded channel expansion (verified all 32/64 scalar channel inputs against multiply/shift formulas), and RGBA -> RGB565 preserves previous bit truncation, alpha ignore, orientation and region/pitch behavior. Eight pixels per vector iteration, unaligned accesses within validated row slices, scalar tail and portable fallback. Regressions `rgb565_bgra_simd_matches_scalar_for_every_word_and_pitched_tail` and `rgba_to_rgb565_simd_matches_scalar_with_tails_and_padding` compare scalar vs dispatched output. Rust tests/compilation, EGL/SDL and gameplay benchmark remain local validation tasks; no measured FPS gain claimed. No new dependency, no game asset or architectural changes.
