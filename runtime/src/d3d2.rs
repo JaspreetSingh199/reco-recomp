@@ -1028,6 +1028,9 @@ impl GuestAdapter {
             }
             12 if kind == ObjectKind::Viewport => {
                 let flags=args[3];
+                if std::env::var_os("RECOIL_COMPOSITION_TRACE").is_some() {
+                    eprintln!("COMPOSITION stage=VIEWPORT_CLEAR gen={} viewport={id:#010x} flags={flags:#x} count={} rect_ptr={:#010x}", crt.ddraw.primary_copies, args[1], args[2]);
+                }
                 if flags==0 || flags & !3 !=0 { return Ok(0x80070057); }
                 let v=self.registry.viewport_parameters(id)?;
                 let rect=TransferRect {x:v.x,y:v.y,width:v.width,height:v.height};
