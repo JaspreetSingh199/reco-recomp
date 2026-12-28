@@ -570,8 +570,8 @@ impl NativeDispatch {
             // signal; retail manager and save-pointer lifetimes are unrelated.
             let ready=window.load_frame_ready(crt.ddraw.primary_copies);
             let frame=if !window.frontend_visible() || ready {Self::primary_frame(crt,memory)?}else{None};
-            if ready && frame.as_ref().is_some_and(|(_,_,pixels)|crate::frontend::nonuniform_frame(pixels)){
-                window.finish_new_game("retail game frame available; loading overlay closed");
+            if ready && frame.as_ref().is_some_and(|(_,_,pixels)|crate::frontend::nonuniform_frame(pixels) && !crate::frontend::green_loading_frame(pixels)){
+                window.reveal_load_frame();
             }
             // Keep the previous displayed image during a guest surface lock.
             if window.frontend_visible() || frame.is_some() || crt.ddraw.primary==0{window.present(crt,frame)?;}
