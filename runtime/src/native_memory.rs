@@ -4569,3 +4569,27 @@ fn native_memory_copy_rows_preserves_padding_and_preflights_entire_span(){
      assert_eq!(memory.read_bytes(0x3000,8).unwrap(),vec![1,1,2,2,3,3,4,4]);
      assert_eq!(memory.read_u32(0x2010).unwrap(),0x3000);
  }
+
+
+ #[allow(dead_code)]
+ fn hud_background_target(name: &[u8], render_width: u32, render_height: u32) -> Option<u16> {
+     if render_width <= 640 || render_width > 4096 || render_height < 480 || render_height > 4096 {
+         return None;
+     }
+     let name = name.strip_suffix(&[0]).unwrap_or(name);
+     if name.eq_ignore_ascii_case(b"topstrip") || name.eq_ignore_ascii_case(b"iconback") {
+         Some(render_width as u16)
+     } else {
+         None
+     }
+ }
+
+ #[test]
+ fn hud_background_selection_is_exact_and_preserves_original_mode() {
+     assert_eq!(hud_background_target(b"topstrip",1920,1080),Some(1920));
+     assert_eq!(hud_background_target(b"ICONBACK\0",2560,1440),Some(2560));
+     assert_eq!(hud_background_target(b"topstrip",640,480),None);
+     assert_eq!(hud_background_target(b"topstrip_extra",1920,1080),None);
+     assert_eq!(hud_background_target(b"mission1",1920,1080),None);
+     assert_eq!(hud_background_target(b"iconback",65536,1080),None);
+ }
