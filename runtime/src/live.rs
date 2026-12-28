@@ -334,6 +334,7 @@ pub struct Window {
     frontend_refresh: FramePacer,
     frontend: Option<Frontend>,
     frontend_drawn: bool,
+    new_game: Option<(frontend::NewGame, Instant)>,
     focused: bool,
     captured: bool,
     grabbed: bool,
@@ -362,6 +363,7 @@ impl Window {
             frontend_refresh: FramePacer::new(60),
             frontend: std::env::var_os("RECOIL_FRONTEND").map(|_| Frontend::new(fps)),
             frontend_drawn: false,
+            new_game: None,
             focused: true,
             captured: false,
             grabbed: false,
@@ -382,6 +384,9 @@ impl Window {
 
     pub fn pump(&mut self, crt: &mut CrtState) -> Result<bool, String> {
         crt.audio.pump();
+        if self.new_game.is_some_and(|(_, deadline)| Instant::now() >= deadline) {
+            self.finish_new_game("timeout waiting for verified manager state; original menus restored");
+        }
         if crt.message_queue.is_empty() {
             let now = Instant::now();
             let live = crt.live.as_mut().unwrap();
@@ -434,8 +439,12 @@ impl Window {
                 }
                 3 => self.focused = true,
                 4 if self.focused && self.frontend_visible() => {
-                    let [scan,down,repeat,_,_]=event;
-                    let effect=self.frontend.as_mut().unwrap().key(scan,down!=0,repeat!=0);
+                    let [scan,down,repeat,modifiers,_]=event;
+                    if scan==41 && down!=0 && self.new_game.is_some() {
+                        self.finish_new_game("cancelled; original menus restored");
+                        continue;
+                    }
+                    let effect=self.frontend.as_mut().unwrap().key_with_modifiers(scan,down!=0,repeat!=0,modifiers);
                     self.frontend_effect(crt,hwnd,menu,effect);
                 }
                 5 | 6 if self.focused && self.frontend_visible() => {
@@ -536,6 +545,17 @@ impl Window {
                 self.frontend_drawn=false;
                 self.opened.clear();
             }
+            Effect::Launch{hwnd:target,request}=>{
+                if target==hwnd && frontend_binding(crt,hwnd,menu).is_some_and(|b|b.start) {
+                    self.new_game=Some((request,Instant::now()+std::time::Duration::from_secs(20)));
+                    dispatch::push_guest_message(crt,target,0x0111,frontend::START,0);
+                    eprintln!("FRONTEND launch requested difficulty={} hwnd={target:08x}",request.difficulty.value());
+                } else {
+                    self.finish_new_game("stale or disabled Start; original menus restored");
+                }
+                self.frontend_drawn=false;
+                self.opened.clear();
+            }
             Effect::SetFps(fps)=>{
                 self.refresh=FramePacer::new(fps);
                 self.guest_frames=FramePacer::new(fps);
@@ -554,6 +574,17 @@ impl Window {
         }
     }
 
+    pub(crate) fn pending_new_game(&self)->Option<frontend::NewGame> {
+        self.new_game.map(|(request,_)|request)
+    }
+    pub(crate) fn take_new_game(&mut self) { self.new_game=None; }
+    pub(crate) fn finish_new_game(&mut self,reason:&str) {
+        self.new_game=None;
+        if let Some(frontend)=self.frontend.as_mut(){frontend.finish_launch();}
+        self.frontend_drawn=false;
+        self.opened.clear();
+        eprintln!("FRONTEND {reason}");
+    }
     pub(crate) fn frontend_visible(&self)->bool {
         self.frontend.as_ref().is_some_and(Frontend::visible)
     }

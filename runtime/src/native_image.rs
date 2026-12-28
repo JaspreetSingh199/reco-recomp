@@ -407,6 +407,25 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     let main_path=std::fs::canonicalize(&paths[0]).map_err(|e|e.to_string())?;
     d.set_asset_root(main_path.parent().ok_or("game installation directory missing")?.to_path_buf());
     let main_name=main_path.file_name().and_then(|n|n.to_str()).ok_or("invalid game filename")?.to_owned();
+    #[cfg(feature="interactive")]
+    if attach==3 && std::env::var_os("RECOIL_FRONTEND").is_some() {
+        // Hash the already-read image bytes, not a second open of the path.
+        // Missing sha256sum or a different build leaves normal Start available.
+        use std::io::Write;
+        let verified=(||->Option<bool>{
+            let key=std::path::Path::new(&paths[0]).file_name()?.to_str()?.to_ascii_lowercase();
+            let bytes=sources.get(&key)?;
+            let mut child=std::process::Command::new("sha256sum")
+                .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())
+                .spawn().ok()?;
+            let written=child.stdin.take()?.write_all(bytes).is_ok();
+            let output=child.wait_with_output().ok()?;
+            Some(written && output.status.success() && output.stdout.starts_with(
+                b"22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0 "))
+        })().unwrap_or(false);
+        d.set_frontend_image_verified(verified);
+        eprintln!("FRONTEND retail image verified={verified}");
+    }
     let guest_main=format!("C:\\{main_name}");
     d.prepare_com_thunks()?;
     for (name,data) in &sources{
