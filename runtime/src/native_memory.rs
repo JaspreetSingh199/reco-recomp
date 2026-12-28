@@ -566,13 +566,9 @@ impl NativeDispatch {
         *next=now+std::time::Duration::from_millis(2);
         if !window.pump(crt)?{return Ok(false);}
         if window.frame_due(){
-            // Presentation ownership is independent of the retail save path
-            // lifetime and of which cooperative thread pumps the host window.
-            // The gameplay state may have its own child screen on the stack.
-            let ready=window.loading_save() &&
-                memory.read_u32(0x004f3ca8+0xc8).ok().filter(|&top|top<16)
-                    .is_some_and(|top|(0..=top).any(|i|
-                        memory.read_u32(0x004f3ca8+0xd8+4*i).ok()==Some(0x004f3eb0)));
+            // A fresh primary copy after the queued load is the presentation
+            // signal; retail manager and save-pointer lifetimes are unrelated.
+            let ready=window.load_frame_ready(crt.ddraw.primary_copies);
             let frame=if !window.frontend_visible() || ready {Self::primary_frame(crt,memory)?}else{None};
             if ready && frame.as_ref().is_some_and(|(_,_,pixels)|crate::frontend::nonuniform_frame(pixels)){
                 window.finish_new_game("retail game frame available; loading overlay closed");
@@ -2113,7 +2109,12 @@ mod bridge {
         })();
         unsafe{(&mut *p).memory.free(scratch)}?;
         match result?{
-            true=>eprintln!("FRONTEND save loaded and campaign queued; waiting for retail game frame"),
+            true=>{
+                let d=unsafe{&mut *p};
+                let copies=d.crt.ddraw.primary_copies;
+                d.window.as_mut().unwrap().arm_load_presentation(copies);
+                eprintln!("FRONTEND save loaded and campaign queued; waiting for retail game frame (primary copies={copies})");
+            },
             false=>unsafe{(&mut *p).window.as_mut().unwrap().finish_new_game("retail save access refused; original menu restored")},
         }
         Ok(())
