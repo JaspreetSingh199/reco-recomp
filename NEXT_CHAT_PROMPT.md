@@ -1,3 +1,22 @@
+## 2026-12-28: GDI wrapping and ANSI provenance trace
+
+Active branch work/native-x86 only, parent `eea0770c91843d37d85d385f68344e3929a50163`. User confirmed FreeType improves text in some places; Symbol now resolves Standard Symbols PS after local gsfonts install, Arial regular/bold resolves correctly, Eurostile falls back to Noto Sans. Remaining ammunition/mission text corruption is not explained by font availability. Native trace shows DrawTextA caller 0x004baf7a, 144 bytes, flags 0x10 (DT_WORDBREAK), bounds (0,0,161,135); source ignored wrapping. Measurement caller 0x004bacdf, shadow/foreground calls 0x004baf12/0x004baf7a. These are observed call sites, not new dispatch targets.
+
+Implemented shared GDI byte layout using selected system or fallback advances: word-boundary soft wrapping, CR/LF/CRLF explicit breaks, DT_SINGLELINE precedence, DT_CALCRECT computes actual wrapped rectangle without drawing, font cell height and optional DT_EXTERNALLEADING (previous fallback added two pixels unconditionally). Long words remain whole and can enlarge calculated width; clipping still applies to draws. Both foreground and shadow passes share layout; no changes to colors, color keys, transparency, texture formats or font resolution. Center positioning uses signed remaining width. Tests cover wrap/explicit breaks/long words, height, measurement-only, two-pass clipping and transparency, escaped ANSI and consumption of variadic words. Not complete Windows GDI support: tab expansion/prefix/ellipsis flags and advanced complex text layout remain outside this batch.
+
+New optional RECOIL_TEXT_TRACE=1 (launcher forwarded): HUD_ANSI prints exact escaped input bytes (up to 512, length, source pointer, caller, flags), deduplicated by caller/flags/text hash (2048 distinct per host thread); HUD_LAYOUT reports returned height and rectangle after call; HUD_FORMAT traces provider sprintf/vsprintf/wsprintfA/printf/fprintf format pointer, destination, raw format bytes, consumed vararg indices/values and raw %s bytes, output/error; HUD_RESOURCE traces LoadStringA result. Format/resource trace limited to 2048 calls each. No speculative formatter or resource-decoding rewrite: existing lossy UTF-8 conversion and limited formats are known limitations; guest DLL functions executing native code bypass these providers, so absent HUD_FORMAT does not prove no formatting. Source trace can narrow origin, not yet confirm ammunition corruption cause. No proprietary fonts/assets bundled.
+
+Validation deferred to user. Run from root:
+```fish
+git pull --ff-only origin work/native-x86
+cargo test --manifest-path runtime/Cargo.toml draw_text_a_
+cargo test --manifest-path runtime/Cargo.toml hud_ansi_trace_
+env RECOIL_HUD_TRACE=1 RECOIL_TEXT_TRACE=1 fish runtime/tools/play_recoil.fish
+set log (/usr/bin/ls -t "$HOME/.local/state/recoil-runtime/logs/"play-* | head -n 1)
+rg 'HUD_(ANSI|LAYOUT|FORMAT|RESOURCE)' "$log" | tail -n 100
+```
+Use previously working 32-bit SDL environment if necessary. Verify mission briefing wraps and shadow stays aligned; reproduce ammunition HUD and compare escaped raw bytes, pointer and upstream output. For system font A/B use RECOIL_SYSTEM_FONTS=0 with same trace. No local compilation, runtime testing, or CI executed. Preserve gameplay checkpoint; never modify main/work/discovery-shadow, licensing and legitimate user installation only, commits [skip ci].
+
 ## 2026-12-28: local Arial / FreeType GDI backend
 Active branch work/native-x86 only. Parent `afdd86120bf6fb0eb9cf5536944e7dda325e4fe7`; playable checkpoint retained. User reported prior HUD changes did not resolve rectangular glyph corruption. Confirmed from local objdump: 0x004DACC0 is "Arial"; CreateFontA return 0x004BABF9 requested small heights 8/10/13, widths 6/7, weights 500/600; user has local Arial Regular and Bold and lib32-freetype2/lib32-fontconfig. Latest trace contained font creation but no DrawTextA calls; older strict interpreter trace in earlier sections established bitmap font table cleared at 0x0056179c and DirectDraw GetDC -> DrawTextA return 0x004baf12/0x004baf7a -> ReleaseDC. Native shared provider stored font family/weight but always generated built-in bitmap patterns; that is a confirmed compatibility gap, not proof of the current HUD root cause. Unresolved MFC EnumFontFamiliesA/TextOutA/ExtTextOutA/TabbedTextOutA imports were not observed called; no fake providers added.
 

@@ -2299,11 +2299,38 @@ fn read_vararg_u32(io: &dyn GuestIo, vararg_base: u32, index: usize) -> Result<u
     io_u32(io, address)
 }
 
+fn read_format_arg(io: &dyn GuestIo, base: u32, index: usize,
+    trace: &mut Option<&mut Vec<(usize,u32,Option<String>)>>) -> Result<u32, DispatchError> {
+    let value = read_vararg_u32(io, base, index)?;
+    if let Some(entries) = trace.as_deref_mut() {
+        entries.push((index,value,None));
+    }
+    Ok(value)
+}
+
+fn trace_guest_format(io: &dyn GuestIo, frame: &GuestCallFrame, provider: InternalProvider,
+    dest: u32, format_pointer: u32, base: u32, first: usize) -> Result<String, DispatchError> {
+    let raw = read_guest_c_string_bytes(io, format_pointer)?;
+    // Preserve existing formatter semantics. This records evidence, not a
+    // speculative rewrite of the variadic ABI or ANSI conversion.
+    let format = String::from_utf8_lossy(&raw);
+    let enabled = hud_text_trace(1);
+    let mut args = Vec::new();
+    let result = format_guest_string(io, base, first, &format, enabled.then_some(&mut args));
+    if enabled {
+        eprintln!("HUD_FORMAT provider={provider:?} caller={:#x} dest={dest:#x} fmt_ptr={format_pointer:#x} varargs={base:#x} first={first} fmt_len={} fmt=\"{}\" args={args:?} result={:?} output_len={:?}",
+            frame.return_address, raw.len(), hud_ansi_preview(&raw),
+            result.as_ref().map(|value| hud_ansi_preview(value.as_bytes())), result.as_ref().ok().map(|value| value.len()));
+    }
+    result
+}
+
 fn format_guest_string(
     io: &dyn GuestIo,
     vararg_base: u32,
     first_vararg_index: usize,
     format: &str,
+    mut trace: Option<&mut Vec<(usize,u32,Option<String>)>>,
 ) -> Result<String, DispatchError> {
     let bytes = format.as_bytes();
     let mut output = String::new();
@@ -2391,12 +2418,16 @@ fn format_guest_string(
         };
         let piece = match conversion {
             's' => {
-                let pointer = read_vararg_u32(io, vararg_base, vararg)?;
+                let pointer = read_format_arg(io, vararg_base, vararg, &mut trace)?;
                 vararg += 1;
                 let mut value = if pointer == 0 {
                     "(null)".to_owned()
                 } else {
-                    read_guest_string_raw(io, pointer)?
+                    let raw = read_guest_c_string_bytes(io, pointer)?;
+                    if let Some(entry) = trace.as_deref_mut().and_then(|entries| entries.last_mut()) {
+                        entry.2 = Some(hud_ansi_preview(&raw));
+                    }
+                    String::from_utf8_lossy(&raw).into_owned()
                 };
                 if let Some(limit) = precision {
                     if value.chars().count() > limit {
@@ -2406,13 +2437,13 @@ fn format_guest_string(
                 pad(value, width, left, false, false)
             }
             'c' => {
-                let value = read_vararg_u32(io, vararg_base, vararg)?;
+                let value = read_format_arg(io, vararg_base, vararg, &mut trace)?;
                 vararg += 1;
                 let ch = (value as u8) as char;
                 pad(ch.to_string(), width, left, false, false)
             }
             'd' | 'i' => {
-                let value = read_vararg_u32(io, vararg_base, vararg)? as i32;
+                let value = read_format_arg(io, vararg_base, vararg, &mut trace)? as i32;
                 vararg += 1;
                 let mut text = value.to_string();
                 if value >= 0 {
@@ -2425,7 +2456,7 @@ fn format_guest_string(
                 pad(text, width, left, zero_pad, true)
             }
             'u' | 'x' | 'X' | 'p' => {
-                let value = read_vararg_u32(io, vararg_base, vararg)?;
+                let value = read_format_arg(io, vararg_base, vararg, &mut trace)?;
                 vararg += 1;
                 let text = match conversion {
                     'x' => format!("{value:x}"),
@@ -2436,8 +2467,8 @@ fn format_guest_string(
                 pad(text, width, left, zero_pad, true)
             }
             'f' | 'g' => {
-                let low = read_vararg_u32(io, vararg_base, vararg)? as u64;
-                let high = read_vararg_u32(io, vararg_base, vararg + 1)? as u64;
+                let low = read_format_arg(io, vararg_base, vararg, &mut trace)? as u64;
+                let high = read_format_arg(io, vararg_base, vararg + 1, &mut trace)? as u64;
                 vararg += 2;
                 let value = f64::from_bits(low | (high << 32));
                 let digits = precision.unwrap_or(6);
@@ -4849,7 +4880,7 @@ pub(crate) fn gdi_glyph_rows(byte: u8) -> [u8; 7] {
 fn gdi_character_width(byte: u8, nominal_width: i32) -> i32 {
     match byte {
         b' ' => (nominal_width / 2).max(1),
-        b'i' | b'I' | b'l' | b'L' => ((nominal_width * 2) / 3).max(1),
+        b'i' | b'I' | b'l' | b'L' => ((i64::from(nominal_width) * 2 / 3) as i32).max(1),
         _ => nominal_width.max(1),
     }
 }
@@ -4988,6 +5019,112 @@ fn gdi_raster_system_line(pixels: &mut [u8], width: usize, clip: (i32,i32,i32,i3
     }
 }
 
+// Layout is independent of the destination pixels: CALCRECT and the shadow
+// and foreground passes all consume exactly the same byte advances.
+#[derive(Debug, PartialEq, Eq)]
+struct GdiTextLine {
+    bytes: Vec<u8>,
+    width: i32,
+}
+
+fn gdi_layout_text(raw: &[u8], flags: u32, available: i32,
+    advance: impl Fn(u8) -> i32) -> Vec<GdiTextLine> {
+    const DT_WORDBREAK: u32 = 0x10;
+    const DT_SINGLELINE: u32 = 0x20;
+    let measure = |bytes: &[u8]| bytes.iter().fold(0i32, |sum, &b|
+        sum.saturating_add(advance(b).max(0)));
+    let mut lines = Vec::new();
+    let mut emit = |bytes: &[u8]| lines.push(GdiTextLine {
+        bytes: bytes.to_vec(), width: measure(bytes),
+    });
+    if raw.is_empty() { return lines; }
+    // Treat CRLF as one break and lone CR/LF as breaks too.
+    let mut normalized = Vec::with_capacity(raw.len());
+    let mut at = 0;
+    while at < raw.len() {
+        let b = raw[at];
+        at += 1;
+        if b == b'\r' && raw.get(at) == Some(&b'\n') { at += 1; }
+        normalized.push(if b == b'\r' || b == b'\n' { b'\n' } else { b });
+    }
+    if flags & DT_SINGLELINE != 0 {
+        for b in &mut normalized { if *b == b'\n' { *b = b' '; } }
+        emit(&normalized);
+        return lines;
+    }
+    let limit = available.max(0);
+    let separator = |b: u8| b == b' ' || b == b'\t';
+    for paragraph in normalized.split(|&b| b == b'\n') {
+        if flags & DT_WORDBREAK == 0 {
+            emit(paragraph);
+            continue;
+        }
+        // Keep a long word intact (CALCRECT can grow to its width); discard
+        // only separators at a soft break, not explicit blank lines/indent.
+        let mut start = 0;
+        let mut end = 0;
+        let mut line_width = 0i32;
+        let mut has_word = false;
+        let mut cursor = 0;
+        while cursor < paragraph.len() {
+            let gap = cursor;
+            while cursor < paragraph.len() && separator(paragraph[cursor]) { cursor += 1; }
+            let word_start = cursor;
+            while cursor < paragraph.len() && !separator(paragraph[cursor]) { cursor += 1; }
+            if word_start == cursor { break; } // trailing whitespace
+            let added = measure(&paragraph[gap..cursor]);
+            if has_word && line_width.saturating_add(added) > limit {
+                emit(&paragraph[start..end]);
+                start = word_start;
+                line_width = measure(&paragraph[word_start..cursor]);
+            } else {
+                line_width = line_width.saturating_add(added);
+            }
+            has_word = true;
+            end = cursor;
+        }
+        // Trailing separators must not inflate an otherwise fitting wrapped line.
+        let tail_end = if has_word && line_width.saturating_add(measure(&paragraph[end..])) > limit { end } else { paragraph.len() };
+        emit(&paragraph[start..tail_end]);
+    }
+    lines
+}
+
+fn gdi_layout_height(lines: usize, cell_height: i32, external_leading: i32, flags: u32) -> i32 {
+    let step = cell_height.saturating_add(if flags & 0x200 != 0 { external_leading } else { 0 }).max(1);
+    step.saturating_mul(i32::try_from(lines).unwrap_or(i32::MAX))
+}
+
+// Keep the raw ANSI input legible without UTF-8 loss or embedded terminal escapes.
+fn hud_ansi_preview(bytes: &[u8]) -> String {
+    bytes.iter().take(512).flat_map(|&b| std::ascii::escape_default(b)).map(char::from).collect()
+}
+
+fn hud_draw_trace(caller: u32, flags: u32, raw: &[u8]) -> bool {
+    use std::hash::{Hash, Hasher};
+    if std::env::var_os("RECOIL_TEXT_TRACE").is_none() { return false; }
+    // Avoid consuming the entire trace budget on repeated menu/HUD frames.
+    thread_local! {
+        static SEEN: std::cell::RefCell<BTreeSet<(u32,u32,u64)>> = std::cell::RefCell::new(BTreeSet::new());
+    }
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    raw.hash(&mut hash);
+    let key = (caller,flags,hash.finish());
+    SEEN.with(|seen| {
+        let mut seen = seen.borrow_mut();
+        seen.len() < 2048 && seen.insert(key)
+    })
+}
+
+fn hud_text_trace(kind: u8) -> bool {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static FORMAT: AtomicUsize = AtomicUsize::new(0);
+    static RESOURCE: AtomicUsize = AtomicUsize::new(0);
+    if std::env::var_os("RECOIL_TEXT_TRACE").is_none() { return false; }
+    let counter = match kind { 1 => &FORMAT, _ => &RESOURCE };
+    counter.fetch_add(1, Ordering::Relaxed) < 2048
+}
+
 fn gdi_draw_text(
     io: &mut dyn GuestIo,
     crt: &CrtState,
@@ -5011,48 +5148,21 @@ fn gdi_draw_text(
     let (fallback_height, nominal_width) = gdi_font_metrics(crt, hdc);
     let system_font = gdi_system_font(crt, hdc);
     let font_height = system_font.as_ref().map_or(fallback_height, |f| f.metrics.height);
-    let line_height = system_font.as_ref().map_or(font_height.saturating_add(2), |f|
-        font_height.saturating_add(f.metrics.external_leading)).max(1);
+    let external_leading = system_font.as_ref().map_or(0, |f| f.metrics.external_leading);
+    let line_height = gdi_layout_height(1, font_height, external_leading, flags);
     if gdi_font_trace() {
         eprintln!("HUD_FONT_DRAW hdc={hdc:#x} font={:#x} backend={} text={:?} height={font_height} line_height={line_height} missing={:?}",
             dc.font, system_font.as_ref().map_or("bitmap", |f| f.resolved.as_str()),
             &raw[..raw.len().min(64)], system_font.as_ref().map(|f| f.missing(raw)));
     }
     let single_line = flags & DT_SINGLELINE != 0;
-    let mut lines: Vec<Vec<u8>> = if single_line {
-        vec![raw
-            .iter()
-            .map(|byte| {
-                if matches!(*byte, b'\r' | b'\n') {
-                    b' '
-                } else {
-                    *byte
-                }
-            })
-            .collect()]
-    } else {
-        raw.split(|byte| *byte == b'\n')
-            .map(|line| {
-                let line = line.strip_suffix(b"\r").unwrap_or(line);
-                line.to_vec()
-            })
-            .collect()
-    };
-    if lines.is_empty() {
-        lines.push(Vec::new());
-    }
-
-    let line_widths: Vec<i32> = lines
-        .iter()
-        .map(|line| {
-            line.iter()
-                .fold(0i32, |sum, byte| sum.saturating_add(system_font.as_ref().map_or_else(|| gdi_character_width(*byte, nominal_width), |f| f.advance(*byte))))
-        })
-        .collect();
-    let max_width = line_widths.iter().copied().max().unwrap_or(0);
-    let total_height = line_height.saturating_mul(lines.len() as i32);
+    let lines = gdi_layout_text(raw, flags, bounds.2.saturating_sub(bounds.0),
+        |byte| system_font.as_ref().map_or_else(|| gdi_character_width(byte, nominal_width), |f| f.advance(byte)));
+    let max_width = lines.iter().map(|line| line.width).max().unwrap_or(0);
+    let total_height = gdi_layout_height(lines.len(), font_height, external_leading, flags);
 
     if flags & DT_CALCRECT != 0 {
+        rect_pointer.checked_add(16).ok_or_else(|| DispatchError::GuestIo("DrawTextA RECT overflow".into()))?;
         bounds.2 = bounds.0.saturating_add(max_width);
         bounds.3 = bounds.1.saturating_add(total_height);
         for (offset, value) in [bounds.0, bounds.1, bounds.2, bounds.3]
@@ -5064,6 +5174,8 @@ fn gdi_draw_text(
         }
         return Ok(total_height as u32);
     }
+
+    if lines.is_empty() { return Ok(0); }
 
     // Memory DCs draw into their selected 32-bit bitmap. Window DCs use the
     // guest's primary DirectDraw surface as their backing store, converted to
@@ -5143,18 +5255,20 @@ fn gdi_draw_text(
         matches!(crt.gdi_objects.get(&dc.font), Some(GdiObject::Font(font)) if font.weight >= 600);
     let target_width = target_width as usize;
 
-    for (line_index, line) in lines.iter().enumerate() {
-        let line_width = line_widths[line_index];
+    for (line_index, layout_line) in lines.iter().enumerate() {
+        let line_width = layout_line.width;
+        let line = &layout_line.bytes;
         let line_x = if flags & DT_CENTER != 0 {
             bounds
                 .0
-                .saturating_add((bounds.2.saturating_sub(bounds.0) - line_width).max(0) / 2)
+                .saturating_add(bounds.2.saturating_sub(bounds.0).saturating_sub(line_width) / 2)
         } else if flags & DT_RIGHT != 0 {
             bounds.2.saturating_sub(line_width)
         } else {
             bounds.0
         };
         let y = start_y.saturating_add((line_index as i32).saturating_mul(line_height));
+        if y >= clip_bottom { break; }
         if let Some(f) = system_font.as_ref() {
             gdi_raster_system_line(&mut pixels, target_width, (clip_left,clip_top,clip_right,clip_bottom),
                 line_x, y, line, f, text_color, opaque.then_some(background_color));
@@ -7997,6 +8111,9 @@ impl GuestCallRegistry {
                     }
                 }
                 let written = output.len();
+                if hud_text_trace(2) {
+                    eprintln!("HUD_RESOURCE caller={:#x} module={module:#x} id={string_id:#x} dest={buffer:#x} utf16_len={length} output_len={written} text=\"{}\"",frame.return_address,hud_ansi_preview(&output));
+                }
                 output.push(0);
                 io.write_bytes(buffer, &output)
                     .map_err(DispatchError::GuestIo)?;
@@ -8585,6 +8702,7 @@ impl GuestCallRegistry {
                 if rect_pointer == 0 || text == 0 {
                     return Ok(ProviderReturn::U32(0));
                 }
+                if count > 1024 * 1024 || count < -1 { return Ok(ProviderReturn::U32(0)); }
                 let raw = if count < 0 {
                     let mut bytes = Vec::new();
                     let mut cursor = text;
@@ -8615,7 +8733,14 @@ impl GuestCallRegistry {
                     let dc = crt.gdi_objects.get(&hdc);
                     eprintln!("HUD_DRAWTEXT return={:#x} hdc={hdc:#x} bytes={} flags={flags:#x} bounds={bounds:?} dc={dc:?}", frame.return_address, raw.len());
                 }
+                let trace = hud_draw_trace(frame.return_address, flags, &raw);
+                if trace {
+                    eprintln!("HUD_ANSI caller={:#x} ptr={text:#x} hdc={hdc:#x} count={count} bytes={} flags={flags:#x} rect={bounds:?} text=\"{}\"",frame.return_address,raw.len(),hud_ansi_preview(&raw));
+                }
                 let height = gdi_draw_text(io, crt, hdc, &raw, bounds, rect_pointer, flags)?;
+                if trace {
+                    eprintln!("HUD_LAYOUT caller={:#x} ptr={text:#x} height={height} rect_after={:?}",frame.return_address,ddraw_rect_bounds(io,rect_pointer).ok().flatten());
+                }
                 Ok(ProviderReturn::U32(height))
             }
             InternalProvider::UserGetClassInfoA => {
@@ -9051,8 +9176,7 @@ impl GuestCallRegistry {
             InternalProvider::CrtFprintf => {
                 let stream = frame.arguments[0];
                 let format_pointer = frame.arguments[1];
-                let format = read_guest_string_raw(io, format_pointer)?;
-                let format = format_guest_string(io, frame.argument_base, 2, &format)?;
+                let format = trace_guest_format(io, frame, registration.implementation, stream, format_pointer, frame.argument_base, 2)?;
                 match crt.file_handles.get_mut(&stream) {
                     Some(handle) if handle.writable => {
                         handle.file.write_all(format.as_bytes()).map_err(|error| {
@@ -9070,8 +9194,7 @@ impl GuestCallRegistry {
             }
             InternalProvider::CrtPrintf => {
                 let format_pointer = frame.arguments[0];
-                let format = read_guest_string_raw(io, format_pointer)?;
-                let format = format_guest_string(io, frame.argument_base, 1, &format)?;
+                let format = trace_guest_format(io, frame, registration.implementation, 0, format_pointer, frame.argument_base, 1)?;
                 print!("{format}");
                 let _ = std::io::stdout().flush();
                 Ok(ProviderReturn::U32(format.len() as u32))
@@ -9722,8 +9845,7 @@ impl GuestCallRegistry {
             InternalProvider::CrtSprintf | InternalProvider::UserWsprintfA => {
                 let buffer = frame.arguments[0];
                 let format_pointer = frame.arguments[1];
-                let format = read_guest_string_raw(io, format_pointer)?;
-                let formatted = format_guest_string(io, frame.argument_base, 2, &format)?;
+                let formatted = trace_guest_format(io, frame, registration.implementation, buffer, format_pointer, frame.argument_base, 2)?;
                 if registration.implementation == InternalProvider::UserWsprintfA
                     && (!formatted.is_ascii() || formatted.len() >= 1024)
                 {
@@ -10221,8 +10343,7 @@ impl GuestCallRegistry {
                 let buffer = frame.arguments[0];
                 let format_pointer = frame.arguments[1];
                 let vararg_base = frame.arguments[2];
-                let format = read_guest_string_raw(io, format_pointer)?;
-                let formatted = format_guest_string(io, vararg_base, 0, &format)?;
+                let formatted = trace_guest_format(io, frame, registration.implementation, buffer, format_pointer, vararg_base, 0)?;
                 if buffer != 0 {
                     io.write_bytes(buffer, formatted.as_bytes())
                         .map_err(DispatchError::GuestIo)?;
@@ -20728,7 +20849,7 @@ mod injected_command_tests {
         io.write_bytes(0x1000, &vec![0; 16 * 10 * 4]).unwrap();
 
         let height = gdi_draw_text(&mut io, &crt, hdc, b"A", (0, 0, 8, 8), 0x180, 0).unwrap();
-        assert_eq!(height, 12);
+        assert_eq!(height, 10);
         // The top row of the A has lit center columns; COLORREF red is BGRA [0,0,255,255].
         assert_eq!(io.read_bytes(0x1000 + 1 * 4, 4).unwrap(), [0, 0, 255, 255]);
         assert_eq!(io.read_bytes(0x1000, 4).unwrap(), [0, 0, 0, 0]);
@@ -20790,7 +20911,7 @@ mod injected_command_tests {
 
         assert_eq!(
             gdi_draw_text(&mut io, &crt, hdc, b"A", (0, 0, 8, 8), 0x180, 0).unwrap(),
-            18
+            16
         );
         let output = io.read_bytes(0x1000, 8 * 8 * 2).unwrap();
         assert!(output.chunks_exact(2).any(|pixel| {
@@ -20909,6 +21030,77 @@ mod injected_command_tests {
     }
 
     #[test]
+    fn draw_text_a_wordbreak_layout_and_explicit_lines() {
+        let layout = |bytes: &[u8], flags| gdi_layout_text(bytes, flags, 5, |_| 1);
+        let lines = layout(b"one two\r\n\rthree\nfour", 0x10);
+        let texts: Vec<&[u8]> = lines.iter().map(|l| l.bytes.as_slice()).collect();
+        assert_eq!(texts, vec![&b"one"[..],&b"two"[..],&b""[..],&b"three"[..],&b"four"[..]]);
+        assert_eq!(lines.iter().map(|l| l.width).collect::<Vec<_>>(),vec![3,3,0,5,4]);
+        assert_eq!(layout(b"one two",0x30)[0].bytes,b"one two");
+        assert_eq!(layout(b"one two",0)[0].width,7);
+        let long = layout(b"abcdef g",0x10);
+        assert_eq!(long[0].width,6); // overlong word remains intact
+        assert_eq!(long[1].bytes,b"g");
+        assert_eq!(layout(b"\r\n",0x10).len(),2);
+        assert!(layout(b"",0x10).is_empty());
+        assert_eq!(gdi_layout_height(3, 10, 2, 0),30);
+        assert_eq!(gdi_layout_height(3, 10, 2, 0x200),36);
+        assert_eq!(gdi_layout_height(0, 10, 2, 0),0);
+    }
+
+    #[test]
+    fn draw_text_a_wordbreak_calcrect_and_two_pass_clip() {
+        let mut crt = CrtState::default();
+        let mut io = DdrawTestIo::new(0x4000);
+        let hdc = 0x7400;
+        let bitmap = 0x7410;
+        let pixels = 0x1000;
+        crt.gdi_objects.insert(bitmap,GdiObject::Bitmap(GdiBitmap {width:40,height:48,bpp:32,pixels}));
+        crt.gdi_objects.insert(hdc,GdiObject::Dc(GdiDc {
+            bitmap, hwnd:0, is_window_dc:false, font:0, text_color:0x0000_ff00,
+            bk_color:0x00ff_ffff, bk_mode:1,
+        }));
+        let key = [9,8,7,255];
+        let initial = key.repeat(40*48);
+        io.write_bytes(pixels,&initial).unwrap();
+        let text = b"AA BB";
+        let rect = (1,1,21,33);
+        assert_eq!(gdi_draw_text(&mut io,&crt,hdc,text,rect,0x180,0x410).unwrap(),32);
+        assert_eq!(io.read_u32(0x188).unwrap(),17);
+        assert_eq!(io.read_u32(0x18c).unwrap(),33);
+        assert_eq!(io.read_bytes(pixels,initial.len()).unwrap(),initial);
+        assert_eq!(gdi_draw_text(&mut io,&crt,hdc,text,rect,0x180,0x10).unwrap(),32);
+        if let Some(GdiObject::Dc(dc))=crt.gdi_objects.get_mut(&hdc) { dc.text_color=0x0000_00ff; }
+        assert_eq!(gdi_draw_text(&mut io,&crt,hdc,text,(2,2,22,34),0x180,0x10).unwrap(),32);
+        let output = io.read_bytes(pixels,initial.len()).unwrap();
+        for (from,to) in [(1,17),(17,34)] {
+            let rows = &output[from*40*4..to*40*4];
+            assert!(rows.chunks_exact(4).any(|p| p==[0,255,0,255]));
+            assert!(rows.chunks_exact(4).any(|p| p==[0,0,255,255]));
+        }
+        for y in 0..48 { for x in 0..40 {
+            if x<1 || x>=22 || y<1 || y>=34 {
+                assert_eq!(&output[(y*40+x)*4..(y*40+x+1)*4],&key);
+            }
+        }}
+        assert!(output.chunks_exact(4).all(|p| p==key || p==[0,255,0,255] || p==[0,0,255,255]));
+    }
+
+    #[test]
+    fn hud_ansi_trace_keeps_control_and_high_bytes_and_consumed_arguments() {
+        assert_eq!(hud_ansi_preview(b"A\x01\x80\n"),r"A\x01\x80\n");
+        let mut io = DdrawTestIo::new(0x2000);
+        io.write_u32(0x100, 17).unwrap();
+        io.write_u32(0x104, 0x200).unwrap();
+        io.write_bytes(0x200, b"test\x80\0").unwrap();
+        let mut args = Vec::new();
+        let result = format_guest_string(&io,0x100,0,"%d %s %%",Some(&mut args)).unwrap();
+        assert_eq!(result, "17 test\u{fffd} %"); // old formatting semantics retained
+        assert_eq!(args,vec![(0,17,None),(1,0x200,Some(r"test\x80".into()))]);
+        assert_eq!(format_guest_string(&io,0x100,0,"%d %s %%",None).unwrap(),result);
+    }
+
+    #[test]
     fn draw_text_a_calcrect_updates_bounds_without_drawing() {
         let mut crt = CrtState::default();
         let hdc = 0x7500;
@@ -20929,10 +21121,10 @@ mod injected_command_tests {
             .unwrap();
         let height =
             gdi_draw_text(&mut io, &crt, hdc, b"HI", (0, 0, 40, 20), 0x100, 0x400).unwrap();
-        assert_eq!(height, 18);
+        assert_eq!(height, 16);
         assert_eq!(
             io.read_bytes(0x100, 16).unwrap(),
-            [0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0, 0, 18, 0, 0, 0]
+            [0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0, 0, 16, 0, 0, 0]
         );
     }
 

@@ -280,6 +280,9 @@ end
 if set -q RECOIL_HUD_TRACE
     set -a renderer_env RECOIL_HUD_TRACE=1
 end
+if set -q RECOIL_TEXT_TRACE
+    set -a renderer_env RECOIL_TEXT_TRACE=1
+end
 if set -q RECOIL_DDRAW_TRACE
     set -a renderer_env RECOIL_DDRAW_TRACE=1
 end
