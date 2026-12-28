@@ -61,6 +61,13 @@ impl Input {
         }
         self.key_events
             .push_back((code, value, time, self.sequence));
+        if std::env::var_os("RECOIL_DINPUT_TRACE").is_some() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static EVENTS: AtomicUsize = AtomicUsize::new(0);
+            if EVENTS.fetch_add(1, Ordering::Relaxed) < 1024 {
+                eprintln!("INPUT_KEY code={code:#x} value={value:#x} time={time} seq={} queued={}", self.sequence, self.key_events.len());
+            }
+        }
     }
 
     pub fn keyboard_data(&mut self, size: usize, count: usize, peek: bool) -> Vec<u8> {
