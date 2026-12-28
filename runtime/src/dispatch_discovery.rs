@@ -710,7 +710,7 @@ pub struct CrtState {
     pub gdi_objects: BTreeMap<u32, GdiObject>,
     /// Currently selected brush handles, keyed by HDC.
     pub gdi_dc_brushes: BTreeMap<u32, u32>,
-    pub defer_positions: BTreeMap<u32, Vec<(u32, i32, i32, i32, i32)>>,
+    pub defer_positions: BTreeMap<u32, Vec<(u32, i32, i32, i32, i32, u32)>>,
     pub menus: BTreeMap<u32, Menu>,
     pub next_menu_handle: u32,
     pub message_queue: VecDeque<GuestMessage>,
@@ -10141,6 +10141,7 @@ impl GuestCallRegistry {
                     frame.arguments[4] as i32,
                     frame.arguments[5] as i32,
                     frame.arguments[6] as i32,
+                    frame.arguments[7],
                 ));
                 Ok(ProviderReturn::U32(handle))
             }
@@ -10149,9 +10150,13 @@ impl GuestCallRegistry {
                 let Some(entries) = crt.defer_positions.remove(&handle) else {
                     return Ok(ProviderReturn::U32(0));
                 };
-                for (hwnd, x, y, cx, cy) in entries {
-                    crt.window_rect
-                        .insert(hwnd, (x, y, x.wrapping_add(cx), y.wrapping_add(cy)));
+                for (hwnd, x, y, cx, cy, flags) in entries {
+                    let Some(&(left, top, right, bottom)) = crt.window_rect.get(&hwnd) else {
+                        return Ok(ProviderReturn::U32(0));
+                    };
+                    let (x, y) = if flags & 2 != 0 { (left, top) } else { (x, y) };
+                    let (cx, cy) = if flags & 1 != 0 { (right.wrapping_sub(left), bottom.wrapping_sub(top)) } else { (cx, cy) };
+                    crt.window_rect.insert(hwnd, (x, y, x.wrapping_add(cx), y.wrapping_add(cy)));
                 }
                 Ok(ProviderReturn::U32(1))
             }
