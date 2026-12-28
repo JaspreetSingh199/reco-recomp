@@ -97,7 +97,10 @@ recoil_hud_resize_start:
     push edi
     sub esp, 36
     mov [ebp-16], ecx
-    mov eax, 0x0046dd30
+    .byte 0xb8
+    .global recoil_hud_loader_operand
+recoil_hud_loader_operand:
+    .long 0x0046dd30
     call eax
     mov esi, eax
     test esi, esi
@@ -153,7 +156,10 @@ recoil_hud_resize_start:
     mov eax, [ebp-20]
     cmp [esi+52], eax
     jne .Lhud_done
-    mov eax, dword ptr [0x00632200]
+    .byte 0xa1
+    .global recoil_hud_width_operand
+recoil_hud_width_operand:
+    .long 0x00632200
     cmp eax, 640
     jbe .Lhud_done
     cmp eax, 4096
@@ -184,7 +190,10 @@ recoil_hud_resize_start:
     imul eax, [ebp-28]
     imul eax, [ebp-24]
     push eax
-    call dword ptr [0x004cc5dc]
+    .byte 0xff, 0x15
+    .global recoil_hud_malloc_operand
+recoil_hud_malloc_operand:
+    .long 0x004cc5dc
     add esp, 4
     test eax, eax
     jz .Lhud_done
@@ -228,7 +237,10 @@ recoil_hud_resize_start:
     mov eax, [ebp-40]
     mov [esi+16], eax
     push dword ptr [ebp-32]
-    call dword ptr [0x004cc5b4]
+    .byte 0xff, 0x15
+    .global recoil_hud_free_operand
+recoil_hud_free_operand:
+    .long 0x004cc5b4
     add esp, 4
 .Lhud_done:
     mov eax, esi
