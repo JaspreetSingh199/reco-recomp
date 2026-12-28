@@ -188,9 +188,9 @@ mod tests {
                     return Ok(());
                 }
             }
-            let (&b,&(_,size))=self.regions.range(..=a).next_back().ok_or("unmapped native address")?;
+            let (&b,&(_,size))=self.regions.range(..=a).next_back().ok_or_else(|| format!("unmapped native address: address={a:08x} length={n} write={write}"))?;
             if ((a-b) as usize).checked_add(n).is_none_or(|end|end>size as usize){
-                return Err("native allocation bounds".into());
+                return Err(format!("native allocation bounds: address={a:08x} length={n} write={write} base={b:08x} size={size}"));
             }
             Ok(())
         }
@@ -1333,6 +1333,9 @@ impl NativeDispatch {
         let mut words=bytes.chunks_exact(4).map(|b|u32::from_le_bytes(b.try_into().unwrap()));
         let frame=GuestCallFrame{return_address:words.next().ok_or("empty frame")?,ecx,
             argument_base:stack.checked_add(4).ok_or("argument base overflow")?,arguments:words.collect()};
+        if id == 237 {
+            eprintln!("NATIVE_LOAD_TRACE id={id} api={identity:?} caller={:08x} ecx={:08x} args={:08x?}", frame.return_address, frame.ecx, frame.arguments);
+        }
         if let Some(teb)=self.active_teb{
             self.crt.last_error=self.memory.read_u32(teb+0x34)?;
         }
