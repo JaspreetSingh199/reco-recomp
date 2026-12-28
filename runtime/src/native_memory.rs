@@ -859,6 +859,10 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::KernelOutputDebugStringA
             | crate::dispatch::InternalProvider::KernelLstrlenA
             | crate::dispatch::InternalProvider::KernelLstrcpynA
+            | crate::dispatch::InternalProvider::KernelFindResourceA
+            | crate::dispatch::InternalProvider::KernelLoadResource
+            | crate::dispatch::InternalProvider::KernelLockResource
+            | crate::dispatch::InternalProvider::KernelSizeofResource
             | crate::dispatch::InternalProvider::KernelFormatMessageA
             | crate::dispatch::InternalProvider::KernelGetLogicalDriveStringsA
             | crate::dispatch::InternalProvider::KernelGetThreadPriority
