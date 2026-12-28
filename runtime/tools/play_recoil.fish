@@ -280,6 +280,12 @@ end
 if set -q RECOIL_HUD_TRACE
     set -a renderer_env RECOIL_HUD_TRACE=1
 end
+if set -q RECOIL_DINPUT_TRACE
+    set -a renderer_env RECOIL_DINPUT_TRACE=1
+end
+if set -q RECOIL_EUROSTILE_FAMILY
+    set -a renderer_env "RECOIL_EUROSTILE_FAMILY=$RECOIL_EUROSTILE_FAMILY"
+end
 if set -q RECOIL_TEXT_TRACE
     set -a renderer_env RECOIL_TEXT_TRACE=1
 end
