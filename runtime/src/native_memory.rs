@@ -179,7 +179,18 @@ mod tests {
                 code.extend_from_slice(&address.to_le_bytes());
                 code.extend_from_slice(&value.to_le_bytes());
             }
-            code.push(0xc3);
+            // The retail mode identifier is a pointer to the selected option.
+            // Preserve EAX and flags; update the selection when initialized.
+            let mode=match (width,height){
+                (800,600)=>6u32,(1024,768)=>7,(1280,720)=>8,
+                (1280,800)=>9,(1600,900)=>10,(1920,1080)=>11,
+                (2560,1440)=>12,(3840,2160)=>13,
+                _=>return Err("unsupported video mode".into()),
+            };
+            code.extend_from_slice(&[0x9c,0x50,0xa1,0x30,0x5d,0x4e,0x00,
+                0x85,0xc0,0x74,0x06,0xc7,0x00]);
+            code.extend_from_slice(&mode.to_le_bytes());
+            code.extend_from_slice(&[0x58,0x9d,0xc3]);
             let thunk=self.map_thunks(&code)?;
             let mut patch=[0xe9,0,0,0,0];
             patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
