@@ -157,6 +157,27 @@ mod tests {
             if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
             Ok(())
         }
+        // Startup-only interception of the verified named-image loader CALL.
+        // The supplied guest thunk must implement the original fastcall ABI.
+        #[allow(dead_code)]
+        pub(crate) fn install_hud_loader_thunk(&mut self, code: &[u8])->Result<(),String>{
+            let site=0x0046d904u32;
+            let expected=[0xe8,0x27,0x04,0x00,0x00];
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("HUD loader image missing")?;
+            let off=(site-base) as usize;
+            if off+5>*len || off%4096>4091 || pages[off/4096]!=5 ||
+                unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
+                return Err("HUD loader call signature mismatch".into());
+            }
+            let thunk=self.map_thunks(code)?;
+            let mut patch=[0xe8,0,0,0,0];
+            patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+            let page=(site & !4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("HUD loader protection change failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
         // Verified retail image only; replace video parameter initialization.
         pub(crate) fn install_render_resolution(&mut self,width:u32,height:u32)->Result<(),String>{
             let site=0x004a7990u32;
