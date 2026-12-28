@@ -107,11 +107,11 @@ impl Frontend {
         self.mouse_down = None;
     }
     fn count(&self) -> usize {
-        match self.phase { Phase::Home | Phase::Difficulty => 4, Phase::Settings | Phase::Name => 3, _ => 0 }
+        match self.phase { Phase::Home => 5, Phase::Difficulty => 4, Phase::Settings | Phase::Name => 3, _ => 0 }
     }
     fn enabled(&self, index: usize) -> bool {
         match (self.phase,index) {
-            (Phase::Home,0) | (Phase::Difficulty,1) => self.binding.is_some_and(|b| b.start),
+            (Phase::Home,0 | 4) | (Phase::Difficulty,1) => self.binding.is_some_and(|b| b.start),
             (Phase::Name,0) => self.name[0] != 0,
             (Phase::Home,3) => self.binding.is_some_and(|b| b.exit),
             (Phase::Home,1 | 2) | (Phase::Difficulty,0 | 2 | 3) | (Phase::Name,1 | 2) | (Phase::Settings,0..=2) => true,
@@ -146,6 +146,11 @@ impl Frontend {
                 let request=NewGame { name:self.name, difficulty:self.difficulty };
                 self.change_screen(Phase::LaunchPending);
                 Effect::Launch {hwnd:b.hwnd,request}
+            }
+            (Phase::Home,4) => {
+                let b=self.binding.unwrap();
+                self.change_screen(Phase::Legacy);
+                Effect::Command {hwnd:b.hwnd,id:START}
             }
             (Phase::Home,1) => {self.change_screen(Phase::Settings); Effect::None}
             (Phase::Home,2) => {self.change_screen(Phase::Legacy); Effect::Legacy}
@@ -200,9 +205,10 @@ impl Frontend {
         Effect::None
     }
     fn hit(&self,x:i32,y:i32)->Option<usize> {
-        let i=(y-160).div_euclid(54);
+        let step=if self.phase==Phase::Home {48} else {54};
+        let i=(y-160).div_euclid(step);
         if (54..586).contains(&x) && i>=0 && (i as usize)<self.count() &&
-            (y-160).rem_euclid(54)<46 {Some(i as usize)} else {None}
+            (y-160).rem_euclid(step)<46 {Some(i as usize)} else {None}
     }
     pub fn hover(&mut self,x:i32,y:i32) {
         if let Some(i)=self.hit(x,y).filter(|&i|self.enabled(i)) {self.selected=i;}
@@ -241,10 +247,10 @@ impl Frontend {
             text(&mut frame,54,180,"WAITING FOR GAME INITIALIZATION",2,[235,235,235,255]);
             vec![]
         } else {
-            vec!["PLAY".into(),"SETTINGS".into(),"ORIGINAL MENU".into(),"EXIT GAME".into()]
+            vec!["PLAY".into(),"SETTINGS".into(),"ORIGINAL MENU".into(),"EXIT GAME".into(),"LOAD GAME (RETAIL MENU)".into()]
         };
         for (i,label) in labels.iter().enumerate() {
-            let y=160+54*i as i32;
+            let y=160+(if self.phase==Phase::Home {48} else {54})*i as i32;
             let enabled=self.enabled(i);
             let selected=enabled && self.selected==i;
             fill(&mut frame,54,y,532,46,if selected {[80,90,34,255]} else {[42,35,26,255]});
@@ -283,6 +289,15 @@ mod tests {
     use super::*;
     fn binding()->Binding {Binding{hwnd:4,root:8,start:true,exit:true}}
     fn enter(f:&mut Frontend)->Effect {f.key(40,true,false);f.key(40,false,false)}
+    #[test]
+    fn frontend_load_hands_off_to_retail_start_without_new_game_request() {
+        let mut f=Frontend::new(60);
+        f.observe(Some(binding()));
+        f.key(82,true,false);
+        assert_eq!(enter(&mut f),Effect::Command{hwnd:4,id:START});
+        assert!(!f.visible());
+        assert_eq!(enter(&mut f),Effect::None);
+    }
     #[test]
     fn frontend_pop_plan_requires_exact_drained_menu_stack() {
         let shell=0x004f3e70; let main=0x004edc58; let selection=0x004f32c8;
