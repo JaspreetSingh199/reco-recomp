@@ -566,12 +566,13 @@ impl NativeDispatch {
         *next=now+std::time::Duration::from_millis(2);
         if !window.pump(crt)?{return Ok(false);}
         if window.frame_due(){
-            // Only uncover direct Load after retail game acceptance and the
-            // second restore has released its path, with a nonuniform frame.
-            let ready=window.loading_save() && crt.thread_id==1 &&
+            // Presentation ownership is independent of the retail save path
+            // lifetime and of which cooperative thread pumps the host window.
+            // The gameplay state may have its own child screen on the stack.
+            let ready=window.loading_save() &&
                 memory.read_u32(0x004f3ca8+0xc8).ok().filter(|&top|top<16)
-                    .and_then(|top|memory.read_u32(0x004f3ca8+0xd8+4*top).ok())==Some(0x004f3eb0) &&
-                memory.read_u32(0x004f3ec4).ok()==Some(0);
+                    .is_some_and(|top|(0..=top).any(|i|
+                        memory.read_u32(0x004f3ca8+0xd8+4*i).ok()==Some(0x004f3eb0)));
             let frame=if !window.frontend_visible() || ready {Self::primary_frame(crt,memory)?}else{None};
             if ready && frame.as_ref().is_some_and(|(_,_,pixels)|crate::frontend::nonuniform_frame(pixels)){
                 window.finish_new_game("retail game frame available; loading overlay closed");
