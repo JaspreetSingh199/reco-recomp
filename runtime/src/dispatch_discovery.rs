@@ -3096,7 +3096,10 @@ fn ddraw_destroy_surface_object(
         .filter_map(|(handle, interface)| (interface.base == base).then_some(*handle))
         .collect();
     let had_base_interface = crt.ddraw.surface_interfaces.contains_key(&base);
-    crt.ddraw.surfaces.remove(&base);
+    // The base and its interface views share one vtable; capture it before
+    // retiring any interface. D3D-pinned surfaces never reach this path.
+    let vtable = io.read_u32(base).ok();
+    let pixels = crt.ddraw.surfaces.remove(&base).map(|surface|surface.pixels);
     crt.ddraw.surface_owners.remove(&base);
     if let Some(clipper) = crt.ddraw.surface_clippers.remove(&base) {
         ddraw_clipper_release(crt, io, clipper)?;
@@ -3113,6 +3116,13 @@ fn ddraw_destroy_surface_object(
     }
     if !had_base_interface {
         let _ = io.free(base);
+    }
+    // Fixtures may use externally provided backing memory. Reclaim only
+    // allocations owned by GuestIo, and only after the final backing release.
+    for address in [pixels,vtable].into_iter().flatten().collect::<BTreeSet<_>>() {
+        if address!=0 && io.allocation_size(address).is_ok(){
+            io.free(address).map_err(DispatchError::GuestIo)?;
+        }
     }
     for surface in crt.ddraw.surfaces.values_mut() {
         surface.attached.retain(|handle| *handle != base);
