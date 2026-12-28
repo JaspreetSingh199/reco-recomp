@@ -3606,3 +3606,5 @@ User chose to retain retail save/load UI and serialization; no save states. `666
 
 ### Direct retail load investigation
 User now requires fully native main menu and save selection, retaining retail serialization. Temporary retail redirect is not final. Live trace: handler 0x435a70 calls 0x4c0050 with ECX pointing to SavedGames\\as; first call succeeds, post-load 0x415630, state-zero branch stores persistent path at 0x4f3ec4 and sets 0x4f3ea8=1, pop(1), campaign 0x4f3e80 then game 0x4f3eb0. Second 0x4c0050 caller 0x42f081 fails native provider 237 GuestIo unmapped address. Commit 9baf44d logs provider identity/frame and memory bounds details; local rebuild and reproduction pending. Fix retail load before direct adapter. No Codex, no CI.
+
+Provider 237 identified as kernel32.dll!EnterCriticalSection, MSVCRT caller 0x7800dd30, ECX=db2e4000, argument=0x20, unmapped read length 4. Investigate CRT object initialization and caller disassembly; do not ignore invalid lock. User reported loading-screen video regression with noisy diagnostics; source reverted exactly to c7a4950 in b886742. Video recovery not yet verified. Avoid hot-path logging.
