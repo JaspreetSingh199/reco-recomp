@@ -7,6 +7,30 @@ static SDL_Texture *texture;
 static int frame_width, frame_height;
 static int direct_surface;
 
+/* Fit and inverse mapping must use the exact same integer viewport. */
+static int aspect_fit(int width,int height,int fw,int fh,SDL_Rect *rect) {
+    if (width<=0 || height<=0 || fw<=0 || fh<=0) return 0;
+    int w=width,h=height;
+    if ((long long)w*fh>(long long)h*fw) w=(int)((long long)h*fw/fh);
+    else h=(int)((long long)w*fh/fw);
+    if (w<=0 || h<=0) return 0;
+    *rect=(SDL_Rect){(width-w)/2,(height-h)/2,w,h};
+    return 1;
+}
+
+/* Pure mapping shared with Rust regression tests. Coordinates are in window
+ * units; the surface can have a different pixel size on a high-DPI output. */
+int recoil_window_map_coords(int *x,int *y,int ww,int wh,int sw,int sh,int fw,int fh) {
+    SDL_Rect rect;
+    if (ww<=0 || wh<=0 || *x<0 || *y<0 || *x>=ww || *y>=wh ||
+        !aspect_fit(sw,sh,fw,fh,&rect)) return 0;
+    int sx=(int)((long long)*x*sw/ww), sy=(int)((long long)*y*sh/wh);
+    if (sx<rect.x || sy<rect.y || sx>=rect.x+rect.w || sy>=rect.y+rect.h) return 0;
+    *x=(int)((long long)(sx-rect.x)*fw/rect.w);
+    *y=(int)((long long)(sy-rect.y)*fh/rect.h);
+    return 1;
+}
+
 void recoil_window_close(void) {
     SDL_DestroyTexture(texture);
     SDL_DestroyRenderer(renderer);
@@ -38,6 +62,9 @@ int recoil_window_open(int fullscreen) {
         return -1;
     direct_surface = hardware && SDL_getenv("RECOIL_SDL_RENDERER") == NULL;
     if (direct_surface) return SDL_GetWindowSurface(window) ? 0 : -1;
+    /* Relative DirectInput steering uses device deltas, not logical frame
+     * pixels. SDL still transforms absolute renderer events for menus. */
+    SDL_SetHint("SDL_MOUSE_RELATIVE_SCALING", "0");
     renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
     return renderer ? 0 : -1;
 }
@@ -64,15 +91,16 @@ int recoil_window_present(const void *pixels, int width, int height) {
         SDL_Surface *src = SDL_CreateRGBSurfaceWithFormatFrom((void *)pixels,width,height,32,width*4,SDL_PIXELFORMAT_BGRA32);
         if (!src) return -1;
         SDL_SetSurfaceBlendMode(src,SDL_BLENDMODE_NONE);
-        int w=dst->w,h=dst->h;
-        if ((long long)w*height>(long long)h*width) w=h*width/height;
-        else h=w*height/width;
-        SDL_Rect rect={(dst->w-w)/2,(dst->h-h)/2,w,h};
+        SDL_Rect rect;
+        if (!aspect_fit(dst->w,dst->h,width,height,&rect)) {
+            SDL_FreeSurface(src);
+            return SDL_SetError("Invalid presentation viewport");
+        }
         int rc = 0;
-        if (w != dst->w || h != dst->h)
+        if (rect.w != dst->w || rect.h != dst->h)
             rc = SDL_FillRect(dst, NULL, 0);
         if (!rc)
-            rc = w == width && h == height ? SDL_BlitSurface(src, NULL, dst, &rect)
+            rc = rect.w == width && rect.h == height ? SDL_BlitSurface(src, NULL, dst, &rect)
                                          : SDL_BlitScaled(src, NULL, dst, &rect);
         SDL_FreeSurface(src);
         return rc<0 ? rc : SDL_UpdateWindowSurface(window);
@@ -158,21 +186,17 @@ int recoil_window_poll(int out[5]) {
     return 0;
 }
 
-/* SDL software renderer events already use the logical frame coordinates.
- * The direct-surface backend needs the same aspect-fit conversion explicitly. */
-int recoil_window_frontend_coords(int *x, int *y) {
+/* SDL software renderer events already use logical frame coordinates.
+ * The direct-surface backend needs the inverse of its last presentation fit. */
+int recoil_window_logical_coords(int *x,int *y,int fw,int fh) {
     if (direct_surface) {
-        int width, height;
-        SDL_GetWindowSize(window, &width, &height);
-        int w=width,h=height;
-        if ((long long)w*480>(long long)h*640) w=h*640/480;
-        else h=w*480/640;
-        int ox=(width-w)/2,oy=(height-h)/2;
-        if (w<=0 || h<=0 || *x<ox || *y<oy || *x>=ox+w || *y>=oy+h) return 0;
-        *x=(int)((long long)(*x-ox)*640/w);
-        *y=(int)((long long)(*y-oy)*480/h);
+        int ww,wh;
+        SDL_GetWindowSize(window,&ww,&wh);
+        SDL_Surface *surface=SDL_GetWindowSurface(window);
+        if (!surface) return 0;
+        return recoil_window_map_coords(x,y,ww,wh,surface->w,surface->h,fw,fh);
     }
-    return *x>=0 && *x<640 && *y>=0 && *y<480;
+    return *x>=0 && *x<fw && *y>=0 && *y<fh;
 }
 
 /* Queue-only audio: SDL copies PCM and its callback never enters guest/Rust code. */

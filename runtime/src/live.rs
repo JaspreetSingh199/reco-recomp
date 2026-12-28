@@ -15,7 +15,9 @@ extern "C" {
     fn recoil_window_fullscreen() -> c_int;
     fn recoil_window_apply_display(fullscreen: c_int, width: c_int, height: c_int) -> c_int;
     fn recoil_window_poll(event: *mut c_int) -> c_int;
-    fn recoil_window_frontend_coords(x: *mut c_int, y: *mut c_int) -> c_int;
+    fn recoil_window_logical_coords(x: *mut c_int, y: *mut c_int, width:c_int,height:c_int) -> c_int;
+    #[cfg(test)]
+    fn recoil_window_map_coords(x: *mut c_int, y: *mut c_int, ww:c_int,wh:c_int,sw:c_int,sh:c_int,fw:c_int,fh:c_int) -> c_int;
 }
 
 fn window_error(action: &str) -> String {
@@ -56,6 +58,10 @@ impl Input {
             return;
         }
         self.keys[usize::from(code)] = value;
+        self.queue_key(code,value,time);
+    }
+
+    fn queue_key(&mut self, code:u8, value:u8, time:u32) {
         self.sequence = self.sequence.wrapping_add(1);
         if self.key_events.len() == 256 {
             self.key_events.pop_front();
@@ -109,8 +115,18 @@ impl Input {
     }
 
     fn release(&mut self, time: u32) {
-        for code in 0..=255 {
-            self.key(code, false, time);
+        // Never replay pre-focus-loss presses on the next Acquire/poll.
+        // Preserve a release for keys with queued transitions as well as
+        // held keys: the guest may already have consumed an earlier press.
+        let mut dirty = [false;256];
+        for &(code,_,_,_) in &self.key_events { dirty[usize::from(code)] = true; }
+        self.key_events.clear();
+        for code in 0..=255u8 {
+            let index=usize::from(code);
+            if self.keys[index]!=0 || dirty[index] {
+                self.keys[index]=0;
+                self.queue_key(code,0,time);
+            }
         }
         self.motion = [0; 3];
         self.buttons = 0;
@@ -466,7 +482,7 @@ impl Window {
                 5 | 6 if self.focused && self.frontend_visible() => {
                     let [mut x,mut y,button,down,_]=event;
                     if !self.frontend_drawn {continue;}
-                    if unsafe {recoil_window_frontend_coords(&mut x,&mut y)}==0 {x=-1;y=-1;}
+                    if unsafe {recoil_window_logical_coords(&mut x,&mut y,frontend::WIDTH as i32,frontend::HEIGHT as i32)}==0 {x=-1;y=-1;}
                     let front=self.frontend.as_mut().unwrap();
                     if kind==5 {front.hover(x,y);}
                     else if button==1 {
@@ -501,7 +517,6 @@ impl Window {
                     }
                 }
                 5 if self.focused => {
-                    self.pointer = (event[0], event[1]);
                     if menu == 0 && self.grabbed {
                         for (value, delta) in crt
                             .live
@@ -514,18 +529,32 @@ impl Window {
                             *value = value.saturating_add(delta);
                         }
                     } else {
-                        crt.cursor_position = self.pointer;
+                        let (mut x,mut y)=(event[0],event[1]);
+                        if unsafe {recoil_window_logical_coords(&mut x,&mut y,self.width as i32,self.height as i32)}==0 {
+                            self.pointer=(-1,-1);
+                        } else {
+                            self.pointer=(x,y);
+                            crt.cursor_position=self.pointer;
+                        }
                     }
                 }
                 6 if self.focused => {
-                    let [x, y, button, down, _] = event;
-                    self.pointer = (x, y);
+                    let [mut x, mut y, button, down, _] = event;
+                    // Relative game input is never transformed. Absolute
+                    // menu/capture hit coordinates use the displayed frame.
+                    let valid = if menu!=0 || !self.grabbed {
+                        (unsafe {recoil_window_logical_coords(&mut x,&mut y,self.width as i32,self.height as i32)})!=0
+                    } else { true };
+                    if menu!=0 || !self.grabbed {
+                        self.pointer=if valid {(x,y)} else {(-1,-1)};
+                        if valid {crt.cursor_position=self.pointer;}
+                    }
                     if menu != 0 {
                         if button == 1 && down != 0 {
-                            self.menu_click(crt, hwnd, x, y);
+                            self.menu_click(crt, hwnd, self.pointer.0, self.pointer.1);
                         }
                     } else if crt.ddraw.primary != 0 {
-                        if !self.grabbed && down != 0 {
+                        if !self.grabbed && down != 0 && valid {
                             self.grabbed = true;
                             self.capture(true);
                         } else if self.grabbed {
@@ -865,6 +894,47 @@ mod tests {
         assert!(uncapped.due(now));
         for valid in ["0", "30", "60", "1000"] { assert!(parse_fps(valid).is_ok()); }
         for invalid in ["", "-1", "1.5", "1001", "fast"] { assert!(parse_fps(invalid).is_err()); }
+    }
+
+    #[test]
+    fn live_input_aspect_fit_matches_direct_presentation() {
+        let map=|x:i32,y:i32,ww:i32,wh:i32,sw:i32,sh:i32,fw:i32,fh:i32| {
+            let (mut x,mut y)=(x,y);
+            let valid=unsafe {recoil_window_map_coords(&mut x,&mut y,ww,wh,sw,sh,fw,fh)};
+            (valid!=0).then_some((x,y))
+        };
+        assert_eq!(map(320,240,640,480,640,480,640,480),Some((320,240)));
+        assert_eq!(map(960,540,1920,1080,1920,1080,640,480),Some((320,240)));
+        assert_eq!(map(239,540,1920,1080,1920,1080,640,480),None);
+        assert_eq!(map(240,0,1920,1080,1920,1080,640,480),Some((0,0)));
+        assert_eq!(map(1679,1079,1920,1080,1920,1080,640,480),Some((639,479)));
+        assert_eq!(map(1680,540,1920,1080,1920,1080,640,480),None);
+        assert_eq!(map(480,270,960,540,1920,1080,640,480),Some((320,240)));
+        assert_eq!(map(512,384,1024,768,1024,768,1920,1080),Some((960,540)));
+        assert_eq!(map(512,95,1024,768,1024,768,1920,1080),None);
+        assert_eq!(map(0,0,0,0,0,0,640,480),None);
+    }
+
+    #[test]
+    fn live_input_focus_release_drops_stale_presses_but_keeps_releases() {
+        let mut input=Input::default();
+        input.key(0x1e,true,1);
+        let _=input.keyboard_data(16,1,false);
+        input.key(0x1e,false,2);
+        input.key(0x2a,true,3);
+        input.button(0,true);
+        input.motion=[7,8,120];
+        input.release(4);
+        assert_eq!(input.keys,[0;256]);
+        let queued=input.keyboard_data(16,10,false);
+        assert_eq!(queued.len(),32);
+        assert_eq!(&queued[..8],&[0x1e,0,0,0,0,0,0,0]);
+        assert_eq!(&queued[16..24],&[0x2a,0,0,0,0,0,0,0]);
+        let mut mouse=[0;16];
+        input.mouse_state(&mut mouse);
+        assert_eq!(mouse,[0;16]);
+        input.key(0x1e,true,5);
+        assert_eq!(input.keyboard_data(16,1,false)[4],0x80);
     }
 
     #[test]

@@ -3848,3 +3848,23 @@ rg 'UI_SPRITE_ORIGIN|UI_SCALE_BLT|UI_SURFACE_|COLOR_LOAD|VIEWPORT_CLEAR|UI_GEOME
 ```
 
 Repeat with UI scale 100, then original 640x480 with diagnostic compose and without any diagnostic, then software (omit --hardware). Keep logs separate. Compare normal modern composition against explicit diagnostic clear/preserve. Benchmark uncapped separately with traces disabled and RECOIL_HW_PROFILE=1 RECOIL_HW_FRAMES=120; test menu interaction, mission briefing, HUD/background, depth/transparent world and Signal Lost. No local compile/test or actual FPS run performed in this batch.
+
+
+### reRECOIL batch 2 — presentation/hitbox and focus input parity
+
+Batch 1 pushed and verified as `8c0a48682729e118a90b824475caab5cd27968df`. Source audit found a separate host/runtime bug: direct SDL surface presents an aspect-fit picture, but only the native frontend (not the legacy menu or uncaptured cursor) previously inverted that mapping. The software SDL renderer already translates absolute events through its logical size. Shared integer aspect-fit rectangle and inverse transform now cover both host menu modes and uncaptured cursor, account for differing window/surface pixel dimensions, reject clicks in bars, and leave captured relative DirectInput motion alone. SDL relative-motion scaling is disabled on the software SDL presenter to match device delta semantics across presenter scale changes (SDL2 documentation: https://wiki.libsdl.org/SDL2/SDL_HINT_MOUSE_RELATIVE_SCALING and https://wiki.libsdl.org/SDL2/SDL_RenderSetLogicalSize). Original same-size coordinates are identity. Retail menu widget/HUD-specific scaling is still unimplemented.
+
+- [x] Runtime direct-surface absolute mouse/hitbox mapping and bars; regression source exercises 640x480 identity, 1920x1080 letterbox, high-DPI window/surface mismatch, 4:3 window with 16:9 frame, boundaries and zero size.
+- [x] Runtime input focus/menu transition: clear stale buffered key-down events instead of replaying them on next poll; synthesize releases for both held keys and queued transitions (guest may already have consumed earlier press), clear motion and button snapshots as before. Regression tests focus release, fresh press, and existing quick click buffering. Does not fix retail modifier-binding logic or every focus/movie skip defect.
+- [x] Mouse sensitivity presentation dependency: request raw relative motion from SDL software renderer; no new multiplier, no change in guest timestep. User must compare software/hardware steering at matching and mismatched host/render resolutions.
+- [ ] Retail frame-rate independent simulation and native game timer changes are still blocked on per-frame guest update and reference mapping. Existing provider QPC uses 100ns monotonic elapsed ticks / 10MHz frequency in live runtime; timeGetTime/GetTickCount use process-relative monotonic elapsed milliseconds. Do not change these providers to fake retail simulation time. At 25 FPS use baseline comparison for investigations; 60/120/uncapped behavior not proven simulation-equivalent.
+- [ ] DirectSound review: existing PCM buffer copies/duplicates have independent state, format and length validation, queue-only SDL output and a no-driver return on failed audio device. No evidence yet of which retail engine/beam/ducking/movie behavior needs correction, so no speculative audio or codec patches.
+- [ ] All remaining batch 1 items (semantic retail UI, fonts, wider background, briefing, Signal Lost, projection, actual simulation, game audio/movie and gameplay bugs) remain open pending local validation and mapped retail routines.
+
+Validation in Fish (existing i686 SDL setup):
+```fish
+git pull --ff-only origin work/native-x86
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test live_input_ -- --test-threads=1
+fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60 --resolution 1920x1080
+```
+Test original render size in a 16:9 window, click native frontend and legacy menus at edges and center, resize, use Alt+Tab while pressing movement or mouse button, then return, verify no stuck controls. Repeat software and explicit 1920x1080 render size. Compare captured steering at different window sizes. Use previous batch's trace command (with scale 100 and 200), and compare 25/60/120 FPS missions by wall-clock travel, weapon/AI rate, objective time. No local compilation or test run; no new dependency, retail assets/binaries, or game architecture change, no CI/Codex, main untouched.
