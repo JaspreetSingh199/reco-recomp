@@ -792,6 +792,12 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::UserSetCursor
             | crate::dispatch::InternalProvider::UserShowCursor
             | crate::dispatch::InternalProvider::UserGetClientRect
+            | crate::dispatch::InternalProvider::UserBeginDeferWindowPos
+            | crate::dispatch::InternalProvider::UserDeferWindowPos
+            | crate::dispatch::InternalProvider::UserEndDeferWindowPos
+            | crate::dispatch::InternalProvider::UserSetWindowPos
+            | crate::dispatch::InternalProvider::UserGetTopWindow
+            | crate::dispatch::InternalProvider::UserGetWindow
             | crate::dispatch::InternalProvider::OleCoInitialize
             | crate::dispatch::InternalProvider::OleCoUninitialize
             | crate::dispatch::InternalProvider::OleCoCreateInstanceUnregistered
