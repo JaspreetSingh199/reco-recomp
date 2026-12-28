@@ -337,6 +337,7 @@ pub struct Window {
     new_game: Option<(frontend::NewGame, Instant)>,
     load_game: Option<(frontend::LoadGame, Instant)>,
     loading_until: Option<Instant>,
+    loading_copy_baseline: Option<u64>,
     auto_grab: bool,
     focused: bool,
     captured: bool,
@@ -369,6 +370,7 @@ impl Window {
             new_game: None,
             load_game: None,
             loading_until: None,
+            loading_copy_baseline: None,
             auto_grab:true,
             focused: true,
             captured: false,
@@ -600,15 +602,20 @@ impl Window {
     pub(crate) fn pending_load_game(&self)->Option<frontend::LoadGame> { self.load_game.map(|(request,_)|request) }
     pub(crate) fn begin_load_game(&mut self) {
         self.load_game=None;
+        self.loading_copy_baseline=None;
         self.loading_until=Some(Instant::now()+Duration::from_secs(90));
         if let Some(frontend)=self.frontend.as_mut(){frontend.begin_loading();}
     }
-    pub(crate) fn loading_save(&self)->bool {self.loading_until.is_some()}
+    pub(crate) fn arm_load_presentation(&mut self,copies:u64) {self.loading_copy_baseline=Some(copies);}
+    pub(crate) fn load_frame_ready(&self,copies:u64)->bool {
+        self.loading_until.is_some() && self.loading_copy_baseline.is_some_and(|baseline|copies!=baseline)
+    }
     pub(crate) fn take_new_game(&mut self) { self.new_game=None; }
     pub(crate) fn finish_new_game(&mut self,reason:&str) {
         self.new_game=None;
         self.load_game=None;
         self.loading_until=None;
+        self.loading_copy_baseline=None;
         if let Some(frontend)=self.frontend.as_mut(){frontend.finish_launch();}
         self.frontend_drawn=false;
         self.opened.clear();
