@@ -408,9 +408,10 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     d.set_asset_root(main_path.parent().ok_or("game installation directory missing")?.to_path_buf());
     let main_name=main_path.file_name().and_then(|n|n.to_str()).ok_or("invalid game filename")?.to_owned();
     let sprite_fix=attach==3 && std::env::var("RECOIL_SPRITE_OFFSET_FIX").as_deref()==Ok("1");
+    let render_resolution=if attach==3 {std::env::var("RECOIL_RENDER_RESOLUTION").ok()} else {None};
     let mut sprite_verified=false;
     #[cfg(feature="interactive")]
-    if attach==3 && (std::env::var_os("RECOIL_FRONTEND").is_some() || sprite_fix) {
+    if attach==3 && (std::env::var_os("RECOIL_FRONTEND").is_some() || sprite_fix || render_resolution.is_some()) {
         // Hash the already-read image bytes, not a second open of the path.
         // Missing sha256sum or a different build leaves normal Start available.
         use std::io::Write;
@@ -448,6 +449,18 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
                 d.register_export(image.preferred_base,format!("\0#{ordinal}"),image.preferred_base.checked_add(rva).ok_or("export overflow")?);
             }
         }
+    }
+    if let Some(mode)=render_resolution {
+        if !sprite_verified {return Err("render resolution requires verified retail image".into());}
+        let (width,height)=match mode.as_str(){
+            "800x600"=>(800,600),"1024x768"=>(1024,768),
+            "1280x720"=>(1280,720),"1280x800"=>(1280,800),
+            "1600x900"=>(1600,900),"1920x1080"=>(1920,1080),
+            "2560x1440"=>(2560,1440),"3840x2160"=>(3840,2160),
+            _=>return Err("unsupported render resolution".into()),
+        };
+        d.memory.install_render_resolution(width,height)?;
+        eprintln!("NATIVE_RENDER_RESOLUTION {width}x{height}");
     }
     if sprite_fix {
         if !sprite_verified {return Err("sprite fix requires verified retail image and interactive build".into());}
