@@ -105,6 +105,23 @@ recoil_hud_resize_start:
     mov ecx, [ebp-16]
     test ecx, ecx
     jz .Lhud_done
+    // Check each byte before reading the next one, including short names.
+    cmp byte ptr [ecx], 0
+    je .Lhud_done
+    cmp byte ptr [ecx+1], 0
+    je .Lhud_done
+    cmp byte ptr [ecx+2], 0
+    je .Lhud_done
+    cmp byte ptr [ecx+3], 0
+    je .Lhud_done
+    cmp byte ptr [ecx+4], 0
+    je .Lhud_done
+    cmp byte ptr [ecx+5], 0
+    je .Lhud_done
+    cmp byte ptr [ecx+6], 0
+    je .Lhud_done
+    cmp byte ptr [ecx+7], 0
+    je .Lhud_done
     cmp dword ptr [ecx], 0x73706f74
     jne .Lhud_icon
     cmp dword ptr [ecx+4], 0x70697274
