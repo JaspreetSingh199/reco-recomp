@@ -304,6 +304,9 @@ if test -n "$hardware"
         set -a renderer_env RECOIL_HW_MIX=1
     end
 end
+if set -q RECOIL_UI_TRACE; and test "$RECOIL_UI_TRACE" != 0
+    set -a renderer_env RECOIL_UI_TRACE=1
+end
 if set -q RECOIL_HUD_TRACE
     set -a renderer_env RECOIL_HUD_TRACE=1
 end
