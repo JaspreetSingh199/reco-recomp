@@ -1303,6 +1303,17 @@ pub trait GuestIo {
         update(&mut bytes)?;
         self.write_bytes(address, &bytes)
     }
+    /// Copy non-overlapping rows. Default adapters preserve checked row-by-row
+    /// access; native can preflight the contiguous surface spans and avoid allocations.
+    fn copy_rows(&mut self,source:u32,destination:u32,source_pitch:usize,destination_pitch:usize,row_bytes:usize,rows:usize)->Result<(),String>{
+        for y in 0..rows {
+            let address=|base:u32,pitch:usize| y.checked_mul(pitch).and_then(|n|u32::try_from(n).ok())
+                .and_then(|n|base.checked_add(n)).ok_or("row copy address overflow");
+            let bytes=self.read_bytes(address(source,source_pitch)?,row_bytes)?;
+            self.write_bytes(address(destination,destination_pitch)?,&bytes)?;
+        }
+        Ok(())
+    }
     fn allocate(&mut self, size: u32) -> Result<u32, String>;
     fn allocate_aligned(&mut self, size: u32, alignment: u32) -> Result<u32, String>;
     fn free(&mut self, address: u32) -> Result<(), String>;
@@ -3845,6 +3856,12 @@ fn ddraw_copy_rect(
         if left<right && top<bottom {
             let row_bytes=(right-left) as usize*pixel;
             let x=(left-i64::from(dest_rect.0)+i64::from(src_rect.0)) as i32;
+            if key.is_none() && !overlap {
+                let sy=(top-i64::from(dest_rect.1)+i64::from(src_rect.1)) as i32;
+                io.copy_rows(address(src,x,sy)?,address(dest,left as i32,top as i32)?,
+                    src.pitch as usize,dest.pitch as usize,row_bytes,(bottom-top) as usize)
+                    .map_err(DispatchError::GuestIo)?;
+            } else {
             for y in top..bottom {
                 let sy=(y-i64::from(dest_rect.1)+i64::from(src_rect.1)) as i32;
                 let mut row=if let Some(bytes)=&snapshot {
@@ -3859,6 +3876,7 @@ fn ddraw_copy_rect(
                     }
                 }
                 io.write_bytes(out,&row).map_err(DispatchError::GuestIo)?;
+            }
             }
         }
     } else {

@@ -257,6 +257,34 @@ mod tests {
             unsafe {std::ptr::copy_nonoverlapping(v.as_ptr(),a as *mut u8,v.len());}
             Ok(())
         }
+        fn copy_rows(&mut self,source:u32,destination:u32,source_pitch:usize,destination_pitch:usize,row_bytes:usize,rows:usize)->Result<(),String>{
+            if rows==0 || row_bytes==0 {return Ok(());}
+            if row_bytes>source_pitch || row_bytes>destination_pitch{return Err("invalid native row copy pitch".into());}
+            let span=|pitch:usize| (rows-1).checked_mul(pitch).and_then(|n|n.checked_add(row_bytes))
+                .filter(|&n|n<=isize::MAX as usize).ok_or("native row copy span overflow");
+            let source_span=span(source_pitch)?;
+            let destination_span=span(destination_pitch)?;
+            let source_end=u64::from(source)+source_span as u64;
+            let destination_end=u64::from(destination)+destination_span as u64;
+            if u64::from(source)<destination_end && u64::from(destination)<source_end {
+                return Err("overlapping native row copy".into());
+            }
+            self.check(source,source_span,false)?;
+            self.check(destination,destination_span,true)?;
+            // Full-surface flips typically have identical tight pitch. One checked
+            // memcpy replaces hundreds of per-row allocations and lookups.
+            unsafe {
+                if source_pitch==row_bytes && destination_pitch==row_bytes {
+                    std::ptr::copy_nonoverlapping(source as *const u8,destination as *mut u8,source_span);
+                }else{
+                    for y in 0..rows {
+                        std::ptr::copy_nonoverlapping((source as *const u8).add(y*source_pitch),
+                            (destination as *mut u8).add(y*destination_pitch),row_bytes);
+                    }
+                }
+            }
+            Ok(())
+        }
         fn allocate(&mut self,size:u32)->Result<u32,String>{self.allocate_aligned(size,16)}
         fn allocate_aligned(&mut self,size:u32,alignment:u32)->Result<u32,String>{
             if size==0 || !alignment.is_power_of_two() || alignment>65536 {return Err("unsupported native allocation layout".into());}
@@ -4245,4 +4273,24 @@ fn native_memory_checked_views_and_updates_preserve_bounds(){
     let code=memory.map_thunks(&[0xc3]).unwrap();
     assert!(memory.update_bytes(code,1,&mut |_|panic!("RX reached update")).is_err());
     assert_eq!(memory.read_bytes(code,1).unwrap(),[0xc3]);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_memory_copy_rows_preserves_padding_and_preflights_entire_span(){
+    let mut memory=live::LiveMemory::default();
+    let src=memory.allocate(12).unwrap();
+    let dst=memory.allocate(16).unwrap();
+    memory.write_bytes(src,&[1,2,3,99,4,5,6,99,7,8,9,99]).unwrap();
+    memory.write_bytes(dst,&[0xaa;16]).unwrap();
+    memory.copy_rows(src,dst,4,5,3,3).unwrap();
+    let expected=[1,2,3,0xaa,0xaa,4,5,6,0xaa,0xaa,7,8,9,0xaa,0xaa,0xaa];
+    assert_eq!(memory.read_bytes(dst,16).unwrap(),expected);
+    assert!(memory.copy_rows(src,dst,4,5,3,4).is_err());
+    assert_eq!(memory.read_bytes(dst,16).unwrap(),expected);
+    assert!(memory.copy_rows(src,src+1,4,4,3,2).is_err());
+    let code=memory.map_thunks(&[0xc3]).unwrap();
+    assert!(memory.copy_rows(src,code,3,3,3,1).is_err());
+    memory.copy_rows(src,dst,4,4,4,3).unwrap();
+    assert_eq!(memory.read_bytes(dst,12).unwrap(),memory.read_bytes(src,12).unwrap());
 }

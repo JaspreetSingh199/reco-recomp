@@ -1490,6 +1490,15 @@ fn read_guest(
     count: u32,
     stride: usize,
 ) -> Result<Vec<u8>, String> {
+    read_guest_view(io,address,count,stride).map(std::borrow::Cow::into_owned)
+}
+
+fn read_guest_view(
+    io: &dyn GuestIo,
+    address: u32,
+    count: u32,
+    stride: usize,
+) -> Result<std::borrow::Cow<'_,[u8]>, String> {
     let length = (count as usize)
         .checked_mul(stride)
         .ok_or("guest buffer size overflow")?;
@@ -1500,9 +1509,9 @@ fn read_guest(
         return Err("guest buffer wraps address space".into());
     }
     if length == 0 {
-        Ok(Vec::new())
+        Ok(std::borrow::Cow::Borrowed(&[]))
     } else {
-        io.read_bytes(address, length)
+        io.read_bytes_view(address, length)
     }
 }
 
@@ -1529,7 +1538,7 @@ pub fn read_triangle_draw(
     if vertex_count > MAX_VERTICES {
         return Err("Direct3D2 vertex count exceeds prototype limit".into());
     }
-    let raw = read_guest(io, vertices, vertex_count, TL_VERTEX_SIZE)?;
+    let raw = read_guest_view(io, vertices, vertex_count, TL_VERTEX_SIZE)?;
     let vertices = raw
         .chunks_exact(TL_VERTEX_SIZE)
         .map(|record| {
@@ -1551,7 +1560,7 @@ pub fn read_triangle_draw(
         if count > MAX_VERTICES {
             return Err("Direct3D2 index count exceeds prototype limit".into());
         }
-        let raw = read_guest(io, address, count, 2)?;
+        let raw = read_guest_view(io, address, count, 2)?;
         let values: Vec<_> = raw
             .chunks_exact(2)
             .map(|v| u16::from_le_bytes([v[0], v[1]]))
