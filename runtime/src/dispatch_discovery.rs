@@ -12230,6 +12230,14 @@ impl GuestCallRegistry {
                             .map_err(DispatchError::GuestIo)?;
                         io.write_u32(description + 36, pixels)
                             .map_err(DispatchError::GuestIo)?;
+                        if std::env::var_os("RECOIL_UI_TRACE").is_some() && composition_trace_screen(&surface) {
+                            static UI_LOCK_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                            if UI_LOCK_COUNT.fetch_add(1,std::sync::atomic::Ordering::Relaxed) < 512 {
+                                let gen = crt.ddraw.primary_copies;
+                                eprintln!("UI_SURFACE_LOCK gen={gen} caller={:#x} surface={base:#x} size={}x{} pitch={} pixels={:#x}",frame.return_address,surface.width,surface.height,surface.pitch,surface.pixels);
+                                composition_trace_surface(io,"UI_LOCK",gen,base,&surface,None);
+                            }
+                        }
                         surface.locked = true;
                         crt.ddraw.surfaces.insert(base, surface);
                         Ok(ProviderReturn::U32(DD_OK))
@@ -12335,6 +12343,14 @@ impl GuestCallRegistry {
                         let Some(mut surface) = crt.ddraw.surfaces.get(&base).cloned() else {
                             return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
                         };
+                        if std::env::var_os("RECOIL_UI_TRACE").is_some() && composition_trace_screen(&surface) {
+                            static UI_LOCK_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                            if UI_LOCK_COUNT.fetch_add(1,std::sync::atomic::Ordering::Relaxed) < 512 {
+                                let gen = crt.ddraw.primary_copies;
+                                eprintln!("UI_SURFACE_UNLOCK gen={gen} caller={:#x} surface={base:#x} size={}x{} pitch={} pixels={:#x}",frame.return_address,surface.width,surface.height,surface.pitch,surface.pixels);
+                                composition_trace_surface(io,"UI_UNLOCK",gen,base,&surface,None);
+                            }
+                        }
                         surface.locked = false;
                         crt.ddraw.surfaces.insert(base, surface);
                         Ok(ProviderReturn::U32(DD_OK))
