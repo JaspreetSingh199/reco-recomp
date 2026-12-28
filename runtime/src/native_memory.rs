@@ -133,6 +133,30 @@ mod tests {
             self.images.insert(base,(len,vec![5;len/4096]));
             Ok(base)
         }
+        // Startup-only code fixup, before any guest thread executes.
+        pub(crate) fn install_sprite_offset_fix(&mut self)->Result<(),String>{
+            let site=0x004b9911u32;
+            let expected=[0xe8,0x2a,0xcf,0xfe,0xff];
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("sprite image missing")?;
+            let off=(site-base) as usize;
+            if off+5>*len || off%4096>4091 || pages[off/4096]!=5 ||
+                unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
+                return Err("sprite call signature mismatch".into());
+            }
+            // MOV preserves flags and registers. Tail transfer preserves the
+            // original CALL return address and the callee's stack layout.
+            let code=[0xc7,0x85,0x44,0xa9,0,0,0,0,0,0,
+                      0xc7,0x85,0x48,0xa9,0,0,0,0,0,0,
+                      0x68,0x40,0x68,0x4a,0,0xc3];
+            let thunk=self.map_thunks(&code)?;
+            let mut patch=[0xe8,0,0,0,0];
+            patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+            let page=(site & !4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("sprite code protection change failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
         // Loader-only fixup: temporarily remove execute permission and restore original protection.
         pub(crate) fn patch_iat(&mut self,address:u32,target:u32)->Result<(),String>{
             if address%4!=0 || target==0{return Err("invalid native IAT fixup".into());}

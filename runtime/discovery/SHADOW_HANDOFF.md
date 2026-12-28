@@ -2986,3 +2986,7 @@ User confirmed restored gameplay appears after 90-second overlay timeout even wi
 
 ### Reactive green load masking
 User confirmed direct load works but green appears after first overlay dismissal. Commits 00f62385, 61092247, f9259b56 retain a bounded 90-second masking window after first valid fresh nonuniform non-green frame; subsequent near-uniform green BGRA frames substitute host loading artwork without retaining frontend input ownership. Detector regression added; thresholds and actual retail clear color require local validation. Mask expires by time, not sustained gameplay detection. No retail serialization changes.
+
+
+### Experimental sprite offset correction
+Opt-in `RECOIL_SPRITE_OFFSET_FIX=1` installs a startup-only in-memory hook at verified retail call 0x4b9911, clearing EBP+0xa944 and EBP+0xa948 before tail-transferring to 0x4a6840. Inspired by DustTheory/recoil-patch sprite initialization findings; no external DLL or assets. Hash and original call bytes required, RX restored before execution. No resolution, font, save or gameplay changes. Validate at 640x480 first; compilation and gameplay pending. Disable by omitting the flag.

@@ -407,8 +407,10 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     let main_path=std::fs::canonicalize(&paths[0]).map_err(|e|e.to_string())?;
     d.set_asset_root(main_path.parent().ok_or("game installation directory missing")?.to_path_buf());
     let main_name=main_path.file_name().and_then(|n|n.to_str()).ok_or("invalid game filename")?.to_owned();
+    let sprite_fix=attach==3 && std::env::var("RECOIL_SPRITE_OFFSET_FIX").as_deref()==Ok("1");
+    let mut sprite_verified=false;
     #[cfg(feature="interactive")]
-    if attach==3 && std::env::var_os("RECOIL_FRONTEND").is_some() {
+    if attach==3 && (std::env::var_os("RECOIL_FRONTEND").is_some() || sprite_fix) {
         // Hash the already-read image bytes, not a second open of the path.
         // Missing sha256sum or a different build leaves normal Start available.
         use std::io::Write;
@@ -423,6 +425,7 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
             Some(written && output.status.success() && output.stdout.starts_with(
                 b"22423e0bb090b6be6e10bca10a7c2d851da7e3708c30d27687369d40f93987d0 "))
         })().unwrap_or(false);
+        sprite_verified=verified;
         d.set_frontend_image_verified(verified);
         eprintln!("FRONTEND retail image verified={verified}");
     }
@@ -445,6 +448,11 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
                 d.register_export(image.preferred_base,format!("\0#{ordinal}"),image.preferred_base.checked_add(rva).ok_or("export overflow")?);
             }
         }
+    }
+    if sprite_fix {
+        if !sprite_verified {return Err("sprite fix requires verified retail image and interactive build".into());}
+        d.memory.install_sprite_offset_fix()?;
+        eprintln!("NATIVE_SPRITE_OFFSET_FIX installed");
     }
     d.register_provider_modules()?;
     // Resolve forwarded dynamic exports only against supplied PE images or
