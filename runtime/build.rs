@@ -26,8 +26,19 @@ fn build_library(name: &str, source: &str, packages: &[&str]) {
     let object = out.join(format!("{name}.o"));
     let archive = out.join(format!("librecoil_{name}.a"));
     let flags = String::from_utf8(config.stdout).unwrap();
+    // Cargo's target applies to Rust, not to a manually invoked host C compiler.
+    let target = env::var("TARGET").unwrap_or_default();
+    let host = env::var("HOST").unwrap_or_default();
+    let architecture_flags: &[&str] = if target.starts_with("i686-")
+        && host.starts_with("x86_64-")
+    {
+        &["-m32"]
+    } else {
+        &[]
+    };
     assert!(
         Command::new(env::var_os("CC").unwrap_or_else(|| "cc".into()))
+            .args(architecture_flags)
             .args(
                 flags
                     .split_whitespace()

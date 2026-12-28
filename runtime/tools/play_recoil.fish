@@ -9,7 +9,9 @@ set -l target "$runtime/target/play"
 set -l binary "$target/release/recoil-runtime"
 
 function usage
-    echo 'Usage: fish runtime/tools/play_recoil.fish [--windowed|--fullscreen] [--hardware]'
+    echo 'Usage: fish runtime/tools/play_recoil.fish [--windowed|--fullscreen] [--hardware] [--native|--native-probe]'
+    echo '  --native: experimental i686 execution using the existing window/input providers'
+    echo '  --native-probe: experimental i686 startup without a window; no SDL2 required'
     echo 'Setup: fish runtime/tools/play_recoil.fish --setup GAME_FOLDER MFC42.DLL MSVCRT.DLL'
 end
 
@@ -30,11 +32,35 @@ end
 
 set -l fullscreen
 set -l hardware
+set -l native
+set -l native_probe
+set -l native_target
+if contains -- --native $argv
+    set native 1
+    set argv (string match -v -- --native $argv)
+end
+if contains -- --native-probe $argv
+    test -z "$native"; or fail 'Choose either --native or --native-probe.'
+    set native 1
+    set native_probe 1
+    set argv (string match -v -- --native-probe $argv)
+end
 if contains -- --hardware $argv
     set hardware 1
     set argv (string match -v -- --hardware $argv)
     set target "$runtime/target/play-hardware"
     set binary "$target/release/recoil-runtime"
+end
+if test -n "$native"
+    set native_target i686-unknown-linux-gnu
+    set target "$runtime/target/play-native"
+    if test -n "$native_probe"
+        test -z "$hardware"; or fail '--native-probe does not support --hardware.'
+        set target "$runtime/target/play-native-probe"
+    else if test -n "$hardware"
+        set target "$runtime/target/play-native-hardware"
+    end
+    set binary "$target/$native_target/release/recoil-runtime"
 end
 switch "$argv[1]"
     case --help -h
@@ -73,6 +99,9 @@ switch "$argv[1]"
         exit 1
 end
 test (count $argv) -le 1; or fail 'Use at most one display mode option.'
+if test -n "$native_probe"; and test -n "$fullscreen"
+    fail '--native-probe has no window.'
+end
 if not test -r "$config/install"
     usage >&2
     fail "Set up your local game installation first. Settings are saved in '$config/install'."
@@ -94,15 +123,40 @@ if test -x "$binary"
 end
 if not test -x "$binary"; or test -n "$outdated"
     type -q cargo; or fail 'Install Rust and Cargo to build the runtime.'
-    if not type -q pkg-config; or not pkg-config --exists sdl2
-        fail 'Install pkg-config and the SDL2 development package to build the runtime.'
-    end
-    echo 'Building the interactive runtime...'
     set -l features interactive
-    if test -n "$hardware"
+    set -l target_args
+    if test -n "$native"
+        set target_args --target "$native_target"
+        if test -n "$native_probe"
+            set features d3d2-prototype
+        else if test -n "$hardware"
+            set features interactive,d3d2-gpu-test
+        else
+            set features interactive,d3d2-prototype
+        end
+        # Never resolve 64-bit SDL/EGL/GLES libraries for an i686 build.
+        if test -z "$native_probe"; and test (uname -m) = x86_64; and not set -q PKG_CONFIG_LIBDIR
+            if test -d /usr/lib32/pkgconfig
+                set -gx PKG_CONFIG_LIBDIR /usr/lib32/pkgconfig:/usr/share/pkgconfig
+            else if test -d /usr/lib/i386-linux-gnu/pkgconfig
+                set -gx PKG_CONFIG_LIBDIR /usr/lib/i386-linux-gnu/pkgconfig:/usr/share/pkgconfig
+            else
+                fail 'Install 32-bit SDL2 development files and set PKG_CONFIG_LIBDIR to the i686 pkg-config directories, or use --native-probe.'
+            end
+        end
+    else if test -n "$hardware"
         set features interactive,d3d2-gpu-test,native-block-poc
     end
-    cargo build --locked --manifest-path "$runtime/Cargo.toml" --release --features $features --target-dir "$target" >>"$logfile" 2>&1
+    if test -z "$native_probe"
+        if not type -q pkg-config; or not pkg-config --exists sdl2
+            fail 'Install pkg-config and SDL2 development files for the selected architecture.'
+        end
+        if test -n "$hardware"; and not pkg-config --exists egl glesv2
+            fail 'Install EGL and GLES2 development files for the selected architecture.'
+        end
+    end
+    echo 'Building the selected runtime...'
+    cargo build --locked --manifest-path "$runtime/Cargo.toml" --release --features $features --target-dir "$target" $target_args >>"$logfile" 2>&1
     or fail "Build failed. Details: $logfile"
 end
 set -l clean_env
@@ -124,7 +178,7 @@ if test -n "$hardware"
     if set -q RECOIL_HW_MIX
         set -a renderer_env RECOIL_HW_MIX=1
     end
-    if set -q RECOIL_NATIVE_BLOCKS
+    if test -z "$native"; and set -q RECOIL_NATIVE_BLOCKS
         set -a renderer_env RECOIL_NATIVE_BLOCKS=$RECOIL_NATIVE_BLOCKS
     end
 end
@@ -144,8 +198,26 @@ end
 if set -q RECOIL_SDL_RENDERER
     set -a renderer_env RECOIL_SDL_RENDERER=$RECOIL_SDL_RENDERER
 end
-env $clean_env $renderer_env RECOIL_RUNTIME_FS="$state/guest-fs" RUST_BACKTRACE=1 "$binary" play "$files[1]" $fullscreen \
-    --module "mfc42.dll=$files[2]" --module "msvcrt.dll=$files[3]" >>"$logfile" 2>&1
+if test -n "$native"
+    echo 'Experimental native execution; interpreter remains available by omitting --native.'
+    set -l native_env
+    if test -z "$native_probe"
+        set -a native_env RECOIL_NATIVE_WINDOW=1
+        if test -n "$fullscreen"
+            set -a native_env RECOIL_FULLSCREEN=1
+        end
+    end
+    if set -q RECOIL_NATIVE_TRACE
+        set -a native_env RECOIL_NATIVE_TRACE=1
+    end
+    if set -q RECOIL_FILE_TRACE
+        set -a native_env RECOIL_FILE_TRACE=1
+    end
+    env $clean_env $renderer_env $native_env RECOIL_RUNTIME_FS="$state/guest-fs" RUST_BACKTRACE=1 "$binary" native-bind-live --probe-game "$files[1]" "$files[2]" "$files[3]" >>"$logfile" 2>&1
+else
+    env $clean_env $renderer_env RECOIL_RUNTIME_FS="$state/guest-fs" RUST_BACKTRACE=1 "$binary" play "$files[1]" $fullscreen \
+        --module "mfc42.dll=$files[2]" --module "msvcrt.dll=$files[3]" >>"$logfile" 2>&1
+end
 set -l result $status
 echo "Exit status: $result" >>"$logfile"
 if test $result -ne 0

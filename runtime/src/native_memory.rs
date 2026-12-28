@@ -1079,8 +1079,15 @@ impl NativeDispatch {
     fn native_path(&self,ptr:u32)->Result<Option<Vec<u8>>,String>{
         if ptr==0{return Ok(None);}
         let raw=self.bounded_native_string(ptr)?;
-        Ok(crate::dispatch::full_guest_path(raw.as_bytes(),&self.guest_cwd)
-            .filter(|path|path.starts_with(b"C:\\")))
+        let normalized=crate::dispatch::full_guest_path(raw.as_bytes(),&self.guest_cwd);
+        let allowed=normalized.as_ref().is_some_and(|path|path.starts_with(b"C:\\"));
+        if std::env::var_os("RECOIL_FILE_TRACE").is_some(){
+            eprintln!("NATIVE_FILE_PATH input={raw:?} normalized={:?} allowed={allowed}",
+                normalized.as_ref().map(|path|String::from_utf8_lossy(path)));
+        }
+        // Only the current installation namespace is authorized for host I/O.
+        // A syntactically valid drive or UNC path does not authorize access.
+        Ok(normalized.filter(|_|allowed))
     }
     fn native_directory(&mut self,name:&str,args:&[u32])->Result<u32,String>{
         match name{
@@ -1105,17 +1112,12 @@ impl NativeDispatch {
                 Ok(len as u32)
             }
             "GetFullPathNameA"=>{
-                let Some(mut path)=self.native_path(args[0])? else{self.crt.last_error=123;return Ok(0);};
-                let len=path.len() as u32;
-                if args[1]<=len{return Ok(len+1);}
-                if args[2]==0{self.crt.last_error=87;return Ok(0);}
-                let file_part=if path.ends_with(b"\\"){0}else{
-                    args[2].checked_add(path.iter().rposition(|&b|b==b'\\').unwrap() as u32+1).ok_or("file part overflow")?
-                };
-                path.push(0);
-                self.memory.write_bytes(args[2],&path)?;
-                if args[3]!=0{self.memory.write_u32(args[3],file_part)?;}
-                Ok(len)
+                match crate::dispatch::guest_full_path_name_a(
+                    &mut self.memory,&mut self.crt.last_error,args,&self.guest_cwd
+                ).map_err(|error|format!("native full path: {error:?}"))?{
+                    crate::dispatch::ProviderReturn::U32(value)=>Ok(value),
+                    _=>Err("unexpected full path provider return".into()),
+                }
             }
             _=>Err("unknown native directory API".into()),
         }
@@ -3317,4 +3319,25 @@ fn native_memory_d3d2_device_and_texture_keep_surface_alive_until_final_release(
     assert!(d.memory.read_u32(surface_table).is_err());
     assert_eq!(method(&mut d,stack,root,2,&[]),0);
     assert_eq!(method(&mut d,stack,draw,2,&[]),0);
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86"))]
+#[test]
+fn native_full_path_syntax_does_not_authorize_storage(){
+    use crate::dispatch::*;
+    let mut d=NativeDispatch::new(GuestCallRegistry::new());
+    let path=d.memory.allocate(64).unwrap();
+    let out=d.memory.allocate(64).unwrap();
+    let part=d.memory.allocate(4).unwrap();
+    d.memory.write_bytes(path,b"Q:\\folder\\fixture.bin\0").unwrap();
+    let len=21;
+    assert_eq!(d.native_directory("GetFullPathNameA",&[path,0,0,0]).unwrap(),len+1);
+    assert_eq!(d.native_directory("GetFullPathNameA",&[path,64,out,part]).unwrap(),len);
+    assert_eq!(d.memory.read_bytes(out,len as usize+1).unwrap(),b"Q:\\folder\\fixture.bin\0".to_vec());
+    assert_eq!(d.memory.read_u32(part).unwrap(),out+10);
+    assert!(d.native_path(path).unwrap().is_none());
+    assert_eq!(d.native_directory("SetCurrentDirectoryA",&[path]).unwrap(),0);
+    assert_eq!(d.crt.last_error,123);
+    assert_eq!(d.native_directory("GetFullPathNameA",&[0,64,out,part]).unwrap(),0);
+    assert_eq!(d.crt.last_error,87);
 }

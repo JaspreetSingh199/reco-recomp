@@ -1,5 +1,16 @@
 # Recoil Runtime — Current Handoff
 
+## Native launcher integration checkpoint — 2026-12-28
+
+User explicitly reauthorized native execution *inside the existing custom launcher*. Read the [consolidated reference](https://github.com/JaspreetSingh199/reco-recomp/tree/78ba94308cefd283c46eb8eaeb819db61d326901/docs/knowledge); the stable shadow branch is read-only and retains the interpreter gameplay baseline. Initial parent: 9c7438b351be09498e1276c4690732c9fa1b3e89. No wholesale merge.
+
+- `runtime/tools/play_recoil.fish`: opt-in `--native` reuses the existing installation configuration, guest-fs, logging, window/input and rendering service; separate i686 target directories. `--native-probe` headless diagnostic uses d3d2-prototype without SDL2; `--native --hardware` requests existing D3D2 GPU feature. Default interpreter unchanged; leave off native flag for manual fallback, no automatic relaunch/masking of guest errors. Native is experimental, not playable yet. Existing keyboard/mouse unchanged.
+- `runtime/build.rs`: use -m32 for manually compiled C objects on x86_64 -> i686. Launcher selects common 32-bit pkg-config libdirs when no explicit PKG_CONFIG_LIBDIR; other configurations must supply correct target libraries. Link/build not validated.
+- `native_image.rs`: optional local messages.dll discovery for game probe, case-insensitive, refuses ambiguous or outside-installation automatic resolution; explicit local module still accepted. No invented resources.
+- `dispatch_discovery.rs` and `native_memory.rs`: extract shared lexical GetFullPathNameA implementation and use native CWD. Trace native normalized filesystem arguments under RECOIL_FILE_TRACE, without changing native access restriction or drive/media semantics. Syntax success does not authorize storage. Native media detection **not fixed** by this batch; capture real rejected path, inspect authorized configuration without faking media or ownership. Existing file access remains constrained as before.
+- Added native_full_path_syntax_does_not_authorize_storage, native_optional_module_discovery_uses_only_local_files, and synthetic launcher routing test runtime/tools/test_play_recoil_native.sh. No existing tests removed. No retail files used by tests. POSIX shell syntax check of the launcher fixture passed; Rust/Fish absent in remote execution environment; no compiler, Fish test, retail or graphics validation. Run focused i686 tests, shell fixture and launch headless trace first; interactive requires user-supplied 32-bit development libs. Do not claim startup success on guest exit 0. No main, no shadow edits, all commits [skip ci]. Audio/video/Android remain deferred; ownership checks intact.
+
+
 **Active branch notice:** `work/native-x86`; the final Native x86 continuation section supersedes historical branch/status text below.
 
 ## Current priority — interpreter/native startup parity audit (2026-12-28)
@@ -3444,3 +3455,6 @@ Retail milestone: 4aad295 built successfully on i686 with d3d2-prototype. CRT an
 
 
 **Latest continuation:** See the interpreter/native startup parity audit at the top of this file; it supersedes older pending tasks.
+
+
+Latest direction: native launcher integration checkpoint at the top supersedes archived priorities.

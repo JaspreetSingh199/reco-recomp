@@ -1668,6 +1668,59 @@ pub(crate) fn full_guest_path(path: &[u8], directory: &[u8]) -> Option<Vec<u8>> 
     Some(full)
 }
 
+// Path syntax resolution is independent of filesystem access authorization.
+// The native bridge uses this same ABI implementation with its process CWD.
+pub(crate) fn guest_full_path_name_a(
+    io: &mut dyn GuestIo,
+    last_error: &mut u32,
+    arguments: &[u32],
+    directory: &[u8],
+) -> Result<ProviderReturn, DispatchError> {
+    let [input, capacity, output, file_part]: [u32; 4] = arguments
+        .try_into()
+        .expect("GetFullPathNameA ABI");
+    if input == 0 {
+        *last_error = 87;
+        return Ok(ProviderReturn::U32(0));
+    }
+    let path = read_guest_c_string_bytes(io, input)?;
+    let Some(mut full) = full_guest_path(&path, directory) else {
+        *last_error = 123;
+        return Ok(ProviderReturn::U32(0));
+    };
+    let len = full.len() as u32;
+    if capacity <= len {
+        return Ok(ProviderReturn::U32(len + 1));
+    }
+    if output == 0 {
+        *last_error = 87;
+        return Ok(ProviderReturn::U32(0));
+    }
+    let part = if full.ends_with(b"\\") {
+        0
+    } else {
+        let offset = full.iter().rposition(|&byte| byte == b'\\').unwrap() + 1;
+        output.checked_add(offset as u32).ok_or_else(|| {
+            DispatchError::GuestIo("full path file-part pointer overflow".into())
+        })?
+    };
+    if std::env::var_os("RECOIL_FILE_TRACE").is_some() {
+        eprintln!(
+            "KERNEL_FULL_PATH input={:?} full={:?}",
+            String::from_utf8_lossy(&path),
+            String::from_utf8_lossy(&full)
+        );
+    }
+    full.push(0);
+    io.write_bytes(output, &full)
+        .map_err(DispatchError::GuestIo)?;
+    if file_part != 0 {
+        io.write_u32(file_part, part)
+            .map_err(DispatchError::GuestIo)?;
+    }
+    Ok(ProviderReturn::U32(len))
+}
+
 fn guest_relative_path(path: &str) -> Option<PathBuf> {
     let normalized = path.replace('\\', "/");
     let stripped = if let Some(index) = normalized.find(':') {
@@ -7508,52 +7561,8 @@ impl GuestCallRegistry {
                 Ok(ProviderReturn::U32(directory.len() as u32))
             }
             InternalProvider::KernelGetFullPathNameA => {
-                let [input, capacity, output, file_part] = frame
-                    .arguments
-                    .as_slice()
-                    .try_into()
-                    .expect("GetFullPathNameA ABI");
-                if input == 0 {
-                    crt.last_error = 87;
-                    return Ok(ProviderReturn::U32(0));
-                }
-                let path = read_guest_c_string_bytes(io, input)?;
                 let directory = current_guest_directory(crt);
-                let Some(mut full) = full_guest_path(&path, directory.as_bytes()) else {
-                    crt.last_error = 123;
-                    return Ok(ProviderReturn::U32(0));
-                };
-                let len = full.len() as u32;
-                if capacity <= len {
-                    return Ok(ProviderReturn::U32(len + 1));
-                }
-                if output == 0 {
-                    crt.last_error = 87;
-                    return Ok(ProviderReturn::U32(0));
-                }
-                let part = if full.ends_with(b"\\") {
-                    0
-                } else {
-                    let offset = full.iter().rposition(|&byte| byte == b'\\').unwrap() + 1;
-                    output.checked_add(offset as u32).ok_or_else(|| {
-                        DispatchError::GuestIo("full path file-part pointer overflow".into())
-                    })?
-                };
-                if std::env::var_os("RECOIL_FILE_TRACE").is_some() {
-                    eprintln!(
-                        "KERNEL_FULL_PATH input={:?} full={:?}",
-                        String::from_utf8_lossy(&path),
-                        String::from_utf8_lossy(&full)
-                    );
-                }
-                full.push(0);
-                io.write_bytes(output, &full)
-                    .map_err(DispatchError::GuestIo)?;
-                if file_part != 0 {
-                    io.write_u32(file_part, part)
-                        .map_err(DispatchError::GuestIo)?;
-                }
-                Ok(ProviderReturn::U32(len))
+                guest_full_path_name_a(io, &mut crt.last_error, &frame.arguments, directory.as_bytes())
             }
             InternalProvider::KernelGetCommandLineA => {
                 Ok(ProviderReturn::U32(CRT_CMDLINE_GUEST_ADDRESS))

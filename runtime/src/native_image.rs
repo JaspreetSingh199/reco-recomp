@@ -348,6 +348,33 @@ fn native_attach_order(graph:&std::collections::BTreeMap<String,Vec<String>>,mai
     Ok(out)
 }
 
+// Discover only the existing optional local resource module, never a substitute.
+#[cfg(all(target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
+fn append_local_messages(paths:&mut Vec<String>)->Result<(),String>{
+    use std::path::Path;
+    if paths.iter().any(|path|Path::new(path).file_name().is_some_and(|name|
+        name.to_str().is_some_and(|name|name.eq_ignore_ascii_case("messages.dll")))){
+        return Ok(());
+    }
+    let game=std::fs::canonicalize(&paths[0]).map_err(|e|e.to_string())?;
+    let root=game.parent().ok_or("game installation directory missing")?;
+    let mut found=None;
+    for entry in std::fs::read_dir(root).map_err(|e|e.to_string())?{
+        let entry=entry.map_err(|e|e.to_string())?;
+        if !entry.file_name().to_str().is_some_and(|name|name.eq_ignore_ascii_case("messages.dll")){continue;}
+        let path=entry.path().canonicalize().map_err(|e|e.to_string())?;
+        if !path.is_file() || path.parent()!=Some(root) || !path.file_name().is_some_and(|name|name.to_str().is_some_and(|name|name.eq_ignore_ascii_case("messages.dll"))){
+            return Err("local messages.dll is not a file inside the game installation".into());
+        }
+        if found.is_some(){return Err("ambiguous local messages.dll names".into());}
+        found=Some(path);
+    }
+    if let Some(path)=found{
+        paths.push(path.to_str().ok_or("non-UTF-8 messages.dll path")?.to_owned());
+    }
+    Ok(())
+}
+
 #[cfg(all(target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
 pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     let (attach,paths)=match paths.first().map(String::as_str){Some("--probe-crt")=>(1,&paths[1..]),Some("--probe-mfc")=>(2,&paths[1..]),Some("--probe-game")=>(3,&paths[1..]),_=>(0,paths)};
@@ -355,6 +382,9 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     use crate::pe::{Symbol,ExportResolution};
     use crate::native_memory::NativeDispatch;
     if paths.is_empty(){return Err("native-bind-live requires local PE paths".into());}
+    let mut local_paths=paths.to_vec();
+    if attach==3{append_local_messages(&mut local_paths)?;}
+    let paths=&local_paths;
     let mut sources=std::collections::BTreeMap::new();
     for path in paths{
         let name=std::path::Path::new(path).file_name().and_then(|n|n.to_str()).ok_or("invalid filename")?.to_ascii_lowercase();
@@ -530,4 +560,27 @@ fn native_image_forwarder_parses_names_ordinals_and_rejects_paths(){
     assert!(parse_native_forwarder("other.#65536").is_err());
     assert!(parse_native_forwarder("other.").is_err());
     assert!(parse_native_forwarder("C:\\other.Func").is_err());
+}
+
+#[cfg(all(test,target_os="linux",target_arch="x86",feature="discovery-dispatch"))]
+#[test]
+fn native_optional_module_discovery_uses_only_local_files(){
+    let root=std::env::temp_dir().join(format!("recoil-native-module-{}",std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let game=root.join("fixture.exe");
+    std::fs::write(&game,b"synthetic").unwrap();
+    let mut paths=vec![game.to_str().unwrap().to_owned()];
+    append_local_messages(&mut paths).unwrap();
+    assert_eq!(paths.len(),1);
+    let messages=root.join("MESSAGES.DLL");
+    std::fs::write(&messages,b"synthetic").unwrap();
+    append_local_messages(&mut paths).unwrap();
+    assert_eq!(paths.len(),2);
+    assert_eq!(std::path::Path::new(&paths[1]),messages.canonicalize().unwrap());
+    append_local_messages(&mut paths).unwrap();
+    assert_eq!(paths.len(),2);
+    std::fs::write(root.join("messages.dll"),b"ambiguous").unwrap();
+    paths.truncate(1);
+    assert!(append_local_messages(&mut paths).is_err());
+    std::fs::remove_dir_all(root).unwrap();
 }
