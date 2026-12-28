@@ -1585,7 +1585,7 @@ fn encode_scalar_to_ansi(scalar: u32, code_page: u32) -> Option<Vec<u8>> {
     }
 }
 
-fn full_guest_path(path: &[u8], directory: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn full_guest_path(path: &[u8], directory: &[u8]) -> Option<Vec<u8>> {
     let mut path = path.to_vec();
     for byte in &mut path {
         if *byte == b'/' {
@@ -2105,7 +2105,7 @@ fn wildcard_match(pattern: &str, name: &str) -> bool {
     dp[name_bytes.len()]
 }
 
-fn guest_file_attributes(path: &str, asset_root: Option<&Path>) -> u32 {
+pub(crate) fn guest_file_attributes(path: &str, asset_root: Option<&Path>) -> u32 {
     const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
     let Some(relative) = guest_relative_path(path) else {
         return INVALID_FILE_ATTRIBUTES;
