@@ -29,6 +29,7 @@ struct Profile {
     enabled: bool,
     native_mode: bool,
     native_checked: bool,
+    providers: std::collections::BTreeMap<u32, ProviderStats>,
     scenes: usize,
     pending_flip: bool,
     copying_flip: bool,
@@ -222,6 +223,11 @@ pub fn finish_slice() {
             p.scenes - start_scene, frames as f64 / elapsed, elapsed * 1000.0 / frames as f64,
             ms[1], ms[2], ms[3], ms[4], ms[5], ms[6], ms[8], ms[9], ms[10]);
         if p.native_mode {
+            let mut ranked: Vec<_> = p.providers.iter().collect();
+            ranked.sort_unstable_by_key(|(id, stats)| (std::cmp::Reverse(stats.total), **id));
+            for (id, stats) in ranked.into_iter().take(20) {
+                eprintln!("HW_PROVIDER id={id} api={} calls={} calls_per_frame={:.2} total_ms={:.3} ms_per_frame={:.3} avg_us={:.3} max_us={:.3}", stats.name, stats.calls, stats.calls as f64/frames as f64, stats.total as f64/1e6, stats.total as f64/1e6/frames as f64, stats.total as f64/1e3/stats.calls as f64, stats.max as f64/1e3);
+            }
             eprintln!("HW_NATIVE_TIMING idle_ms={:.2} provider_inclusive_ms={:.2} pump_inclusive_ms={:.2} convert_ms={:.2} present_ms={:.2}", ms[Phase::NativeIdle as usize], ms[Phase::NativeProvider as usize], ms[Phase::NativePump as usize], ms[Phase::Convert as usize], ms[Phase::Present as usize]);
         }
         if !p.update_ms.is_empty() {
@@ -270,4 +276,26 @@ impl Drop for NativeTimer {
 }
 fn add_phase(phase: &Phase, ns:u64) {
     PROFILE.with_borrow_mut(|p| { if p.start.is_some() { p.time[*phase as usize]+=ns; } });
+}
+
+#[derive(Default)]
+struct ProviderStats { name:String, calls:u64, total:u64, max:u64 }
+impl ProviderStats {
+    fn record(&mut self, ns:u64) { self.calls+=1; self.total+=ns; self.max=self.max.max(ns); }
+}
+pub fn provider_done(id:u32, started:Option<Instant>, name:impl FnOnce()->String) {
+    let Some(t)=started else{return};
+    let ns=t.elapsed().as_nanos() as u64;
+    PROFILE.with_borrow_mut(|p| {
+        if !p.native_mode || p.start.is_none(){return;}
+        let stats=p.providers.entry(id).or_insert_with(||ProviderStats{name:name(),..Default::default()});
+        stats.record(ns);
+    });
+}
+#[cfg(test)]
+#[test]
+fn provider_stats_accumulate_calls_total_and_max() {
+    let mut s=ProviderStats::default();
+    s.record(10); s.record(30); s.record(20);
+    assert_eq!((s.calls,s.total,s.max),(3,60,30));
 }

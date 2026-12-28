@@ -2575,7 +2575,12 @@ mod bridge {
                 }else{None};
                 #[cfg(feature="d3d2-gpu-test")]
                 let _provider=crate::hw_profile::NativeTimer::new(crate::hw_profile::Phase::NativeProvider);
-                d.invoke_boundary_captured(id,frame,ecx,saved)
+                #[cfg(feature="d3d2-gpu-test")]
+                let started=crate::hw_profile::start();
+                let result=d.invoke_boundary_captured(id,frame,ecx,saved);
+                #[cfg(feature="d3d2-gpu-test")]
+                crate::hw_profile::provider_done(id,started,||d.bindings.get(&id).map(|i|format!("{}!{:?}",i.module,i.symbol)).unwrap_or_else(||"unknown".into()));
+                result
             };
             active.set(p);
             #[cfg(feature="interactive")]
