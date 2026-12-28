@@ -2973,3 +2973,6 @@ User confirmed save enumeration and `FRONTEND save loaded and campaign queued; w
 
 ### Load presentation counter
 User confirmed restored gameplay appears after 90-second overlay timeout even with f07c88d5. Commits 66ccffa1 and 7ea0b460 arm a primary-copy baseline only after successful retail load queueing; dismiss on a subsequent copy and nonuniform readable primary frame, independent of manager state. Timeout retained. Local validation pending; an intermediate nonuniform campaign frame could appear before gameplay, or a renderer without primary copies could still time out. No serializer changes.
+
+### Reactive green load masking
+User confirmed direct load works but green appears after first overlay dismissal. Commits 00f62385, 61092247, f9259b56 retain a bounded 90-second masking window after first valid fresh nonuniform non-green frame; subsequent near-uniform green BGRA frames substitute host loading artwork without retaining frontend input ownership. Detector regression added; thresholds and actual retail clear color require local validation. Mask expires by time, not sustained gameplay detection. No retail serialization changes.
