@@ -631,3 +631,38 @@ fn native_optional_module_discovery_uses_only_local_files(){
     assert!(append_local_messages(&mut paths).is_err());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+
+// UI scale policy, independent of host window size and 3D projection.
+// Percentage is explicit; original video modes retain retail layout.
+#[allow(dead_code)]
+fn ui_scale_percent(width: u32, height: u32, requested: u32) -> Result<u32, String> {
+    if !(100..=300).contains(&requested) {
+        return Err("UI scale must be between 100 and 300 percent".into());
+    }
+    let cap = if width <= 1024 && height <= 768 {
+        100
+    } else if height < 900 {
+        100
+    } else if height < 1440 {
+        200
+    } else if height < 2160 {
+        250
+    } else {
+        300
+    };
+    Ok(requested.min(cap))
+}
+
+#[test]
+fn ui_scale_policy_preserves_retail_and_caps_high_resolution() {
+    for (w, h, cap) in [(640,480,100), (1024,768,100),
+        (1280,720,100), (1280,800,100), (1920,1080,200),
+        (2560,1440,250), (3840,2160,300)] {
+        assert_eq!(ui_scale_percent(w,h,300).unwrap(),cap);
+        assert_eq!(ui_scale_percent(w,h,100).unwrap(),100);
+    }
+    assert_eq!(ui_scale_percent(1920,1080,150).unwrap(),150);
+    assert!(ui_scale_percent(1920,1080,99).is_err());
+    assert!(ui_scale_percent(1920,1080,301).is_err());
+}
