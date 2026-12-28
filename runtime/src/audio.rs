@@ -231,7 +231,7 @@ impl AudioState{
             4=>{
                 if a[1]==0&&a[2]==0{return Ok(INVALID);}
                 let pos=if len==0{0}else{(b.cursor as u32*b.format.align() as u32)%len};
-                let lead=(b.frequency/50)*b.format.align() as u32;
+                let lead=if b.playing {(b.frequency/50)*b.format.align() as u32}else{0};
                 write_opt(io,a[1],pos)?;
                 write_opt(io,a[2],if len==0{0}else{(pos+lead)%len})?;Ok(OK)
             }
@@ -279,7 +279,7 @@ impl AudioState{
         if a[3]==0||a[4]==0||((a[5]==0)!=(a[6]==0))||a[7]&!3!=0{return Ok(INVALID);}
         let mut offset=a[1];let mut count=a[2];
         if a[7]&2!=0{offset=0;count=len;}
-        else if a[7]&1!=0{offset=((b.cursor as u32+b.frequency/50)*b.format.align() as u32)%len;}
+        else if a[7]&1!=0{let lead=if b.playing{b.frequency/50}else{0};offset=((b.cursor as u32+lead)*b.format.align() as u32)%len;}
         if offset>=len||count==0||count>len{return Ok(INVALID);}
         let first=count.min(len-offset);let second=count-first;
         if second!=0&&a[5]==0{return Ok(INVALID);}
@@ -393,6 +393,31 @@ mod tests{
         }
         fn free(&mut self,p:u32)->Result<(),String>{self.alloc.remove(&p).map(|_|()).ok_or("unknown allocation".into())}
         fn allocation_size(&self,p:u32)->Result<u32,String>{self.alloc.get(&p).copied().ok_or("unknown allocation".into())}
+    }
+
+    #[test]
+    fn directsound_stopped_write_cursor_matches_lock_origin(){
+        let mut m=Mem::new();let mut a=AudioState::default();
+        assert_eq!(a.create_device(&mut m,64).unwrap(),OK);
+        let dev=m.read_u32(64).unwrap();
+        let f=Format{channels:1,rate:48000,bits:16};
+        m.write_bytes(100,&f.bytes()).unwrap();
+        words(&mut m,128,&[20,0,4096,0,100]).unwrap();
+        assert_eq!(a.device(&mut m,3,&[dev,128,68,0]).unwrap(),OK);
+        let b=m.read_u32(68).unwrap();
+        let base=a.buffers[&b].storage;
+        assert_eq!(a.buffer(&mut m,13,&[b,100]).unwrap(),OK);
+        assert_eq!(a.buffer(&mut m,4,&[b,76,80]).unwrap(),OK);
+        assert_eq!(m.read_u32(76).unwrap(),100);
+        assert_eq!(m.read_u32(80).unwrap(),100);
+        assert_eq!(a.buffer(&mut m,11,&[b,0,2,200,204,0,0,1]).unwrap(),OK);
+        assert_eq!(m.read_u32(200).unwrap(),base+100);
+        assert_eq!(a.buffer(&mut m,19,&[b,base+100,0,0,0]).unwrap(),OK);
+        assert_eq!(a.buffer(&mut m,12,&[b,0,0,1]).unwrap(),OK);
+        assert_eq!(a.buffer(&mut m,4,&[b,76,80]).unwrap(),OK);
+        assert_eq!(m.read_u32(80).unwrap(),2020);
+        assert_eq!(a.buffer(&mut m,11,&[b,0,2,200,204,0,0,1]).unwrap(),OK);
+        assert_eq!(m.read_u32(200).unwrap(),base+2020);
     }
 
     #[test]
