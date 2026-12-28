@@ -787,6 +787,7 @@ impl NativeDispatch {
             | crate::dispatch::InternalProvider::UserEqualRect
             | crate::dispatch::InternalProvider::UserIntersectRect
             | crate::dispatch::InternalProvider::UserRegisterClassA
+            | crate::dispatch::InternalProvider::UserGetClassInfoA
             | crate::dispatch::InternalProvider::UserUnregisterClassA
             | crate::dispatch::InternalProvider::UserSetCursor
             | crate::dispatch::InternalProvider::UserShowCursor
