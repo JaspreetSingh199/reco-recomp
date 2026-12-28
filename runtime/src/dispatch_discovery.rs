@@ -10066,9 +10066,10 @@ impl GuestCallRegistry {
                     let result = if message == 0x81 { 1 } else { 0 };
                     Ok(ProviderReturn::U32(result))
                 } else {
-                    Err(DispatchError::GuestIo(format!(
-                        "CallWindowProcA guest window procedure {previous:#010x} is not supported yet"
-                    )))
+                    Ok(ProviderReturn::GuestCallSequence {
+                        calls: vec![GuestCall { target: previous, arguments: frame.arguments[1..5].to_vec() }],
+                        final_eax: None,
+                    })
                 }
             }
             InternalProvider::UserPostMessageA => {
