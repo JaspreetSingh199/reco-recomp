@@ -3234,3 +3234,69 @@ fn native_memory_cooperative_worker_has_separate_teb_and_exit_code(){
     assert_eq!(d.memory.read_u32(out+4).unwrap(),id);
     assert_eq!(d.crt.thread_id,1);
 }
+
+#[cfg(all(test,target_os="linux",target_arch="x86",feature="d3d2-prototype"))]
+#[test]
+fn native_memory_d3d2_device_and_texture_keep_surface_alive_until_final_release(){
+    use crate::dispatch::*;
+    use crate::compat::ImportSymbol;
+    let mut registry=GuestCallRegistry::new();
+    register_bootstrap_ddraw(&mut registry).unwrap();
+    register_bootstrap_user32(&mut registry).unwrap();
+    let mut d=NativeDispatch::new(registry);
+    d.prepare_com_thunks().unwrap();
+    d.bind(1,ImportIdentity::new("ddraw.dll",ImportSymbol::Name("DirectDrawCreate".into())),bridge_address()).unwrap();
+    let f=d.memory.allocate(32).unwrap();
+    let out=d.memory.allocate(4).unwrap();
+    d.memory.write_u32(f,1).unwrap();
+    for (i,arg) in [0,out,0].into_iter().enumerate(){d.memory.write_u32(f+4+i as u32*4,arg).unwrap();}
+    assert_eq!(d.invoke(1,f,0).unwrap(),0);
+    let draw=d.memory.read_u32(out).unwrap();
+    let stack=d.memory.allocate(1024*1024).unwrap()+1024*1024;
+    fn method(d:&mut NativeDispatch,stack:u32,object:u32,slot:u32,args:&[u32])->u32{
+        let table=d.memory.read_u32(object).unwrap();
+        let target=d.memory.read_u32(table+slot*4).unwrap();
+        assert!(d.memory.is_executable(target));
+        let mut code=Vec::new();
+        for arg in args.iter().rev().copied().chain(std::iter::once(object)){
+            code.push(0x68);code.extend_from_slice(&arg.to_le_bytes());
+        }
+        code.push(0xb8);code.extend_from_slice(&target.to_le_bytes());code.extend_from_slice(&[0xff,0xd0,0xc3]);
+        let wrapper=d.memory.map_thunks(&code).unwrap();
+        unsafe{bridge::run(d,wrapper,stack)}.unwrap()
+    }
+    let desc=d.memory.allocate(108).unwrap();
+    for (offset,value) in [(0,108),(4,7),(8,16),(12,16),(104,0x2040)]{
+        d.memory.write_u32(desc+offset,value).unwrap();
+    }
+    assert_eq!(method(&mut d,stack,draw,6,&[desc,out,0]),0);
+    let surface=d.memory.read_u32(out).unwrap();
+    let pixels=d.crt.ddraw.surfaces[&surface].pixels;
+    let surface_table=d.memory.read_u32(surface).unwrap();
+    let kinds=[crate::d3d2::ObjectKind::Direct3D,crate::d3d2::ObjectKind::Device,crate::d3d2::ObjectKind::Texture,
+        crate::d3d2::ObjectKind::Viewport,crate::d3d2::ObjectKind::Material];
+    let bases=kinds.map(|kind|d.registry.target_address(&ImportIdentity::new("DDRAW.dll",ImportSymbol::Name(format!("__com_D3D2_{kind:?}_0")))).unwrap());
+    let mut adapter=crate::d3d2::GuestAdapter::new(bases).unwrap();
+    assert_eq!(adapter.root_view(&mut d.memory,draw,out).unwrap(),0);
+    let root=d.memory.read_u32(out).unwrap();
+    d.crt.d3d2=Some(adapter);
+    let iid=d.memory.allocate(16).unwrap();
+    d.memory.write_bytes(iid,&crate::d3d2::IID_HAL_DEVICE).unwrap();
+    assert_eq!(method(&mut d,stack,root,8,&[iid,surface,out]),0);
+    let device=d.memory.read_u32(out).unwrap();
+    let mut adapter=d.crt.d3d2.take().unwrap();
+    assert_eq!(adapter.texture_view(&mut d.memory,&mut d.crt,surface,out).unwrap(),0);
+    let texture=d.memory.read_u32(out).unwrap();
+    d.crt.d3d2=Some(adapter);
+    assert_eq!(method(&mut d,stack,surface,2,&[]),0);
+    assert!(d.crt.ddraw.surfaces.contains_key(&surface));
+    assert!(d.memory.read_u32(pixels).is_ok());
+    assert_eq!(method(&mut d,stack,device,2,&[]),0);
+    assert!(d.crt.ddraw.surfaces.contains_key(&surface));
+    assert_eq!(method(&mut d,stack,texture,2,&[]),0);
+    assert!(!d.crt.ddraw.surfaces.contains_key(&surface));
+    assert!(d.memory.read_u32(pixels).is_err());
+    assert!(d.memory.read_u32(surface_table).is_err());
+    assert_eq!(method(&mut d,stack,root,2,&[]),0);
+    assert_eq!(method(&mut d,stack,draw,2,&[]),0);
+}
