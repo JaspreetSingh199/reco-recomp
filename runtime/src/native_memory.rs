@@ -364,6 +364,27 @@ recoil_hud_resize_end:
             let code=unsafe{core::slice::from_raw_parts(start,len)};
             self.install_hud_loader_thunk(code)
         }
+
+        #[cfg(test)]
+        fn hud_test_thunk(&mut self, values:[u32;4])->Result<u32,String>{
+            unsafe extern "C" {
+                static recoil_hud_resize_start:u8;
+                static recoil_hud_resize_end:u8;
+                static recoil_hud_loader_operand:u8;
+                static recoil_hud_width_operand:u8;
+                static recoil_hud_malloc_operand:u8;
+                static recoil_hud_free_operand:u8;
+            }
+            let start=core::ptr::addr_of!(recoil_hud_resize_start) as usize;
+            let end=core::ptr::addr_of!(recoil_hud_resize_end) as usize;
+            let mut code=unsafe{core::slice::from_raw_parts(start as *const u8,end-start)}.to_vec();
+            let operands=[core::ptr::addr_of!(recoil_hud_loader_operand),core::ptr::addr_of!(recoil_hud_width_operand),core::ptr::addr_of!(recoil_hud_malloc_operand),core::ptr::addr_of!(recoil_hud_free_operand)];
+            for (operand,value) in operands.into_iter().zip(values){
+                let off=(operand as usize).checked_sub(start).ok_or("HUD operand bounds")?;
+                code.get_mut(off..off+4).ok_or("HUD operand bounds")?.copy_from_slice(&value.to_le_bytes());
+            }
+            self.map_thunks(&code)
+        }
         // Verified retail image only; replace video parameter initialization.
         pub(crate) fn install_render_resolution(&mut self,width:u32,height:u32)->Result<(),String>{
             let site=0x004a7990u32;
@@ -587,6 +608,55 @@ recoil_hud_resize_end:
     }
     impl Drop for LiveMemory {
         fn drop(&mut self){for (&a,&(len,_)) in &self.regions{unsafe{munmap(a as *mut c_void,len);}} for (&a,(len,_)) in &self.images{unsafe{munmap(a as *mut c_void,*len);}}}
+    }
+
+    #[test]
+    fn hud_native_thunk_executes_indexed_copy_and_oom() {
+        use std::cell::Cell;
+        thread_local! {
+            static IMAGE: Cell<u32> = const { Cell::new(0) };
+            static BUFFER: Cell<u32> = const { Cell::new(0) };
+            static SIZE: Cell<u32> = const { Cell::new(0) };
+            static FREED: Cell<u32> = const { Cell::new(0) };
+        }
+        extern "fastcall" fn loader(_:u32)->u32 { IMAGE.with(Cell::get) }
+        extern "C" fn alloc(n:u32)->u32 { SIZE.with(|v|v.set(n)); BUFFER.with(Cell::get) }
+        extern "C" fn release(p:u32) { FREED.with(|v|v.set(p)); }
+        let mut memory=LiveMemory::default();
+        let mut header=[0u8;56];
+        let old=[1u8,2,3,4];
+        let mut new=vec![0u8;1600];
+        let width=800u32;
+        let malloc=alloc as *const () as u32;
+        let free=release as *const () as u32;
+        let image=header.as_mut_ptr() as u32;
+        let old_ptr=old.as_ptr() as u32;
+        let new_ptr=new.as_mut_ptr() as u32;
+        header[0..4].copy_from_slice(&4u32.to_le_bytes());
+        header[4..6].copy_from_slice(&2u16.to_le_bytes());
+        header[6..8].copy_from_slice(&2u16.to_le_bytes());
+        header[9]=0x20;
+        header[16..20].copy_from_slice(&old_ptr.to_le_bytes());
+        header[52..56].copy_from_slice(&2u32.to_le_bytes());
+        IMAGE.with(|v|v.set(image));
+        let entry=memory.hud_test_thunk([loader as *const () as u32,&width as *const u32 as u32,&malloc as *const u32 as u32,&free as *const u32 as u32]).unwrap();
+        let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(entry)};
+        let original=header;
+        BUFFER.with(|v|v.set(0));
+        assert_eq!(run(b"topstrip\0".as_ptr() as u32),image);
+        assert_eq!(header,original);
+        assert_eq!(FREED.with(Cell::get),0);
+        BUFFER.with(|v|v.set(new_ptr));
+        assert_eq!(run(b"other\0".as_ptr() as u32),image);
+        assert_eq!(header,original);
+        assert_eq!(run(b"topstrip\0".as_ptr() as u32),image);
+        assert_eq!(SIZE.with(Cell::get),1600);
+        assert_eq!(FREED.with(Cell::get),old_ptr);
+        assert_eq!(&header[4..6],&800u16.to_le_bytes());
+        assert_eq!(&header[16..20],&new_ptr.to_le_bytes());
+        for (i,value) in [1u8,2,3,4].into_iter().enumerate(){
+            assert!(new[i*400..(i+1)*400].iter().all(|&p|p==value));
+        }
     }
     #[test]
     fn native_memory_live_roundtrip(){
