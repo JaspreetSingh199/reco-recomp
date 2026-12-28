@@ -3578,3 +3578,7 @@ Latest direction: native launcher integration checkpoint at the top supersedes a
 
 ### FormatMessageA repair (2026-12-28)
 Commit `c7d0b78fe187f78b24698fc2f0c6d7e23e3d274c` corrects retail va_list indirection, argument arrays, numbered inserts, numeric formatting and raw ANSI strings. Synthetic template parser regression added; compilation, provider ABI integration tests and gameplay validation pending. Font fallback metrics and Signal Lost input provenance remain separate unresolved tasks. No retail assets bundled. Preserve legitimate user-supplied installation and upstream licensing.
+
+
+### Briefing font and input diagnostics (2026-12-28)
+User confirmed FormatMessageA ammunition fix in gameplay. Commits 4cb4d65, eb9d756, f8ffb48, e03b5fc add opt-in RECOIL_EUROSTILE_FAMILY local Fontconfig family override and bounded RECOIL_DINPUT_TRACE INPUT_KEY/DINPUT_KEY records correlated by sequence and timestamp. No change to GDI line metrics or retail panel visibility. Build and visual validation pending. Natural launch trace confirmed queue callers 0x442c63, 0x42eaf9, 0x41c55a, 0x42ee94; game acceptance 0x42eed0 and resource init 0x417810 reached. Difficulty/name storage remains unknown. No retail assets or fonts bundled.
