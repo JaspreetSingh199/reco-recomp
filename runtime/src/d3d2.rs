@@ -364,6 +364,18 @@ impl DevicePrototype {
                 || v.position.iter().chain(v.uv.iter()).any(|x| !x.is_finite()))
         { return Err("invalid scene geometry".into()); }
         let draw = if self.shade_mode == 1 { flat_shaded(draw)? } else { draw };
+        // Capture screen-space geometry before attempting any UI-only transform.
+        if std::env::var_os("RECOIL_UI_TRACE").is_some() {
+            static UI_COUNT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+            if UI_COUNT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)<4096 {
+                let bounds=draw.vertices.iter().fold([f32::INFINITY,f32::INFINITY,f32::NEG_INFINITY,f32::NEG_INFINITY],|mut b,v|{
+                    b[0]=b[0].min(v.position[0]); b[1]=b[1].min(v.position[1]);
+                    b[2]=b[2].max(v.position[0]); b[3]=b[3].max(v.position[1]); b
+                });
+                let first=draw.vertices.first().map(|v|(v.position,v.rhw));
+                eprintln!("UI_GEOMETRY gen={} texture={:#x} vertices={} bounds={bounds:?} first={first:?} depth_write={} blend={} key={}",crt.ddraw.primary_copies,self.bound_texture,draw.vertices.len(),self.state.depth_write,self.state.texture_blend,self.state.color_key);
+            }
+        }
         let mut bytes = draw.vertices.len() * TL_VERTEX_SIZE + draw.indices.as_ref().map_or(0, |v| v.len()*2);
         let mut draw_state = self.state;
         draw_state.color_key = 0;
