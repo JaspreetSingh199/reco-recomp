@@ -409,9 +409,11 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     let main_name=main_path.file_name().and_then(|n|n.to_str()).ok_or("invalid game filename")?.to_owned();
     let sprite_fix=attach==3 && std::env::var("RECOIL_SPRITE_OFFSET_FIX").as_deref()==Ok("1");
     let render_resolution=if attach==3 {std::env::var("RECOIL_RENDER_RESOLUTION").ok()} else {None};
+    let hud_widen=attach==3 && std::env::var("RECOIL_HUD_WIDEN").as_deref()==Ok("1");
+    if hud_widen && render_resolution.is_none(){return Err("HUD widening requires explicit render resolution".into());}
     let mut sprite_verified=false;
     #[cfg(feature="interactive")]
-    if attach==3 && (std::env::var_os("RECOIL_FRONTEND").is_some() || sprite_fix || render_resolution.is_some()) {
+    if attach==3 && (std::env::var_os("RECOIL_FRONTEND").is_some() || sprite_fix || hud_widen || render_resolution.is_some()) {
         // Hash the already-read image bytes, not a second open of the path.
         // Missing sha256sum or a different build leaves normal Start available.
         use std::io::Write;
@@ -466,6 +468,11 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
         if !sprite_verified {return Err("sprite fix requires verified retail image and interactive build".into());}
         d.memory.install_sprite_offset_fix()?;
         eprintln!("NATIVE_SPRITE_OFFSET_FIX installed");
+    }
+    if hud_widen {
+        if !sprite_verified {return Err("HUD widening requires verified retail image".into());}
+        d.memory.install_hud_background_resize()?;
+        eprintln!("NATIVE_HUD_WIDEN installed");
     }
     d.register_provider_modules()?;
     // Resolve forwarded dynamic exports only against supplied PE images or
