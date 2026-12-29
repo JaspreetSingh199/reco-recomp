@@ -482,6 +482,7 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
             if effective>100 {
                 d.memory.install_font_atlas_scale(effective)?;
                 d.memory.install_ui_group_scale(effective)?;
+                d.memory.install_timer_ui_scale(effective)?;
                 eprintln!("NATIVE_BITMAP_FONT_SCALE installed scale={effective}");
             }
             d.set_retail_ui_scale(effective);

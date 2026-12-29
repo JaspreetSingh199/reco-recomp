@@ -735,6 +735,86 @@ recoil_ui_group_layout:
 recoil_ui_group_end:
     .popsection
 "#);
+    // The STATS parser returns the baseline timer position via two
+    // pointers. Keep the original parser and adjust only successful output.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_timer_layout,"ax",@progbits
+    .global recoil_timer_layout_start
+    .global recoil_timer_layout_end
+recoil_timer_layout_start:
+    push ebp
+    mov ebp,esp
+    push ebx
+    push esi
+    push edi
+    mov esi,edx
+    mov edi,[ebp+8]
+    push dword ptr [ebp+12]
+    push edi
+    .byte 0xb8
+    .global recoil_timer_parser
+recoil_timer_parser:
+    .long 0x00413ad0
+    call eax
+    mov ebx,eax
+    test eax,eax
+    jz .Ltimer_exit
+    test esi,esi
+    jz .Ltimer_exit
+    test edi,edi
+    jz .Ltimer_exit
+    mov eax,[esi]
+    cmp eax,-4096
+    jl .Ltimer_exit
+    cmp eax,4096
+    jg .Ltimer_exit
+    mov ecx,[edi]
+    cmp ecx,-4096
+    jl .Ltimer_exit
+    cmp ecx,4096
+    jg .Ltimer_exit
+    sub eax,640
+    .byte 0x69,0xc0
+    .global recoil_timer_scale_x
+recoil_timer_scale_x:
+    .long 100
+    test eax,eax
+    js .Ltimer_xneg
+    add eax,50
+    jmp .Ltimer_xdiv
+.Ltimer_xneg:
+    sub eax,50
+.Ltimer_xdiv:
+    cdq
+    mov ecx,100
+    idiv ecx
+    add eax,640
+    mov [esi],eax
+    mov eax,[edi]
+    .byte 0x69,0xc0
+    .global recoil_timer_scale_y
+recoil_timer_scale_y:
+    .long 100
+    test eax,eax
+    js .Ltimer_yneg
+    add eax,50
+    jmp .Ltimer_ydiv
+.Ltimer_yneg:
+    sub eax,50
+.Ltimer_ydiv:
+    cdq
+    idiv ecx
+    mov [edi],eax
+.Ltimer_exit:
+    mov eax,ebx
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 8
+recoil_timer_layout_end:
+    .popsection
+"#);
     impl LiveMemory {
         // Resize a live allocation without changing its address, within reserved pages.
         pub(crate) fn register_provider_pointer(&mut self, provider:u32, address:u32)->Result<(),String>{
@@ -942,6 +1022,76 @@ recoil_ui_group_end:
                 let mut patch=[0xe8,0,0,0,0];
                 patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
                 unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            }
+            for page in pages{
+                if unsafe{mprotect(page as *mut c_void,4096,5)}!=0{std::process::abort();}
+            }
+            Ok(())
+        }
+
+        fn timer_layout_code(scale:u32,parser:Option<u32>)->Result<Vec<u8>,String>{
+            unsafe extern "C" {
+                static recoil_timer_layout_start:u8; static recoil_timer_layout_end:u8;
+                static recoil_timer_parser:u8; static recoil_timer_scale_x:u8; static recoil_timer_scale_y:u8;
+            }
+            if !(101..=300).contains(&scale){return Err("timer UI scale out of range".into());}
+            let start=core::ptr::addr_of!(recoil_timer_layout_start) as usize;
+            let end=core::ptr::addr_of!(recoil_timer_layout_end) as usize;
+            let len=end.checked_sub(start).ok_or("timer thunk bounds")?;
+            if len==0 || len>4096{return Err("timer thunk size".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            let mut patch=|symbol:*const u8,value:u32| ->Result<(),String>{
+                let off=(symbol as usize).checked_sub(start).ok_or("timer operand")?;
+                code.get_mut(off..off.checked_add(4).ok_or("timer operand overflow")?)
+                    .ok_or("timer operand bounds")?.copy_from_slice(&value.to_le_bytes());
+                Ok(())
+            };
+            patch(core::ptr::addr_of!(recoil_timer_scale_x),scale)?;
+            patch(core::ptr::addr_of!(recoil_timer_scale_y),scale)?;
+            if let Some(parser)=parser{patch(core::ptr::addr_of!(recoil_timer_parser),parser)?;}
+            Ok(code)
+        }
+        fn timer_bounds_code(scale:u32,continuation_slot:u32)->Result<Vec<u8>,String>{
+            if !(101..=300).contains(&scale){return Err("timer UI scale out of range".into());}
+            let w=(60*scale+50)/100;let h=(15*scale+50)/100;
+            // Preserve EAX and flags; update only measured right/bottom using
+            // the existing left/top. Tail call keeps the original argument.
+            let mut code=vec![0x9c,0x50,0x8b,0x41,0x20,0x05];
+            code.extend(w.to_le_bytes());
+            code.extend([0x89,0x41,0x28,0x8b,0x41,0x24,0x05]);
+            code.extend(h.to_le_bytes());
+            code.extend([0x89,0x41,0x2c,0x58,0x9d,0xff,0x25]);
+            code.extend(continuation_slot.to_le_bytes());
+            Ok(code)
+        }
+        pub(crate) fn install_timer_ui_scale(&mut self,scale:u32)->Result<(),String>{
+            if scale==100{return Ok(());}
+            let sites:[(u32,&[u8]);2]=[(0x0041097c,&[0xe8,0x4f,0x31,0,0]),
+                (0x0040f020,&[0xff,0x15,0x38,0xe8,0x4c,0])];
+            for (site,expected) in sites {
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("timer image missing")?;
+                let off=(site-base) as usize;
+                if off+expected.len()>*len || off%4096+expected.len()>4096 || pages[off/4096]!=5 ||
+                    unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err(format!("timer UI signature mismatch at {site:#x}"));
+                }
+            }
+            let thunks=[self.map_thunks(&Self::timer_layout_code(scale,None)?)?,
+                self.map_thunks(&Self::timer_bounds_code(scale,0x004ce838)?)?];
+            let pages=[0x00410000u32,0x0040f000u32];
+            for (i,page) in pages.into_iter().enumerate(){
+                if unsafe{mprotect(page as *mut c_void,4096,3)}!=0{
+                    for prior in &pages[..i]{
+                        if unsafe{mprotect(*prior as *mut c_void,4096,5)}!=0{std::process::abort();}
+                    }
+                    return Err("timer UI code protection failed".into());
+                }
+            }
+            for ((site,expected),thunk) in sites.into_iter().zip(thunks){
+                let mut patch=vec![0x90;expected.len()];
+                patch[0]=0xe8;
+                patch[1..5].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,patch.len());}
             }
             for page in pages{
                 if unsafe{mprotect(page as *mut c_void,4096,5)}!=0{std::process::abort();}
@@ -1319,6 +1469,27 @@ recoil_ui_group_end:
         let thunk=target(0x0046f0ab);
         assert_ne!(thunk,0x0046d900);
         for (off,_) in sites {assert_eq!(target(0x00410000+off as u32),thunk);}
+    }
+
+    #[test]
+    fn timer_ui_layout_scales_measured_bounds_and_anchor(){
+        extern "fastcall" fn parser(_:u32,x:*mut i32,y:*mut i32,_:u32)->u32{
+            unsafe{*x=570;*y=12;}1
+        }
+        extern "fastcall" fn finish(_:u32)->u32{77}
+        let mut m=LiveMemory::default();
+        let code=LiveMemory::timer_layout_code(200,Some(parser as *const () as u32)).unwrap();
+        let run:extern "fastcall" fn(u32,*mut i32,*mut i32,u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&code).unwrap())};
+        let (mut x,mut y)=(0,0);
+        assert_eq!(run(0,&mut x,&mut y,0),1);
+        assert_eq!((x,y),(500,24));
+        let slot=finish as *const () as u32;
+        let bounds=LiveMemory::timer_bounds_code(300,&slot as *const u32 as u32).unwrap();
+        let finish_call:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&bounds).unwrap())};
+        let mut obj=[0i32;16];
+        obj[0x20/4]=5;obj[0x24/4]=7;
+        assert_eq!(finish_call(obj.as_mut_ptr() as u32),77);
+        assert_eq!((obj[0x28/4],obj[0x2c/4]),(185,52));
     }
 
     #[test]
