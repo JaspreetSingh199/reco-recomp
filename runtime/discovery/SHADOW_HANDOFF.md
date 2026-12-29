@@ -3735,3 +3735,31 @@ Updated P0 implementation status (validation separately deferred):
 
 7 Done, 8 Partial, 1 Pending. Compilation, regression execution and gameplay deferred; no CI.
 Fish: `cargo test --manifest-path runtime/Cargo.toml keyed_argb1555_keeps_native_alpha_distinct_across_filter_changes`; `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test keyed_argb1555_ -- --test-threads=1`; compare hardware keyed HUD and software at original and extended resolutions.
+
+### P0 batch 52 — ordinary viewport draws import existing nonuniform guest Z
+- [x] EndScene previously classified a nonuniform attached Z surface, but populated the sample array only for explicit preservation or mixed viewports. An ordinary single-viewport scene without a depth clear silently seeded default max Z instead. Always request exact samples when importing existing depth; matching uniform surfaces still use the scalar fast path. A leading ordered depth reset covering the transfer region bypasses the import entirely. Mixed viewport preservation rejects unsupported/busy depth instead of implicitly clearing gaps. Existing unclassified legacy fallback remains unchanged for ordinary scenes without explicit preservation.
+- [x] GPU regression source exercises checkerboard attached depth through the actual ordinary EndScene path with no explicit clear or special preservation flag; occluded pixels retain blue while passing pixels become red. Existing partial/initial-clear, orientation and abort tests retained. Exact arbitrary rasterized Z export/shared GPU-to-guest depth is still outstanding, as is retail rear-view sequencing; do not claim either complete.
+- Nonuniform import may cost more than the incorrect reset, while ordinary uniform/explicit full-clear paths retain the existing fast paths. Benchmark locally.
+
+Updated P0 implementation status (validation separately deferred):
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional semantic objects |
+| Widescreen backgrounds | Done | Validate original topstrip/iconback opt-in composition |
+| Weapon panel | Done | Validate seven-state group and fallback |
+| Health/shield | Done | Validate SHIELD original assets, scale, depletion/recharge and fallback |
+| Ammunition | Done | Validate count alignment and weapon states |
+| Timer | Done | Retail validation |
+| Reticle | Done | Retail validation |
+| Rear-view camera | Partial | Retail lifecycle and arbitrary rasterized Z sharing |
+| CPU HUD | Partial | Retail CPU-painted object coverage |
+| Bitmap text | Done | Validate atlas/GDI paths and fractional spacing |
+| Custom menus | Partial | DPI/image states/horizontal layout outstanding |
+| Mission briefing | Partial | Background and text geometry outstanding |
+| Hitboxes | Partial | Complete custom-control geometry verification |
+| Signal Lost | Pending | Identify effect-specific failure |
+| Transparency | Partial | ARGB1555 nearest/filtered integrated; other alpha+key formats/effect-specific verification |
+| Depth and occlusion | Partial | Ordinary/explicit guest-Z import integrated; arbitrary rasterized Z export outstanding |
+
+7 Done, 8 Partial, 1 Pending. Compilation, regression execution and gameplay deferred; no CI.
+Fish: `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test ordinary_single_viewport_imports_existing_nonuniform_guest_depth -- --test-threads=1`.

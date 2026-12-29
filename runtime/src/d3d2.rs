@@ -561,8 +561,8 @@ fn modern_composition_resolution(explicit: bool, width: u32, height: u32) -> boo
 }
 
 // A successful viewport depth clear must take precedence over stale CPU
-// bytes in an attached depth surface. Only import the uniform guest depth
-// value when there was no explicit viewport depth clear.
+// bytes in an attached depth surface. Import the guest depth
+// value or full samples when there was no explicit viewport depth clear.
 fn scene_import_guest_depth(flags: u32) -> bool { flags & 2 == 0 }
 
 #[derive(Debug,Clone,Copy,PartialEq)]
@@ -3011,6 +3011,38 @@ mod tests {
 
     #[cfg(feature = "d3d2-gpu-test")]
     #[test]
+    fn ordinary_single_viewport_imports_existing_nonuniform_guest_depth(){
+        let mut io=Memory(RefCell::new(vec![0;0x5000]));
+        let (width,height,pitch)=(8u32,4u32,16u32);
+        let mut crt=CrtState::default();
+        let mut target=test_rgb565_surface(width,height,pitch,0x100);
+        target.attached=vec![2];
+        crt.ddraw.surfaces.insert(1,target);
+        crt.ddraw.surfaces.insert(2,test_depth_surface(width,height,pitch,0x2000));
+        test_fill_guest_rgb565(&mut io,0x100,width,height,pitch,0x001f);
+        test_fill_guest_depth(&mut io,0x2000,width,height,pitch,0x4000);
+        for y in 0..height{for x in 0..width{
+            if (x+y)%2==1{io.write_bytes(0x2000+y*pitch+x*2,&0xc000u16.to_le_bytes()).unwrap();}
+        }}
+        let full=TransferRect{x:0,y:0,width,height};
+        let v=|x,y|TlVertex{position:[x,y,0.5],rhw:1.0,diffuse:0xffff0000,specular:0,uv:[0.0,0.0]};
+        let draw=SceneDraw{draw:TriangleDraw{topology:TriangleTopology::Strip,
+            vertices:vec![v(0.0,0.0),v(8.0,0.0),v(0.0,4.0),v(8.0,4.0)],indices:None},
+            state:RenderState::opaque(true),texture:None,clip:Some(full),clear:None};
+        let mut retained=None;
+        // Ordinary path: no explicit clear, no mixed viewport, no special
+        // preservation flag. Guest depth still controls occlusion.
+        super::gpu_test::flush_scene_region(&mut retained,&mut io,&crt,1,&[draw],full,0xff0000ff,
+            0,None,false,false).unwrap();
+        for y in 0..height{for x in 0..width{
+            let bytes=io.read_bytes(0x100+y*pitch+x*2,2).unwrap();
+            assert_eq!(u16::from_le_bytes([bytes[0],bytes[1]]),
+                if (x+y)%2==0 {0x001f}else{0xf800},"{x},{y}");
+        }}
+    }
+
+    #[cfg(feature = "d3d2-gpu-test")]
+    #[test]
     fn flush_rejects_busy_attached_depth_without_writeback(){
         let mut io=Memory(RefCell::new(vec![0;0x5000]));
         let (width,height,pitch)=(16u32,8u32,32u32);
@@ -3965,16 +3997,19 @@ mod gpu_test {
         target.clear_color=clear_color;
         target.clear_depth=1.0;
         target.depth_seed.clear();
-        // Preserve the scalar fast path for ordinary legacy submissions.
-        // Explicit depth preservation and mixed viewport transfers can
-        // require exact guest depth; the GPU seed writes depth only before
-        // replaying the guest's ordered draws and clears.
-        if mixed_viewports || super::scene_import_guest_depth(pending_clear_flags) || preserve_guest_depth {
-            let snapshot=if preserve_guest_depth || mixed_viewports {Some(&mut target.depth_seed)} else {None};
-            match super::attached_guest_depth_snapshot(io,crt,dst,snapshot)? {
+        // Any scene without a complete initial depth reset must import
+        // existing guest depth, including ordinary single-viewport draws.
+        // Uniform depth still uses the scalar fast path (no allocation).
+        // Nonuniform samples are seeded before ordered draws/clears.
+        let leading_depth_reset=scene.first().is_some_and(|d|
+            d.clear.is_some_and(|(flags,_)|flags&2!=0) &&
+            super::clear_rect_contains(d.clip.unwrap_or(rect),rect));
+        if !leading_depth_reset &&
+            (mixed_viewports || super::scene_import_guest_depth(pending_clear_flags) || preserve_guest_depth) {
+            match super::attached_guest_depth_snapshot(io,crt,dst,Some(&mut target.depth_seed))? {
                 super::GuestDepthState::Uniform(depth)=>target.clear_depth=depth,
                 super::GuestDepthState::Default|super::GuestDepthState::Nonuniform=>{},
-                super::GuestDepthState::Unsupported if preserve_guest_depth =>
+                super::GuestDepthState::Unsupported if preserve_guest_depth || mixed_viewports =>
                     return Err("unsupported attached guest depth".into()),
                 super::GuestDepthState::Unsupported=>{},
             }
