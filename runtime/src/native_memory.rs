@@ -233,10 +233,44 @@ recoil_hud_malloc_operand:
 .Lhud_row:
     xor ecx, ecx
 .Lhud_pixel:
+    // Widen only the middle band. Keep the outer quarters at their
+    // original pixel widths so the edge artwork is never stretched.
+    mov eax, [ebp-20]
+    shr eax, 2
+    cmp ecx, eax
+    jb .Lhud_left_edge
+    mov edx, [ebp-28]
+    sub edx, eax
+    cmp ecx, edx
+    jae .Lhud_right_edge
     mov eax, ecx
-    imul eax, [ebp-20]
+    mov edx, [ebp-20]
+    shr edx, 2
+    sub eax, edx
+    add edx, edx
+    mov [ebp-44], edx
+    mov edx, [ebp-20]
+    sub edx, [ebp-44]
+    imul eax, edx
     xor edx, edx
-    div dword ptr [ebp-28]
+    // Store the center target width in the final reserved local.
+    mov edx, [ebp-28]
+    sub edx, [ebp-44]
+    mov [ebp-48], edx
+    xor edx, edx
+    div dword ptr [ebp-48]
+    mov edx, [ebp-20]
+    shr edx, 2
+    add eax, edx
+    jmp .Lhud_sample
+.Lhud_left_edge:
+    mov eax, ecx
+    jmp .Lhud_sample
+.Lhud_right_edge:
+    mov eax, ecx
+    sub eax, [ebp-28]
+    add eax, [ebp-20]
+.Lhud_sample:
     add eax, ebx
     imul eax, [ebp-36]
     add eax, [ebp-32]
@@ -1067,6 +1101,22 @@ recoil_font_atlas_end:
         assert_eq!(header,widened);
         assert_eq!(SIZE.with(Cell::get),0);
         assert_eq!(FREED.with(Cell::get),0);
+
+        // Edge artwork uses the actual native thunk, not only the Rust oracle.
+        let strip=[10u8,11,12,13,14,15,16,17];
+        let mut expanded=vec![0u8;1280];
+        header=original;
+        header[0..4].copy_from_slice(&8u32.to_le_bytes());
+        header[4..6].copy_from_slice(&8u16.to_le_bytes());
+        header[6..8].copy_from_slice(&1u16.to_le_bytes());
+        header[16..20].copy_from_slice(&(strip.as_ptr() as u32).to_le_bytes());
+        header[52..56].copy_from_slice(&8u32.to_le_bytes());
+        BUFFER.with(|v|v.set(expanded.as_mut_ptr() as u32));
+        assert_eq!(run(b"topstrip\0".as_ptr() as u32),image);
+        assert_eq!(&expanded[..2],&[10,11]);
+        assert_eq!(&expanded[1278..],&[16,17]);
+        assert!(expanded[2..321].iter().all(|&p|p==12));
+        assert!(expanded[959..1278].iter().all(|&p|p==15));
 
         // Direct-color image: two rows of two packed 16-bit pixels.
         let old16=[0x12u8,0x34,0x56,0x78,0x9a,0xbc,0xde,0xf0];
@@ -5092,7 +5142,9 @@ fn native_memory_copy_rows_preserves_padding_and_preflights_entire_span(){
      let mut out = vec![0; target * height * bpp];
      for y in 0..height {
          for x in 0..target {
-             let from = (y * width + x * width / target) * bpp;
+             let edge=if target>=width {width/4}else{0};
+             let sx=if x<edge{x}else if x>=target-edge{width-(target-x)}else{edge+(x-edge)*(width-2*edge)/(target-2*edge)};
+             let from = (y * width + sx) * bpp;
              let to = (y * target + x) * bpp;
              out[to..to+bpp].copy_from_slice(&src[from..from+bpp]);
          }
@@ -5107,6 +5159,7 @@ fn native_memory_copy_rows_preserves_padding_and_preflights_entire_span(){
      assert_eq!(resize_hud_rows(&[0x34, 0x12, 0, 0], 2, 1, 4, 2).unwrap(),
          vec![0x34, 0x12, 0x34, 0x12, 0, 0, 0, 0]);
      assert_eq!(resize_hud_rows(&[1, 2, 3], 3, 1, 3, 1).unwrap(), vec![1, 2, 3]);
+     assert_eq!(resize_hud_rows(&[0,1,2,3,4,5,6,7],8,1,12,1).unwrap(),vec![0,1,2,2,3,3,4,4,5,5,6,7]);
      assert!(resize_hud_rows(&[1], 2, 1, 4, 1).is_err());
      assert!(resize_hud_rows(&[], 0, 1, 4, 1).is_err());
  }

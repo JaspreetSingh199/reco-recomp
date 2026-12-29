@@ -4050,3 +4050,8 @@ Fish filter: `legacy_menu_dpi_rows_match_hitboxes_and_replace_sibling_path`. Com
 ### P0 batch 28 — connect ordered clear to guest provider
 - [x] P0.4/P0.8: remove unconditional guest rejection of color-only Clear after geometry; the depth-preserving ordered command is now reachable. Same-viewport initial color+depth clear requests merge before drawing; differing full viewport depth/combined clears within an active scene queue in order even before geometry. Initial color-only without known depth clear remains rejected. Multiple partial rectangle-list clears remain unsupported.
 - [x] P0.9 test exercises the actual shared Clear policy used by COM dispatch, verifies initial depth/color merge, second viewport clear ordering, live color-only request and geometry-only statistics. No compilation or gameplay validation. Other P0 items unchanged.
+
+
+### P0 batch 29 — preserve original HUD strip edge artwork
+- [x] P0.2: extend only the middle band of the existing opt-in `topstrip`/`iconback` original-image widening path. Keep the outer quarters pixel-exact, preserving edge details and keyed/paletted values; no replacement assets. Existing exact loader names, width gates, allocator ownership and original modes unchanged. This is an independent extension policy, not a recreation of reference art. The middle band can still stretch detail; actual strip artwork and gameplay need validation.
+- [x] Regression for indexed pixels and preserved edge samples; existing native thunk 2-pixel input checks full copy and OOM. Compilation and gameplay not run.
