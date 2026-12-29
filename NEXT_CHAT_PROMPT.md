@@ -4080,3 +4080,13 @@ Fish filter: `legacy_menu_dpi_rows_match_hitboxes_and_replace_sibling_path`. Com
 ### P0 batch 34 — center statistics and ammunition text clip size
 - [x] P0.3/P0.5: disassembly at 0x4108c4–0x41092e verifies first STATS label is centered using (width-640)/2 and a fixed +/-20 horizontal/+10 vertical rectangle. Apply the same checked original-parser wrapper with center anchor 320, scale the fixed half-width and height. Weapon text rect at 0x414100 uses 12-pixel height; scale it with DPI (existing left/right image-derived bounds retained). All five signatures validated before writing either code page, immediate values remain signed-byte-safe through 300%. This adjusts the existing text, not gameplay stats or ammo counts; on unsupported group image scale the text rectangle may still be larger than artwork.
 - [x] Native fixture checks failed signature leaves bytes untouched and 300% scaled constants; parser mock tests both center/right anchors. Standalone assembly validated; no Rust compilation or runtime tests.
+
+
+### P0 batch 35 — provider sprite scaling honors effective DPI
+- [x] P0.1/P0.5: fallback Blt scaling now uses only the launcher's validated CrtState effective DPI, never re-parses RECOIL_UI_SCALE per draw. This preserves interpreter/default behavior and the original-resolution cap even when UI diagnostics are enabled. Measured object/text/reticle origins remain excluded; the unclassified fallback is still experimental, not semantic layout. Regression covers 100/200%, retail caps, measured origins and self-copy.
+- [ ] P0.1–P0.3: complete per-object semantics and shield/health gauge local coordinates; weapon/modes, timer, center stats, ammo rect and reticle have integrated paths, but actual layout/artwork is unverified. Background widening is opt-in and center stretch may distort.
+- [ ] P0.4: identify and validate the rear-view-specific object, projection and texture/viewport lifecycle (ordered rectangle clears are implemented).
+- [ ] P0.5: verify remaining CPU HUD and font paths/layout; measured bitmap/text scaling and selected native layouts implemented, not universal.
+- [ ] P0.6–P0.7: menu/briefing and matching hitboxes must share actual container/config coordinate transforms. Do not apply visual-only sprite scaling to interactive objects as a claimed fix.
+- [ ] P0.8: verify Signal Lost and occlusion on owner-supplied retail installation; ordered partial clears, key/alpha and framebuffer provider changes are not proof that all retail effects work. Initial standalone partial clears and nonuniform attached guest-depth import remain unresolved.
+- [ ] P0.9: full compile/regression and gameplay validation deferred per user instruction. No test success claimed.

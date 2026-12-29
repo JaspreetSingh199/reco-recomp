@@ -4022,6 +4022,28 @@ fn retail_measured_sprite_origin(origin:Option<u32>)->bool {
     retail_text_sprite_origin(origin) || matches!(origin,Some(0x004b_3fe5|0x004b_4023|0x004c_7f9b))
 }
 
+
+ // Only the native launcher-approved effective scale may enable this
+ // experimental fallback. In particular a trace flag or environment request
+ // alone must never change compatibility-provider drawing semantics.
+fn retail_fallback_sprite_rect(
+    effective_scale:u32, caller:u32, origin:Option<u32>, self_copy:bool,
+    src:&DdrawSurface,dest:&DdrawSurface,raw_src:Option<(i32,i32,i32,i32)>,
+    rect:(i32,i32,i32,i32),
+)->Option<(i32,i32,i32,i32)> {
+    if effective_scale<=100 || caller!=0x004a_6b0d || self_copy
+        || retail_measured_sprite_origin(origin) || !composition_trace_screen(dest)
+        || src.width>256 || src.height>64
+        || raw_src!=Some((0,0,src.width as i32,src.height as i32))
+        || rect.0<0 || rect.1<0 || rect.2>dest.width as i32 || rect.3>dest.height as i32
+        || rect.2.checked_sub(rect.0)!=Some(src.width as i32)
+        || rect.3.checked_sub(rect.1)!=Some(src.height as i32)
+    {return None;}
+    let scale=crate::native_image::ui_scale_percent(dest.width,dest.height,effective_scale).ok()?;
+    if scale<=100 {return None;}
+    crate::native_image::ui_sprite_rect(rect,dest.width as i32,dest.height as i32,scale).ok()
+}
+
 #[derive(Clone,Copy,Debug)]
 struct BltColorKey { low:u32, high:u32 }
 impl BltColorKey {
@@ -12156,34 +12178,15 @@ impl GuestCallRegistry {
                         // Experimental sprite-only scaling: never scale fills, world vertices,
                         // offscreen targets or already-clipped source rectangles.
                         let mut raw_dest = raw_dest;
-                        if frame.return_address == 0x004a_6b0d
-                            && composition_trace_screen(&dest)
-                            // These object and font paths own the measured
-                            // bounds. Do not stretch the finished bitmap
-                            // independently of layout or reticle center.
-                            && !(crt.retail_ui_scale>100 && retail_measured_sprite_origin(origin))
-                            && base != src_handle
-                            && src.width <= 256 && src.height <= 64
-                            && raw_src == Some((0, 0, src.width as i32, src.height as i32))
-                        {
-                            if let (Ok(value), Some(rect)) = (std::env::var("RECOIL_UI_SCALE"), raw_dest) {
-                                if let Ok(requested) = value.parse::<u32>() {
-                                    if let Ok(scale) = crate::native_image::ui_scale_percent(dest.width as u32, dest.height as u32, requested) {
-                                        if scale > 100 && rect.0 >= 0 && rect.1 >= 0
-                                            && rect.2 <= dest.width as i32 && rect.3 <= dest.height as i32
-                                            && rect.2 - rect.0 == src.width as i32
-                                            && rect.3 - rect.1 == src.height as i32
-                                        {
-                                            if let Ok(scaled) = crate::native_image::ui_sprite_rect(
-                                                rect, dest.width as i32, dest.height as i32, scale,
-                                            ) {
-                                                raw_dest = Some(scaled);
-                                                if std::env::var_os("RECOIL_UI_TRACE").is_some() {
-                                                    eprintln!("UI_SCALE_BLT scale={scale} old={rect:?} new={raw_dest:?}");
-                                                }
-                                            }
-                                        }
-                                    }
+                        if let Some(rect) = raw_dest {
+                            let transformed = retail_fallback_sprite_rect(
+                                crt.retail_ui_scale, frame.return_address, origin,
+                                base == src_handle, &src, &dest, raw_src, rect,
+                            );
+                            if let Some(scaled) = transformed {
+                                raw_dest = Some(scaled);
+                                if trace_ui {
+                                    eprintln!("UI_SCALE_BLT scale={} old={rect:?} new={raw_dest:?}",crt.retail_ui_scale);
                                 }
                             }
                         }
@@ -21405,6 +21408,26 @@ mod injected_command_tests {
         bgra[4..8].copy_from_slice(&[0,255,0,255]);
         ddraw_bgra_to_surface(&mut io,&s,&bgra,None).unwrap();
         assert_eq!(io.read_bytes(s.pixels,8).unwrap(),[0,0,0xe0,0x83,0,0,0xab,0xcd]);
+    }
+
+    #[test]
+    fn retail_fallback_sprite_uses_effective_scale_and_excludes_measured_draws() {
+        let mut io=DdrawTestIo::new(0x1000);
+        let format=ddraw_default_pixel_format(16);
+        let (_,src)=ddraw_create_surface_object(&mut io,16,8,format,0,0,false).unwrap();
+        // This is a geometry-only test: do not allocate a full framebuffer.
+        let mut dest=src.clone();
+        dest.width=1920; dest.height=1080;
+        let rect=(10,10,26,18);
+        let raw=Some((0,0,16,8));
+        let transform=|scale,origin,self_copy| retail_fallback_sprite_rect(scale,0x004a_6b0d,origin,self_copy,&src,&dest,raw,rect);
+        assert_eq!(transform(100,None,false),None);
+        assert_eq!(transform(200,None,false),Some((20,20,52,36)));
+        assert_eq!(transform(200,Some(0x004b_b4fe),false),None);
+        assert_eq!(transform(200,Some(0x004b_3fe5),false),None);
+        assert_eq!(transform(200,None,true),None);
+        let mut retail=dest.clone();retail.width=640;retail.height=480;
+        assert_eq!(retail_fallback_sprite_rect(200,0x004a_6b0d,None,false,&src,&retail,raw,rect),None);
     }
 
     #[test]
