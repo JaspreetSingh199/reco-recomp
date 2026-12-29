@@ -3649,3 +3649,32 @@ Updated P0 implementation status (validation separately deferred):
 
 6 Done, 9 Partial, 1 Pending. Source implementation only; no compilation, regression execution, CI or gameplay performed. No retail assets distributed.
 Fish: `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu font_space_advance_follows_successful_atlas_resize`; `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu ui_image_loader_checks_all_reticle_sites_before_patching`; `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu font_atlas_native_thunk_scales_both_axes_and_preserves_failed_load`. Compare opt-in scale 100, 150 and 200 in the menu/briefing/HUD with the same original installed game.
+
+### P0 batch 49 — SHIELD background, label and live fill share one DPI transaction
+- [x] Verified the owner-supplied retail initializer 0x0040eb00 (SHIELD config selected at 0x00410b69): owned parent at +0x1c, text at +0xd8, four-vertex gauge at +0x37c. Parent bind 0x413d30 receives screen deltas relative to 640x480; child binds 0x413990/0x413c10 use local offsets, and gauge stores its measured height/width at +0x138/+0x13c. The live update 0x411f10 clamps the fraction, multiplies by the stored height, and adjusts two vertices against the existing bottom. No simulation or value/threshold changes.
+- [x] Opt-in native bootstrap verifies the full initializer fingerprint before modifying its three call sites. The parent wrapper preflights ownership, object types and child configuration extents; reuses the existing indexed/packed owned-image resize; preserves right/bottom anchor displacement and initial text font on allocation/format failure. Only after replacement publication does it reposition the parent and recreate its original font through the existing GDI provider at effective DPI. The initializer's private, otherwise unused-until-gauge-output stack local carries the committed DPI to the two child binders. They construct temporary local config fields (original text pointer retained, inclusive rectangle endpoints transformed through exclusive edges), then call the original layout routines, including their dynamic gauge extent writes. No permanent config mutation, global scratch, retail-image redistribution or per-frame work.
+- [x] Regression source exercises the actual parent and both child wrappers via synthetic original binder/allocator/font stubs: allocation fallback, invalid gauge preflight, right/bottom displacement, font gated by commit, 100/150/200% local coordinates and inclusive bounds, unchanged input data. Existing GDI provider regression covers original-scale early SHIELD font as well.
+- Health/shield: implementation Done for the verified SHIELD panel and live fill/label; real asset headers, 100/150/200% placement and depletion/recharge must still be validated. Other semantic HUD objects and CPU-only widgets remain Partial. No P1/P2 changes.
+
+Updated P0 implementation status (validation separately deferred):
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Other semantic objects |
+| Widescreen backgrounds | Done | Validate original topstrip/iconback opt-in composition |
+| Weapon panel | Done | Validate seven-state group and fallback |
+| Health/shield | Done | Validate SHIELD original assets, scale, depletion/recharge and fallback |
+| Ammunition | Done | Validate count alignment and weapon states |
+| Timer | Done | Retail validation |
+| Reticle | Done | Retail validation |
+| Rear-view camera | Partial | Retail lifecycle and arbitrary rasterized Z sharing |
+| CPU HUD | Partial | Retail CPU-painted object coverage |
+| Bitmap text | Done | Validate atlas/GDI paths and fractional spacing |
+| Custom menus | Partial | Retail custom container transforms |
+| Mission briefing | Partial | Retail briefing container transform |
+| Hitboxes | Partial | Custom retail hitboxes matching object geometry |
+| Signal Lost | Pending | Identify actual effect-specific failure |
+| Transparency | Partial | Filtered alpha+key and effect-specific behavior |
+| Depth and occlusion | Partial | Arbitrary rasterized Z sync outstanding |
+
+7 Done, 8 Partial, 1 Pending. Compilation/regression execution/gameplay deferred, no CI.
+Fish: `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu shield_ -- --test-threads=1`; `cargo test --manifest-path runtime/Cargo.toml weapon_font_follows_committed_panel_geometry`; `env RECOIL_UI_SCALE=200 RECOIL_HUD_TRACE=1 RECOIL_UI_TRACE=1 fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60 --render-resolution 1920x1080 --resolution 1920x1080`.

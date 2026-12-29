@@ -5133,7 +5133,14 @@ fn retail_text_effective_scale(io: &dyn GuestIo, frame: &GuestCallFrame, indirec
     let read_at = |base: u32, offset: u32| base.checked_add(offset).and_then(|address| io.read_u32(address).ok());
     // CreateFontA's fourteen stack arguments are followed by the saved ESI
     // (the weapon parent) and the outer return from the text virtual method.
-    if read_at(frame.argument_base, 60) != Some(0x0041_3fbd) {
+    let outer=read_at(frame.argument_base, 60);
+    // SHIELD creates its font before loading/validating the panel image.
+    // The guarded native parent binder recreates it only after committing
+    // the resized background, so failed resize keeps the retail font.
+    if outer==Some(0x0040_f642) {
+        return 100;
+    }
+    if outer!=Some(0x0041_3fbd) {
         return requested;
     }
     let Some(parent) = read_at(frame.argument_base, 56).filter(|&p| p != 0) else { return 100; };
@@ -22497,6 +22504,10 @@ mod injected_command_tests {
         assert_eq!(create(&mut crt, &mut io), (-12, 6));
         io.write_u32(0x4e0, 0x004d_3a88).unwrap();
         io.write_u32(0x50c, 116).unwrap();
+        assert_eq!(create(&mut crt, &mut io), (-12, 6));
+        // The early shield constructor must stay at its original scale
+        // until the parent image transaction succeeds.
+        io.write_u32(0x13c, 0x0040_f642).unwrap();
         assert_eq!(create(&mut crt, &mut io), (-12, 6));
         // Other callers of the same general text-object constructor still scale.
         io.write_u32(0x13c, 0x123456).unwrap();

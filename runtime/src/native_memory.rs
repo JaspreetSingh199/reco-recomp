@@ -843,6 +843,279 @@ recoil_ui_group_free:
 recoil_ui_group_end:
     .popsection
 "#);
+    // SHIELD's three bind calls share one initializer stack frame. Its
+    // final local dword is unused until the gauge writes its output RECT.
+    // Use that caller-owned slot to carry the committed image DPI between
+    // these calls; the complete initializer is fingerprinted at install.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_shield_parent,"ax",@progbits
+    .global recoil_shield_parent_start
+    .global recoil_shield_parent_end
+recoil_shield_parent_start:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    sub esp, 16
+    mov [ebp-16], ecx
+    mov esi, edx
+    mov dword ptr [ebp+56], 100
+    push dword ptr [ebp+24]
+    push dword ptr [ebp+20]
+    push dword ptr [ebp+16]
+    push dword ptr [ebp+12]
+    push dword ptr [ebp+8]
+    .byte 0xb8
+    .global recoil_shield_parent_bind
+recoil_shield_parent_bind:
+    .long 0x00413d30
+    call eax
+    mov edi, eax
+    test edi, edi
+    jz .Lshield_parent_done
+    cmp dword ptr [esi], 0x004d3428
+    jne .Lshield_parent_done
+    cmp dword ptr [esi+0x34], 1
+    jne .Lshield_parent_done
+    cmp [esi+0x3c], edi
+    jne .Lshield_parent_done
+    cmp dword ptr [esi+0x38], 0
+    jne .Lshield_parent_done
+    cmp dword ptr [esi+0x48], 0
+    jne .Lshield_parent_done
+    cmp dword ptr [esi+0xbc], 0x004ce610
+    jne .Lshield_parent_done
+    cmp dword ptr [esi+0x360], 0x004ce320
+    jne .Lshield_parent_done
+    // Preflight both configuration lists before publishing the parent.
+    mov ecx, [ebp-16]
+    cmp dword ptr [ecx+8], 4
+    jne .Lshield_parent_done
+    cmp dword ptr [ecx+16], 4
+    jne .Lshield_parent_done
+    mov edx, [ecx+12]
+    test edx, edx
+    jz .Lshield_parent_done
+    cmp dword ptr [edx+4], 3
+    jl .Lshield_parent_done
+    mov eax, [edx+0x14]
+    cmp eax, -4096
+    jl .Lshield_parent_done
+    cmp eax, 4096
+    jg .Lshield_parent_done
+    mov eax, [edx+0x1c]
+    cmp eax, -4096
+    jl .Lshield_parent_done
+    cmp eax, 4096
+    jg .Lshield_parent_done
+    mov edx, [ecx+20]
+    test edx, edx
+    jz .Lshield_parent_done
+    cmp dword ptr [edx+4], 4
+    jl .Lshield_parent_done
+    mov eax, [edx+0x0c]
+    cmp eax, -4096
+    jl .Lshield_parent_done
+    cmp eax, [edx+0x1c]
+    jg .Lshield_parent_done
+    cmp dword ptr [edx+0x1c], 4095
+    jg .Lshield_parent_done
+    mov eax, [edx+0x14]
+    cmp eax, -4096
+    jl .Lshield_parent_done
+    cmp eax, [edx+0x24]
+    jg .Lshield_parent_done
+    cmp dword ptr [edx+0x24], 4095
+    jg .Lshield_parent_done
+    .byte 0xbb
+    .global recoil_shield_parent_scale
+recoil_shield_parent_scale:
+    .long 100
+    // Preserve signed displacement from the right/bottom screen anchor.
+    mov ecx, [ebp+8]
+    add ecx, 640
+    mov eax, [esi+0x14]
+    sub eax, ecx
+    cmp eax, -4096
+    jl .Lshield_parent_done
+    cmp eax, 4096
+    jg .Lshield_parent_done
+    call .Lshield_parent_round
+    add eax, ecx
+    mov [ebp-20], eax
+    mov ecx, [ebp+12]
+    add ecx, 480
+    mov eax, [esi+0x18]
+    sub eax, ecx
+    cmp eax, -4096
+    jl .Lshield_parent_done
+    cmp eax, 4096
+    jg .Lshield_parent_done
+    call .Lshield_parent_round
+    add eax, ecx
+    mov [ebp-24], eax
+    mov eax, [edi+16]
+    mov [ebp-28], eax
+    mov ecx, edi
+    .byte 0xb8
+    .global recoil_shield_parent_resize
+recoil_shield_parent_resize:
+    .long 0
+    call eax
+    mov eax, [edi+16]
+    cmp eax, [ebp-28]
+    je .Lshield_parent_done
+    // The existing owned-image resize transaction has committed. Use the
+    // original position virtual method (which refreshes its dirty state).
+    push dword ptr [ebp-24]
+    push dword ptr [ebp-20]
+    mov ecx, esi
+    mov eax, [esi]
+    call dword ptr [eax+0x0c]
+    mov [ebp+56], ebx
+    // The constructor's original font stays unscaled until this point.
+    // Reuse its verified font setter parameters; GDI applies effective DPI.
+    push 2
+    push 0
+    push 0
+    push 6
+    push 500
+    push 10
+    push 0x004dacc0
+    lea ecx, [esi+0xbc]
+    .byte 0xb8
+    .global recoil_shield_parent_font
+recoil_shield_parent_font:
+    .long 0x004babb0
+    call eax
+.Lshield_parent_done:
+    mov eax, edi
+    add esp, 16
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 20
+.Lshield_parent_round:
+    imul eax, ebx
+    test eax, eax
+    js .Lshield_parent_neg
+    add eax, 50
+    jmp .Lshield_parent_div
+.Lshield_parent_neg:
+    sub eax, 50
+.Lshield_parent_div:
+    push ecx
+    mov ecx, 100
+    cdq
+    idiv ecx
+    pop ecx
+    ret
+recoil_shield_parent_end:
+    .popsection
+"#);
+
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_shield_child,"ax",@progbits
+    .global recoil_shield_child_start
+    .global recoil_shield_child_end
+recoil_shield_child_start:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    sub esp, 64
+    mov [ebp-16], edx
+    mov [ebp-20], ecx
+    .byte 0xb8
+    .global recoil_shield_child_gauge
+recoil_shield_child_gauge:
+    .long 0
+    mov [ebp-24], eax
+    // Before the gauge writes its output RECT, this is the same caller
+    // local previously written by the parent wrapper.
+    mov ebx, [ebp+48+eax*4]
+    cmp ebx, 101
+    jb .Lshield_child_bind
+    cmp ebx, 300
+    ja .Lshield_child_bind
+    mov edi, [ecx+4]
+    lea esi, [ebp-64]
+    // Build a private list using only fields consumed by the original
+    // binders. Do not mutate or retain pointers to the parsed config.
+    mov dword ptr [ebp-72], 4
+    mov [ebp-68], esi
+    mov eax, [edi+4]
+    mov [esi+4], eax
+    mov eax, [edi+0x0c]
+    cmp dword ptr [ebp-24], 0
+    je .Lshield_child_first
+    call .Lshield_child_round
+.Lshield_child_first:
+    mov [esi+0x0c], eax
+    mov eax, [edi+0x14]
+    call .Lshield_child_round
+    mov [esi+0x14], eax
+    mov eax, [edi+0x1c]
+    add eax, [ebp-24]
+    call .Lshield_child_round
+    sub eax, [ebp-24]
+    mov [esi+0x1c], eax
+    cmp dword ptr [ebp-24], 0
+    je .Lshield_child_ready
+    // Inclusive gauge right/bottom -> scale exclusive endpoint -> inclusive.
+    mov eax, [edi+0x24]
+    inc eax
+    call .Lshield_child_round
+    dec eax
+    mov [esi+0x24], eax
+.Lshield_child_ready:
+    lea ecx, [ebp-72]
+    mov [ebp-20], ecx
+.Lshield_child_bind:
+    cmp dword ptr [ebp-24], 0
+    je .Lshield_child_text_args
+    push dword ptr [ebp+20]
+.Lshield_child_text_args:
+    push dword ptr [ebp+16]
+    push dword ptr [ebp+12]
+    push dword ptr [ebp+8]
+    mov ecx, [ebp-20]
+    mov edx, [ebp-16]
+    .byte 0xb8
+    .global recoil_shield_child_target
+recoil_shield_child_target:
+    .long 0
+    call eax
+    mov ecx, [ebp-24]
+    add esp, 64
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    test ecx, ecx
+    jnz .Lshield_child_gauge_ret
+    ret 12
+.Lshield_child_gauge_ret:
+    ret 16
+.Lshield_child_round:
+    imul eax, ebx
+    test eax, eax
+    js .Lshield_child_neg
+    add eax, 50
+    jmp .Lshield_child_div
+.Lshield_child_neg:
+    sub eax, 50
+.Lshield_child_div:
+    mov ecx, 100
+    cdq
+    idiv ecx
+    ret
+recoil_shield_child_end:
+    .popsection
+"#);
     // The STATS parser returns the baseline timer position via two
     // pointers. Keep the original parser and adjust only successful output.
     core::arch::global_asm!(r#"
@@ -1210,6 +1483,84 @@ recoil_timer_layout_end:
             for page in pages{
                 if unsafe{mprotect(page as *mut c_void,4096,5)}!=0{std::process::abort();}
             }
+            Ok(())
+        }
+
+        fn shield_parent_code(scale:u32,resize:u32,overrides:Option<[u32;2]>)->Result<Vec<u8>,String>{
+            unsafe extern "C" {
+                static recoil_shield_parent_start:u8; static recoil_shield_parent_end:u8;
+                static recoil_shield_parent_scale:u8; static recoil_shield_parent_resize:u8;
+                static recoil_shield_parent_bind:u8; static recoil_shield_parent_font:u8;
+            }
+            if !(101..=300).contains(&scale) || resize==0{return Err("shield parent parameters".into());}
+            let start=core::ptr::addr_of!(recoil_shield_parent_start) as usize;
+            let end=core::ptr::addr_of!(recoil_shield_parent_end) as usize;
+            let len=end.checked_sub(start).ok_or("shield parent bounds")?;
+            if len==0 || len>4096{return Err("shield parent length".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            let [bind,font]=overrides.unwrap_or([0x00413d30,0x004babb0]);
+            if bind==0 || font==0{return Err("shield parent targets".into());}
+            for (symbol,value) in [(core::ptr::addr_of!(recoil_shield_parent_scale),scale),
+                                  (core::ptr::addr_of!(recoil_shield_parent_resize),resize),
+                                  (core::ptr::addr_of!(recoil_shield_parent_bind),bind),
+                                  (core::ptr::addr_of!(recoil_shield_parent_font),font)]{
+                let off=(symbol as usize).checked_sub(start).ok_or("shield parent operand bounds")?;
+                code.get_mut(off..off.checked_add(4).ok_or("shield parent operand overflow")?)
+                    .ok_or("shield parent operand outside thunk")?.copy_from_slice(&value.to_le_bytes());
+            }
+            Ok(code)
+        }
+
+        fn shield_child_code(gauge:bool,target:u32)->Result<Vec<u8>,String>{
+            unsafe extern "C" {
+                static recoil_shield_child_start:u8; static recoil_shield_child_end:u8;
+                static recoil_shield_child_gauge:u8; static recoil_shield_child_target:u8;
+            }
+            if target==0{return Err("shield child target".into());}
+            let start=core::ptr::addr_of!(recoil_shield_child_start) as usize;
+            let end=core::ptr::addr_of!(recoil_shield_child_end) as usize;
+            let len=end.checked_sub(start).ok_or("shield child bounds")?;
+            if len==0 || len>4096{return Err("shield child length".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            for (symbol,value) in [(core::ptr::addr_of!(recoil_shield_child_gauge),u32::from(gauge)),
+                                  (core::ptr::addr_of!(recoil_shield_child_target),target)]{
+                let off=(symbol as usize).checked_sub(start).ok_or("shield child operand bounds")?;
+                code.get_mut(off..off.checked_add(4).ok_or("shield child operand overflow")?)
+                    .ok_or("shield child operand outside thunk")?.copy_from_slice(&value.to_le_bytes());
+            }
+            Ok(code)
+        }
+
+        pub(crate) fn install_shield_ui_scale(&mut self,scale:u32)->Result<(),String>{
+            if scale==100{return Ok(());}
+            if !(101..=300).contains(&scale){return Err("shield UI scale out of range".into());}
+            let site=0x0040eb00u32;
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("shield initializer missing")?;
+            let off=(site-base) as usize;
+            // The entire initializer establishes the exact call ABI and
+            // lifetime of the caller's last local dword.
+            let size=0x18b;
+            if off+size>*len || off%4096+size>4096 || pages[off/4096]!=5{
+                return Err("shield initializer bounds".into());
+            }
+            let bytes=unsafe{std::slice::from_raw_parts(site as *const u8,size)};
+            let hash=bytes.iter().fold(0xcbf29ce484222325u64,|h,&b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
+            if hash!=0xdbfa851d44b2196c{return Err("shield initializer fingerprint mismatch".into());}
+            // Adapt the existing packed-image resize thunk to an already
+            // loaded, exclusively owned image (identity loader, ECX -> EAX).
+            let identity=self.map_thunks(&[0x89,0xc8,0xc3])?;
+            let resize=self.map_thunks(&Self::font_atlas_code(scale,true,Some([identity,0x004cc5dc,0x004cc5b4]))?)?;
+            let parent=self.map_thunks(&Self::shield_parent_code(scale,resize,None)?)?;
+            let text=self.map_thunks(&Self::shield_child_code(false,0x00413990)?)?;
+            let gauge=self.map_thunks(&Self::shield_child_code(true,0x00413c10)?)?;
+            let page=(site&!4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("shield code protection failed".into());}
+            for (call,target) in [(0x0040eb2du32,parent),(0x0040eb72u32,text),(0x0040ec20u32,gauge)]{
+                let mut patch=[0xe8,0,0,0,0];
+                patch[1..].copy_from_slice(&target.wrapping_sub(call+5).to_le_bytes());
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),call as *mut u8,5);}
+            }
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
             Ok(())
         }
 
@@ -1965,6 +2316,119 @@ recoil_timer_layout_end:
         }
         FREED.with(|b|assert_eq!(b.borrow().len(),7));
         CALLS.with(|v|assert_eq!(v.get(),4));
+    }
+
+    #[test]
+    fn shield_child_geometry_uses_committed_dpi_and_preserves_source_config() {
+        // Synthetic original binders only capture the fields they consume.
+        extern "fastcall" fn text(cfg:*const u32,out:*mut i32,a:u32,b:u32,c:u32)->u32 {
+            assert_eq!((a,b,c),(0,0,0));
+            unsafe {
+                let data=*cfg.add(1) as *const i32;
+                *out=*data.add(3);
+                *out.add(1)=*data.add(5);
+                *out.add(2)=*data.add(7);
+            }
+            1
+        }
+        extern "fastcall" fn gauge(cfg:*const u32,out:*mut i32,a:u32,b:u32,c:u32,d:u32)->u32 {
+            assert_eq!((a,b,c,d),(0,0,0,0));
+            unsafe {
+                let data=*cfg.add(1) as *const i32;
+                for (i,field) in [3,5,7,9].into_iter().enumerate(){*out.add(i)=*data.add(field);}
+            }
+            1
+        }
+        let mut memory=LiveMemory::default();
+        let mut data=[0i32;10];
+        data[1]=4;data[3]=-3;data[5]=5;data[7]=9;data[9]=14;
+        let before=data;
+        let cfg=[4u32,data.as_ptr() as u32];
+        let mut out=[0i32;4];
+        for (is_gauge,target) in [(false,text as *const () as u32),(true,gauge as *const () as u32)] {
+            let child=memory.map_thunks(&LiveMemory::shield_child_code(is_gauge,target).unwrap()).unwrap();
+            for scale in [100u32,150,200] {
+                // Reproduce the outer initializer's stack local and ABI.
+                let mut shim=vec![0x83,0xec,0x20,0xc7,0x44,0x24,0x1c];
+                shim.extend_from_slice(&scale.to_le_bytes());
+                for _ in 0..(if is_gauge{4}else{3}){shim.extend_from_slice(&[0x6a,0]);}
+                shim.push(0xb8);shim.extend_from_slice(&child.to_le_bytes());
+                shim.extend_from_slice(&[0xff,0xd0,0x83,0xc4,0x20,0xc3]);
+                let invoke:extern "fastcall" fn(*const u32,*mut i32)->u32=unsafe{
+                    std::mem::transmute(memory.map_thunks(&shim).unwrap())
+                };
+                assert_eq!(invoke(cfg.as_ptr(),out.as_mut_ptr()),1);
+                let expected=match (is_gauge,scale) {
+                    (false,100)=>[-3,5,9], (false,150)=>[-3,8,14], (false,200)=>[-3,10,18],
+                    (true,100)=>[-3,5,9], (true,150)=>[-5,8,14], (true,200)=>[-6,10,19],
+                    _=>unreachable!(),
+                };
+                assert_eq!(&out[..3],&expected);
+                if is_gauge{assert_eq!(out[3],match scale{100=>14,150=>22,200=>29,_=>unreachable!()});}
+                assert_eq!(data,before);
+            }
+        }
+    }
+
+    #[test]
+    fn shield_parent_transaction_controls_child_marker_and_font() {
+        use std::cell::Cell;
+        thread_local! {
+            static REPLACEMENT:Cell<u32>=const{Cell::new(0)};
+            static FONT_CALLS:Cell<u32>=const{Cell::new(0)};
+        }
+        extern "fastcall" fn bind(_:u32,parent:*mut u32,_a:u32,_b:u32,_c:u32,_d:u32,_e:u32)->u32{
+            unsafe{*parent.add(0x3c/4)}
+        }
+        extern "fastcall" fn resize(image:*mut u32)->u32{
+            let replacement=REPLACEMENT.with(Cell::get);
+            if replacement!=0{unsafe{*image.add(4)=replacement;}}
+            image as u32
+        }
+        extern "fastcall" fn position(parent:*mut u32,_edx:u32,x:u32,y:u32){
+            unsafe{*parent.add(0x14/4)=x;*parent.add(0x18/4)=y;}
+        }
+        extern "fastcall" fn font(_:u32,_edx:u32,_face:u32,_h:u32,_w:u32,_weight:u32,_e:u32,_f:u32,_g:u32){
+            FONT_CALLS.with(|v|v.set(v.get()+1));
+        }
+        let mut memory=LiveMemory::default();
+        let mut vtable=vec![0u8;4096];
+        vtable[0x434..0x438].copy_from_slice(&(position as *const () as u32).to_le_bytes());
+        memory.map_image(0x004d3000,&vtable,&[1]).unwrap();
+        let mut image=[0u32;14];image[4]=0x1234;
+        let mut parent=[0u32;0x4c4/4];
+        parent[0]=0x004d3428;parent[0x34/4]=1;parent[0x3c/4]=image.as_mut_ptr() as u32;
+        parent[0xbc/4]=0x004ce610;parent[0x360/4]=0x004ce320;
+        parent[0x14/4]=1820;parent[0x18/4]=980;
+        let mut text=[0u32;10];text[1]=3;text[5]=6;text[7]=7;
+        let mut gauge=[0u32;10];gauge[1]=4;gauge[3]=4;gauge[5]=5;gauge[7]=10;gauge[9]=20;
+        let config=[4,0,4,text.as_ptr() as u32,4,gauge.as_ptr() as u32];
+        let entry=memory.map_thunks(&LiveMemory::shield_parent_code(200,resize as *const () as u32,
+            Some([bind as *const () as u32,font as *const () as u32])).unwrap()).unwrap();
+        // Original caller: 32 bytes of locals/saved regs, then five
+        // arguments. Return the marker at local +0x1c for inspection.
+        let mut shim=vec![0x83,0xec,0x20,0x6a,0,0x6a,0,0x6a,0,0x68];
+        shim.extend_from_slice(&600u32.to_le_bytes());shim.push(0x68);shim.extend_from_slice(&1280u32.to_le_bytes());
+        shim.push(0xb8);shim.extend_from_slice(&entry.to_le_bytes());
+        shim.extend_from_slice(&[0xff,0xd0,0x8b,0x44,0x24,0x1c,0x83,0xc4,0x20,0xc3]);
+        let run:extern "fastcall" fn(*const u32,*mut u32)->u32=unsafe{
+            std::mem::transmute(memory.map_thunks(&shim).unwrap())
+        };
+        let original=parent;
+        FONT_CALLS.with(|v|v.set(0));REPLACEMENT.with(|v|v.set(0));
+        assert_eq!(run(config.as_ptr(),parent.as_mut_ptr()),100);
+        assert_eq!(parent,original);assert_eq!(image[4],0x1234);
+        assert_eq!(FONT_CALLS.with(Cell::get),0);
+        REPLACEMENT.with(|v|v.set(0x5678));
+        // Invalid gauge bounds prevent even the parent image replacement.
+        gauge[9]=3;
+        assert_eq!(run(config.as_ptr(),parent.as_mut_ptr()),100);
+        assert_eq!(parent,original);assert_eq!(image[4],0x1234);
+        gauge[9]=20;
+        assert_eq!(run(config.as_ptr(),parent.as_mut_ptr()),200);
+        assert_eq!(image[4],0x5678);
+        assert_eq!((parent[0x14/4],parent[0x18/4]),(1720,880));
+        assert_eq!(FONT_CALLS.with(Cell::get),1);
     }
 
     #[test]
