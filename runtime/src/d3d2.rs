@@ -440,11 +440,12 @@ impl DevicePrototype {
             if keyed && desc.pixel_format.alpha_mask!=0 {
                 let fmt=&desc.pixel_format;
                 if desc.bpp!=16 || fmt.bit_count!=16 || fmt.flags&0x40==0 ||
-                    (fmt.red_mask,fmt.green_mask,fmt.blue_mask,fmt.alpha_mask)!=(0x7c00,0x03e0,0x001f,0x8000) ||
-                    draw_state.min_filter!=0x2600 || draw_state.mag_filter!=0x2600 {
-                    return Err("filtered or non-ARGB1555 keyed alpha texture unsupported".into());
+                    (fmt.red_mask,fmt.green_mask,fmt.blue_mask,fmt.alpha_mask)!=(0x7c00,0x03e0,0x001f,0x8000) {
+                    return Err("non-ARGB1555 keyed alpha texture unsupported".into());
                 }
-                draw_state.color_key=2; // independent native alpha, nearest sampling
+                // Nearest decodes the three-state snapshot directly.
+                // Filtered sampling needs independent coverage/material alpha.
+                draw_state.color_key=if draw_state.min_filter==0x2600 && draw_state.mag_filter==0x2600 {2}else{3};
             }
             // Legacy MODULATE selects texture alpha for genuine alpha formats
             // and diffuse alpha for RGB formats. Keep the guest state at 2;
@@ -3492,7 +3493,7 @@ mod tests {
     }
 
     #[test]
-    fn keyed_argb1555_nearest_keeps_native_alpha_distinct_and_rejects_filtering(){
+    fn keyed_argb1555_keeps_native_alpha_distinct_across_filter_changes(){
         let io=Memory(RefCell::new(vec![0,0,0x1f,0x80,0x00,0x7c,0xe0,0x83]));
         let mut crt=CrtState::default();
         crt.ddraw.surfaces.insert(1,DdrawSurface {
@@ -3515,18 +3516,20 @@ mod tests {
         device.submit(&io,&crt,triangle()).unwrap();
         device.submit(&io,&crt,triangle()).unwrap();
         device.set_render_state(17,2).unwrap(); // linear mag
-        assert!(device.submit(&io,&crt,triangle()).is_err());
+        device.submit(&io,&crt,triangle()).unwrap();
         device.set_render_state(17,1).unwrap();
         device.set_render_state(41,0).unwrap();
         device.submit(&io,&crt,triangle()).unwrap();
         let scene=device.end_scene().unwrap();
-        assert_eq!(scene.len(),3);
+        assert_eq!(scene.len(),4);
         assert_eq!(scene[0].state.color_key,2);
         assert_eq!(scene[0].state.texture_blend,MODULATE_TEXTURE_ALPHA);
         assert_eq!(scene[0].texture.as_ref().unwrap().rgba,[0,0,0,0,255,0,0,1,0,255,0,255]);
         assert!(std::sync::Arc::ptr_eq(scene[0].texture.as_ref().unwrap(),scene[1].texture.as_ref().unwrap()));
-        assert_eq!(scene[2].state.color_key,0);
-        assert_eq!(scene[2].texture.as_ref().unwrap().rgba,[0,0,255,255,255,0,0,0,0,255,0,255]);
+        assert_eq!(scene[2].state.color_key,3);
+        assert!(std::sync::Arc::ptr_eq(scene[0].texture.as_ref().unwrap(),scene[2].texture.as_ref().unwrap()));
+        assert_eq!(scene[3].state.color_key,0);
+        assert_eq!(scene[3].texture.as_ref().unwrap().rgba,[0,0,255,255,255,0,0,0,0,255,0,255]);
     }
 
     #[test]
@@ -4358,6 +4361,44 @@ mod gpu_test {
         assert_eq!(&pixels[center..center+4],&[0,0,255,255]); // alpha test rejects zero correctly
         let (pixels,_)=render_states(&mut target,&[(&near_one,Some(&texture),test),(&far,None,opaque)]).unwrap();
         assert_eq!(&pixels[center..center+4],&[0,255,0,255]);
+    }
+
+    #[test]
+    fn keyed_argb1555_filtered_shader_keeps_coverage_and_material_alpha_independent(){
+        let triangle=|u,z,color|TriangleDraw{topology:TriangleTopology::List,indices:None,
+            vertices:[(8.0,8.0),(56.0,8.0),(32.0,56.0)].into_iter().map(|(x,y)|super::TlVertex{
+                position:[x,y,z],rhw:1.0,diffuse:color,specular:0,uv:[u,0.5]
+            }).collect()};
+        let encoded=[255,0,0,1,0,255,0,255,0,0,0,0,0,0,255,255];
+        let texture=Texture{id:101,width:4,height:1,rgba:&encoded};
+        let mixed=triangle(0.25,0.25,0xffffffff);
+        let edge=triangle(0.5,0.25,0xffffffff);
+        let key=triangle(0.625,0.25,0xffffffff);
+        let far=triangle(0.5,0.75,0xff0000ff);
+        let opaque=RenderState::opaque(true);
+        let nearest=RenderState{color_key:2,texture_blend:super::MODULATE_TEXTURE_ALPHA,..opaque};
+        let filtered=RenderState{color_key:3,min_filter:0x2601,mag_filter:0x2601,..nearest};
+        let mut target=Target::new(64,64).unwrap();
+        let center=(32*64+32)*4;
+        // Same immutable ID, different GPU representation.
+        render_states(&mut target,&[(&mixed,Some(&texture),nearest)]).unwrap();
+        let (pixels,_)=render_states(&mut target,&[(&mixed,Some(&texture),filtered),(&far,None,opaque)]).unwrap();
+        let p=&pixels[center..center+4];
+        assert!((125..=130).contains(&p[0]) && (125..=130).contains(&p[1]) &&
+                p[2]==0 && (125..=130).contains(&p[3]),"{p:?}");
+        let mixed_filter=RenderState{min_filter:0x2600,..filtered};
+        let (pixels,_)=render_states(&mut target,&[(&edge,Some(&texture),mixed_filter)]).unwrap();
+        let p=&pixels[center..center+4];
+        assert_eq!(&p[..3],&[0,255,0]);
+        assert!((125..=130).contains(&p[3]), "{p:?}"); // key coverage attenuates alpha
+        let (pixels,_)=render_states(&mut target,&[(&key,Some(&texture),filtered),(&far,None,opaque)]).unwrap();
+        assert_eq!(&pixels[center..center+4],&[0,0,255,255]);
+        let test=RenderState{alpha_test:1,alpha_ref:192,alpha_func:7,..filtered};
+        let (pixels,_)=render_states(&mut target,&[(&mixed,Some(&texture),test),(&far,None,opaque)]).unwrap();
+        assert_eq!(&pixels[center..center+4],&[0,0,255,255]);
+        let zero=triangle(0.125,0.25,0xffffffff);
+        let (pixels,_)=render_states(&mut target,&[(&zero,Some(&texture),nearest),(&far,None,opaque)]).unwrap();
+        assert_eq!(&pixels[center..center+4],&[255,0,0,0]);
     }
 
     #[test]

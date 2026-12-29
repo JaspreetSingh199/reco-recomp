@@ -27,7 +27,7 @@ struct gpu_draw { const struct gpu_vertex *vertices; size_t count; const uint16_
 #define TEXTURE_CACHE_SLOTS 512
 #define TEXTURE_CACHE_WAYS 8
 #define TEXTURE_CACHE_BUDGET (64u * 1024u * 1024u)
-struct cached_texture { uint64_t id, used; size_t bytes; GLuint name; int min_filter, mag_filter, address_u, address_v; };
+struct cached_texture { uint64_t id, used; size_t bytes; GLuint name, alpha_name; int min_filter, mag_filter, address_u, address_v; };
 
 
 struct gpu_target {
@@ -35,7 +35,7 @@ struct gpu_target {
     EGLContext context;
     EGLSurface surface;
     GLuint program;
-    GLint u_size, u_color_key, u_texture_blend, u_alpha_test, u_alpha_func, u_alpha_ref, u_fog, u_fog_color, u_textured, u_tex;
+    GLint u_size, u_color_key, u_texture_blend, u_alpha_test, u_alpha_func, u_alpha_ref, u_fog, u_fog_color, u_textured, u_tex, u_material_alpha;
     int width, height;
     struct cached_texture textures[TEXTURE_CACHE_SLOTS];
     uint64_t clock, hits, uploads, transient_uploads, evictions, scenes;
@@ -124,14 +124,14 @@ struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error,
                      "void main(){ gl_PointSize=1.0; float w=1.0/p.w; gl_Position=vec4((p.x*2.0/size.x-1.0)*w,"
                      "(1.0-p.y*2.0/size.y)*w,(p.z*2.0-1.0)*w,w); c=color; texcoord=uv; fog_amount=fog_factor; }";
     const char *fs = "precision mediump float; varying mediump vec4 c; varying mediump vec2 texcoord; varying mediump float fog_amount;"
-        "uniform sampler2D tex; uniform bool textured; uniform int texture_blend; uniform int color_key; uniform bool alpha_test; uniform int alpha_func;"
+        "uniform sampler2D tex; uniform sampler2D material_alpha; uniform bool textured; uniform int texture_blend; uniform int color_key; uniform bool alpha_test; uniform int alpha_func;"
         "uniform float alpha_ref; uniform bool fog; uniform vec3 fog_color;"
         "bool pass_alpha(float a){ float v=floor(a*255.0+0.5);"
         "if(alpha_func==1)return false; if(alpha_func==2)return v<alpha_ref;"
         "if(alpha_func==3)return v==alpha_ref; if(alpha_func==4)return v<=alpha_ref;"
         "if(alpha_func==5)return v>alpha_ref; if(alpha_func==6)return v!=alpha_ref;"
         "if(alpha_func==7)return v>=alpha_ref; return true; }"
-        "void main(){ vec4 sample_color=textured ? texture2D(tex,texcoord) : vec4(1.0); if(textured && color_key!=0){ if(sample_color.a==0.0)discard; if(color_key==2){sample_color.a=sample_color.a>0.5?1.0:0.0;} else {sample_color.rgb=clamp(sample_color.rgb/sample_color.a,0.0,1.0);} } vec4 p=c*sample_color; if(textured){ if(texture_blend==1 || texture_blend==8) p=sample_color; else if(texture_blend==2) p=vec4(c.rgb*sample_color.rgb,c.a); else if(texture_blend==9) p=vec4(c.rgb*sample_color.rgb,sample_color.a); else if(texture_blend==3) p=vec4(mix(c.rgb,sample_color.rgb,sample_color.a),c.a); else if(texture_blend==7) p=vec4(min(c.rgb+sample_color.rgb,vec3(1.0)),c.a); }"
+        "void main(){ vec4 sample_color=textured ? texture2D(tex,texcoord) : vec4(1.0); if(textured && color_key!=0){ if(sample_color.a==0.0)discard; if(color_key==2){sample_color.a=sample_color.a>0.5?1.0:0.0;} else {float coverage=sample_color.a; sample_color.rgb=clamp(sample_color.rgb/coverage,0.0,1.0); if(color_key==3)sample_color.a=texture2D(material_alpha,texcoord).a;} } vec4 p=c*sample_color; if(textured){ if(texture_blend==1 || texture_blend==8) p=sample_color; else if(texture_blend==2) p=vec4(c.rgb*sample_color.rgb,c.a); else if(texture_blend==9) p=vec4(c.rgb*sample_color.rgb,sample_color.a); else if(texture_blend==3) p=vec4(mix(c.rgb,sample_color.rgb,sample_color.a),c.a); else if(texture_blend==7) p=vec4(min(c.rgb+sample_color.rgb,vec3(1.0)),c.a); }"
         "if(alpha_test && !pass_alpha(p.a))discard;"
         "if(fog)p.rgb=mix(fog_color,p.rgb,clamp(fog_amount,0.0,1.0)); gl_FragColor=p; }";
     vertex_shader=shader(GL_VERTEX_SHADER,vs); fragment_shader=shader(GL_FRAGMENT_SHADER,fs);
@@ -153,6 +153,9 @@ struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error,
     t->u_fog_color=glGetUniformLocation(program,"fog_color");
     t->u_textured=glGetUniformLocation(program,"textured");
     t->u_tex=glGetUniformLocation(program,"tex");
+    t->u_material_alpha=glGetUniformLocation(program,"material_alpha");
+    glUseProgram(program);
+    glUniform1i(t->u_material_alpha,1);
     if (!restore_binding(previous)) {
         snprintf(error, error_size, "EGL restore presenter binding failed (%#x)", eglGetError());
         goto done;
@@ -167,6 +170,7 @@ done:
 static void evict_texture(struct gpu_target *t, struct cached_texture *e) {
     if (!e->name) return;
     glDeleteTextures(1,&e->name);
+    if(e->alpha_name)glDeleteTextures(1,&e->alpha_name);
     t->texture_bytes -= e->bytes;
     t->evictions++;
     memset(e,0,sizeof(*e));
@@ -273,7 +277,7 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
      * change GL state, so never trust cached values across scenes or diagnostics. */
     const struct gpu_state *prior = NULL;
     int prior_textured = -1;
-    GLuint bound_texture = 0;
+    GLuint bound_texture = 0, bound_alpha_texture = 0;
     int active_clip[4]={clip_x,clip_y,clip_width,clip_height};
     for (size_t i = 0; i < draw_count; ++i) {
     const int *clip=draws[i].clip;
@@ -340,7 +344,7 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     if (!prior || prior->fog != s->fog) glUniform1i(t->u_fog,s->fog);
     if (!prior || prior->fog_color != s->fog_color)
         glUniform3f(t->u_fog_color,((s->fog_color>>16)&255)/255.0f,((s->fog_color>>8)&255)/255.0f,(s->fog_color&255)/255.0f);
-    GLuint texture=0;
+    GLuint texture=0, alpha_texture=0;
     int transient_texture=0;
     int textured=draws[i].texture != NULL;
     if (!prior || prior_textured != textured) glUniform1i(t->u_textured,textured);
@@ -348,13 +352,37 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
         uint64_t upload_start = timings ? monotonic_ns() : 0;
         uint64_t id = draws[i].texture_id;
         int tw=draws[i].tex_width, th=draws[i].tex_height;
-        size_t bytes=0;
-        if(tw>0 && th>0 && (size_t)tw<=TEXTURE_CACHE_BUDGET/4/(size_t)th)
-            bytes=(size_t)tw*(size_t)th*4;
-        if(!bytes)id=0;
+        const int separate_alpha=s->color_key==3;
+        const size_t channels=separate_alpha?5u:4u;
+        size_t bytes=0, texels=0;
+        if(tw>0 && th>0 && (size_t)tw<=SIZE_MAX/channels/(size_t)th) {
+            texels=(size_t)tw*(size_t)th;
+            bytes=texels*channels;
+        }
+        if(!bytes || bytes>TEXTURE_CACHE_BUDGET)id=0;
         struct cached_texture *entry = id ? texture_slot(t,id) : NULL;
-        int upload = !entry || entry->id != id || !entry->name;
+        /* Same snapshot ID can be drawn with either filter; an encoding
+         * change invalidates the cached GL representation. */
+        int upload = !entry || entry->id != id || !entry->name ||
+            (!!entry->alpha_name != separate_alpha);
+        uint8_t *planes=NULL;
         if (upload) {
+            if(separate_alpha) {
+                if(!bytes || !(planes=malloc(bytes))) {
+                    snprintf(error,error_size,"keyed alpha plane allocation failed");
+                    restore_binding(previous);
+                    return 0;
+                }
+                /* Snapshot key=0, native alpha-zero=1, alpha-one=255.
+                 * Both planes receive identical sampler state. */
+                for(size_t j=0;j<texels;j++){
+                    const uint8_t *p=draws[i].texture+j*4;
+                    uint8_t *q=planes+j*4;
+                    q[0]=p[3]?p[0]:0; q[1]=p[3]?p[1]:0; q[2]=p[3]?p[2]:0;
+                    q[3]=p[3]?255:0;
+                    planes[texels*4+j]=p[3]>1?255:0;
+                }
+            }
             t->uploads++;
             if(!entry)t->transient_uploads++;
             if(entry){
@@ -370,37 +398,58 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
                 }
             }
             glGenTextures(1, &texture);
+            if(separate_alpha)glGenTextures(1,&alpha_texture);
+            if(!texture || (separate_alpha && !alpha_texture)){
+                if(texture)glDeleteTextures(1,&texture);
+                if(alpha_texture)glDeleteTextures(1,&alpha_texture);
+                free(planes);
+                snprintf(error,error_size,"keyed texture object allocation failed");
+                restore_binding(previous);
+                return 0;
+            }
             if (entry) {
-                *entry = (struct cached_texture){.id=id, .name=texture,.bytes=bytes};
+                *entry = (struct cached_texture){.id=id, .name=texture,.alpha_name=alpha_texture,.bytes=bytes};
                 t->texture_bytes+=bytes;
             }
         } else {
             t->hits++;
             texture = entry->name;
+            alpha_texture=entry->alpha_name;
         }
         if(entry)entry->used=++t->clock;
         transient_texture=!entry;
-        /* An upload can evict/reuse a previously bound GL name. Always bind
-         * those; hits can reuse a known binding within this scene. */
+        const int change_min=upload || entry->min_filter!=s->min_filter;
+        const int change_mag=upload || entry->mag_filter!=s->mag_filter;
+        const int change_u=upload || entry->address_u!=s->address_u;
+        const int change_v=upload || entry->address_v!=s->address_v;
+        /* Keep the ordinary single-texture path and binding reuse. */
         if (upload || bound_texture != texture) glBindTexture(GL_TEXTURE_2D, texture);
         bound_texture=texture;
-        if (upload || entry->min_filter != s->min_filter) {
-            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,s->min_filter);
-            if (id) entry->min_filter=s->min_filter;
+        if(change_min)glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,s->min_filter);
+        if(change_mag)glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,s->mag_filter);
+        if(change_u)glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,s->address_u);
+        if(change_v)glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,s->address_v);
+        if (upload) glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,tw,th,0,GL_RGBA,GL_UNSIGNED_BYTE,planes?planes:draws[i].texture);
+        if(separate_alpha) {
+            glActiveTexture(GL_TEXTURE1);
+            if(upload || bound_alpha_texture!=alpha_texture)glBindTexture(GL_TEXTURE_2D,alpha_texture);
+            bound_alpha_texture=alpha_texture;
+            if(change_min)glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,s->min_filter);
+            if(change_mag)glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,s->mag_filter);
+            if(change_u)glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,s->address_u);
+            if(change_v)glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,s->address_v);
+            if(upload){
+                glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+                glTexImage2D(GL_TEXTURE_2D,0,GL_ALPHA,tw,th,0,GL_ALPHA,GL_UNSIGNED_BYTE,planes+texels*4);
+                glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+            }
+            glActiveTexture(GL_TEXTURE0);
         }
-        if (upload || entry->mag_filter != s->mag_filter) {
-            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,s->mag_filter);
-            if (id) entry->mag_filter=s->mag_filter;
+        free(planes);
+        if(entry){
+            entry->min_filter=s->min_filter; entry->mag_filter=s->mag_filter;
+            entry->address_u=s->address_u; entry->address_v=s->address_v;
         }
-        if (upload || entry->address_u != s->address_u) {
-            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,s->address_u);
-            if (id) entry->address_u=s->address_u;
-        }
-        if (upload || entry->address_v != s->address_v) {
-            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,s->address_v);
-            if (id) entry->address_v=s->address_v;
-        }
-        if (upload) glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,draws[i].tex_width,draws[i].tex_height,0,GL_RGBA,GL_UNSIGNED_BYTE,draws[i].texture);
         if (timings) timings[0] += monotonic_ns() - upload_start;
     }
     /* Explicit diagnostic only: isolate fragment rejection without changing defaults. */
@@ -422,6 +471,7 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     else glDrawArrays((GLenum)topology,0,(GLsizei)count);
     if (texture && transient_texture) {
         glDeleteTextures(1,&texture);
+        if(alpha_texture){glDeleteTextures(1,&alpha_texture);bound_alpha_texture=0;}
         bound_texture=0;
     }
     prior=diagnostic ? NULL : s;

@@ -4374,3 +4374,32 @@ Updated P0 implementation status (validation separately deferred):
 
 7 Done, 8 Partial, 1 Pending. Compilation, regression execution and gameplay deferred; no CI.
 Fish: `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu custom_screen_origin_matches_extended_render_height -- --test-threads=1`; `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu ui_image_loader_checks_all_reticle_sites_before_patching -- --test-threads=1`; compare main menu, briefing and target markers at 1024x768, 1920x1080 with 100/150/200% DPI using original installed game.
+
+### P0 batch 51 — filtered ARGB1555 key coverage and material alpha
+- [x] Remove the linear/mixed filter rejection for verified packed ARGB1555 only. Immutable snapshot stays identical (exact key=0, non-key zero alpha=1, non-key full alpha=255). Nearest retains single-texture decode. Filtered draw mode 3 derives RGBA coverage/premultiplied RGB and one GL_ALPHA plane from that snapshot on GPU-cache upload. Both use identical filtering/address modes; zero coverage discards, RGB is normalized by coverage to avoid key-color fringes, and separately filtered native alpha (including zero key coverage) drives blend and alpha test. Non-key alpha-zero does not become key discard.
+- [x] Cache tracks both GL objects and combined bytes; encoding changes for the same snapshot invalidate the GPU representation, both planes share eviction and transient cleanup, allocation failure returns without guest writeback. Ordinary RGB/nearest paths have no new texture allocation/upload or extra framebuffer copy. Actual performance not measured.
+- [x] Regression source covers immutable submission/cache reuse through mixed-filter transition and key disable, filtered material alpha, edge coverage, key discard/depth, alpha-test rejection, sampler-state changes and switching one cached ID back to nearest. No execution yet.
+- Transparency remains Partial: other alpha+key formats conservatively unsupported and Signal Lost remains unlocated. No change to software, interpreter, or unrelated P1/P2 behavior.
+
+Updated P0 implementation status (validation separately deferred):
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional semantic objects |
+| Widescreen backgrounds | Done | Validate original topstrip/iconback opt-in composition |
+| Weapon panel | Done | Validate seven-state group and fallback |
+| Health/shield | Done | Validate SHIELD original assets, scale, depletion/recharge and fallback |
+| Ammunition | Done | Validate count alignment and weapon states |
+| Timer | Done | Retail validation |
+| Reticle | Done | Retail validation |
+| Rear-view camera | Partial | Retail lifecycle and arbitrary rasterized Z sharing |
+| CPU HUD | Partial | Retail CPU-painted object coverage |
+| Bitmap text | Done | Validate atlas/GDI paths and fractional spacing |
+| Custom menus | Partial | DPI/image states/horizontal layout outstanding |
+| Mission briefing | Partial | Background and text geometry outstanding |
+| Hitboxes | Partial | Complete custom-control geometry verification |
+| Signal Lost | Pending | Identify effect-specific failure |
+| Transparency | Partial | ARGB1555 nearest and filtered integrated; other alpha+key formats/effect-specific verification |
+| Depth and occlusion | Partial | Arbitrary rasterized Z sync outstanding |
+
+7 Done, 8 Partial, 1 Pending. Compilation, regression execution and gameplay deferred; no CI.
+Fish: `cargo test --manifest-path runtime/Cargo.toml keyed_argb1555_keeps_native_alpha_distinct_across_filter_changes`; `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test keyed_argb1555_ -- --test-threads=1`; compare hardware keyed HUD and software at original and extended resolutions.
