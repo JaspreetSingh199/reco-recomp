@@ -235,6 +235,7 @@ pub struct DevicePrototype {
     clear_color: u32,
     pending_clear_flags: u32,
     pending_clear_rect: Option<TransferRect>,
+    preserve_guest_depth: bool,
     textures: std::collections::BTreeMap<u32, u32>,
     next_handle: u32,
     texture_cache: TextureCache,
@@ -278,7 +279,7 @@ impl SubmissionStats {
 }
 impl Default for DevicePrototype {
     fn default() -> Self {
-        Self { state: RenderState::opaque(false), bound_texture: 0, shade_mode: 2, clear_color: 0xff000000, pending_clear_flags: 0, pending_clear_rect:None,
+        Self { state: RenderState::opaque(false), bound_texture: 0, shade_mode: 2, clear_color: 0xff000000, pending_clear_flags: 0, pending_clear_rect:None, preserve_guest_depth:false,
             textures: Default::default(), next_handle: 1, texture_cache: Default::default(), pending_rects: Vec::new(), scene: None, scene_bytes: 0, completed: SubmissionStats::default() }
     }
 }
@@ -447,38 +448,45 @@ impl DevicePrototype {
         self.scene_bytes += bytes;
         Ok(())
     }
-    // A clear inside a live scene can preserve the actual GPU depth. Before
-    // rendering begins, color-only clear cannot promise nonuniform guest depth.
-    fn queue_viewport_clear(&mut self,rect:TransferRect,flags:u32,color:u32)->u32 {
+    // A clear inside a live scene can preserve the actual GPU depth. A
+    // color-only clear before any geometry needs a uniform/default depth
+    // value the renderer can reproduce; reject unknown/nonuniform guest depth
+    // instead of silently resetting it.
+    fn queue_viewport_clear(&mut self,rect:TransferRect,flags:u32,color:u32,depth_preservable:bool)->u32 {
         if flags==0 || flags&!3!=0 {return 0x80070057;}
         let different=self.pending_clear_rect.is_some_and(|previous|previous!=rect);
         let scene=self.scene.as_mut().unwrap_or(&mut self.pending_rects);
         if !scene.is_empty() || different {
             if scene.len()>=MAX_SCENE_DRAWS {return 0x80004001;}
-            // When the first queued operation is a clear for another viewport,
-            // there is not yet geometry whose depth can be preserved. Retain
-            // the initial color-only restriction for that case.
-            if flags==1 && !scene.iter().any(|s|s.clear.is_none()) {return 0x80004001;}
+            let has_geometry=scene.iter().any(|s|s.clear.is_none());
+            let reset_depth=self.pending_clear_flags&2!=0 && self.pending_clear_rect==Some(rect);
+            let needs_depth=flags==1 && !has_geometry && !reset_depth;
+            if needs_depth && !depth_preservable {return 0x80004001;}
             scene.push(SceneDraw {
                 draw:TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None},
                 state:RenderState::opaque(false),texture:None,clip:Some(rect),clear:Some((flags,color)),
             });
+            if needs_depth {self.preserve_guest_depth=true;}
             return 0;
         }
-        if different || (flags==1 && self.pending_clear_flags&2==0) {return 0x80004001;}
+        if flags==1 && self.pending_clear_flags&2==0 && !depth_preservable {return 0x80004001;}
+        if flags&2!=0 && self.pending_clear_rect==Some(rect) {self.preserve_guest_depth=false;}
         if flags&1!=0 {self.clear_color=color;}
+        if flags==1 && self.pending_clear_flags&2==0 {self.preserve_guest_depth=true;}
         self.pending_clear_rect=Some(rect);
         self.pending_clear_flags|=flags;
         0
     }
     // A rectangle list is validated in full before appending any command.
     // Retain pre-scene clear order until the next BeginScene.
-    fn queue_viewport_rect_clears(&mut self,viewport:TransferRect,rects:&[TransferRect],flags:u32,color:u32)->u32 {
+    fn queue_viewport_rect_clears(&mut self,viewport:TransferRect,rects:&[TransferRect],flags:u32,color:u32,depth_preservable:bool)->u32 {
         if flags==0 || flags&!3!=0 || rects.is_empty(){return 0x80070057;}
-        if rects.len()==1 && rects[0]==viewport{return self.queue_viewport_clear(viewport,flags,color);}
+        if rects.len()==1 && rects[0]==viewport{return self.queue_viewport_clear(viewport,flags,color,depth_preservable);}
         let scene=self.scene.as_mut().unwrap_or(&mut self.pending_rects);
-        if flags==1 && !scene.iter().any(|s|s.clear.is_none()) &&
-            !(self.pending_clear_flags&2!=0 && self.pending_clear_rect==Some(viewport)){
+        let has_geometry=scene.iter().any(|s|s.clear.is_none());
+        let reset_depth=self.pending_clear_flags&2!=0 && self.pending_clear_rect==Some(viewport);
+        let needs_depth=flags==1 && !has_geometry && !reset_depth;
+        if needs_depth && !depth_preservable {
             return 0x80004001;
         }
         if rects.len()>MAX_SCENE_DRAWS.saturating_sub(scene.len()){return 0x80004001;}
@@ -492,6 +500,7 @@ impl DevicePrototype {
             scene.push(SceneDraw{draw:TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None},
                 state:RenderState::opaque(false),texture:None,clip:Some(r),clear:Some((flags,color))});
         }
+        if needs_depth {self.preserve_guest_depth=true;}
         0
     }
     pub fn end_scene(&mut self) -> Result<Vec<SceneDraw>, String> {
@@ -500,6 +509,7 @@ impl DevicePrototype {
         self.completed.record(&scene);
         self.pending_clear_flags = 0;
         self.pending_clear_rect = None;
+        self.preserve_guest_depth = false;
         Ok(scene)
     }
     pub fn submission_stats(&self) -> SubmissionStats { self.completed }
@@ -509,6 +519,7 @@ impl DevicePrototype {
         self.scene_bytes = 0;
         self.pending_clear_flags = 0;
         self.pending_clear_rect = None;
+        self.preserve_guest_depth = false;
     }
 }
 
@@ -525,6 +536,59 @@ fn modern_composition_resolution(explicit: bool, width: u32, height: u32) -> boo
 // bytes in an attached depth surface. Only import the uniform guest depth
 // value when there was no explicit viewport depth clear.
 fn scene_import_guest_depth(flags: u32) -> bool { flags & 2 == 0 }
+
+#[derive(Debug,Clone,Copy,PartialEq)]
+enum GuestDepthState {
+    Default,
+    Uniform(f32),
+    Unsupported,
+}
+
+// The renderer can only reproduce a single uniform depth value across the
+// target. Missing attachments use the known default depth; any attached Z
+// surface that is unreadable, unsupported or nonuniform must not be reset
+// implicitly by a color-only clear.
+fn attached_guest_depth(io:&dyn GuestIo,crt:&CrtState,target:&DdrawSurface)->Result<GuestDepthState,String> {
+    if target.width==0 || target.height==0 {return Ok(GuestDepthState::Unsupported);}
+    let mut found=None;
+    for &handle in &target.attached {
+        let Some(depth)=crt.ddraw.surfaces.get(&handle) else {return Ok(GuestDepthState::Unsupported);};
+        if depth.caps&0x20000==0 {continue;}
+        if found==Some(handle) {continue;}
+        if found.is_some() {return Ok(GuestDepthState::Unsupported);}
+        found=Some(handle);
+    }
+    let Some(found)=found else {return Ok(GuestDepthState::Default);};
+    let depth=&crt.ddraw.surfaces[&found];
+    if depth.bpp!=16 || depth.lost || depth.locked ||
+        depth.width!=target.width || depth.height!=target.height ||
+        depth.pitch<target.width.saturating_mul(2) {
+        return Ok(GuestDepthState::Unsupported);
+    }
+    let size=u64::from(depth.pitch).checked_mul(u64::from(target.height)).ok_or("depth size overflow")?;
+    if size>128*1024*1024 || depth.pixels==0 || u64::from(depth.pixels)+size>u64::from(u32::MAX)+1 {
+        return Ok(GuestDepthState::Unsupported);
+    }
+    let bytes=io.read_bytes_view(depth.pixels,size as usize)?;
+    if bytes.len()<2 {return Ok(GuestDepthState::Unsupported);}
+    let word=[bytes[0],bytes[1]];
+    let row_bytes=target.width as usize*2;
+    if !bytes.chunks_exact(depth.pitch as usize).all(|row|
+        row[..row_bytes].chunks_exact(2).all(|pixel|pixel==word.as_slice())) {
+        return Ok(GuestDepthState::Unsupported);
+    }
+    Ok(GuestDepthState::Uniform(f32::from(u16::from_le_bytes(word))/65535.0))
+}
+
+// A color-only clear only needs an explicit depth check while no geometry in
+// the scene has established a GPU depth value and no pending full clear has
+// already reset depth.
+fn clear_needs_preserved_depth(device:&DevicePrototype,viewport:TransferRect,flags:u32)->bool {
+    if flags!=1 {return false;}
+    let scene=device.scene.as_ref().unwrap_or(&device.pending_rects);
+    if scene.iter().any(|s|s.clear.is_none()) {return false;}
+    !(device.pending_clear_flags&2!=0 && device.pending_clear_rect==Some(viewport))
+}
 
 // Draws retain the viewport active at submission, not EndScene. For a
 // mixed scene transfer the bounding union once and seed untouched gaps.
@@ -594,16 +658,16 @@ fn ordered_clear_dispatch_policy_preserves_initial_and_live_depth(){
     let mut d=DevicePrototype::default();
     let left=TransferRect{x:0,y:0,width:8,height:8};
     let right=TransferRect{x:8,y:0,width:8,height:8};
-    assert_eq!(d.queue_viewport_clear(left,1,0xff00ff00),0x80004001);
-    assert_eq!(d.queue_viewport_clear(left,2,0),0);
-    assert_eq!(d.queue_viewport_clear(left,1,0xff00ff00),0);
+    assert_eq!(d.queue_viewport_clear(left,1,0xff00ff00,false),0x80004001);
+    assert_eq!(d.queue_viewport_clear(left,2,0,false),0);
+    assert_eq!(d.queue_viewport_clear(left,1,0xff00ff00,false),0);
     assert_eq!(d.pending_clear_flags,3);
     d.begin_scene().unwrap();
-    assert_eq!(d.queue_viewport_clear(right,2,0),0);
+    assert_eq!(d.queue_viewport_clear(right,2,0,false),0);
     assert_eq!(d.scene.as_ref().unwrap()[0].clear,Some((2,0)));
     d.scene.as_mut().unwrap().push(SceneDraw{draw:TriangleDraw{topology:TriangleTopology::List,
         vertices:Vec::new(),indices:None},state:RenderState::opaque(true),texture:None,clip:Some(right),clear:None});
-    assert_eq!(d.queue_viewport_clear(right,1,0xffff0000),0);
+    assert_eq!(d.queue_viewport_clear(right,1,0xffff0000,false),0);
     let scene=d.end_scene().unwrap();
     assert_eq!(scene.len(),3);
     assert_eq!(scene[2].clear,Some((1,0xffff0000)));
@@ -637,28 +701,422 @@ fn viewport_rectangle_clear_list_is_ordered_and_atomic(){
     let l=TransferRect{x:1,y:1,width:3,height:3};
     let r=TransferRect{x:11,y:1,width:3,height:3};
     let outside=TransferRect{x:15,y:1,width:2,height:4};
-    assert_eq!(d.queue_viewport_rect_clears(vp,&[l,r],2,0),0);
-    assert_eq!(d.queue_viewport_clear(vp,3,0xff112233),0);
+    assert_eq!(d.queue_viewport_rect_clears(vp,&[l,r],2,0,false),0);
+    assert_eq!(d.queue_viewport_clear(vp,3,0xff112233,false),0);
     d.begin_scene().unwrap();
     let queued=d.end_scene().unwrap();
     assert_eq!(queued.len(),3);
     assert_eq!(queued[0].clip,Some(l));
     assert_eq!(queued[1].clip,Some(r));
     assert_eq!(queued[2].clear,Some((3,0xff112233)));
-    assert_eq!(d.queue_viewport_rect_clears(vp,&[l],3,0),0);
+    assert_eq!(d.queue_viewport_rect_clears(vp,&[l],3,0,false),0);
     d.abort_scene();
     assert!(d.pending_rects.is_empty());
     d.begin_scene().unwrap();
-    assert_eq!(d.queue_viewport_clear(vp,3,0xff000000),0);
-    assert_eq!(d.queue_viewport_rect_clears(vp,&[l,outside],1,0xff000000),0x80070057);
+    assert_eq!(d.queue_viewport_clear(vp,3,0xff000000,false),0);
+    assert_eq!(d.queue_viewport_rect_clears(vp,&[l,outside],1,0xff000000,false),0x80070057);
     assert!(d.scene.as_ref().unwrap().is_empty());
-    assert_eq!(d.queue_viewport_rect_clears(vp,&[l,r],1,0xff00ff00),0);
+    assert_eq!(d.queue_viewport_rect_clears(vp,&[l,r],1,0xff00ff00,false),0);
     let scene=d.end_scene().unwrap();
     assert_eq!(scene.len(),2);
     assert_eq!(scene[0].clip,Some(l));
     assert_eq!(scene[1].clip,Some(r));
     assert!(scene.iter().all(|s|s.clear==Some((1,0xff00ff00))));
     assert_eq!(d.submission_stats().draws,0);
+}
+
+fn test_rgb565_surface(width:u32,height:u32,pitch:u32,pixels:u32)->DdrawSurface {
+    DdrawSurface {
+        width,height,pitch,pixels,bpp:16,
+        pixel_format:DdrawPixelFormat {flags:0x40,bit_count:16,red_mask:0xf800,
+            green_mask:0x07e0,blue_mask:0x001f,alpha_mask:0},
+        caps:0,caps2:0,locked:false,lost:false,attached:vec![],palette:0,
+        src_color_key:None,dest_color_key:None,is_primary:false,dc_count:0,
+    }
+}
+fn test_depth_surface(width:u32,height:u32,pitch:u32,pixels:u32)->DdrawSurface {
+    let mut surface=test_rgb565_surface(width,height,pitch,pixels);
+    surface.caps=0x20000;
+    surface.pixel_format=DdrawPixelFormat {flags:0,bit_count:16,red_mask:0,
+        green_mask:0,blue_mask:0,alpha_mask:0};
+    surface
+}
+
+#[test]
+fn attached_guest_depth_accepts_only_uniform_supported_z_surface(){
+    let mut io=Memory(RefCell::new(vec![0;0x600]));
+    let mut crt=CrtState::default();
+    let mut target=test_rgb565_surface(4,2,8,0);
+    let mut depth=test_depth_surface(4,2,12,0x100);
+    crt.ddraw.surfaces.insert(1,target.clone());
+    crt.ddraw.surfaces.insert(2,depth.clone());
+    assert_eq!(attached_guest_depth(&io,&crt,&target).unwrap(),GuestDepthState::Default);
+    let mut other=test_rgb565_surface(2,2,4,0);
+    other.caps=0;
+    crt.ddraw.surfaces.insert(3,other);
+    target.attached=vec![3];
+    assert_eq!(attached_guest_depth(&io,&crt,&target).unwrap(),GuestDepthState::Default);
+    let mut uniform=Vec::new();
+    for _ in 0..2 {
+        uniform.extend_from_slice(&[0x00,0x80,0x00,0x80,0x00,0x80,0x00,0x80,0xaa,0xaa,0xaa,0xaa]);
+    }
+    io.write_bytes(0x100,&uniform).unwrap();
+    target.attached=vec![2];
+    assert_eq!(attached_guest_depth(&io,&crt,&target).unwrap(),
+        GuestDepthState::Uniform(f32::from(0x8000u16)/65535.0));
+    io.write_bytes(0x100+2,&[0x00,0x40]).unwrap();
+    assert_eq!(attached_guest_depth(&io,&crt,&target).unwrap(),GuestDepthState::Unsupported);
+    io.write_bytes(0x100,&uniform).unwrap();
+    crt.ddraw.surfaces.get_mut(&2).unwrap().bpp=24;
+    assert_eq!(attached_guest_depth(&io,&crt,&target).unwrap(),GuestDepthState::Unsupported);
+    crt.ddraw.surfaces.get_mut(&2).unwrap().bpp=16;
+    crt.ddraw.surfaces.get_mut(&2).unwrap().locked=true;
+    assert_eq!(attached_guest_depth(&io,&crt,&target).unwrap(),GuestDepthState::Unsupported);
+    crt.ddraw.surfaces.get_mut(&2).unwrap().locked=false;
+    crt.ddraw.surfaces.get_mut(&2).unwrap().pitch=6;
+    assert_eq!(attached_guest_depth(&io,&crt,&target).unwrap(),GuestDepthState::Unsupported);
+    crt.ddraw.surfaces.get_mut(&2).unwrap().pitch=12;
+    target.width=0;
+    assert_eq!(attached_guest_depth(&io,&crt,&target).unwrap(),GuestDepthState::Unsupported);
+    target.width=4;
+    let mut second=test_depth_surface(4,2,8,0x140);
+    second.attached.clear();
+    crt.ddraw.surfaces.insert(4,second);
+    target.attached=vec![2,4];
+    assert_eq!(attached_guest_depth(&io,&crt,&target).unwrap(),GuestDepthState::Unsupported);
+    target.attached=vec![99];
+    assert_eq!(attached_guest_depth(&io,&crt,&target).unwrap(),GuestDepthState::Unsupported);
+    depth.pixels=0x1000;
+    crt.ddraw.surfaces.insert(2,depth);
+    target.attached=vec![2];
+    assert!(attached_guest_depth(&io,&crt,&target).is_err());
+}
+
+#[test]
+fn initial_color_only_clear_requires_preservable_depth_and_orders_deferred_clear(){
+    let mut d=DevicePrototype::default();
+    let full=TransferRect{x:0,y:0,width:16,height:8};
+    let part=TransferRect{x:2,y:1,width:5,height:3};
+    assert_eq!(d.queue_viewport_clear(full,1,0xff00ff00,false),0x80004001);
+    assert!(!d.preserve_guest_depth);
+    assert_eq!(d.queue_viewport_rect_clears(full,&[part],1,0xffff0000,false),0x80004001);
+    assert!(!d.preserve_guest_depth);
+    assert!(d.pending_rects.is_empty());
+    assert_eq!(d.queue_viewport_clear(full,1,0xff00ff00,true),0);
+    assert_eq!(d.pending_clear_flags,1);
+    assert_eq!(d.pending_clear_rect,Some(full));
+    assert!(d.preserve_guest_depth);
+    assert!(d.pending_rects.is_empty());
+    assert_eq!(d.queue_viewport_clear(full,2,0,false),0);
+    assert_eq!(d.pending_clear_flags,3);
+    assert!(!d.preserve_guest_depth);
+    d.abort_scene();
+    assert_eq!(d.queue_viewport_rect_clears(full,&[part],1,0xffff0000,true),0);
+    assert!(d.preserve_guest_depth);
+    assert_eq!(d.pending_rects.len(),1);
+    assert_eq!(d.pending_rects[0].clip,Some(part));
+    assert_eq!(d.pending_rects[0].clear,Some((1,0xffff0000)));
+    d.begin_scene().unwrap();
+    assert!(d.pending_rects.is_empty());
+    assert_eq!(d.queue_viewport_clear(full,1,0xff00ff00,true),0);
+    let scene=d.end_scene().unwrap();
+    assert_eq!(scene.len(),2);
+    assert_eq!(scene[0].clip,Some(part));
+    assert_eq!(scene[0].clear,Some((1,0xffff0000)));
+    assert_eq!(scene[1].clip,Some(full));
+    assert_eq!(scene[1].clear,Some((1,0xff00ff00)));
+    assert_eq!(d.pending_clear_flags,0);
+    assert_eq!(d.pending_clear_rect,None);
+    assert!(!d.preserve_guest_depth);
+    assert_eq!(d.queue_viewport_rect_clears(full,&[part],1,0xffff0000,true),0);
+    d.begin_scene().unwrap();
+    d.abort_scene();
+    assert!(d.scene.is_none());
+    assert!(d.pending_rects.is_empty());
+    assert!(d.pending_rects.is_empty());
+    assert_eq!(d.pending_clear_flags,0);
+    assert_eq!(d.pending_clear_rect,None);
+    assert!(!d.preserve_guest_depth);
+    assert_eq!(d.queue_viewport_clear(full,1,0xff000000,false),0x80004001);
+}
+
+#[test]
+fn abort_clears_initial_color_only_preservation_state(){
+    let mut d=DevicePrototype::default();
+    let full=TransferRect{x:0,y:0,width:16,height:8};
+    assert_eq!(d.queue_viewport_clear(full,1,0xff00ff00,true),0);
+    assert!(d.preserve_guest_depth);
+    d.abort_scene();
+    assert!(!d.preserve_guest_depth);
+    assert_eq!(d.pending_clear_flags,0);
+    assert_eq!(d.pending_clear_rect,None);
+    assert!(d.pending_rects.is_empty());
+    assert_eq!(d.queue_viewport_clear(full,1,0xff00ff00,false),0x80004001);
+}
+
+#[test]
+fn adapter_initial_color_only_clear_checks_attached_depth_and_partial_rects(){
+    let mut io=Memory(RefCell::new(vec![0;0x2000]));
+    let mut crt=CrtState::default();
+    let mut target=test_rgb565_surface(16,8,32,0x100);
+    target.attached=vec![2];
+    crt.ddraw.surfaces.insert(1,target);
+    crt.ddraw.surfaces.insert(2,test_depth_surface(16,8,32,0x1000));
+    io.write_bytes(0x1000,&0x8000u16.to_le_bytes().repeat(16*8)).unwrap();
+    let mut adapter=GuestAdapter::new([0x1000,0x2000,0x3000,0x4000,0x5000]).unwrap();
+    let root=adapter.registry.create_root().unwrap();
+    let device_id=adapter.registry.create_device(&crt,root,1).unwrap();
+    let viewport=adapter.registry.create_viewport(root).unwrap();
+    let params=ViewportParameters{x:0,y:0,width:16,height:8,
+        clip:[-1.0,1.0,2.0,2.0],min_z:0.0,max_z:1.0};
+    adapter.registry.set_viewport_parameters(viewport,params).unwrap();
+    adapter.registry.attach_viewport(device_id,viewport).unwrap();
+    adapter.registry.set_current_viewport(device_id,viewport).unwrap();
+    let vp_ptr=0x10000;
+    adapter.pointers.insert(vp_ptr,viewport);
+    let address=0x4000+12*4;
+    let full=[vp_ptr,0,0,1];
+    assert_eq!(adapter.invoke(&mut io,&crt,address,&full).unwrap(),0);
+    {
+        let device=adapter.registry.device_mut(device_id).unwrap();
+        assert_eq!(device.pending_clear_flags,1);
+        assert_eq!(device.pending_clear_rect,Some(TransferRect{x:0,y:0,width:16,height:8}));
+        assert!(device.preserve_guest_depth);
+        assert!(device.pending_rects.is_empty());
+        device.abort_scene();
+    }
+    let rect_addr=0x1800;
+    io.write_bytes(rect_addr,&[1,0,0,0,1,0,0,0,5,0,0,0,4,0,0,0]).unwrap();
+    let partial=[vp_ptr,1,rect_addr,1];
+    assert_eq!(adapter.invoke(&mut io,&crt,address,&partial).unwrap(),0);
+    {
+        let device=adapter.registry.device_mut(device_id).unwrap();
+        assert_eq!(device.pending_clear_flags,0);
+        assert_eq!(device.pending_clear_rect,None);
+        assert!(device.preserve_guest_depth);
+        assert_eq!(device.pending_rects.len(),1);
+        assert_eq!(device.pending_rects[0].clip,
+            Some(TransferRect{x:1,y:1,width:4,height:3}));
+        assert_eq!(device.pending_rects[0].clear,Some((1,0xff000000)));
+        device.abort_scene();
+    }
+    io.write_bytes(0x1000+2,&[0x00,0x40]).unwrap();
+    assert_eq!(adapter.invoke(&mut io,&crt,address,&full).unwrap(),0x80004001);
+    assert_eq!(adapter.invoke(&mut io,&crt,address,&partial).unwrap(),0x80004001);
+    {
+        let device=adapter.registry.device_mut(device_id).unwrap();
+        assert_eq!(device.pending_clear_flags,0);
+        assert_eq!(device.pending_clear_rect,None);
+        assert!(!device.preserve_guest_depth);
+        assert!(device.pending_rects.is_empty());
+    }
+    io.write_bytes(0x1000,&0x8000u16.to_le_bytes().repeat(16*8)).unwrap();
+    crt.ddraw.surfaces.get_mut(&2).unwrap().bpp=24;
+    assert_eq!(adapter.invoke(&mut io,&crt,address,&full).unwrap(),0x80004001);
+    crt.ddraw.surfaces.get_mut(&2).unwrap().bpp=16;
+    crt.ddraw.surfaces.get_mut(&1).unwrap().attached.clear();
+    assert_eq!(adapter.invoke(&mut io,&crt,address,&full).unwrap(),0);
+    let device=adapter.registry.device_mut(device_id).unwrap();
+    assert_eq!(device.pending_clear_flags,1);
+    assert!(device.preserve_guest_depth);
+    device.abort_scene();
+}
+
+#[cfg(feature = "d3d2-gpu-test")]
+fn test_fill_guest_rgb565(io:&mut Memory,address:u32,width:u32,height:u32,pitch:u32,word:u16){
+    let mut row=vec![0u8;pitch as usize];
+    for x in 0..width as usize {
+        row[x*2..x*2+2].copy_from_slice(&word.to_le_bytes());
+    }
+    for y in 0..height as usize {
+        io.write_bytes(address+y*pitch,&row).unwrap();
+    }
+}
+#[cfg(feature = "d3d2-gpu-test")]
+fn test_fill_guest_depth(io:&mut Memory,address:u32,width:u32,height:u32,pitch:u32,word:u16){
+    let mut row=vec![0u8;pitch as usize];
+    for x in 0..width as usize {
+        row[x*2..x*2+2].copy_from_slice(&word.to_le_bytes());
+    }
+    for y in 0..height as usize {
+        io.write_bytes(address+y*pitch,&row).unwrap();
+    }
+}
+
+#[cfg(feature = "d3d2-gpu-test")]
+#[test]
+fn initial_partial_color_only_clear_preserves_outside_pixels_and_existing_depth(){
+    let mut io=Memory(RefCell::new(vec![0;0x5000]));
+    let (width,height,pitch)=(16u32,8u32,32u32);
+    let (color_addr,depth_addr)=(0x100u32,0x2000u32);
+    test_fill_guest_rgb565(&mut io,color_addr,width,height,pitch,0x07e0);
+    test_fill_guest_depth(&mut io,depth_addr,width,height,pitch,0x8000);
+    let mut crt=CrtState::default();
+    let mut target=test_rgb565_surface(width,height,pitch,color_addr);
+    target.attached=vec![2];
+    crt.ddraw.surfaces.insert(1,target);
+    crt.ddraw.surfaces.insert(2,test_depth_surface(width,height,pitch,depth_addr));
+    let full=TransferRect{x:0,y:0,width,height};
+    let part=TransferRect{x:2,y:1,width:4,height:3};
+    let left=TransferRect{x:2,y:1,width:2,height:3};
+    let right=TransferRect{x:4,y:1,width:2,height:3};
+    let quad=|z,diffuse|TriangleDraw {
+        topology:TriangleTopology::Strip,
+        vertices:vec![
+            TlVertex{position:[0.0,0.0,z],rhw:1.0,diffuse,specular:0,uv:[0.0,0.0]},
+            TlVertex{position:[16.0,0.0,z],rhw:1.0,diffuse,specular:0,uv:[0.0,0.0]},
+            TlVertex{position:[0.0,8.0,z],rhw:1.0,diffuse,specular:0,uv:[0.0,0.0]},
+            TlVertex{position:[16.0,8.0,z],rhw:1.0,diffuse,specular:0,uv:[0.0,0.0]},
+        ],
+        indices:None,
+    };
+    let clear=SceneDraw{
+        draw:TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None},
+        state:RenderState::opaque(false),texture:None,clip:Some(part),clear:Some((1,0xffff0000)),
+    };
+    let far=SceneDraw{draw:quad(0.8,0xff0000ff),state:RenderState::opaque(true),
+        texture:None,clip:Some(left),clear:None};
+    let near=SceneDraw{draw:quad(0.2,0xffffff00),state:RenderState::opaque(true),
+        texture:None,clip:Some(right),clear:None};
+    let scene=vec![clear,far,near];
+    let (rect,mixed)=scene_draw_region(&scene,full,None).unwrap();
+    assert_eq!(rect,part);
+    assert!(mixed);
+    let mut retained=None;
+    super::gpu_test::flush_scene_region(&mut retained,&mut io,&crt,1,&scene,rect,
+        0xff000000,0,None,mixed,true).unwrap();
+    let pixel=|x:u32,y:u32|{
+        let bytes=io.read_bytes(color_addr+(y*pitch+x)*2,2).unwrap();
+        u16::from_le_bytes([bytes[0],bytes[1]])
+    };
+    assert_eq!(pixel(1,1),0x07e0);
+    assert_eq!(pixel(3,2),0xf800);
+    assert_eq!(pixel(5,2),0xffe0);
+    assert_eq!(pixel(10,5),0x07e0);
+}
+
+#[cfg(feature = "d3d2-gpu-test")]
+#[test]
+fn initial_full_color_only_clear_preserves_existing_depth_fast_path(){
+    let mut io=Memory(RefCell::new(vec![0;0x5000]));
+    let (width,height,pitch)=(16u32,8u32,32u32);
+    let (color_addr,depth_addr)=(0x100u32,0x2000u32);
+    test_fill_guest_rgb565(&mut io,color_addr,width,height,pitch,0x07e0);
+    test_fill_guest_depth(&mut io,depth_addr,width,height,pitch,0x8000);
+    let mut crt=CrtState::default();
+    let mut target=test_rgb565_surface(width,height,pitch,color_addr);
+    target.attached=vec![2];
+    crt.ddraw.surfaces.insert(1,target);
+    crt.ddraw.surfaces.insert(2,test_depth_surface(width,height,pitch,depth_addr));
+    let full=TransferRect{x:0,y:0,width,height};
+    let scene=vec![SceneDraw{
+        draw:TriangleDraw{topology:TriangleTopology::Strip,indices:None,vertices:vec![
+            TlVertex{position:[0.0,0.0,0.8],rhw:1.0,diffuse:0xffff0000,specular:0,uv:[0.0,0.0]},
+            TlVertex{position:[16.0,0.0,0.8],rhw:1.0,diffuse:0xffff0000,specular:0,uv:[0.0,0.0]},
+            TlVertex{position:[0.0,8.0,0.8],rhw:1.0,diffuse:0xffff0000,specular:0,uv:[0.0,0.0]},
+            TlVertex{position:[16.0,8.0,0.8],rhw:1.0,diffuse:0xffff0000,specular:0,uv:[0.0,0.0]},
+        ]},
+        state:RenderState::opaque(true),texture:None,clip:Some(full),clear:None,
+    }];
+    let (rect,mixed)=scene_draw_region(&scene,full,Some(full)).unwrap();
+    assert_eq!(rect,full);
+    assert!(!mixed);
+    let mut retained=None;
+    super::gpu_test::flush_scene_region(&mut retained,&mut io,&crt,1,&scene,rect,
+        0xff0000ff,1,Some(full),mixed,true).unwrap();
+    let pixel=|x:u32,y:u32|{
+        let bytes=io.read_bytes(color_addr+(y*pitch+x)*2,2).unwrap();
+        u16::from_le_bytes([bytes[0],bytes[1]])
+    };
+    for y in 0..height {
+        for x in 0..width {
+            assert_eq!(pixel(x,y),0x001f);
+        }
+    }
+}
+
+#[cfg(feature = "d3d2-gpu-test")]
+#[test]
+fn deferred_partial_color_clear_order_reaches_gpu_and_clears_depth_on_request(){
+    let mut io=Memory(RefCell::new(vec![0;0x5000]));
+    let (width,height,pitch)=(16u32,8u32,32u32);
+    let (color_addr,depth_addr)=(0x100u32,0x2000u32);
+    test_fill_guest_rgb565(&mut io,color_addr,width,height,pitch,0x07e0);
+    test_fill_guest_depth(&mut io,depth_addr,width,height,pitch,0x8000);
+    let mut crt=CrtState::default();
+    let mut target=test_rgb565_surface(width,height,pitch,color_addr);
+    target.attached=vec![2];
+    crt.ddraw.surfaces.insert(1,target);
+    crt.ddraw.surfaces.insert(2,test_depth_surface(width,height,pitch,depth_addr));
+    let full=TransferRect{x:0,y:0,width,height};
+    let part=TransferRect{x:2,y:1,width:4,height:3};
+    let mut device=DevicePrototype::default();
+    assert_eq!(device.queue_viewport_rect_clears(full,&[part],1,0xffff0000,true),0);
+    assert_eq!(device.queue_viewport_clear(part,2,0,false),0);
+    device.begin_scene().unwrap();
+    device.scene.as_mut().unwrap().push(SceneDraw{
+        draw:TriangleDraw{topology:TriangleTopology::Strip,indices:None,vertices:vec![
+            TlVertex{position:[0.0,0.0,0.8],rhw:1.0,diffuse:0xff0000ff,specular:0,uv:[0.0,0.0]},
+            TlVertex{position:[16.0,0.0,0.8],rhw:1.0,diffuse:0xff0000ff,specular:0,uv:[0.0,0.0]},
+            TlVertex{position:[0.0,8.0,0.8],rhw:1.0,diffuse:0xff0000ff,specular:0,uv:[0.0,0.0]},
+            TlVertex{position:[16.0,8.0,0.8],rhw:1.0,diffuse:0xff0000ff,specular:0,uv:[0.0,0.0]},
+        ]},
+        state:RenderState::opaque(true),texture:None,clip:Some(part),clear:None,
+    });
+    let scene=device.scene.as_ref().unwrap();
+    let (rect,mixed)=scene_draw_region(scene,full,device.pending_clear_rect).unwrap();
+    assert_eq!(rect,part);
+    assert!(!mixed);
+    assert!(device.preserve_guest_depth);
+    let mut retained=None;
+    super::gpu_test::flush_scene_region(&mut retained,&mut io,&crt,1,scene,rect,
+        device.clear_color,device.pending_clear_flags,device.pending_clear_rect,
+        mixed,device.preserve_guest_depth).unwrap();
+    let scene=device.end_scene().unwrap();
+    assert_eq!(scene.len(),3);
+    assert_eq!(device.pending_clear_flags,0);
+    assert!(!device.preserve_guest_depth);
+    assert_eq!(device.pending_rects.len(),0);
+    let pixel=|x:u32,y:u32|{
+        let bytes=io.read_bytes(color_addr+(y*pitch+x)*2,2).unwrap();
+        u16::from_le_bytes([bytes[0],bytes[1]])
+    };
+    assert_eq!(pixel(3,2),0x001f);
+    assert_eq!(pixel(1,1),0x07e0);
+    assert_eq!(pixel(10,5),0x07e0);
+}
+
+#[cfg(feature = "d3d2-gpu-test")]
+#[test]
+fn flush_rejects_mutated_nonuniform_attached_depth_without_writeback(){
+    let mut io=Memory(RefCell::new(vec![0;0x5000]));
+    let (width,height,pitch)=(16u32,8u32,32u32);
+    let (color_addr,depth_addr)=(0x100u32,0x2000u32);
+    test_fill_guest_rgb565(&mut io,color_addr,width,height,pitch,0x07e0);
+    test_fill_guest_depth(&mut io,depth_addr,width,height,pitch,0x8000);
+    io.write_bytes(depth_addr+2,&0x4000u16.to_le_bytes()).unwrap();
+    let mut crt=CrtState::default();
+    let mut target=test_rgb565_surface(width,height,pitch,color_addr);
+    target.attached=vec![2];
+    crt.ddraw.surfaces.insert(1,target);
+    crt.ddraw.surfaces.insert(2,test_depth_surface(width,height,pitch,depth_addr));
+    let full=TransferRect{x:0,y:0,width,height};
+    let part=TransferRect{x:2,y:1,width:4,height:3};
+    let scene=[SceneDraw{
+        draw:TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None},
+        state:RenderState::opaque(false),texture:None,clip:Some(part),clear:Some((1,0xffff0000)),
+    }];
+    let (rect,mixed)=scene_draw_region(&scene,full,None).unwrap();
+    let mut retained=None;
+    let result=super::gpu_test::flush_scene_region(&mut retained,&mut io,&crt,1,
+        &scene,rect,0xff000000,0,None,mixed,true);
+    assert!(result.is_err());
+    for y in 1..4 {
+        for x in 2..6 {
+            let bytes=io.read_bytes(color_addr+(y*pitch+x)*2,2).unwrap();
+            assert_eq!(u16::from_le_bytes([bytes[0],bytes[1]]),0x07e0);
+        }
+    }
 }
 
 /// Internal object registry for the future guest COM adapter. IDs here are
@@ -1306,8 +1764,23 @@ impl GuestAdapter {
                     ObjectPayload::Device {current:Some(v),..} if *v==id=>Some(key),_=>None
                 }).collect();
                 if devices.len()!=1 { return Ok(0x80004001); }
-                let device=self.registry.device_mut(devices[0])?;
-                return Ok(device.queue_viewport_rect_clears(rect,&rects,flags,color));
+                let device_id=devices[0];
+                let depth_preservable={
+                    let device=match &self.registry.objects.get(&device_id).ok_or("unknown D3D device")?.payload {
+                        ObjectPayload::Device { device,.. }=>device,
+                        _=>return Err("not a D3D device".into()),
+                    };
+                    if !clear_needs_preserved_depth(device,rect,flags) {false} else {
+                        let target=self.registry.target(device_id)?;
+                        match crt.ddraw.surfaces.get(&target) {
+                            Some(surface)=>!matches!(attached_guest_depth(io,crt,surface)?,
+                                GuestDepthState::Unsupported),
+                            None=>false,
+                        }
+                    }
+                };
+                let device=self.registry.device_mut(device_id)?;
+                return Ok(device.queue_viewport_rect_clears(rect,&rects,flags,color,depth_preservable));
             }
             8 | 9 if kind == ObjectKind::Viewport => {
                 if slot==8 {
@@ -1423,7 +1896,7 @@ impl GuestAdapter {
                     let device = self.registry.device_mut(id)?;
                     let scene = device.scene.as_ref().ok_or("no active scene")?;
                     let (rect,mixed)=scene_draw_region(scene,rect,device.pending_clear_rect)?;
-                    gpu_test::flush_scene_region(&mut self.gpu_target,io,crt,target,scene,rect,device.clear_color,device.pending_clear_flags,device.pending_clear_rect,mixed)?;
+                    gpu_test::flush_scene_region(&mut self.gpu_target,io,crt,target,scene,rect,device.clear_color,device.pending_clear_flags,device.pending_clear_rect,mixed,device.preserve_guest_depth)?;
                     device.end_scene()?;
                     Ok(0)
                 }
@@ -3090,6 +3563,7 @@ mod gpu_test {
         pending_clear_flags:u32,
         pending_clear_rect:Option<super::TransferRect>,
         mixed_viewports:bool,
+        preserve_guest_depth:bool,
     ) -> Result<(), String> {
         let dst = crt.ddraw.surfaces.get(&destination).ok_or("unknown render target")?;
         if dst.lost || dst.locked || dst.dc_count != 0 { return Err("render target unavailable".into()); }
@@ -3117,18 +3591,13 @@ mod gpu_test {
         target.clear_depth=1.0;
         // Retail may clear an attached 16-bit depth surface through DirectDraw.
         // Import a uniform clear value; nonuniform depth contents are not yet shared.
-        for handle in dst.attached.iter().filter(|_| mixed_viewports || super::scene_import_guest_depth(pending_clear_flags)) {
-            if let Some(depth) = crt.ddraw.surfaces.get(handle) {
-                if depth.caps & 0x20000 != 0 && depth.bpp == 16 && !depth.lost && !depth.locked && depth.width == width && depth.height == height && depth.pitch >= width*2 {
-                    let bytes = io.read_bytes_view(depth.pixels, (depth.pitch as usize).checked_mul(height as usize).ok_or("depth size overflow")?)?;
-                    if bytes.len() >= 2 {
-                        let word = [bytes[0],bytes[1]];
-                        if bytes.chunks_exact(depth.pitch as usize).all(|row| row[..width as usize*2].chunks_exact(2).all(|p| p == word.as_slice())) {
-                            target.clear_depth = f32::from(u16::from_le_bytes(word))/65535.0;
-                        }
-                    }
-                    break;
-                }
+        if mixed_viewports || super::scene_import_guest_depth(pending_clear_flags) || preserve_guest_depth {
+            match super::attached_guest_depth(io,crt,dst)? {
+                super::GuestDepthState::Uniform(depth)=>target.clear_depth=depth,
+                super::GuestDepthState::Default=>{},
+                super::GuestDepthState::Unsupported if preserve_guest_depth =>
+                    return Err("nonuniform or unsupported attached guest depth".into()),
+                super::GuestDepthState::Unsupported=>{},
             }
         }
         let mode = std::env::var("RECOIL_D3D2_DIAGNOSTIC").unwrap_or_default();
