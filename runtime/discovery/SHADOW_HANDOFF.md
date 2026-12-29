@@ -3397,3 +3397,8 @@ Fish filter: `legacy_menu_dpi_rows_match_hitboxes_and_replace_sibling_path`. Com
 
 ### P0 batch 31 — correct baseline-relative HUD anchors
 - [x] Follow-up comparative disassembly of retail initialization 0x40f94d–0x40f96d proves the globals at 0x4e61f0/0x4e61f4 hold width-640 and height-480, not absolute dimensions. Correct batch 30 group offsets: mode uses displacement from (640,480), weapon from (320,0); scale the displacement with symmetric rounding then add the baseline anchor back. Original layout then adds the existing extra-width/height deltas. This fixes the off-screen shift in batch 30 for positive layout coordinates. Test at 200% maps (638,479) to (636,478) before the retail size delta, while OOM still preserves original offsets. No local runtime validation.
+
+
+### P0 batch 32 — ordered partial viewport clear rectangles
+- [x] P0.4/P0.8: actual guest viewport Clear provider parses bounded signed D3DRECT lists and appends validated per-rectangle color/depth commands in submission order. Invalid/overflow/outside-viewport lists fail atomically; original full viewport clear retains fast path. Partial clears require a live scene and known initial clear or queued work; initial standalone partial clears and out-of-viewport clipping still not supported. Nonuniform attached guest depth persistence and retail Signal Lost/rear-view confirmation remain open.
+- [x] Regression on shared dispatch policy covers multiple distinct rectangles, invalid-tail atomicity, ordering and clear-only submission statistics. Existing scissor regressions exercise GL color/depth isolation. No compilation or gameplay executed.

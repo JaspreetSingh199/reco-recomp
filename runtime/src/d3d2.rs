@@ -469,6 +469,31 @@ impl DevicePrototype {
         self.pending_clear_flags|=flags;
         0
     }
+    // A rectangle list is validated in full before appending any command.
+    // Partial clears before BeginScene would require persistent depth import;
+    // restrict these to active scenes with a prior geometry/clear command.
+    fn queue_viewport_rect_clears(&mut self,viewport:TransferRect,rects:&[TransferRect],flags:u32,color:u32)->u32 {
+        if flags==0 || flags&!3!=0 || rects.is_empty(){return 0x80070057;}
+        if rects.len()==1 && rects[0]==viewport{return self.queue_viewport_clear(viewport,flags,color);}
+        let Some(scene)=self.scene.as_mut() else{return 0x80004001;};
+        if scene.is_empty() && self.pending_clear_flags==0 {return 0x80004001;}
+        if flags==1 && !scene.iter().any(|s|s.clear.is_none()) &&
+            !(self.pending_clear_flags&2!=0 && self.pending_clear_rect==Some(viewport)){
+            return 0x80004001;
+        }
+        if rects.len()>MAX_SCENE_DRAWS.saturating_sub(scene.len()){return 0x80004001;}
+        let Some(right)=viewport.x.checked_add(viewport.width) else{return 0x80070057;};
+        let Some(bottom)=viewport.y.checked_add(viewport.height) else{return 0x80070057;};
+        if rects.iter().any(|r|r.width==0 || r.height==0 || r.x<viewport.x || r.y<viewport.y ||
+            r.x.checked_add(r.width).is_none_or(|x|x>right) || r.y.checked_add(r.height).is_none_or(|y|y>bottom)){
+            return 0x80070057;
+        }
+        for &r in rects {
+            scene.push(SceneDraw{draw:TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None},
+                state:RenderState::opaque(false),texture:None,clip:Some(r),clear:Some((flags,color))});
+        }
+        0
+    }
     pub fn end_scene(&mut self) -> Result<Vec<SceneDraw>, String> {
         let scene = self.scene.take().ok_or("no active scene")?;
         self.scene_bytes = 0;
@@ -583,6 +608,27 @@ fn ordered_clear_dispatch_policy_preserves_initial_and_live_depth(){
     assert_eq!(scene[2].clear,Some((1,0xffff0000)));
     assert_eq!(d.submission_stats().draws,1);
     assert_eq!(d.pending_clear_flags,0);
+}
+
+#[test]
+fn viewport_rectangle_clear_list_is_ordered_and_atomic(){
+    let mut d=DevicePrototype::default();
+    let vp=TransferRect{x:0,y:0,width:16,height:8};
+    let l=TransferRect{x:1,y:1,width:3,height:3};
+    let r=TransferRect{x:11,y:1,width:3,height:3};
+    let outside=TransferRect{x:15,y:1,width:2,height:4};
+    assert_eq!(d.queue_viewport_rect_clears(vp,&[l,r],2,0),0x80004001);
+    d.begin_scene().unwrap();
+    assert_eq!(d.queue_viewport_clear(vp,3,0xff000000),0);
+    assert_eq!(d.queue_viewport_rect_clears(vp,&[l,outside],1,0xff000000),0x80070057);
+    assert!(d.scene.as_ref().unwrap().is_empty());
+    assert_eq!(d.queue_viewport_rect_clears(vp,&[l,r],1,0xff00ff00),0);
+    let scene=d.end_scene().unwrap();
+    assert_eq!(scene.len(),2);
+    assert_eq!(scene[0].clip,Some(l));
+    assert_eq!(scene[1].clip,Some(r));
+    assert!(scene.iter().all(|s|s.clear==Some((1,0xff00ff00))));
+    assert_eq!(d.submission_stats().draws,0);
 }
 
 /// Internal object registry for the future guest COM adapter. IDs here are
@@ -1200,12 +1246,21 @@ impl GuestAdapter {
                 if flags==0 || flags & !3 !=0 { return Ok(0x80070057); }
                 let v=self.registry.viewport_parameters(id)?;
                 let rect=TransferRect {x:v.x,y:v.y,width:v.width,height:v.height};
-                // Only full-viewport rectangles are supported for now.
-                if args[1]!=0 {
-                    if args[1]!=1 || args[2]==0 { return Ok(0x80004001); }
-                    let b=io.read_bytes(args[2],16)?;
-                    let word=|i:usize|u32::from_le_bytes(b[i*4..i*4+4].try_into().unwrap());
-                    if [word(0),word(1),word(2),word(3)] != [rect.x,rect.y,rect.x+rect.width,rect.y+rect.height] { return Ok(0x80004001); }
+                // D3DRECT uses signed, absolute target coordinates. Reject
+                // unsupported out-of-viewport rectangles before queue mutation.
+                let mut rects=Vec::new();
+                if args[1]==0 {rects.push(rect);} else {
+                    if args[1] as usize>MAX_SCENE_DRAWS || args[2]==0 {return Ok(0x80070057);}
+                    let len=args[1] as usize*16;
+                    if args[2].checked_add(len as u32-1).is_none(){return Ok(0x80070057);}
+                    let b=io.read_bytes(args[2],len)?;
+                    if b.len()!=len{return Ok(0x80070057);}
+                    for raw in b.chunks_exact(16) {
+                        let word=|i:usize|i32::from_le_bytes(raw[i*4..i*4+4].try_into().unwrap());
+                        let (x,y,r,b)=(word(0),word(1),word(2),word(3));
+                        if x<0 || y<0 || r<=x || b<=y {return Ok(0x80070057);}
+                        rects.push(TransferRect{x:x as u32,y:y as u32,width:(r-x) as u32,height:(b-y) as u32});
+                    }
                 }
                 let handle=match &self.registry.objects[&id].payload { ObjectPayload::Viewport {background,..}=>*background,_=>unreachable!() };
                 let color=if flags&1==0 || handle==0 {0xff000000} else {
@@ -1219,7 +1274,7 @@ impl GuestAdapter {
                 }).collect();
                 if devices.len()!=1 { return Ok(0x80004001); }
                 let device=self.registry.device_mut(devices[0])?;
-                return Ok(device.queue_viewport_clear(rect,flags,color));
+                return Ok(device.queue_viewport_rect_clears(rect,&rects,flags,color));
             }
             8 | 9 if kind == ObjectKind::Viewport => {
                 if slot==8 {
