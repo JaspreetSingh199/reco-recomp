@@ -12019,16 +12019,22 @@ impl GuestCallRegistry {
                             return Ok(ProviderReturn::U32(DD_OK));
                         }
                         if flags & DDBLT_COLORFILL != 0 {
-                            if fx_pointer == 0 || flags & (DDBLT_KEYSRC | DDBLT_KEYDEST) != 0 {
+                            if fx_pointer == 0 || src_handle != 0 || flags & (DDBLT_KEYSRC | DDBLT_KEYDEST) != 0 {
                                 return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
                             }
                             let fx_size =
                                 io.read_u32(fx_pointer).map_err(DispatchError::GuestIo)?;
-                            if fx_size < 52 {
+                            // PE32 DDBLTFX shares the DWORD at +80 between
+                            // dwFillColor and dwFillDepth. +48 is the Z-source
+                            // union, not a color (and retail leaves it unset).
+                            if fx_size < 84 {
                                 return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
                             }
+                            let Some(fill_pointer)=fx_pointer.checked_add(80) else {
+                                return Ok(ProviderReturn::U32(DDERR_INVALIDPARAMS));
+                            };
                             let color = io
-                                .read_u32(fx_pointer + 48)
+                                .read_u32(fill_pointer)
                                 .map_err(DispatchError::GuestIo)?;
                             let gen = crt.ddraw.primary_copies;
                             let trace = composition_trace_screen(&dest) && composition_trace_sample(gen, false);
@@ -21540,6 +21546,41 @@ mod injected_command_tests {
         assert!(!crt.ddraw.palettes.contains_key(&q));
         assert!(!io.allocations.contains_key(&q));
         assert!(!io.allocations.contains_key(&qv));
+    }
+
+    #[test]
+    fn directdraw_colorfill_uses_actual_pe32_ddbltfx_fill_union() {
+        let mut registry=GuestCallRegistry::new();
+        register_bootstrap_ddraw(&mut registry).unwrap();
+        let mut io=DdrawTestIo::new(0x2000);
+        let mut crt=CrtState::default();
+        let fmt=ddraw_default_pixel_format(16);
+        let (dst,dest)=ddraw_create_surface_object(&mut io,2,2,fmt,0,0,false).unwrap();
+        let pixels=dest.pixels;
+        let pitch=dest.pitch;
+        crt.ddraw.surfaces.insert(dst,dest);
+        let identity=ImportIdentity::new("DDRAW.dll",ImportSymbol::Name("__com_IDirectDrawSurface_5".into()));
+        let target=registry.target_address(&identity).unwrap();
+        let fill=|source:u32,crt:&mut CrtState,io:&mut DdrawTestIo| {
+            let frame=GuestCallFrame{return_address:0x004a825b,ecx:0,argument_base:0,
+                arguments:vec![dst,0,source,0,DDBLT_WAIT|DDBLT_COLORFILL,0x100]};
+            registry.invoke_with_io(&identity,target,&frame,crt,io).unwrap()
+        };
+        io.write_u32(0x100,100).unwrap();
+        io.write_u32(0x100+48,0x780014d6).unwrap(); // unrelated Z-source union
+        io.write_u32(0x100+80,0x000007e0).unwrap();
+        assert_eq!(fill(0,&mut crt,&mut io),ProviderReturn::U32(DD_OK));
+        for y in 0..2 {
+            assert_eq!(io.read_bytes(pixels+y*pitch,4).unwrap(),[0xe0,0x07,0xe0,0x07]);
+        }
+        io.write_u32(0x100,83).unwrap();
+        io.write_u32(0x100+80,0xf800).unwrap();
+        assert_eq!(fill(0,&mut crt,&mut io),ProviderReturn::U32(DDERR_INVALIDPARAMS));
+        io.write_u32(0x100,100).unwrap();
+        assert_eq!(fill(dst,&mut crt,&mut io),ProviderReturn::U32(DDERR_INVALIDPARAMS));
+        for y in 0..2 {
+            assert_eq!(io.read_bytes(pixels+y*pitch,4).unwrap(),[0xe0,0x07,0xe0,0x07]);
+        }
     }
 
     #[test]
