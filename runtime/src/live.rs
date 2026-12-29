@@ -526,7 +526,7 @@ impl Window {
                             self.pointer=(-1,-1);
                         } else {
                             self.pointer=(x,y);
-                            crt.cursor_position=self.pointer;
+                            dispatch::update_live_client_cursor(crt,hwnd,self.pointer);
                         }
                     }
                 }
@@ -539,7 +539,7 @@ impl Window {
                     } else { true };
                     if menu!=0 || !self.grabbed {
                         self.pointer=if valid {(x,y)} else {(-1,-1)};
-                        if valid {crt.cursor_position=self.pointer;}
+                        if valid {dispatch::update_live_client_cursor(crt,hwnd,self.pointer);}
                     }
                     if menu != 0 {
                         if button == 1 && down != 0 {

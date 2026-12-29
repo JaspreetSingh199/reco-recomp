@@ -3524,3 +3524,31 @@ cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --
 - [x] Extended source regressions for reversed RGB order in 24/32 bpp, clipped writes, preservation of row padding/outside pixels and unused bits, ARGB1555, and rejecting overlapping masks without destination mutation.
 - P0 CPU HUD, bitmap text, transparency, custom menus and briefing continue Partial: the shared CPU paint path is corrected, but the retail object-specific layout/coverage and visual checks remain. No P1/P2 changes, retail content or gameplay validation.
 - Fish: `cargo test --manifest-path runtime/Cargo.toml gdi_blit_to_window_surface` and `cargo test --manifest-path runtime/Cargo.toml directdraw_hud_dc_preserves`.
+
+### P0 batch 43 — guest screen/client coordinates
+- [x] Absolute SDL frame-relative mouse positions are converted to the root guest window's screen coordinates before storing GetCursorPos state. Native menu hit tests still consume frame-relative points; relative DirectInput is untouched. ClientToScreen, ScreenToClient and GetWindowRect now resolve nested WS_CHILD origins from the same stored window geometry (not popup owner coordinates); GetClientRect stays local. Missing parents/cycles are rejected. The existing no-nonclient-border model is unchanged.
+- [x] Regression source exercises live cursor translation and actual User32 provider calls with a negative root origin, nested child positions, owned popup, cycle and missing parent. Existing render/presentation mapping and letterbox rejection are unchanged. No retail object geometry is guessed.
+- Fish: `cargo test --manifest-path runtime/Cargo.toml live_cursor_and_nested_guest_hitboxes`.
+
+Current P0 implementation table (validation separately deferred; supersedes older snapshots):
+
+| Task | Status | Remaining implementation dependency |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional measured semantic objects, font fallback |
+| Widescreen backgrounds | Partial | Aspect-aware composition beyond existing edge-preserving stretch |
+| Weapon panel | Partial | Measured image/layout transaction integrated; global font fallback and other paths |
+| Health/shield | Partial | Coordinated parent/text/gauge resize and dynamic fill |
+| Ammunition | Partial | Local layout transaction integrated; font fallback and remaining paths |
+| Timer | Done | Retail validation deferred |
+| Reticle | Done | Retail validation deferred |
+| Rear-view camera | Partial | Identify verified rear-view lifecycle; ordered clear and attached depth import integrated |
+| CPU HUD | Partial | Actual CPU-painted object coverage beyond corrected shared GDI paint paths |
+| Bitmap text | Partial | Remaining font/parser/layout coverage |
+| Custom menus | Partial | Retail custom container transforms |
+| Mission briefing | Partial | Retail briefing container transform |
+| Hitboxes | Partial | Shared screen/client provider fixed; custom retail hitboxes must track corresponding object geometry |
+| Signal Lost | Pending | Identify effect-specific failure and route |
+| Transparency | Partial | Shared GPU/CPU mask/key handling improved; remaining effect-specific behavior |
+| Depth and occlusion | Partial | 16-bit nonuniform import integrated; GPU-to-guest Z synchronization and cross-scene depth sharing |
+
+2 Done, 13 Partial, 1 Pending. No compilation, regression execution or gameplay validation. Users supply legitimately acquired game installation; no retail resources bundled. No P1/P2 changes.

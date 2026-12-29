@@ -6372,6 +6372,28 @@ fn enqueue_injected_command(
 }
 
 #[cfg(feature = "interactive")]
+// The compatibility window model does not decorate nonclient borders. A
+// WS_CHILD rectangle is stored relative to its parent's client origin;
+// top-level and owned popup rectangles are already in screen coordinates.
+fn window_screen_origin(crt: &CrtState, mut hwnd: u32) -> Option<(i32, i32)> {
+    let (mut x, mut y) = (0i32, 0i32);
+    for _ in 0..=crt.window_rect.len() {
+        let &(left, top, _, _) = crt.window_rect.get(&hwnd)?;
+        x = x.checked_add(left)?;
+        y = y.checked_add(top)?;
+        if crt.window_style.get(&hwnd).copied().unwrap_or(0) & 0x4000_0000 == 0 {
+            return Some((x, y));
+        }
+        hwnd = *crt.window_parent.get(&hwnd)?;
+    }
+    None // invalid parent cycle
+}
+
+pub(crate) fn update_live_client_cursor(crt: &mut CrtState, hwnd: u32, point: (i32, i32)) {
+    let (left, top) = window_screen_origin(crt, hwnd).unwrap_or((0, 0));
+    crt.cursor_position = (point.0.wrapping_add(left), point.1.wrapping_add(top));
+}
+
 pub(crate) fn live_window(crt: &CrtState) -> u32 {
     root_window(crt, crt.focused_window)
         .or_else(|| initial_message_window(crt))
@@ -11055,9 +11077,12 @@ impl GuestCallRegistry {
                 };
                 let (l, t, r, b) = if matches!(identity.symbol, ImportSymbol::Name(ref name) if name == "GetClientRect")
                 {
-                    (0, 0, right - left, bottom - top)
+                    (0, 0, right.wrapping_sub(left), bottom.wrapping_sub(top))
                 } else {
-                    (left, top, right, bottom)
+                    let Some((x, y)) = window_screen_origin(crt, hwnd) else {
+                        return Ok(ProviderReturn::U32(0));
+                    };
+                    (x, y, x.wrapping_add(right.wrapping_sub(left)), y.wrapping_add(bottom.wrapping_sub(top)))
                 };
                 let mut bytes = Vec::with_capacity(16);
                 for value in [l, t, r, b] {
@@ -11503,7 +11528,7 @@ impl GuestCallRegistry {
                 if point == 0 {
                     return Ok(ProviderReturn::U32(0));
                 }
-                let Some(&(left, top, _, _)) = crt.window_rect.get(&hwnd) else {
+                let Some((left, top)) = window_screen_origin(crt, hwnd) else {
                     return Ok(ProviderReturn::U32(0));
                 };
                 let x = io.read_u32(point).map_err(DispatchError::GuestIo)? as i32;
@@ -17466,6 +17491,46 @@ mod tests {
             ProviderReturn::U32(13)
         );
         assert_eq!(io.read_bytes(0x60, 14).unwrap(), b"Afx:400000:83\0");
+    }
+
+    #[test]
+    fn live_cursor_and_nested_guest_hitboxes_use_the_same_screen_origin() {
+        let mut crt=CrtState::default();
+        crt.window_rect.insert(1,(-30,50,610,530));
+        crt.window_rect.insert(2,(20,10,220,110));
+        crt.window_rect.insert(3,(5,7,45,27));
+        crt.window_rect.insert(4,(200,250,300,350));
+        crt.window_style.insert(2,0x4000_0000);
+        crt.window_style.insert(3,0x4000_0000);
+        crt.window_style.insert(4,0x8000_0000);
+        crt.window_parent.insert(2,1);
+        crt.window_parent.insert(3,2);
+        crt.window_parent.insert(4,1); // owned popup, not a child
+        assert_eq!(window_screen_origin(&crt,3),Some((-5,67)));
+        assert_eq!(window_screen_origin(&crt,4),Some((200,250)));
+        update_live_client_cursor(&mut crt,1,(26,20));
+        assert_eq!(crt.cursor_position,(-4,70));
+        let mut registry=GuestCallRegistry::new();
+        register_bootstrap_user32(&mut registry).unwrap();
+        let mut io=WritableTestIo { bytes:vec![0;0x200],allocations:BTreeMap::new(),next_allocation:0x1000 };
+        for (name,args,expected) in [
+            ("GetCursorPos",vec![0x100],vec![-4,70]),
+            ("ScreenToClient",vec![3,0x100],vec![1,3]),
+            ("ClientToScreen",vec![3,0x100],vec![-4,70]),
+            ("GetWindowRect",vec![3,0x100],vec![-5,67,35,87]),
+            ("GetClientRect",vec![3,0x100],vec![0,0,40,20]),
+        ] {
+            let identity=ImportIdentity::new("USER32.dll",ImportSymbol::Name(name.into()));
+            let target=registry.target_address(&identity).unwrap();
+            let frame=GuestCallFrame {return_address:0x00401000,ecx:0,argument_base:0,arguments:args};
+            assert_eq!(registry.invoke_with_io(&identity,target,&frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(1));
+            let bytes=expected.into_iter().flat_map(i32::to_le_bytes).collect::<Vec<_>>();
+            assert_eq!(io.read_bytes(0x100,bytes.len()).unwrap(),bytes);
+        }
+        crt.window_parent.insert(2,3);
+        assert_eq!(window_screen_origin(&crt,3),None);
+        crt.window_parent.remove(&2);
+        assert_eq!(window_screen_origin(&crt,3),None);
     }
 
     #[test]
