@@ -110,6 +110,7 @@ pub struct SceneDraw {
     state: RenderState,
     texture: Option<std::sync::Arc<OwnedTexture>>,
     clip: Option<TransferRect>,
+    clear: Option<(u32,u32)>,
 }
 const TEXTURE_CACHE_SLOTS: usize = 128;
 
@@ -264,6 +265,7 @@ impl SubmissionStats {
     fn record(&mut self,scene:&[SceneDraw]) {
         self.scenes=self.scenes.saturating_add(1);
         for item in scene {
+            if item.clear.is_some(){continue;}
             let draw=&item.draw;
             let n=draw.indices.as_ref().map_or(draw.vertices.len(),Vec::len) as u64;
             let triangles=match draw.topology { TriangleTopology::List=>n/3,TriangleTopology::Points|TriangleTopology::Lines|TriangleTopology::LineStrip=>0,_=>n.saturating_sub(2) };
@@ -440,7 +442,7 @@ impl DevicePrototype {
             Some(snapshot)
         };
         if bytes > MAX_SCENE_BYTES - self.scene_bytes { return Err("scene byte limit".into()); }
-        scene.push(SceneDraw { draw, state: draw_state, texture, clip:None });
+        scene.push(SceneDraw { draw, state: draw_state, texture, clip:None, clear:None });
         self.scene_bytes += bytes;
         Ok(())
     }
@@ -1177,7 +1179,14 @@ impl GuestAdapter {
                 }).collect();
                 if devices.len()!=1 { return Ok(0x80004001); }
                 let device=self.registry.device_mut(devices[0])?;
-                if device.scene.as_ref().is_some_and(|s|!s.is_empty()) { return Ok(0x80004001); }
+                if let Some(scene)=device.scene.as_mut().filter(|s|!s.is_empty()) {
+                    if scene.len()>=MAX_SCENE_DRAWS {return Ok(0x80004001);}
+                    scene.push(SceneDraw {
+                        draw:TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None},
+                        state:RenderState::opaque(false),texture:None,clip:Some(rect),clear:Some((flags,color)),
+                    });
+                    return Ok(0);
+                }
                 if device.pending_clear_rect.is_some_and(|previous|previous!=rect) {return Ok(0x80004001);}
                 if flags&1!=0 { device.clear_color=color; }
                 device.pending_clear_rect=Some(rect);
@@ -2711,6 +2720,8 @@ mod gpu_test {
         texture_id: u64,
         state: RenderState,
         clip: [i32;4],
+        clear_flags:u32,
+        clear_color:u32,
     }
 
     struct Texture<'a> { id: u64, width: u32, height: u32, rgba: &'a [u8] }
@@ -2772,10 +2783,10 @@ mod gpu_test {
         render_states(target, &submissions)
     }
     fn render_states(target: &mut Target, draws: &[(&TriangleDraw, Option<&Texture<'_>>, RenderState)]) -> Result<(Vec<u8>, String), String> {
-        render_states_clipped(target,draws,None)
+        render_states_clipped(target,draws,None,None)
     }
-    fn render_states_clipped(target:&mut Target,draws:&[(&TriangleDraw,Option<&Texture<'_>>,RenderState)],clips:Option<&[Option<super::TransferRect>]>)->Result<(Vec<u8>,String>{
-        if clips.is_some_and(|c|c.len()!=draws.len()){return Err("draw clip count mismatch".into());}
+    fn render_states_clipped(target:&mut Target,draws:&[(&TriangleDraw,Option<&Texture<'_>>,RenderState)],clips:Option<&[Option<super::TransferRect>]>,clears:Option<&[Option<(u32,u32)>]>)->Result<(Vec<u8>,String),String>{
+        if clips.is_some_and(|c|c.len()!=draws.len()) || clears.is_some_and(|c|c.len()!=draws.len()){return Err("draw clip count mismatch".into());}
         let (width, height) = (target.width, target.height);
         target.clip.validate(width,height)?;
         use crate::hw_profile::{self, Phase};
@@ -2785,6 +2796,10 @@ mod gpu_test {
         for (i,&(draw, texture, state)) in draws.iter().enumerate() {
         let clip=clips.and_then(|c|c[i]).unwrap_or(target.clip);
         clip.validate(width,height)?;
+        if let Some((clear_flags,clear_color))=clears.and_then(|c|c[i]) {
+            commands.push(Draw{vertices:std::ptr::null(),count:0,indices:std::ptr::null(),index_count:0,topology:0,texture:std::ptr::null(),tex_width:0,tex_height:0,texture_id:0,state,clip:[clip.x as i32,clip.y as i32,clip.width as i32,clip.height as i32],clear_flags,clear_color});
+            continue;
+        }
         if let Some(t) = texture {
             if (!t.width.is_power_of_two() || !t.height.is_power_of_two()) && (state.address_u != 0x812f || state.address_v != 0x812f) {
                 return Err("GLES2 NPOT repeat unsupported by prototype".into());
@@ -2843,7 +2858,7 @@ mod gpu_test {
             TriangleTopology::Strip => 5,
             TriangleTopology::Fan => 6,
         };
-        commands.push(Draw { vertices: vertices.as_ptr(), count: vertices.len(), indices, index_count: count, topology, texture, tex_width, tex_height, texture_id, state, clip:[clip.x as i32,clip.y as i32,clip.width as i32,clip.height as i32] });
+        commands.push(Draw { vertices: vertices.as_ptr(), count: vertices.len(), indices, index_count: count, topology, texture, tex_width, tex_height, texture_id, state, clip:[clip.x as i32,clip.y as i32,clip.width as i32,clip.height as i32],clear_flags:0,clear_color:0 });
         storage.push(vertices);
         }
         let mut pixels = std::mem::take(&mut target.readback);
@@ -2888,7 +2903,8 @@ mod gpu_test {
         })).collect();
         let draws: Vec<_> = scene.iter().zip(textures.iter()).map(|(s,t)| (&s.draw,t.as_ref(),s.state)).collect();
         let clips:Vec<_>=scene.iter().map(|s|s.clip).collect();
-        render_states_clipped(target,&draws,Some(&clips))
+        let clears:Vec<_>=scene.iter().map(|s|s.clear).collect();
+        render_states_clipped(target,&draws,Some(&clips),Some(&clears))
     }
 
     // The seed is a transient texture (id 0) so queued texture caching never
@@ -2915,7 +2931,8 @@ mod gpu_test {
         }));
         draws.extend(scene.iter().zip(textures.iter()).map(|(s,t)| (&s.draw,t.as_ref(),s.state)));
         let clips:Vec<_>=std::iter::once(None).chain(scene.iter().map(|s|s.clip)).collect();
-        render_states_clipped(target,&draws,Some(&clips))
+        let clears:Vec<_>=std::iter::once(None).chain(scene.iter().map(|s|s.clear)).collect();
+        render_states_clipped(target,&draws,Some(&clips),Some(&clears))
     }
 
     #[test]
@@ -3206,8 +3223,8 @@ mod gpu_test {
         let left=TransferRect{x:0,y:0,width:4,height:8};
         let right=TransferRect{x:12,y:0,width:4,height:8};
         let full=TransferRect{x:0,y:0,width:16,height:8};
-        let scene=[SceneDraw{draw:quad(0xffff0000),state:RenderState::opaque(false),texture:None,clip:Some(left)},
-            SceneDraw{draw:quad(0xff0000ff),state:RenderState::opaque(false),texture:None,clip:Some(right)}];
+        let scene=[SceneDraw{draw:quad(0xffff0000),state:RenderState::opaque(false),texture:None,clip:Some(left),clear:None},
+            SceneDraw{draw:quad(0xff0000ff),state:RenderState::opaque(false),texture:None,clip:Some(right),clear:None}];
         assert_eq!(super::scene_draw_region(&scene,right,None).unwrap(),(full,true));
         assert_eq!(super::scene_draw_region(&scene[..1],right,None).unwrap(),(left,false));
         assert!(super::scene_draw_region(&scene,right,Some(left)).is_err());
@@ -3220,6 +3237,26 @@ mod gpu_test {
     }
 
     #[test]
+    fn ordered_viewport_clear_preserves_unselected_depth_and_color() {
+        let full=super::TransferRect{x:0,y:0,width:16,height:8};
+        let left=super::TransferRect{x:0,y:0,width:8,height:8};
+        let quad=|z,diffuse| TriangleDraw{topology:TriangleTopology::Strip,
+            vertices:[(0.0,0.0),(16.0,0.0),(0.0,8.0),(16.0,8.0)].into_iter().map(|(x,y)|super::TlVertex{
+                position:[x,y,z],rhw:1.0,diffuse,specular:0,uv:[0.0,0.0]}).collect(),indices:None};
+        let draw=|z,color|SceneDraw{draw:quad(z,color),state:RenderState::opaque(true),texture:None,clip:Some(full),clear:None};
+        let clear=|flags,color|SceneDraw{draw:TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None},
+            state:RenderState::opaque(false),texture:None,clip:Some(left),clear:Some((flags,color))};
+        let mut target=Target::new(16,8).unwrap();
+        let (depth,_)=render_queued(&mut target,&[draw(0.2,0xffff0000),clear(2,0),draw(0.8,0xff0000ff)]).unwrap();
+        let l=(4*16+3)*4;let r=(4*16+12)*4;
+        assert_eq!(&depth[l..l+4],&[0,0,255,255]);
+        assert_eq!(&depth[r..r+4],&[255,0,0,255]);
+        let (color,_)=render_queued(&mut target,&[draw(0.2,0xffff0000),clear(1,0xff00ff00),draw(0.8,0xff0000ff)]).unwrap();
+        assert_eq!(&color[l..l+4],&[0,255,0,255]);
+        assert_eq!(&color[r..r+4],&[255,0,0,255]);
+    }
+
+    #[test]
     fn queued_guest_state_reaches_gpu() {
         use super::{DevicePrototype, SceneDraw, TlVertex};
         let mut device = DevicePrototype::default();
@@ -3229,8 +3266,8 @@ mod gpu_test {
             vertices: [(8.0,8.0),(56.0,8.0),(32.0,56.0)].into_iter().map(|(x,y)| TlVertex {
                 position: [x,y,z], rhw: 1.0, diffuse, specular: 0, uv: [0.0,0.0]
             }).collect(), indices: None };
-        let scene = vec![SceneDraw { draw: triangle(0.2,0xffff0000), state: device.state, texture: None, clip:None },
-            SceneDraw { draw: triangle(0.8,0xff0000ff), state: device.state, texture: None, clip:None }];
+        let scene = vec![SceneDraw { draw: triangle(0.2,0xffff0000), state: device.state, texture: None, clip:None, clear:None },
+            SceneDraw { draw: triangle(0.8,0xff0000ff), state: device.state, texture: None, clip:None, clear:None }];
         let mut target = Target::new(64,64).unwrap();
         let (pixels,_) = render_queued(&mut target,&scene).unwrap();
         assert_eq!(&pixels[(32*64+32)*4..(32*64+32)*4+4], &[255,0,0,255]);
