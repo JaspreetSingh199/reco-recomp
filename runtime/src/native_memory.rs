@@ -773,7 +773,10 @@ recoil_timer_parser:
     jl .Ltimer_exit
     cmp ecx,4096
     jg .Ltimer_exit
-    sub eax,640
+    .byte 0x2d
+    .global recoil_timer_anchor_sub
+recoil_timer_anchor_sub:
+    .long 640
     .byte 0x69,0xc0
     .global recoil_timer_scale_x
 recoil_timer_scale_x:
@@ -788,7 +791,10 @@ recoil_timer_scale_x:
     cdq
     mov ecx,100
     idiv ecx
-    add eax,640
+    .byte 0x05
+    .global recoil_timer_anchor_add
+recoil_timer_anchor_add:
+    .long 640
     mov [esi],eax
     mov eax,[edi]
     .byte 0x69,0xc0
@@ -1029,12 +1035,13 @@ recoil_timer_layout_end:
             Ok(())
         }
 
-        fn timer_layout_code(scale:u32,parser:Option<u32>)->Result<Vec<u8>,String>{
+        fn timer_layout_code(scale:u32,anchor:u32,parser:Option<u32>)->Result<Vec<u8>,String>{
             unsafe extern "C" {
                 static recoil_timer_layout_start:u8; static recoil_timer_layout_end:u8;
                 static recoil_timer_parser:u8; static recoil_timer_scale_x:u8; static recoil_timer_scale_y:u8;
+                static recoil_timer_anchor_sub:u8; static recoil_timer_anchor_add:u8;
             }
-            if !(101..=300).contains(&scale){return Err("timer UI scale out of range".into());}
+            if !(101..=300).contains(&scale) || !matches!(anchor,320|640){return Err("stats UI scale or anchor out of range".into());}
             let start=core::ptr::addr_of!(recoil_timer_layout_start) as usize;
             let end=core::ptr::addr_of!(recoil_timer_layout_end) as usize;
             let len=end.checked_sub(start).ok_or("timer thunk bounds")?;
@@ -1048,6 +1055,8 @@ recoil_timer_layout_end:
             };
             patch(core::ptr::addr_of!(recoil_timer_scale_x),scale)?;
             patch(core::ptr::addr_of!(recoil_timer_scale_y),scale)?;
+            patch(core::ptr::addr_of!(recoil_timer_anchor_sub),anchor)?;
+            patch(core::ptr::addr_of!(recoil_timer_anchor_add),anchor)?;
             if let Some(parser)=parser{patch(core::ptr::addr_of!(recoil_timer_parser),parser)?;}
             Ok(code)
         }
@@ -1076,7 +1085,7 @@ recoil_timer_layout_end:
                     return Err(format!("timer UI signature mismatch at {site:#x}"));
                 }
             }
-            let thunks=[self.map_thunks(&Self::timer_layout_code(scale,None)?)?,
+            let thunks=[self.map_thunks(&Self::timer_layout_code(scale,640,None)?)?,
                 self.map_thunks(&Self::timer_bounds_code(scale,0x004ce838)?)?];
             let pages=[0x00410000u32,0x0040f000u32];
             for (i,page) in pages.into_iter().enumerate(){
@@ -1092,6 +1101,55 @@ recoil_timer_layout_end:
                 patch[0]=0xe8;
                 patch[1..5].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
                 unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,patch.len());}
+            }
+            for page in pages{
+                if unsafe{mprotect(page as *mut c_void,4096,5)}!=0{std::process::abort();}
+            }
+            Ok(())
+        }
+
+        pub(crate) fn install_hud_stats_text_scale(&mut self,scale:u32)->Result<(),String>{
+            if scale==100{return Ok(());}
+            if !(101..=300).contains(&scale){return Err("stats UI scale out of range".into());}
+            // First STATS label is centered by adding half of the existing
+            // width delta. Its text rectangle has fixed +/-20 and +10.
+            // The weapon count rectangle adds a fixed 12-pixel height.
+            let sites:[(u32,&[u8],i32);5]=[
+                (0x004108c4,&[0xe8,0x07,0x32,0,0],0),
+                (0x004108fe,&[0x8d,0x47,0xec],-20),
+                (0x00410901,&[0x83,0xc7,0x14],20),
+                (0x0041091d,&[0x83,0xc0,0x0a],10),
+                (0x00414100,&[0x8d,0x51,0x0c],12),
+            ];
+            for (site,expected,_) in sites{
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("stats image missing")?;
+                let off=(site-base) as usize;
+                if off+expected.len()>*len || off%4096+expected.len()>4096 || pages[off/4096]!=5 ||
+                    unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err(format!("stats text signature mismatch at {site:#x}"));
+                }
+            }
+            let thunk=self.map_thunks(&Self::timer_layout_code(scale,320,None)?)?;
+            let pages=[0x00410000u32,0x00414000u32];
+            for (i,page) in pages.into_iter().enumerate(){
+                if unsafe{mprotect(page as *mut c_void,4096,3)}!=0{
+                    for prior in &pages[..i]{
+                        if unsafe{mprotect(*prior as *mut c_void,4096,5)}!=0{std::process::abort();}
+                    }
+                    return Err("stats code protection failed".into());
+                }
+            }
+            for (site,expected,pixels) in sites {
+                if pixels==0 {
+                    let mut patch=[0xe8,0,0,0,0];
+                    patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+                    unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+                } else {
+                    let mag=(pixels.unsigned_abs()*scale+50)/100;
+                    let value=if pixels<0{-(mag as i32)}else{mag as i32};
+                    // Max magnitude 60 at 300%, fits signed imm8.
+                    unsafe{*((site+expected.len() as u32-1) as *mut u8)=value as i8 as u8;}
+                }
             }
             for page in pages{
                 if unsafe{mprotect(page as *mut c_void,4096,5)}!=0{std::process::abort();}
@@ -1472,17 +1530,46 @@ recoil_timer_layout_end:
     }
 
     #[test]
+    fn hud_stats_text_patch_checks_signatures_before_writes(){
+        let mut stats=vec![0u8;4096];let mut weapon=vec![0u8;4096];
+        stats[0x8c4..0x8c9].copy_from_slice(&[0xe8,0x07,0x32,0,0]);
+        stats[0x8fe..0x901].copy_from_slice(&[0x8d,0x47,0xec]);
+        stats[0x901..0x904].copy_from_slice(&[0x83,0xc7,0x14]);
+        stats[0x91d..0x920].copy_from_slice(&[0x83,0xc0,0x0a]);
+        {
+            let mut m=LiveMemory::default();
+            m.map_image(0x00410000,&stats,&[5]).unwrap();
+            m.map_image(0x00414000,&weapon,&[5]).unwrap();
+            assert!(m.install_hud_stats_text_scale(200).is_err());
+            assert_eq!(unsafe{*(0x00410903 as *const u8)},20);
+        }
+        weapon[0x100..0x103].copy_from_slice(&[0x8d,0x51,0x0c]);
+        let mut m=LiveMemory::default();
+        m.map_image(0x00410000,&stats,&[5]).unwrap();
+        m.map_image(0x00414000,&weapon,&[5]).unwrap();
+        m.install_hud_stats_text_scale(300).unwrap();
+        assert_eq!(unsafe{*(0x00410900 as *const i8)},-60);
+        assert_eq!(unsafe{*(0x00410903 as *const u8)},60);
+        assert_eq!(unsafe{*(0x0041091f as *const u8)},30);
+        assert_eq!(unsafe{*(0x00414102 as *const u8)},36);
+    }
+
+    #[test]
     fn timer_ui_layout_scales_measured_bounds_and_anchor(){
         extern "fastcall" fn parser(_:u32,x:*mut i32,y:*mut i32,_:u32)->u32{
             unsafe{*x=570;*y=12;}1
         }
         extern "fastcall" fn finish(_:u32)->u32{77}
         let mut m=LiveMemory::default();
-        let code=LiveMemory::timer_layout_code(200,Some(parser as *const () as u32)).unwrap();
+        let code=LiveMemory::timer_layout_code(200,640,Some(parser as *const () as u32)).unwrap();
         let run:extern "fastcall" fn(u32,*mut i32,*mut i32,u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&code).unwrap())};
         let (mut x,mut y)=(0,0);
         assert_eq!(run(0,&mut x,&mut y,0),1);
         assert_eq!((x,y),(500,24));
+        let center=LiveMemory::timer_layout_code(200,320,Some(parser as *const () as u32)).unwrap();
+        let center_call:extern "fastcall" fn(u32,*mut i32,*mut i32,u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&center).unwrap())};
+        assert_eq!(center_call(0,&mut x,&mut y,0),1);
+        assert_eq!((x,y),(820,24));
         let slot=finish as *const () as u32;
         let bounds=LiveMemory::timer_bounds_code(300,&slot as *const u32 as u32).unwrap();
         let finish_call:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&bounds).unwrap())};
