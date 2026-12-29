@@ -12311,9 +12311,14 @@ impl GuestCallRegistry {
                         let Some(surface) = crt.ddraw.surfaces.get(&base).cloned() else {
                             return Ok(ProviderReturn::U32(DDERR_INVALIDOBJECT));
                         };
-                        io.write_u32(caps_pointer, surface.caps)
-                            .map_err(DispatchError::GuestIo)?;
-                        io.write_u32(caps_pointer + 4, surface.caps2)
+                        // Surface versions 1–3 take a one-DWORD DDSCAPS;
+                        // version 4 takes a four-DWORD DDSCAPS2. Writing caps2
+                        // through the old ABI corrupts the caller's next word.
+                        let mut caps=[0u8;16];
+                        caps[..4].copy_from_slice(&surface.caps.to_le_bytes());
+                        caps[4..8].copy_from_slice(&surface.caps2.to_le_bytes());
+                        let size=if ddraw_surface_interface_version(crt,this)>=4 {16}else{4};
+                        io.write_bytes(caps_pointer,&caps[..size])
                             .map_err(DispatchError::GuestIo)?;
                         Ok(ProviderReturn::U32(DD_OK))
                     }
@@ -21546,6 +21551,33 @@ mod injected_command_tests {
         assert!(!crt.ddraw.palettes.contains_key(&q));
         assert!(!io.allocations.contains_key(&q));
         assert!(!io.allocations.contains_key(&qv));
+    }
+
+    #[test]
+    fn directdraw_surface_getcaps_respects_interface_structure_size() {
+        let mut registry=GuestCallRegistry::new();
+        register_bootstrap_ddraw(&mut registry).unwrap();
+        let mut io=DdrawTestIo::new(0x2000);
+        let mut crt=CrtState::default();
+        let fmt=ddraw_default_pixel_format(16);
+        let (base,surface)=ddraw_create_surface_object(&mut io,2,2,fmt,0x40,0x100,false).unwrap();
+        crt.ddraw.surfaces.insert(base,surface);
+        let identity=ImportIdentity::new("DDRAW.dll",ImportSymbol::Name("__com_IDirectDrawSurface_14".into()));
+        let target=registry.target_address(&identity).unwrap();
+        for version in 1..=4 {
+            let view=ddraw_surface_interface_handle(&mut crt,&mut io,base,version).unwrap();
+            io.write_bytes(0x100,&[0xaa;20]).unwrap();
+            let frame=GuestCallFrame{return_address:0,ecx:0,argument_base:0,arguments:vec![view,0x100]};
+            assert_eq!(registry.invoke_with_io(&identity,target,&frame,&mut crt,&mut io).unwrap(),ProviderReturn::U32(DD_OK));
+            assert_eq!(io.read_u32(0x100).unwrap(),0x40);
+            if version<4 {
+                assert_eq!(io.read_bytes(0x104,16).unwrap(),[0xaa;16]);
+            } else {
+                assert_eq!(io.read_u32(0x104).unwrap(),0x100);
+                assert_eq!(io.read_bytes(0x108,8).unwrap(),[0;8]);
+                assert_eq!(io.read_u32(0x110).unwrap(),0xaaaaaaaa);
+            }
+        }
     }
 
     #[test]
