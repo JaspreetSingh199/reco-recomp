@@ -328,7 +328,7 @@ recoil_font_atlas_start:
     push ebx
     push esi
     push edi
-    sub esp, 32
+    sub esp, 36
     .byte 0xb8
     .global recoil_font_atlas_loader
 recoil_font_atlas_loader:
@@ -337,14 +337,42 @@ recoil_font_atlas_loader:
     mov esi, eax
     test esi, esi
     jz .Lfont_done
-    // Match only an owned, packed, uncompressed 16-bit image. The font
-    // parser expects 16-bit columns and will apply its own key flag later.
+    // Font parsing requires 16-bit columns. Reticles are bound as ordinary
+    // owned images and also accept packed indexed pixels with their palette
+    // metadata left unchanged. Never resize compressed/auxiliary images.
     mov al, [esi+9]
     and al, 0x23
     cmp al, 0x21
+    jne .Lfont_indexed
+    cmp word ptr [esi+14], 0
+    jne .Lfont_indexed
+    mov dword ptr [ebp-48], 2
+    jmp .Lfont_format
+.Lfont_indexed:
+    .byte 0xb8
+    .global recoil_font_atlas_indexed
+recoil_font_atlas_indexed:
+    .long 0
+    test eax, eax
+    jz .Lfont_done
+    mov al, [esi+9]
+    and al, 0x23
+    cmp al, 0x20
+    je .Lfont_palette
+    cmp al, 0x21
     jne .Lfont_done
     cmp word ptr [esi+14], 0
-    jne .Lfont_done
+    je .Lfont_done
+.Lfont_palette:
+    cmp word ptr [esi+14], 256
+    ja .Lfont_done
+    cmp word ptr [esi+14], 0
+    je .Lfont_byte
+    cmp dword ptr [esi+24], 0
+    je .Lfont_done
+.Lfont_byte:
+    mov dword ptr [ebp-48], 1
+.Lfont_format:
     cmp dword ptr [esi+20], 0
     jne .Lfont_done
     cmp dword ptr [esi+48], 0
@@ -396,7 +424,7 @@ recoil_font_atlas_scale:
     ja .Lfont_done
     mov [ebp-28], eax
     imul eax, [ebp-24]
-    shl eax, 1
+    imul eax, [ebp-48]
     push eax
     .byte 0xff,0x15
     .global recoil_font_atlas_malloc
@@ -416,7 +444,7 @@ recoil_font_atlas_malloc:
     xor edx, edx
     div dword ptr [ebp-28]
     imul eax, [ebp-16]
-    shl eax, 1
+    imul eax, [ebp-48]
     add eax, [ebp-32]
     mov [ebp-44], eax
     xor ebx, ebx
@@ -426,9 +454,16 @@ recoil_font_atlas_malloc:
     xor edx, edx
     div dword ptr [ebp-24]
     mov ecx, [ebp-44]
-    mov dx, [ecx+eax*2]
-    mov [edi], dx
-    add edi, 2
+    imul eax, [ebp-48]
+    mov dl, [ecx+eax]
+    mov [edi], dl
+    inc edi
+    cmp dword ptr [ebp-48], 1
+    je .Lfont_next
+    mov dl, [ecx+eax+1]
+    mov [edi], dl
+    inc edi
+.Lfont_next:
     inc ebx
     cmp ebx, [ebp-24]
     jb .Lfont_column
@@ -454,7 +489,7 @@ recoil_font_atlas_free:
     add esp, 4
 .Lfont_done:
     mov eax, esi
-    add esp, 32
+    add esp, 36
     pop edi
     pop esi
     pop ebx
@@ -893,11 +928,12 @@ recoil_timer_layout_end:
             if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
             Ok(())
         }
-        fn font_atlas_code(scale:u32,overrides:Option<[u32;3]>)->Result<Vec<u8>,String>{
+        fn font_atlas_code(scale:u32,allow_indexed:bool,overrides:Option<[u32;3]>)->Result<Vec<u8>,String>{
             unsafe extern "C" {
                 static recoil_font_atlas_start:u8;
                 static recoil_font_atlas_end:u8;
                 static recoil_font_atlas_scale:u8;
+                static recoil_font_atlas_indexed:u8;
                 static recoil_font_atlas_loader:u8;
                 static recoil_font_atlas_malloc:u8;
                 static recoil_font_atlas_free:u8;
@@ -915,6 +951,7 @@ recoil_timer_layout_end:
                 Ok(())
             };
             patch(core::ptr::addr_of!(recoil_font_atlas_scale),scale)?;
+            patch(core::ptr::addr_of!(recoil_font_atlas_indexed),u32::from(allow_indexed))?;
             if let Some([loader,malloc,release])=overrides {
                 patch(core::ptr::addr_of!(recoil_font_atlas_loader),loader)?;
                 patch(core::ptr::addr_of!(recoil_font_atlas_malloc),malloc)?;
@@ -943,7 +980,8 @@ recoil_timer_layout_end:
                     return Err(format!("UI image loader call signature mismatch at {site:#x}"));
                 }
             }
-            let thunk=self.map_thunks(&Self::font_atlas_code(scale,None)?)?;
+            let font=self.map_thunks(&Self::font_atlas_code(scale,false,None)?)?;
+            let reticle=self.map_thunks(&Self::font_atlas_code(scale,true,None)?)?;
             let pages=[0x0046f000u32,0x00410000u32];
             for (i,page) in pages.into_iter().enumerate() {
                 if unsafe{mprotect(page as *mut c_void,4096,3)}!=0{
@@ -953,7 +991,8 @@ recoil_timer_layout_end:
                     return Err("UI image loader protection failed".into());
                 }
             }
-            for (site,_) in sites {
+            for (index,(site,_)) in sites.into_iter().enumerate() {
+                let thunk=if index==0 {font} else {reticle};
                 let mut patch=[0xe8,0,0,0,0];
                 patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
                 unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
@@ -1073,10 +1112,27 @@ recoil_timer_layout_end:
             code.extend(continuation_slot.to_le_bytes());
             Ok(code)
         }
+        // The STATS initializer reuses its previous RECT, writing only
+        // left/top for the timer before virtual slot 0x18 copies all four
+        // fields (retail 0x4bcd40). Complete the rectangle before that call,
+        // preserving the original thiscall stack layout and virtual target.
+        fn timer_rect_code(scale:u32)->Result<Vec<u8>,String>{
+            if !(101..=300).contains(&scale){return Err("timer UI scale out of range".into());}
+            let w=(60*scale+50)/100;let h=(15*scale+50)/100;
+            // EAX = caller RECT, EDX = original vtable; save EDX while
+            // constructing the right/bottom from the already anchored origin.
+            let mut code=vec![0x8b,0x44,0x24,0x04,0x52,0x8b,0x10,0x81,0xc2];
+            code.extend(w.to_le_bytes());
+            code.extend([0x89,0x50,0x08,0x8b,0x50,0x04,0x81,0xc2]);
+            code.extend(h.to_le_bytes());
+            code.extend([0x89,0x50,0x0c,0x5a,0x58,0x6a,0x00,0x50,0xff,0x62,0x18]);
+            Ok(code)
+        }
         pub(crate) fn install_timer_ui_scale(&mut self,scale:u32)->Result<(),String>{
             if scale==100{return Ok(());}
-            let sites:[(u32,&[u8]);2]=[(0x0041097c,&[0xe8,0x4f,0x31,0,0]),
-                (0x0040f020,&[0xff,0x15,0x38,0xe8,0x4c,0])];
+            let sites:[(u32,&[u8]);3]=[(0x0041097c,&[0xe8,0x4f,0x31,0,0]),
+                (0x0040f020,&[0xff,0x15,0x38,0xe8,0x4c,0]),
+                (0x004109bf,&[0x6a,0x00,0xff,0x52,0x18])];
             for (site,expected) in sites {
                 let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("timer image missing")?;
                 let off=(site-base) as usize;
@@ -1086,7 +1142,8 @@ recoil_timer_layout_end:
                 }
             }
             let thunks=[self.map_thunks(&Self::timer_layout_code(scale,640,None)?)?,
-                self.map_thunks(&Self::timer_bounds_code(scale,0x004ce838)?)?];
+                self.map_thunks(&Self::timer_bounds_code(scale,0x004ce838)?)?,
+                self.map_thunks(&Self::timer_rect_code(scale)?)?];
             let pages=[0x00410000u32,0x0040f000u32];
             for (i,page) in pages.into_iter().enumerate(){
                 if unsafe{mprotect(page as *mut c_void,4096,3)}!=0{
@@ -1113,13 +1170,18 @@ recoil_timer_layout_end:
             if !(101..=300).contains(&scale){return Err("stats UI scale out of range".into());}
             // First STATS label is centered by adding half of the existing
             // width delta. Its text rectangle has fixed +/-20 and +10.
-            // The weapon count rectangle adds a fixed 12-pixel height.
-            let sites:[(u32,&[u8],i32);5]=[
+            // Weapon count layout uses +3/-2 pixel horizontal insets, a
+            // 12-pixel height, and a one-pixel lower-right icon inset.
+            let sites:[(u32,&[u8],i32);9]=[
                 (0x004108c4,&[0xe8,0x07,0x32,0,0],0),
                 (0x004108fe,&[0x8d,0x47,0xec],-20),
                 (0x00410901,&[0x83,0xc7,0x14],20),
                 (0x0041091d,&[0x83,0xc0,0x0a],10),
+                (0x004140f6,&[0x83,0xc7,0x03],3),
+                (0x004140fd,&[0x8d,0x42,0xfe],-2),
                 (0x00414100,&[0x8d,0x51,0x0c],12),
+                (0x0041415d,&[0x8d,0x44,0x05,0xff],-1),
+                (0x0041416c,&[0x8d,0x44,0x03,0xff],-1),
             ];
             for (site,expected,_) in sites{
                 let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("stats image missing")?;
@@ -1526,7 +1588,9 @@ recoil_timer_layout_end:
         };
         let thunk=target(0x0046f0ab);
         assert_ne!(thunk,0x0046d900);
-        for (off,_) in sites {assert_eq!(target(0x00410000+off as u32),thunk);}
+        let reticle=target(0x004107ee);
+        assert_ne!(reticle,thunk);
+        for (off,_) in sites {assert_eq!(target(0x00410000+off as u32),reticle);}
     }
 
     #[test]
@@ -1543,7 +1607,11 @@ recoil_timer_layout_end:
             assert!(m.install_hud_stats_text_scale(200).is_err());
             assert_eq!(unsafe{*(0x00410903 as *const u8)},20);
         }
+        weapon[0xf6..0xf9].copy_from_slice(&[0x83,0xc7,0x03]);
+        weapon[0xfd..0x100].copy_from_slice(&[0x8d,0x42,0xfe]);
         weapon[0x100..0x103].copy_from_slice(&[0x8d,0x51,0x0c]);
+        weapon[0x15d..0x161].copy_from_slice(&[0x8d,0x44,0x05,0xff]);
+        weapon[0x16c..0x170].copy_from_slice(&[0x8d,0x44,0x03,0xff]);
         let mut m=LiveMemory::default();
         m.map_image(0x00410000,&stats,&[5]).unwrap();
         m.map_image(0x00414000,&weapon,&[5]).unwrap();
@@ -1551,7 +1619,11 @@ recoil_timer_layout_end:
         assert_eq!(unsafe{*(0x00410900 as *const i8)},-60);
         assert_eq!(unsafe{*(0x00410903 as *const u8)},60);
         assert_eq!(unsafe{*(0x0041091f as *const u8)},30);
+        assert_eq!(unsafe{*(0x004140f8 as *const u8)},9);
+        assert_eq!(unsafe{*(0x004140ff as *const i8)},-6);
         assert_eq!(unsafe{*(0x00414102 as *const u8)},36);
+        assert_eq!(unsafe{*(0x00414160 as *const i8)},-3);
+        assert_eq!(unsafe{*(0x0041416f as *const i8)},-3);
     }
 
     #[test]
@@ -1577,6 +1649,45 @@ recoil_timer_layout_end:
         obj[0x20/4]=5;obj[0x24/4]=7;
         assert_eq!(finish_call(obj.as_mut_ptr() as u32),77);
         assert_eq!((obj[0x28/4],obj[0x2c/4]),(185,52));
+        extern "thiscall" fn set_rect(this:u32,flags:u32,rect:*const [i32;4])->u32{
+            assert_eq!(this,0x1234);
+            assert_eq!(flags,0);
+            assert_eq!(unsafe{*rect},[500,24,620,54]);
+            88
+        }
+        let mut vtable=[0u32;7];
+        vtable[6]=set_rect as *const () as u32;
+        let entry=m.map_thunks(&LiveMemory::timer_rect_code(200).unwrap()).unwrap();
+        let call:extern "fastcall" fn(u32,u32,*mut [i32;4])->u32=unsafe{std::mem::transmute(entry)};
+        let mut rect=[500,24,111,222]; // stale previous STATS label bounds
+        assert_eq!(call(0x1234,vtable.as_ptr() as u32,&mut rect),88);
+        assert_eq!(rect,[500,24,620,54]);
+    }
+
+    #[test]
+    fn timer_ui_scale_preflights_reused_rect_call(){
+        let mut stats=vec![0u8;4096];let mut timer=vec![0u8;4096];
+        let parser=[0xe8,0x4f,0x31,0,0];
+        let constructor=[0xff,0x15,0x38,0xe8,0x4c,0];
+        stats[0x97c..0x981].copy_from_slice(&parser);
+        timer[0x20..0x26].copy_from_slice(&constructor);
+        {
+            let mut m=LiveMemory::default();
+            m.map_image(0x00410000,&stats,&[5]).unwrap();
+            m.map_image(0x0040f000,&timer,&[5]).unwrap();
+            assert!(m.install_timer_ui_scale(200).is_err());
+            assert_eq!(unsafe{std::slice::from_raw_parts(0x0041097c as *const u8,5)},&parser);
+            assert_eq!(unsafe{std::slice::from_raw_parts(0x0040f020 as *const u8,6)},&constructor);
+        }
+        let layout=[0x6a,0x00,0xff,0x52,0x18];
+        stats[0x9bf..0x9c4].copy_from_slice(&layout);
+        let mut m=LiveMemory::default();
+        m.map_image(0x00410000,&stats,&[5]).unwrap();
+        m.map_image(0x0040f000,&timer,&[5]).unwrap();
+        m.install_timer_ui_scale(100).unwrap();
+        assert_eq!(unsafe{std::slice::from_raw_parts(0x004109bf as *const u8,5)},&layout);
+        m.install_timer_ui_scale(200).unwrap();
+        assert_eq!(unsafe{*(0x004109bf as *const u8)},0xe8);
     }
 
     #[test]
@@ -1633,6 +1744,52 @@ recoil_timer_layout_end:
         }
         FREED.with(|b|assert_eq!(&*b.borrow(),&[old[2].as_ptr() as u32,old[1].as_ptr() as u32,old[0].as_ptr() as u32]));
         CALLS.with(|v|assert_eq!(v.get(),2));
+
+        // Seven-state weapon layout skips two embedded fields, and anchors
+        // relative to the center/top rather than the modes' right/bottom.
+        let code=LiveMemory::ui_group_code(150,7,0x388,layout as *const () as u32,
+            Some([&malloc as *const u32 as u32,&free as *const u32 as u32])).unwrap();
+        let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(memory.map_thunks(&code).unwrap())};
+        let mut weapon=[0u32;0x390/4];
+        let old=[[1u8,2,3,4];7];
+        let mut headers=[[0u8;56];7];
+        let mut new=[[0u8;12];7];
+        for i in 0..7 {
+            let h=&mut headers[i];
+            h[0..4].copy_from_slice(&2u32.to_le_bytes());
+            h[4..6].copy_from_slice(&2u16.to_le_bytes());
+            h[6..8].copy_from_slice(&1u16.to_le_bytes());
+            h[9]=if i%2==0 {0x21} else {0x20};
+            h[16..20].copy_from_slice(&(old[i].as_ptr() as u32).to_le_bytes());
+            h[52..56].copy_from_slice(&2u32.to_le_bytes());
+            weapon[0xbc/4+i+if i>=5 {2}else{0}]=h.as_mut_ptr() as u32;
+        }
+        weapon[0xd0/4]=0x12345678;weapon[0xd4/4]=0x23456789;
+        weapon[0x388/4]=318;weapon[0x38c/4]=3;
+        let before=weapon;
+        let original=headers;
+        FREED.with(|b|b.borrow_mut().clear());
+        BUFFERS.with(|b|*b.borrow_mut()=new[..6].iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
+        assert_eq!(run(weapon.as_mut_ptr() as u32),123);
+        assert_eq!(weapon,before);
+        assert_eq!(headers,original);
+        FREED.with(|b|assert_eq!(b.borrow().len(),6));
+        FREED.with(|b|b.borrow_mut().clear());
+        BUFFERS.with(|b|*b.borrow_mut()=new.iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
+        assert_eq!(run(weapon.as_mut_ptr() as u32),123);
+        assert_eq!(weapon[0x388/4],317);
+        assert_eq!(weapon[0x38c/4],5);
+        assert_eq!(&weapon[0xd0/4..0xd8/4],&before[0xd0/4..0xd8/4]);
+        for i in 0..7 {
+            assert_eq!(&headers[i][4..8],&[3,0,2,0]);
+            if i%2==0 {
+                assert_eq!(new[i],[1,2,1,2,3,4,1,2,1,2,3,4]);
+            }else{
+                assert_eq!(&new[i][..6],&[1,1,2,1,1,2]);
+            }
+        }
+        FREED.with(|b|assert_eq!(b.borrow().len(),7));
+        CALLS.with(|v|assert_eq!(v.get(),4));
     }
 
     #[test]
@@ -1666,7 +1823,7 @@ recoil_timer_layout_end:
         header[52..56].copy_from_slice(&3u32.to_le_bytes());
         IMAGE.with(|v|v.set(image));
         let unchanged=header;
-        let entry=memory.map_thunks(&LiveMemory::font_atlas_code(150,Some(stubs)).unwrap()).unwrap();
+        let entry=memory.map_thunks(&LiveMemory::font_atlas_code(150,false,Some(stubs)).unwrap()).unwrap();
         let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(entry)};
         BUFFER.with(|v|v.set(0));
         assert_eq!(run(0),image);
@@ -1675,7 +1832,7 @@ recoil_timer_layout_end:
         assert_eq!(SIZE.with(Cell::get),30);
         SIZE.with(|v|v.set(0));
         BUFFER.with(|v|v.set(output.as_mut_ptr() as u32));
-        let original=memory.map_thunks(&LiveMemory::font_atlas_code(100,Some(stubs)).unwrap()).unwrap();
+        let original=memory.map_thunks(&LiveMemory::font_atlas_code(100,false,Some(stubs)).unwrap()).unwrap();
         let run_original:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(original)};
         assert_eq!(run_original(0),image);
         assert_eq!(header,unchanged);
@@ -1693,6 +1850,43 @@ recoil_timer_layout_end:
         assert_eq!(output,[1,1,0,0,2,1,1,0,0,2,3,3,0,0,4]);
         IMAGE.with(|v|v.set(0));
         assert_eq!(run(0),0);
+        // The sprite path accepts indices, but the font parser still refuses
+        // the very same header. Palette bytes and ownership do not change.
+        let mut indexed=[0u8;56];
+        let indices=[1u8,0,2,3];
+        let palette=[0u16;256];
+        let mut enlarged=[0u8;16];
+        indexed[0..4].copy_from_slice(&4u32.to_le_bytes());
+        indexed[4..6].copy_from_slice(&2u16.to_le_bytes());
+        indexed[6..8].copy_from_slice(&2u16.to_le_bytes());
+        indexed[9]=0x20;
+        indexed[14..16].copy_from_slice(&256u16.to_le_bytes());
+        indexed[16..20].copy_from_slice(&(indices.as_ptr() as u32).to_le_bytes());
+        indexed[24..28].copy_from_slice(&(palette.as_ptr() as u32).to_le_bytes());
+        indexed[52..56].copy_from_slice(&2u32.to_le_bytes());
+        let original=indexed;
+        let image=indexed.as_mut_ptr() as u32;
+        IMAGE.with(|v|v.set(image));
+        BUFFER.with(|v|v.set(enlarged.as_mut_ptr() as u32));
+        SIZE.with(|v|v.set(0));
+        FREED.with(|v|v.set(0));
+        assert_eq!(run(0),image);
+        assert_eq!(indexed,original);
+        assert_eq!(SIZE.with(Cell::get),0);
+        let sprite:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(
+            memory.map_thunks(&LiveMemory::font_atlas_code(200,true,Some(stubs)).unwrap()).unwrap())};
+        BUFFER.with(|v|v.set(0));
+        assert_eq!(sprite(0),image);
+        assert_eq!(indexed,original);
+        assert_eq!(FREED.with(Cell::get),0);
+        BUFFER.with(|v|v.set(enlarged.as_mut_ptr() as u32));
+        assert_eq!(sprite(0),image);
+        assert_eq!(SIZE.with(Cell::get),16);
+        assert_eq!(FREED.with(Cell::get),indices.as_ptr() as u32);
+        assert_eq!(&indexed[4..8],&[4,0,4,0]);
+        assert_eq!(&indexed[14..16],&original[14..16]);
+        assert_eq!(&indexed[24..28],&original[24..28]);
+        assert_eq!(enlarged,[1,1,0,0,1,1,0,0,2,2,3,3,2,2,3,3]);
     }
 
     #[test]

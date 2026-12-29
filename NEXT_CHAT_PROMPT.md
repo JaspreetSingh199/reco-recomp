@@ -4118,3 +4118,52 @@ cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --
 cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test flush_rejects_mutated_nonuniform -- --test-threads=1
 env RECOIL_UI_SCALE=200 RECOIL_HUD_WIDEN=1 fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60 --render-resolution 1920x1080 --resolution 1920x1080
 ```
+
+
+### P0 batch 39 — ordered depth recognition, HUD layout follow-through
+
+- [x] D3D2 Clear now shares a single depth-dependency decision between the guest adapter and both queue paths. A pending or deferred earlier depth clear containing each requested rectangle is sufficient for that later color-only clear; uncovered rectangles still require reproducible guest depth. No inferred union coverage, no assumption that adjacent rectangles cover gaps, no loss of an earlier import dependency. Existing live-geometry policy and full-clear fast path retained.
+- [x] Abort restores the previous implicit clear color, discards queued clears and their dependency flags; successful EndScene commits the pending color. Attached uniform depth rejects active DCs and short reads. Moved batch 38 synthetic surface/GPU fixtures into the existing test module where Memory, RefCell, DdrawPixelFormat and sibling gpu_test are in scope (source-level test/build correction). Existing diagnostic preserve override retained.
+- [x] Verified retail weapon layout 0x4140f6/0x4140fd/0x414100 and 0x41415d/0x41416c: scale count left/right insets, text height and right/bottom icon inset using effective DPI. Retains original image-derived bounds and existing group anchor. Added seven-state packed image transaction regression covering mixed 8/16-bit synthetic states, skipped embedded fields, center/top-relative anchor and allocation rollback.
+- [x] Timer layout: retail 0x4109bf virtual slot +0x18 (0x4bcd40) copies all four RECT fields; STATS initialization overwrites only left/top at 0x4109b0/0x4109b9, leaving the previous label's right/bottom. Signature-check and complete the 60x15 DPI-scaled rectangle from the already anchored left/top before the same virtual call. Constructor scaling and original clock unchanged. Native test checks the actual stack/thiscall transfer and signature failure atomicity.
+- [x] Bitmap/reticle path: retain strict packed 16-bit font-atlas parser input; separately instantiate the existing startup image-resize thunk for the three reticle call sites, supporting packed 8-bit indices/palette metadata as well as 16-bit samples. Retail 0x4107ee/0x4107fe/0x41080e and 0x46d900/0x46dd30 verify shared loader and indexed metadata; reticle measures original loader output after binding. Added regression source assertions for exact nearest-neighbor samples, preserved palette and OOM rollback on synthetic headers. Unsupported/auxiliary images unchanged. Separate reticle state allocations are not an all-state transaction.
+- [ ] Health/shield inspected from owner-supplied executable: 0x40eb2d -> 0x413d30 parent binding and right/bottom offsets, 0x40eb72 -> 0x413990 text relative to actual parent, 0x40ec20 -> 0x413c10 inclusive gauge coordinates and measured local extent at +0x138/+0x13c. Need verify gauge dynamic fill, configuration schema and transactional parent/child allocation/placement together before modifying this group. No speculative patch.
+- [ ] Remaining: nonuniform depth import and depth sharing between scenes; actual retail rear view/Signal Lost; group-wide fallback coordination (fixed DPI text insets may not match unscaled art if a group allocation fails); full CPU HUD/font coverage, remaining semantic objects, widescreen backgrounds, custom menu/briefing/hitbox synchronization. No P1/P2 work or retail redistribution. No actual compilation, regression execution or gameplay performed.
+
+P0 implementation status (Done means the measured source path is integrated, not gameplay validated):
+
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional semantic objects and group fallback |
+| Widescreen backgrounds | Partial | Aspect-aware composition and visual check |
+| Weapon panel | Partial | Group fallback and other panel placement |
+| Health/shield | Partial | Parent/text/gauge coordinated transaction and dynamic fill |
+| Ammunition | Partial | Fallback coordination; actual count/layout validation |
+| Timer | Done | Validate constructor and STATS rectangle in retail |
+| Reticle | Done | Validate packed inputs, alternate state centering and failure behavior |
+| Rear-view | Partial | Identify verified rear-view object/lifecycle |
+| CPU HUD | Partial | Remaining CPU-painted components |
+| Bitmap text | Partial | Remaining fonts/layouts and DPI validation |
+| Custom menus | Partial | Retail custom containers |
+| Briefing | Partial | Retail layout/container |
+| Hitboxes | Partial | Match retail visual transforms |
+| Signal Lost | Pending | Identify effect-specific failure and route |
+| Transparency | Partial | Additional retail effect validation |
+| Depth/occlusion | Partial | Nonuniform import/shared depth; ordered clear subset integrated |
+
+2 Done, 13 Partial, 1 Pending. Regression execution and retail validation remain deferred. New and expanded regression sources:
+
+```fish
+git switch work/native-x86
+git pull --ff-only origin work/native-x86
+cargo test --manifest-path runtime/Cargo.toml d3d2::tests
+cargo test --manifest-path runtime/Cargo.toml deferred_depth_clear_recognition
+cargo test --manifest-path runtime/Cargo.toml scene_abort_restores
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu timer_ui
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu hud_stats_text_patch
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu ui_group_transaction
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu ui_image_loader
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu font_atlas_native_thunk
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test d3d2::tests -- --test-threads=1
+env RECOIL_UI_SCALE=200 RECOIL_UI_TRACE=1 RECOIL_D3D2_DIAGNOSTIC=compose fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60 --render-resolution 1920x1080 --resolution 1920x1080
+```
