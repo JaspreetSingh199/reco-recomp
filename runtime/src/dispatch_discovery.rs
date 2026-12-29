@@ -3430,7 +3430,11 @@ fn ddraw_destroy_surface_object(
         ddraw_clipper_release(crt, io, clipper)?;
     }
     crt.ddraw.overlay_positions.remove(&base);
-    crt.ddraw.surface_dcs.remove(&base);
+    if let Some(dc) = crt.ddraw.surface_dcs.remove(&base) {
+        // A surface being destroyed has no destination for writeback.
+        // Dispose of its staging handles and memory without rasterizing.
+        ddraw_dispose_surface_dc(crt, io, dc)?;
+    }
     crt.ddraw.surface_page_locks.remove(&base);
     if crt.ddraw.primary == base {
         crt.ddraw.primary = 0;
@@ -3745,6 +3749,22 @@ fn ddraw_backing_ready_status(surface: &DdrawSurface) -> u32 {
     else { DD_OK }
 }
 
+fn ddraw_dispose_surface_dc(
+    crt: &mut CrtState, io: &mut dyn GuestIo, dc: DdrawSurfaceDc,
+) -> Result<(), DispatchError> {
+    crt.gdi_objects.remove(&dc.hdc);
+    crt.gdi_objects.remove(&dc.bitmap);
+    crt.gdi_dc_brushes.remove(&dc.hdc);
+    // A guest may have selected the staging bitmap into another memory DC.
+    // Do not leave a reference to freed backing storage in its selection.
+    for object in crt.gdi_objects.values_mut() {
+        if let GdiObject::Dc(other) = object {
+            if other.bitmap == dc.bitmap { other.bitmap = 0; }
+        }
+    }
+    io.free(dc.staging_pixels).map_err(DispatchError::GuestIo)
+}
+
 fn ddraw_surface_release_dc(
     crt: &mut CrtState,
     io: &mut dyn GuestIo,
@@ -3784,10 +3804,8 @@ fn ddraw_surface_release_dc(
             let packed = io.read_u32(surface.pixels).ok();
             eprintln!("HUD_RELEASEDC surface={surface_handle:#x} hdc={hdc:#x} dominant_bgr={:?} first_packed={packed:x?}", &colors[..colors.len().min(4)]);
         }
-        crt.gdi_objects.remove(&dc.hdc);
-        crt.gdi_objects.remove(&dc.bitmap);
         crt.ddraw.surface_dcs.remove(&surface_handle);
-        io.free(dc.staging_pixels).map_err(DispatchError::GuestIo)?;
+        ddraw_dispose_surface_dc(crt, io, dc)?;
     }
     surface.dc_count = next_count;
     crt.ddraw.surfaces.insert(surface_handle, surface);
@@ -4998,7 +5016,8 @@ fn gdi_delete_object(
     crt: &mut CrtState,
     handle: u32,
 ) -> Result<bool, DispatchError> {
-    if handle == 0 || crt.stock_gdi_objects.values().any(|stock| *stock == handle) {
+    if handle == 0 || crt.stock_gdi_objects.values().any(|stock| *stock == handle)
+        || crt.ddraw.surface_dcs.values().any(|dc| dc.bitmap == handle) {
         return Ok(false);
     }
     if crt.gdi_objects.values().any(|object| match object {
@@ -5022,6 +5041,8 @@ fn gdi_delete_object(
 }
 
 fn gdi_delete_dc(crt: &mut CrtState, handle: u32) -> bool {
+    // DirectDraw's GetDC owns the staging lifetime until ReleaseDC.
+    if crt.ddraw.surface_dcs.values().any(|dc| dc.hdc == handle) { return false; }
     match crt.gdi_objects.get(&handle) {
         Some(GdiObject::Dc(dc)) if !dc.is_window_dc => {
             crt.gdi_objects.remove(&handle);
@@ -21442,6 +21463,40 @@ mod injected_command_tests {
         assert!(!crt.gdi_objects.contains_key(&hdc));
         assert!(io.allocations.is_empty());
     }
+    #[test]
+    fn directdraw_dc_teardown_reclaims_staging_and_rejects_generic_deletion() {
+        let mut crt=CrtState::default();
+        let mut io=DdrawTestIo::new(0x2000);
+        for destroy in [false,true] {
+            let (handle,surface)=ddraw_create_surface_object(&mut io,2,1,ddraw_default_pixel_format(16),0,0,false).unwrap();
+            let pixels=surface.pixels;
+            let vtable=io.read_u32(handle).unwrap();
+            crt.ddraw.surface_allocations.insert(handle,(pixels,vtable));
+            crt.ddraw.surfaces.insert(handle,surface);
+            let hdc=ddraw_surface_get_dc(&mut crt,&mut io,handle).unwrap();
+            let dc=crt.ddraw.surface_dcs[&handle].clone();
+            crt.gdi_dc_brushes.insert(hdc,0x1234);
+            // Generic GDI deletion cannot invalidate a DirectDraw-owned DC.
+            assert!(!gdi_delete_dc(&mut crt,hdc));
+            assert!(!gdi_delete_object(&mut io,&mut crt,dc.bitmap).unwrap());
+            io.write_bytes(dc.staging_pixels,&[255,0,0,255]).unwrap();
+            if destroy {
+                ddraw_destroy_surface_object(&mut crt,&mut io,handle).unwrap();
+                // The backing no longer exists: destruction does not write.
+                assert_eq!(io.read_bytes(pixels,2).unwrap(),[0,0]);
+            } else {
+                assert_eq!(ddraw_surface_release_dc(&mut crt,&mut io,handle,hdc).unwrap(),DD_OK);
+                assert_eq!(io.read_bytes(pixels,2).unwrap(),0x001fu16.to_le_bytes());
+                ddraw_destroy_surface_object(&mut crt,&mut io,handle).unwrap();
+            }
+            assert!(!crt.gdi_objects.contains_key(&hdc));
+            assert!(!crt.gdi_objects.contains_key(&dc.bitmap));
+            assert!(!crt.gdi_dc_brushes.contains_key(&hdc));
+            assert!(!crt.ddraw.surface_dcs.contains_key(&handle));
+            assert!(io.allocations.is_empty());
+        }
+    }
+
     #[test]
     fn directdraw_palette_attachment_balances_references_and_allocations() {
         let mut registry=GuestCallRegistry::new();
