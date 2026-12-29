@@ -611,6 +611,25 @@ fn ordered_clear_dispatch_policy_preserves_initial_and_live_depth(){
     assert_eq!(d.pending_clear_flags,0);
 }
 
+fn clip_viewport_clear(v:TransferRect,[x,y,r,b]:[i32;4])->Result<Option<TransferRect>,()> {
+    if r<=x || b<=y {return Err(());}
+    let left=v.x.max(x.max(0) as u32);
+    let top=v.y.max(y.max(0) as u32);
+    let right=v.x.checked_add(v.width).ok_or(())?.min(r.max(0) as u32);
+    let bottom=v.y.checked_add(v.height).ok_or(())?.min(b.max(0) as u32);
+    if left>=right || top>=bottom {return Ok(None);}
+    Ok(Some(TransferRect{x:left,y:top,width:right-left,height:bottom-top}))
+}
+
+#[test]
+fn viewport_rectangle_clear_clips_signed_edges_without_overflow(){
+    let vp=TransferRect{x:4,y:3,width:16,height:8};
+    assert_eq!(clip_viewport_clear(vp,[i32::MIN,-1,i32::MAX,12]),Ok(Some(vp)));
+    assert_eq!(clip_viewport_clear(vp,[10,6,24,14]),Ok(Some(TransferRect{x:10,y:6,width:10,height:5})));
+    assert_eq!(clip_viewport_clear(vp,[-12,2,4,8]),Ok(None));
+    assert_eq!(clip_viewport_clear(vp,[9,2,8,8]),Err(()));
+}
+
 #[test]
 fn viewport_rectangle_clear_list_is_ordered_and_atomic(){
     let mut d=DevicePrototype::default();
@@ -1257,8 +1276,7 @@ impl GuestAdapter {
                 if flags==0 || flags & !3 !=0 { return Ok(0x80070057); }
                 let v=self.registry.viewport_parameters(id)?;
                 let rect=TransferRect {x:v.x,y:v.y,width:v.width,height:v.height};
-                // D3DRECT uses signed, absolute target coordinates. Reject
-                // unsupported out-of-viewport rectangles before queue mutation.
+                // Intersect signed target coordinates before converting to unsigned extents.
                 let mut rects=Vec::new();
                 if args[1]==0 {rects.push(rect);} else {
                     if args[1] as usize>MAX_SCENE_DRAWS || args[2]==0 {return Ok(0x80070057);}
@@ -1269,10 +1287,14 @@ impl GuestAdapter {
                     for raw in b.chunks_exact(16) {
                         let word=|i:usize|i32::from_le_bytes(raw[i*4..i*4+4].try_into().unwrap());
                         let (x,y,r,b)=(word(0),word(1),word(2),word(3));
-                        if x<0 || y<0 || r<=x || b<=y {return Ok(0x80070057);}
-                        rects.push(TransferRect{x:x as u32,y:y as u32,width:(r-x) as u32,height:(b-y) as u32});
+                        match clip_viewport_clear(rect,[x,y,r,b]) {
+                            Ok(Some(part))=>rects.push(part),
+                            Ok(None)=>continue,
+                            Err(())=>return Ok(0x80070057),
+                        }
                     }
                 }
+                if rects.is_empty(){return Ok(0);}
                 let handle=match &self.registry.objects[&id].payload { ObjectPayload::Viewport {background,..}=>*background,_=>unreachable!() };
                 let color=if flags&1==0 || handle==0 {0xff000000} else {
                     match &self.registry.objects.get(&handle).ok_or("missing background material")?.payload {

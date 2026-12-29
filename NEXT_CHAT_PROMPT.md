@@ -4094,3 +4094,7 @@ Fish filter: `legacy_menu_dpi_rows_match_hitboxes_and_replace_sibling_path`. Com
 ### P0 batch 36 — deferred viewport clears
 - P0.4/8 ordered depth and combined rectangle clears now survive BeginScene once, including subsequent full clears. Abort discards deferred commands. Preserve guest color on leading partial clears. Color-only initial clears with unknown depth and nonuniform guest depth remain open. Retail rear-view and Signal Lost unverified. Other batch 35 gaps unchanged.
 - Deferred fish check `cargo test --manifest-path runtime/Cargo.toml viewport_rectangle_clear_list_is_ordered_and_atomic`. No build or gameplay run.
+
+### P0 batch 37 — viewport-edge clear clipping
+- P0.4/8 guest Clear intersects signed rectangles with the current viewport, skips disjoint regions and rejects inverted bounds before submission. This supersedes batch 32's outside-viewport limitation. Retail effects and all remaining batch 35/36 issues still unverified.
+- Deferred fish checks `cargo test --manifest-path runtime/Cargo.toml viewport_rectangle_clear` and `env RECOIL_UI_SCALE=200 RECOIL_HUD_WIDEN=1 fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60 --render-resolution 1920x1080 --resolution 1920x1080`.
