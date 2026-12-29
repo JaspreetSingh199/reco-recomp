@@ -531,23 +531,44 @@ recoil_font_atlas_end:
             Ok(code)
         }
 
+        // Both the bitmap font and the three retail reticle states use
+        // the same owned packed-image loader, before the caller measures
+        // glyphs or computes the reticle's half width and half height.
         pub(crate) fn install_font_atlas_scale(&mut self,scale:u32)->Result<(),String>{
             if scale==100{return Ok(());}
-            let site=0x0046f0abu32;
-            let expected=[0xe8,0x50,0xe8,0xff,0xff];
-            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("font atlas image missing")?;
-            let off=(site-base) as usize;
-            if off+5>*len || off%4096>4091 || pages[off/4096]!=5 ||
-                unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
-                return Err("font atlas loader call signature mismatch".into());
+            let sites=[
+                (0x0046f0abu32,[0xe8,0x50,0xe8,0xff,0xff]),
+                (0x004107eeu32,[0xe8,0x0d,0xd1,0x05,0x00]),
+                (0x004107feu32,[0xe8,0xfd,0xd0,0x05,0x00]),
+                (0x0041080eu32,[0xe8,0xed,0xd0,0x05,0x00]),
+            ];
+            // Preflight every call before touching any executable byte.
+            for (site,expected) in sites {
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("UI image missing")?;
+                let off=(site-base) as usize;
+                if off+5>*len || off%4096>4091 || pages[off/4096]!=5 ||
+                    unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
+                    return Err(format!("UI image loader call signature mismatch at {site:#x}"));
+                }
             }
             let thunk=self.map_thunks(&Self::font_atlas_code(scale,None)?)?;
-            let mut patch=[0xe8,0,0,0,0];
-            patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
-            let page=(site&!4095) as *mut c_void;
-            if unsafe{mprotect(page,4096,3)}!=0{return Err("font atlas loader protection failed".into());}
-            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
-            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            let pages=[0x0046f000u32,0x00410000u32];
+            for (i,page) in pages.into_iter().enumerate() {
+                if unsafe{mprotect(page as *mut c_void,4096,3)}!=0{
+                    for prior in &pages[..i] {
+                        if unsafe{mprotect(*prior as *mut c_void,4096,5)}!=0{std::process::abort();}
+                    }
+                    return Err("UI image loader protection failed".into());
+                }
+            }
+            for (site,_) in sites {
+                let mut patch=[0xe8,0,0,0,0];
+                patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            }
+            for page in pages {
+                if unsafe{mprotect(page as *mut c_void,4096,5)}!=0{std::process::abort();}
+            }
             Ok(())
         }
 
@@ -886,6 +907,41 @@ recoil_font_atlas_end:
             assert_eq!(u32::from_le_bytes(code[1..5].try_into().unwrap()),expected);
             assert_eq!(code[5],0xc3);
         }
+    }
+
+    #[test]
+    fn ui_image_loader_checks_all_reticle_sites_before_patching(){
+        let mut font=vec![0u8;4096];
+        let mut reticle=vec![0u8;4096];
+        let font_call=[0xe8,0x50,0xe8,0xff,0xff];
+        let sites=[(0x7ee,[0xe8,0x0d,0xd1,0x05,0x00]),
+            (0x7fe,[0xe8,0xfd,0xd0,0x05,0x00]),
+            (0x80e,[0xe8,0xed,0xd0,0x05,0x00])];
+        font[0xab..0xb0].copy_from_slice(&font_call);
+        for (off,call) in sites[..2].iter(){reticle[*off..*off+5].copy_from_slice(call);}
+        {
+            let mut m=LiveMemory::default();
+            m.map_image(0x0046f000,&font,&[5]).unwrap();
+            m.map_image(0x00410000,&reticle,&[5]).unwrap();
+            assert!(m.install_font_atlas_scale(150).is_err());
+            assert_eq!(unsafe{std::slice::from_raw_parts(0x0046f0ab as *const u8,5)},&font_call);
+            assert_eq!(unsafe{std::slice::from_raw_parts(0x004107ee as *const u8,5)},&sites[0].1);
+        }
+        reticle[0x80e..0x813].copy_from_slice(&sites[2].1);
+        let mut m=LiveMemory::default();
+        m.map_image(0x0046f000,&font,&[5]).unwrap();
+        m.map_image(0x00410000,&reticle,&[5]).unwrap();
+        m.install_font_atlas_scale(100).unwrap();
+        assert_eq!(unsafe{std::slice::from_raw_parts(0x0046f0ab as *const u8,5)},&font_call);
+        m.install_font_atlas_scale(150).unwrap();
+        let target=|site:u32|{
+            let bytes=unsafe{std::slice::from_raw_parts(site as *const u8,5)};
+            assert_eq!(bytes[0],0xe8);
+            (site+5).wrapping_add(u32::from_le_bytes(bytes[1..5].try_into().unwrap()))
+        };
+        let thunk=target(0x0046f0ab);
+        assert_ne!(thunk,0x0046d900);
+        for (off,_) in sites {assert_eq!(target(0x00410000+off as u32),thunk);}
     }
 
     #[test]

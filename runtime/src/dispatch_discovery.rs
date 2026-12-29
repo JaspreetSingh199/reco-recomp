@@ -4016,6 +4016,11 @@ fn retail_sprite_origin(io:&dyn GuestIo, frame:&GuestCallFrame)->(Option<u32>,Op
 fn retail_text_sprite_origin(origin:Option<u32>)->bool {
     matches!(origin,Some(0x004b_b4fe|0x004b_b527))
 }
+// These render paths already consume object/atlas dimensions. A generic
+// post-layout stretch would move their measured bounds (or reticle center).
+fn retail_measured_sprite_origin(origin:Option<u32>)->bool {
+    retail_text_sprite_origin(origin) || matches!(origin,Some(0x004b_3fe5|0x004b_4023|0x004c_7f9b))
+}
 
 #[derive(Clone,Copy,Debug)]
 struct BltColorKey { low:u32, high:u32 }
@@ -12153,10 +12158,10 @@ impl GuestCallRegistry {
                         let mut raw_dest = raw_dest;
                         if frame.return_address == 0x004a_6b0d
                             && composition_trace_screen(&dest)
-                            // This text object's raster and measured bounds
-                            // already use the newly scaled font. Do not
-                            // stretch its finished bitmap a second time.
-                            && !(crt.retail_ui_scale>100 && retail_text_sprite_origin(origin))
+                            // These object and font paths own the measured
+                            // bounds. Do not stretch the finished bitmap
+                            // independently of layout or reticle center.
+                            && !(crt.retail_ui_scale>100 && retail_measured_sprite_origin(origin))
                             && base != src_handle
                             && src.width <= 256 && src.height <= 64
                             && raw_src == Some((0, 0, src.width as i32, src.height as i32))
@@ -22284,6 +22289,10 @@ mod injected_command_tests {
         assert!(retail_text_sprite_origin(Some(0x004b_b4fe)));
         assert!(retail_text_sprite_origin(Some(0x004b_b527)));
         assert!(!retail_text_sprite_origin(None));
+        for origin in [0x004b_3fe5,0x004b_4023,0x004c_7f9b,0x004b_b4fe,0x004b_b527] {
+            assert!(retail_measured_sprite_origin(Some(origin)));
+        }
+        assert!(!retail_measured_sprite_origin(None));
     }
 
     #[test]
