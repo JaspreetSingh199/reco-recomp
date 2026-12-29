@@ -1327,9 +1327,9 @@ recoil_timer_layout_end:
             code
         }
 
-        // Both the bitmap font and the three retail reticle states use
-        // the same owned packed-image loader, before the caller measures
-        // glyphs or computes the reticle's half width and half height.
+        // Bitmap fonts, reticle states and the five TARGET markers use the
+        // same owned image loader. The retail marker placement reads the
+        // selected image's dimensions after binding, including edge clamps.
         pub(crate) fn install_font_atlas_scale(&mut self,scale:u32)->Result<(),String>{
             if scale==100{return Ok(());}
             let sites=[
@@ -1338,6 +1338,11 @@ recoil_timer_layout_end:
                 (0x004107eeu32,[0xe8,0x0d,0xd1,0x05,0x00]),
                 (0x004107feu32,[0xe8,0xfd,0xd0,0x05,0x00]),
                 (0x0041080eu32,[0xe8,0xed,0xd0,0x05,0x00]),
+                (0x00410b8au32,[0xe8,0x71,0xcd,0x05,0x00]),
+                (0x00410b9au32,[0xe8,0x61,0xcd,0x05,0x00]),
+                (0x00410baau32,[0xe8,0x51,0xcd,0x05,0x00]),
+                (0x00410bbau32,[0xe8,0x41,0xcd,0x05,0x00]),
+                (0x00410bcau32,[0xe8,0x31,0xcd,0x05,0x00]),
             ];
             // Preflight every call before touching any executable byte.
             for (site,expected) in sites {
@@ -1794,6 +1799,29 @@ recoil_timer_layout_end:
             Self::patch_hud_background_scale(&mut code,start,scale,height)?;
             self.map_thunks(&code)
         }
+        // The shared custom screen constructor centers its 480-high layout
+        // vertically (400:-40, 480:0, 600:60, 768:144). Extended modes use
+        // selector 7 but have a different actual height. Change only its
+        // origin, before any background, button, text or hitbox is created.
+        pub(crate) fn install_custom_screen_origin(&mut self,width:u32,height:u32)->Result<(),String>{
+            let (_,extended)=render_mode_plan(width,height).ok_or("unsupported custom screen mode")?;
+            if !extended{return Ok(());}
+            let site=0x004b96ccu32;
+            let expected=[0xc7,0x86,0x48,0xa9,0,0,0x90,0,0,0];
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("custom screen image missing")?;
+            let off=(site-base) as usize;
+            if off+expected.len()>*len || off%4096+expected.len()>4096 || pages[off/4096]!=5 ||
+                unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected.as_slice(){
+                return Err("custom screen origin signature mismatch".into());
+            }
+            let origin=(height-480)/2;
+            let page=(site & !4095) as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("custom screen origin protection failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(origin.to_le_bytes().as_ptr(),(site+6) as *mut u8,4);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
+
         // Verified retail image only; replace video parameter initialization.
         pub(crate) fn install_render_resolution(&mut self,width:u32,height:u32)->Result<(),String>{
             let (mode,extended)=render_mode_plan(width,height).ok_or("unsupported video mode")?;
@@ -2056,17 +2084,43 @@ recoil_timer_layout_end:
     }
 
     #[test]
+    fn custom_screen_origin_matches_extended_render_height(){
+        let expected=[0xc7,0x86,0x48,0xa9,0,0,0x90,0,0,0];
+        for (w,h,y) in [(800,600,144u32),(1024,768,144),(1280,720,120),
+                           (1280,800,160),(1920,1080,300),(3840,2160,840)]{
+            let mut m=LiveMemory::default();
+            let mut page=vec![0x90u8;4096];
+            page[0x6cc..0x6d6].copy_from_slice(&expected);
+            m.map_image(0x004b9000,&page,&[5]).unwrap();
+            m.install_custom_screen_origin(w,h).unwrap();
+            let code=unsafe{std::slice::from_raw_parts(0x004b9000 as *const u8,4096)};
+            page[0x6d2..0x6d6].copy_from_slice(&y.to_le_bytes());
+            assert_eq!(code,page.as_slice());
+        }
+        let mut m=LiveMemory::default();
+        let page=vec![0x90u8;4096];
+        m.map_image(0x004b9000,&page,&[5]).unwrap();
+        assert!(m.install_custom_screen_origin(1920,1080).is_err());
+        assert_eq!(unsafe{std::slice::from_raw_parts(0x004b9000 as *const u8,4096)},page.as_slice());
+    }
+
+    #[test]
     fn ui_image_loader_checks_all_reticle_sites_before_patching(){
         let mut font=vec![0u8;4096];
         let mut reticle=vec![0u8;4096];
         let font_call=[0xe8,0x50,0xe8,0xff,0xff];
         let sites=[(0x7ee,[0xe8,0x0d,0xd1,0x05,0x00]),
             (0x7fe,[0xe8,0xfd,0xd0,0x05,0x00]),
-            (0x80e,[0xe8,0xed,0xd0,0x05,0x00])];
+            (0x80e,[0xe8,0xed,0xd0,0x05,0x00]),
+            (0xb8a,[0xe8,0x71,0xcd,0x05,0x00]),
+            (0xb9a,[0xe8,0x61,0xcd,0x05,0x00]),
+            (0xbaa,[0xe8,0x51,0xcd,0x05,0x00]),
+            (0xbba,[0xe8,0x41,0xcd,0x05,0x00]),
+            (0xbca,[0xe8,0x31,0xcd,0x05,0x00])];
         font[0xab..0xb0].copy_from_slice(&font_call);
         let parser_call=[0xe8,0x64,0x00,0x00,0x00];
         font[0xc7..0xcc].copy_from_slice(&parser_call);
-        for (off,call) in sites[..2].iter(){reticle[*off..*off+5].copy_from_slice(call);}
+        for (off,call) in sites[..sites.len()-1].iter(){reticle[*off..*off+5].copy_from_slice(call);}
         {
             let mut m=LiveMemory::default();
             m.map_image(0x0046f000,&font,&[5]).unwrap();
@@ -2075,7 +2129,8 @@ recoil_timer_layout_end:
             assert_eq!(unsafe{std::slice::from_raw_parts(0x0046f0ab as *const u8,5)},&font_call);
             assert_eq!(unsafe{std::slice::from_raw_parts(0x004107ee as *const u8,5)},&sites[0].1);
         }
-        reticle[0x80e..0x813].copy_from_slice(&sites[2].1);
+        let (off,call)=sites[sites.len()-1];
+        reticle[off..off+5].copy_from_slice(&call);
         {
             let mut wrong_parser=font.clone();
             wrong_parser[0xc7]=0x90;

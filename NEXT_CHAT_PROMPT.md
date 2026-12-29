@@ -4346,3 +4346,31 @@ Updated P0 implementation status (validation separately deferred):
 
 7 Done, 8 Partial, 1 Pending. Compilation/regression execution/gameplay deferred, no CI.
 Fish: `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu shield_ -- --test-threads=1`; `cargo test --manifest-path runtime/Cargo.toml weapon_font_follows_committed_panel_geometry`; `env RECOIL_UI_SCALE=200 RECOIL_HUD_TRACE=1 RECOIL_UI_TRACE=1 fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60 --render-resolution 1920x1080 --resolution 1920x1080`.
+
+### P0 batch 50 — shared custom-screen vertical origin and TARGET markers
+- [x] Verified TARGET's five independently owned image loads at 0x00410b8a..0x00410bca. Reuse the existing guarded native image resize before binding; target-arrow/marker placement reads selected image width/height after binding (0x00412117..0x00412274 and 0x004123cd..0x00412429), including edge bounds. No per-frame transforms or replacement pixels; individual resize failure retains original measured dimensions. Extend atomic loader-site preflight and regression to all five sites.
+- [x] Shared custom-screen constructor 0x004b9540 selects vertical origin -40/0/60/144 for retail 400/480/600/768 heights. Extended mode 7 previously retained 144 at every height. Derive the same 480-high centering formula from actual render height and change only the verified mode-7 immediate at 0x004b96cc; leave 800x600, 1024x768 and unmodified retail startup untouched. Main menus and briefing (0x00403a92) use this constructor/loader; common image, button and text positioning (0x004b9bf2, 0x004b9cbf, 0x004b9dfa, 0x004ba165) reads the shared offset, so this introduces no separate mouse coordinate transform. Regression covers original/extended modes, exact instruction neighbors and signature rejection.
+- Custom menus, briefing and hitboxes remain Partial: a shared vertical-origin correction is not full DPI scaling. Need ownership-aware image/state resizing, horizontal/aspect layout and measured text/hitbox checks for actual controls. HUD anchoring/CPU HUD remain Partial (additional gameplay widgets and CPU-painted paths). No game resources distributed.
+
+Updated P0 implementation status (validation separately deferred):
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional semantic objects; five TARGET marker sizes now use measured placement |
+| Widescreen backgrounds | Done | Validate original topstrip/iconback opt-in composition |
+| Weapon panel | Done | Validate seven-state group and fallback |
+| Health/shield | Done | Validate SHIELD original assets, scale, depletion/recharge and fallback |
+| Ammunition | Done | Validate count alignment and weapon states |
+| Timer | Done | Retail validation |
+| Reticle | Done | Retail validation |
+| Rear-view camera | Partial | Retail lifecycle and arbitrary rasterized Z sharing |
+| CPU HUD | Partial | Retail CPU-painted object coverage |
+| Bitmap text | Done | Validate atlas/GDI paths and fractional spacing |
+| Custom menus | Partial | Vertical origin corrected; DPI/image states/horizontal layout outstanding |
+| Mission briefing | Partial | Vertical origin corrected; background and text geometry outstanding |
+| Hitboxes | Partial | Shared origin corrected; complete custom-control geometry verification |
+| Signal Lost | Pending | Identify effect-specific failure |
+| Transparency | Partial | Filtered alpha+key and effect-specific behavior |
+| Depth and occlusion | Partial | Arbitrary rasterized Z sync outstanding |
+
+7 Done, 8 Partial, 1 Pending. Compilation, regression execution and gameplay deferred; no CI.
+Fish: `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu custom_screen_origin_matches_extended_render_height -- --test-threads=1`; `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu ui_image_loader_checks_all_reticle_sites_before_patching -- --test-threads=1`; compare main menu, briefing and target markers at 1024x768, 1920x1080 with 100/150/200% DPI using original installed game.

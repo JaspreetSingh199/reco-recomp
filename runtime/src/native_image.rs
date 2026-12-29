@@ -477,6 +477,7 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
             _=>return Err("unsupported render resolution".into()),
         };
         d.memory.install_render_resolution(width,height)?;
+        d.memory.install_custom_screen_origin(width,height)?;
         hud_height=height;
         if let Some(requested) = ui_requested {
             let effective = ui_scale_percent(width, height, requested)?;
