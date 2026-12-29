@@ -463,6 +463,265 @@ recoil_font_atlas_free:
 recoil_font_atlas_end:
     .popsection
 "#);
+    // Scale a measured UI group as a transaction. All original images are
+    // supplied by the guest; keep the group's offsets and pixels unchanged if
+    // any header, alias, dimension or allocation fails validation.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_ui_group,"ax",@progbits
+    .global recoil_ui_group_start
+    .global recoil_ui_group_end
+recoil_ui_group_start:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    sub esp, 272
+    mov [ebp-16], ecx
+    .byte 0xb8
+    .global recoil_ui_group_count
+recoil_ui_group_count:
+    .long 3
+    mov [ebp-20], eax
+    .byte 0xb8
+    .global recoil_ui_group_scale
+recoil_ui_group_scale:
+    .long 100
+    mov [ebp-24], eax
+    .byte 0xb8
+    .global recoil_ui_group_anchor
+recoil_ui_group_anchor:
+    .long 0xd8
+    mov [ebp-28], eax
+    xor ebx, ebx
+    // Bound signed anchor offsets before multiplying; round symmetrically.
+    mov edi, [ebp-16]
+    add edi, eax
+    mov eax, [edi]
+    cmp eax, -4096
+    jl .Lgroup_fail
+    cmp eax, 4096
+    jg .Lgroup_fail
+    imul eax, [ebp-24]
+    test eax, eax
+    js .Lgroup_xneg
+    add eax, 50
+    jmp .Lgroup_xdiv
+.Lgroup_xneg:
+    sub eax, 50
+.Lgroup_xdiv:
+    cdq
+    mov ecx, 100
+    idiv ecx
+    mov [ebp-272], eax
+    mov eax, [edi+4]
+    cmp eax, -4096
+    jl .Lgroup_fail
+    cmp eax, 4096
+    jg .Lgroup_fail
+    imul eax, [ebp-24]
+    test eax, eax
+    js .Lgroup_yneg
+    add eax, 50
+    jmp .Lgroup_ydiv
+.Lgroup_yneg:
+    sub eax, 50
+.Lgroup_ydiv:
+    cdq
+    idiv ecx
+    mov [ebp-276], eax
+.Lgroup_prepare:
+    lea esi, [ebp-256]
+    mov eax, ebx
+    shl eax, 5
+    add esi, eax
+    mov edi, [ebp-16]
+    lea edi, [edi+ebx*4+0xbc]
+    cmp ebx, 5
+    jb .Lgroup_field
+    add edi, 8
+.Lgroup_field:
+    mov edi, [edi]
+    test edi, edi
+    jz .Lgroup_fail
+    mov [esi], edi
+    test byte ptr [edi+9], 0x20
+    jz .Lgroup_fail
+    test byte ptr [edi+9], 2
+    jnz .Lgroup_fail
+    cmp dword ptr [edi+20], 0
+    jne .Lgroup_fail
+    cmp dword ptr [edi+48], 0
+    jne .Lgroup_fail
+    mov edx, [edi+16]
+    test edx, edx
+    jz .Lgroup_fail
+    mov [esi+4], edx
+    // Reject shared headers/backing allocations. The owner will free each.
+    lea ecx, [ebp-256]
+.Lgroup_alias:
+    cmp ecx, esi
+    je .Lgroup_dims
+    cmp [ecx], edi
+    je .Lgroup_fail
+    cmp [ecx+4], edx
+    je .Lgroup_fail
+    add ecx, 32
+    jmp .Lgroup_alias
+.Lgroup_dims:
+    movzx eax, word ptr [edi+4]
+    test eax, eax
+    jz .Lgroup_fail
+    cmp eax, 4096
+    ja .Lgroup_fail
+    cmp [edi+52], eax
+    jne .Lgroup_fail
+    mov [esi+12], eax
+    movzx ecx, word ptr [edi+6]
+    test ecx, ecx
+    jz .Lgroup_fail
+    cmp ecx, 4096
+    ja .Lgroup_fail
+    mov [esi+16], ecx
+    imul eax, ecx
+    cmp [edi], eax
+    jne .Lgroup_fail
+    mov eax, 1
+    cmp word ptr [edi+14], 0
+    jne .Lgroup_bpp
+    movzx eax, byte ptr [edi+9]
+    and eax, 1
+    inc eax
+.Lgroup_bpp:
+    mov [esi+28], eax
+    mov eax, [esi+12]
+    imul eax, [ebp-24]
+    add eax, 50
+    xor edx, edx
+    mov ecx, 100
+    div ecx
+    cmp eax, 4096
+    ja .Lgroup_fail
+    mov [esi+20], eax
+    mov eax, [esi+16]
+    imul eax, [ebp-24]
+    add eax, 50
+    xor edx, edx
+    div ecx
+    cmp eax, 4096
+    ja .Lgroup_fail
+    mov [esi+24], eax
+    imul eax, [esi+20]
+    imul eax, [esi+28]
+    push eax
+    .byte 0xff,0x15
+    .global recoil_ui_group_malloc
+recoil_ui_group_malloc:
+    .long 0x004cc5dc
+    add esp, 4
+    test eax, eax
+    jz .Lgroup_fail
+    cmp eax, [esi+4]
+    je .Lgroup_fail
+    mov [esi+8], eax
+    mov edi, eax
+    mov dword ptr [ebp-260], 0
+.Lgroup_row:
+    mov eax, [ebp-260]
+    imul eax, [esi+16]
+    xor edx, edx
+    div dword ptr [esi+24]
+    imul eax, [esi+12]
+    imul eax, [esi+28]
+    add eax, [esi+4]
+    mov [ebp-268], eax
+    mov dword ptr [ebp-264], 0
+.Lgroup_col:
+    mov eax, [ebp-264]
+    imul eax, [esi+12]
+    xor edx, edx
+    div dword ptr [esi+20]
+    imul eax, [esi+28]
+    add eax, [ebp-268]
+    mov dl, [eax]
+    mov [edi], dl
+    inc edi
+    cmp dword ptr [esi+28], 1
+    je .Lgroup_next
+    mov dl, [eax+1]
+    mov [edi], dl
+    inc edi
+.Lgroup_next:
+    inc dword ptr [ebp-264]
+    mov eax, [ebp-264]
+    cmp eax, [esi+20]
+    jb .Lgroup_col
+    inc dword ptr [ebp-260]
+    mov eax, [ebp-260]
+    cmp eax, [esi+24]
+    jb .Lgroup_row
+    inc ebx
+    cmp ebx, [ebp-20]
+    jb .Lgroup_prepare
+
+    // All allocations succeeded. Publish all headers and anchor offsets
+    // before releasing any old pixel storage.
+    lea esi, [ebp-256]
+    mov ecx, ebx
+.Lgroup_publish:
+    mov edi, [esi]
+    mov eax, [esi+20]
+    mov [edi+4], ax
+    mov [edi+52], eax
+    mov edx, [esi+24]
+    mov [edi+6], dx
+    imul eax, edx
+    mov [edi], eax
+    mov eax, [esi+8]
+    mov [edi+16], eax
+    add esi, 32
+    dec ecx
+    jnz .Lgroup_publish
+    mov edi, [ebp-16]
+    add edi, [ebp-28]
+    mov eax, [ebp-272]
+    mov [edi], eax
+    mov eax, [ebp-276]
+    mov [edi+4], eax
+    mov edi, 4
+    jmp .Lgroup_release
+.Lgroup_fail:
+    mov edi, 8
+.Lgroup_release:
+    test ebx, ebx
+    jz .Lgroup_tail
+    dec ebx
+    mov eax, ebx
+    shl eax, 5
+    lea esi, [ebp-256]
+    add esi, eax
+    push dword ptr [esi+edi]
+    .byte 0xff,0x15
+    .global recoil_ui_group_free
+recoil_ui_group_free:
+    .long 0x004cc5b4
+    add esp, 4
+    jmp .Lgroup_release
+.Lgroup_tail:
+    mov ecx, [ebp-16]
+    add esp, 272
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    .byte 0x68
+    .global recoil_ui_group_layout
+recoil_ui_group_layout:
+    .long 0
+    ret
+recoil_ui_group_end:
+    .popsection
+"#);
     impl LiveMemory {
         // Resize a live allocation without changing its address, within reserved pages.
         pub(crate) fn register_provider_pointer(&mut self, provider:u32, address:u32)->Result<(),String>{
@@ -601,6 +860,77 @@ recoil_font_atlas_end:
                 unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
             }
             for page in pages {
+                if unsafe{mprotect(page as *mut c_void,4096,5)}!=0{std::process::abort();}
+            }
+            Ok(())
+        }
+
+        fn ui_group_code(scale:u32,count:u32,anchor:u32,layout:u32,allocators:Option<[u32;2]>)->Result<Vec<u8>,String>{
+            unsafe extern "C" {
+                static recoil_ui_group_start:u8; static recoil_ui_group_end:u8;
+                static recoil_ui_group_count:u8; static recoil_ui_group_scale:u8;
+                static recoil_ui_group_anchor:u8; static recoil_ui_group_layout:u8;
+                static recoil_ui_group_malloc:u8; static recoil_ui_group_free:u8;
+            }
+            if !(101..=300).contains(&scale) || !matches!((count,anchor),(3,0xd8)|(7,0x388)) || layout==0 {
+                return Err("unsupported UI group configuration".into());
+            }
+            let start=core::ptr::addr_of!(recoil_ui_group_start) as usize;
+            let end=core::ptr::addr_of!(recoil_ui_group_end) as usize;
+            let len=end.checked_sub(start).ok_or("UI group bounds")?;
+            if len==0 || len>4096{return Err("UI group size".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            let mut patch=|symbol:*const u8,value:u32| ->Result<(),String>{
+                let off=(symbol as usize).checked_sub(start).ok_or("UI group operand")?;
+                code.get_mut(off..off.checked_add(4).ok_or("UI group operand overflow")?)
+                    .ok_or("UI group operand bounds")?.copy_from_slice(&value.to_le_bytes());
+                Ok(())
+            };
+            patch(core::ptr::addr_of!(recoil_ui_group_count),count)?;
+            patch(core::ptr::addr_of!(recoil_ui_group_scale),scale)?;
+            patch(core::ptr::addr_of!(recoil_ui_group_anchor),anchor)?;
+            patch(core::ptr::addr_of!(recoil_ui_group_layout),layout)?;
+            if let Some([malloc,free])=allocators {
+                patch(core::ptr::addr_of!(recoil_ui_group_malloc),malloc)?;
+                patch(core::ptr::addr_of!(recoil_ui_group_free),free)?;
+            }
+            Ok(code)
+        }
+
+        pub(crate) fn install_ui_group_scale(&mut self,scale:u32)->Result<(),String>{
+            if scale==100{return Ok(());}
+            // Initializers have already loaded all owned states and offsets.
+            // The original layout routines consume those dimensions and
+            // position the objects before any rendering or hit testing.
+            let sites=[(0x0040f0c4u32,[0xe8,0x67,0,0,0],3,0xd8,0x0040f130),
+                       (0x00413f4du32,[0xe8,0x1e,0x01,0,0],7,0x388,0x00414070)];
+            for (site,expected,_,_,_) in sites {
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("UI group image missing")?;
+                let off=(site-base) as usize;
+                if off+5>*len || off%4096>4091 || pages[off/4096]!=5 ||
+                    unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
+                    return Err(format!("UI group call signature mismatch at {site:#x}"));
+                }
+            }
+            let mut thunks=Vec::with_capacity(sites.len());
+            for (_,_,count,anchor,layout) in sites {
+                thunks.push(self.map_thunks(&Self::ui_group_code(scale,count,anchor,layout,None)?)?);
+            }
+            let pages=[0x0040f000u32,0x00413000u32];
+            for (i,page) in pages.into_iter().enumerate(){
+                if unsafe{mprotect(page as *mut c_void,4096,3)}!=0{
+                    for prior in &pages[..i]{
+                        if unsafe{mprotect(*prior as *mut c_void,4096,5)}!=0{std::process::abort();}
+                    }
+                    return Err("UI group code protection failed".into());
+                }
+            }
+            for ((site,_,_,_,_),thunk) in sites.into_iter().zip(thunks) {
+                let mut patch=[0xe8,0,0,0,0];
+                patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            }
+            for page in pages{
                 if unsafe{mprotect(page as *mut c_void,4096,5)}!=0{std::process::abort();}
             }
             Ok(())
@@ -976,6 +1306,62 @@ recoil_font_atlas_end:
         let thunk=target(0x0046f0ab);
         assert_ne!(thunk,0x0046d900);
         for (off,_) in sites {assert_eq!(target(0x00410000+off as u32),thunk);}
+    }
+
+    #[test]
+    fn ui_group_transaction_keeps_pixels_and_anchor_atomic(){
+        use std::cell::{Cell,RefCell};
+        thread_local!{
+            static BUFFERS:RefCell<Vec<u32>>=const{RefCell::new(Vec::new())};
+            static FREED:RefCell<Vec<u32>>=const{RefCell::new(Vec::new())};
+            static CALLS:Cell<u32>=const{Cell::new(0)};
+        }
+        extern "C" fn alloc(_:u32)->u32{BUFFERS.with(|b|b.borrow_mut().pop().unwrap_or(0))}
+        extern "C" fn release(p:u32){FREED.with(|b|b.borrow_mut().push(p));}
+        extern "fastcall" fn layout(_:u32)->u32{CALLS.with(|v|v.set(v.get()+1));123}
+        let mut memory=LiveMemory::default();
+        let malloc=alloc as *const () as u32;
+        let free=release as *const () as u32;
+        let code=LiveMemory::ui_group_code(200,3,0xd8,layout as *const () as u32,
+            Some([&malloc as *const u32 as u32,&free as *const u32 as u32])).unwrap();
+        let entry=memory.map_thunks(&code).unwrap();
+        let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(entry)};
+        let mut object=[0u32;64];
+        let old=[[1u8,2],[3,4],[5,6]];
+        let mut headers=[[0u8;56];3];
+        let mut new=[[0u8;8];3];
+        for i in 0..3 {
+            let h=&mut headers[i];
+            h[0..4].copy_from_slice(&2u32.to_le_bytes());
+            h[4..6].copy_from_slice(&2u16.to_le_bytes());
+            h[6..8].copy_from_slice(&1u16.to_le_bytes());
+            h[9]=0x20;
+            h[16..20].copy_from_slice(&(old[i].as_ptr() as u32).to_le_bytes());
+            h[52..56].copy_from_slice(&2u32.to_le_bytes());
+            object[0xbc/4+i]=h.as_mut_ptr() as u32;
+        }
+        object[0xd8/4]=(-2i32) as u32;
+        object[0xdc/4]=(-1i32) as u32;
+        let original=headers;
+        let original_object=object;
+        let first=new[0].as_mut_ptr() as u32;
+        BUFFERS.with(|b|*b.borrow_mut()=vec![first]);
+        assert_eq!(run(object.as_mut_ptr() as u32),123);
+        assert_eq!(headers,original);
+        assert_eq!(object,original_object);
+        FREED.with(|b|assert_eq!(&*b.borrow(),&[first]));
+        FREED.with(|b|b.borrow_mut().clear());
+        BUFFERS.with(|b|*b.borrow_mut()=new.iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
+        assert_eq!(run(object.as_mut_ptr() as u32),123);
+        assert_eq!(object[0xd8/4] as i32,-4);
+        assert_eq!(object[0xdc/4] as i32,-2);
+        for i in 0..3 {
+            assert_eq!(&headers[i][4..6],&4u16.to_le_bytes());
+            assert_eq!(&headers[i][6..8],&2u16.to_le_bytes());
+            assert_eq!(new[i],[old[i][0],old[i][0],old[i][1],old[i][1],old[i][0],old[i][0],old[i][1],old[i][1]]);
+        }
+        FREED.with(|b|assert_eq!(&*b.borrow(),&[old[2].as_ptr() as u32,old[1].as_ptr() as u32,old[0].as_ptr() as u32]));
+        CALLS.with(|v|assert_eq!(v.get(),2));
     }
 
     #[test]
