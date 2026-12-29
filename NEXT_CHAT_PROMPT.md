@@ -4431,3 +4431,29 @@ Updated P0 implementation status (validation separately deferred):
 
 7 Done, 8 Partial, 1 Pending. Compilation, regression execution and gameplay deferred; no CI.
 Fish: `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test ordinary_single_viewport_imports_existing_nonuniform_guest_depth -- --test-threads=1`.
+
+### P0 batch 53 — preserve provably cleared Z outside later viewport writes
+- [x] Extend exact depth-clear writeback to retain parts of earlier clear rectangles outside later depth-writing clips. Reverse ordered traversal tracks a conservative bounding union of later write clips and subtracts it into at most four disjoint strips per clear. A full-viewport write still terminates the scan immediately; no per-pixel raster prediction, new GPU copy or depth readback. Overlapping unknown rasterized depths remain untouched, including target padding. This is useful for disjoint gameplay/rear-view viewport sequences but is not a substitute for actual rasterized depth export.
+- [x] Source regression checks a full reset followed by a central depth-writing viewport, all four surviving strips, untouched unknown Z and padding, disjoint and fully covered clips. Existing suffix/initial/deferred clear regressions remain. Not compiled/executed.
+
+P0 status unchanged (validation deferred): 7 Done, 8 Partial, 1 Pending.
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional semantic objects |
+| Widescreen backgrounds | Done | Validate original topstrip/iconback opt-in composition |
+| Weapon panel | Done | Validate seven-state group and fallback |
+| Health/shield | Done | Validate SHIELD original assets, scale, depletion/recharge and fallback |
+| Ammunition | Done | Validate count alignment and weapon states |
+| Timer | Done | Retail validation |
+| Reticle | Done | Retail validation |
+| Rear-view camera | Partial | Retail lifecycle and arbitrary rasterized Z sharing |
+| CPU HUD | Partial | Retail CPU-painted object coverage |
+| Bitmap text | Done | Validate atlas/GDI paths and fractional spacing |
+| Custom menus | Partial | DPI/image states/horizontal layout outstanding |
+| Mission briefing | Partial | Background and text geometry outstanding |
+| Hitboxes | Partial | Complete custom-control geometry verification |
+| Signal Lost | Pending | Identify effect-specific failure |
+| Transparency | Partial | Other alpha+key formats/effect-specific verification |
+| Depth and occlusion | Partial | Known reset regions and guest-Z import integrated; arbitrary rasterized Z export outstanding |
+
+Fish: `cargo test --manifest-path runtime/Cargo.toml depth_clear_writeback_`. No compilation, CI, gameplay, P1/P2 or retail asset changes.

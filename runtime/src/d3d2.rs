@@ -632,9 +632,10 @@ fn attached_guest_depth_snapshot(io:&dyn GuestIo,crt:&CrtState,target:&DdrawSurf
     Ok(GuestDepthState::Uniform(f32::from(u16::from_le_bytes(word))/65535.0))
 }
 
-// GLES2 cannot portably read back arbitrary Z values. However explicit
-// clears after the last possible depth write have an exactly known result.
-// Publish only those rectangles, never approximate unknown rasterized Z.
+// GLES2 cannot portably read back arbitrary Z values. However portions of
+// explicit clears not touched by any later depth-writing clip have an
+// exactly known result. Publish only those portions, never approximate
+// unknown rasterized Z.
 struct DepthClearWriteback<'a> {
     surface:&'a DdrawSurface,
     size:usize,
@@ -656,22 +657,53 @@ impl DepthClearWriteback<'_> {
         })
     }
 }
+// Inputs have already been validated against the target. Subtract the
+// conservative later-write bounds as up to four non-overlapping strips.
+fn append_known_depth_clear(out:&mut Vec<TransferRect>,rect:TransferRect,writes:Option<TransferRect>){
+    let Some(w)=writes else{out.push(rect);return;};
+    let (right,bottom)=(rect.x+rect.width,rect.y+rect.height);
+    let (l,t,r,b)=(rect.x.max(w.x),rect.y.max(w.y),right.min(w.x+w.width),bottom.min(w.y+w.height));
+    if l>=r || t>=b{out.push(rect);return;}
+    if rect.y<t {out.push(TransferRect{x:rect.x,y:rect.y,width:rect.width,height:t-rect.y});}
+    if b<bottom {out.push(TransferRect{x:rect.x,y:b,width:rect.width,height:bottom-b});}
+    if rect.x<l {out.push(TransferRect{x:rect.x,y:t,width:l-rect.x,height:b-t});}
+    if r<right {out.push(TransferRect{x:r,y:t,width:right-r,height:b-t});}
+}
 fn depth_clear_writeback_plan<'a>(io:&dyn GuestIo,crt:&'a CrtState,target:&DdrawSurface,
     scene:&[SceneDraw],fallback:TransferRect,initial_flags:u32,initial_rect:Option<TransferRect>)
     ->Result<Option<DepthClearWriteback<'a>>,String> {
     let mut rects=Vec::new();
+    // The union bounding box of later depth-writing clips may conservatively
+    // hide more pixels than rasterization, but cannot expose an unknown Z.
+    // A normal full-viewport draw still terminates this scan immediately.
+    let mut writes:Option<TransferRect>=None;
     let mut reached_start=true;
+    fallback.validate(target.width,target.height)?;
     for entry in scene.iter().rev() {
         if let Some((flags,_))=entry.clear {
-            if flags&2!=0 {rects.push(entry.clip.unwrap_or(fallback));}
+            if flags&2!=0 {
+                let rect=entry.clip.unwrap_or(fallback);
+                rect.validate(target.width,target.height)?;
+                append_known_depth_clear(&mut rects,rect,writes);
+            }
         } else if entry.state.depth!=0 && entry.state.depth_write!=0 {
-            // Conservatively stop even if geometry was actually rejected.
-            reached_start=false;
-            break;
+            let clip=entry.clip.unwrap_or(fallback);
+            clip.validate(target.width,target.height)?;
+            writes=Some(writes.map_or(clip,|r|{
+                let x=r.x.min(clip.x);let y=r.y.min(clip.y);
+                TransferRect{x,y,width:(r.x+r.width).max(clip.x+clip.width)-x,
+                    height:(r.y+r.height).max(clip.y+clip.height)-y}
+            }));
+            if writes.is_some_and(|r|clear_rect_contains(r,fallback)){
+                reached_start=false;
+                break;
+            }
         }
     }
     if reached_start && initial_flags&2!=0 {
-        rects.push(initial_rect.unwrap_or(fallback));
+        let rect=initial_rect.unwrap_or(fallback);
+        rect.validate(target.width,target.height)?;
+        append_known_depth_clear(&mut rects,rect,writes);
     }
     if rects.is_empty() {return Ok(None);}
     let Some((surface,size))=matching_guest_depth(crt,target)? else {return Ok(None);};
@@ -2974,6 +3006,39 @@ mod tests {
         crt.ddraw.surfaces.get_mut(&2).unwrap().locked=true;
         assert!(depth_clear_writeback_plan(&io,&crt,&crt.ddraw.surfaces[&1],&scene,full,0,None).is_err());
         assert_eq!(io.read_bytes(0x2000,expected.len()).unwrap(),expected);
+    }
+
+    #[test]
+    fn depth_clear_writeback_preserves_known_regions_around_later_depth_draw(){
+        let mut io=Memory(RefCell::new(vec![0;0x5000]));
+        let (width,height,pitch)=(8u32,4u32,20u32);
+        let mut crt=CrtState::default();
+        let mut target=test_rgb565_surface(width,height,16,0x100);
+        target.attached=vec![2];
+        crt.ddraw.surfaces.insert(1,target);
+        crt.ddraw.surfaces.insert(2,test_depth_surface(width,height,pitch,0x2000));
+        let original=vec![0x44;pitch as usize*height as usize];
+        io.write_bytes(0x2000,&original).unwrap();
+        let full=TransferRect{x:0,y:0,width,height};
+        let center=TransferRect{x:2,y:1,width:4,height:2};
+        let draw=SceneDraw{draw:TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None},
+            state:RenderState::opaque(true),texture:None,clip:Some(center),clear:None};
+        let plan=depth_clear_writeback_plan(&io,&crt,&crt.ddraw.surfaces[&1],&[draw],full,2,Some(full)).unwrap().unwrap();
+        assert_eq!(plan.rects.len(),4);
+        plan.commit(&mut io).unwrap();
+        for y in 0..height{for x in 0..pitch{
+            let expected=if x>=width*2 || ((1..3).contains(&y)&&(4..12).contains(&x)){0x44}else{0xff};
+            assert_eq!(io.read_bytes(0x2000+y*pitch+x,1).unwrap(),[expected],"byte {x},{y}");
+        }}
+        // A disjoint viewport draw cannot invalidate a known clear, while
+        // a full-cover write never publishes stale depth.
+        let mut out=Vec::new();
+        let left=TransferRect{x:0,y:0,width:2,height};
+        append_known_depth_clear(&mut out,left,Some(center));
+        assert_eq!(out,[left]);
+        out.clear();
+        append_known_depth_clear(&mut out,left,Some(full));
+        assert!(out.is_empty());
     }
 
     #[cfg(feature = "d3d2-gpu-test")]
