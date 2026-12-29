@@ -25,6 +25,8 @@ const PRIMARY:u32=1;
 const CTRL_FREQ:u32=0x20;
 const CTRL_PAN:u32=0x40;
 const CTRL_VOLUME:u32=0x80;
+const STICKY_FOCUS:u32=0x4000;
+const GLOBAL_FOCUS:u32=0x8000;
 const RATE:u32=48000;
 const CHUNK:usize=512;
 const UNKNOWN:[u8;16]=[0,0,0,0,0,0,0,0,0xc0,0,0,0,0,0,0,0x46];
@@ -71,6 +73,7 @@ pub struct AudioState{
     devices:BTreeMap<u32,Device>,
     buffers:BTreeMap<u32,Buffer>,
     data:BTreeMap<u32,Data>,
+    window_unfocused:bool,
     #[cfg(feature="interactive")]
     host:u32,
     #[cfg(feature="interactive")]
@@ -310,13 +313,18 @@ impl AudioState{
     fn mix_with_gain(&mut self,frames:usize,host_gain:f32)->Vec<i16>{
         let mut mix=vec![0.0f32;frames*2];
         let data=&self.data;
+        let unfocused=self.window_unfocused;
         let master:BTreeMap<_,_>=self.buffers.values().filter(|b|b.flags&PRIMARY!=0).map(|b|(b.owner,b.volume)).collect();
         for b in self.buffers.values_mut(){
             if !b.playing||b.storage==0{continue;}
             let bytes=&data[&b.storage].bytes;
             let align=b.format.align();let count=bytes.len()/align;
             let gain=|db:i32|if db<=-10000{0.0}else{10.0f32.powf(db as f32/2000.0)};
-            let volume=gain(b.volume)*gain(master.get(&b.owner).copied().unwrap_or(0));
+            // SDL only exposes our window focus, not the focused application's
+            // DirectSound/exclusive mode. Preserve sticky/global buffers and
+            // mute normal ones without changing their playback progression.
+            let audible=!unfocused || b.flags&(STICKY_FOCUS|GLOBAL_FOCUS)!=0;
+            let volume=if audible {gain(b.volume)*gain(master.get(&b.owner).copied().unwrap_or(0))}else{0.0};
             let left=volume*gain(-b.pan.max(0));
             let right=volume*gain(b.pan.min(0));
             let step=f64::from(b.frequency)/f64::from(RATE);
@@ -344,6 +352,7 @@ impl AudioState{
         // Reducing a clipped i16 bus cannot undo the lost dynamic range.
         mix.into_iter().map(|v|(v*host_gain).clamp(-32768.0,32767.0) as i16).collect()
     }
+    pub(crate) fn set_window_focus(&mut self,focused:bool){self.window_unfocused=!focused;}
     #[cfg(feature="interactive")]
     pub(crate) fn set_host_volume(&mut self,percent:u32){self.host_gain=Some(percent.min(100) as f32/100.0);}
     #[cfg(feature="interactive")]
@@ -493,6 +502,31 @@ mod tests{
         assert_eq!(a.buffer(&mut m,19,&[duplicate,ptr,0,0,0]).unwrap(),OK);
         assert!(a.buffers[&duplicate].lock.is_none());
         assert_eq!(a.data[&storage].bytes,[0x55,0x66,0,0,0,0,0,0,0x11,0x22,0,0]);
+    }
+
+    #[test]
+    fn directsound_focus_mutes_normal_buffers_without_resetting_cursors(){
+        let mut a=AudioState::default();
+        let format=Format{channels:1,rate:48000,bits:16};
+        let samples=[1000i16,2000,3000,4000];
+        for (storage,flags) in [(1,0),(2,GLOBAL_FOCUS),(3,STICKY_FOCUS)] {
+            a.data.insert(storage,Data{bytes:samples.into_iter().flat_map(i16::to_le_bytes).collect(),refs:1});
+            a.buffers.insert(storage+10,Buffer{refs:1,owner:0,flags,format,storage,frequency:48000,
+                volume:0,pan:0,cursor:0.0,playing:true,looping:true,lock:None});
+        }
+        assert_eq!(a.mix(1),vec![3000,3000]);
+        a.set_window_focus(false);
+        assert_eq!(a.mix(1),vec![4000,4000]); // both background-capable sounds
+        assert_eq!(a.buffers[&11].cursor,2.0);
+        assert!(a.buffers[&11].playing);
+        a.set_window_focus(true);
+        assert_eq!(a.mix(1),vec![9000,9000]); // normal resumes at current sample
+        a.buffers.get_mut(&11).unwrap().looping=false;
+        a.set_window_focus(false);
+        assert_eq!(a.mix(1),vec![8000,8000]);
+        assert!(!a.buffers[&11].playing); // muted one-shot expires normally
+        a.set_window_focus(true);
+        assert_eq!(a.mix(1),vec![2000,2000]); // no stale one-shot on refocus
     }
 
     #[test]

@@ -397,7 +397,6 @@ impl Window {
     }
 
     pub fn pump(&mut self, crt: &mut CrtState) -> Result<bool, String> {
-        crt.audio.pump();
         if self.new_game.is_some_and(|(_, deadline)| Instant::now() >= deadline) || self.load_game.is_some_and(|(_, deadline)| Instant::now() >= deadline) {
             self.finish_new_game("timeout waiting for verified manager state; original menus restored");
         }
@@ -446,7 +445,13 @@ impl Window {
             let kind = unsafe { recoil_window_poll(event.as_mut_ptr()) };
             let time = crt.time_origin.elapsed().as_millis() as u32;
             match kind {
-                0 => return Ok(true),
+                0 => {
+                    // Apply the latest SDL focus event before mixing a new
+                    // queue chunk. Already queued samples remain untouched.
+                    crt.audio.set_window_focus(self.focused);
+                    crt.audio.pump();
+                    return Ok(true);
+                }
                 1 => return Ok(false),
                 2 => {
                     self.focused = false;
