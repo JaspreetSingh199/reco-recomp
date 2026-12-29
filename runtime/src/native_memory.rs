@@ -494,6 +494,15 @@ recoil_ui_group_anchor:
     .long 0xd8
     mov [ebp-28], eax
     xor ebx, ebx
+    // The retail layout adds screen-size deltas to 640x480 coordinates.
+    // Scale displacement from the original anchor, not its absolute position.
+    mov dword ptr [ebp-280], 320
+    mov dword ptr [ebp-284], 0
+    cmp dword ptr [ebp-20], 3
+    jne .Lgroup_anchor_ready
+    mov dword ptr [ebp-280], 640
+    mov dword ptr [ebp-284], 480
+.Lgroup_anchor_ready:
     // Bound signed anchor offsets before multiplying; round symmetrically.
     mov edi, [ebp-16]
     add edi, eax
@@ -502,6 +511,7 @@ recoil_ui_group_anchor:
     jl .Lgroup_fail
     cmp eax, 4096
     jg .Lgroup_fail
+    sub eax, [ebp-280]
     imul eax, [ebp-24]
     test eax, eax
     js .Lgroup_xneg
@@ -513,12 +523,14 @@ recoil_ui_group_anchor:
     cdq
     mov ecx, 100
     idiv ecx
+    add eax, [ebp-280]
     mov [ebp-272], eax
     mov eax, [edi+4]
     cmp eax, -4096
     jl .Lgroup_fail
     cmp eax, 4096
     jg .Lgroup_fail
+    sub eax, [ebp-284]
     imul eax, [ebp-24]
     test eax, eax
     js .Lgroup_yneg
@@ -529,6 +541,7 @@ recoil_ui_group_anchor:
 .Lgroup_ydiv:
     cdq
     idiv ecx
+    add eax, [ebp-284]
     mov [ebp-276], eax
 .Lgroup_prepare:
     lea esi, [ebp-256]
@@ -1340,8 +1353,8 @@ recoil_ui_group_end:
             h[52..56].copy_from_slice(&2u32.to_le_bytes());
             object[0xbc/4+i]=h.as_mut_ptr() as u32;
         }
-        object[0xd8/4]=(-2i32) as u32;
-        object[0xdc/4]=(-1i32) as u32;
+        object[0xd8/4]=638;
+        object[0xdc/4]=479;
         let original=headers;
         let original_object=object;
         let first=new[0].as_mut_ptr() as u32;
@@ -1353,8 +1366,8 @@ recoil_ui_group_end:
         FREED.with(|b|b.borrow_mut().clear());
         BUFFERS.with(|b|*b.borrow_mut()=new.iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
         assert_eq!(run(object.as_mut_ptr() as u32),123);
-        assert_eq!(object[0xd8/4] as i32,-4);
-        assert_eq!(object[0xdc/4] as i32,-2);
+        assert_eq!(object[0xd8/4],636);
+        assert_eq!(object[0xdc/4],478);
         for i in 0..3 {
             assert_eq!(&headers[i][4..6],&4u16.to_le_bytes());
             assert_eq!(&headers[i][6..8],&2u16.to_le_bytes());
