@@ -4260,3 +4260,31 @@ Updated P0 implementation status (validation separately deferred):
 
 3 Done, 12 Partial, 1 Pending. Source changes only; compilation, regression execution and gameplay remain deferred.
 Fish: `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu hud_native_thunk_executes_indexed_copy_and_oom`; `env RECOIL_HUD_WIDEN=1 RECOIL_UI_SCALE=200 RECOIL_UI_TRACE=1 fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60 --render-resolution 1920x1080 --resolution 1920x1080`.
+
+### P0 batch 47 — ammunition font follows committed weapon-panel layout
+- [x] Comparative verification in the supplied retail executable: weapon initialization calls its embedded text object's virtual font setter at 0x00413fb7 (return 0x00413fbd); the setter's CreateFontA returns at 0x004babf9. At that call, fourteen arguments precede the saved parent ESI and outer return. The weapon text object is at parent+0xe0, vtable 0x004d3a88; the existing verified layout setter publishes its text RECT with original height 12 or the rounded DPI height.
+- [x] The existing GDI provider now selects font DPI from that exact committed rectangle for this caller, preserving original font dimensions if the transactional seven-image panel group falls back or if geometry is invalid. Other font callers, indirect font copies, and 100% remain unchanged. Source regression invokes registered CreateFontA for original, resized, invalid and unrelated layouts; existing measurement/copy tests retained.
+- Weapon panel and ammunition: Done for the identified seven-state panel and its formatted count, including allocation rollback; render/gameplay validation still required. Unidentified CPU HUD and bitmap text paths remain separately Partial. No new retail code or data distributed.
+
+Updated P0 implementation status (validation separately deferred):
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional semantic objects |
+| Widescreen backgrounds | Done | Validate original topstrip/iconback opt-in composition |
+| Weapon panel | Done | Validate seven-state image group, DPI and OOM fallback |
+| Health/shield | Partial | Coordinated parent/text/gauge resize and dynamic fill |
+| Ammunition | Done | Validate formatted count and alignment for all weapon states |
+| Timer | Done | Retail validation |
+| Reticle | Done | Retail validation |
+| Rear-view camera | Partial | Retail lifecycle and arbitrary rasterized Z sharing |
+| CPU HUD | Partial | Retail CPU-painted object coverage |
+| Bitmap text | Partial | Remaining font/parser/layout coverage |
+| Custom menus | Partial | Retail custom container transforms |
+| Mission briefing | Partial | Retail briefing container transform |
+| Hitboxes | Partial | Custom retail hitboxes matching object geometry |
+| Signal Lost | Pending | Identify actual effect-specific failure |
+| Transparency | Partial | Filtered alpha+key and effect-specific behavior |
+| Depth and occlusion | Partial | Exact reset writeback integrated; arbitrary rasterized Z sync outstanding |
+
+5 Done, 10 Partial, 1 Pending. No compilation, regression execution, CI or gameplay performed.
+Fish: `cargo test --manifest-path runtime/Cargo.toml weapon_font_follows_committed_panel_geometry`; `cargo test --manifest-path runtime/Cargo.toml retail_text_font_scale_keeps_measurement_and_font_copy_consistent`; `env RECOIL_UI_SCALE=200 RECOIL_HUD_WIDEN=1 RECOIL_UI_TRACE=1 RECOIL_HUD_TRACE=1 fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60 --render-resolution 1920x1080 --resolution 1920x1080`.

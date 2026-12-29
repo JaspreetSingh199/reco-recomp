@@ -5123,6 +5123,32 @@ fn gdi_delete_dc(crt: &mut CrtState, handle: u32) -> bool {
 // The verified retail text object creates a fresh LOGFONT at this return
 // site. Its two CreateFontIndirectA sites copy an existing LOGFONT via
 // GetObjectA, so multiplying those would scale the same font twice.
+// The weapon panel publishes a resized seven-image group and its text rectangle
+// transactionally. Its subsequent font creation must follow that same decision,
+// not the requested global DPI when allocation or layout publication failed.
+fn retail_text_effective_scale(io: &dyn GuestIo, frame: &GuestCallFrame, indirect: bool, requested: u32) -> u32 {
+    if indirect || frame.return_address != 0x004b_abf9 || !(101..=300).contains(&requested) {
+        return requested;
+    }
+    let read_at = |base: u32, offset: u32| base.checked_add(offset).and_then(|address| io.read_u32(address).ok());
+    // CreateFontA's fourteen stack arguments are followed by the saved ESI
+    // (the weapon parent) and the outer return from the text virtual method.
+    if read_at(frame.argument_base, 60) != Some(0x0041_3fbd) {
+        return requested;
+    }
+    let Some(parent) = read_at(frame.argument_base, 56).filter(|&p| p != 0) else { return 100; };
+    let Some(text) = parent.checked_add(0xe0) else { return 100; };
+    if read_at(text, 0) != Some(0x004d_3a88) {
+        return 100;
+    }
+    // The verified weapon layout sets the embedded text object's RECT height
+    // to 12 at retail scale and rounds that extent once at effective DPI.
+    let (Some(top), Some(bottom)) = (read_at(text, 0x24), read_at(text, 0x2c)) else { return 100; };
+    let height = (bottom as i32).checked_sub(top as i32);
+    let scaled = (12 * requested + 50) / 100;
+    if scaled != 12 && height == Some(scaled as i32) { requested } else { 100 }
+}
+
 fn retail_text_font_dimensions(caller:u32, indirect:bool, scale:u32, height:i32, width:i32)->(i32,i32) {
     if caller!=0x004b_abf9 || indirect || !(101..=300).contains(&scale) {
         return (height,width);
@@ -9114,9 +9140,10 @@ impl GuestCallRegistry {
                     weight = 400;
                 }
                 let original=(height,width);
-                (height,width)=retail_text_font_dimensions(frame.return_address,is_indirect,crt.retail_ui_scale,height,width);
-                if original!=(height,width) && gdi_font_trace() {
-                    eprintln!("UI_FONT_SCALE caller={:#x} scale={} original={original:?} effective=({height},{width})",frame.return_address,crt.retail_ui_scale);
+                let font_scale=retail_text_effective_scale(io,frame,is_indirect,crt.retail_ui_scale);
+                (height,width)=retail_text_font_dimensions(frame.return_address,is_indirect,font_scale,height,width);
+                if (original!=(height,width) || font_scale!=crt.retail_ui_scale) && gdi_font_trace() {
+                    eprintln!("UI_FONT_SCALE caller={:#x} scale={} original={original:?} effective=({height},{width})",frame.return_address,font_scale);
                 }
                 let handle = gdi_next_handle(crt);
                 if gdi_font_trace() {
@@ -22434,6 +22461,48 @@ mod injected_command_tests {
             assert!(retail_measured_sprite_origin(Some(origin)));
         }
         assert!(!retail_measured_sprite_origin(None));
+    }
+
+    #[test]
+    fn weapon_font_follows_committed_panel_geometry() {
+        let mut crt = CrtState::default();
+        crt.retail_ui_scale = 200;
+        let mut io = DdrawTestIo::new(0x2000);
+        let mut registry = GuestCallRegistry::new();
+        register_bootstrap_gdi32(&mut registry).unwrap();
+        let identity = ImportIdentity::new("GDI32.dll", ImportSymbol::Name("CreateFontA".into()));
+        let frame = GuestCallFrame {
+            return_address: 0x004b_abf9, ecx: 0, argument_base: 0x100,
+            arguments: vec![(-12i32) as u32, 6, 0, 0, 400, 0, 0, 0, 2, 0, 0, 0, 0, 0],
+        };
+        io.write_u32(0x138, 0x400).unwrap();
+        io.write_u32(0x13c, 0x0041_3fbd).unwrap();
+        io.write_u32(0x4e0, 0x004d_3a88).unwrap();
+        io.write_u32(0x504, 100).unwrap();
+        let create = |crt: &mut CrtState, io: &mut DdrawTestIo| {
+            let ProviderReturn::U32(handle) = registry.invoke_with_io(
+                &identity, registry.target_address(&identity).unwrap(), &frame, crt, io
+            ).unwrap() else { panic!("font handle"); };
+            let GdiObject::Font(font) = &crt.gdi_objects[&handle] else { panic!("font object"); };
+            (font.height, font.width)
+        };
+        // OOM/original layout: the count must still fit the original panel.
+        io.write_u32(0x50c, 112).unwrap();
+        assert_eq!(create(&mut crt, &mut io), (-12, 6));
+        // Successful atomic resize.
+        io.write_u32(0x50c, 124).unwrap();
+        assert_eq!(create(&mut crt, &mut io), (-24, 12));
+        // Invalid or partially published object does not opt into scaling.
+        io.write_u32(0x4e0, 0).unwrap();
+        assert_eq!(create(&mut crt, &mut io), (-12, 6));
+        io.write_u32(0x4e0, 0x004d_3a88).unwrap();
+        io.write_u32(0x50c, 116).unwrap();
+        assert_eq!(create(&mut crt, &mut io), (-12, 6));
+        // Other callers of the same general text-object constructor still scale.
+        io.write_u32(0x13c, 0x123456).unwrap();
+        assert_eq!(create(&mut crt, &mut io), (-24, 12));
+        crt.retail_ui_scale = 100;
+        assert_eq!(create(&mut crt, &mut io), (-12, 6));
     }
 
     #[test]
