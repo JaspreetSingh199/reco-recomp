@@ -332,12 +332,23 @@ impl AudioState{
                 if b.cursor>=count as f64{
                     if b.looping{b.cursor%=count as f64;}else{b.playing=false;b.cursor=0.0;break;}
                 }
-                let pos=b.cursor as usize*align;
-                let sample=|channel:usize| if b.format.bits==8{
-                    (f32::from(bytes[pos+channel])-128.0)*256.0
+                // Interpolate fractional source frames instead of repeating or
+                // dropping whole samples when the guest changes playback pitch.
+                // A loop wraps its interpolation endpoint; a one-shot holds
+                // the last sample for its fractional tail and then expires.
+                let index=b.cursor as usize;
+                let fraction=(b.cursor-index as f64) as f32;
+                let next=if index+1<count {index+1}else if b.looping{0}else{index};
+                let read=|index:usize,channel:usize| if b.format.bits==8{
+                    (f32::from(bytes[index*align+channel])-128.0)*256.0
                 }else{
-                    let at=pos+channel*2;
+                    let at=index*align+channel*2;
                     f32::from(i16::from_le_bytes([bytes[at],bytes[at+1]]))
+                };
+                let sample=|channel:usize| {
+                    let first=read(index,channel);
+                    if fraction==0.0 || next==index {first}
+                    else {first+(read(next,channel)-first)*fraction}
                 };
                 frame[0]+=sample(0)*left;
                 frame[1]+=sample(usize::from(b.format.channels-1))*right;
@@ -461,7 +472,7 @@ mod tests{
         assert_eq!(a.buffer(&mut m,16,&[duplicate,0]).unwrap(),OK);
         assert_eq!(a.buffer(&mut m,17,&[duplicate,24000]).unwrap(),OK);
         assert_eq!(a.buffer(&mut m,12,&[duplicate,0,0,0]).unwrap(),OK);
-        assert_eq!(a.mix(2),vec![2000,2000,2000,2000]);
+        assert_eq!(a.mix(2),vec![2000,2000,1000,1000]);
         a.mix(8);
         assert_eq!(a.buffer(&mut m,9,&[duplicate,76]).unwrap(),OK);
         assert_eq!(m.read_u32(76).unwrap(),0);
@@ -543,6 +554,22 @@ mod tests{
         assert_eq!(a.mix(2),vec![32767,32767,-32768,-32768]);
         assert_eq!(a.mix_with_gain(2,0.0),vec![0,0,0,0]);
     }
+    #[test]
+    fn directsound_fractional_rate_interpolates_stereo_and_loop_boundary(){
+        let mut a=AudioState::default();
+        let format=Format{channels:2,rate:24000,bits:8};
+        a.data.insert(1,Data{bytes:vec![128,160,192,96],refs:1});
+        a.buffers.insert(2,Buffer{refs:1,owner:0,flags:0,format,storage:1,
+            frequency:24000,volume:0,pan:0,cursor:0.0,playing:true,looping:true,lock:None});
+        assert_eq!(a.mix(4),vec![0,8192,8192,0,16384,-8192,8192,0]);
+        assert_eq!(a.buffers[&2].cursor,0.0);
+        let b=a.buffers.get_mut(&2).unwrap();
+        b.looping=false;
+        assert_eq!(a.mix(5),vec![0,8192,8192,0,16384,-8192,16384,-8192,0,0]);
+        assert!(!a.buffers[&2].playing);
+        assert_eq!(a.buffers[&2].cursor,0.0);
+    }
+
     #[test]
     fn directsound_pcm_8bit_stereo_and_format_validation(){
         let mut m=Mem::new();
