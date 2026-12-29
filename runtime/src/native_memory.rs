@@ -117,7 +117,7 @@ recoil_hud_resize_start:
     push ebx
     push esi
     push edi
-    sub esp, 36
+    sub esp, 60
     mov [ebp-16], ecx
     .byte 0xb8
     .global recoil_hud_loader_operand
@@ -215,8 +215,54 @@ recoil_hud_width_operand:
     inc eax
 .Lhud_bpp:
     mov [ebp-36], eax
-    imul eax, [ebp-28]
+    // Use the same effective DPI as measured HUD objects. The two outer
+    // quarters scale uniformly on both axes; only the center absorbs width.
+    .byte 0xb8
+    .global recoil_hud_scale_operand
+recoil_hud_scale_operand:
+    .long 100
+    mov [ebp-72], eax
     imul eax, [ebp-24]
+    add eax, 50
+    xor edx, edx
+    mov ecx, 100
+    div ecx
+    cmp eax, 4096
+    ja .Lhud_done
+    cmp eax, 0
+    je .Lhud_done
+    // Keep the previous 100% widening policy; the added DPI resize must
+    // fit the configured vertical dimension.
+    cmp dword ptr [ebp-72], 100
+    je .Lhud_height_ok
+    .byte 0x3d
+    .global recoil_hud_height_limit
+recoil_hud_height_limit:
+    .long 4096
+    ja .Lhud_done
+.Lhud_height_ok:
+    mov [ebp-44], eax
+    mov eax, [ebp-20]
+    shr eax, 2
+    mov [ebp-48], eax
+    imul eax, [ebp-72]
+    add eax, 50
+    xor edx, edx
+    div ecx
+    mov [ebp-52], eax
+    add eax, eax
+    mov edx, [ebp-28]
+    sub edx, eax
+    jbe .Lhud_done
+    mov [ebp-56], edx
+    mov eax, [ebp-48]
+    add eax, eax
+    mov edx, [ebp-20]
+    sub edx, eax
+    mov [ebp-68], edx
+    mov eax, [ebp-36]
+    imul eax, [ebp-28]
+    imul eax, [ebp-44]
     push eax
     .byte 0xff, 0x15
     .global recoil_hud_malloc_operand
@@ -229,14 +275,17 @@ recoil_hud_malloc_operand:
     je .Lhud_done
     mov [ebp-40], eax
     mov edi, eax
-    xor ebx, ebx
+    mov dword ptr [ebp-60], 0
 .Lhud_row:
+    mov eax, [ebp-60]
+    imul eax, [ebp-24]
+    xor edx, edx
+    div dword ptr [ebp-44]
+    imul eax, [ebp-20]
+    mov ebx, eax
     xor ecx, ecx
 .Lhud_pixel:
-    // Widen only the middle band. Keep the outer quarters at their
-    // original pixel widths so the edge artwork is never stretched.
-    mov eax, [ebp-20]
-    shr eax, 2
+    mov eax, [ebp-52]
     cmp ecx, eax
     jb .Lhud_left_edge
     mov edx, [ebp-28]
@@ -244,32 +293,27 @@ recoil_hud_malloc_operand:
     cmp ecx, edx
     jae .Lhud_right_edge
     mov eax, ecx
-    mov edx, [ebp-20]
-    shr edx, 2
-    sub eax, edx
-    add edx, edx
-    mov [ebp-44], edx
-    mov edx, [ebp-20]
-    sub edx, [ebp-44]
-    imul eax, edx
+    sub eax, [ebp-52]
+    imul eax, [ebp-68]
     xor edx, edx
-    // Store the center target width in the final reserved local.
-    mov edx, [ebp-28]
-    sub edx, [ebp-44]
-    mov [ebp-48], edx
-    xor edx, edx
-    div dword ptr [ebp-48]
-    mov edx, [ebp-20]
-    shr edx, 2
-    add eax, edx
+    div dword ptr [ebp-56]
+    add eax, [ebp-48]
     jmp .Lhud_sample
 .Lhud_left_edge:
     mov eax, ecx
+    imul eax, [ebp-48]
+    xor edx, edx
+    div dword ptr [ebp-52]
     jmp .Lhud_sample
 .Lhud_right_edge:
     mov eax, ecx
     sub eax, [ebp-28]
+    add eax, [ebp-52]
+    imul eax, [ebp-48]
+    xor edx, edx
+    div dword ptr [ebp-52]
     add eax, [ebp-20]
+    sub eax, [ebp-48]
 .Lhud_sample:
     add eax, ebx
     imul eax, [ebp-36]
@@ -286,15 +330,16 @@ recoil_hud_malloc_operand:
     inc ecx
     cmp ecx, [ebp-28]
     jb .Lhud_pixel
-    add ebx, [ebp-20]
-    mov eax, [ebp-20]
-    imul eax, [ebp-24]
-    cmp ebx, eax
+    inc dword ptr [ebp-60]
+    mov eax, [ebp-60]
+    cmp eax, [ebp-44]
     jb .Lhud_row
     mov eax, [ebp-28]
     mov [esi+4], ax
     mov [esi+52], eax
-    imul eax, [ebp-24]
+    mov edx, [ebp-44]
+    mov [esi+6], dx
+    imul eax, edx
     mov [esi], eax
     mov eax, [ebp-40]
     mov [esi+16], eax
@@ -306,7 +351,7 @@ recoil_hud_free_operand:
     add esp, 4
 .Lhud_done:
     mov eax, esi
-    add esp, 36
+    add esp, 60
     pop edi
     pop esi
     pop ebx
@@ -1305,7 +1350,7 @@ recoil_timer_layout_end:
         // case-insensitive asset names, owned packed 8/16-bit pixels,
         // nearest-neighbor rows and the same guest CRT allocator.
         #[allow(dead_code)]
-        pub(crate) fn install_hud_background_resize(&mut self)->Result<(),String>{
+        pub(crate) fn install_hud_background_resize(&mut self,scale:u32,height:u32)->Result<(),String>{
             unsafe extern "C" {
                 static recoil_hud_resize_start: u8;
                 static recoil_hud_resize_end: u8;
@@ -1317,12 +1362,25 @@ recoil_timer_layout_end:
             if len==0 || len>4096{return Err("HUD thunk size".into());}
             let operand=(core::ptr::addr_of!(recoil_hud_loader_operand) as usize)
                 .checked_sub(start as usize).ok_or("HUD loader operand bounds")?;
-            let code=unsafe{core::slice::from_raw_parts(start,len)};
-            self.install_hud_loader_thunks(code,operand)
+            let mut code=unsafe{core::slice::from_raw_parts(start,len)}.to_vec();
+            Self::patch_hud_background_scale(&mut code,start as usize,scale,height)?;
+            self.install_hud_loader_thunks(&code,operand)
+        }
+
+        fn patch_hud_background_scale(code:&mut [u8],start:usize,scale:u32,height:u32)->Result<(),String>{
+            if !(100..=300).contains(&scale) || !(480..=4096).contains(&height) {return Err("HUD scale/height bounds".into());}
+            unsafe extern "C" {static recoil_hud_scale_operand:u8; static recoil_hud_height_limit:u8;}
+            for (operand,expected,value) in [(core::ptr::addr_of!(recoil_hud_scale_operand),100u32,scale),(core::ptr::addr_of!(recoil_hud_height_limit),4096u32,height)] {
+                let offset=(operand as usize).checked_sub(start).ok_or("HUD scale operand bounds")?;
+                let bytes=code.get_mut(offset..offset+4).ok_or("HUD scale operand bounds")?;
+                if &*bytes!=expected.to_le_bytes().as_slice(){return Err("HUD scale operand mismatch".into());}
+                bytes.copy_from_slice(&value.to_le_bytes());
+            }
+            Ok(())
         }
 
         #[cfg(test)]
-        fn hud_test_thunk(&mut self, values:[u32;4])->Result<u32,String>{
+        fn hud_test_thunk(&mut self, values:[u32;4],scale:u32,height:u32)->Result<u32,String>{
             unsafe extern "C" {
                 static recoil_hud_resize_start:u8;
                 static recoil_hud_resize_end:u8;
@@ -1339,6 +1397,7 @@ recoil_timer_layout_end:
                 let off=(operand as usize).checked_sub(start).ok_or("HUD operand bounds")?;
                 code.get_mut(off..off+4).ok_or("HUD operand bounds")?.copy_from_slice(&value.to_le_bytes());
             }
+            Self::patch_hud_background_scale(&mut code,start,scale,height)?;
             self.map_thunks(&code)
         }
         // Verified retail image only; replace video parameter initialization.
@@ -1977,7 +2036,7 @@ recoil_timer_layout_end:
         header[16..20].copy_from_slice(&old_ptr.to_le_bytes());
         header[52..56].copy_from_slice(&2u32.to_le_bytes());
         IMAGE.with(|v|v.set(image));
-        let entry=memory.hud_test_thunk([loader as *const () as u32,&width as *const u32 as u32,&malloc as *const u32 as u32,&free as *const u32 as u32]).unwrap();
+        let entry=memory.hud_test_thunk([loader as *const () as u32,&width as *const u32 as u32,&malloc as *const u32 as u32,&free as *const u32 as u32],100,1080).unwrap();
         let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(entry)};
         let original=header;
         BUFFER.with(|v|v.set(0));
@@ -1989,7 +2048,7 @@ recoil_timer_layout_end:
         assert_eq!(header,original);
         // An original-sized override never widens even if the name matches.
         let original_width=1024u32;
-        let original_entry=memory.hud_test_thunk([loader as *const () as u32,&original_width as *const u32 as u32,&malloc as *const u32 as u32,&free as *const u32 as u32]).unwrap();
+        let original_entry=memory.hud_test_thunk([loader as *const () as u32,&original_width as *const u32 as u32,&malloc as *const u32 as u32,&free as *const u32 as u32],100,1080).unwrap();
         let run_original:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(original_entry)};
         SIZE.with(|v|v.set(0));
         assert_eq!(run_original(b"TOPSTRIP\0".as_ptr() as u32),image);
@@ -2028,6 +2087,9 @@ recoil_timer_layout_end:
         assert!(expanded[2..321].iter().all(|&p|p==12));
         assert!(expanded[959..1278].iter().all(|&p|p==15));
 
+        // Each independent load's failure checks start with empty allocator logs.
+        SIZE.with(|v|v.set(0));
+        FREED.with(|v|v.set(0));
         // Direct-color image: two rows of two packed 16-bit pixels.
         let old16=[0x12u8,0x34,0x56,0x78,0x9a,0xbc,0xde,0xf0];
         let mut new16=vec![0u8;5120];
@@ -2062,6 +2124,53 @@ recoil_timer_layout_end:
             assert!(new16[i*1280..(i+1)*1280].chunks_exact(2).all(|p|p==pixel));
         }
 
+        // At 200% the edge art increases uniformly in both directions;
+        // the middle fills the remaining width without changing the palette.
+        let strip2=[10u8,11,12,13,14,15,16,17,20,21,22,23,24,25,26,27];
+        let mut enlarged=vec![0u8;1280*4];
+        header=original;
+        header[0..4].copy_from_slice(&16u32.to_le_bytes());
+        header[4..6].copy_from_slice(&8u16.to_le_bytes());
+        header[16..20].copy_from_slice(&(strip2.as_ptr() as u32).to_le_bytes());
+        header[52..56].copy_from_slice(&8u32.to_le_bytes());
+        let initial=header;
+        let scaled=memory.hud_test_thunk([loader as *const () as u32,&width as *const u32 as u32,
+            &malloc as *const u32 as u32,&free as *const u32 as u32],200,1080).unwrap();
+        let run_scaled:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(scaled)};
+        SIZE.with(|v|v.set(0));
+        FREED.with(|v|v.set(0));
+        BUFFER.with(|v|v.set(0));
+        assert_eq!(run_scaled(b"topstrip\0".as_ptr() as u32),image);
+        assert_eq!(header,initial);
+        assert_eq!(SIZE.with(Cell::get),5120);
+        assert_eq!(FREED.with(Cell::get),0);
+        BUFFER.with(|v|v.set(enlarged.as_mut_ptr() as u32));
+        assert_eq!(run_scaled(b"topstrip\0".as_ptr() as u32),image);
+        assert_eq!(&header[4..6],&1280u16.to_le_bytes());
+        assert_eq!(&header[6..8],&4u16.to_le_bytes());
+        assert_eq!(&header[0..4],&5120u32.to_le_bytes());
+        assert_eq!(FREED.with(Cell::get),strip2.as_ptr() as u32);
+        for y in 0..4 {
+            let add=if y<2 {0}else{10};
+            let row=&enlarged[y*1280..(y+1)*1280];
+            assert_eq!(&row[..4],&[10+add,10+add,11+add,11+add]);
+            assert_eq!(&row[1276..],&[16+add,16+add,17+add,17+add]);
+            for (x,&pixel) in row[4..1276].iter().enumerate() {
+                assert_eq!(pixel,12+add+(x*4/1272) as u8);
+            }
+        }
+        // Vertical overflow falls back before allocating or changing ownership.
+        let tall=vec![0u8;8*600];
+        header=initial;
+        header[0..4].copy_from_slice(&4800u32.to_le_bytes());
+        header[6..8].copy_from_slice(&600u16.to_le_bytes());
+        header[16..20].copy_from_slice(&(tall.as_ptr() as u32).to_le_bytes());
+        let too_tall=header;
+        SIZE.with(|v|v.set(0));FREED.with(|v|v.set(0));
+        assert_eq!(run_scaled(b"topstrip\0".as_ptr() as u32),image);
+        assert_eq!(header,too_tall);
+        assert_eq!(SIZE.with(Cell::get),0);
+        assert_eq!(FREED.with(Cell::get),0);
     }
     #[test]
     fn native_memory_live_roundtrip(){

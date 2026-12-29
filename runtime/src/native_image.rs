@@ -465,6 +465,8 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
             }
         }
     }
+    let mut hud_scale=100;
+    let mut hud_height=480;
     if let Some(mode)=render_resolution {
         if !sprite_verified {return Err("render resolution requires verified retail image".into());}
         let (width,height)=match mode.as_str(){
@@ -475,8 +477,10 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
             _=>return Err("unsupported render resolution".into()),
         };
         d.memory.install_render_resolution(width,height)?;
+        hud_height=height;
         if let Some(requested) = ui_requested {
             let effective = ui_scale_percent(width, height, requested)?;
+            hud_scale=effective;
             // This call site is the atlas loader immediately before the
             // retail bitmap-font parser; unchanged at original/UI 100 modes.
             if effective>100 {
@@ -498,8 +502,8 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
     }
     if hud_widen {
         if !sprite_verified {return Err("HUD widening requires verified retail image".into());}
-        d.memory.install_hud_background_resize()?;
-        eprintln!("NATIVE_HUD_WIDEN installed");
+        d.memory.install_hud_background_resize(hud_scale,hud_height)?;
+        eprintln!("NATIVE_HUD_WIDEN installed scale={hud_scale}");
     }
     d.register_provider_modules()?;
     // Resolve forwarded dynamic exports only against supplied PE images or

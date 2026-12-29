@@ -3564,3 +3564,31 @@ Current P0 implementation table (validation separately deferred; supersedes olde
 - [x] Focused source regression checks queued immutable snapshots, exact key including the native alpha bit, cache reuse, key-disabled behavior and rejection of filtered alpha keys. GPU regression checks keyed fragments do not occlude, non-key zero-alpha fragments can still write depth if alpha testing is disabled, and alpha testing uses the original binary value.
 - Transparency stays Partial: filtered alpha-plus-key formats need independent coverage (not approximated); no proof that retail Signal Lost or other effect uses this state. No P1/P2 changes, original resolutions and software path preserved. No compilation or gameplay performed.
 - Fish: `cargo test --manifest-path runtime/Cargo.toml keyed_argb1555_nearest_keeps`; `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test keyed_argb1555_nearest_shader -- --test-threads=1`.
+
+### P0 batch 46 — DPI-aware aspect-preserving widescreen strips
+- [x] The opt-in verified native topstrip/iconback loader now receives the existing effective UI percentage and render height. Uniform nearest-neighbor scale of both edge bands and vertical dimension preserves the edge artwork aspect ratio; only the center band absorbs remaining display width. The exact packed source pixels and indexed palette are retained; no new assets. Publish width/height/row stride/count/pointer only after complete allocation/copy, preserve original image on OOM, unsupported layouts, nonpositive center span or vertically oversized DPI result. 100% behavior and <=1024 width gate unchanged.
+- [x] Expanded actual native-thunk source regression: 200% edge samples, vertical duplication, center interpolation, coherent metadata, OOM rollback and rejecting vertical overflow before allocation. Reset allocator logs between independent existing 100% fixtures to avoid stale success counts. Both original loader call sites retain existing signature checks. No build or visual validation yet.
+- P0.2 Widescreen backgrounds: Done for the two identified HUD-strip assets and the existing opt-in widening path; other custom screen/menu/briefing layouts remain separate Partial items. Actual retail art/placement at 100/150/200% must be checked after compile. No replacement assets or retail bytes added.
+
+Updated P0 implementation status (validation separately deferred):
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional semantic objects and font fallback |
+| Widescreen backgrounds | Done | Validate original topstrip/iconback opt-in composition at multiple DPI values |
+| Weapon panel | Partial | Global font fallback and other paths |
+| Health/shield | Partial | Coordinated parent/text/gauge resize and dynamic fill |
+| Ammunition | Partial | Font fallback and remaining paths |
+| Timer | Done | Retail validation |
+| Reticle | Done | Retail validation |
+| Rear-view camera | Partial | Retail lifecycle and arbitrary rasterized Z sharing |
+| CPU HUD | Partial | Retail CPU-painted object coverage |
+| Bitmap text | Partial | Remaining font/parser/layout coverage |
+| Custom menus | Partial | Retail custom container transforms |
+| Mission briefing | Partial | Retail briefing container transform |
+| Hitboxes | Partial | Custom retail hitboxes matching object geometry |
+| Signal Lost | Pending | Identify actual effect-specific failure |
+| Transparency | Partial | Filtered alpha+key and effect-specific behavior |
+| Depth and occlusion | Partial | Exact reset writeback integrated; arbitrary rasterized Z sync outstanding |
+
+3 Done, 12 Partial, 1 Pending. Source changes only; compilation, regression execution and gameplay remain deferred.
+Fish: `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu hud_native_thunk_executes_indexed_copy_and_oom`; `env RECOIL_HUD_WIDEN=1 RECOIL_UI_SCALE=200 RECOIL_UI_TRACE=1 fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60 --render-resolution 1920x1080 --resolution 1920x1080`.
