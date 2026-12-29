@@ -238,6 +238,7 @@ pub struct DevicePrototype {
     textures: std::collections::BTreeMap<u32, u32>,
     next_handle: u32,
     texture_cache: TextureCache,
+    pending_rects: Vec<SceneDraw>,
     scene: Option<Vec<SceneDraw>>,
     scene_bytes: usize,
     completed: SubmissionStats,
@@ -278,7 +279,7 @@ impl SubmissionStats {
 impl Default for DevicePrototype {
     fn default() -> Self {
         Self { state: RenderState::opaque(false), bound_texture: 0, shade_mode: 2, clear_color: 0xff000000, pending_clear_flags: 0, pending_clear_rect:None,
-            textures: Default::default(), next_handle: 1, texture_cache: Default::default(), scene: None, scene_bytes: 0, completed: SubmissionStats::default() }
+            textures: Default::default(), next_handle: 1, texture_cache: Default::default(), pending_rects: Vec::new(), scene: None, scene_bytes: 0, completed: SubmissionStats::default() }
     }
 }
 impl DevicePrototype {
@@ -365,7 +366,7 @@ impl DevicePrototype {
     }
     pub fn begin_scene(&mut self) -> Result<(), String> {
         if self.scene.is_some() { return Err("scene already active".into()); }
-        self.scene = Some(Vec::new());
+        self.scene = Some(std::mem::take(&mut self.pending_rects));
         self.scene_bytes = 0;
         Ok(())
     }
@@ -451,7 +452,8 @@ impl DevicePrototype {
     fn queue_viewport_clear(&mut self,rect:TransferRect,flags:u32,color:u32)->u32 {
         if flags==0 || flags&!3!=0 {return 0x80070057;}
         let different=self.pending_clear_rect.is_some_and(|previous|previous!=rect);
-        if let Some(scene)=self.scene.as_mut().filter(|s|!s.is_empty() || different) {
+        let scene=self.scene.as_mut().unwrap_or(&mut self.pending_rects);
+        if !scene.is_empty() || different {
             if scene.len()>=MAX_SCENE_DRAWS {return 0x80004001;}
             // When the first queued operation is a clear for another viewport,
             // there is not yet geometry whose depth can be preserved. Retain
@@ -470,13 +472,11 @@ impl DevicePrototype {
         0
     }
     // A rectangle list is validated in full before appending any command.
-    // Partial clears before BeginScene would require persistent depth import;
-    // restrict these to active scenes with a prior geometry/clear command.
+    // Retain pre-scene clear order until the next BeginScene.
     fn queue_viewport_rect_clears(&mut self,viewport:TransferRect,rects:&[TransferRect],flags:u32,color:u32)->u32 {
         if flags==0 || flags&!3!=0 || rects.is_empty(){return 0x80070057;}
         if rects.len()==1 && rects[0]==viewport{return self.queue_viewport_clear(viewport,flags,color);}
-        let Some(scene)=self.scene.as_mut() else{return 0x80004001;};
-        if scene.is_empty() && self.pending_clear_flags==0 {return 0x80004001;}
+        let scene=self.scene.as_mut().unwrap_or(&mut self.pending_rects);
         if flags==1 && !scene.iter().any(|s|s.clear.is_none()) &&
             !(self.pending_clear_flags&2!=0 && self.pending_clear_rect==Some(viewport)){
             return 0x80004001;
@@ -505,6 +505,7 @@ impl DevicePrototype {
     pub fn submission_stats(&self) -> SubmissionStats { self.completed }
     pub fn abort_scene(&mut self) {
         self.scene = None;
+        self.pending_rects.clear();
         self.scene_bytes = 0;
         self.pending_clear_flags = 0;
         self.pending_clear_rect = None;
@@ -617,7 +618,17 @@ fn viewport_rectangle_clear_list_is_ordered_and_atomic(){
     let l=TransferRect{x:1,y:1,width:3,height:3};
     let r=TransferRect{x:11,y:1,width:3,height:3};
     let outside=TransferRect{x:15,y:1,width:2,height:4};
-    assert_eq!(d.queue_viewport_rect_clears(vp,&[l,r],2,0),0x80004001);
+    assert_eq!(d.queue_viewport_rect_clears(vp,&[l,r],2,0),0);
+    assert_eq!(d.queue_viewport_clear(vp,3,0xff112233),0);
+    d.begin_scene().unwrap();
+    let queued=d.end_scene().unwrap();
+    assert_eq!(queued.len(),3);
+    assert_eq!(queued[0].clip,Some(l));
+    assert_eq!(queued[1].clip,Some(r));
+    assert_eq!(queued[2].clear,Some((3,0xff112233)));
+    assert_eq!(d.queue_viewport_rect_clears(vp,&[l],3,0),0);
+    d.abort_scene();
+    assert!(d.pending_rects.is_empty());
     d.begin_scene().unwrap();
     assert_eq!(d.queue_viewport_clear(vp,3,0xff000000),0);
     assert_eq!(d.queue_viewport_rect_clears(vp,&[l,outside],1,0xff000000),0x80070057);
@@ -3101,7 +3112,10 @@ mod gpu_test {
         let mode = std::env::var("RECOIL_D3D2_DIAGNOSTIC").unwrap_or_default();
         hw_profile::end(Phase::Transfer, transfer_started);
         let modern = super::modern_composition_resolution(std::env::var_os("RECOIL_RENDER_RESOLUTION").is_some(), width, height);
-        let preserve = mixed_viewports || super::scene_preserve_color(&mode, modern, pending_clear_flags);
+        // A leading partial clear cannot implicitly erase surrounding color,
+        // even at legacy resolutions with only one clip.
+        let preserve = mixed_viewports || (pending_clear_flags==0 && scene.first().is_some_and(|d|d.clear.is_some()))
+            || super::scene_preserve_color(&mode, modern, pending_clear_flags);
         if trace {
             eprintln!("COMPOSITION stage=COLOR_LOAD gen={gen} preserve={preserve} explicit_flags={pending_clear_flags:#x} mode={mode}");
         }

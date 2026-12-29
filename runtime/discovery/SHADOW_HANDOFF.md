@@ -3422,3 +3422,7 @@ Fish filter: `legacy_menu_dpi_rows_match_hitboxes_and_replace_sibling_path`. Com
 - [ ] P0.6–P0.7: menu/briefing and matching hitboxes must share actual container/config coordinate transforms. Do not apply visual-only sprite scaling to interactive objects as a claimed fix.
 - [ ] P0.8: verify Signal Lost and occlusion on owner-supplied retail installation; ordered partial clears, key/alpha and framebuffer provider changes are not proof that all retail effects work. Initial standalone partial clears and nonuniform attached guest-depth import remain unresolved.
 - [ ] P0.9: full compile/regression and gameplay validation deferred per user instruction. No test success claimed.
+
+### P0 batch 36 — deferred viewport clears
+- P0.4/8 ordered depth and combined rectangle clears now survive BeginScene once, including subsequent full clears. Abort discards deferred commands. Preserve guest color on leading partial clears. Color-only initial clears with unknown depth and nonuniform guest depth remain open. Retail rear-view and Signal Lost unverified. Other batch 35 gaps unchanged.
+- Deferred fish check `cargo test --manifest-path runtime/Cargo.toml viewport_rectangle_clear_list_is_ordered_and_atomic`. No build or gameplay run.
