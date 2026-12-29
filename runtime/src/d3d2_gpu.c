@@ -21,7 +21,7 @@ static GLuint shader(GLenum type, const char *source) {
 }
 
 struct gpu_state { int depth, depth_write, depth_func, blend, src_blend, dst_blend, min_filter, mag_filter, cull; int alpha_test, alpha_func, alpha_ref, fog; uint32_t fog_color; int address_u, address_v, color_key, texture_blend, dither; };
-struct gpu_draw { const struct gpu_vertex *vertices; size_t count; const uint16_t *indices; size_t index_count; int topology; const uint8_t *texture; int tex_width, tex_height; uint64_t texture_id; struct gpu_state state; };
+struct gpu_draw { const struct gpu_vertex *vertices; size_t count; const uint16_t *indices; size_t index_count; int topology; const uint8_t *texture; int tex_width, tex_height; uint64_t texture_id; struct gpu_state state; int clip[4]; };
 
 /* Cache upload objects belonging to immutable Rust texture snapshots. */
 #define TEXTURE_CACHE_SLOTS 512
@@ -224,7 +224,13 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     const struct gpu_state *prior = NULL;
     int prior_textured = -1;
     GLuint bound_texture = 0;
+    int active_clip[4]={clip_x,clip_y,clip_width,clip_height};
     for (size_t i = 0; i < draw_count; ++i) {
+    const int *clip=draws[i].clip;
+    if (clip[0]!=active_clip[0] || clip[1]!=active_clip[1] || clip[2]!=active_clip[2] || clip[3]!=active_clip[3]) {
+        glScissor(clip[0],height-clip[1]-clip[3],clip[2],clip[3]);
+        memcpy(active_clip,clip,sizeof active_clip);
+    }
     const struct gpu_vertex *vertices = draws[i].vertices;
     size_t count = draws[i].count, index_count = draws[i].index_count;
     const uint16_t *indices = draws[i].indices;

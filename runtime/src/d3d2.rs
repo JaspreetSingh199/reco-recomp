@@ -109,6 +109,7 @@ pub struct SceneDraw {
     draw: TriangleDraw,
     state: RenderState,
     texture: Option<std::sync::Arc<OwnedTexture>>,
+    clip: Option<TransferRect>,
 }
 const TEXTURE_CACHE_SLOTS: usize = 128;
 
@@ -232,6 +233,7 @@ pub struct DevicePrototype {
     shade_mode: u32,
     clear_color: u32,
     pending_clear_flags: u32,
+    pending_clear_rect: Option<TransferRect>,
     textures: std::collections::BTreeMap<u32, u32>,
     next_handle: u32,
     texture_cache: TextureCache,
@@ -273,7 +275,7 @@ impl SubmissionStats {
 }
 impl Default for DevicePrototype {
     fn default() -> Self {
-        Self { state: RenderState::opaque(false), bound_texture: 0, shade_mode: 2, clear_color: 0xff000000, pending_clear_flags: 0,
+        Self { state: RenderState::opaque(false), bound_texture: 0, shade_mode: 2, clear_color: 0xff000000, pending_clear_flags: 0, pending_clear_rect:None,
             textures: Default::default(), next_handle: 1, texture_cache: Default::default(), scene: None, scene_bytes: 0, completed: SubmissionStats::default() }
     }
 }
@@ -438,7 +440,7 @@ impl DevicePrototype {
             Some(snapshot)
         };
         if bytes > MAX_SCENE_BYTES - self.scene_bytes { return Err("scene byte limit".into()); }
-        scene.push(SceneDraw { draw, state: draw_state, texture });
+        scene.push(SceneDraw { draw, state: draw_state, texture, clip:None });
         self.scene_bytes += bytes;
         Ok(())
     }
@@ -447,6 +449,7 @@ impl DevicePrototype {
         self.scene_bytes = 0;
         self.completed.record(&scene);
         self.pending_clear_flags = 0;
+        self.pending_clear_rect = None;
         Ok(scene)
     }
     pub fn submission_stats(&self) -> SubmissionStats { self.completed }
@@ -454,6 +457,7 @@ impl DevicePrototype {
         self.scene = None;
         self.scene_bytes = 0;
         self.pending_clear_flags = 0;
+        self.pending_clear_rect = None;
     }
 }
 
@@ -470,6 +474,30 @@ fn modern_composition_resolution(explicit: bool, width: u32, height: u32) -> boo
 // bytes in an attached depth surface. Only import the uniform guest depth
 // value when there was no explicit viewport depth clear.
 fn scene_import_guest_depth(flags: u32) -> bool { flags & 2 == 0 }
+
+// Draws retain the viewport active at submission, not EndScene. For a
+// mixed scene transfer the bounding union once and seed untouched gaps.
+// A clear tied to a different viewport needs ordered depth/color clear
+// commands; reject it rather than clearing unrelated guest pixels.
+fn scene_draw_region(scene:&[SceneDraw],fallback:TransferRect,clear:Option<TransferRect>)->Result<(TransferRect,bool),String>{
+    let first=scene.first().map(|s|s.clip.unwrap_or(fallback)).or(clear).unwrap_or(fallback);
+    if clear.is_some_and(|r|r!=first){return Err("clear viewport differs from draw viewport".into());}
+    let mut bounds=first;
+    let mut mixed=false;
+    for draw in scene {
+        let r=draw.clip.unwrap_or(fallback);
+        if r!=first {
+            if clear.is_some(){return Err("mixed viewport clear unsupported".into());}
+            mixed=true;
+            let right=bounds.x.checked_add(bounds.width).ok_or("viewport union overflow")?.max(r.x.checked_add(r.width).ok_or("viewport union overflow")?);
+            let bottom=bounds.y.checked_add(bounds.height).ok_or("viewport union overflow")?.max(r.y.checked_add(r.height).ok_or("viewport union overflow")?);
+            bounds.x=bounds.x.min(r.x);bounds.y=bounds.y.min(r.y);
+            bounds.width=right-bounds.x;bounds.height=bottom-bounds.y;
+        }
+    }
+    Ok((bounds,mixed))
+}
+
 
 fn scene_preserve_color(mode: &str, modern_resolution: bool, flags: u32) -> bool {
     if mode == "preserve" { return true; }
@@ -818,6 +846,7 @@ impl ObjectRegistry {
         if ObjectKind::Device.argument_counts().get(slot).copied().map(usize::from) != Some(args.len()) {
             return Err("invalid D3D device argument count".into());
         }
+        let clip=if matches!(slot,29|30) {Some(self.scene_transfer_rect(crt,args[0])?)}else{None};
         let device = self.device_mut(args[0])?;
         match slot {
             10 => device.begin_scene(),
@@ -828,7 +857,9 @@ impl ObjectRegistry {
                 if flags & !0x1d != 0 { return Err("unsupported draw flags".into()); }
                 let indices = if slot == 30 { Some((args[5],args[6])) } else { None };
                 let draw = read_triangle_draw(io,args[1],args[2],args[3],args[4],indices)?;
-                device.submit(io,crt,draw)
+                device.submit(io,crt,draw)?;
+                device.scene.as_mut().and_then(|s|s.last_mut()).ok_or("missing submitted draw")?.clip=clip;
+                Ok(())
             }
             _ => Err("D3D method requires unimplemented guest adapter".into()),
         }
@@ -1147,7 +1178,9 @@ impl GuestAdapter {
                 if devices.len()!=1 { return Ok(0x80004001); }
                 let device=self.registry.device_mut(devices[0])?;
                 if device.scene.as_ref().is_some_and(|s|!s.is_empty()) { return Ok(0x80004001); }
+                if device.pending_clear_rect.is_some_and(|previous|previous!=rect) {return Ok(0x80004001);}
                 if flags&1!=0 { device.clear_color=color; }
+                device.pending_clear_rect=Some(rect);
                 device.pending_clear_flags |= flags;
                 Ok(0)
             }
@@ -1264,7 +1297,8 @@ impl GuestAdapter {
                     let rect = self.registry.scene_transfer_rect(crt,id)?;
                     let device = self.registry.device_mut(id)?;
                     let scene = device.scene.as_ref().ok_or("no active scene")?;
-                    gpu_test::flush_scene_region(&mut self.gpu_target,io,crt,target,scene,rect,device.clear_color,device.pending_clear_flags)?;
+                    let (rect,mixed)=scene_draw_region(scene,rect,device.pending_clear_rect)?;
+                    gpu_test::flush_scene_region(&mut self.gpu_target,io,crt,target,scene,rect,device.clear_color,device.pending_clear_flags,mixed)?;
                     device.end_scene()?;
                     Ok(0)
                 }
@@ -2676,6 +2710,7 @@ mod gpu_test {
         tex_height: i32,
         texture_id: u64,
         state: RenderState,
+        clip: [i32;4],
     }
 
     struct Texture<'a> { id: u64, width: u32, height: u32, rgba: &'a [u8] }
@@ -2737,13 +2772,19 @@ mod gpu_test {
         render_states(target, &submissions)
     }
     fn render_states(target: &mut Target, draws: &[(&TriangleDraw, Option<&Texture<'_>>, RenderState)]) -> Result<(Vec<u8>, String), String> {
+        render_states_clipped(target,draws,None)
+    }
+    fn render_states_clipped(target:&mut Target,draws:&[(&TriangleDraw,Option<&Texture<'_>>,RenderState)],clips:Option<&[Option<super::TransferRect>]>)->Result<(Vec<u8>,String>{
+        if clips.is_some_and(|c|c.len()!=draws.len()){return Err("draw clip count mismatch".into());}
         let (width, height) = (target.width, target.height);
         target.clip.validate(width,height)?;
         use crate::hw_profile::{self, Phase};
         let prepare_started = hw_profile::start();
         let mut storage = Vec::with_capacity(draws.len());
         let mut commands = Vec::with_capacity(draws.len());
-        for &(draw, texture, state) in draws {
+        for (i,&(draw, texture, state)) in draws.iter().enumerate() {
+        let clip=clips.and_then(|c|c[i]).unwrap_or(target.clip);
+        clip.validate(width,height)?;
         if let Some(t) = texture {
             if (!t.width.is_power_of_two() || !t.height.is_power_of_two()) && (state.address_u != 0x812f || state.address_v != 0x812f) {
                 return Err("GLES2 NPOT repeat unsupported by prototype".into());
@@ -2802,7 +2843,7 @@ mod gpu_test {
             TriangleTopology::Strip => 5,
             TriangleTopology::Fan => 6,
         };
-        commands.push(Draw { vertices: vertices.as_ptr(), count: vertices.len(), indices, index_count: count, topology, texture, tex_width, tex_height, texture_id, state });
+        commands.push(Draw { vertices: vertices.as_ptr(), count: vertices.len(), indices, index_count: count, topology, texture, tex_width, tex_height, texture_id, state, clip:[clip.x as i32,clip.y as i32,clip.width as i32,clip.height as i32] });
         storage.push(vertices);
         }
         let mut pixels = std::mem::take(&mut target.readback);
@@ -2846,7 +2887,8 @@ mod gpu_test {
             id: t.id, width: t.width, height: t.height, rgba: &t.rgba
         })).collect();
         let draws: Vec<_> = scene.iter().zip(textures.iter()).map(|(s,t)| (&s.draw,t.as_ref(),s.state)).collect();
-        render_states(target,&draws)
+        let clips:Vec<_>=scene.iter().map(|s|s.clip).collect();
+        render_states_clipped(target,&draws,Some(&clips))
     }
 
     // The seed is a transient texture (id 0) so queued texture caching never
@@ -2872,7 +2914,8 @@ mod gpu_test {
             depth_write:0, texture_blend:1, ..RenderState::opaque(false)
         }));
         draws.extend(scene.iter().zip(textures.iter()).map(|(s,t)| (&s.draw,t.as_ref(),s.state)));
-        render_states(target,&draws)
+        let clips:Vec<_>=std::iter::once(None).chain(scene.iter().map(|s|s.clip)).collect();
+        render_states_clipped(target,&draws,Some(&clips))
     }
 
     #[test]
@@ -2901,6 +2944,7 @@ mod gpu_test {
         rect: super::TransferRect,
         clear_color:u32,
         pending_clear_flags:u32,
+        mixed_viewports:bool,
     ) -> Result<(), String> {
         let dst = crt.ddraw.surfaces.get(&destination).ok_or("unknown render target")?;
         if dst.lost || dst.locked || dst.dc_count != 0 { return Err("render target unavailable".into()); }
@@ -2945,7 +2989,7 @@ mod gpu_test {
         let mode = std::env::var("RECOIL_D3D2_DIAGNOSTIC").unwrap_or_default();
         hw_profile::end(Phase::Transfer, transfer_started);
         let modern = super::modern_composition_resolution(std::env::var_os("RECOIL_RENDER_RESOLUTION").is_some(), width, height);
-        let preserve = super::scene_preserve_color(&mode, modern, pending_clear_flags);
+        let preserve = mixed_viewports || super::scene_preserve_color(&mode, modern, pending_clear_flags);
         if trace {
             eprintln!("COMPOSITION stage=COLOR_LOAD gen={gen} preserve={preserve} explicit_flags={pending_clear_flags:#x} mode={mode}");
         }
@@ -3153,6 +3197,29 @@ mod gpu_test {
     }
 
     #[test]
+    fn mixed_viewports_keep_per_draw_clip_and_seed_gaps(){
+        use super::{SceneDraw,TransferRect,TlVertex};
+        let quad=|diffuse|TriangleDraw{topology:TriangleTopology::Strip,indices:None,
+            vertices:[(0.,0.),(16.,0.),(0.,8.),(16.,8.)].into_iter().map(|(x,y)|TlVertex{
+                position:[x,y,0.5],rhw:1.,diffuse,specular:0,uv:[0.,0.]
+            }).collect()};
+        let left=TransferRect{x:0,y:0,width:4,height:8};
+        let right=TransferRect{x:12,y:0,width:4,height:8};
+        let full=TransferRect{x:0,y:0,width:16,height:8};
+        let scene=[SceneDraw{draw:quad(0xffff0000),state:RenderState::opaque(false),texture:None,clip:Some(left)},
+            SceneDraw{draw:quad(0xff0000ff),state:RenderState::opaque(false),texture:None,clip:Some(right)}];
+        assert_eq!(super::scene_draw_region(&scene,right,None).unwrap(),(full,true));
+        assert_eq!(super::scene_draw_region(&scene[..1],right,None).unwrap(),(left,false));
+        assert!(super::scene_draw_region(&scene,right,Some(left)).is_err());
+        let mut target=Target::new(16,8).unwrap();
+        let seed=[0,255,0,255].repeat(16*8);
+        let (pixels,_)=render_seeded(&mut target,&scene,&seed).unwrap();
+        assert_eq!(&pixels[(4*16+2)*4..(4*16+2)*4+4],&[255,0,0,255]);
+        assert_eq!(&pixels[(4*16+8)*4..(4*16+8)*4+4],&[0,255,0,255]);
+        assert_eq!(&pixels[(4*16+14)*4..(4*16+14)*4+4],&[0,0,255,255]);
+    }
+
+    #[test]
     fn queued_guest_state_reaches_gpu() {
         use super::{DevicePrototype, SceneDraw, TlVertex};
         let mut device = DevicePrototype::default();
@@ -3162,8 +3229,8 @@ mod gpu_test {
             vertices: [(8.0,8.0),(56.0,8.0),(32.0,56.0)].into_iter().map(|(x,y)| TlVertex {
                 position: [x,y,z], rhw: 1.0, diffuse, specular: 0, uv: [0.0,0.0]
             }).collect(), indices: None };
-        let scene = vec![SceneDraw { draw: triangle(0.2,0xffff0000), state: device.state, texture: None },
-            SceneDraw { draw: triangle(0.8,0xff0000ff), state: device.state, texture: None }];
+        let scene = vec![SceneDraw { draw: triangle(0.2,0xffff0000), state: device.state, texture: None, clip:None },
+            SceneDraw { draw: triangle(0.8,0xff0000ff), state: device.state, texture: None, clip:None }];
         let mut target = Target::new(64,64).unwrap();
         let (pixels,_) = render_queued(&mut target,&scene).unwrap();
         assert_eq!(&pixels[(32*64+32)*4..(32*64+32)*4+4], &[255,0,0,255]);
