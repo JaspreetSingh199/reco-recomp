@@ -131,7 +131,7 @@ struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error,
         "if(alpha_func==3)return v==alpha_ref; if(alpha_func==4)return v<=alpha_ref;"
         "if(alpha_func==5)return v>alpha_ref; if(alpha_func==6)return v!=alpha_ref;"
         "if(alpha_func==7)return v>=alpha_ref; return true; }"
-        "void main(){ vec4 sample_color=textured ? texture2D(tex,texcoord) : vec4(1.0); if(textured && color_key!=0){ if(sample_color.a==0.0)discard; if(color_key==2){sample_color.a=sample_color.a>0.5?1.0:0.0;} else {float coverage=sample_color.a; sample_color.rgb=clamp(sample_color.rgb/coverage,0.0,1.0); if(color_key==3)sample_color.a=texture2D(material_alpha,texcoord).a;} } vec4 p=c*sample_color; if(textured){ if(texture_blend==1 || texture_blend==8) p=sample_color; else if(texture_blend==2) p=vec4(c.rgb*sample_color.rgb,c.a); else if(texture_blend==9) p=vec4(c.rgb*sample_color.rgb,sample_color.a); else if(texture_blend==3) p=vec4(mix(c.rgb,sample_color.rgb,sample_color.a),c.a); else if(texture_blend==7) p=vec4(min(c.rgb+sample_color.rgb,vec3(1.0)),c.a); }"
+        "void main(){ vec4 sample_color=textured ? texture2D(tex,texcoord) : vec4(1.0); if(textured && color_key!=0){ if(sample_color.a==0.0)discard; if(color_key==2){sample_color.a=sample_color.a>0.5?1.0:0.0;} else {float coverage=sample_color.a; sample_color.rgb=clamp(sample_color.rgb/coverage,0.0,1.0); if(color_key>=3)sample_color.a=texture2D(material_alpha,texcoord).a;} } vec4 p=c*sample_color; if(textured){ if(texture_blend==1 || texture_blend==8) p=sample_color; else if(texture_blend==2) p=vec4(c.rgb*sample_color.rgb,c.a); else if(texture_blend==9) p=vec4(c.rgb*sample_color.rgb,sample_color.a); else if(texture_blend==3) p=vec4(mix(c.rgb,sample_color.rgb,sample_color.a),c.a); else if(texture_blend==7) p=vec4(min(c.rgb+sample_color.rgb,vec3(1.0)),c.a); }"
         "if(alpha_test && !pass_alpha(p.a))discard;"
         "if(fog)p.rgb=mix(fog_color,p.rgb,clamp(fog_amount,0.0,1.0)); gl_FragColor=p; }";
     vertex_shader=shader(GL_VERTEX_SHADER,vs); fragment_shader=shader(GL_FRAGMENT_SHADER,fs);
@@ -352,7 +352,7 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
         uint64_t upload_start = timings ? monotonic_ns() : 0;
         uint64_t id = draws[i].texture_id;
         int tw=draws[i].tex_width, th=draws[i].tex_height;
-        const int separate_alpha=s->color_key==3;
+        const int separate_alpha=s->color_key>=3;
         const size_t channels=separate_alpha?5u:4u;
         size_t bytes=0, texels=0;
         if(tw>0 && th>0 && (size_t)tw<=SIZE_MAX/channels/(size_t)th) {
@@ -367,7 +367,7 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
             (!!entry->alpha_name != separate_alpha);
         uint8_t *planes=NULL;
         if (upload) {
-            if(separate_alpha) {
+            if(s->color_key==3) {
                 if(!bytes || !(planes=malloc(bytes))) {
                     snprintf(error,error_size,"keyed alpha plane allocation failed");
                     restore_binding(previous);
@@ -429,7 +429,8 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
         if(change_mag)glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,s->mag_filter);
         if(change_u)glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,s->address_u);
         if(change_v)glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,s->address_v);
-        if (upload) glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,tw,th,0,GL_RGBA,GL_UNSIGNED_BYTE,planes?planes:draws[i].texture);
+        const uint8_t *upload_pixels=planes?planes:draws[i].texture;
+        if (upload) glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,tw,th,0,GL_RGBA,GL_UNSIGNED_BYTE,upload_pixels);
         if(separate_alpha) {
             glActiveTexture(GL_TEXTURE1);
             if(upload || bound_alpha_texture!=alpha_texture)glBindTexture(GL_TEXTURE_2D,alpha_texture);
@@ -440,7 +441,7 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
             if(change_v)glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,s->address_v);
             if(upload){
                 glPixelStorei(GL_UNPACK_ALIGNMENT,1);
-                glTexImage2D(GL_TEXTURE_2D,0,GL_ALPHA,tw,th,0,GL_ALPHA,GL_UNSIGNED_BYTE,planes+texels*4);
+                glTexImage2D(GL_TEXTURE_2D,0,GL_ALPHA,tw,th,0,GL_ALPHA,GL_UNSIGNED_BYTE,upload_pixels+texels*4);
                 glPixelStorei(GL_UNPACK_ALIGNMENT,4);
             }
             glActiveTexture(GL_TEXTURE0);

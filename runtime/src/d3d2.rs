@@ -183,8 +183,13 @@ impl TextureCache {
     fn decoded_snapshot(&mut self, key:(u32,bool), width:u32,height:u32,rgba:Vec<u8>)
         -> std::sync::Arc<OwnedTexture>
     {
-        use std::sync::Arc;
         let rgba=keyed_gpu_pixels(rgba,key.1);
+        self.decoded_snapshot_raw(key,width,height,rgba)
+    }
+    fn decoded_snapshot_raw(&mut self,key:(u32,bool),width:u32,height:u32,rgba:Vec<u8>)
+        -> std::sync::Arc<OwnedTexture>
+    {
+        use std::sync::Arc;
         if rgba.len()>1024*1024 {
             return Arc::new(OwnedTexture{id:0,width,height,rgba});
         }
@@ -439,13 +444,17 @@ impl DevicePrototype {
             draw_state.color_key = i32::from(keyed);
             if keyed && desc.pixel_format.alpha_mask!=0 {
                 let fmt=&desc.pixel_format;
-                if desc.bpp!=16 || fmt.bit_count!=16 || fmt.flags&0x40==0 ||
-                    (fmt.red_mask,fmt.green_mask,fmt.blue_mask,fmt.alpha_mask)!=(0x7c00,0x03e0,0x001f,0x8000) {
-                    return Err("non-ARGB1555 keyed alpha texture unsupported".into());
+                if desc.bpp==16 && fmt.bit_count==16 && fmt.flags&0x40!=0 &&
+                    (fmt.red_mask,fmt.green_mask,fmt.blue_mask,fmt.alpha_mask)==(0x7c00,0x03e0,0x001f,0x8000) {
+                    // Preserve the common ARGB1555 sentinel fast path.
+                    draw_state.color_key=if draw_state.min_filter==0x2600 && draw_state.mag_filter==0x2600 {2}else{3};
+                }else{
+                    // Other masked alpha formats require exact separate
+                    // coverage: no sentinel can represent all 256 alphas.
+                    bytes+=size as usize;
+                    if bytes>MAX_SCENE_BYTES-self.scene_bytes{return Err("scene byte limit".into());}
+                    draw_state.color_key=4;
                 }
-                // Nearest decodes the three-state snapshot directly.
-                // Filtered sampling needs independent coverage/material alpha.
-                draw_state.color_key=if draw_state.min_filter==0x2600 && draw_state.mag_filter==0x2600 {2}else{3};
             }
             // Legacy MODULATE selects texture alpha for genuine alpha formats
             // and diffuse alpha for RGB formats. Keep the guest state at 2;
@@ -453,7 +462,10 @@ impl DevicePrototype {
             if draw_state.texture_blend == 2 && desc.pixel_format.alpha_mask != 0 {
                 draw_state.texture_blend = MODULATE_TEXTURE_ALPHA;
             }
-            let snapshot=self.texture_cache.snapshot(io, crt, surface, keyed)?;
+            let snapshot=if draw_state.color_key==4 {
+                let rgba=keyed_alpha_planes(io,desc)?;
+                self.texture_cache.decoded_snapshot_raw((surface,true),desc.width,desc.height,rgba)
+            }else{self.texture_cache.snapshot(io, crt, surface, keyed)?};
             // Bounded diagnostic for atlas-like textures and explicit keyed draws.
             // Do not dump the retail texture bytes or alter render state.
             if std::env::var_os("RECOIL_HUD_TRACE").is_some() &&
@@ -464,7 +476,7 @@ impl DevicePrototype {
                         b[0]=b[0].min(v.uv[0]); b[1]=b[1].min(v.uv[1]);
                         b[2]=b[2].max(v.uv[0]); b[3]=b[3].max(v.uv[1]); b
                     });
-                    let zero=snapshot.rgba.chunks_exact(4).filter(|p|p[3]==0).count();
+                    let zero=snapshot.rgba[..size as usize*4].chunks_exact(4).filter(|p|p[3]==0).count();
                     eprintln!("HUD_D3D surface={surface:#x} size={}x{} pitch={} format={:?} key={:?} keyed={keyed} zero_alpha={zero} uv={bounds:?} alpha_test={} alpha_ref={} alpha_func={} min={} mag={} blend={} shader_blend={}",
                         desc.width,desc.height,desc.pitch,desc.pixel_format,desc.src_color_key,
                         draw_state.alpha_test,draw_state.alpha_ref,draw_state.alpha_func,draw_state.min_filter,draw_state.mag_filter,self.state.texture_blend,draw_state.texture_blend);
@@ -2145,8 +2157,8 @@ fn common_packed_texture<'a>(io: &'a dyn GuestIo, crt: &CrtState, handle: u32, k
             return Err("invalid packed texture range".into());
         }
         let raw = io.read_bytes_view(surface.pixels,span as usize)?;
-        // RGB565 has no native alpha. For keyed ARGB1555 the submission
-        // path permits nearest only, with a separate sentinel in GPU alpha.
+        // RGB565 has no native alpha. Keyed ARGB1555 uses a distinct
+        // three-state GPU snapshot for either nearest or filtered sampling.
         let key = if keyed {
             let value = surface.src_color_key.ok_or("missing source color key")?;
             let value = u16::try_from(value).map_err(|_| "color key exceeds packed word")?;
@@ -2158,6 +2170,46 @@ fn common_packed_texture<'a>(io: &'a dyn GuestIo, crt: &CrtState, handle: u32, k
         }));
     }
     Ok(None)
+}
+
+// Mode 4 immutable storage: tightly packed coverage RGBA followed by
+// one byte of original material alpha per texel. Compare the complete
+// original packed key before expansion, including alpha and unused bits.
+fn keyed_alpha_planes(io:&dyn GuestIo,surface:&DdrawSurface)->Result<Vec<u8>,String>{
+    let fmt=&surface.pixel_format;
+    let masks=[fmt.red_mask,fmt.green_mask,fmt.blue_mask,fmt.alpha_mask];
+    let bpp=match surface.bpp{16=>2usize,24=>3,32=>4,_=>return Err("unsupported keyed alpha texture bit depth".into())};
+    let max_word=if bpp==4{u32::MAX}else{(1u32<<(bpp*8))-1};
+    if fmt.bit_count!=surface.bpp || fmt.flags&0x40==0 || masks[3]==0 || !rgb_masks_fit(masks,max_word) ||
+        surface.lost || surface.locked || surface.dc_count!=0 || surface.pixels==0 ||
+        surface.width==0 || surface.height==0 || surface.width>4096 || surface.height>4096 ||
+        u64::from(surface.pitch)<u64::from(surface.width)*bpp as u64{
+        return Err("invalid keyed alpha texture".into());
+    }
+    let key=surface.src_color_key.ok_or("missing source color key")?;
+    if key>max_word{return Err("color key exceeds packed word".into());}
+    let span=u64::from(surface.height-1)*u64::from(surface.pitch)+u64::from(surface.width)*bpp as u64;
+    if span>128*1024*1024 || u64::from(surface.pixels)+span>u64::from(u32::MAX)+1 {
+        return Err("invalid keyed alpha texture range".into());
+    }
+    let raw=io.read_bytes_view(surface.pixels,span as usize)?;
+    if raw.len()!=span as usize{return Err("short keyed alpha texture storage".into());}
+    let texels=surface.width as usize*surface.height as usize;
+    if texels>MAX_SCENE_BYTES/5{return Err("texture exceeds scene budget".into());}
+    let mut planes=Vec::new();
+    planes.try_reserve_exact(texels*5).map_err(|_|"keyed alpha snapshot allocation failed")?;
+    planes.resize(texels*5,0);
+    for y in 0..surface.height as usize{for x in 0..surface.width as usize{
+        let i=y*surface.pitch as usize+x*bpp;
+        let mut bytes=[0u8;4];bytes[..bpp].copy_from_slice(&raw[i..i+bpp]);
+        let word=u32::from_le_bytes(bytes);
+        if word==key{continue;}
+        let [r,g,b,a]=unpack_wide_rgb(word,masks);
+        let j=y*surface.width as usize+x;
+        planes[j*4..j*4+4].copy_from_slice(&[r,g,b,255]);
+        planes[texels*4+j]=a;
+    }}
+    Ok(planes)
 }
 
 fn surface_rgba_texture_with_key(io:&dyn GuestIo,crt:&CrtState,handle:u32,keyed:bool) -> Result<(u32,u32,Vec<u8>),String> {
@@ -3630,6 +3682,55 @@ mod tests {
     }
 
     #[test]
+    fn keyed_masked_alpha_formats_keep_all_alpha_values_and_exact_keys(){
+        let mut io=Memory(RefCell::new(vec![0;128]));
+        let mut crt=CrtState::default();
+        let mut surface=test_rgb565_surface(3,1,16,0x10);
+        surface.bpp=32;
+        surface.pixel_format=DdrawPixelFormat{flags:0x41,bit_count:32,red_mask:0x00ff0000,
+            green_mask:0x0000ff00,blue_mask:0x000000ff,alpha_mask:0xff000000};
+        surface.src_color_key=Some(0x80ff0000);
+        for (i,word) in [0x80ff0000u32,0x00ff0000,0x0100ff00].into_iter().enumerate(){
+            io.write_bytes(0x10+i as u32*4,&word.to_le_bytes()).unwrap();
+        }
+        io.write_bytes(0x1c,&[0xaa;4]).unwrap();
+        assert_eq!(keyed_alpha_planes(&io,&surface).unwrap(),
+            [0,0,0,0,255,0,0,255,0,255,0,255,0,0,1]);
+        crt.ddraw.surfaces.insert(1,surface);
+        let mut device=DevicePrototype::default();
+        let handle=device.register_texture(&crt,1).unwrap();
+        device.set_render_state(1,handle).unwrap();
+        device.set_render_state(41,1).unwrap();
+        device.set_render_state(21,2).unwrap();
+        let triangle=||TriangleDraw{topology:TriangleTopology::List,indices:None,
+            vertices:[(0.0,0.0),(1.0,0.0),(0.0,1.0)].into_iter().map(|(x,y)|TlVertex{
+                position:[x,y,0.5],rhw:1.0,diffuse:0xffffffff,specular:0,uv:[0.5,0.5]
+            }).collect()};
+        device.begin_scene().unwrap();
+        device.submit(&io,&crt,triangle()).unwrap();
+        device.set_render_state(17,2).unwrap();
+        device.submit(&io,&crt,triangle()).unwrap();
+        io.write_bytes(0x18,&0x0200ff00u32.to_le_bytes()).unwrap();
+        device.submit(&io,&crt,triangle()).unwrap();
+        let scene=device.end_scene().unwrap();
+        assert!(scene.iter().all(|d|d.state.color_key==4 && d.state.texture_blend==MODULATE_TEXTURE_ALPHA));
+        let first=scene[0].texture.as_ref().unwrap();let second=scene[1].texture.as_ref().unwrap();
+        let third=scene[2].texture.as_ref().unwrap();
+        assert!(std::sync::Arc::ptr_eq(first,second));
+        assert_ne!(first.id,third.id);
+        assert_eq!((first.rgba[14],third.rgba[14]),(1,2));
+        assert_eq!(io.read_bytes(0x1c,4).unwrap(),[0xaa;4]);
+        let mut packed=test_rgb565_surface(2,1,6,0x30);
+        packed.pixel_format=DdrawPixelFormat{flags:0x41,bit_count:16,red_mask:0x0f00,
+            green_mask:0x00f0,blue_mask:0x000f,alpha_mask:0xf000};
+        packed.src_color_key=Some(0xf00f);
+        io.write_bytes(0x30,&[0x0f,0xf0,0x00,0x9f,0xaa,0xbb]).unwrap();
+        assert_eq!(keyed_alpha_planes(&io,&packed).unwrap(),[0,0,0,0,255,0,0,255,0,153]);
+        packed.src_color_key=Some(0x10000);
+        assert!(keyed_alpha_planes(&io,&packed).is_err());
+    }
+
+    #[test]
     fn large_packed_atlas_reuses_exact_snapshot_without_decoding_again() {
         let mut io=Memory(RefCell::new(vec![0;2+512*128*2]));
         let mut crt=CrtState::default();
@@ -3863,7 +3964,7 @@ mod gpu_test {
             }
         }
         let (texture, tex_width, tex_height, texture_id) = match texture {
-            Some(t) if t.width > 0 && t.height > 0 && t.width <= 4096 && t.height <= 4096 && t.rgba.len() == t.width as usize * t.height as usize * 4 => (t.rgba.as_ptr(), t.width as i32, t.height as i32, t.id),
+            Some(t) if t.width > 0 && t.height > 0 && t.width <= 4096 && t.height <= 4096 && t.rgba.len() == t.width as usize * t.height as usize * (if state.color_key==4 {5} else {4}) => (t.rgba.as_ptr(), t.width as i32, t.height as i32, t.id),
             Some(_) => return Err("invalid texture dimensions or data".into()),
             None => (std::ptr::null(), 0, 0, 0),
         };
@@ -4499,6 +4600,34 @@ mod gpu_test {
         let zero=triangle(0.125,0.25,0xffffffff);
         let (pixels,_)=render_states(&mut target,&[(&zero,Some(&texture),nearest),(&far,None,opaque)]).unwrap();
         assert_eq!(&pixels[center..center+4],&[255,0,0,0]);
+    }
+
+    #[test]
+    fn keyed_masked_alpha_planes_shader_uses_full_alpha_precision(){
+        let triangle=|u,z,color|TriangleDraw{topology:TriangleTopology::List,indices:None,
+            vertices:[(8.0,8.0),(56.0,8.0),(32.0,56.0)].into_iter().map(|(x,y)|super::TlVertex{
+                position:[x,y,z],rhw:1.0,diffuse:color,specular:0,uv:[u,0.5]
+            }).collect()};
+        // RGBA coverage followed by the four original material alpha bytes.
+        let planes=[0,0,0,0,255,0,0,255,0,255,0,255,0,0,255,255,0,0,1,128];
+        let texture=Texture{id:102,width:4,height:1,rgba:&planes};
+        let opaque=RenderState::opaque(true);
+        let state=RenderState{color_key:4,texture_blend:super::MODULATE_TEXTURE_ALPHA,..opaque};
+        let far=triangle(0.5,0.75,0xffffffff);
+        let mut target=Target::new(64,64).unwrap();
+        let center=(32*64+32)*4;
+        for (u,expected) in [(0.125,[255,255,255,255]),(0.375,[255,0,0,0]),
+                (0.625,[0,255,0,1]),(0.875,[0,0,255,128])]{
+            let near=triangle(u,0.25,0xffffffff);
+            let (pixels,_)=render_states(&mut target,&[(&near,Some(&texture),state),(&far,None,opaque)]).unwrap();
+            assert_eq!(&pixels[center..center+4],&expected);
+        }
+        let filtered=RenderState{min_filter:0x2601,mag_filter:0x2601,..state};
+        let at=triangle(0.75,0.25,0xffffffff);
+        let (pixels,_)=render_states(&mut target,&[(&at,Some(&texture),filtered)]).unwrap();
+        let p=&pixels[center..center+4];
+        assert!(p[0]==0 && (125..=130).contains(&p[1]) && (125..=130).contains(&p[2])
+            && (62..=67).contains(&p[3]),"{p:?}");
     }
 
     #[test]

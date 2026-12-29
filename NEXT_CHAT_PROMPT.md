@@ -4457,3 +4457,31 @@ P0 status unchanged (validation deferred): 7 Done, 8 Partial, 1 Pending.
 | Depth and occlusion | Partial | Known reset regions and guest-Z import integrated; arbitrary rasterized Z export outstanding |
 
 Fish: `cargo test --manifest-path runtime/Cargo.toml depth_clear_writeback_`. No compilation, CI, gameplay, P1/P2 or retail asset changes.
+
+### P0 batch 54 — exact color-key and alpha planes for remaining supported masked RGB textures
+- [x] Extend the filtered ARGB1555 two-plane shader to other already-supported masked RGB 16/24/32-bit alpha formats, for nearest and linear/mixed filters. Compare the whole original packed key before expansion, preserving native alpha including 0 and 1 separately from key coverage; validate contiguous nonoverlapping masks, pitch, dimensions, lifetime and source key range. Store coverage RGBA plus the material-alpha plane in an immutable cached snapshot (5 bytes/texel, accounted in scene/decoded/upload budgets). Mode 4 uploads both planes directly from that snapshot; no intermediate conversion allocation in C. RGB565, indexed keys, unkeyed RGB and the packed ARGB1555 fast paths remain unchanged.
+- [x] Source regressions cover full packed key identity including alpha, 32-bit alpha 0/1/2, 16-bit ARGB4444, guest padding, invalid key, filter changes, immutable cache reuse and GPU alpha precision, key discard/depth and filtered blending. No tests executed.
+- Transparency: Done for the identified supported-format DirectDraw/D3D2 color-key/alpha provider implementation (including nearest and filtered packed-alpha draws). Actual retail appearance/fidelity and performance still require validation. Unknown effect-specific Signal Lost behavior remains its own Pending task. No claims about unimplemented texture formats, gameplay bugs or unsupported assets.
+
+Updated P0 implementation status (validation separately deferred):
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional semantic objects |
+| Widescreen backgrounds | Done | Validate original topstrip/iconback opt-in composition |
+| Weapon panel | Done | Validate seven-state group and fallback |
+| Health/shield | Done | Validate SHIELD original assets, scale, depletion/recharge and fallback |
+| Ammunition | Done | Validate count alignment and weapon states |
+| Timer | Done | Retail validation |
+| Reticle | Done | Retail validation |
+| Rear-view camera | Partial | Retail lifecycle and arbitrary rasterized Z sharing |
+| CPU HUD | Partial | Retail CPU-painted object coverage |
+| Bitmap text | Done | Validate atlas/GDI paths and fractional spacing |
+| Custom menus | Partial | DPI/image states/horizontal layout outstanding |
+| Mission briefing | Partial | Background and text geometry outstanding |
+| Hitboxes | Partial | Complete custom-control geometry verification |
+| Signal Lost | Pending | Identify effect-specific failure |
+| Transparency | Done | Validate supported-format key/alpha, shader/cache and retail HUD; unknown effect-specific Signal Lost tracked separately |
+| Depth and occlusion | Partial | Known reset regions and guest-Z import integrated; arbitrary rasterized Z export outstanding |
+
+8 Done, 7 Partial, 1 Pending (50% implementation completion). No compilation, regression execution, gameplay, CI, P1/P2 or retail asset changes.
+Fish: `cargo test --manifest-path runtime/Cargo.toml keyed_masked_alpha_formats_keep_all_alpha_values_and_exact_keys`; `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test keyed_masked_alpha_planes_shader -- --test-threads=1`.
