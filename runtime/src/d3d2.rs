@@ -446,6 +446,29 @@ impl DevicePrototype {
         self.scene_bytes += bytes;
         Ok(())
     }
+    // A clear inside a live scene can preserve the actual GPU depth. Before
+    // rendering begins, color-only clear cannot promise nonuniform guest depth.
+    fn queue_viewport_clear(&mut self,rect:TransferRect,flags:u32,color:u32)->u32 {
+        if flags==0 || flags&!3!=0 {return 0x80070057;}
+        let different=self.pending_clear_rect.is_some_and(|previous|previous!=rect);
+        if let Some(scene)=self.scene.as_mut().filter(|s|!s.is_empty() || different) {
+            if scene.len()>=MAX_SCENE_DRAWS {return 0x80004001;}
+            // When the first queued operation is a clear for another viewport,
+            // there is not yet geometry whose depth can be preserved. Retain
+            // the initial color-only restriction for that case.
+            if flags==1 && !scene.iter().any(|s|s.clear.is_none()) {return 0x80004001;}
+            scene.push(SceneDraw {
+                draw:TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None},
+                state:RenderState::opaque(false),texture:None,clip:Some(rect),clear:Some((flags,color)),
+            });
+            return 0;
+        }
+        if different || (flags==1 && self.pending_clear_flags&2==0) {return 0x80004001;}
+        if flags&1!=0 {self.clear_color=color;}
+        self.pending_clear_rect=Some(rect);
+        self.pending_clear_flags|=flags;
+        0
+    }
     pub fn end_scene(&mut self) -> Result<Vec<SceneDraw>, String> {
         let scene = self.scene.take().ok_or("no active scene")?;
         self.scene_bytes = 0;
@@ -537,6 +560,28 @@ fn composition_clear_request_survives_begin_and_is_consumed_once() {
     d.pending_clear_flags = 2;
     d.begin_scene().unwrap();
     d.abort_scene();
+    assert_eq!(d.pending_clear_flags,0);
+}
+
+#[test]
+fn ordered_clear_dispatch_policy_preserves_initial_and_live_depth(){
+    let mut d=DevicePrototype::default();
+    let left=TransferRect{x:0,y:0,width:8,height:8};
+    let right=TransferRect{x:8,y:0,width:8,height:8};
+    assert_eq!(d.queue_viewport_clear(left,1,0xff00ff00),0x80004001);
+    assert_eq!(d.queue_viewport_clear(left,2,0),0);
+    assert_eq!(d.queue_viewport_clear(left,1,0xff00ff00),0);
+    assert_eq!(d.pending_clear_flags,3);
+    d.begin_scene().unwrap();
+    assert_eq!(d.queue_viewport_clear(right,2,0),0);
+    assert_eq!(d.scene.as_ref().unwrap()[0].clear,Some((2,0)));
+    d.scene.as_mut().unwrap().push(SceneDraw{draw:TriangleDraw{topology:TriangleTopology::List,
+        vertices:Vec::new(),indices:None},state:RenderState::opaque(true),texture:None,clip:Some(right),clear:None});
+    assert_eq!(d.queue_viewport_clear(right,1,0xffff0000),0);
+    let scene=d.end_scene().unwrap();
+    assert_eq!(scene.len(),3);
+    assert_eq!(scene[2].clear,Some((1,0xffff0000)));
+    assert_eq!(d.submission_stats().draws,1);
     assert_eq!(d.pending_clear_flags,0);
 }
 
@@ -1153,12 +1198,9 @@ impl GuestAdapter {
                     eprintln!("COMPOSITION stage=VIEWPORT_CLEAR gen={} viewport={id:#010x} flags={flags:#x} count={} rect_ptr={:#010x}", crt.ddraw.primary_copies, args[1], args[2]);
                 }
                 if flags==0 || flags & !3 !=0 { return Ok(0x80070057); }
-                // Color-only clears would require importing nonuniform live depth.
-                // Do not silently accept them while depth persistence is incomplete.
-                if flags==1 { return Ok(0x80004001); }
                 let v=self.registry.viewport_parameters(id)?;
                 let rect=TransferRect {x:v.x,y:v.y,width:v.width,height:v.height};
-                // Only full viewport clears before geometry are supported.
+                // Only full-viewport rectangles are supported for now.
                 if args[1]!=0 {
                     if args[1]!=1 || args[2]==0 { return Ok(0x80004001); }
                     let b=io.read_bytes(args[2],16)?;
@@ -1177,19 +1219,7 @@ impl GuestAdapter {
                 }).collect();
                 if devices.len()!=1 { return Ok(0x80004001); }
                 let device=self.registry.device_mut(devices[0])?;
-                if let Some(scene)=device.scene.as_mut().filter(|s|!s.is_empty()) {
-                    if scene.len()>=MAX_SCENE_DRAWS {return Ok(0x80004001);}
-                    scene.push(SceneDraw {
-                        draw:TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None},
-                        state:RenderState::opaque(false),texture:None,clip:Some(rect),clear:Some((flags,color)),
-                    });
-                    return Ok(0);
-                }
-                if device.pending_clear_rect.is_some_and(|previous|previous!=rect) {return Ok(0x80004001);}
-                if flags&1!=0 { device.clear_color=color; }
-                device.pending_clear_rect=Some(rect);
-                device.pending_clear_flags |= flags;
-                Ok(0)
+                return Ok(device.queue_viewport_clear(rect,flags,color));
             }
             8 | 9 if kind == ObjectKind::Viewport => {
                 if slot==8 {
