@@ -3213,7 +3213,10 @@ fn ddraw_bgra_to_surface(
                     output[dst] = index.min(255) as u8;
                 }
                 16 => {
-                    let value = ddraw_pack_channel(r, surface.pixel_format.red_mask)
+                    let format = surface.pixel_format;
+                    let old = ddraw_read_packed_pixel(&output[dst..dst+2]);
+                    let value = (old & !(format.red_mask | format.green_mask | format.blue_mask | format.alpha_mask))
+                        | ddraw_pack_channel(r, surface.pixel_format.red_mask)
                         | ddraw_pack_channel(g, surface.pixel_format.green_mask)
                         | ddraw_pack_channel(b, surface.pixel_format.blue_mask)
                         | ddraw_pack_channel(bgra[src + 3], surface.pixel_format.alpha_mask);
@@ -6011,12 +6014,14 @@ fn gdi_blit(
             )))
         }
     };
-    let src_bytes = io
-        .read_bytes(
-            src_bitmap.pixels,
-            (src_bitmap.width * src_bitmap.height * 4) as usize,
-        )
-        .map_err(DispatchError::GuestIo)?;
+    if src_bitmap.bpp != 32 || src_bitmap.width <= 0 || src_bitmap.height <= 0 {
+        return Err(DispatchError::GuestIo("GDI blit requires a valid 32-bit source bitmap".into()));
+    }
+    let src_len = (src_bitmap.width as usize)
+        .checked_mul(src_bitmap.height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| DispatchError::GuestIo("GDI blit source size overflow".into()))?;
+    let src_bytes = io.read_bytes(src_bitmap.pixels, src_len).map_err(DispatchError::GuestIo)?;
     let dest_bitmap = match crt.gdi_objects.get(&dest_dc.bitmap) {
         Some(GdiObject::Bitmap(bitmap)) => Some(bitmap.clone()),
         _ => None,
@@ -6036,17 +6041,17 @@ fn gdi_blit(
     };
     let x0 = dx.max(0);
     let y0 = dy.max(0);
-    let x1 = (dx + dw).min(dest_w);
-    let y1 = (dy + dh).min(dest_h);
+    let x1 = dx.saturating_add(dw).min(dest_w);
+    let y1 = dy.saturating_add(dh).min(dest_h);
     if x1 <= x0 || y1 <= y0 {
         return Ok(());
     }
     let sample = |x: i32, y: i32| -> [u8; 4] {
-        let px =
-            (sx + ((x - dx) as i64 * sw as i64 / dw as i64) as i32).clamp(0, src_bitmap.width - 1);
-        let py =
-            (sy + ((y - dy) as i64 * sh as i64 / dh as i64) as i32).clamp(0, src_bitmap.height - 1);
-        let offset = ((py * src_bitmap.width + px) * 4) as usize;
+        let px = (i64::from(sx) + (i64::from(x) - i64::from(dx)) * i64::from(sw) / i64::from(dw))
+            .clamp(0, i64::from(src_bitmap.width - 1)) as usize;
+        let py = (i64::from(sy) + (i64::from(y) - i64::from(dy)) * i64::from(sh) / i64::from(dh))
+            .clamp(0, i64::from(src_bitmap.height - 1)) as usize;
+        let offset = (py * src_bitmap.width as usize + px) * 4;
         [
             src_bytes[offset],
             src_bytes[offset + 1],
@@ -6084,9 +6089,31 @@ fn gdi_blit(
             ));
         }
         let palette = crt.ddraw.palettes.get(&surface.palette);
+        let masks = match surface.bpp {
+            8 => None,
+            16 => Some([surface.pixel_format.red_mask, surface.pixel_format.green_mask,
+                        surface.pixel_format.blue_mask, surface.pixel_format.alpha_mask]),
+            24 | 32 => Some(ddraw_wide_rgb_masks(surface.pixel_format, surface.bpp)?),
+            other => return Err(DispatchError::GuestIo(format!("unsupported GDI window blit depth {other}"))),
+        };
+        let unused = masks.map_or(0, |m| {
+            let limit = match surface.bpp { 16 => 0xffff, 24 => 0x00ff_ffff, _ => u32::MAX };
+            limit & !(m[0] | m[1] | m[2] | m[3])
+        });
         let mut rows = Vec::new();
+        let span = ((x1 - x0) as usize) * bpp_bytes;
         for y in y0..y1 {
-            let mut row = Vec::with_capacity(((x1 - x0) as usize) * bpp_bytes);
+            let offset = (y as usize).checked_mul(pitch)
+                .and_then(|n| n.checked_add(x0 as usize * bpp_bytes))
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| DispatchError::GuestIo("GDI blit destination offset overflow".into()))?;
+            let address = surface.pixels.checked_add(offset)
+                .ok_or_else(|| DispatchError::GuestIo("GDI blit destination address overflow".into()))?;
+            // Only the clipped span is read, and only for formats with unused bits.
+            let old = if unused != 0 {
+                Some(io.read_bytes(address, span).map_err(DispatchError::GuestIo)?)
+            } else { None };
+            let mut row = Vec::with_capacity(span);
             for x in x0..x1 {
                 let [b, g, r, a] = sample(x, y);
                 match surface.bpp {
@@ -6112,41 +6139,23 @@ fn gdi_blit(
                         };
                         row.push(index.min(255) as u8);
                     }
-                    16 => {
-                        let value = ddraw_pack_channel(r, surface.pixel_format.red_mask)
-                            | ddraw_pack_channel(g, surface.pixel_format.green_mask)
-                            | ddraw_pack_channel(b, surface.pixel_format.blue_mask)
-                            | ddraw_pack_channel(a, surface.pixel_format.alpha_mask);
-                        row.extend_from_slice(&(value as u16).to_le_bytes());
+                    16 | 24 | 32 => {
+                        let [rm, gm, bm, am] = masks.unwrap();
+                        let preserved = old.as_ref().map_or(0, |bytes| {
+                            let at = (x - x0) as usize * bpp_bytes;
+                            ddraw_read_packed_pixel(&bytes[at..at+bpp_bytes]) & unused
+                        });
+                        let value = preserved | ddraw_pack_channel(r, rm) | ddraw_pack_channel(g, gm)
+                            | ddraw_pack_channel(b, bm) | ddraw_pack_channel(a, am);
+                        row.extend_from_slice(&value.to_le_bytes()[..bpp_bytes]);
                     }
-                    24 => row.extend_from_slice(&[b, g, r]),
-                    32 => row.extend_from_slice(&[b, g, r, a]),
-                    other => {
-                        return Err(DispatchError::GuestIo(format!(
-                            "unsupported GDI window blit depth {other}"
-                        )))
-                    }
+                    _ => unreachable!("format checked before staging"),
                 }
             }
-            rows.push((y, row));
+            rows.push((address, row));
         }
-        for (y, row) in rows {
-            let offset = (y as usize)
-                .checked_mul(pitch)
-                .and_then(|value| value.checked_add(x0 as usize * bpp_bytes))
-                .ok_or_else(|| {
-                    DispatchError::GuestIo("GDI blit destination offset overflow".into())
-                })?;
-            let offset = u32::try_from(offset).map_err(|_| {
-                DispatchError::GuestIo(
-                    "GDI blit destination offset exceeds guest address space".into(),
-                )
-            })?;
-            let address = surface.pixels.checked_add(offset).ok_or_else(|| {
-                DispatchError::GuestIo("GDI blit destination address overflow".into())
-            })?;
-            io.write_bytes(address, &row)
-                .map_err(DispatchError::GuestIo)?;
+        for (address, row) in rows {
+            io.write_bytes(address, &row).map_err(DispatchError::GuestIo)?;
         }
     }
     Ok(())
@@ -21408,6 +21417,14 @@ mod injected_command_tests {
         bgra[4..8].copy_from_slice(&[0,255,0,255]);
         ddraw_bgra_to_surface(&mut io,&s,&bgra,None).unwrap();
         assert_eq!(io.read_bytes(s.pixels,8).unwrap(),[0,0,0xe0,0x83,0,0,0xab,0xcd]);
+        // RGB555 has an unused high bit rather than an alpha channel.
+        fmt.alpha_mask=0;
+        let (_,s)=ddraw_create_surface_object(&mut io,3,1,fmt,0,0,false).unwrap();
+        io.write_bytes(s.pixels,&[0,0,0,0x80,0,0,0xab,0xcd]).unwrap();
+        let mut bgra=ddraw_surface_to_bgra(&io,&s,None).unwrap();
+        bgra[4..8].copy_from_slice(&[0,255,0,255]);
+        ddraw_bgra_to_surface(&mut io,&s,&bgra,None).unwrap();
+        assert_eq!(io.read_bytes(s.pixels,8).unwrap(),[0,0,0xe0,0x83,0,0,0xab,0xcd]);
     }
 
     #[test]
@@ -21891,6 +21908,42 @@ mod injected_command_tests {
 
         gdi_blit(&mut io, &mut crt, dest_hdc, 0, 0, 1, 1, src_hdc, 0, 0, 1, 1).unwrap();
         assert_eq!(io.read_bytes(0x1100, 2).unwrap(), (0xfc00u16).to_le_bytes());
+
+        // Exercise a clipped, pitched destination and nonstandard RGB byte order
+        // in both wide formats, keeping unused bits and outside pixels intact.
+        for (bpp, masks, expected) in [
+            (24, [0x0000ff, 0x00ff00, 0xff0000, 0], vec![255, 0, 0]),
+            (32, [0x000000ff, 0x0000ff00, 0x00ff0000, 0], vec![255, 0, 0, 0x5a]),
+            (16, [0x7c00, 0x03e0, 0x001f, 0], vec![0x00, 0xfc]),
+        ] {
+            let bytes = (bpp / 8) as usize;
+            let surface = crt.ddraw.surfaces.get_mut(&surface_handle).unwrap();
+            surface.width = 2;
+            surface.height = 2;
+            surface.pitch = 12;
+            surface.bpp = bpp;
+            surface.pixel_format = DdrawPixelFormat {
+                bit_count: bpp, red_mask: masks[0], green_mask: masks[1],
+                blue_mask: masks[2], alpha_mask: masks[3], flags: 0x40,
+            };
+            let mut original = vec![0x5a; 24];
+            if bpp == 16 { original[12+bytes+1] |= 0x80; }
+            io.write_bytes(0x1100, &original).unwrap();
+            gdi_blit(&mut io, &mut crt, dest_hdc, 1, 1, 2, 1, src_hdc, 0, 0, 1, 1).unwrap();
+            let mut wanted = original;
+            wanted[12+bytes..12+2*bytes].copy_from_slice(&expected);
+            assert_eq!(io.read_bytes(0x1100, 24).unwrap(), wanted);
+        }
+        // Reject overlap in a wide format before touching the destination.
+        let surface = crt.ddraw.surfaces.get_mut(&surface_handle).unwrap();
+        surface.bpp = 32;
+        surface.pixel_format = DdrawPixelFormat {
+            flags: 0x40, bit_count: 32, red_mask: 0xff, green_mask: 0xff,
+            blue_mask: 0xff0000, alpha_mask: 0,
+        };
+        let before = io.read_bytes(0x1100, 24).unwrap();
+        assert!(gdi_blit(&mut io, &mut crt, dest_hdc, 0, 0, 2, 2, src_hdc, 0, 0, 1, 1).is_err());
+        assert_eq!(io.read_bytes(0x1100, 24).unwrap(), before);
     }
 
     #[cfg(feature = "system-fonts")]
