@@ -373,7 +373,7 @@ recoil_font_atlas_start:
     push ebx
     push esi
     push edi
-    sub esp, 36
+    sub esp, 40
     .byte 0xb8
     .global recoil_font_atlas_loader
 recoil_font_atlas_loader:
@@ -451,6 +451,21 @@ recoil_font_atlas_scale:
     jbe .Lfont_done
     cmp ebx, 300
     ja .Lfont_done
+    // Preserve the original font parser's space advance, scaled once.
+    // EDX returns this value only on successful publication (-1 otherwise).
+    mov eax, [ebp-16]
+    xor edx, edx
+    mov ecx, 95
+    div ecx
+    dec eax
+    js .Lfont_space_ready
+    imul eax, ebx
+    add eax, 50
+    xor edx, edx
+    mov ecx, 100
+    div ecx
+.Lfont_space_ready:
+    mov [ebp-52], eax
     mov eax, [ebp-16]
     imul eax, ebx
     add eax, 50
@@ -532,9 +547,13 @@ recoil_font_atlas_malloc:
 recoil_font_atlas_free:
     .long 0x004cc5b4
     add esp, 4
+    mov edx, [ebp-52]
+    jmp .Lfont_return
 .Lfont_done:
+    mov edx, -1
+.Lfont_return:
     mov eax, esi
-    add esp, 36
+    add esp, 40
     pop edi
     pop esi
     pop ebx
@@ -1014,6 +1033,27 @@ recoil_timer_layout_end:
             Ok(code)
         }
 
+        // At the verified font loader site EBP is the private font record;
+        // its +4 space advance is not read until the subsequent parser call.
+        // Use that field to pass the resize result, avoiding shared scratch
+        // state and leaving the old loader/reticle ABI unchanged elsewhere.
+        fn font_record_load_code(loader:u32)->Vec<u8>{
+            let mut code=vec![0xb8]; // mov eax, loader
+            code.extend_from_slice(&loader.to_le_bytes());
+            code.extend_from_slice(&[0xff,0xd0,0x89,0x55,0x04,0xc3]); // call eax; mov [ebp+4],edx; ret
+            code
+        }
+
+        fn font_record_parse_code(parser:u32)->Vec<u8>{
+            let mut code=vec![0x51,0xff,0x71,0x04,0xb8]; // push ecx; push [ecx+4]; mov eax,parser
+            code.extend_from_slice(&parser.to_le_bytes());
+            // Call the original parser. Restore only a successful scaled
+            // advance and only if all 95 entries (space + 94 glyphs) parsed.
+            code.extend_from_slice(&[0xff,0xd0,0x5a,0x59,0x83,0xf8,0x5f,0x75,0x07,
+                0x85,0xd2,0x78,0x03,0x89,0x51,0x04,0xc3]);
+            code
+        }
+
         // Both the bitmap font and the three retail reticle states use
         // the same owned packed-image loader, before the caller measures
         // glyphs or computes the reticle's half width and half height.
@@ -1021,6 +1061,7 @@ recoil_timer_layout_end:
             if scale==100{return Ok(());}
             let sites=[
                 (0x0046f0abu32,[0xe8,0x50,0xe8,0xff,0xff]),
+                (0x0046f0c7u32,[0xe8,0x64,0x00,0x00,0x00]),
                 (0x004107eeu32,[0xe8,0x0d,0xd1,0x05,0x00]),
                 (0x004107feu32,[0xe8,0xfd,0xd0,0x05,0x00]),
                 (0x0041080eu32,[0xe8,0xed,0xd0,0x05,0x00]),
@@ -1034,7 +1075,9 @@ recoil_timer_layout_end:
                     return Err(format!("UI image loader call signature mismatch at {site:#x}"));
                 }
             }
-            let font=self.map_thunks(&Self::font_atlas_code(scale,false,None)?)?;
+            let atlas=self.map_thunks(&Self::font_atlas_code(scale,false,None)?)?;
+            let font=self.map_thunks(&Self::font_record_load_code(atlas))?;
+            let parser=self.map_thunks(&Self::font_record_parse_code(0x0046f130))?;
             let reticle=self.map_thunks(&Self::font_atlas_code(scale,true,None)?)?;
             let pages=[0x0046f000u32,0x00410000u32];
             for (i,page) in pages.into_iter().enumerate() {
@@ -1046,7 +1089,7 @@ recoil_timer_layout_end:
                 }
             }
             for (index,(site,_)) in sites.into_iter().enumerate() {
-                let thunk=if index==0 {font} else {reticle};
+                let thunk=match index {0=>font,1=>parser,_=>reticle};
                 let mut patch=[0xe8,0,0,0,0];
                 patch[1..].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
                 unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
@@ -1670,6 +1713,8 @@ recoil_timer_layout_end:
             (0x7fe,[0xe8,0xfd,0xd0,0x05,0x00]),
             (0x80e,[0xe8,0xed,0xd0,0x05,0x00])];
         font[0xab..0xb0].copy_from_slice(&font_call);
+        let parser_call=[0xe8,0x64,0x00,0x00,0x00];
+        font[0xc7..0xcc].copy_from_slice(&parser_call);
         for (off,call) in sites[..2].iter(){reticle[*off..*off+5].copy_from_slice(call);}
         {
             let mut m=LiveMemory::default();
@@ -1680,6 +1725,16 @@ recoil_timer_layout_end:
             assert_eq!(unsafe{std::slice::from_raw_parts(0x004107ee as *const u8,5)},&sites[0].1);
         }
         reticle[0x80e..0x813].copy_from_slice(&sites[2].1);
+        {
+            let mut wrong_parser=font.clone();
+            wrong_parser[0xc7]=0x90;
+            let mut m=LiveMemory::default();
+            m.map_image(0x0046f000,&wrong_parser,&[5]).unwrap();
+            m.map_image(0x00410000,&reticle,&[5]).unwrap();
+            assert!(m.install_font_atlas_scale(150).is_err());
+            assert_eq!(unsafe{std::slice::from_raw_parts(0x0046f0ab as *const u8,5)},&font_call);
+            assert_eq!(unsafe{std::slice::from_raw_parts(0x004107ee as *const u8,5)},&sites[0].1);
+        }
         let mut m=LiveMemory::default();
         m.map_image(0x0046f000,&font,&[5]).unwrap();
         m.map_image(0x00410000,&reticle,&[5]).unwrap();
@@ -1693,6 +1748,8 @@ recoil_timer_layout_end:
         };
         let thunk=target(0x0046f0ab);
         assert_ne!(thunk,0x0046d900);
+        assert_ne!(target(0x0046f0c7),0x0046f130);
+        assert_ne!(target(0x0046f0c7),thunk);
         let reticle=target(0x004107ee);
         assert_ne!(reticle,thunk);
         for (off,_) in sites {assert_eq!(target(0x00410000+off as u32),reticle);}
@@ -1908,6 +1965,73 @@ recoil_timer_layout_end:
         }
         FREED.with(|b|assert_eq!(b.borrow().len(),7));
         CALLS.with(|v|assert_eq!(v.get(),4));
+    }
+
+    #[test]
+    fn font_space_advance_follows_successful_atlas_resize() {
+        use std::cell::Cell;
+        thread_local! {
+            static IMAGE:Cell<u32>=const{Cell::new(0)};
+            static BUFFER:Cell<u32>=const{Cell::new(0)};
+            static COUNT:Cell<u32>=const{Cell::new(95)};
+        }
+        extern "fastcall" fn loader(_:u32)->u32{IMAGE.with(Cell::get)}
+        extern "C" fn alloc(_:u32)->u32{BUFFER.with(Cell::get)}
+        extern "C" fn release(_:u32){}
+        extern "fastcall" fn parser(record:*mut u32)->u32 {
+            unsafe {
+                let image=*record as *const u8;
+                let width=u16::from_le_bytes([*image.add(4),*image.add(5)]) as u32;
+                *record.add(1)=width/95-1;
+            }
+            COUNT.with(Cell::get)
+        }
+        let mut memory=LiveMemory::default();
+        let old=[0u16;190];
+        let mut output=[0u16;760];
+        let mut header=[0u8;56];
+        header[0..4].copy_from_slice(&190u32.to_le_bytes());
+        header[4..6].copy_from_slice(&190u16.to_le_bytes());
+        header[6..8].copy_from_slice(&1u16.to_le_bytes());
+        header[9]=0x21;
+        header[16..20].copy_from_slice(&(old.as_ptr() as u32).to_le_bytes());
+        header[52..56].copy_from_slice(&190u32.to_le_bytes());
+        let original=header;
+        let image=header.as_mut_ptr() as u32;
+        IMAGE.with(|v|v.set(image));
+        let malloc=alloc as *const () as u32;
+        let free=release as *const () as u32;
+        let atlas=memory.map_thunks(&LiveMemory::font_atlas_code(200,false,Some([
+            loader as *const () as u32,&malloc as *const u32 as u32,&free as *const u32 as u32
+        ])).unwrap()).unwrap();
+        let load=memory.map_thunks(&LiveMemory::font_record_load_code(atlas)).unwrap();
+        // Test-call shim reproduces the verified caller's EBP record pointer.
+        let mut shim=vec![0x55,0x89,0xcd,0x31,0xc9,0xb8];
+        shim.extend_from_slice(&load.to_le_bytes());
+        shim.extend_from_slice(&[0xff,0xd0,0x5d,0xc3]);
+        let load:extern "fastcall" fn(*mut u32)->u32=unsafe{
+            std::mem::transmute(memory.map_thunks(&shim).unwrap())
+        };
+        let parse:extern "fastcall" fn(*mut u32)->u32=unsafe{
+            std::mem::transmute(memory.map_thunks(&LiveMemory::font_record_parse_code(parser as *const () as u32)).unwrap())
+        };
+        let mut record=[image,0];
+        BUFFER.with(|v|v.set(0));
+        assert_eq!(load(record.as_mut_ptr()),image);
+        assert_eq!(header,original);
+        assert_eq!(record[1],u32::MAX);
+        assert_eq!(parse(record.as_mut_ptr()),95);
+        assert_eq!(record[1],1);
+        BUFFER.with(|v|v.set(output.as_mut_ptr() as u32));
+        assert_eq!(load(record.as_mut_ptr()),image);
+        assert_eq!(u16::from_le_bytes(header[4..6].try_into().unwrap()),380);
+        assert_eq!(record[1],2);
+        assert_eq!(parse(record.as_mut_ptr()),95);
+        assert_eq!(record[1],2); // not the resized parser's unscaled subtraction (3)
+        record[1]=2;
+        COUNT.with(|v|v.set(94));
+        assert_eq!(parse(record.as_mut_ptr()),94);
+        assert_eq!(record[1],3); // failed parse is left to original error handling
     }
 
     #[test]

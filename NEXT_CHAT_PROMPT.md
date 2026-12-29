@@ -4288,3 +4288,32 @@ Updated P0 implementation status (validation separately deferred):
 
 5 Done, 10 Partial, 1 Pending. No compilation, regression execution, CI or gameplay performed.
 Fish: `cargo test --manifest-path runtime/Cargo.toml weapon_font_follows_committed_panel_geometry`; `cargo test --manifest-path runtime/Cargo.toml retail_text_font_scale_keeps_measurement_and_font_copy_consistent`; `env RECOIL_UI_SCALE=200 RECOIL_HUD_WIDEN=1 RECOIL_UI_TRACE=1 RECOIL_HUD_TRACE=1 fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60 --render-resolution 1920x1080 --resolution 1920x1080`.
+
+### P0 batch 48 — bitmap-font space advance tied to atlas resize
+- [x] Verified the supplied executable's font record initializer and parser call at 0x0046f0ab / 0x0046f0c7. The original parser at 0x0046f130 derives its space advance as floor(atlas_width / 95) - 1. Applying this formula after increasing the atlas size scales the one-pixel subtraction incorrectly (e.g. width 190 at 200%: original space 1 becomes 3 instead of 2).
+- [x] Existing native atlas thunk computes the original advance and rounds it once at effective DPI; only a successfully published replacement returns that advance. A guarded call-site wrapper passes the value in the caller's own font record, and the parser wrapper retains the original parser's result/count/glyph rectangles, correcting the space field only when all 95 entries parse. Failure/OOM leaves retail spacing intact. No global mutable scratch, changes to the interpreter or resource layout, or additional framebuffer copies. Original 100% bypass preserved; reticles do not use the parser wrapper.
+- [x] Regression source invokes actual generated x86 loader and parser wrappers with a synthetic atlas: OOM, original width, 200% space advance, partial parse failure; preflight test verifies malformed parser signature leaves all loader call sites untouched. Existing packed-color/blank-column and GDI measurement tests remain.
+- Bitmap text: Done for identified native bitmap-atlas and measured GDI text paths, including space metrics and fallback. Unidentified CPU drawing, custom container sizing and interactive geometry remain separate Partial tasks; real font assets and fractional DPI glyph appearance still require local validation.
+
+Updated P0 implementation status (validation separately deferred):
+| Task | Status | Remaining |
+| --- | --- | --- |
+| HUD semantic anchoring | Partial | Additional semantic objects |
+| Widescreen backgrounds | Done | Validate original topstrip/iconback opt-in composition |
+| Weapon panel | Done | Validate seven-state group and fallback |
+| Health/shield | Partial | Coordinated parent/text/gauge resize and dynamic fill |
+| Ammunition | Done | Validate count alignment and weapon states |
+| Timer | Done | Retail validation |
+| Reticle | Done | Retail validation |
+| Rear-view camera | Partial | Retail lifecycle and arbitrary rasterized Z sharing |
+| CPU HUD | Partial | Retail CPU-painted object coverage |
+| Bitmap text | Done | Validate known atlas/GDI text paths, space and glyph spacing at fractional DPI |
+| Custom menus | Partial | Retail custom container transforms |
+| Mission briefing | Partial | Retail briefing container transform |
+| Hitboxes | Partial | Custom retail hitboxes matching object geometry |
+| Signal Lost | Pending | Identify actual effect-specific failure |
+| Transparency | Partial | Filtered alpha+key and effect-specific behavior |
+| Depth and occlusion | Partial | Arbitrary rasterized Z sync outstanding |
+
+6 Done, 9 Partial, 1 Pending. Source implementation only; no compilation, regression execution, CI or gameplay performed. No retail assets distributed.
+Fish: `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu font_space_advance_follows_successful_atlas_resize`; `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu ui_image_loader_checks_all_reticle_sites_before_patching`; `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu font_atlas_native_thunk_scales_both_axes_and_preserves_failed_load`. Compare opt-in scale 100, 150 and 200 in the menu/briefing/HUD with the same original installed game.
