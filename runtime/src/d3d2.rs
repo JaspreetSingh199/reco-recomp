@@ -552,31 +552,42 @@ enum GuestDepthState {
 fn attached_guest_depth(io:&dyn GuestIo,crt:&CrtState,target:&DdrawSurface)->Result<GuestDepthState,String> {
     attached_guest_depth_snapshot(io,crt,target,None)
 }
-fn attached_guest_depth_snapshot(io:&dyn GuestIo,crt:&CrtState,target:&DdrawSurface,
-    mut snapshot:Option<&mut Vec<u16>>)->Result<GuestDepthState,String> {
-    if let Some(out)=snapshot.as_deref_mut(){out.clear();}
-    if target.width==0 || target.height==0 {return Ok(GuestDepthState::Unsupported);}
+// Shared validation for CPU depth import and known clear writeback.
+fn matching_guest_depth<'a>(crt:&'a CrtState,target:&DdrawSurface)
+    ->Result<Option<(&'a DdrawSurface,usize)>,&'static str> {
+    if target.width==0 || target.height==0 {return Err("unsupported attached guest depth");}
     let mut found=None;
     for &handle in &target.attached {
-        let Some(depth)=crt.ddraw.surfaces.get(&handle) else {return Ok(GuestDepthState::Unsupported);};
+        let Some(depth)=crt.ddraw.surfaces.get(&handle) else {return Err("unsupported attached guest depth");};
         if depth.caps&0x20000==0 {continue;}
         if found==Some(handle) {continue;}
-        if found.is_some() {return Ok(GuestDepthState::Unsupported);}
+        if found.is_some() {return Err("unsupported attached guest depth");}
         found=Some(handle);
     }
-    let Some(found)=found else {return Ok(GuestDepthState::Default);};
+    let Some(found)=found else {return Ok(None);};
     let depth=&crt.ddraw.surfaces[&found];
     if depth.bpp!=16 || depth.lost || depth.locked || depth.dc_count!=0 ||
         depth.width!=target.width || depth.height!=target.height ||
         depth.pitch<target.width.saturating_mul(2) {
-        return Ok(GuestDepthState::Unsupported);
+        return Err("unsupported attached guest depth");
     }
     let size=u64::from(depth.pitch).checked_mul(u64::from(target.height)).ok_or("depth size overflow")?;
     if size>128*1024*1024 || depth.pixels==0 || u64::from(depth.pixels)+size>u64::from(u32::MAX)+1 {
-        return Ok(GuestDepthState::Unsupported);
+        return Err("unsupported attached guest depth");
     }
-    let bytes=io.read_bytes_view(depth.pixels,size as usize)?;
-    if bytes.len()!=size as usize || bytes.len()<2 {return Ok(GuestDepthState::Unsupported);}
+    Ok(Some((depth,size as usize)))
+}
+
+fn attached_guest_depth_snapshot(io:&dyn GuestIo,crt:&CrtState,target:&DdrawSurface,
+    mut snapshot:Option<&mut Vec<u16>>)->Result<GuestDepthState,String> {
+    if let Some(out)=snapshot.as_deref_mut(){out.clear();}
+    let (depth,size)=match matching_guest_depth(crt,target) {
+        Ok(Some(value))=>value,
+        Ok(None)=>return Ok(GuestDepthState::Default),
+        Err(_)=>return Ok(GuestDepthState::Unsupported),
+    };
+    let bytes=io.read_bytes_view(depth.pixels,size)?;
+    if bytes.len()!=size || bytes.len()<2 {return Ok(GuestDepthState::Unsupported);}
     let word=[bytes[0],bytes[1]];
     let row_bytes=target.width as usize*2;
     if !bytes.chunks_exact(depth.pitch as usize).all(|row|
@@ -592,6 +603,62 @@ fn attached_guest_depth_snapshot(io:&dyn GuestIo,crt:&CrtState,target:&DdrawSurf
         return Ok(GuestDepthState::Nonuniform);
     }
     Ok(GuestDepthState::Uniform(f32::from(u16::from_le_bytes(word))/65535.0))
+}
+
+// GLES2 cannot portably read back arbitrary Z values. However explicit
+// clears after the last possible depth write have an exactly known result.
+// Publish only those rectangles, never approximate unknown rasterized Z.
+struct DepthClearWriteback<'a> {
+    surface:&'a DdrawSurface,
+    size:usize,
+    rects:Vec<TransferRect>,
+}
+impl DepthClearWriteback<'_> {
+    fn commit(self,io:&mut dyn GuestIo)->Result<(),String>{
+        let pitch=self.surface.pitch as usize;
+        io.update_bytes(self.surface.pixels,self.size,&mut |bytes|{
+            if bytes.len()!=self.size {return Err("depth clear backing size mismatch".into());}
+            for r in &self.rects {
+                let left=r.x as usize*2;
+                let right=left+r.width as usize*2;
+                for y in r.y as usize..(r.y+r.height) as usize {
+                    bytes[y*pitch+left..y*pitch+right].fill(0xff);
+                }
+            }
+            Ok(())
+        })
+    }
+}
+fn depth_clear_writeback_plan<'a>(io:&dyn GuestIo,crt:&'a CrtState,target:&DdrawSurface,
+    scene:&[SceneDraw],fallback:TransferRect,initial_flags:u32,initial_rect:Option<TransferRect>)
+    ->Result<Option<DepthClearWriteback<'a>>,String> {
+    let mut rects=Vec::new();
+    let mut reached_start=true;
+    for entry in scene.iter().rev() {
+        if let Some((flags,_))=entry.clear {
+            if flags&2!=0 {rects.push(entry.clip.unwrap_or(fallback));}
+        } else if entry.state.depth!=0 && entry.state.depth_write!=0 {
+            // Conservatively stop even if geometry was actually rejected.
+            reached_start=false;
+            break;
+        }
+    }
+    if reached_start && initial_flags&2!=0 {
+        rects.push(initial_rect.unwrap_or(fallback));
+    }
+    if rects.is_empty() {return Ok(None);}
+    let Some((surface,size))=matching_guest_depth(crt,target)? else {return Ok(None);};
+    for rect in &rects {rect.validate(surface.width,surface.height)?;}
+    // Preflight before GPU/color mutation. Color and depth must not alias.
+    let color_end=u64::from(target.pixels)+u64::from(target.pitch)*u64::from(target.height);
+    let depth_end=u64::from(surface.pixels)+size as u64;
+    if u64::from(target.pixels)<depth_end && u64::from(surface.pixels)<color_end {
+        return Err("attached depth aliases render target".into());
+    }
+    if io.read_bytes_view(surface.pixels,size)?.len()!=size {
+        return Err("unreadable attached depth for clear writeback".into());
+    }
+    Ok(Some(DepthClearWriteback{surface,size,rects}))
 }
 
 // A previous pending or ordered depth reset can establish depth for a later
@@ -2835,6 +2902,87 @@ mod tests {
         }
     }
 
+    #[test]
+    fn depth_clear_writeback_only_publishes_known_suffix_and_keeps_padding(){
+        let mut io=Memory(RefCell::new(vec![0;0x5000]));
+        let (width,height,pitch)=(8u32,4u32,20u32);
+        let mut crt=CrtState::default();
+        let mut target=test_rgb565_surface(width,height,16,0x100);
+        target.attached=vec![2];
+        crt.ddraw.surfaces.insert(1,target);
+        crt.ddraw.surfaces.insert(2,test_depth_surface(width,height,pitch,0x2000));
+        let original=vec![0x44;pitch as usize*height as usize];
+        io.write_bytes(0x2000,&original).unwrap();
+        let full=TransferRect{x:0,y:0,width,height};
+        let left=TransferRect{x:0,y:0,width:2,height};
+        let right=TransferRect{x:4,y:1,width:3,height:2};
+        let cmd=|clip,flags|SceneDraw {
+            draw:TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None},
+            state:RenderState::opaque(false),texture:None,clip:Some(clip),clear:Some((flags,0)),
+        };
+        let draw=SceneDraw {
+            draw:TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None},
+            state:RenderState::opaque(true),texture:None,clip:Some(full),clear:None,
+        };
+        let mut scene=vec![cmd(left,2),draw,cmd(right,3),cmd(left,1)];
+        let target=&crt.ddraw.surfaces[&1];
+        let plan=depth_clear_writeback_plan(&io,&crt,target,&scene,full,2,Some(full)).unwrap().unwrap();
+        assert_eq!(plan.rects,vec![right]);
+        plan.commit(&mut io).unwrap();
+        let mut expected=original.clone();
+        for y in 1..3 {
+            let at=y*pitch as usize+8;
+            expected[at..at+6].fill(0xff);
+        }
+        assert_eq!(io.read_bytes(0x2000,expected.len()).unwrap(),expected);
+        // No trailing reset: never claim to know rasterized Z.
+        scene.truncate(2);
+        assert!(depth_clear_writeback_plan(&io,&crt,target,&scene,full,2,Some(full)).unwrap().is_none());
+        // A non-depth-writing draw cannot invalidate the exact reset.
+        scene[1].state.depth_write=0;
+        let plan=depth_clear_writeback_plan(&io,&crt,target,&scene,full,0,None).unwrap().unwrap();
+        assert_eq!(plan.rects,vec![left]);
+        plan.commit(&mut io).unwrap();
+        for y in 0..height as usize {expected[y*pitch as usize..y*pitch as usize+4].fill(0xff);}
+        assert_eq!(io.read_bytes(0x2000,expected.len()).unwrap(),expected);
+        crt.ddraw.surfaces.get_mut(&2).unwrap().locked=true;
+        assert!(depth_clear_writeback_plan(&io,&crt,&crt.ddraw.surfaces[&1],&scene,full,0,None).is_err());
+        assert_eq!(io.read_bytes(0x2000,expected.len()).unwrap(),expected);
+    }
+
+    #[cfg(feature = "d3d2-gpu-test")]
+    #[test]
+    fn explicit_depth_clear_survives_next_end_scene_import(){
+        let mut io=Memory(RefCell::new(vec![0;0x5000]));
+        let (width,height,pitch)=(8u32,4u32,16u32);
+        let mut crt=CrtState::default();
+        let mut target=test_rgb565_surface(width,height,pitch,0x100);
+        target.attached=vec![2];
+        crt.ddraw.surfaces.insert(1,target);
+        crt.ddraw.surfaces.insert(2,test_depth_surface(width,height,pitch,0x2000));
+        test_fill_guest_rgb565(&mut io,0x100,width,height,pitch,0x07e0);
+        test_fill_guest_depth(&mut io,0x2000,width,height,pitch,0x4000);
+        let full=TransferRect{x:0,y:0,width,height};
+        let part=TransferRect{x:1,y:1,width:3,height:2};
+        let cmd=SceneDraw{draw:TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None},
+            state:RenderState::opaque(false),texture:None,clip:Some(part),clear:Some((2,0))};
+        let mut retained=None;
+        super::gpu_test::flush_scene_region(&mut retained,&mut io,&crt,1,&[cmd],part,0xff000000,
+            0,None,false,false).unwrap();
+        assert_eq!(io.read_bytes(0x100,64).unwrap(),0x07e0u16.to_le_bytes().repeat(32));
+        let v=|x,y|TlVertex{position:[x,y,0.5],rhw:1.0,diffuse:0xffff0000,specular:0,uv:[0.0,0.0]};
+        let draw=SceneDraw {draw:TriangleDraw{topology:TriangleTopology::Strip,
+            vertices:vec![v(0.0,0.0),v(8.0,0.0),v(0.0,4.0),v(8.0,4.0)],indices:None},
+            state:RenderState::opaque(true),texture:None,clip:Some(full),clear:None};
+        super::gpu_test::flush_scene_region(&mut retained,&mut io,&crt,1,&[draw],full,0xff0000ff,
+            1,Some(full),false,true).unwrap();
+        for y in 0..height {for x in 0..width {
+            let bytes=io.read_bytes(0x100+(y*pitch+x*2),2).unwrap();
+            let expected=if (1..4).contains(&x)&&(1..3).contains(&y){0xf800}else{0x001f};
+            assert_eq!(u16::from_le_bytes([bytes[0],bytes[1]]),expected,"{x},{y}");
+        }}
+    }
+
     #[cfg(feature = "d3d2-gpu-test")]
     #[test]
     fn flush_rejects_busy_attached_depth_without_writeback(){
@@ -3728,6 +3876,8 @@ mod gpu_test {
         if dst.lost || dst.locked || dst.dc_count != 0 { return Err("render target unavailable".into()); }
         let (width,height) = (dst.width,dst.height);
         rect.validate(width,height)?;
+        let depth_writeback=super::depth_clear_writeback_plan(io,crt,dst,scene,rect,
+            pending_clear_flags,pending_clear_rect)?;
         let gen = crt.ddraw.primary_copies;
         let trace = crate::dispatch::composition_trace_sample(gen, true);
         let region = (rect.x as i32, rect.y as i32, (rect.x + rect.width) as i32, (rect.y + rect.height) as i32);
@@ -3807,6 +3957,7 @@ mod gpu_test {
         }
         let transfer_started = hw_profile::start();
         super::write_rgb565_region(io,crt,destination,width,height,&pixels,rect)?;
+        if let Some(plan)=depth_writeback {plan.commit(io)?;}
         hw_profile::end(Phase::Transfer, transfer_started);
         hw_profile::scene();
         if trace {
