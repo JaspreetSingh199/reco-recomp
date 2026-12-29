@@ -128,6 +128,23 @@ impl PackedTexture<'_> {
     fn decode(&self) -> Result<Vec<u8>, String> {
         decode_packed_texture(&self.raw, self.width, self.height, self.pitch, self.alpha, self.key)
     }
+    // Nearest-sampled keyed ARGB1555 needs three distinct states: key,
+    // non-key with native alpha zero, and non-key with native alpha one.
+    // Encode the middle state as 1/255 only in GPU snapshots.
+    fn decode_gpu(&self)->Result<Vec<u8>,String>{
+        let mut rgba=self.decode()?;
+        if self.alpha {
+            if let Some((low,high))=self.key {
+                for y in 0..self.height as usize {for x in 0..self.width as usize {
+                    let at=y*self.pitch as usize+x*2;
+                    let p=u16::from_le_bytes([self.raw[at],self.raw[at+1]]);
+                    let alpha=&mut rgba[(y*self.width as usize+x)*4+3];
+                    if *alpha==0 && !(p>=low && p<=high) {*alpha=1;}
+                }}
+            }
+        }
+        Ok(rgba)
+    }
     fn same_pixels(&self, other:&PackedTexture<'_>)->bool {
         self.width==other.width && self.height==other.height && self.pitch==other.pitch &&
             self.alpha==other.alpha && self.key==other.key && self.raw.as_ref()==other.raw.as_ref()
@@ -196,7 +213,7 @@ impl TextureCache {
         let decoded_bytes=packed.width as usize*packed.height as usize*4;
         let cacheable = decoded_bytes <= 1024*1024 && packed.raw.len() <= 512*1024;
         if !cacheable {
-            return Ok(self.decoded_snapshot((surface,keyed),packed.width,packed.height,packed.decode()?));
+            return Ok(self.decoded_snapshot((surface,keyed),packed.width,packed.height,packed.decode_gpu()?));
         }
         let key = (surface, keyed);
         if let Some((previous, texture)) = self.snapshots.get(&key) {
@@ -217,7 +234,7 @@ impl TextureCache {
             id: next_texture_id(),
             width: packed.width,
             height: packed.height,
-            rgba: keyed_gpu_pixels(packed.decode()?,keyed),
+            rgba: keyed_gpu_pixels(packed.decode_gpu()?,keyed),
         });
         if let Some((old,previous))=self.snapshots.insert(key, (packed.into_owned(), Arc::clone(&texture))) {
             self.packed_bytes-=old.raw.len()+previous.rgba.len();
@@ -420,6 +437,15 @@ impl DevicePrototype {
             // can filter that coverage along with the color, then discard zero
             // coverage, rather than reject the entire primitive.
             draw_state.color_key = i32::from(keyed);
+            if keyed && desc.pixel_format.alpha_mask!=0 {
+                let fmt=&desc.pixel_format;
+                if desc.bpp!=16 || fmt.bit_count!=16 || fmt.flags&0x40==0 ||
+                    (fmt.red_mask,fmt.green_mask,fmt.blue_mask,fmt.alpha_mask)!=(0x7c00,0x03e0,0x001f,0x8000) ||
+                    draw_state.min_filter!=0x2600 || draw_state.mag_filter!=0x2600 {
+                    return Err("filtered or non-ARGB1555 keyed alpha texture unsupported".into());
+                }
+                draw_state.color_key=2; // independent native alpha, nearest sampling
+            }
             // Legacy MODULATE selects texture alpha for genuine alpha formats
             // and diffuse alpha for RGB formats. Keep the guest state at 2;
             // only the immutable draw's shader selector changes.
@@ -2086,10 +2112,9 @@ fn common_packed_texture<'a>(io: &'a dyn GuestIo, crt: &CrtState, handle: u32, k
             return Err("invalid packed texture range".into());
         }
         let raw = io.read_bytes_view(surface.pixels,span as usize)?;
-        // RGB565 has no native alpha, so zero alpha uniquely marks a key.
-        // ARGB1555 requires a separate coverage mask and is rejected here.
+        // RGB565 has no native alpha. For keyed ARGB1555 the submission
+        // path permits nearest only, with a separate sentinel in GPU alpha.
         let key = if keyed {
-            if masks.3 != 0 { return Err("keyed alpha textures unsupported".into()); }
             let value = surface.src_color_key.ok_or("missing source color key")?;
             let value = u16::try_from(value).map_err(|_| "color key exceeds packed word")?;
             Some((value,value))
@@ -3467,6 +3492,44 @@ mod tests {
     }
 
     #[test]
+    fn keyed_argb1555_nearest_keeps_native_alpha_distinct_and_rejects_filtering(){
+        let io=Memory(RefCell::new(vec![0,0,0x1f,0x80,0x00,0x7c,0xe0,0x83]));
+        let mut crt=CrtState::default();
+        crt.ddraw.surfaces.insert(1,DdrawSurface {
+            width:3,height:1,pitch:6,bpp:16,pixels:2,
+            pixel_format:DdrawPixelFormat{flags:0x41,bit_count:16,red_mask:0x7c00,
+                green_mask:0x03e0,blue_mask:0x001f,alpha_mask:0x8000},
+            caps:0,caps2:0,locked:false,lost:false,attached:vec![],palette:0,
+            src_color_key:Some(0x801f),dest_color_key:None,is_primary:false,dc_count:0,
+        });
+        let mut device=DevicePrototype::default();
+        let handle=device.register_texture(&crt,1).unwrap();
+        device.set_render_state(1,handle).unwrap();
+        device.set_render_state(41,1).unwrap();
+        device.set_render_state(21,2).unwrap();
+        let triangle=||TriangleDraw{topology:TriangleTopology::List,indices:None,
+            vertices:[(0.0,0.0),(1.0,0.0),(0.0,1.0)].into_iter().map(|(x,y)|TlVertex{
+                position:[x,y,0.5],rhw:1.0,diffuse:0xffffffff,specular:0,uv:[0.5,0.5]
+            }).collect()};
+        device.begin_scene().unwrap();
+        device.submit(&io,&crt,triangle()).unwrap();
+        device.submit(&io,&crt,triangle()).unwrap();
+        device.set_render_state(17,2).unwrap(); // linear mag
+        assert!(device.submit(&io,&crt,triangle()).is_err());
+        device.set_render_state(17,1).unwrap();
+        device.set_render_state(41,0).unwrap();
+        device.submit(&io,&crt,triangle()).unwrap();
+        let scene=device.end_scene().unwrap();
+        assert_eq!(scene.len(),3);
+        assert_eq!(scene[0].state.color_key,2);
+        assert_eq!(scene[0].state.texture_blend,MODULATE_TEXTURE_ALPHA);
+        assert_eq!(scene[0].texture.as_ref().unwrap().rgba,[0,0,0,0,255,0,0,1,0,255,0,255]);
+        assert!(std::sync::Arc::ptr_eq(scene[0].texture.as_ref().unwrap(),scene[1].texture.as_ref().unwrap()));
+        assert_eq!(scene[2].state.color_key,0);
+        assert_eq!(scene[2].texture.as_ref().unwrap().rgba,[0,0,255,255,255,0,0,0,0,255,0,255]);
+    }
+
+    #[test]
     fn large_packed_atlas_reuses_exact_snapshot_without_decoding_again() {
         let mut io=Memory(RefCell::new(vec![0;2+512*128*2]));
         let mut crt=CrtState::default();
@@ -4268,6 +4331,33 @@ mod gpu_test {
         let opaque = triangle([0.75,0.5]);
         let (pixels,_) = render_states(&mut target,&[(&opaque,Some(&keyed),key_state)]).unwrap();
         assert_eq!(&pixels[center..center+4], &[255,0,0,255]);
+    }
+
+    #[test]
+    fn keyed_argb1555_nearest_shader_preserves_alpha_test_and_depth(){
+        let triangle=|u,z,color|TriangleDraw{topology:TriangleTopology::List,indices:None,
+            vertices:[(8.0,8.0),(56.0,8.0),(32.0,56.0)].into_iter().map(|(x,y)|super::TlVertex{
+                position:[x,y,z],rhw:1.0,diffuse:color,specular:0,uv:[u,0.5]
+            }).collect()};
+        let encoded=[0,0,0,0,255,0,0,1,0,255,0,255];
+        let texture=Texture{id:0,width:3,height:1,rgba:&encoded};
+        let near_key=triangle(1.0/6.0,0.25,0xffffffff);
+        let near_zero=triangle(0.5,0.25,0xffffffff);
+        let near_one=triangle(5.0/6.0,0.25,0xffffffff);
+        let far=triangle(0.5,0.75,0xff0000ff);
+        let mut target=Target::new(64,64).unwrap();
+        let center=(32*64+32)*4;
+        let opaque=RenderState::opaque(true);
+        let state=RenderState{color_key:2,texture_blend:super::MODULATE_TEXTURE_ALPHA,..opaque};
+        let (pixels,_)=render_states(&mut target,&[(&near_key,Some(&texture),state),(&far,None,opaque)]).unwrap();
+        assert_eq!(&pixels[center..center+4],&[0,0,255,255]); // key wrote neither color nor depth
+        let (pixels,_)=render_states(&mut target,&[(&near_zero,Some(&texture),state),(&far,None,opaque)]).unwrap();
+        assert_eq!(&pixels[center..center+4],&[255,0,0,0]); // non-key alpha zero still writes depth
+        let test=RenderState{alpha_test:1,alpha_ref:1,alpha_func:7,..state};
+        let (pixels,_)=render_states(&mut target,&[(&near_zero,Some(&texture),test),(&far,None,opaque)]).unwrap();
+        assert_eq!(&pixels[center..center+4],&[0,0,255,255]); // alpha test rejects zero correctly
+        let (pixels,_)=render_states(&mut target,&[(&near_one,Some(&texture),test),(&far,None,opaque)]).unwrap();
+        assert_eq!(&pixels[center..center+4],&[0,255,0,255]);
     }
 
     #[test]

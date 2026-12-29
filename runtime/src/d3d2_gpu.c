@@ -124,14 +124,14 @@ struct gpu_target *recoil_d3d2_target_create(int width, int height, char *error,
                      "void main(){ gl_PointSize=1.0; float w=1.0/p.w; gl_Position=vec4((p.x*2.0/size.x-1.0)*w,"
                      "(1.0-p.y*2.0/size.y)*w,(p.z*2.0-1.0)*w,w); c=color; texcoord=uv; fog_amount=fog_factor; }";
     const char *fs = "precision mediump float; varying mediump vec4 c; varying mediump vec2 texcoord; varying mediump float fog_amount;"
-        "uniform sampler2D tex; uniform bool textured; uniform int texture_blend; uniform bool color_key; uniform bool alpha_test; uniform int alpha_func;"
+        "uniform sampler2D tex; uniform bool textured; uniform int texture_blend; uniform int color_key; uniform bool alpha_test; uniform int alpha_func;"
         "uniform float alpha_ref; uniform bool fog; uniform vec3 fog_color;"
         "bool pass_alpha(float a){ float v=floor(a*255.0+0.5);"
         "if(alpha_func==1)return false; if(alpha_func==2)return v<alpha_ref;"
         "if(alpha_func==3)return v==alpha_ref; if(alpha_func==4)return v<=alpha_ref;"
         "if(alpha_func==5)return v>alpha_ref; if(alpha_func==6)return v!=alpha_ref;"
         "if(alpha_func==7)return v>=alpha_ref; return true; }"
-        "void main(){ vec4 sample_color=textured ? texture2D(tex,texcoord) : vec4(1.0); if(textured && color_key){ if(sample_color.a==0.0)discard; sample_color.rgb=clamp(sample_color.rgb/sample_color.a,0.0,1.0); } vec4 p=c*sample_color; if(textured){ if(texture_blend==1 || texture_blend==8) p=sample_color; else if(texture_blend==2) p=vec4(c.rgb*sample_color.rgb,c.a); else if(texture_blend==9) p=vec4(c.rgb*sample_color.rgb,sample_color.a); else if(texture_blend==3) p=vec4(mix(c.rgb,sample_color.rgb,sample_color.a),c.a); else if(texture_blend==7) p=vec4(min(c.rgb+sample_color.rgb,vec3(1.0)),c.a); }"
+        "void main(){ vec4 sample_color=textured ? texture2D(tex,texcoord) : vec4(1.0); if(textured && color_key!=0){ if(sample_color.a==0.0)discard; if(color_key==2){sample_color.a=sample_color.a>0.5?1.0:0.0;} else {sample_color.rgb=clamp(sample_color.rgb/sample_color.a,0.0,1.0);} } vec4 p=c*sample_color; if(textured){ if(texture_blend==1 || texture_blend==8) p=sample_color; else if(texture_blend==2) p=vec4(c.rgb*sample_color.rgb,c.a); else if(texture_blend==9) p=vec4(c.rgb*sample_color.rgb,sample_color.a); else if(texture_blend==3) p=vec4(mix(c.rgb,sample_color.rgb,sample_color.a),c.a); else if(texture_blend==7) p=vec4(min(c.rgb+sample_color.rgb,vec3(1.0)),c.a); }"
         "if(alpha_test && !pass_alpha(p.a))discard;"
         "if(fog)p.rgb=mix(fog_color,p.rgb,clamp(fog_amount,0.0,1.0)); gl_FragColor=p; }";
     vertex_shader=shader(GL_VERTEX_SHADER,vs); fragment_shader=shader(GL_FRAGMENT_SHADER,fs);
