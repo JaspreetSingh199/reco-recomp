@@ -542,14 +542,19 @@ fn scene_import_guest_depth(flags: u32) -> bool { flags & 2 == 0 }
 enum GuestDepthState {
     Default,
     Uniform(f32),
+    Nonuniform,
     Unsupported,
 }
 
-// The renderer can only reproduce a single uniform depth value across the
-// target. Missing attachments use the known default depth; any attached Z
-// surface that is unreadable, unsupported or nonuniform must not be reset
-// implicitly by a color-only clear.
+// Classify the attached depth without allocating during Clear dispatch.
+// EndScene can also request a tightly packed top-down snapshot of nonuniform
+// 16-bit depth. Uniform surfaces retain the original scalar fast path.
 fn attached_guest_depth(io:&dyn GuestIo,crt:&CrtState,target:&DdrawSurface)->Result<GuestDepthState,String> {
+    attached_guest_depth_snapshot(io,crt,target,None)
+}
+fn attached_guest_depth_snapshot(io:&dyn GuestIo,crt:&CrtState,target:&DdrawSurface,
+    mut snapshot:Option<&mut Vec<u16>>)->Result<GuestDepthState,String> {
+    if let Some(out)=snapshot.as_deref_mut(){out.clear();}
     if target.width==0 || target.height==0 {return Ok(GuestDepthState::Unsupported);}
     let mut found=None;
     for &handle in &target.attached {
@@ -576,7 +581,15 @@ fn attached_guest_depth(io:&dyn GuestIo,crt:&CrtState,target:&DdrawSurface)->Res
     let row_bytes=target.width as usize*2;
     if !bytes.chunks_exact(depth.pitch as usize).all(|row|
         row[..row_bytes].chunks_exact(2).all(|pixel|pixel==word.as_slice())) {
-        return Ok(GuestDepthState::Unsupported);
+        if let Some(out)=snapshot {
+            let count=(target.width as usize).checked_mul(target.height as usize)
+                .ok_or("depth sample count overflow")?;
+            out.try_reserve_exact(count).map_err(|_|"depth snapshot allocation failed")?;
+            for row in bytes.chunks_exact(depth.pitch as usize) {
+                out.extend(row[..row_bytes].chunks_exact(2).map(|p|u16::from_le_bytes([p[0],p[1]])));
+            }
+        }
+        return Ok(GuestDepthState::Nonuniform);
     }
     Ok(GuestDepthState::Uniform(f32::from(u16::from_le_bytes(word))/65535.0))
 }
@@ -2353,7 +2366,7 @@ mod tests {
     }
 
     #[test]
-    fn attached_guest_depth_accepts_only_uniform_supported_z_surface(){
+    fn attached_guest_depth_classifies_and_snapshots_supported_z_surface(){
         let mut io=Memory(RefCell::new(vec![0;0x600]));
         let mut crt=CrtState::default();
         let mut target=test_rgb565_surface(4,2,8,0);
@@ -2375,8 +2388,15 @@ mod tests {
         assert_eq!(attached_guest_depth(&io,&crt,&target).unwrap(),
             GuestDepthState::Uniform(f32::from(0x8000u16)/65535.0));
         io.write_bytes(0x100+2,&[0x00,0x40]).unwrap();
-        assert_eq!(attached_guest_depth(&io,&crt,&target).unwrap(),GuestDepthState::Unsupported);
+        io.write_bytes(0x100+12+6,&[0xff,0xff]).unwrap();
+        assert_eq!(attached_guest_depth(&io,&crt,&target).unwrap(),GuestDepthState::Nonuniform);
+        let mut samples=vec![1,2,3];
+        assert_eq!(attached_guest_depth_snapshot(&io,&crt,&target,Some(&mut samples)).unwrap(),GuestDepthState::Nonuniform);
+        assert_eq!(samples,vec![0x8000,0x4000,0x8000,0x8000,0x8000,0x8000,0x8000,0xffff]);
         io.write_bytes(0x100,&uniform).unwrap();
+        assert_eq!(attached_guest_depth_snapshot(&io,&crt,&target,Some(&mut samples)).unwrap(),
+            GuestDepthState::Uniform(f32::from(0x8000u16)/65535.0));
+        assert!(samples.is_empty());
         crt.ddraw.surfaces.get_mut(&2).unwrap().bpp=24;
         assert_eq!(attached_guest_depth(&io,&crt,&target).unwrap(),GuestDepthState::Unsupported);
         crt.ddraw.surfaces.get_mut(&2).unwrap().bpp=16;
@@ -2561,10 +2581,13 @@ mod tests {
             device.abort_scene();
         }
         io.write_bytes(0x1000+2,&[0x00,0x40]).unwrap();
-        assert_eq!(adapter.invoke(&mut io,&crt,address,&full).unwrap(),0x80004001);
-        assert_eq!(adapter.invoke(&mut io,&crt,address,&partial).unwrap(),0x80004001);
-        // A queued reset of exactly this rectangle establishes depth even if
-        // the attached CPU depth surface contains nonuniform values.
+        assert_eq!(adapter.invoke(&mut io,&crt,address,&full).unwrap(),0);
+        assert!(adapter.registry.device_mut(device_id).unwrap().preserve_guest_depth);
+        adapter.registry.device_mut(device_id).unwrap().abort_scene();
+        assert_eq!(adapter.invoke(&mut io,&crt,address,&partial).unwrap(),0);
+        assert!(adapter.registry.device_mut(device_id).unwrap().preserve_guest_depth);
+        adapter.registry.device_mut(device_id).unwrap().abort_scene();
+        // A queued reset of exactly this rectangle makes the import unnecessary.
         assert_eq!(adapter.invoke(&mut io,&crt,address,&[vp_ptr,1,rect_addr,2]).unwrap(),0);
         assert_eq!(adapter.invoke(&mut io,&crt,address,&partial).unwrap(),0);
         {
@@ -2575,7 +2598,9 @@ mod tests {
             assert_eq!(device.scene.as_ref().unwrap().len(),2);
             device.abort_scene();
         }
+        crt.ddraw.surfaces.get_mut(&2).unwrap().locked=true;
         assert_eq!(adapter.invoke(&mut io,&crt,address,&partial).unwrap(),0x80004001);
+        crt.ddraw.surfaces.get_mut(&2).unwrap().locked=false;
         {
             let device=adapter.registry.device_mut(device_id).unwrap();
             assert_eq!(device.pending_clear_flags,0);
@@ -2761,7 +2786,58 @@ mod tests {
 
     #[cfg(feature = "d3d2-gpu-test")]
     #[test]
-    fn flush_rejects_mutated_nonuniform_attached_depth_without_writeback(){
+    fn nonuniform_depth_seed_preserves_per_pixel_occlusion_and_clear_order(){
+        let mut io=Memory(RefCell::new(vec![0;0x5000]));
+        let (width,height,pitch)=(16u32,8u32,32u32);
+        let (color_addr,depth_addr)=(0x100u32,0x2000u32);
+        test_fill_guest_rgb565(&mut io,color_addr,width,height,pitch,0x07e0);
+        let depth_pitch=pitch+4;
+        // Different values in both axes detect orientation and row-padding bugs.
+        for y in 0..height {
+            let mut row=vec![0xaa;depth_pitch as usize];
+            for x in 0..width {
+                let value=if (x+y)%2==0 {0x4000u16}else{0xc000u16};
+                row[x as usize*2..x as usize*2+2].copy_from_slice(&value.to_le_bytes());
+            }
+            io.write_bytes(depth_addr+y*depth_pitch,&row).unwrap();
+        }
+        let mut crt=CrtState::default();
+        let mut target=test_rgb565_surface(width,height,pitch,color_addr);
+        target.attached=vec![2];
+        crt.ddraw.surfaces.insert(1,target);
+        crt.ddraw.surfaces.insert(2,test_depth_surface(width,height,depth_pitch,depth_addr));
+        let full=TransferRect{x:0,y:0,width,height};
+        let part=TransferRect{x:2,y:1,width:4,height:4};
+        let reset=TransferRect{x:4,y:3,width:2,height:2};
+        let cmd=|clip,flags,color|SceneDraw {
+            draw:TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None},
+            state:RenderState::opaque(false),texture:None,clip:Some(clip),clear:Some((flags,color)),
+        };
+        let scene=vec![cmd(part,1,0xffff0000),cmd(reset,2,0),SceneDraw{
+            draw:TriangleDraw{topology:TriangleTopology::Strip,indices:None,vertices:vec![
+                TlVertex{position:[0.0,0.0,0.5],rhw:1.0,diffuse:0xff0000ff,specular:0,uv:[0.0,0.0]},
+                TlVertex{position:[16.0,0.0,0.5],rhw:1.0,diffuse:0xff0000ff,specular:0,uv:[0.0,0.0]},
+                TlVertex{position:[0.0,8.0,0.5],rhw:1.0,diffuse:0xff0000ff,specular:0,uv:[0.0,0.0]},
+                TlVertex{position:[16.0,8.0,0.5],rhw:1.0,diffuse:0xff0000ff,specular:0,uv:[0.0,0.0]},
+            ]},state:RenderState::opaque(true),texture:None,clip:Some(part),clear:None,
+        }];
+        let (rect,mixed)=scene_draw_region(&scene,full,None).unwrap();
+        let mut retained=None;
+        super::gpu_test::flush_scene_region(&mut retained,&mut io,&crt,1,&scene,rect,
+            0xff000000,0,None,mixed,true).unwrap();
+        for y in 0..height {
+            for x in 0..width {
+                let expected=if x<2 || x>=6 || y<1 || y>=5 {0x07e0}
+                    else if (x>=4 && y>=3) || (x+y)%2==1 {0x001f}else{0xf800};
+                let bytes=io.read_bytes(color_addr+(y*pitch+x)*2,2).unwrap();
+                assert_eq!(u16::from_le_bytes([bytes[0],bytes[1]]),expected,"pixel {x},{y}");
+            }
+        }
+    }
+
+    #[cfg(feature = "d3d2-gpu-test")]
+    #[test]
+    fn flush_rejects_busy_attached_depth_without_writeback(){
         let mut io=Memory(RefCell::new(vec![0;0x5000]));
         let (width,height,pitch)=(16u32,8u32,32u32);
         let (color_addr,depth_addr)=(0x100u32,0x2000u32);
@@ -2773,6 +2849,7 @@ mod tests {
         target.attached=vec![2];
         crt.ddraw.surfaces.insert(1,target);
         crt.ddraw.surfaces.insert(2,test_depth_surface(width,height,pitch,depth_addr));
+        crt.ddraw.surfaces.get_mut(&2).unwrap().locked=true;
         let full=TransferRect{x:0,y:0,width,height};
         let part=TransferRect{x:2,y:1,width:4,height:3};
         let scene=[SceneDraw{
@@ -3403,6 +3480,7 @@ mod gpu_test {
             clip_x: i32, clip_y: i32, clip_width: i32, clip_height: i32,
             clear_color: u32,
             clear_depth: f32,
+            depth_seed: *const u16, depth_count: usize,
             rgba: *mut u8, timings: *mut u64,
             error: *mut c_char,
             error_size: usize,
@@ -3422,6 +3500,7 @@ mod gpu_test {
         clip: super::TransferRect,
         clear_color: u32,
         clear_depth: f32,
+        depth_seed: Vec<u16>,
         readback: Vec<u8>,
     }
     impl Drop for Target {
@@ -3433,7 +3512,7 @@ mod gpu_test {
             let mut error = [0i8; 256];
             let raw = unsafe { recoil_d3d2_target_create(width as i32, height as i32, error.as_mut_ptr(), error.len()) };
             let raw = std::ptr::NonNull::new(raw).ok_or_else(|| unsafe { CStr::from_ptr(error.as_ptr()) }.to_string_lossy().into_owned())?;
-            Ok(Self { raw, width, height, clear_color:0xff000000, clear_depth:1.0, clip: super::TransferRect { x:0,y:0,width,height },readback:Vec::new() })
+            Ok(Self { raw, width, height, clear_color:0xff000000, clear_depth:1.0, clip: super::TransferRect { x:0,y:0,width,height },depth_seed:Vec::new(),readback:Vec::new() })
         }
     }
     // One context, clear and readback per synthetic scene, not per primitive.
@@ -3542,6 +3621,8 @@ mod gpu_test {
                 target.clip.x as i32, target.clip.y as i32, target.clip.width as i32, target.clip.height as i32,
                 target.clear_color,
                 target.clear_depth,
+                if target.depth_seed.is_empty(){std::ptr::null()}else{target.depth_seed.as_ptr()},
+                target.depth_seed.len(),
                 pixels.as_mut_ptr(),
                 if measured { timings.as_mut_ptr() } else { std::ptr::null_mut() },
                 error.as_mut_ptr(),
@@ -3667,14 +3748,18 @@ mod gpu_test {
         target.clip = rect;
         target.clear_color=clear_color;
         target.clear_depth=1.0;
-        // Retail may clear an attached 16-bit depth surface through DirectDraw.
-        // Import a uniform clear value; nonuniform depth contents are not yet shared.
+        target.depth_seed.clear();
+        // Preserve the scalar fast path for ordinary legacy submissions.
+        // Explicit depth preservation and mixed viewport transfers can
+        // require exact guest depth; the GPU seed writes depth only before
+        // replaying the guest's ordered draws and clears.
         if mixed_viewports || super::scene_import_guest_depth(pending_clear_flags) || preserve_guest_depth {
-            match super::attached_guest_depth(io,crt,dst)? {
+            let snapshot=if preserve_guest_depth || mixed_viewports {Some(&mut target.depth_seed)} else {None};
+            match super::attached_guest_depth_snapshot(io,crt,dst,snapshot)? {
                 super::GuestDepthState::Uniform(depth)=>target.clear_depth=depth,
-                super::GuestDepthState::Default=>{},
+                super::GuestDepthState::Default|super::GuestDepthState::Nonuniform=>{},
                 super::GuestDepthState::Unsupported if preserve_guest_depth =>
-                    return Err("nonuniform or unsupported attached guest depth".into()),
+                    return Err("unsupported attached guest depth".into()),
                 super::GuestDepthState::Unsupported=>{},
             }
         }

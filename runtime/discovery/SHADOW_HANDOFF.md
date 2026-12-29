@@ -3499,3 +3499,17 @@ cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu fo
 cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test d3d2::tests -- --test-threads=1
 env RECOIL_UI_SCALE=200 RECOIL_UI_TRACE=1 RECOIL_D3D2_DIAGNOSTIC=compose fish runtime/tools/play_recoil.fish --frontend --hardware --fps 60 --render-resolution 1920x1080 --resolution 1920x1080
 ```
+
+
+### P0 batch 40 — nonuniform attached depth import
+
+- [x] Valid readable matching 16-bit guest Z attachments are now classified as uniform or nonuniform. Clear dispatch accepts both without allocating a snapshot. Explicit depth-preserving and mixed-viewport flushes recheck the attachment and capture nonuniform samples as tightly packed top-down u16 values (ignore pitch padding). Uniform/default scalar fast paths and ordinary legacy nonuniform fallback retained. Reject unsupported/missing/active-DC/locked/lost depth when explicit preservation requires it.
+- [x] GLES2 uses bounded pixel-center GL_POINTS batches with color writes disabled and depth compare ALWAYS before ordered scene replay; skip max-depth samples already established by the initial clear. No new context, extensions, depth texture dependencies or framebuffer format changes. Guest color seed does not alter depth, and later explicit depth clears still take priority within their scissor. Clear flags and GPU error handling remain intact. No GPU-to-guest Z readback or guarantee of cross-EndScene GPU depth persistence; ordinary legacy nonuniform import remains unchanged to avoid unmeasured cost.
+- [x] Added source regression coverage for pitched nonuniform snapshot/classification and clear provider, exact checkerboard occlusion, top-down orientation, depth-reset rectangle ordering and busy-depth rejection without color writeback. Compilation/GPU execution deferred. Existing depth/occlusion and rear-view task statuses remain Partial (source import implemented, shared depth and retail sequence outstanding). Other P0 statuses unchanged from batch 39.
+
+Deferred Fish checks:
+```fish
+cargo test --manifest-path runtime/Cargo.toml attached_guest_depth
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test nonuniform_depth_seed -- --test-threads=1
+cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test flush_rejects_busy_attached_depth -- --test-threads=1
+```

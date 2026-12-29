@@ -187,14 +187,63 @@ static uint64_t monotonic_ns(void) {
     return (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec;
 }
 
+/* Seed the existing GLES2 depth buffer from 16-bit guest samples without
+ * modifying color. Pixel-center points need no new shader/GL extension.
+ * Only nonuniform preservation uses this path; bounded batches avoid a
+ * full-frame vertex allocation. Max-depth pixels already match the clear. */
+static void seed_guest_depth(struct gpu_target *t, const uint16_t *depth,
+                             int x0,int y0,int w,int h) {
+    float positions[4096][4];
+    size_t count=0;
+    glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_ALWAYS);
+    glDepthMask(GL_TRUE);
+    glUniform1i(t->u_textured,0);
+    glUniform1i(t->u_color_key,0);
+    glUniform1i(t->u_alpha_test,0);
+    glUniform1i(t->u_fog,0);
+    glEnableVertexAttribArray(0);
+    glDisableVertexAttribArray(1);
+    glDisableVertexAttribArray(2);
+    glDisableVertexAttribArray(3);
+    glVertexAttrib4f(1,1.0f,1.0f,1.0f,1.0f);
+    glVertexAttrib2f(2,0.0f,0.0f);
+    glVertexAttrib1f(3,0.0f);
+    glVertexAttribPointer(0,4,GL_FLOAT,GL_FALSE,0,positions);
+    for (int y=y0;y<y0+h;y++) {
+        for (int x=x0;x<x0+w;x++) {
+            uint16_t z=depth[(size_t)y*(size_t)t->width+(size_t)x];
+            if (z==UINT16_MAX) continue;
+            positions[count][0]=(float)x+0.5f;
+            positions[count][1]=(float)y+0.5f;
+            positions[count][2]=(float)z/65535.0f;
+            positions[count][3]=1.0f;
+            if (++count==4096) {
+                glDrawArrays(GL_POINTS,0,(GLsizei)count);
+                count=0;
+            }
+        }
+    }
+    if (count) glDrawArrays(GL_POINTS,0,(GLsizei)count);
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    /* The normal draw loop initializes every tracked state on first draw. */
+}
+
 int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, size_t draw_count,
                             int clip_x, int clip_y, int clip_width, int clip_height,
-                            uint32_t clear_color, float clear_depth, uint8_t *rgba, uint64_t *timings, char *error, size_t error_size) {
+                            uint32_t clear_color, float clear_depth, const uint16_t *depth_seed, size_t depth_count,
+                            uint8_t *rgba, uint64_t *timings, char *error, size_t error_size) {
     uint64_t draw_start = timings ? monotonic_ns() : 0;
     int width = t->width, height = t->height;
     if (clip_x < 0 || clip_y < 0 || clip_width <= 0 || clip_height <= 0 ||
         clip_width > width || clip_height > height || clip_x > width-clip_width || clip_y > height-clip_height) {
         snprintf(error, error_size, "invalid GPU clip rectangle");
+        return 0;
+    }
+    if ((depth_seed==NULL && depth_count!=0) ||
+        (depth_seed!=NULL && (depth_count!=(size_t)width*(size_t)height || clear_depth!=1.0f))) {
+        snprintf(error,error_size,"invalid depth seed");
         return 0;
     }
     struct egl_binding previous = current_binding();
@@ -216,6 +265,7 @@ int recoil_d3d2_target_draw(struct gpu_target *t, const struct gpu_draw *draws, 
     glClearColor(((clear_color>>16)&255)/255.0f,((clear_color>>8)&255)/255.0f,(clear_color&255)/255.0f,((clear_color>>24)&255)/255.0f); glClearDepthf(clear_depth); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glEnable(GL_SCISSOR_TEST);
     glScissor(clip_x,height-clip_y-clip_height,clip_width,clip_height);
+    if (depth_seed) seed_guest_depth(t,depth_seed,clip_x,clip_y,clip_width,clip_height);
     glActiveTexture(GL_TEXTURE0);
     glUniform1i(t->u_tex,0);
     const char *diagnostic = getenv("RECOIL_D3D2_DIAGNOSTIC");
