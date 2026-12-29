@@ -148,6 +148,16 @@ fn next_texture_id() -> u64 {
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
+// GPU filtering of keyed RGB textures must interpolate coverage-weighted RGB.
+// The raw decoder still returns original colors for non-rendering callers.
+fn keyed_gpu_pixels(mut rgba:Vec<u8>, keyed:bool)->Vec<u8> {
+    if keyed {
+        for pixel in rgba.chunks_exact_mut(4) {
+            if pixel[3]==0 { pixel[..3].fill(0); }
+        }
+    }
+    rgba
+}
 impl TextureCache {
     // Compare exact decoded pixels, never just a surface address or hash.
     // Bound retained fallback payloads to 32 MiB (queued draws own their Arcs).
@@ -155,6 +165,7 @@ impl TextureCache {
         -> std::sync::Arc<OwnedTexture>
     {
         use std::sync::Arc;
+        let rgba=keyed_gpu_pixels(rgba,key.1);
         if rgba.len()>1024*1024 {
             return Arc::new(OwnedTexture{id:0,width,height,rgba});
         }
@@ -204,7 +215,7 @@ impl TextureCache {
             id: next_texture_id(),
             width: packed.width,
             height: packed.height,
-            rgba: packed.decode()?,
+            rgba: keyed_gpu_pixels(packed.decode()?,keyed),
         });
         if let Some((old,previous))=self.snapshots.insert(key, (packed.into_owned(), Arc::clone(&texture))) {
             self.packed_bytes-=old.raw.len()+previous.rgba.len();
@@ -2405,14 +2416,14 @@ mod tests {
         surface.pixel_format.alpha_mask=0;
         surface.pixel_format.flags=0x40;
         assert_eq!(cache.snapshot(&io,&crt,1,true).unwrap().rgba,
-            [0x33,0x22,0x11,0,0x44,0x55,0x66,255,0x77,0x88,0x99,255,0x11,0x22,0x33,255]);
+            [0,0,0,0,0x44,0x55,0x66,255,0x77,0x88,0x99,255,0x11,0x22,0x33,255]);
         assert_eq!(cache.snapshot(&io,&crt,1,false).unwrap().rgba[3],255);
         let surface=crt.ddraw.surfaces.get_mut(&1).unwrap();
         surface.bpp=24;
         surface.pixel_format.bit_count=24;
         surface.src_color_key=Some(0x332211);
         assert_eq!(cache.snapshot(&io,&crt,1,true).unwrap().rgba,
-            [0x33,0x22,0x11,0,0x55,0x66,0x44,255,0x77,0x88,0x99,255,0x22,0x33,0,255]);
+            [0,0,0,0,0x55,0x66,0x44,255,0x77,0x88,0x99,255,0x22,0x33,0,255]);
         assert!(rgb_masks_fit([0xff,0xff00,0xff0000,0],0xffffff));
         assert!(!rgb_masks_fit([0xff,0xff00,0xff000000,0],0xffffff));
         assert_eq!(unpack_wide_rgb(0x3ff0_0000,[0x3ff0_0000,0x000f_fc00,0x0000_03ff,0xc000_0000]),[255,0,0,0]);
@@ -2433,8 +2444,8 @@ mod tests {
         });
         let mut cache=TextureCache::default();
         let first=cache.snapshot(&io,&crt,1,true).unwrap();
-        assert_eq!(first.rgba,[17,34,51,0,17,34,51,255,17,34,51,0,
-            17,34,51,255,17,34,51,0,17,34,51,255]);
+        assert_eq!(first.rgba,[0,0,0,0,17,34,51,255,0,0,0,0,
+            17,34,51,255,0,0,0,0,17,34,51,255]);
         assert_eq!(cache.snapshot(&io,&crt,1,false).unwrap().rgba[3],255);
         crt.ddraw.palettes.get_mut(&9).unwrap().entries[2]=0x00665544;
         let second=cache.snapshot(&io,&crt,1,true).unwrap();
@@ -2467,7 +2478,8 @@ mod tests {
         assert_eq!(old.rgba, [255, 0, 0, 255]);
         assert_eq!(new.rgba, [0, 255, 0, 255]);
         crt.ddraw.surfaces.get_mut(&1).unwrap().src_color_key = Some(0x07e0);
-        assert_eq!(cache.snapshot(&io, &crt, 1, true).unwrap().rgba, [0, 255, 0, 0]);
+        assert_eq!(cache.snapshot(&io, &crt, 1, true).unwrap().rgba, [0, 0, 0, 0]);
+        assert_eq!(cache.snapshot(&io,&crt,1,false).unwrap().rgba,[0,255,0,255]);
         crt.ddraw.surfaces.get_mut(&1).unwrap().locked = true;
         assert!(cache.snapshot(&io, &crt, 1, false).is_err());
     }
@@ -3204,17 +3216,21 @@ mod gpu_test {
         assert_eq!(&pixels[center..center+4], &[255,0,0,64]);
 
         // RGB color key expanded before bilinear sampling. A fully keyed
-        // texel is discarded; a mixed footprint retains fractional alpha.
-        let keyed = Texture { id:0, width:2, height:1, rgba:&[0,255,0,0,255,0,0,255] };
+        // texel is discarded; a mixed footprint retains fractional alpha
+        // and only the visible red color, not the hidden green key.
+        let keyed_pixels=super::keyed_gpu_pixels(vec![0,255,0,0,255,0,0,255],true);
+        let keyed = Texture { id:0, width:2, height:1, rgba:&keyed_pixels };
         let key_state = RenderState { color_key:1, min_filter:0x2601, mag_filter:0x2601,
             ..RenderState::opaque(false) };
         let masked = triangle([0.25,0.5]);
         let (pixels,_) = render_states(&mut target,&[(&masked,Some(&keyed),key_state)]).unwrap();
         assert_eq!(&pixels[center..center+4], &[0,0,0,255]);
         let (pixels,_) = render_states(&mut target,&[(&draw,Some(&keyed),key_state)]).unwrap();
-        assert!((126..=129).contains(&pixels[center]));
-        assert!((126..=129).contains(&pixels[center+1]));
+        assert_eq!(&pixels[center..center+3], &[255,0,0]);
         assert!((126..=129).contains(&pixels[center+3]));
+        let opaque = triangle([0.75,0.5]);
+        let (pixels,_) = render_states(&mut target,&[(&opaque,Some(&keyed),key_state)]).unwrap();
+        assert_eq!(&pixels[center..center+4], &[255,0,0,255]);
     }
 
     #[test]
