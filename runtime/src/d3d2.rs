@@ -479,17 +479,15 @@ fn scene_import_guest_depth(flags: u32) -> bool { flags & 2 == 0 }
 
 // Draws retain the viewport active at submission, not EndScene. For a
 // mixed scene transfer the bounding union once and seed untouched gaps.
-// A clear tied to a different viewport needs ordered depth/color clear
-// commands; reject it rather than clearing unrelated guest pixels.
+// An initial clear also contributes to the union; mixed scenes replay
+// it after importing the guest color, using a scissored command.
 fn scene_draw_region(scene:&[SceneDraw],fallback:TransferRect,clear:Option<TransferRect>)->Result<(TransferRect,bool),String>{
-    let first=scene.first().map(|s|s.clip.unwrap_or(fallback)).or(clear).unwrap_or(fallback);
-    if clear.is_some_and(|r|r!=first){return Err("clear viewport differs from draw viewport".into());}
+    let first=clear.or_else(||scene.first().map(|s|s.clip.unwrap_or(fallback))).unwrap_or(fallback);
     let mut bounds=first;
     let mut mixed=false;
     for draw in scene {
         let r=draw.clip.unwrap_or(fallback);
         if r!=first {
-            if clear.is_some(){return Err("mixed viewport clear unsupported".into());}
             mixed=true;
             let right=bounds.x.checked_add(bounds.width).ok_or("viewport union overflow")?.max(r.x.checked_add(r.width).ok_or("viewport union overflow")?);
             let bottom=bounds.y.checked_add(bounds.height).ok_or("viewport union overflow")?.max(r.y.checked_add(r.height).ok_or("viewport union overflow")?);
@@ -1307,7 +1305,7 @@ impl GuestAdapter {
                     let device = self.registry.device_mut(id)?;
                     let scene = device.scene.as_ref().ok_or("no active scene")?;
                     let (rect,mixed)=scene_draw_region(scene,rect,device.pending_clear_rect)?;
-                    gpu_test::flush_scene_region(&mut self.gpu_target,io,crt,target,scene,rect,device.clear_color,device.pending_clear_flags,mixed)?;
+                    gpu_test::flush_scene_region(&mut self.gpu_target,io,crt,target,scene,rect,device.clear_color,device.pending_clear_flags,device.pending_clear_rect,mixed)?;
                     device.end_scene()?;
                     Ok(0)
                 }
@@ -2910,6 +2908,9 @@ mod gpu_test {
     // The seed is a transient texture (id 0) so queued texture caching never
     // suppresses uploads after CPU writes. It cannot write depth or blend.
     fn render_seeded(target: &mut Target, scene: &[SceneDraw], rgba: &[u8]) -> Result<(Vec<u8>, String), String> {
+        render_seeded_initial(target,scene,rgba,None)
+    }
+    fn render_seeded_initial(target: &mut Target, scene: &[SceneDraw], rgba: &[u8], initial:Option<(super::TransferRect,u32,u32)>) -> Result<(Vec<u8>,String),String> {
         let (width,height) = (target.width,target.height);
         let seed_texture = Texture { id: 0, width, height, rgba };
         let vertex = |x, y, u, v| super::TlVertex {
@@ -2925,13 +2926,21 @@ mod gpu_test {
         let textures: Vec<_> = scene.iter().map(|s| s.texture.as_ref().map(|t| Texture {
             id:t.id, width:t.width, height:t.height, rgba:&t.rgba
         })).collect();
-        let mut draws = Vec::with_capacity(scene.len()+1);
+        let empty=TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None};
+        let mut draws = Vec::with_capacity(scene.len()+2);
         draws.push((&seed, Some(&seed_texture), RenderState {
             depth_write:0, texture_blend:1, ..RenderState::opaque(false)
         }));
+        let mut clips=vec![None];
+        let mut clears=vec![None];
+        if let Some((rect,flags,color))=initial {
+            draws.push((&empty,None,RenderState::opaque(false)));
+            clips.push(Some(rect));
+            clears.push(Some((flags,color)));
+        }
         draws.extend(scene.iter().zip(textures.iter()).map(|(s,t)| (&s.draw,t.as_ref(),s.state)));
-        let clips:Vec<_>=std::iter::once(None).chain(scene.iter().map(|s|s.clip)).collect();
-        let clears:Vec<_>=std::iter::once(None).chain(scene.iter().map(|s|s.clear)).collect();
+        clips.extend(scene.iter().map(|s|s.clip));
+        clears.extend(scene.iter().map(|s|s.clear));
         render_states_clipped(target,&draws,Some(&clips),Some(&clears))
     }
 
@@ -2961,6 +2970,7 @@ mod gpu_test {
         rect: super::TransferRect,
         clear_color:u32,
         pending_clear_flags:u32,
+        pending_clear_rect:Option<super::TransferRect>,
         mixed_viewports:bool,
     ) -> Result<(), String> {
         let dst = crt.ddraw.surfaces.get(&destination).ok_or("unknown render target")?;
@@ -2989,7 +2999,7 @@ mod gpu_test {
         target.clear_depth=1.0;
         // Retail may clear an attached 16-bit depth surface through DirectDraw.
         // Import a uniform clear value; nonuniform depth contents are not yet shared.
-        for handle in dst.attached.iter().filter(|_| super::scene_import_guest_depth(pending_clear_flags)) {
+        for handle in dst.attached.iter().filter(|_| mixed_viewports || super::scene_import_guest_depth(pending_clear_flags)) {
             if let Some(depth) = crt.ddraw.surfaces.get(handle) {
                 if depth.caps & 0x20000 != 0 && depth.bpp == 16 && !depth.lost && !depth.locked && depth.width == width && depth.height == height && depth.pitch >= width*2 {
                     let bytes = io.read_bytes_view(depth.pixels, (depth.pitch as usize).checked_mul(height as usize).ok_or("depth size overflow")?)?;
@@ -3014,7 +3024,10 @@ mod gpu_test {
             // Seed the GPU with the current guest color surface. Depth is
             // still cleared independently; the seed never writes depth.
             let (_, _, rgba) = super::surface_rgba_texture(io, crt, destination)?;
-            render_seeded(target,scene,&rgba)?
+            let initial=if mixed_viewports && pending_clear_flags!=0 {
+                pending_clear_rect.map(|r|(r,pending_clear_flags,clear_color))
+            } else {None};
+            render_seeded_initial(target,scene,&rgba,initial)?
         } else {
             render_queued(target,scene)?
         };
@@ -3227,13 +3240,29 @@ mod gpu_test {
             SceneDraw{draw:quad(0xff0000ff),state:RenderState::opaque(false),texture:None,clip:Some(right),clear:None}];
         assert_eq!(super::scene_draw_region(&scene,right,None).unwrap(),(full,true));
         assert_eq!(super::scene_draw_region(&scene[..1],right,None).unwrap(),(left,false));
-        assert!(super::scene_draw_region(&scene,right,Some(left)).is_err());
+        assert_eq!(super::scene_draw_region(&scene,right,Some(left)).unwrap(),(full,true));
         let mut target=Target::new(16,8).unwrap();
         let seed=[0,255,0,255].repeat(16*8);
         let (pixels,_)=render_seeded(&mut target,&scene,&seed).unwrap();
         assert_eq!(&pixels[(4*16+2)*4..(4*16+2)*4+4],&[255,0,0,255]);
         assert_eq!(&pixels[(4*16+8)*4..(4*16+8)*4+4],&[0,255,0,255]);
         assert_eq!(&pixels[(4*16+14)*4..(4*16+14)*4+4],&[0,0,255,255]);
+    }
+
+    #[test]
+    fn mixed_initial_color_clear_preserves_guest_pixels_outside_viewport(){
+        let left=super::TransferRect{x:0,y:0,width:8,height:8};
+        let right=super::TransferRect{x:8,y:0,width:8,height:8};
+        let full=super::TransferRect{x:0,y:0,width:16,height:8};
+        let draw=SceneDraw{draw:TriangleDraw{topology:TriangleTopology::List,vertices:Vec::new(),indices:None},
+            state:RenderState::opaque(false),texture:None,clip:Some(right),clear:Some((2,0))};
+        assert_eq!(super::scene_draw_region(std::slice::from_ref(&draw),right,Some(left)).unwrap(),(full,true));
+        let mut target=Target::new(16,8).unwrap();
+        let seed=[0,255,0,255].repeat(16*8);
+        let (pixels,_)=render_seeded_initial(&mut target,&[draw],&seed,Some((left,1,0xffff0000))).unwrap();
+        let l=(4*16+3)*4;let r=(4*16+12)*4;
+        assert_eq!(&pixels[l..l+4],&[255,0,0,255]);
+        assert_eq!(&pixels[r..r+4],&[0,255,0,255]);
     }
 
     #[test]

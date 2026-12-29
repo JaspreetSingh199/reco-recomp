@@ -3371,3 +3371,9 @@ Fish filter: `legacy_menu_dpi_rows_match_hitboxes_and_replace_sibling_path`. Com
 - P0.4/P0.8: accept supported full-viewport color/depth clears after queued geometry, retain order, capture viewport, scissor GL clears, restore cached state and retain the other buffer. Clear records do not inflate geometry statistics. No change to software renderer or guest code.
 - P0.9: synthetic GPU regression covers a depth-only clear allowing subsequent far geometry only in the selected half, and a color-only clear preserving occlusion. Also correct the batch 25 malformed Rust result signature.
 - Still open: partial rectangle-list clears, mixed initial explicit clears, nonuniform guest depth import and actual rear-view/Signal Lost gameplay confirmation. No local compilation, EGL tests or gameplay executed. P0.1–P0.7 semantic/UI items not proven by these provider changes.
+
+
+### P0 batch 27 — mixed viewport initial clear composition
+- [x] P0.4/P0.8: include the initial pending clear's viewport in the mixed transfer union and replay it in order after seeding guest color, instead of rejecting a clear followed by geometry in another viewport. Import the same supported uniform attached depth for the uncleared region; the selected depth clear resets only its rectangle. The single-viewport fast path is unchanged.
+- [x] P0.9 synthetic GPU test verifies initial color clear changes only its selected half while a depth clear in the other half preserves incoming color. Source review only; owner compilation and GPU validation pending.
+- [ ] Multiple different pending clear rectangles before geometry and nonuniform shared depth remain unsupported. Retail rear-view and Signal Lost still need gameplay confirmation. P0 semantic HUD, CPU drawing, weapon panel and custom menu/briefing/hitboxes remain as previously recorded; no P1/P2/audio/asset changes.
