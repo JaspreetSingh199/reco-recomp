@@ -737,9 +737,21 @@ recoil_ui_group_malloc:
     mov eax, [ebp-276]
     mov [edi+4], eax
     mov edi, 4
+    // Keep the original and scaled layout entry points separate. The
+    // selected target survives allocator callbacks in a local stack slot.
+    .byte 0xb8
+    .global recoil_ui_group_layout_scaled
+recoil_ui_group_layout_scaled:
+    .long 0
+    mov [ebp-20], eax
     jmp .Lgroup_release
 .Lgroup_fail:
     mov edi, 8
+    .byte 0xb8
+    .global recoil_ui_group_layout_original
+recoil_ui_group_layout_original:
+    .long 0
+    mov [ebp-20], eax
 .Lgroup_release:
     test ebx, ebx
     jz .Lgroup_tail
@@ -757,16 +769,13 @@ recoil_ui_group_free:
     jmp .Lgroup_release
 .Lgroup_tail:
     mov ecx, [ebp-16]
+    mov eax, [ebp-20]
     add esp, 272
     pop edi
     pop esi
     pop ebx
     pop ebp
-    .byte 0x68
-    .global recoil_ui_group_layout
-recoil_ui_group_layout:
-    .long 0
-    ret
+    jmp eax
 recoil_ui_group_end:
     .popsection
 "#);
@@ -1003,14 +1012,15 @@ recoil_timer_layout_end:
             Ok(())
         }
 
-        fn ui_group_code(scale:u32,count:u32,anchor:u32,layout:u32,allocators:Option<[u32;2]>)->Result<Vec<u8>,String>{
+        fn ui_group_code(scale:u32,count:u32,anchor:u32,layouts:[u32;2],allocators:Option<[u32;2]>)->Result<Vec<u8>,String>{
             unsafe extern "C" {
                 static recoil_ui_group_start:u8; static recoil_ui_group_end:u8;
                 static recoil_ui_group_count:u8; static recoil_ui_group_scale:u8;
-                static recoil_ui_group_anchor:u8; static recoil_ui_group_layout:u8;
+                static recoil_ui_group_anchor:u8; static recoil_ui_group_layout_original:u8;
+                static recoil_ui_group_layout_scaled:u8;
                 static recoil_ui_group_malloc:u8; static recoil_ui_group_free:u8;
             }
-            if !(101..=300).contains(&scale) || !matches!((count,anchor),(3,0xd8)|(7,0x388)) || layout==0 {
+            if !(101..=300).contains(&scale) || !matches!((count,anchor),(3,0xd8)|(7,0x388)) || layouts.contains(&0) {
                 return Err("unsupported UI group configuration".into());
             }
             let start=core::ptr::addr_of!(recoil_ui_group_start) as usize;
@@ -1027,7 +1037,8 @@ recoil_timer_layout_end:
             patch(core::ptr::addr_of!(recoil_ui_group_count),count)?;
             patch(core::ptr::addr_of!(recoil_ui_group_scale),scale)?;
             patch(core::ptr::addr_of!(recoil_ui_group_anchor),anchor)?;
-            patch(core::ptr::addr_of!(recoil_ui_group_layout),layout)?;
+            patch(core::ptr::addr_of!(recoil_ui_group_layout_original),layouts[0])?;
+            patch(core::ptr::addr_of!(recoil_ui_group_layout_scaled),layouts[1])?;
             if let Some([malloc,free])=allocators {
                 patch(core::ptr::addr_of!(recoil_ui_group_malloc),malloc)?;
                 patch(core::ptr::addr_of!(recoil_ui_group_free),free)?;
@@ -1035,6 +1046,44 @@ recoil_timer_layout_end:
             Ok(code)
         }
 
+        // This straight-line retail layout uses absolute data addresses and
+        // indirect virtual calls only. Copy it from the user's verified
+        // mapped image at startup, never from bundled executable bytes.
+        // The original remains intact for an unsupported or failed group.
+        fn weapon_layout_insets(scale:u32,code:&mut [u8])->Result<(),String>{
+            if !(101..=300).contains(&scale) || code.len()!=0x10c{return Err("weapon layout bounds".into());}
+            let sites:[(usize,&[u8],i32);5]=[
+                (0x86,&[0x83,0xc7,0x03],3),
+                (0x8d,&[0x8d,0x42,0xfe],-2),
+                (0x90,&[0x8d,0x51,0x0c],12),
+                (0xed,&[0x8d,0x44,0x05,0xff],-1),
+                (0xfc,&[0x8d,0x44,0x03,0xff],-1),
+            ];
+            for (off,expected,_) in sites{
+                if code.get(off..off+expected.len())!=Some(expected){return Err("weapon layout inset signature mismatch".into());}
+            }
+            for (off,expected,pixels) in sites{
+                let mag=(pixels.unsigned_abs()*scale+50)/100;
+                let value=if pixels<0{-(mag as i32)}else{mag as i32};
+                code[off+expected.len()-1]=value as i8 as u8;
+            }
+            Ok(())
+        }
+        fn map_scaled_weapon_layout(&mut self,scale:u32)->Result<u32,String>{
+            let site=0x00414070u32;
+            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("weapon layout image missing")?;
+            let off=(site-base) as usize;
+            if off+0x10c>*len || off%4096+0x10c>4096 || pages[off/4096]!=5{
+                return Err("weapon layout image bounds".into());
+            }
+            let mut code=unsafe{std::slice::from_raw_parts(site as *const u8,0x10c)}.to_vec();
+            // Full routine fingerprint in addition to the bootstrap's
+            // SHA-256 gate: reject any unverified relocation/control flow.
+            let hash=code.iter().fold(0xcbf29ce484222325u64,|h,&b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
+            if hash!=0xd8e26c5a7b13b755{return Err("weapon layout fingerprint mismatch".into());}
+            Self::weapon_layout_insets(scale,&mut code)?;
+            self.map_thunks(&code)
+        }
         pub(crate) fn install_ui_group_scale(&mut self,scale:u32)->Result<(),String>{
             if scale==100{return Ok(());}
             // Initializers have already loaded all owned states and offsets.
@@ -1050,9 +1099,11 @@ recoil_timer_layout_end:
                     return Err(format!("UI group call signature mismatch at {site:#x}"));
                 }
             }
+            let scaled_weapon=self.map_scaled_weapon_layout(scale)?;
             let mut thunks=Vec::with_capacity(sites.len());
             for (_,_,count,anchor,layout) in sites {
-                thunks.push(self.map_thunks(&Self::ui_group_code(scale,count,anchor,layout,None)?)?);
+                let scaled=if count==7{scaled_weapon}else{layout};
+                thunks.push(self.map_thunks(&Self::ui_group_code(scale,count,anchor,[layout,scaled],None)?)?);
             }
             let pages=[0x0040f000u32,0x00413000u32];
             for (i,page) in pages.into_iter().enumerate(){
@@ -1170,18 +1221,13 @@ recoil_timer_layout_end:
             if !(101..=300).contains(&scale){return Err("stats UI scale out of range".into());}
             // First STATS label is centered by adding half of the existing
             // width delta. Its text rectangle has fixed +/-20 and +10.
-            // Weapon count layout uses +3/-2 pixel horizontal insets, a
-            // 12-pixel height, and a one-pixel lower-right icon inset.
-            let sites:[(u32,&[u8],i32);9]=[
+            // Weapon count and icon insets now belong to the successful
+            // seven-state image transaction, not these independent stats.
+            let sites:[(u32,&[u8],i32);4]=[
                 (0x004108c4,&[0xe8,0x07,0x32,0,0],0),
                 (0x004108fe,&[0x8d,0x47,0xec],-20),
                 (0x00410901,&[0x83,0xc7,0x14],20),
                 (0x0041091d,&[0x83,0xc0,0x0a],10),
-                (0x004140f6,&[0x83,0xc7,0x03],3),
-                (0x004140fd,&[0x8d,0x42,0xfe],-2),
-                (0x00414100,&[0x8d,0x51,0x0c],12),
-                (0x0041415d,&[0x8d,0x44,0x05,0xff],-1),
-                (0x0041416c,&[0x8d,0x44,0x03,0xff],-1),
             ];
             for (site,expected,_) in sites{
                 let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("stats image missing")?;
@@ -1192,7 +1238,7 @@ recoil_timer_layout_end:
                 }
             }
             let thunk=self.map_thunks(&Self::timer_layout_code(scale,320,None)?)?;
-            let pages=[0x00410000u32,0x00414000u32];
+            let pages=[0x00410000u32];
             for (i,page) in pages.into_iter().enumerate(){
                 if unsafe{mprotect(page as *mut c_void,4096,3)}!=0{
                     for prior in &pages[..i]{
@@ -1595,35 +1641,47 @@ recoil_timer_layout_end:
 
     #[test]
     fn hud_stats_text_patch_checks_signatures_before_writes(){
-        let mut stats=vec![0u8;4096];let mut weapon=vec![0u8;4096];
+        let mut stats=vec![0u8;4096];
         stats[0x8c4..0x8c9].copy_from_slice(&[0xe8,0x07,0x32,0,0]);
         stats[0x8fe..0x901].copy_from_slice(&[0x8d,0x47,0xec]);
         stats[0x901..0x904].copy_from_slice(&[0x83,0xc7,0x14]);
-        stats[0x91d..0x920].copy_from_slice(&[0x83,0xc0,0x0a]);
         {
             let mut m=LiveMemory::default();
             m.map_image(0x00410000,&stats,&[5]).unwrap();
-            m.map_image(0x00414000,&weapon,&[5]).unwrap();
             assert!(m.install_hud_stats_text_scale(200).is_err());
             assert_eq!(unsafe{*(0x00410903 as *const u8)},20);
         }
-        weapon[0xf6..0xf9].copy_from_slice(&[0x83,0xc7,0x03]);
-        weapon[0xfd..0x100].copy_from_slice(&[0x8d,0x42,0xfe]);
-        weapon[0x100..0x103].copy_from_slice(&[0x8d,0x51,0x0c]);
-        weapon[0x15d..0x161].copy_from_slice(&[0x8d,0x44,0x05,0xff]);
-        weapon[0x16c..0x170].copy_from_slice(&[0x8d,0x44,0x03,0xff]);
+        stats[0x91d..0x920].copy_from_slice(&[0x83,0xc0,0x0a]);
         let mut m=LiveMemory::default();
         m.map_image(0x00410000,&stats,&[5]).unwrap();
-        m.map_image(0x00414000,&weapon,&[5]).unwrap();
         m.install_hud_stats_text_scale(300).unwrap();
         assert_eq!(unsafe{*(0x00410900 as *const i8)},-60);
         assert_eq!(unsafe{*(0x00410903 as *const u8)},60);
         assert_eq!(unsafe{*(0x0041091f as *const u8)},30);
-        assert_eq!(unsafe{*(0x004140f8 as *const u8)},9);
-        assert_eq!(unsafe{*(0x004140ff as *const i8)},-6);
-        assert_eq!(unsafe{*(0x00414102 as *const u8)},36);
-        assert_eq!(unsafe{*(0x00414160 as *const i8)},-3);
-        assert_eq!(unsafe{*(0x0041416f as *const i8)},-3);
+    }
+
+    #[test]
+    fn weapon_layout_insets_are_atomic_on_private_copy(){
+        let mut original=vec![0u8;0x10c];
+        original[0x86..0x89].copy_from_slice(&[0x83,0xc7,0x03]);
+        original[0x8d..0x90].copy_from_slice(&[0x8d,0x42,0xfe]);
+        original[0x90..0x93].copy_from_slice(&[0x8d,0x51,0x0c]);
+        original[0xed..0xf1].copy_from_slice(&[0x8d,0x44,0x05,0xff]);
+        let mut copy=original.clone();
+        assert!(LiveMemory::weapon_layout_insets(300,&mut copy).is_err());
+        assert_eq!(copy,original);
+        original[0xfc..0x100].copy_from_slice(&[0x8d,0x44,0x03,0xff]);
+        let mut copy=original.clone();
+        LiveMemory::weapon_layout_insets(300,&mut copy).unwrap();
+        assert_eq!((copy[0x88],copy[0x8f] as i8,copy[0x92],copy[0xf0] as i8,copy[0xff] as i8),
+                   (9,-6,36,-3,-3));
+        assert_eq!((original[0x88],original[0x8f] as i8,original[0x92]),(3,-2,12));
+        // A synthetic image is never treated as the verified retail routine.
+        let mut m=LiveMemory::default();
+        let mut page=vec![0u8;4096];
+        page[0x70..0x17c].copy_from_slice(&original);
+        m.map_image(0x00414000,&page,&[5]).unwrap();
+        assert!(m.map_scaled_weapon_layout(300).is_err());
     }
 
     #[test]
@@ -1704,7 +1762,7 @@ recoil_timer_layout_end:
         let mut memory=LiveMemory::default();
         let malloc=alloc as *const () as u32;
         let free=release as *const () as u32;
-        let code=LiveMemory::ui_group_code(200,3,0xd8,layout as *const () as u32,
+        let code=LiveMemory::ui_group_code(200,3,0xd8,[layout as *const () as u32;2],
             Some([&malloc as *const u32 as u32,&free as *const u32 as u32])).unwrap();
         let entry=memory.map_thunks(&code).unwrap();
         let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(entry)};
@@ -1747,7 +1805,8 @@ recoil_timer_layout_end:
 
         // Seven-state weapon layout skips two embedded fields, and anchors
         // relative to the center/top rather than the modes' right/bottom.
-        let code=LiveMemory::ui_group_code(150,7,0x388,layout as *const () as u32,
+        extern "fastcall" fn scaled_layout(_:u32)->u32{CALLS.with(|v|v.set(v.get()+1));456}
+        let code=LiveMemory::ui_group_code(150,7,0x388,[layout as *const () as u32,scaled_layout as *const () as u32],
             Some([&malloc as *const u32 as u32,&free as *const u32 as u32])).unwrap();
         let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(memory.map_thunks(&code).unwrap())};
         let mut weapon=[0u32;0x390/4];
@@ -1776,7 +1835,7 @@ recoil_timer_layout_end:
         FREED.with(|b|assert_eq!(b.borrow().len(),6));
         FREED.with(|b|b.borrow_mut().clear());
         BUFFERS.with(|b|*b.borrow_mut()=new.iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
-        assert_eq!(run(weapon.as_mut_ptr() as u32),123);
+        assert_eq!(run(weapon.as_mut_ptr() as u32),456);
         assert_eq!(weapon[0x388/4],317);
         assert_eq!(weapon[0x38c/4],5);
         assert_eq!(&weapon[0xd0/4..0xd8/4],&before[0xd0/4..0xd8/4]);

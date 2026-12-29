@@ -3513,3 +3513,8 @@ cargo test --manifest-path runtime/Cargo.toml attached_guest_depth
 cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test nonuniform_depth_seed -- --test-threads=1
 cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu --features interactive,d3d2-gpu-test flush_rejects_busy_attached_depth -- --test-threads=1
 ```
+
+### P0 batch 41 — transactional weapon panel/count layout
+- [x] Select the original weapon-layout routine on group allocation failure and a private, DPI-adjusted in-memory copy on success. The supported layout routine is checked by its full fingerprint and each immediate is checked before adjustment. The copy is made at runtime exclusively from the user's mapped, verified installation; no retail bytes are bundled. Original game code is not modified by this operation. Existing seven-state group ownership/rollback, right-bottom anchoring, original clock and font path are retained.
+- [x] Added regression source coverage for atomic checked layout adjustment and distinct success/failure layout dispatch through the native group thunk. The fixed text insets no longer diverge from image-group success/failure. Global font scaling remains independent of this allocation transaction, and actual panel/count layout and other semantic paths still need validation. Weapon panel and ammunition remain Partial until the residual font coordination/coverage is addressed; all other P0 statuses unchanged.
+- No compilation or gameplay run. Fish: `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu weapon_layout_insets` and `cargo test --manifest-path runtime/Cargo.toml --target i686-unknown-linux-gnu ui_group_transaction`.
