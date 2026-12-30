@@ -917,6 +917,230 @@ recoil_menu_image_resize:
 recoil_menu_image_end:
     .popsection
 "#);
+    // Scale verified decoded background-video frames and their restore bounds
+    // from a shared, preallocated scratch buffer without mutating AVI state.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_menu_anim,"ax",@progbits
+    .global recoil_menu_anim_start
+    .global recoil_menu_anim_end
+    .global recoil_menu_anim_bounds
+recoil_menu_anim_start:
+    // ESI is the verified custom-screen animation object. Preserve the
+    // original fastcall arguments and build a temporary decoded header.
+    push ebp
+    mov ebp,esp
+    push ebx
+    push esi
+    push edi
+    sub esp,84
+    mov [ebp-16],ecx
+    mov [ebp-20],edx
+    cmp ecx,[esi+0x34]
+    jne .Lanim_original
+    cmp edx,[esi+0x14]
+    jne .Lanim_original
+    mov eax,[ebp+8]
+    cmp eax,[esi+0x18]
+    jne .Lanim_original
+    cmp dword ptr [ebp+16],0
+    jne .Lanim_original
+    call .Lanim_plan
+    jc .Lanim_original
+    mov [ebp-24],eax
+    mov [ebp-28],edx
+    lea edi,[ebp-96]
+    mov esi,[ebp-16]
+    mov ecx,14
+    cld
+    rep movsd
+    mov eax,[ebp-24]
+    mov [ebp-92],ax
+    mov [ebp-44],eax
+    mov ecx,[ebp-28]
+    mov [ebp-90],cx
+    imul eax,ecx
+    add eax,eax
+    mov [ebp-96],eax
+    .byte 0xbf
+    .global recoil_menu_anim_scratch
+recoil_menu_anim_scratch:
+    .long 0
+    mov [ebp-80],edi
+    mov dword ptr [ebp-32],0
+.Lanim_row:
+    mov ecx,[ebp-16]
+    movzx eax,word ptr [ecx+6]
+    imul eax,[ebp-32]
+    xor edx,edx
+    div dword ptr [ebp-28]
+    imul eax,[ecx+0x34]
+    mov esi,[ecx+0x10]
+    lea esi,[esi+eax*2]
+    mov ecx,[ecx+0x34]
+    mov ebx,[ebp-24]
+    xor edx,edx
+.Lanim_col:
+    mov ax,[esi]
+    stosw
+    add edx,ecx
+    cmp edx,[ebp-24]
+    jb .Lanim_col_next
+    sub edx,[ebp-24]
+    add esi,2
+.Lanim_col_next:
+    dec ebx
+    jnz .Lanim_col
+    inc dword ptr [ebp-32]
+    mov eax,[ebp-32]
+    cmp eax,[ebp-28]
+    jb .Lanim_row
+    lea ecx,[ebp-96]
+    jmp .Lanim_draw
+.Lanim_original:
+    mov ecx,[ebp-16]
+.Lanim_draw:
+    mov edx,[ebp-20]
+    push dword ptr [ebp+16]
+    push dword ptr [ebp+12]
+    push dword ptr [ebp+8]
+    .byte 0xb8
+    .global recoil_menu_anim_draw
+recoil_menu_anim_draw:
+    .long 0x0048f500
+    call eax
+    add esp,84
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 12
+
+recoil_menu_anim_bounds:
+    // Existing rectangle computation supplies one mutable local RECT.
+    // Match the very same guarded draw dimensions, then tail-call setter.
+    call .Lanim_plan
+    jc .Lanim_bounds_original
+    mov ecx,[esp+4]
+    add eax,[esi+0x14]
+    add edx,[esi+0x18]
+    mov [ecx+8],eax
+    mov [ecx+12],edx
+.Lanim_bounds_original:
+    mov ecx,esi
+    mov edx,[esi]
+    jmp dword ptr [edx+0x1c]
+
+.Lanim_plan:
+    push ebx
+    push edi
+    cmp dword ptr [esi],0x004d4248
+    jne .Lanim_no
+    mov edi,[esi+0x34]
+    test edi,edi
+    jz .Lanim_no
+    // AVI constructor 46413d allocates a decoded image, sets its byte
+    // count, dimensions, stride, and clears palette, alpha and surface.
+    cmp dword ptr [edi+0x30],0
+    jne .Lanim_no
+    cmp dword ptr [edi+0x18],0
+    jne .Lanim_no
+    cmp dword ptr [edi+0x14],0
+    jne .Lanim_no
+    cmp dword ptr [edi+0x10],0
+    je .Lanim_no
+    mov eax,[edi+0x48]
+    test eax,eax
+    jz .Lanim_no
+    cmp word ptr [eax+0x0e],16
+    jne .Lanim_no
+    movzx eax,word ptr [edi+4]
+    test eax,eax
+    jz .Lanim_no
+    cmp eax,2048
+    ja .Lanim_no
+    cmp [edi+0x34],eax
+    jne .Lanim_no
+    movzx ecx,word ptr [edi+6]
+    test ecx,ecx
+    jz .Lanim_no
+    cmp ecx,2048
+    ja .Lanim_no
+    imul eax,ecx
+    add eax,eax
+    cmp [edi],eax
+    jb .Lanim_no
+    mov eax,[esi+0x14]
+    or eax,[esi+0x18]
+    js .Lanim_no
+    .byte 0xbb
+    .global recoil_menu_anim_scale
+recoil_menu_anim_scale:
+    .long 100
+    movzx eax,word ptr [edi+4]
+    imul eax,ebx
+    add eax,50
+    xor edx,edx
+    mov ecx,100
+    div ecx
+    cmp eax,2048
+    ja .Lanim_no
+    push eax
+    add eax,[esi+0x14]
+    jc .Lanim_wfail
+    .byte 0x3d
+    .global recoil_menu_anim_width
+recoil_menu_anim_width:
+    .long 640
+    ja .Lanim_wfail
+    mov edx,[esi+0x1c]
+    test edx,edx
+    jz .Lanim_width_ok
+    movsx edx,word ptr [edx+4]
+    test edx,edx
+    jle .Lanim_wfail
+    cmp eax,edx
+    ja .Lanim_wfail
+.Lanim_width_ok:
+    movzx eax,word ptr [edi+6]
+    imul eax,ebx
+    add eax,50
+    xor edx,edx
+    div ecx
+    cmp eax,2048
+    ja .Lanim_wfail
+    mov ebx,eax
+    add eax,[esi+0x18]
+    jc .Lanim_wfail
+    .byte 0x3d
+    .global recoil_menu_anim_height
+recoil_menu_anim_height:
+    .long 480
+    ja .Lanim_wfail
+    mov edx,[esi+0x1c]
+    test edx,edx
+    jz .Lanim_plan_ok
+    movsx edx,word ptr [edx+6]
+    test edx,edx
+    jle .Lanim_wfail
+    cmp eax,edx
+    ja .Lanim_wfail
+.Lanim_plan_ok:
+    mov edx,ebx
+    pop eax
+    pop edi
+    pop ebx
+    clc
+    ret
+.Lanim_wfail:
+    add esp,4
+.Lanim_no:
+    pop edi
+    pop ebx
+    stc
+    ret
+recoil_menu_anim_end:
+    .popsection
+"#);
     // NANITE has three visual objects sharing exactly one owned image.
     // Perform the original binding first, then resize the owner once and
     // transform measured child positions and the root RECT together.
@@ -1885,6 +2109,69 @@ recoil_timer_layout_end:
             let page=(site&!4095) as *mut c_void;
             if unsafe{mprotect(page,4096,3)}!=0{return Err("nanite code protection failed".into());}
             unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
+
+        fn menu_anim_code(scale:u32,width:u32,height:u32,scratch:u32,draw:u32)->Result<(Vec<u8>,u32),String>{
+            unsafe extern "C" {
+                static recoil_menu_anim_start:u8;static recoil_menu_anim_end:u8;static recoil_menu_anim_bounds:u8;
+                static recoil_menu_anim_scale:u8;static recoil_menu_anim_width:u8;static recoil_menu_anim_height:u8;
+                static recoil_menu_anim_scratch:u8;static recoil_menu_anim_draw:u8;
+            }
+            if !(101..=300).contains(&scale)||width==0||height==0||scratch==0||draw==0{return Err("menu animation parameters".into());}
+            let start=core::ptr::addr_of!(recoil_menu_anim_start) as usize;
+            let end=core::ptr::addr_of!(recoil_menu_anim_end) as usize;
+            let len=end.checked_sub(start).ok_or("menu animation thunk bounds")?;
+            let bounds=(core::ptr::addr_of!(recoil_menu_anim_bounds) as usize).checked_sub(start).ok_or("menu animation bounds entry")?;
+            if len==0||len>4096||bounds>=len{return Err("menu animation thunk size".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            for (symbol,value) in [(core::ptr::addr_of!(recoil_menu_anim_scale),scale),
+                (core::ptr::addr_of!(recoil_menu_anim_width),width),(core::ptr::addr_of!(recoil_menu_anim_height),height),
+                (core::ptr::addr_of!(recoil_menu_anim_scratch),scratch),(core::ptr::addr_of!(recoil_menu_anim_draw),draw)]{
+                let off=(symbol as usize).checked_sub(start).ok_or("menu animation operand")?;
+                code.get_mut(off..off.checked_add(4).ok_or("menu animation operand overflow")?)
+                    .ok_or("menu animation operand bounds")?.copy_from_slice(&value.to_le_bytes());
+            }
+            Ok((code,bounds as u32))
+        }
+        pub(crate) fn install_menu_animation_scale(&mut self,scale:u32,width:u32,height:u32)->Result<(),String>{
+            if scale==100{return Ok(());}
+            let draw_site=0x004bfeadu32;
+            let bounds_site=0x004bff94u32;
+            // 4bfead calls the shared image draw; 4bff94 passes the local
+            // RECT to the virtual bounds setter. Both must be installed.
+            for (site,expected) in [(draw_site,&[0xe8,0x4e,0xf6,0xfc,0xff][..]),
+                (bounds_site,&[0x8d,0x44,0x24,0x0c,0x50,0x8b,0xce,0xff,0x52,0x1c][..])]{
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("menu animation image missing")?;
+                let off=(site-base) as usize;
+                if off+expected.len()>*len||off%4096+expected.len()>4096||pages[off/4096]!=5||
+                    unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err("menu animation signature mismatch".into());
+                }
+            }
+            // The raster routine only accepts dimensions <=2048. One shared
+            // scratch buffer serves the synchronous custom-screen draw path.
+            let len=((width.min(2048) as usize)*(height.min(2048) as usize)*2+4095)&!4095;
+            if len==0{return Err("empty menu animation scratch".into());}
+            let p=unsafe{mmap(std::ptr::null_mut(),len,3,0x22,-1,0)};
+            if p as usize==usize::MAX{eprintln!("NATIVE_MENU_ANIMATION_SCALE unavailable: scratch allocation failed");return Ok(());}
+            let scratch=p as u32;
+            if scratch==0||scratch.checked_add(len as u32).is_none(){
+                unsafe{munmap(p,len);}eprintln!("NATIVE_MENU_ANIMATION_SCALE unavailable: scratch address");return Ok(());
+            }
+            self.images.insert(scratch,(len,vec![3;len/4096]));
+            let (code,bounds)=Self::menu_anim_code(scale,width,height,scratch,0x0048f500)?;
+            let thunk=self.map_thunks(&code)?;
+            // Both callsites lie in the same verified executable page.
+            let page=(draw_site&!4095) as *mut c_void;
+            let mut draw_patch=[0xe8,0,0,0,0];
+            draw_patch[1..].copy_from_slice(&thunk.wrapping_sub(draw_site+5).to_le_bytes());
+            let mut bounds_patch=[0x8d,0x44,0x24,0x0c,0x50,0xe8,0,0,0,0];
+            bounds_patch[6..].copy_from_slice(&thunk.wrapping_add(bounds).wrapping_sub(bounds_site+10).to_le_bytes());
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("menu animation code protection failed".into());}
+            unsafe{std::ptr::copy_nonoverlapping(draw_patch.as_ptr(),draw_site as *mut u8,5);
+                std::ptr::copy_nonoverlapping(bounds_patch.as_ptr(),bounds_site as *mut u8,10);}
             if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
             Ok(())
         }
@@ -2909,6 +3196,69 @@ recoil_timer_layout_end:
                 assert_eq!(data,before);
             }
         }
+    }
+
+    #[test]
+    fn decoded_menu_animation_uses_same_scaled_restore_bounds_and_pixels(){
+        use std::cell::RefCell;
+        thread_local!{static FRAME:RefCell<(i32,i32,u32,u32,Vec<u16>)>=RefCell::new((0,0,0,0,Vec::new()));}
+        extern "fastcall" fn draw(p:u32,x:i32,y:i32,key:u32,rect:u32)->u32{
+            assert_eq!((key,rect),(0,0));
+            let h=unsafe{std::slice::from_raw_parts(p as *const u32,14)};
+            let w=h[1]&0xffff;let hgt=h[1]>>16;
+            assert_eq!(h[13],w);
+            let pixels=unsafe{std::slice::from_raw_parts(h[4] as *const u16,(w*hgt) as usize)}.to_vec();
+            FRAME.with(|f|*f.borrow_mut()=(x,y,w,hgt,pixels));
+            77
+        }
+        extern "thiscall" fn bounds(p:u32,r:*const [i32;4]){
+            let o=unsafe{std::slice::from_raw_parts_mut(p as *mut i32,16)};
+            o[8..12].copy_from_slice(unsafe{&*r});
+        }
+        let mut m=LiveMemory::default();
+        let mut v=vec![0u8;4096];
+        v[0x264..0x268].copy_from_slice(&(bounds as *const () as u32).to_le_bytes());
+        m.map_image(0x004d4000,&v,&[1]).unwrap();
+        let mut scratch=[0u16;24];
+        let (code,off)=LiveMemory::menu_anim_code(200,1000,800,scratch.as_mut_ptr() as u32,draw as *const () as u32).unwrap();
+        let thunk=m.map_thunks(&code).unwrap();
+        // ECX=object, EDX=animation, stack=x,y: match 4bfead's ESI
+        // object, ECX decoded header, EDX x and three stack arguments.
+        let mut a=vec![0x56,0x89,0xce,0x89,0xd1,0x8b,0x54,0x24,0x08,0x6a,0,0x6a,0,0xff,0x74,0x24,0x14,0xb8];
+        a.extend_from_slice(&thunk.to_le_bytes());
+        a.extend_from_slice(&[0xff,0xd0,0x5e,0xc2,8,0]);
+        let run:extern "fastcall" fn(u32,u32,i32,i32)->u32=unsafe{std::mem::transmute(m.map_thunks(&a).unwrap())};
+        let mut b=vec![0x56,0x89,0xce,0x52,0xb8];
+        b.extend_from_slice(&(thunk+off).to_le_bytes());
+        b.extend_from_slice(&[0xff,0xd0,0x5e,0xc3]);
+        let set:extern "fastcall" fn(u32,*mut [i32;4])=unsafe{std::mem::transmute(m.map_thunks(&b).unwrap())};
+        let mut info=[0u16;20];info[7]=16;
+        let pixels=[1u16,2,3,4,5,6];
+        let mut header=[0u32;20];header[0]=12;header[1]=3|(2<<16);
+        header[4]=pixels.as_ptr() as u32;header[13]=3;header[18]=info.as_mut_ptr() as u32;
+        let before=header;
+        let mut object=[0u32;81];object[0]=0x004d4248;object[13]=header.as_mut_ptr() as u32;
+        let addr=object.as_mut_ptr() as u32;
+        for (x,y,enabled) in [(10,20,true),(995,20,false),(10,797,false)]{
+            object[5]=x as u32;object[6]=y as u32;
+            let mut rect=[x,y,x+3,y+2];
+            set(addr,&mut rect);
+            let (w,h)=if enabled{(6,4)}else{(3,2)};
+            assert_eq!(rect,[x,y,x+w,y+h]);
+            assert_eq!(run(addr,header.as_mut_ptr() as u32,x,y),77);
+            FRAME.with(|f|{
+                let f=f.borrow();
+                assert_eq!((f.0,f.1,f.2,f.3),(x,y,w as u32,h as u32));
+                if enabled{assert_eq!(f.4,[1,1,2,2,3,3,1,1,2,2,3,3,4,4,5,5,6,6,4,4,5,5,6,6]);}
+                else{assert_eq!(f.4,pixels);}
+            });
+            assert_eq!(header,before);
+        }
+        // A different decoded frame must be read afresh, not cached.
+        let pixels2=[6u16,5,4,3,2,1];header[4]=pixels2.as_ptr() as u32;
+        object[5]=10;object[6]=20;
+        assert_eq!(run(addr,header.as_mut_ptr() as u32,10,20),77);
+        FRAME.with(|f|assert_eq!(&f.borrow().4[..6],&[6,6,5,5,4,4]));
     }
 
     #[test]

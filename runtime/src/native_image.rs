@@ -492,6 +492,7 @@ pub(crate) fn native_bind_live(paths:&[String])->Result<(),String>{
                 d.memory.install_ui_group_scale(effective)?;
                 d.memory.install_nanite_ui_scale(effective)?;
                 d.memory.install_menu_image_scale(effective,width,height)?;
+                d.memory.install_menu_animation_scale(effective,width,height)?;
                 d.memory.install_shield_ui_scale(effective)?;
                 d.memory.install_timer_ui_scale(effective)?;
                 d.memory.install_hud_stats_text_scale(effective)?;
