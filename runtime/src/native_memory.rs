@@ -3226,6 +3226,341 @@ recoil_sensor_layout_end:
     .popsection
 "#);
 
+    // OBJECTIVE uses a shared group of original panel, crop and text
+    // offsets. All five binders preflight the complete group before using
+    // a private, scaled configuration. The committed SENSOR width gates
+    // the transform and original animation time/color values are untouched.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_objective_layout,"ax",@progbits
+    .global recoil_objective_layout_start
+    .global recoil_objective_layout_end
+recoil_objective_layout_start:
+    .global recoil_ol_panel
+recoil_ol_panel:
+    push ebp
+    mov ebp,esp
+    push ebx
+    push esi
+    push edi
+    sub esp,64
+    mov [ebp-68],ecx
+    mov [ebp-72],edx
+    mov esi,ecx
+    sub esi,0
+    call .Lol_preflight
+    jc .Lol_panel_call
+    lea edi,[ebp-64]
+    mov dword ptr [ebp-24],4
+    mov [ebp-20],edi
+    mov dword ptr [edi+4],4
+    .byte 0xc7,0x47,12
+    .global recoil_ol_panel_0
+recoil_ol_panel_0:
+    .long 0
+    .byte 0xc7,0x47,20
+    .global recoil_ol_panel_1
+recoil_ol_panel_1:
+    .long 0
+    .byte 0xc7,0x47,28
+    .global recoil_ol_panel_2
+recoil_ol_panel_2:
+    .long 386
+    .byte 0xc7,0x47,36
+    .global recoil_ol_panel_3
+recoil_ol_panel_3:
+    .long 55
+    lea eax,[ebp-24]
+    mov [ebp-68],eax
+.Lol_panel_call:
+    push dword ptr [ebp+12]
+    push dword ptr [ebp+8]
+    mov ecx,[ebp-68]
+    mov edx,[ebp-72]
+    .byte 0xb8
+    .global recoil_ol_panel_bind
+recoil_ol_panel_bind:
+    .long 0x00413b10
+    call eax
+    add esp,64
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 8
+    .global recoil_ol_title
+recoil_ol_title:
+    push ebp
+    mov ebp,esp
+    push ebx
+    push esi
+    push edi
+    sub esp,64
+    mov [ebp-68],ecx
+    mov [ebp-72],edx
+    mov esi,ecx
+    sub esi,16
+    call .Lol_preflight
+    jc .Lol_title_call
+    lea edi,[ebp-64]
+    mov dword ptr [ebp-24],4
+    mov [ebp-20],edi
+    mov dword ptr [edi+4],2
+    .byte 0xc7,0x47,12
+    .global recoil_ol_title_0
+recoil_ol_title_0:
+    .long 3
+    .byte 0xc7,0x47,20
+    .global recoil_ol_title_1
+recoil_ol_title_1:
+    .long 2
+    lea eax,[ebp-24]
+    mov [ebp-68],eax
+.Lol_title_call:
+    push dword ptr [ebp+12]
+    push dword ptr [ebp+8]
+    mov ecx,[ebp-68]
+    mov edx,[ebp-72]
+    .byte 0xb8
+    .global recoil_ol_title_bind
+recoil_ol_title_bind:
+    .long 0x00413ad0
+    call eax
+    add esp,64
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 8
+    .global recoil_ol_body
+recoil_ol_body:
+    push ebp
+    mov ebp,esp
+    push ebx
+    push esi
+    push edi
+    sub esp,64
+    mov [ebp-68],ecx
+    mov [ebp-72],edx
+    mov esi,ecx
+    sub esi,24
+    call .Lol_preflight
+    jc .Lol_body_call
+    lea edi,[ebp-64]
+    mov dword ptr [ebp-24],4
+    mov [ebp-20],edi
+    mov dword ptr [edi+4],2
+    .byte 0xc7,0x47,12
+    .global recoil_ol_body_0
+recoil_ol_body_0:
+    .long 3
+    .byte 0xc7,0x47,20
+    .global recoil_ol_body_1
+recoil_ol_body_1:
+    .long 17
+    lea eax,[ebp-24]
+    mov [ebp-68],eax
+.Lol_body_call:
+    push dword ptr [ebp+12]
+    push dword ptr [ebp+8]
+    mov ecx,[ebp-68]
+    mov edx,[ebp-72]
+    .byte 0xb8
+    .global recoil_ol_body_bind
+recoil_ol_body_bind:
+    .long 0x00413ad0
+    call eax
+    add esp,64
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 8
+    .global recoil_ol_primitive
+recoil_ol_primitive:
+    push ebp
+    mov ebp,esp
+    push ebx
+    push esi
+    push edi
+    sub esp,64
+    mov [ebp-68],ecx
+    mov [ebp-72],edx
+    mov esi,ecx
+    sub esi,32
+    call .Lol_preflight
+    jc .Lol_primitive_call
+    lea edi,[ebp-64]
+    mov dword ptr [ebp-24],4
+    mov [ebp-20],edi
+    mov dword ptr [edi+4],4
+    .byte 0xc7,0x47,12
+    .global recoil_ol_primitive_0
+recoil_ol_primitive_0:
+    .long 5
+    .byte 0xc7,0x47,20
+    .global recoil_ol_primitive_1
+recoil_ol_primitive_1:
+    .long 6
+    .byte 0xc7,0x47,28
+    .global recoil_ol_primitive_2
+recoil_ol_primitive_2:
+    .long 10
+    .byte 0xc7,0x47,36
+    .global recoil_ol_primitive_3
+recoil_ol_primitive_3:
+    .long 48
+    lea eax,[ebp-24]
+    mov [ebp-68],eax
+.Lol_primitive_call:
+    push dword ptr [ebp+20]
+    push dword ptr [ebp+16]
+    push dword ptr [ebp+12]
+    push dword ptr [ebp+8]
+    mov ecx,[ebp-68]
+    mov edx,[ebp-72]
+    .byte 0xb8
+    .global recoil_ol_primitive_bind
+recoil_ol_primitive_bind:
+    .long 0x00413c10
+    call eax
+    add esp,64
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 16
+    .global recoil_ol_notice
+recoil_ol_notice:
+    push ebp
+    mov ebp,esp
+    push ebx
+    push esi
+    push edi
+    sub esp,64
+    mov [ebp-68],ecx
+    mov [ebp-72],edx
+    mov esi,ecx
+    sub esi,40
+    call .Lol_preflight
+    jc .Lol_notice_call
+    lea edi,[ebp-64]
+    mov dword ptr [ebp-24],4
+    mov [ebp-20],edi
+    mov dword ptr [edi+4],2
+    .byte 0xc7,0x47,12
+    .global recoil_ol_notice_0
+recoil_ol_notice_0:
+    .long 3
+    .byte 0xc7,0x47,20
+    .global recoil_ol_notice_1
+recoil_ol_notice_1:
+    .long 350
+    lea eax,[ebp-24]
+    mov [ebp-68],eax
+.Lol_notice_call:
+    push dword ptr [ebp+12]
+    push dword ptr [ebp+8]
+    mov ecx,[ebp-68]
+    mov edx,[ebp-72]
+    .byte 0xb8
+    .global recoil_ol_notice_bind
+recoil_ol_notice_bind:
+    .long 0x00413ad0
+    call eax
+    add esp,64
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 8
+.Lol_preflight:
+    .byte 0xb8
+    .global recoil_ol_sensor_width
+recoil_ol_sensor_width:
+    .long 134
+    cmp eax,[0x004e6ac8]
+    jne .Lol_bad
+    .byte 0xb8
+    .global recoil_ol_total_width
+recoil_ol_total_width:
+    .long 520
+    .byte 0x3d
+    .global recoil_ol_target_width
+recoil_ol_target_width:
+    .long 640
+    ja .Lol_bad
+    cmp dword ptr [esi+0],4
+    jne .Lol_bad
+    mov edi,[esi+4]
+    test edi,edi
+    jz .Lol_bad
+    cmp dword ptr [edi+4],4
+    jne .Lol_bad
+    cmp dword ptr [edi+12],0
+    jne .Lol_bad
+    cmp dword ptr [edi+20],0
+    jne .Lol_bad
+    cmp dword ptr [edi+28],386
+    jne .Lol_bad
+    cmp dword ptr [edi+36],55
+    jne .Lol_bad
+    cmp dword ptr [esi+16],4
+    jne .Lol_bad
+    mov edi,[esi+20]
+    test edi,edi
+    jz .Lol_bad
+    cmp dword ptr [edi+4],2
+    jne .Lol_bad
+    cmp dword ptr [edi+12],3
+    jne .Lol_bad
+    cmp dword ptr [edi+20],2
+    jne .Lol_bad
+    cmp dword ptr [esi+24],4
+    jne .Lol_bad
+    mov edi,[esi+28]
+    test edi,edi
+    jz .Lol_bad
+    cmp dword ptr [edi+4],2
+    jne .Lol_bad
+    cmp dword ptr [edi+12],3
+    jne .Lol_bad
+    cmp dword ptr [edi+20],17
+    jne .Lol_bad
+    cmp dword ptr [esi+32],4
+    jne .Lol_bad
+    mov edi,[esi+36]
+    test edi,edi
+    jz .Lol_bad
+    cmp dword ptr [edi+4],4
+    jne .Lol_bad
+    cmp dword ptr [edi+12],5
+    jne .Lol_bad
+    cmp dword ptr [edi+20],6
+    jne .Lol_bad
+    cmp dword ptr [edi+28],10
+    jne .Lol_bad
+    cmp dword ptr [edi+36],48
+    jne .Lol_bad
+    cmp dword ptr [esi+40],4
+    jne .Lol_bad
+    mov edi,[esi+44]
+    test edi,edi
+    jz .Lol_bad
+    cmp dword ptr [edi+4],2
+    jne .Lol_bad
+    cmp dword ptr [edi+12],3
+    jne .Lol_bad
+    cmp dword ptr [edi+20],350
+    jne .Lol_bad
+    clc
+    ret
+.Lol_bad:
+    stc
+    ret
+recoil_objective_layout_end:
+    .popsection
+"#);
+
     // SHIELD's three bind calls share one initializer stack frame. Its
     // final local dword is unused until the gauge writes its output RECT.
     // Use that caller-owned slot to carry the committed image DPI between
@@ -4470,6 +4805,97 @@ recoil_timer_layout_end:
             for ((site,_),target) in sites.into_iter().zip([thunk,thunk.wrapping_add(objective)]){
                 let mut patch=[0xe8,0,0,0,0];
                 patch[1..].copy_from_slice(&target.wrapping_sub(site+5).to_le_bytes());
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
+            }
+            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            Ok(())
+        }
+
+        fn objective_layout_code(scale:u32,width:u32,binders:[u32;3])->Result<(Vec<u8>,[u32;5]),String>{
+            unsafe extern "C" {
+                static recoil_objective_layout_start:u8;
+                static recoil_objective_layout_end:u8;
+                static recoil_ol_panel:u8;
+                static recoil_ol_title:u8;
+                static recoil_ol_body:u8;
+                static recoil_ol_primitive:u8;
+                static recoil_ol_notice:u8;
+                static recoil_ol_panel_bind:u8;
+                static recoil_ol_title_bind:u8;
+                static recoil_ol_body_bind:u8;
+                static recoil_ol_primitive_bind:u8;
+                static recoil_ol_notice_bind:u8;
+                static recoil_ol_panel_0:u8;
+                static recoil_ol_panel_1:u8;
+                static recoil_ol_panel_2:u8;
+                static recoil_ol_panel_3:u8;
+                static recoil_ol_title_0:u8;
+                static recoil_ol_title_1:u8;
+                static recoil_ol_body_0:u8;
+                static recoil_ol_body_1:u8;
+                static recoil_ol_primitive_0:u8;
+                static recoil_ol_primitive_1:u8;
+                static recoil_ol_primitive_2:u8;
+                static recoil_ol_primitive_3:u8;
+                static recoil_ol_notice_0:u8;
+                static recoil_ol_notice_1:u8;
+                static recoil_ol_sensor_width:u8;
+                static recoil_ol_total_width:u8;
+                static recoil_ol_target_width:u8;
+            }
+            if !(101..=300).contains(&scale)||width==0||binders.contains(&0){return Err("objective layout parameters".into());}
+            let start=core::ptr::addr_of!(recoil_objective_layout_start) as usize;
+            let len=(core::ptr::addr_of!(recoil_objective_layout_end) as usize).checked_sub(start).ok_or("objective layout bounds")?;
+            if len==0||len>4096{return Err("objective layout length".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            let round=|n:u32|(n*scale+50)/100;
+            let entries=[core::ptr::addr_of!(recoil_ol_panel),core::ptr::addr_of!(recoil_ol_title),core::ptr::addr_of!(recoil_ol_body),core::ptr::addr_of!(recoil_ol_primitive),core::ptr::addr_of!(recoil_ol_notice)].map(|v|(v as usize-start) as u32);
+            for (symbol,value) in [
+                (core::ptr::addr_of!(recoil_ol_panel_bind),binders[0]),
+                (core::ptr::addr_of!(recoil_ol_title_bind),binders[1]),
+                (core::ptr::addr_of!(recoil_ol_body_bind),binders[1]),
+                (core::ptr::addr_of!(recoil_ol_primitive_bind),binders[2]),
+                (core::ptr::addr_of!(recoil_ol_notice_bind),binders[1]),
+                (core::ptr::addr_of!(recoil_ol_panel_0),round(0)),
+                (core::ptr::addr_of!(recoil_ol_panel_1),round(0)),
+                (core::ptr::addr_of!(recoil_ol_panel_2),round(386)),
+                (core::ptr::addr_of!(recoil_ol_panel_3),round(55)),
+                (core::ptr::addr_of!(recoil_ol_title_0),round(3)),
+                (core::ptr::addr_of!(recoil_ol_title_1),round(2)),
+                (core::ptr::addr_of!(recoil_ol_body_0),round(3)),
+                (core::ptr::addr_of!(recoil_ol_body_1),round(17)),
+                (core::ptr::addr_of!(recoil_ol_primitive_0),round(5)),
+                (core::ptr::addr_of!(recoil_ol_primitive_1),round(6)),
+                (core::ptr::addr_of!(recoil_ol_primitive_2),round(11)-1),
+                (core::ptr::addr_of!(recoil_ol_primitive_3),round(49)-1),
+                (core::ptr::addr_of!(recoil_ol_notice_0),round(3)),
+                (core::ptr::addr_of!(recoil_ol_notice_1),480-round(130)),
+                (core::ptr::addr_of!(recoil_ol_sensor_width),round(134)),
+                (core::ptr::addr_of!(recoil_ol_total_width),round(134)+round(386)),
+                (core::ptr::addr_of!(recoil_ol_target_width),width)]{
+                let off=(symbol as usize).checked_sub(start).ok_or("objective layout operand")?;
+                code.get_mut(off..off+4).ok_or("objective layout operand bounds")?.copy_from_slice(&value.to_le_bytes());
+            }
+            Ok((code,entries))
+        }
+        pub(crate) fn install_objective_layout(&mut self,scale:u32,width:u32,height:u32)->Result<(),String>{
+            if !Self::menu_canvas_fits(scale,width,height){return Ok(());}
+            let sites=[(0x0041054bu32,[0xe8,0xc0,0x35,0,0]),(0x004105a1,[0xe8,0x2a,0x35,0,0]),
+                (0x004105d1,[0xe8,0xfa,0x34,0,0]),(0x0041063b,[0xe8,0xd0,0x35,0,0]),(0x00410698,[0xe8,0x33,0x34,0,0])];
+            for (site,expected) in sites{
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("objective layout image missing")?;
+                let off=(site-base) as usize;
+                if off+5>*len||off%4096>4091||pages[off/4096]!=5||
+                    unsafe{std::slice::from_raw_parts(site as *const u8,5)}!=expected.as_slice(){
+                    return Err("objective layout signature mismatch".into());
+                }
+            }
+            let (code,entries)=Self::objective_layout_code(scale,width,[0x00413b10,0x00413ad0,0x00413c10])?;
+            let thunk=self.map_thunks(&code)?;
+            let page=0x00410000usize as *mut c_void;
+            if unsafe{mprotect(page,4096,3)}!=0{return Err("objective layout code protection failed".into());}
+            for ((site,_),entry) in sites.into_iter().zip(entries){
+                let mut patch=[0xe8,0,0,0,0];patch[1..].copy_from_slice(&thunk.wrapping_add(entry).wrapping_sub(site+5).to_le_bytes());
                 unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,5);}
             }
             if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
@@ -5934,6 +6360,56 @@ recoil_timer_layout_end:
         assert_eq!(run(ptr),ptr+0xcc);
         assert_eq!(button[0xcc/4] as i32,-5);
         assert_eq!(button[0xd4/4],23);
+    }
+
+    #[test]
+    fn objective_layout_scales_panel_text_and_crop_only_with_committed_sensor(){
+        use std::cell::Cell;
+        thread_local!{static VALUES:Cell<[u32;4]>=const{Cell::new([0;4])};}
+        extern "fastcall" fn read(p:u32,_target:u32,_a:u32,_b:u32)->u32{
+            unsafe{
+                let v=*(p as *const u32).add(1) as *const u32;
+                let n=*v.add(1);
+                let mut out=[0;4];
+                for i in 0..n.min(4) as usize{out[i]=*v.add(3+i*2);}
+                VALUES.with(|cell|cell.set(out));
+            }
+            1
+        }
+        extern "fastcall" fn crop(p:u32,target:u32,a:u32,b:u32,_c:u32,_d:u32)->u32{read(p,target,a,b)}
+        let mut m=LiveMemory::default();
+        m.map_image(0x004e6000,&[0;4096],&[3]).unwrap();
+        let mut configs=[[0u32;10];5];
+        let mut group=[0u32;12];
+        for (i,(offset,vals)) in [(0,[0,0,386,55]),(4,[3,2,0,0]),(6,[3,17,0,0]),(8,[5,6,10,48]),(10,[3,350,0,0])].into_iter().enumerate(){
+            configs[i][1]=if i==0||i==3{4}else{2};
+            for (j,v) in vals.into_iter().enumerate(){configs[i][3+j*2]=v;}
+            group[offset]=4;group[offset+1]=configs[i].as_ptr() as u32;
+        }
+        let before=configs;
+        let (code,entries)=LiveMemory::objective_layout_code(200,1920,[read as *const () as u32,read as *const () as u32,crop as *const () as u32]).unwrap();
+        let thunk=m.map_thunks(&code).unwrap();
+        let run=|i:usize|{
+            let off=[0,4,6,8,10][i];
+            let p=unsafe{group.as_ptr().add(off)} as u32;
+            if i==3{
+                let f:extern "fastcall" fn(u32,u32,u32,u32,u32,u32)->u32=unsafe{std::mem::transmute(thunk+entries[i])};
+                f(p,0,0,0,0,0);
+            }else{
+                let f:extern "fastcall" fn(u32,u32,u32,u32)->u32=unsafe{std::mem::transmute(thunk+entries[i])};
+                f(p,0,0,0);
+            }
+            VALUES.with(|v|v.get())
+        };
+        unsafe{*(0x004e6ac8 as *mut u32)=134;}
+        assert_eq!(run(0),[0,0,386,55]);
+        unsafe{*(0x004e6ac8 as *mut u32)=268;}
+        for (i,want) in [[0,0,772,110],[6,4,0,0],[6,34,0,0],[10,12,21,97],[6,220,0,0]].into_iter().enumerate(){
+            assert_eq!(run(i),want);
+        }
+        assert_eq!(configs,before);
+        configs[2][5]=18;
+        assert_eq!(run(0),[0,0,386,55]);assert_eq!(run(1),[3,2,0,0]);
     }
 
     #[test]
