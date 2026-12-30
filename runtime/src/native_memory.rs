@@ -964,6 +964,28 @@ recoil_menu_button_start:
     cmp eax,[esi+0x2c]
     jne .Lbutton_tail
 .Lbutton_fit:
+    // Transform the retail anchor before deriving the new top-left.
+    // No publication until the existing bitmap/labels transaction commits.
+    mov ecx,[esi+0x14]
+    mov edx,[esi+0x18]
+    cmp dword ptr [esi+0x48],0
+    je .Lbutton_anchor
+    mov eax,[ebp-16]
+    shr eax,1
+    add ecx,eax
+    jo .Lbutton_tail
+    mov eax,[ebp-20]
+    shr eax,1
+    add edx,eax
+    jo .Lbutton_tail
+.Lbutton_anchor:
+    .byte 0xb8
+    .global recoil_menu_button_layout
+recoil_menu_button_layout:
+    .long 0
+    call eax
+    mov [ebp-300],eax
+    mov [ebp-304],edx
     .byte 0xbb
     .global recoil_menu_button_scale
 recoil_menu_button_scale:
@@ -978,18 +1000,16 @@ recoil_menu_button_scale:
     ja .Lbutton_tail
     // The retail +0x48 flag means the position setter stores
     // center minus floor(extent / 2). Preserve that same center.
-    mov edx,[esi+0x14]
+    mov edx,[ebp-300]
     cmp dword ptr [esi+0x48],0
     je .Lbutton_x
-    mov edi,[ebp-16]
-    shr edi,1
-    add edx,edi
-    jo .Lbutton_tail
     mov edi,eax
     shr edi,1
     sub edx,edi
     js .Lbutton_tail
 .Lbutton_x:
+    test edx,edx
+    js .Lbutton_tail
     mov [ebp-52],edx
     add eax,edx
     jc .Lbutton_tail
@@ -1006,18 +1026,16 @@ recoil_menu_button_width:
     div ecx
     cmp eax,4096
     ja .Lbutton_tail
-    mov edx,[esi+0x18]
+    mov edx,[ebp-304]
     cmp dword ptr [esi+0x48],0
     je .Lbutton_y
-    mov edi,[ebp-20]
-    shr edi,1
-    add edx,edi
-    jo .Lbutton_tail
     mov edi,eax
     shr edi,1
     sub edx,edi
     js .Lbutton_tail
 .Lbutton_y:
+    test edx,edx
+    js .Lbutton_tail
     mov [ebp-56],edx
     add eax,edx
     jc .Lbutton_tail
@@ -1457,6 +1475,92 @@ recoil_text_button_end:
     .popsection
 "#);
 
+    // Shared left-anchored 640x480 custom-screen layout. The original
+    // vertical origin centers the logical canvas; scale around the same
+    // center rather than multiplying the display-relative margin.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_menu_layout,"ax",@progbits
+    .global recoil_menu_layout_start
+    .global recoil_menu_layout_end
+recoil_menu_layout_start:
+    push ebx
+    push esi
+    mov esi,edx
+    mov eax,ecx
+    .byte 0xbb
+    .global recoil_menu_layout_scale
+recoil_menu_layout_scale:
+    .long 100
+    cmp ebx,100
+    je .Lmenu_layout_done
+    cmp ecx,-4096
+    jl .Lmenu_layout_done
+    cmp ecx,4096
+    jg .Lmenu_layout_done
+    cmp edx,-4096
+    jl .Lmenu_layout_done
+    cmp edx,4096
+    jg .Lmenu_layout_done
+    call .Lmenu_layout_axis
+    push eax
+    mov eax,esi
+    .byte 0x2d
+    .global recoil_menu_layout_center_sub
+recoil_menu_layout_center_sub:
+    .long 240
+    call .Lmenu_layout_axis
+    .byte 0x05
+    .global recoil_menu_layout_center_add
+recoil_menu_layout_center_add:
+    .long 240
+    mov esi,eax
+    pop eax
+.Lmenu_layout_done:
+    mov edx,esi
+    pop esi
+    pop ebx
+    ret
+.Lmenu_layout_axis:
+    imul eax,ebx
+    test eax,eax
+    js .Lmenu_layout_negative
+    add eax,50
+    jmp .Lmenu_layout_div
+.Lmenu_layout_negative:
+    sub eax,50
+.Lmenu_layout_div:
+    cdq
+    mov ecx,100
+    idiv ecx
+    ret
+recoil_menu_layout_end:
+    .popsection
+"#);
+
+    // A shared position-setter adapter for the background text, explicit
+    // primitive and decoded background-video bind sites. The normal virtual
+    // setter still owns position/dirty state and consumes the two arguments.
+    core::arch::global_asm!(r#"
+    .pushsection .text.recoil_menu_position,"ax",@progbits
+    .global recoil_menu_position_start
+    .global recoil_menu_position_end
+recoil_menu_position_start:
+    mov ecx,[esp+4]
+    mov edx,[esp+8]
+    .byte 0xb8
+    .global recoil_menu_position_layout
+recoil_menu_position_layout:
+    .long 0
+    call eax
+    mov [esp+4],eax
+    mov [esp+8],edx
+    mov ecx,esi
+    mov edx,[esi]
+    jmp dword ptr [edx+0xc]
+recoil_menu_position_end:
+    .popsection
+"#);
+
     // Explicitly positioned static custom-screen images have independent owned
     // storage. Resize before retail recomputes the image bounds; never alter
     // unpositioned, shared, animated or out-of-canvas images.
@@ -1465,8 +1569,11 @@ recoil_text_button_end:
     .global recoil_menu_image_start
     .global recoil_menu_image_end
 recoil_menu_image_start:
+    push ebp
+    mov ebp,esp
     push ebx
     push edi
+    sub esp,20
     cmp dword ptr [esi],0x004d3428
     jne .Lmenu_image_position
     cmp dword ptr [esi+0x34],1
@@ -1480,9 +1587,40 @@ recoil_menu_image_start:
     mov edi,[esi+0x3c]
     test edi,edi
     jz .Lmenu_image_position
-    mov eax,[esp+12]
-    or eax,[esp+16]
-    js .Lmenu_image_position
+    mov ecx,[ebp+8]
+    mov edx,[ebp+12]
+    .byte 0xb8
+    .global recoil_menu_image_layout
+recoil_menu_image_layout:
+    .long 0
+    call eax
+    mov [ebp-12],eax
+    mov [ebp-16],edx
+    // Original, narrow 768-high left-edge background strips deliberately
+    // overhang the original 480-high logical canvas. The retail clipper
+    // already handles their signed y origin in the original modes.
+    mov dword ptr [ebp-28],0
+    cmp dword ptr [ebp+8],0
+    jne .Lmenu_image_normal
+    cmp word ptr [edi+6],768
+    jne .Lmenu_image_normal
+    cmp word ptr [edi+4],128
+    ja .Lmenu_image_normal
+    mov eax,[ebp+12]
+    .byte 0x3d
+    .global recoil_menu_image_strip_y
+recoil_menu_image_strip_y:
+    .long 0x80000000
+    jne .Lmenu_image_normal
+    mov dword ptr [ebp-28],1
+.Lmenu_image_normal:
+    cmp dword ptr [ebp-12],0
+    jl .Lmenu_image_position
+    cmp dword ptr [ebp-16],0
+    jge .Lmenu_image_size
+    cmp dword ptr [ebp-28],1
+    jne .Lmenu_image_position
+.Lmenu_image_size:
     .byte 0xbb
     .global recoil_menu_image_scale
 recoil_menu_image_scale:
@@ -1495,7 +1633,8 @@ recoil_menu_image_scale:
     xor edx,edx
     mov ecx,100
     div ecx
-    add eax,[esp+12]
+    mov [ebp-20],eax
+    add eax,[ebp-12]
     jc .Lmenu_image_position
     .byte 0x3d
     .global recoil_menu_image_width
@@ -1509,22 +1648,41 @@ recoil_menu_image_width:
     add eax,50
     xor edx,edx
     div ecx
-    add eax,[esp+16]
-    jc .Lmenu_image_position
+    mov [ebp-24],eax
+    add eax,[ebp-16]
+    jo .Lmenu_image_position
+    test eax,eax
+    jle .Lmenu_image_position
+    cmp dword ptr [ebp-28],1
+    je .Lmenu_image_resize_call
     .byte 0x3d
     .global recoil_menu_image_height
 recoil_menu_image_height:
     .long 480
     ja .Lmenu_image_position
+.Lmenu_image_resize_call:
     mov ecx,edi
     .byte 0xb8
     .global recoil_menu_image_resize
 recoil_menu_image_resize:
     .long 0
     call eax
+    // A rejected/failed image resize retains the original placement.
+    movzx eax,word ptr [edi+4]
+    cmp eax,[ebp-20]
+    jne .Lmenu_image_position
+    movzx eax,word ptr [edi+6]
+    cmp eax,[ebp-24]
+    jne .Lmenu_image_position
+    mov eax,[ebp-12]
+    mov [ebp+8],eax
+    mov eax,[ebp-16]
+    mov [ebp+12],eax
 .Lmenu_image_position:
+    add esp,20
     pop edi
     pop ebx
+    pop ebp
     mov ecx,esi
     mov edx,[esi]
     jmp dword ptr [edx+0xc]
@@ -2793,11 +2951,85 @@ recoil_timer_layout_end:
         }
 
 
-        fn menu_button_code(scale:u32,width:u32,height:u32,group:u32)->Result<Vec<u8>,String>{
+        fn menu_canvas_fits(scale:u32,width:u32,height:u32)->bool{
+            (101..=300).contains(&scale) && width<=8192 && height<=8192 &&
+                u64::from(width)*100>=640*u64::from(scale) &&
+                u64::from(height)*100>=480*u64::from(scale)
+        }
+
+        fn menu_layout_code(scale:u32,width:u32,height:u32)->Result<Vec<u8>,String>{
+            unsafe extern "C" {
+                static recoil_menu_layout_start:u8;static recoil_menu_layout_end:u8;
+                static recoil_menu_layout_scale:u8;static recoil_menu_layout_center_sub:u8;
+                static recoil_menu_layout_center_add:u8;
+            }
+            let start=core::ptr::addr_of!(recoil_menu_layout_start) as usize;
+            let end=core::ptr::addr_of!(recoil_menu_layout_end) as usize;
+            let len=end.checked_sub(start).ok_or("menu layout thunk bounds")?;
+            if len==0||len>4096{return Err("menu layout thunk size".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            let scale=if Self::menu_canvas_fits(scale,width,height){scale}else{100};
+            for (symbol,value) in [(core::ptr::addr_of!(recoil_menu_layout_scale),scale),
+                (core::ptr::addr_of!(recoil_menu_layout_center_sub),height/2),
+                (core::ptr::addr_of!(recoil_menu_layout_center_add),height/2)]{
+                let off=(symbol as usize).checked_sub(start).ok_or("menu layout operand")?;
+                code.get_mut(off..off+4).ok_or("menu layout operand bounds")?.copy_from_slice(&value.to_le_bytes());
+            }
+            Ok(code)
+        }
+
+        pub(crate) fn install_menu_layout_positions(&mut self,scale:u32,width:u32,height:u32)->Result<(),String>{
+            if !Self::menu_canvas_fits(scale,width,height){return Ok(());}
+            unsafe extern "C" {
+                static recoil_menu_position_start:u8;static recoil_menu_position_end:u8;
+                static recoil_menu_position_layout:u8;
+            }
+            // The y argument is already pushed at these three sites;
+            // retain the original x calculation and push before CALL.
+            let sites:[(u32,&[u8],&[u8]);3]=[
+                (0x004b9d08,&[0x8b,0xce,0x50,0xff,0x52,0x0c],&[0x50]),
+                (0x004b9e14,&[0x03,0xc1,0x8b,0xce,0x50,0xff,0x52,0x0c],&[0x03,0xc1,0x50]),
+                (0x004ba17a,&[0x51,0x8b,0xce,0xff,0x52,0x0c],&[0x51]),
+            ];
+            for (site,expected,_) in sites{
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("menu layout image missing")?;
+                let off=(site-base) as usize;
+                if off+expected.len()>*len||off%4096+expected.len()>4096||pages[off/4096]!=5||
+                    unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err("menu layout signature mismatch".into());
+                }
+            }
+            let layout=self.map_thunks(&Self::menu_layout_code(scale,width,height)?)?;
+            let start=core::ptr::addr_of!(recoil_menu_position_start) as usize;
+            let end=core::ptr::addr_of!(recoil_menu_position_end) as usize;
+            let len=end.checked_sub(start).ok_or("menu position thunk bounds")?;
+            if len==0||len>4096{return Err("menu position thunk size".into());}
+            let mut code=unsafe{std::slice::from_raw_parts(start as *const u8,len)}.to_vec();
+            let off=(core::ptr::addr_of!(recoil_menu_position_layout) as usize).checked_sub(start).ok_or("menu position operand")?;
+            code.get_mut(off..off+4).ok_or("menu position operand bounds")?.copy_from_slice(&layout.to_le_bytes());
+            let thunk=self.map_thunks(&code)?;
+            let pages=[0x004b9000u32,0x004ba000u32];
+            for (i,page) in pages.into_iter().enumerate(){
+                if unsafe{mprotect(page as *mut c_void,4096,3)}!=0{
+                    for p in &pages[..i]{if unsafe{mprotect(*p as *mut c_void,4096,5)}!=0{std::process::abort();}}
+                    return Err("menu position protection failed".into());
+                }
+            }
+            for (site,expected,prefix) in sites{
+                let mut patch=prefix.to_vec();
+                patch.push(0xe8);
+                patch.extend_from_slice(&thunk.wrapping_sub(site+expected.len() as u32).to_le_bytes());
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,patch.len());}
+            }
+            for page in pages{if unsafe{mprotect(page as *mut c_void,4096,5)}!=0{std::process::abort();}}
+            Ok(())
+        }
+
+        fn menu_button_code(scale:u32,width:u32,height:u32,group:u32,layout:u32)->Result<Vec<u8>,String>{
             unsafe extern "C" {
                 static recoil_menu_button_start:u8;static recoil_menu_button_end:u8;
                 static recoil_menu_button_scale:u8;static recoil_menu_button_width:u8;
-                static recoil_menu_button_height:u8;static recoil_menu_button_group:u8;
+                static recoil_menu_button_height:u8;static recoil_menu_button_group:u8;static recoil_menu_button_layout:u8;
             }
             if !(101..=300).contains(&scale)||width==0||height==0||group==0{return Err("menu button parameters".into());}
             let start=core::ptr::addr_of!(recoil_menu_button_start) as usize;
@@ -2808,7 +3040,8 @@ recoil_timer_layout_end:
             for (symbol,value) in [(core::ptr::addr_of!(recoil_menu_button_scale),scale),
                 (core::ptr::addr_of!(recoil_menu_button_width),width),
                 (core::ptr::addr_of!(recoil_menu_button_height),height),
-                (core::ptr::addr_of!(recoil_menu_button_group),group)]{
+                (core::ptr::addr_of!(recoil_menu_button_group),group),
+                (core::ptr::addr_of!(recoil_menu_button_layout),layout)]{
                 let off=(symbol as usize).checked_sub(start).ok_or("menu button operand")?;
                 code.get_mut(off..off.checked_add(4).ok_or("menu button operand overflow")?).ok_or("menu button operand bounds")?.copy_from_slice(&value.to_le_bytes());
             }
@@ -2825,7 +3058,8 @@ recoil_timer_layout_end:
                 return Err("menu button postbind signature mismatch".into());
             }
             let group=self.map_thunks(&Self::ui_group_code(scale,4,0,[0,0],None)?)?;
-            let thunk=self.map_thunks(&Self::menu_button_code(scale,width,height,group)?)?;
+            let layout=self.map_thunks(&Self::menu_layout_code(scale,width,height)?)?;
+            let thunk=self.map_thunks(&Self::menu_button_code(scale,width,height,group,layout)?)?;
             let mut patch=[0xe8,0,0,0,0,0x90];
             patch[1..5].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
             let page=(site&!4095) as *mut c_void;
@@ -2883,11 +3117,12 @@ recoil_timer_layout_end:
             Ok(())
         }
 
-        fn menu_image_code(scale:u32,width:u32,height:u32,resize:u32)->Result<Vec<u8>,String>{
+        fn menu_image_code(scale:u32,width:u32,height:u32,resize:u32,layout:u32)->Result<Vec<u8>,String>{
             unsafe extern "C" {
                 static recoil_menu_image_start:u8;static recoil_menu_image_end:u8;
                 static recoil_menu_image_scale:u8;static recoil_menu_image_width:u8;
                 static recoil_menu_image_height:u8;static recoil_menu_image_resize:u8;
+                static recoil_menu_image_layout:u8;static recoil_menu_image_strip_y:u8;
             }
             if !(101..=300).contains(&scale)||width==0||height==0||resize==0{return Err("menu image parameters".into());}
             let start=core::ptr::addr_of!(recoil_menu_image_start) as usize;
@@ -2898,7 +3133,10 @@ recoil_timer_layout_end:
             for (symbol,value) in [(core::ptr::addr_of!(recoil_menu_image_scale),scale),
                 (core::ptr::addr_of!(recoil_menu_image_width),width),
                 (core::ptr::addr_of!(recoil_menu_image_height),height),
-                (core::ptr::addr_of!(recoil_menu_image_resize),resize)]{
+                (core::ptr::addr_of!(recoil_menu_image_resize),resize),
+                (core::ptr::addr_of!(recoil_menu_image_layout),layout),
+                (core::ptr::addr_of!(recoil_menu_image_strip_y),
+                    if Self::menu_canvas_fits(scale,width,height){(height as i32/2-384) as u32}else{0x80000000})]{
                 let off=(symbol as usize).checked_sub(start).ok_or("menu image operand")?;
                 code.get_mut(off..off.checked_add(4).ok_or("menu image operand overflow")?).ok_or("menu image operand bounds")?.copy_from_slice(&value.to_le_bytes());
             }
@@ -2916,7 +3154,8 @@ recoil_timer_layout_end:
             }
             let identity=self.map_thunks(&[0x89,0xc8,0xc3])?;
             let resize=self.map_thunks(&Self::font_atlas_code(scale,true,Some([identity,0x004cc5dc,0x004cc5b4]))?)?;
-            let thunk=self.map_thunks(&Self::menu_image_code(scale,width,height,resize)?)?;
+            let layout=self.map_thunks(&Self::menu_layout_code(scale,width,height)?)?;
+            let thunk=self.map_thunks(&Self::menu_image_code(scale,width,height,resize,layout)?)?;
             let mut patch=[0x50,0x51,0xe8,0,0,0,0];
             patch[3..].copy_from_slice(&thunk.wrapping_sub(site+7).to_le_bytes());
             let page=(site&!4095) as *mut c_void;
@@ -4010,7 +4249,8 @@ recoil_timer_layout_end:
         let code=LiveMemory::ui_group_code(200,4,0,[0,0],
             Some([&malloc as *const u32 as u32,&free as *const u32 as u32])).unwrap();
         let group=m.map_thunks(&code).unwrap();
-        let code=LiveMemory::menu_button_code(200,100,80,group).unwrap();
+        let layout=m.map_thunks(&LiveMemory::menu_layout_code(200,100,80).unwrap()).unwrap();
+        let code=LiveMemory::menu_button_code(200,100,80,group,layout).unwrap();
         let run:extern "fastcall" fn(u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&code).unwrap())};
         let mut object=[0u32;0x17c/4];
         object[0]=vt.as_ptr() as u32;
@@ -4202,6 +4442,24 @@ recoil_timer_layout_end:
     }
 
     #[test]
+    fn custom_menu_coordinates_share_scaled_logical_canvas(){
+        let mut m=LiveMemory::default();
+        for (scale,w,h,point,expected) in [
+            (200,1920,1080,(269,386),(538,232)),
+            (200,1920,1080,(145,561),(290,582)),
+            (200,1920,1080,(0,156),(0,-228)),
+            (150,1920,1080,(1,539),(2,538)),
+            (200,1000,800,(269,386),(269,386)),
+            (100,1920,1080,(269,386),(269,386)),
+        ]{
+            let code=LiveMemory::menu_layout_code(scale,w,h).unwrap();
+            let run:extern "fastcall" fn(i32,i32)->u64=unsafe{std::mem::transmute(m.map_thunks(&code).unwrap())};
+            let got=run(point.0,point.1);
+            assert_eq!((got as i32,(got>>32) as i32),expected);
+        }
+    }
+
+    #[test]
     fn text_button_bounds_use_aligned_raster_union(){
         extern "fastcall" fn measure(p:u32){
             let o=unsafe{std::slice::from_raw_parts_mut(p as *mut u32,0x2c0/4)};
@@ -4253,7 +4511,8 @@ recoil_timer_layout_end:
         let mut vt=vec![0u8;4096];
         vt[0x434..0x438].copy_from_slice(&(position as *const () as u32).to_le_bytes());
         m.map_image(0x004d3000,&vt,&[1]).unwrap();
-        let code=LiveMemory::menu_image_code(200,1000,800,resize as *const () as u32).unwrap();
+        let layout=m.map_thunks(&LiveMemory::menu_layout_code(200,1000,800).unwrap()).unwrap();
+        let code=LiveMemory::menu_image_code(200,1000,800,resize as *const () as u32,layout).unwrap();
         let thunk=m.map_thunks(&code).unwrap();
         // Rust fastcall ECX=object, EDX=x, stack=y. Recreate retail ESI and
         // the original two pushed coordinates before invoking the real hook.
