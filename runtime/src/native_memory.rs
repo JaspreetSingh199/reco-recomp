@@ -4861,25 +4861,46 @@ recoil_timer_layout_end:
             }
             Ok(code)
         }
+        // RADIO groups construct each child through a separate virtual binder
+        // rather than the top-level postbind callback. Replay both original
+        // arguments, run the same owned-image transaction, and reproduce
+        // the original load of [esi] before the parent sets selection data.
+        fn menu_radio_child_code(button:u32)->Vec<u8>{
+            let mut code=vec![0xff,0x74,0x24,0x08,0xff,0x74,0x24,0x08,
+                0xff,0x52,0x7c,0x8b,0x0e,0xb8];
+            code.extend_from_slice(&button.to_le_bytes());
+            code.extend_from_slice(&[0xff,0xd0,0x8b,0x06,0xc2,0x08,0x00]);
+            code
+        }
         pub(crate) fn install_menu_button_scale(&mut self,scale:u32,width:u32,height:u32)->Result<(),String>{
             if scale==100{return Ok(());}
-            let site=0x004ba0a6u32;
-            let expected=[0xff,0x90,0x80,0,0,0];
-            let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("menu button image missing")?;
-            let off=(site-base) as usize;
-            if off+6>*len||off%4096>4090||pages[off/4096]!=5||
-                unsafe{std::slice::from_raw_parts(site as *const u8,6)}!=expected.as_slice(){
-                return Err("menu button postbind signature mismatch".into());
+            let sites=[(0x004ba0a6u32,&[0xff,0x90,0x80,0,0,0][..]),
+                (0x004b8c9cu32,&[0xff,0x52,0x7c,0x8b,0x06][..])];
+            for (site,expected) in sites{
+                let (&base,(len,pages))=self.images.range(..=site).next_back().ok_or("menu button image missing")?;
+                let off=(site-base) as usize;
+                if off+expected.len()>*len||off%4096+expected.len()>4096||pages[off/4096]!=5||
+                    unsafe{std::slice::from_raw_parts(site as *const u8,expected.len())}!=expected{
+                    return Err("menu button/radio postbind signature mismatch".into());
+                }
             }
             let group=self.map_thunks(&Self::ui_group_code(scale,21,0,[0,0],None)?)?;
             let layout=self.map_thunks(&Self::menu_layout_code(scale,width,height)?)?;
             let thunk=self.map_thunks(&Self::menu_button_code(scale,width,height,group,layout)?)?;
-            let mut patch=[0xe8,0,0,0,0,0x90];
-            patch[1..5].copy_from_slice(&thunk.wrapping_sub(site+5).to_le_bytes());
-            let page=(site&!4095) as *mut c_void;
-            if unsafe{mprotect(page,4096,3)}!=0{return Err("menu button code protection failed".into());}
-            unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,6);}
-            if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}
+            let radio=self.map_thunks(&Self::menu_radio_child_code(thunk))?;
+            let pages=sites.map(|(site,_)|(site&!4095) as *mut c_void);
+            for (i,page) in pages.into_iter().enumerate(){
+                if unsafe{mprotect(page,4096,3)}!=0{
+                    for p in &pages[..i]{if unsafe{mprotect(*p,4096,5)}!=0{std::process::abort();}}
+                    return Err("menu button/radio code protection failed".into());
+                }
+            }
+            for ((site,expected),target) in sites.into_iter().zip([thunk,radio]){
+                let mut patch=[0xe8,0,0,0,0,0x90];
+                patch[1..5].copy_from_slice(&target.wrapping_sub(site+5).to_le_bytes());
+                unsafe{std::ptr::copy_nonoverlapping(patch.as_ptr(),site as *mut u8,expected.len());}
+            }
+            for page in pages{if unsafe{mprotect(page,4096,5)}!=0{std::process::abort();}}
             Ok(())
         }
 
@@ -6657,6 +6678,66 @@ recoil_timer_layout_end:
         obj[0xe0/4]=1; // Mixed bitmap states belong to the bitmap transaction.
         run(obj.as_mut_ptr() as u32);
         assert_eq!(&a[0x14/4..0x1c/4],&[240,260]);
+    }
+
+    #[test]
+    fn radio_child_binder_runs_owned_art_transaction_before_selection(){
+        use std::cell::{Cell,RefCell};
+        thread_local!{
+            static BUFS:RefCell<Vec<u32>>=const{RefCell::new(Vec::new())};
+            static CALLS:Cell<u32>=const{Cell::new(0)};
+        }
+        extern "C" fn alloc(_:u32)->u32{BUFS.with(|b|b.borrow_mut().pop().unwrap_or(0))}
+        extern "C" fn free(_:u32){}
+        extern "fastcall" fn refresh(_:u32){}
+        extern "thiscall" fn bind(p:u32,a:u32,b:u32)->u32{
+            assert_eq!((a,b),(0x1234,0x5678));
+            CALLS.with(|c|c.set(c.get()+1));
+            // Parent and child index are still unpublished at the bind site.
+            unsafe{assert_eq!(*(p as *const u32).add(0x150/4),0);}
+            1
+        }
+        let mut m=LiveMemory::default();
+        let mut page=[0u8;4096];page[0xe80]=0xc3;
+        m.map_image(0x00404000,&page,&[5]).unwrap();
+        let mut vt=[0u32;33];
+        vt[0xc/4]=0x004b3dd0;vt[0x20/4]=refresh as *const () as u32;
+        vt[0x2c/4]=0x004b8af0;vt[0x7c/4]=0x004b8850;vt[0x80/4]=0x00404e80;
+        let mut call_vt=vt;call_vt[0x7c/4]=bind as *const () as u32;
+        let malloc=alloc as *const () as u32;let release=free as *const () as u32;
+        let group=m.map_thunks(&LiveMemory::ui_group_code(200,21,0,[0,0],
+            Some([&malloc as *const u32 as u32,&release as *const u32 as u32])).unwrap()).unwrap();
+        let layout=m.map_thunks(&LiveMemory::menu_layout_code(200,1920,1080).unwrap()).unwrap();
+        let button=m.map_thunks(&LiveMemory::menu_button_code(200,1920,1080,group,layout).unwrap()).unwrap();
+        let radio=m.map_thunks(&LiveMemory::menu_radio_child_code(button)).unwrap();
+        // The actual hook has ESI=address of the parent's child slot,
+        // ECX=child, EDX=virtual binder table, and two stacked arguments.
+        let mut shim=vec![0x56,0x89,0xce,0x8b,0x0e,0x68,0x78,0x56,0,0,0x68,0x34,0x12,0,0,0xb8];
+        shim.extend_from_slice(&radio.to_le_bytes());
+        shim.extend_from_slice(&[0xff,0xd0,0x5e,0xc3]);
+        let run:extern "fastcall" fn(u32,u32)->u32=unsafe{std::mem::transmute(m.map_thunks(&shim).unwrap())};
+        let mut obj=[0u32;0x17c/4];obj[0]=vt.as_ptr() as u32;obj[0x34/4]=1;obj[5]=205;obj[6]=610;
+        obj[0x158/4]=1;
+        obj[0x15c/4..0x16c/4].copy_from_slice(&[205,610,207,611]);
+        let old=[[1u8,2],[3,4],[5,6]];let mut headers=[[0u32;14];3];let mut new=[[0u8;8];3];
+        for (i,offset) in [0xdc,0xe4,0xf4].into_iter().enumerate(){
+            let h=&mut headers[i];h[0]=2;h[1]=0x00010002;h[2]=0x2000;h[4]=old[i].as_ptr() as u32;h[13]=2;
+            obj[offset/4]=h.as_mut_ptr() as u32;
+        }
+        obj[0x3c/4]=obj[0xdc/4];obj[0x170/4]=obj[0xdc/4];obj[0x178/4]=obj[0xe4/4];
+        obj[0x16c/4]=obj[0xf4/4];obj[0x174/4]=obj[0xf4/4];
+        let slot=obj.as_mut_ptr() as u32;let arg=&slot as *const u32 as u32;
+        let before=obj;let original=headers;
+        BUFS.with(|b|*b.borrow_mut()=vec![new[0].as_mut_ptr() as u32]);
+        assert_eq!(run(arg,call_vt.as_ptr() as u32),slot);
+        assert_eq!(obj,before);assert_eq!(headers,original);
+        BUFS.with(|b|*b.borrow_mut()=new.iter_mut().rev().map(|p|p.as_mut_ptr() as u32).collect());
+        assert_eq!(run(arg,call_vt.as_ptr() as u32),slot);
+        assert_eq!(&obj[5..7],&[410,680]);
+        assert_eq!(&obj[0x15c/4..0x16c/4],&[410,680,414,682]);
+        for i in 0..3{assert_eq!(headers[i][1],0x00020004);assert_eq!(new[i],[old[i][0],old[i][0],old[i][1],old[i][1],old[i][0],old[i][0],old[i][1],old[i][1]]);}
+        assert_eq!(&obj[0x16c/4..0x17c/4],&before[0x16c/4..0x17c/4]);
+        assert_eq!(obj[0x150/4],0);CALLS.with(|c|assert_eq!(c.get(),2));
     }
 
     #[test]
